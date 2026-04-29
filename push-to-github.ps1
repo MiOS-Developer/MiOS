@@ -6,7 +6,7 @@
 # into push-vX.Y.Z.ps1 siblings.
 #
 # Behaviour:
-#   1. Clone github.com/MiOS-Developer/MiOS-bootstrap into a temp directory.
+#   1. Clone github.com/MiOS-DEV/MiOS-bootstrap into a temp directory.
 #   2. Optionally overlay a staged companion directory (-StagedDir) onto the
 #      working tree, preserving layout relative to repo root. Files-only 
 #      directories are walked and replaced file by file. Nothing is deleted.
@@ -24,7 +24,7 @@ param(
     [string]$Version,
     [string]$Message = 'release sync',
     [string]$StagedDir,
-    [string]$Repo = 'github.com/MiOS-Developer/MiOS-bootstrap',
+    [string]$Repo = 'github.com/MiOS-DEV/MiOS-bootstrap',
     [string]$Branch = 'main',
     [switch]$DryRun
 )
