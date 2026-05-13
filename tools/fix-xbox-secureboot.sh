@@ -125,7 +125,7 @@ echo -e "\n${BLUE}[4/6] Creating corrected VM XML configuration...${NC}"
 cat > /tmp/Xbox-fixed.xml << 'XMLEOF'
 <domain type="kvm">
   <name>Xbox</name>
-  <uuid>45463e80-2ca6-4467-bd36-0ed899018e17</uuid>
+  <uuid>{{MIOS_VM_UUID}}</uuid>
   <metadata xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0" xmlns:cockpit_machines="https://github.com/cockpit-project/cockpit-machines">
     <libosinfo:libosinfo>
       <libosinfo:os id="http://microsoft.com/win/11"/>
@@ -282,7 +282,7 @@ cat > /tmp/Xbox-fixed.xml << 'XMLEOF'
       <address type="pci" domain="0x0000" bus="0x00" slot="0x1f" function="0x2"/>
     </controller>
     <interface type="network">
-      <mac address="52:54:00:9d:56:d9"/>
+      <mac address="{{MIOS_VM_MAC}}"/>
       <source network="default"/>
       <model type="virtio"/>
       <address type="pci" domain="0x0000" bus="0x01" slot="0x00" function="0x0"/>
@@ -377,6 +377,13 @@ XMLEOF
 # Replace placeholders with actual paths
 sed -i "s|OVMF_CODE_PLACEHOLDER|$OVMF_CODE|g" /tmp/Xbox-fixed.xml
 sed -i "s|OVMF_VARS_PLACEHOLDER|$OVMF_VARS|g" /tmp/Xbox-fixed.xml
+
+# Resolve UUID and MAC (parameterized or random fallback)
+_UUID="${MIOS_VM_UUID:-$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "45463e80-2ca6-4467-bd36-0ed899018e17")}"
+_MAC="${MIOS_VM_MAC:-52:54:00:9d:56:d9}" # Keep stable default if not provided
+
+sed -i "s|{{MIOS_VM_UUID}}|$_UUID|g" /tmp/Xbox-fixed.xml
+sed -i "s|{{MIOS_VM_MAC}}|$_MAC|g" /tmp/Xbox-fixed.xml
 
 echo -e "${GREEN}[ok] XML configuration created${NC}"
 

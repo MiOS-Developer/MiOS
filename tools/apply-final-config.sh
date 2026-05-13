@@ -71,7 +71,17 @@ fi
 echo -e "${GREEN}[ok] Backup: $BACKUP_DIR${NC}"
 
 echo -e "\n${BLUE}[4/6] Applying new configuration...${NC}"
-if virsh define "$XML_FILE"; then
+
+# Resolve UUID and MAC (parameterized or random fallback)
+_UUID="${MIOS_VM_UUID:-$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "67c67c35-3da2-4595-a578-e0ef1998ae43")}"
+_MAC="${MIOS_VM_MAC:-52:54:00:e4:0a:3f}" # Keep stable default if not provided
+
+TEMP_XML="/tmp/Xbox-final-rendered.xml"
+sed -e "s|{{MIOS_VM_UUID}}|$_UUID|g" \
+    -e "s|{{MIOS_VM_MAC}}|$_MAC|g" \
+    "$XML_FILE" > "$TEMP_XML"
+
+if virsh define "$TEMP_XML"; then
     echo -e "${GREEN}[ok] Configuration applied${NC}"
 else
     echo -e "${RED}[x] Failed${NC}"
