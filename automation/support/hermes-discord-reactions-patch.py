@@ -38,7 +38,6 @@ Usage:
     hermes-discord-reactions-patch.py /path/to/discord.py
 """
 from __future__ import annotations
-import re
 import sys
 import pathlib
 
@@ -112,47 +111,86 @@ NEW_BLOCK = '''    # MiOS-patch: progressive thinking reactions
 
 '''
 
-# Regex that matches BOTH on_processing_start and on_processing_complete
-# (as a contiguous block; the upstream defines them adjacently and we
-# replace the pair atomically). The pattern grabs everything from the
-# `async def on_processing_start` line through the end of the
-# on_processing_complete body (terminated by the dedent that introduces
-# the next `async def` or `def` at the same indent).
-TARGET_RE = re.compile(
-    r"    async def on_processing_start\(.*?\n"           # signature
-    r"(?:        .*\n|\n)*?"                              # body
-    r"    async def on_processing_complete\(.*?\n"        # signature
-    r"(?:        .*\n|\n)*?"                              # body
-    r"(?=    async def |    def )",                        # next method at the same indent
-    re.DOTALL,
-)
+def _find_target_block(lines: list[str]) -> tuple[int, int]:
+    """Locate the contiguous on_processing_start + on_processing_complete
+    method pair by line-scanning. Returns (start_idx, end_idx) as half-
+    open slice indices into `lines`. (-1, -1) if not found.
+
+    Line-by-line scanning avoids the catastrophic backtracking that a
+    nested-quantifier regex hits on this 5500-line file (the upstream
+    discord.py has dozens of `async def` at 4-space indent, and the
+    regex explores every alignment).
+    """
+    SIG_START = "    async def on_processing_start("
+    SIG_COMP = "    async def on_processing_complete("
+    METHOD_AT_4 = "    async def "
+    METHOD_AT_4_SYNC = "    def "
+    start_idx = -1
+    comp_idx = -1
+    for i, line in enumerate(lines):
+        if line.startswith(SIG_START):
+            start_idx = i
+            break
+    if start_idx < 0:
+        return (-1, -1)
+    # on_processing_complete must follow within ~50 lines for the
+    # adjacent-block assumption to hold.
+    for i in range(start_idx + 1,
+                   min(start_idx + 50, len(lines))):
+        if lines[i].startswith(SIG_COMP):
+            comp_idx = i
+            break
+    if comp_idx < 0:
+        return (-1, -1)
+    # End of on_processing_complete: the next line at the SAME
+    # 4-space class-method indent (either `    async def ` or
+    # `    def `).
+    end_idx = len(lines)  # fallback to EOF
+    for i in range(comp_idx + 1, len(lines)):
+        if (lines[i].startswith(METHOD_AT_4)
+                or lines[i].startswith(METHOD_AT_4_SYNC)):
+            end_idx = i
+            break
+    return (start_idx, end_idx)
 
 
 def main(path: str) -> int:
     p = pathlib.Path(path)
     if not p.is_file():
-        sys.stderr.write(f"discord-reactions-patch: file not found: {p}\n")
+        sys.stderr.write(
+            f"discord-reactions-patch: file not found: {p}\n")
         return 1
     src = p.read_text(encoding="utf-8")
     if MARKER in src:
-        sys.stdout.write(f"discord-reactions-patch: already applied (marker present)\n")
+        sys.stdout.write(
+            "discord-reactions-patch: already applied "
+            "(marker present)\n")
         return 0
-    if not TARGET_RE.search(src):
+    lines = src.splitlines(keepends=True)
+    start_idx, end_idx = _find_target_block(lines)
+    if start_idx < 0:
         sys.stderr.write(
-            "discord-reactions-patch: target block (on_processing_start + _complete pair) "
-            "not found. Upstream gateway/platforms/discord.py may have been refactored; "
-            "the patch needs an updated regex.\n"
-        )
+            "discord-reactions-patch: target block "
+            "(on_processing_start + _complete pair) not found. "
+            "Upstream gateway/platforms/discord.py may have been "
+            "refactored; the patch needs an updated locator.\n")
         return 2
-    new_src = TARGET_RE.sub(NEW_BLOCK, src, count=1)
+    new_lines = (
+        lines[:start_idx]
+        + [NEW_BLOCK]
+        + lines[end_idx:]
+    )
+    new_src = "".join(new_lines)
     if new_src == src:
-        sys.stderr.write("discord-reactions-patch: substitution produced no change\n")
+        sys.stderr.write(
+            "discord-reactions-patch: substitution produced "
+            "no change\n")
         return 3
     p.write_text(new_src, encoding="utf-8")
     sys.stdout.write(
-        f"discord-reactions-patch: applied (file grew "
-        f"{len(src)} -> {len(new_src)} chars)\n"
-    )
+        f"discord-reactions-patch: applied (file went "
+        f"{len(src)} -> {len(new_src)} chars; replaced "
+        f"{end_idx - start_idx} lines)\n")
     return 0
 
 
