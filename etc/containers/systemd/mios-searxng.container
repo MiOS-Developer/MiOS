@@ -71,9 +71,12 @@ Environment=GRANIAN_PORT=8888
 # expansion x multi-agent council/DAG). SearXNG is a Flask WSGI app, so its
 # request handlers run on granian BLOCKING threads. WORKERS x BLOCKING_THREADS
 # is the concurrent-request ceiling; keep it >= MIOS_WEB_CONCURRENCY x
-# MIOS_WEB_FANOUT (agent-pipe defaults 4 x 3 = 12). 2 x 8 = 16 gives headroom.
-# server.limiter stays false (settings.yml) so this self-querying burst is
-# never rate-limited as bot traffic.
+# MIOS_WEB_FANOUT (agent-pipe defaults 3 x 3 = 9, more under council/DAG
+# fan-out). WORKERS=1 (1 x 8 = 8) sits BELOW even the single-agent peak, so a
+# fan-out burst queued behind one worker and timed out ("Could not reach
+# SearXNG ... timed out" in hermes-agent, 2026-06-04). 2 x 8 = 16 covers the
+# peak with headroom. server.limiter stays false (settings.yml) so this
+# self-querying burst is never rate-limited as bot traffic.
 Environment=GRANIAN_WORKERS=2
 Environment=GRANIAN_BLOCKING_THREADS=8
 
