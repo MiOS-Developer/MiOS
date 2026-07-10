@@ -152,6 +152,8 @@ slots = [
     ("ai.chat_vision_model",    "MIOS_AGENT_PIPE_VISION_MODEL"),
     ("ai.api_key",              "MIOS_AI_KEY"),
     ("ai.system_prompt_file",   "MIOS_SYSTEM_PROMPT_FILE"),
+    ("ai.micro_model",          "MIOS_MICRO_MODEL"),
+    ("ai.micro_endpoint",       "MIOS_MICRO_ENDPOINT"),
     # WS-A5 tokenizer seam (mios_tokenize): backend selector + its SSOT params,
     # read by server.py to install the real token-counter (degrade-open to the
     # heuristic if the dep/asset is absent).
@@ -168,6 +170,9 @@ slots = [
     ("desktop.session",         "MIOS_DESKTOP_SESSION"),
     ("desktop.color_scheme",    "MIOS_COLOR_SCHEME"),
     ("desktop.flatpaks",        "MIOS_FLATPAKS"),
+    # branding
+    ("branding.living_wallpaper",      "MIOS_BRANDING_LIVING_WALLPAPER"),
+    ("branding.living_wallpaper_mode", "MIOS_BRANDING_LIVING_WALLPAPER_MODE"),
     # image
     ("image.ref",               "MIOS_IMAGE_REF"),
     ("image.branch",            "MIOS_BRANCH"),
@@ -227,13 +232,12 @@ slots = [
     ("ports.forge_ssh",                "MIOS_PORT_FORGE_SSH"),
     ("ports.cockpit",                  "MIOS_PORT_COCKPIT"),
     ("ports.cockpit_link",             "MIOS_PORT_COCKPIT_LINK"),
-    ("ports.ollama",                   "MIOS_PORT_OLLAMA"),
     ("ports.searxng",                  "MIOS_PORT_SEARXNG"),
     ("ports.crawl4ai",                 "MIOS_PORT_CRAWL4AI"),
     ("ports.firecrawl",                "MIOS_PORT_FIRECRAWL"),
     ("ports.hermes",                   "MIOS_PORT_HERMES"),
     ("ports.hermes_worker",            "MIOS_PORT_HERMES_WORKER"),
-    ("ports.hermes_workspace",         "MIOS_PORT_HERMES_WORKSPACE"),
+    ("ports.hermes_dashboard",         "MIOS_PORT_HERMES_DASHBOARD"),
     ("ports.open_webui",               "MIOS_PORT_OPEN_WEBUI"),
     ("ports.code_server",              "MIOS_PORT_CODE_SERVER"),
     ("ports.k3s_api",                  "MIOS_K3S_API_PORT"),
@@ -244,7 +248,6 @@ slots = [
     ("ports.llm_light",                "MIOS_PORT_LLM_LIGHT"),
     ("ports.cpu_node",                 "MIOS_PORT_CPU_NODE"),
     ("ports.agent_pipe",               "MIOS_PORT_AGENT_PIPE"),
-    ("ports.ollama_cpu",               "MIOS_PORT_OLLAMA_CPU"),
     ("ports.adguard_dns",              "MIOS_PORT_ADGUARD_DNS"),
     ("ports.adguard_ui",               "MIOS_PORT_ADGUARD_UI"),
     # opencode -> OpenAI /v1 gateway shim port ([ports].opencode_gateway).
@@ -259,6 +262,18 @@ slots = [
     ("ports.model_router",             "MIOS_PORT_MODEL_ROUTER"),
     ("ports.oscontrol",                "MIOS_PORT_OSCONTROL"),
     ("ports.mcp",                      "MIOS_PORT_MCP"),
+    # T-123: Wire endpoint env vars to SSOT keys.
+    ("hermes.endpoint",                "MIOS_HERMES_ENDPOINT"),
+    ("agents.hermes.endpoint",         "MIOS_HERMES_WORKER_ENDPOINT"),
+    ("a2a.discover_port",              "MIOS_A2A_DISCOVER_PORT"),
+    ("a2a.public_domain",              "MIOS_PUBLIC_DOMAIN"),
+    ("ai.micro_model",                 "MIOS_MICRO_MODEL"),
+    ("ai.micro_endpoint",              "MIOS_MICRO_ENDPOINT"),
+    # T-124: Wire model modalities and parameter type keywords to SSOT keys.
+    ("routing.model_modalities_embeddings", "MIOS_MODEL_MODALITIES_EMBEDDINGS"),
+    ("routing.model_modalities_image",      "MIOS_MODEL_MODALITIES_IMAGE"),
+    ("routing.integer_param_keywords",      "MIOS_INTEGER_PARAM_KEYWORDS"),
+    ("routing.boolean_param_keywords",      "MIOS_BOOLEAN_PARAM_KEYWORDS"),
     # ── opencode + shared agent-plane (HYBRID; keys live under [ai]) ──────
     # opencode is a first-class /v1 council peer via mios-opencode-gateway.
     # service. install_url/version pre-existed; the rest are the front-door
@@ -307,6 +322,7 @@ slots = [
     ("identity.shell",                 "MIOS_DEFAULT_SHELL"),
     ("identity.groups",                "MIOS_DEFAULT_GROUPS"),
     ("identity.default_password",      "MIOS_DEFAULT_PASSWORD"),
+    ("accounts.db_backed",             "MIOS_ACCOUNTS_DB_BACKED"),
     ("portal.public_host",             "MIOS_PUBLIC_HOST"),
     ("portal.require_login",           "MIOS_PORTAL_REQUIRE_LOGIN"),
     ("portal.user",                    "MIOS_PORTAL_USER"),
@@ -400,14 +416,10 @@ slots = [
     # [ports].firecrawl, [services.webtools].*) are RETAINED below.
     ("image.sidecars.hermes_version",  "MIOS_HERMES_VERSION"),
     ("image.sidecars.hermes",          "MIOS_HERMES_IMAGE"),
-    ("image.sidecars.hermes_workspace_version", "MIOS_HERMES_WORKSPACE_VERSION"),
-    ("image.sidecars.hermes_workspace","MIOS_HERMES_WORKSPACE_IMAGE"),
     ("image.sidecars.open_webui_version", "MIOS_OPEN_WEBUI_VERSION"),
     ("image.sidecars.open_webui",      "MIOS_OPEN_WEBUI_IMAGE"),
     ("image.sidecars.code_server_version", "MIOS_CODE_SERVER_VERSION"),
     ("image.sidecars.code_server",     "MIOS_CODE_SERVER_IMAGE"),
-    ("image.sidecars.ollama_version",  "MIOS_OLLAMA_VERSION"),
-    ("image.sidecars.ollama",          "MIOS_OLLAMA_IMAGE"),
     ("image.sidecars.guacamole_version","MIOS_GUACAMOLE_VERSION"),
     ("image.sidecars.guacamole",       "MIOS_GUACAMOLE_IMAGE"),
     ("image.sidecars.forge_runner_version","MIOS_FORGE_RUNNER_VERSION"),
@@ -452,14 +464,6 @@ slots = [
     ("services.agent_pipe.user",       "MIOS_AGENT_PIPE_USER"),
     ("services.agent_pipe.uid",        "MIOS_AGENT_PIPE_UID"),
     ("services.agent_pipe.gid",        "MIOS_AGENT_PIPE_GID"),
-    ("services.ollama_cpu.user",       "MIOS_OLLAMA_CPU_USER"),
-    ("services.ollama_cpu.uid",        "MIOS_OLLAMA_CPU_UID"),
-    ("services.ollama_cpu.gid",        "MIOS_OLLAMA_CPU_GID"),
-    # OOM/parallelism guard -> mios-ollama-cpu.container
-    ("services.ollama_cpu.num_parallel", "MIOS_OLLAMA_CPU_NUM_PARALLEL"),
-    ("services.ollama_cpu.max_loaded", "MIOS_OLLAMA_CPU_MAX_LOADED"),
-    ("services.ollama_cpu.mem_high",   "MIOS_OLLAMA_CPU_MEM_HIGH"),
-    ("services.ollama_cpu.mem_max",    "MIOS_OLLAMA_CPU_MEM_MAX"),
     # [services.webtools] -- consolidated web-tools container (firecrawl +
     # crawl4ai + camoufox). Renamed from [services.crawl4ai]; the
     # canonical env is now MIOS_WEBTOOLS_* + legacy MIOS_CRAWL4AI_* aliases are
@@ -481,8 +485,6 @@ slots = [
     ("services.adguard.user",          "MIOS_ADGUARD_USER"),
     ("services.adguard.uid",           "MIOS_ADGUARD_UID"),
     ("services.adguard.gid",           "MIOS_ADGUARD_GID"),
-    ("image.sidecars.ollama_cpu_version", "MIOS_OLLAMA_CPU_VERSION"),
-    ("image.sidecars.ollama_cpu",      "MIOS_OLLAMA_CPU_IMAGE"),
     # ── security (Phase B.3 -- Semantic Firewall allowlist) ──────────────
     ("security.allowlist_hosts",       "MIOS_SECURITY_ALLOWLIST_HOSTS"),
     ("security.firewall_high_privilege_verbs",
@@ -648,7 +650,7 @@ slots = [
     ("frontier.stream_to_reasoning", "MIOS_A2O_STREAM_REASONING"),
     ("frontier.stream_path",         "MIOS_A2O_STREAM_PATH"),
     # legacy/lightweight aliases (keep older mios.toml drafts working)
-    ("user.name",               "MIOS_USER"),
+    ("user.name",               "MIOS_USER_FULLNAME"),
     ("user.hostname",           "MIOS_HOSTNAME"),
     ("build.local_tag",         "MIOS_LOCAL_TAG"),
     ("ai.key",                  "MIOS_AI_KEY"),
