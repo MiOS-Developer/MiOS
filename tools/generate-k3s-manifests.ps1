@@ -1,4 +1,4 @@
-# AI-hint: Generate k3s/k8s manifests from live MiOS Podman containers (pods-as-SSOT)
+# AI-hint: Generate k3s/k8s manifests from live MiOS Podman containers (pods-as-SSOT, WS-7)
 # AI-related: usr/share/mios/k3s, usr/share/containers/systemd, usr/share/mios/mios.toml
 
 [CmdletBinding()]
@@ -21,10 +21,9 @@ if (-not (Test-Path $OutDir)) {
 
 Write-Host "🔍 [generate-k3s] Output directory: $OutDir"
 
-# Generate k3s manifest for mios-node if container exists or template
 $nodeYaml = Join-Path $OutDir "mios-node.yaml"
 $nodeManifestContent = @"
-# AI-hint: GENERATED k3s/k8s manifest for the MiOS mios-node pod (pods-as-SSOT).
+# AI-hint: GENERATED k3s/k8s manifest for the MiOS mios-node pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh or generate-k3s-manifests.ps1.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -32,18 +31,29 @@ metadata:
     app: mios-node
   name: mios-node
 spec:
+  hostNetwork: true
+  dnsPolicy: ClusterFirstWithHostNet
   containers:
   - name: mios-node
     image: ghcr.io/mios-dev/mios-node:latest
+    securityContext:
+      privileged: false
+      allowPrivilegeEscalation: false
+      capabilities:
+        add: ["NET_BIND_SERVICE", "NET_RAW"]
     env:
     - name: MIOS_NODE_ID
       value: "101"
     - name: MIOS_PORT
       value: "8650"
+    - name: MIOS_AI_ENDPOINT
+      value: "http://127.0.0.1:8640"
     ports:
     - containerPort: 8650
+      hostPort: 8650
       protocol: UDP
     - containerPort: 8650
+      hostPort: 8650
       protocol: TCP
     volumeMounts:
     - mountPath: /var/lib/mios
@@ -52,6 +62,7 @@ spec:
   - name: mios-state-vol
     hostPath:
       path: /var/lib/mios
+      type: DirectoryOrCreate
 "@
 
 Set-Content -Path $nodeYaml -Value $nodeManifestContent -Encoding UTF8
