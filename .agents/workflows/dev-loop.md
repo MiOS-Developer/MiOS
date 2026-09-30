@@ -1,45 +1,21 @@
 ---
-name: dev-loop
-description: MiOS Autonomous Development Loop for Antigravity CLI (AGY)
-author: MiOS Core Team
-tags: [dev-loop, autonomous, mios, rust, testing]
+description: Universal multi-harness engineering loop, git worktree orchestrator, and two-sided verification gate
+argument-hint: [objective]
 ---
 
-# MiOS Dev-Loop Workflow (AGY)
+# /dev-loop: Autonomous Multi-Turn Engineering Loop
 
-This workflow defines the autonomous dev-loop lifecycle when executed by Google Antigravity CLI (`agy`) or its subagents.
+You are acting as an L0 Orchestrator / L1 Supervisor executing the Dev Loop engineering lifecycle for the objective:
+`$ARGUMENTS`
 
-## Lifecycle Phases
+## Execution Protocol
 
-### 1. Definition of Done & Controls
-- Identify target task in `TASKS.jsonl` (the master list) or `.devloop/tasks.jsonl`.
-- Define the positive control (command that verifies expected behavior).
-- Define the negative control (command that fails when behavior is absent).
-- Record stopping conditions.
-
-### 2. Implementation Phase
-- Follow Linux FHS guidelines (`usr/` for static files, `etc/` for runtime overrides).
-- Favor Rust static binaries in `tools/native/` over shell/Python scripts.
-- Bind all agentic calls to `MIOS_AI_ENDPOINT` using strict OpenAI schemas.
-- Ensure secrets are stored/accessed via native Linux Keyring, never plaintext.
-
-### 3. Verification & Standing Gates
-Execute the mandatory gates:
-```bash
-python3 <test_file>
-python3 tools/ci-suites.py --check
-src/mios-rs/target/debug/mios-gate phase-registry --root /workspaces/MiOS
-src/mios-rs/target/debug/mios-gate ratchet-direction --root /workspaces/MiOS
-src/mios-rs/target/debug/mios-gate credential-literals --root /workspaces/MiOS
-src/mios-rs/target/debug/mios-gate version-literals-ssot --root /workspaces/MiOS
-src/mios-rs/target/debug/mios-gate signature-policy --root /workspaces/MiOS
-```
-
-### 4. Projection Synchronization & Artifacting
-```bash
-bash ./tools/sync-generated.sh
-git diff --exit-code
-```
-
-### 5. Completion Receipt
-Emit the `devloop_report` JSON object summarizing the task, tests, controls, and diff stats.
+1. **Upstream Truth-Finding:** Search canonical documentation before making architectural choices or API replacements.
+2. **Sync Project Plan & Contracts:** Review and update `TODO.md`, `ROADMAP.md`, `TASKS.md`, `AGENTS.md`, and `CLAUDE.md`.
+3. **Provision & Isolate:** Provision isolated worktrees under `.worktrees/<worker_id>`. Verify `.worktrees/` is in `.gitignore`.
+4. **Precision Implementation:** Apply minimal, root-cause edits. Write files atomically (`.tmp` -> `mv`). Verify edits are non-empty and well-formed (`wc -c > 0`, `bash -n`, `py_compile`). NEVER truncate files to 0 bytes.
+5. **Two-Sided Verification:** Positive control must pass; negative control must fail strictly for the expected reason. Eliminate skip-as-pass.
+6. **Phantom-Failure Triage:** Clean stale build caches and verify worktree `.git` file resolution before altering code.
+7. **Reconcile & Merge Gates:** Ensure clean working tree. Run pre-merge test gate. Merge with `--no-ff`. If conflict occurs, execute `git merge --abort` immediately.
+8. **Stage Explicitly & Reasoned Commits:** Stage explicit file paths (`git add <file>`). NEVER run `git add -A` or `git add .`.
+9. **Disambiguate High-Impact Forks:** Present 2-4 concrete trade-off options with blast radius estimates on blockers.
