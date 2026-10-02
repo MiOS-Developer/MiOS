@@ -19,7 +19,7 @@ import tempfile
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO_ROOT = os.path.normpath(os.path.join(_HERE, ".."))
+_REPO_ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
 
 
 def parse_service_section(file_path: str) -> dict[str, str]:
