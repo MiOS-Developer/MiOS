@@ -202,6 +202,19 @@ mod host_tmux {
             !rendered.contains("default-shell"),
             "bare shell names stay out of default-shell"
         );
+        // The Windows CRT strftime ends tmux on GNU's %-d (0xc0000409); the host config uses its %#d instead.
+        assert!(
+            rendered.contains("%a %#d %b"),
+            "the wide status keeps its date"
+        );
+        assert!(
+            !rendered.contains("%-"),
+            "no GNU-only strftime flag reaches tmux for Windows"
+        );
+        assert_eq!(
+            mios_service_core::launcher::windows_strftime("%a %-d %b 100%% -d %%-d %H:%M"),
+            "%a %#d %b 100%% -d %%-d %H:%M"
+        );
         assert!(
             rendered.is_ascii(),
             "unknown font must not emit private-use glyphs"

@@ -178,7 +178,30 @@ pub fn host_tmux_config_with_font(config: &Value, font_verified: bool) -> Result
     let shell = tmux_quoted(&shell);
     // Theme and keys come from the same engines as the Linux image and runtime.
     // Terminal history wins over the cross-client keyboard history preference.
-    Ok(format!("# Generated from layered MiOS SSOT by native Rust.\n{}\n{}\nset -g history-limit {rows}\n{shell_line}set -g default-command \"{shell}\"\nset -g automatic-rename on\nset -g automatic-rename-format \"#{{b:pane_current_command}}\"\n", engine.generate_config()?, keys))
+    let theme = windows_strftime(&engine.generate_config()?);
+    Ok(format!("# Generated from layered MiOS SSOT by native Rust.\n{theme}\n{}\nset -g history-limit {rows}\n{shell_line}set -g default-command \"{shell}\"\nset -g automatic-rename on\nset -g automatic-rename-format \"#{{b:pane_current_command}}\"\n", windows_strftime(keys)))
+}
+
+/// Rewrite GNU strftime's no-padding flag for the Windows C runtime. tmux expands status formats with the host
+/// strftime, and the Windows CRT treats `%-d` as an invalid parameter and ends the server (0xc0000409) whenever a
+/// client at least as wide as the wide status variant draws it; its equivalent flag is `%#d`. `%%` stays literal.
+pub fn windows_strftime(config: &str) -> String {
+    let mut out = String::with_capacity(config.len());
+    let mut chars = config.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '%' {
+            match chars.peek() {
+                Some('%') => out.push(chars.next().unwrap_or('%')),
+                Some('-') => {
+                    chars.next();
+                    out.push('#');
+                }
+                _ => (),
+            }
+        }
+    }
+    out
 }
 
 /// Escape a value for a tmux double-quoted word.
