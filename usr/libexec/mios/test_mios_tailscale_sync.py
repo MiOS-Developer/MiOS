@@ -966,13 +966,14 @@ enabled = true
 host_tags = ["tag:mios-blade"]
 clients = ["autogroup:member"]
 tag_owners = ["autogroup:admin"]
+host_access = ["*"]
 drain_s = {drain_s}
 """ + services
 
 
-_S_FORGE = '[tailscale.services.forge]\nenabled = true\nroutes = ["forge_http", "forge_ssh"]\n'
-_S_LLM = '[tailscale.services.llm-light]\nenabled = true\nroutes = ["llm_light"]\n'
-_S_OWUI = '[tailscale.services.open-webui]\nenabled = true\nroutes = ["open_webui"]\n'
+_S_FORGE = '[tailscale.services.forge]\nenabled = true\nroutes = ["forge_http", "forge_ssh"]\ndata = "per-host"\n'
+_S_LLM = '[tailscale.services.llm-light]\nenabled = true\nroutes = ["llm_light"]\ndata = "stateless"\n'
+_S_OWUI = '[tailscale.services.open-webui]\nenabled = true\nroutes = ["open_webui"]\ndata = "per-host"\n'
 
 
 class TestTailscaleServices(unittest.TestCase):
@@ -1166,10 +1167,19 @@ class TestTailscaleServices(unittest.TestCase):
         mod = load_sync(_SCRIPT)
         import tomllib
         base = tomllib.loads(_svc_toml(self.d, 8400, ""))
-        for bad, why in (('[tailscale.services.Bad_Name]\nenabled = true\nroutes = ["llm_light"]\n', "DNS label"),
-                         ('[tailscale.services.x]\nenabled = true\nroutes = ["nope"]\n', "no such route"),
-                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\nhosts = ["*"]\n', "hosts"),
-                         ('[tailscale.services.x]\nenabled = true\nroutes = []\n', "routes")):
+        ok = 'data = "stateless"\n'
+        for bad, why in (('[tailscale.services.Bad_Name]\nenabled = true\nroutes = ["llm_light"]\n' + ok, "DNS label"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["nope"]\n' + ok, "no such route"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\nhosts = ["*"]\n' + ok, "hosts"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = []\n' + ok, "routes"),
+                         # the failover choice for its state is explicit, and a pin names one host
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\n', "data must say"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "shared"\n',
+                          "data must say"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "pinned"\n',
+                          "exactly one host"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "pinned"\n'
+                          'hosts = ["host:a", "host:b"]\n', "exactly one host")):
             data = tomllib.loads(_svc_toml(self.d, 8400, bad))
             services, errors, _settings = mod.render_services(data)
             self.assertEqual(services, [], bad)
@@ -1203,11 +1213,62 @@ class TestTailscaleServices(unittest.TestCase):
         self.assertEqual(by["svc:forge"], {"src": ["autogroup:member", "tag:mios-blade"], "dst": ["svc:forge"],
                                            "ip": ["443", "8400"]})
         self.assertEqual(by["svc:llm-light"]["ip"], ["443"])
-        defs = {d["name"]: d["ports"] for d in pol["serviceDefinitions"]}
-        self.assertEqual(defs, {"svc:forge": ["tcp:443", "tcp:8400"], "svc:llm-light": ["tcp:443"]})
+        defs = {d["name"]: (d["ports"], d["data"]) for d in pol["serviceDefinitions"]}
+        self.assertEqual(defs, {"svc:forge": (["tcp:443", "tcp:8400"], "per-host"),
+                                "svc:llm-light": (["tcp:443"], "stateless")})
+        # Tagging a node takes it out of "a member's own device": host_access keeps that access.
+        self.assertEqual(by["tag:mios-blade"], {"src": ["autogroup:member"], "dst": ["tag:mios-blade", "tag:mios-gpu"],
+                                                "ip": ["*"]})
         bad = tomllib.loads(_svc_toml(self.d, 8400, _S_LLM + 'hosts = ["*"]\n'))
         with self.assertRaises(ValueError):
             mod.render_policy(bad)
+
+    def test_vendor_catalogue_covers_the_user_facing_ports_and_never_loopback_plumbing(self):
+        """The shipped catalogue renders whole: every [tailscale.services.*] entry, switched on,
+        resolves its routes to [ports] keys with an explicit data choice, the policy renders, and
+        no [ports] key documented LOOPBACK only (other than one its comment routes to the tailnet)
+        is ever a service's upstream -- a loopback bind is that service's access control."""
+        mod = load_sync(_SCRIPT)
+        import tomllib
+        toml_path = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+        with open(toml_path, "rb") as f:
+            data = tomllib.load(f)
+        ts = data["tailscale"]
+        declared = sorted(k for k, v in ts["services"].items() if isinstance(v, dict))
+        forced = {k: ({**v, "enabled": True} if isinstance(v, dict) else v) for k, v in ts["services"].items()}
+        services, errors, settings = mod.render_services(
+            {**data, "tailscale": {**ts, "services": {**forced, "enabled": True}}})
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(s["key"] for s in services), declared)
+        self.assertTrue(all(s["data"] in mod.SERVICE_DATA for s in services))
+        self.assertTrue(all(s["hosts"] == settings["host_tags"] for s in services),
+                        "a vendor service is pinned to fewer than every MiOS Blade and node")
+        self.assertTrue(mod.render_policy(data)["serviceDefinitions"])
+        loopback_only = set()
+        with open(toml_path, encoding="utf-8") as f:
+            in_ports = False
+            for line in f:
+                if line.startswith("["):
+                    in_ports = line.strip() == "[ports]"
+                    continue
+                if in_ports and "=" in line and "LOOPBACK only" in line and "tailnet via" not in line:
+                    loopback_only.add(line.split("=", 1)[0].strip())
+        self.assertIn("mcp", loopback_only, "the LOOPBACK-only scan no longer sees [ports]")
+        routes = ts["serve"]["routes"]
+        published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
+        self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
+        for key in ("open_webui", "forge_http", "llm_light", "agent_pipe", "cockpit", "code_server", "searxng"):
+            self.assertIn(key, published, f"[ports].{key} has no named service")
+
+    def test_a_forbidden_answer_counts_as_a_login(self):
+        from unittest import mock
+        mod = load_sync(_SCRIPT)
+        with mock.patch("http.client.HTTPConnection") as connect:
+            resp = connect.return_value.getresponse.return_value
+            resp.getheader.return_value = ""
+            for status, want in ((401, "login"), (403, "login"), (200, "open"), (405, "open"), (503, "down")):
+                resp.status = status
+                self.assertEqual(mod._probe("http://127.0.0.1:8050/control/status"), want, status)
 
 
 # ---------------------------------------------------------------- the read-only agent share

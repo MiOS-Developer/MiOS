@@ -472,6 +472,12 @@ _SVC_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _TAG = re.compile(r"^tag:[A-Za-z][A-Za-z0-9-]*$")
 _SELECTOR = re.compile(rf"^(?:tag:[A-Za-z][A-Za-z0-9-]*|host:{_DNS_LABEL})$")
 _GRANT_SRC = re.compile(r"^(?:autogroup:[a-z-]+|tag:[A-Za-z][A-Za-z0-9-]*|group:[A-Za-z0-9._-]+|\*)$")
+_GRANT_PORT = re.compile(r"^(?:\*|[0-9]{1,5}(?:-[0-9]{1,5})?)$")
+# [tailscale.services.<label>].data: how a service's state behaves when several hosts serve
+# it. stateless = any host is interchangeable; replicated = its hosts share one replicated
+# backend (Ceph, etcd); per-host = each host serves its own copy, so a client that fails
+# over lands on another host's data; pinned = exactly one host (`hosts = ["host:<node>"]`).
+SERVICE_DATA = ("stateless", "replicated", "per-host", "pinned")
 SVC_KEY_SEP = "|"
 DRAIN_MARK = "#drained"
 SERVICE_HOST_CAP = "service-host"                 # Self.CapMap: the services control approved here
@@ -666,7 +672,7 @@ def serve_cmd(ts_bin: str, action: str, r: dict) -> list[str]:
 
 
 def _probe(url: str) -> str:
-    """An anonymous GET of url: 'login' (401, or a redirect to a login page), 'down' (no
+    """An anonymous GET of url: 'login' (401, 403, or a redirect to a login page), 'down' (no
     answer, or a 5xx while it starts) or 'open' (anything else served without a login).
     A ws:// url is an anonymous websocket handshake (HTTP middleware never sees one): 'open'
     when the server switches protocols, 'login' when it refuses the upgrade. A malformed
@@ -701,7 +707,8 @@ def _probe(url: str) -> str:
         return "down"
     if ws:
         return "open" if resp.status == 101 else "login"
-    if resp.status == 401 or (resp.status in (301, 302, 303, 307, 308) and "login" in loc.lower()):
+    # 401, 403 (the upstream refused the anonymous request) or a redirect to a login page.
+    if resp.status in (401, 403) or (resp.status in (301, 302, 303, 307, 308) and "login" in loc.lower()):
         return "login"
     return "open"
 
@@ -894,7 +901,7 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     ts = data.get("tailscale") or {}
     svcs = ts.get("services") or {}
     if not isinstance(svcs, dict) or not svcs:
-        return [], [], {"drain_s": 0, "host_tags": [], "clients": [], "tag_owners": []}
+        return [], [], {"drain_s": 0, "host_tags": [], "clients": [], "tag_owners": [], "host_access": []}
     errors = []
     try:
         drain_s = int(svcs.get("drain_s"))
@@ -903,7 +910,8 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     except (TypeError, ValueError):
         return [], ["*: [tailscale.services].drain_s must be a whole number of seconds >= 0"], None
     lists = {}
-    for key, rx in (("host_tags", _TAG), ("clients", _GRANT_SRC), ("tag_owners", _GRANT_SRC)):
+    for key, rx in (("host_tags", _TAG), ("clients", _GRANT_SRC), ("tag_owners", _GRANT_SRC),
+                    ("host_access", _GRANT_PORT)):
         v = svcs.get(key)
         if not (isinstance(v, list) and all(isinstance(x, str) and rx.match(x) for x in v)):
             return [], [f"*: [tailscale.services].{key} must be a list matching {rx.pattern}"], None
@@ -933,6 +941,13 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
         if not (isinstance(clients, list) and all(isinstance(c, str) and _GRANT_SRC.match(c) for c in clients)):
             errors.append(f"{svc}: clients must be a list of autogroup:/tag:/group: sources")
             continue
+        data_kind = s.get("data")
+        if data_kind not in SERVICE_DATA:
+            errors.append(f"{svc}: data must say how its state behaves across hosts: {' | '.join(SERVICE_DATA)}")
+            continue
+        if data_kind == "pinned" and not (len(hosts) == 1 and hosts[0].startswith("host:")):
+            errors.append(f'{svc}: a pinned service has exactly one host -- hosts = ["host:<node>"]')
+            continue
         names = s.get("routes")
         if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names)
                 and len(set(names)) == len(names)):
@@ -952,7 +967,7 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
             errors.append(f"{svc}: {bad}")
             continue
         out.append({"key": str(label), "svc": svc, "hosts": list(hosts), "clients": list(clients),
-                    "endpoints": eps})
+                    "data": data_kind, "endpoints": eps})
     return out, errors, settings
 
 
@@ -1213,6 +1228,7 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
     now = time.time()
     drift = False
     published: dict = {}                 # svc -> endpoint names live and ours once this plan has run
+    noted: set = set()                   # per-host services already named this run
     for action, svc, ep in plan_services(desired, live, foreign, owned, advertised, now, settings["drain_s"]):
         k = _rkey(ep["proto"], ep["port"], ep["path"]) if ep else ""
         label = f"{svc} ({ep['proto']}:{ep['port']}{ep['path']})" if ep else svc
@@ -1237,6 +1253,12 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
         _log(f"services: {action} {label}")
         if action in ("add", "replace", "adopt"):
             published.setdefault(svc, set()).add(ep["name"])     # what the plan would publish
+            kind = next((s["data"] for s in desired if s["svc"] == svc), "")
+            if kind == "per-host" and svc not in noted:
+                noted.add(svc)
+                _log(f'services: {svc} is data = "per-host": this host serves its own copy, so a client that '
+                     f'fails over lands on another host\'s data -- set data = "replicated" once its data '
+                     f'replicates, or "pinned" with one host:<node>')
         if check or dry_run:
             if dry_run and action not in ("adopt", "forget"):
                 print(" ".join(svc_cmd(ts_bin, action, svc, ep)))
@@ -1303,8 +1325,12 @@ def render_policy(data: dict) -> dict:
         # service definition names its endpoints by transport, and TCP is the only one.
         grants.append({"src": sorted(set(s["clients"]) | set(host_tags)), "dst": [s["svc"]],
                        "ip": [str(n) for n in nums]})
-        defs.append({"name": s["svc"], "ports": [f"tcp:{n}" for n in nums],
+        defs.append({"name": s["svc"], "ports": [f"tcp:{n}" for n in nums], "data": s["data"],
                      "comment": "endpoints: " + ", ".join(ep["name"] for ep in s["endpoints"])})
+    if settings["host_access"]:
+        # Tagging a node makes it no longer a member's own device, so the access a member had to
+        # it (SSH, consoles, the services by node name) needs a grant of its own.
+        grants.append({"src": sorted(settings["clients"]), "dst": tags, "ip": list(settings["host_access"])})
     return {"tagOwners": {t: list(settings["tag_owners"]) for t in tags},
             "autoApprovers": {"services": approvers}, "grants": grants, "serviceDefinitions": defs}
 
