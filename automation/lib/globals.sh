@@ -3595,6 +3595,7 @@ _mios_input MIOS_VERSIONS_K3S MIOS_VERSION_K3S || { return 1 2>/dev/null || exit
 : "${MIOS_KEYBINDINGS_TMUX_FLOAT_SINGLE_PANE_MESSAGE:=Only one pane here: prefix * opens a new floating pane}"
 [ -n "${MIOS_KEYBINDINGS_TMUX_FLOAT_TOGGLE_KEY+x}" ] || MIOS_KEYBINDINGS_TMUX_FLOAT_TOGGLE_KEY='`'
 : "${MIOS_KEYBINDINGS_TMUX_FLOAT_TOGGLE_NOTE:=Show or hide the float shell}"
+: "${MIOS_KEYBINDINGS_TMUX_FLOAT_VERSION_MESSAGE:=Floating panes need a newer tmux: prefix ? lists every key}"
 : "${MIOS_KEYBINDINGS_TMUX_LAUNCHER_COLUMN_GAP:=4}"
 : "${MIOS_KEYBINDINGS_TMUX_LAUNCHER_CONFIRM_CLOSE:=Close it?}"
 : "${MIOS_KEYBINDINGS_TMUX_LAUNCHER_DESKTOP_TERMINAL:=alacritty,-e,env,-u,TMUX,-u,TMUX_PANE,-u,TMUX_TMPDIR,/usr/libexec/mios/mios-terminal}"
