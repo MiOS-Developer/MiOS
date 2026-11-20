@@ -194,7 +194,14 @@ mod host_tmux {
         assert!(rendered.contains("mios.cmd agents --watch"));
         assert!(!rendered.contains("/usr/libexec/"));
         assert!(rendered.contains("set -g history-limit 9000"));
-        assert!(rendered.contains("set -g default-shell \"cmd.exe\""));
+        // tmux for Windows refuses a bare default-shell ("not a suitable shell: cmd.exe"): only default-command
+        // names the SSOT shell, and tmux keeps its own %ComSpec% default-shell.
+        assert_eq!(config["terminal"]["windows"]["shell"], json!("cmd.exe"));
+        assert!(rendered.contains("set -g default-command \"cmd.exe\""));
+        assert!(
+            !rendered.contains("default-shell"),
+            "bare shell names stay out of default-shell"
+        );
         assert!(
             rendered.is_ascii(),
             "unknown font must not emit private-use glyphs"
@@ -222,10 +229,15 @@ mod host_tmux {
             "set -g status-interval 7",
             "set -g mouse off",
             "set -g history-limit 1234",
-            r"C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            r#"set -g default-shell "C:\\Program Files\\PowerShell\\7\\pwsh.exe""#,
+            r#"set -g default-command "C:\\Program Files\\PowerShell\\7\\pwsh.exe""#,
         ] {
             assert!(rendered.contains(expected), "missing override: {expected}");
         }
+        // A forward-slash path stops tmux for Windows when it starts a session, so default-shell gets backslashes.
+        config["terminal"]["windows"]["shell"] = json!("C:/Windows/System32/cmd.exe");
+        let rendered = host_tmux_config_with_font(&config, false).unwrap();
+        assert!(rendered.contains(r#"set -g default-shell "C:\\Windows\\System32\\cmd.exe""#));
         config["terminal"]["windows"]["glyph_mode"] = json!("nerd");
         config["theme"]["tmux"]["glyph_mode"] = json!("nerd");
         assert!(host_tmux_config_with_font(&config, true)

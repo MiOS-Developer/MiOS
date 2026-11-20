@@ -454,7 +454,34 @@ struct Bind {
     command: String,
     note: String,
     repeat: bool,
-    gate: Option<String>,
+    gate: Option<Gate>,
+}
+
+/// A minimum tmux version for a bind's command, and what a client below it is told instead.
+struct Gate {
+    version: String,
+    message: String,
+}
+
+/// tmux's own version test: the format is true on a server at or above `version`.
+fn version_at_least(version: &str) -> String {
+    format!("#{{>=:#{{version}},{version}}}")
+}
+
+/// The command a menu row or menu key table runs for a bind. The bind itself is emitted under `%if`, but rows are
+/// rendered inside one display-menu alias per menu and the key tables beside it, where `%if` cannot reach, so a
+/// gated command is checked when it runs: below the gate, tmux shows the gate's message instead of rejecting the
+/// row's line at load ("unknown command") or failing when the row is picked.
+fn menu_row_command(bind: &Bind) -> String {
+    match &bind.gate {
+        Some(gate) => format!(
+            "if-shell -F {} {} {}",
+            quote(&version_at_least(&gate.version)),
+            quote(&bind.command),
+            quote(&format!("display-message {}", quote(&gate.message)))
+        ),
+        None => bind.command.clone(),
+    }
 }
 
 fn with_label(item: &Item) -> String {
@@ -1015,6 +1042,7 @@ pub(crate) fn render_tmux_keys(
                 "[keybindings.tmux.float].min_version {version:?} must look like 3.7"
             )));
         }
+        let version_message = req_text(f, fsec, "version_message")?;
         let shell = helper(
             "--float shell --client #{q:client_name} --console #{?#{E:@mios-console-client},1,0}",
         );
@@ -1044,7 +1072,10 @@ pub(crate) fn render_tmux_keys(
             },
             note: req_text(f, fsec, "new_note")?,
             repeat: false,
-            gate: Some(version),
+            gate: Some(Gate {
+                version,
+                message: version_message,
+            }),
         });
         if linux {
             binds.push(Bind {
@@ -1075,7 +1106,7 @@ pub(crate) fn render_tmux_keys(
     }
     let commands: BTreeMap<String, String> = binds
         .iter()
-        .map(|b| (b.key.clone(), b.command.clone()))
+        .map(|b| (b.key.clone(), menu_row_command(b)))
         .collect();
 
     out += &format!("set -g @mios-managed-pane '{MANAGED_PANE}'\n");
@@ -1386,8 +1417,8 @@ pub(crate) fn render_tmux_keys(
     }
 
     for b in &binds {
-        if let Some(v) = &b.gate {
-            out += &format!("%if \"#{{>=:#{{version}},{v}}}\"\n");
+        if let Some(gate) = &b.gate {
+            out += &format!("%if {}\n", quote(&version_at_least(&gate.version)));
         }
         let repeat = if b.repeat { " -r" } else { "" };
         out += &format!(
@@ -2074,6 +2105,43 @@ mod tests {
                 "{line}"
             );
         }
+        let mut d = ssot();
+        for b in d["keybindings"]["tmux"]["bindings"].as_array_mut().unwrap() {
+            if let Some(w) = b.get("command_windows").cloned() {
+                b["command"] = w;
+            }
+        }
+        for a in d["keybindings"]["actions"].as_array_mut().unwrap() {
+            a["tmux_command"] = a["tmux_command_windows"].clone();
+        }
+        // tmux for Windows (3.6) rejects any config line naming new-pane at load, so outside the gated bind every
+        // menu row and menu key table checks the version when it runs and otherwise shows the SSOT message.
+        let win = render_for(&d, "windows");
+        let mut gated = false;
+        for line in win.lines() {
+            match line {
+                l if l.starts_with("%if ") => gated = true,
+                "%endif" => gated = false,
+                l if !gated && l.contains("new-pane") => assert!(
+                    l.contains("if-shell -F") && l.contains("#{>=:#{version},3.7}"),
+                    "new-pane outside a version check: {l}"
+                ),
+                _ => (),
+            }
+        }
+        let row = win
+            .lines()
+            .find(|l| l.contains(" -T mios-menu-root '*' "))
+            .expect("the root menu keeps its floating-pane row");
+        let message = d["keybindings"]["tmux"]["float"]["version_message"]
+            .as_str()
+            .unwrap();
+        assert!(
+            row.contains(
+                "if-shell -F \"#{>=:#{version},3.7}\" \"new-pane -c '#{pane_current_path}'"
+            ) && row.contains(message),
+            "{row}"
+        );
         let mut d = ssot();
         d["keybindings"]["tmux"]["float"]["enabled"] = false.into();
         let off = render(&d).unwrap();

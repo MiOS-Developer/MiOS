@@ -172,10 +172,31 @@ pub fn host_tmux_config_with_font(config: &Value, font_verified: bool) -> Result
     let keys = keys
         .get("usr/share/mios/tmux/mios-keys.tmux.conf")
         .ok_or("Native keybindings projection omitted tmux")?;
-    let shell = shell.replace('\\', "\\\\").replace('"', "\\\"");
+    let shell_line = host_default_shell(&shell)
+        .map(|path| format!("set -g default-shell \"{}\"\n", tmux_quoted(&path)))
+        .unwrap_or_default();
+    let shell = tmux_quoted(&shell);
     // Theme and keys come from the same engines as the Linux image and runtime.
     // Terminal history wins over the cross-client keyboard history preference.
-    Ok(format!("# Generated from layered MiOS SSOT by native Rust.\n{}\n{}\nset -g history-limit {rows}\nset -g default-shell \"{shell}\"\nset -g default-command \"{shell}\"\nset -g automatic-rename on\nset -g automatic-rename-format \"#{{b:pane_current_command}}\"\n", engine.generate_config()?, keys))
+    Ok(format!("# Generated from layered MiOS SSOT by native Rust.\n{}\n{}\nset -g history-limit {rows}\n{shell_line}set -g default-command \"{shell}\"\nset -g automatic-rename on\nset -g automatic-rename-format \"#{{b:pane_current_command}}\"\n", engine.generate_config()?, keys))
+}
+
+/// Escape a value for a tmux double-quoted word.
+fn tmux_quoted(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The host tmux's default-shell, when the SSOT shell can be one. tmux for Windows accepts only an absolute drive
+/// path with backslashes: a bare name such as cmd.exe is refused at load ("not a suitable shell"), and a
+/// forward-slash path stops the server when it starts a session. Without the option tmux keeps its own default
+/// (%ComSpec%) for run-shell and if-shell, and default-command still opens every pane in the SSOT shell.
+pub fn host_default_shell(shell: &str) -> Option<String> {
+    let bytes = shell.as_bytes();
+    let drive_path = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    drive_path.then(|| shell.replace('/', "\\"))
 }
 
 /// COLORREF values in Windows Console's BGR-indexed ANSI order. Named default
