@@ -3216,6 +3216,19 @@
         <label for="f-ts-code">code-server IDE</label>
         <input type="text" id="f-ts-code" data-key="tailscale.serve.routes.code_server.enabled" data-type="bool" placeholder="false">
       </fieldset>
+      <fieldset>
+        <legend>Tailscale Services -- named tailnet services (svc:&lt;name&gt; at &lt;name&gt;.&lt;tailnet&gt;.ts.net)</legend>
+        <label for="f-ts-svc">enabled (master toggle; every tagged MiOS node that hosts a service advertises it -- placement, failover and the policy it needs: mios-tailscale-sync --policy)</label>
+        <input type="text" id="f-ts-svc" data-key="tailscale.services.enabled" data-type="bool" placeholder="false">
+        <label for="f-ts-svc-portal">portal (Portal + agent share)</label>
+        <input type="text" id="f-ts-svc-portal" data-key="tailscale.services.portal.enabled" data-type="bool" placeholder="false">
+        <label for="f-ts-svc-forge">forge (Forgejo web + git+ssh; ROOT_URL follows the service name)</label>
+        <input type="text" id="f-ts-svc-forge" data-key="tailscale.services.forge.enabled" data-type="bool" placeholder="false">
+        <label for="f-ts-svc-owui">open-webui</label>
+        <input type="text" id="f-ts-svc-owui" data-key="tailscale.services.open-webui.enabled" data-type="bool" placeholder="false">
+        <label for="f-ts-svc-llm">llm-light (OpenAI-compatible /v1 of the primary lane; the tailnet grant is its gate)</label>
+        <input type="text" id="f-ts-svc-llm" data-key="tailscale.services.llm-light.enabled" data-type="bool" placeholder="false">
+      </fieldset>
     </div>
   </div>
 </details>

@@ -30,17 +30,28 @@
          https://login.tailscale.com/admin/dns
     3. Clients reaching the URLs need MagicDNS on (same tailnet).
 
+  TAILSCALE SERVICES (svc:<name>)
+  ------------------------------
+    The tailnet-wide named services of mios.toml [tailscale.services] (forge, open-webui,
+    llm-light, portal ...: each its own <name>.<tailnet>.ts.net) are advertised by
+    mios-tailscale-sync on every tagged MiOS node that hosts them -- never by this script.
+    `tailscale serve reset` would drop them too, so a reset here saves this node's service
+    config first (`serve get-config --all`) and restores it after (`serve set-config --all`);
+    -Off keeps them unless -IncludeServices is given.
+
   USAGE
     pwsh -File mios-tailscale-serve.ps1               # reset + (re)serve all live services
     pwsh -File mios-tailscale-serve.ps1 -DryRun       # show what it WOULD do, change nothing
     pwsh -File mios-tailscale-serve.ps1 -Method https # use --https instead of --tls-terminated-tcp
-    pwsh -File mios-tailscale-serve.ps1 -Off          # tear down (tailscale serve reset)
+    pwsh -File mios-tailscale-serve.ps1 -Off          # tear down node routes (tailscale serve reset; svc: kept)
+    pwsh -File mios-tailscale-serve.ps1 -Off -IncludeServices  # tear down everything, svc: included
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('tcp','https')] [string] $Method = 'tcp',
     [switch] $DryRun,
-    [switch] $Off
+    [switch] $Off,
+    [switch] $IncludeServices
 )
 
 $ts = "C:\Program Files\Tailscale\tailscale.exe"
@@ -157,9 +168,55 @@ if ($state -match 'Tailscale is stopped|NoState|Logged out') {
     return
 }
 
+# `serve reset` clears the node's routes AND every Tailscale Service it hosts. The services
+# belong to mios-tailscale-sync ([tailscale.services]), so they are saved before a reset and
+# restored after it. No saved copy, no reset: dropping them would cut every client of a
+# service this node hosts.
+function Get-HostedServiceNames {
+    try {
+        $svc = (& $ts serve status --json 2>$null | ConvertFrom-Json).Services
+        if ($svc) { return @($svc.PSObject.Properties.Name) }
+    } catch {}
+    return @()
+}
+function Save-HostedServiceConfig {
+    $names = Get-HostedServiceNames
+    if (-not $names) { return $null }
+    $file = Join-Path ([IO.Path]::GetTempPath()) ("mios-ts-services-{0}.json" -f [guid]::NewGuid())
+    & $ts serve get-config --all $file 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $file)) {
+        $why = "this node hosts Tailscale Services ({0}) but 'tailscale serve get-config --all' failed -- " +
+               "refusing to reset, which would drop them"
+        throw ($why -f ($names -join ', '))
+    }
+    Write-Host ("  keep   {0} across the reset" -f ($names -join ', ')) -ForegroundColor DarkGray
+    return $file
+}
+function Restore-HostedServiceConfig([string]$file) {
+    if (-not $file) { return }
+    $o = (& $ts serve set-config --all $file 2>&1) -join ' '
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ("  FAIL   restoring Tailscale Services from {0} -> {1}" -f $file, $o) -ForegroundColor Red
+        Write-Host ("         re-apply by hand: tailscale serve set-config --all {0}" -f $file) -ForegroundColor DarkYellow
+        return
+    }
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+}
+
 if ($Off) {
-    Write-Host "Tearing down all serve config (tailscale serve reset)..."
-    if (-not $DryRun) { & $ts serve reset }
+    if ($IncludeServices) {
+        Write-Host "Tearing down all serve config, Tailscale Services included (tailscale serve reset)..."
+        if (-not $DryRun) { & $ts serve reset }
+        return
+    }
+    $hosted = Get-HostedServiceNames
+    Write-Host ("Tearing down the node's serve routes (tailscale serve reset){0}..." -f
+                $(if ($hosted) { "; keeping " + ($hosted -join ', ') } else { '' }))
+    if (-not $DryRun) {
+        $saved = Save-HostedServiceConfig
+        & $ts serve reset
+        Restore-HostedServiceConfig $saved
+    }
     return
 }
 
@@ -168,7 +225,16 @@ try { $dns = ((& $ts status --json 2>$null | ConvertFrom-Json).Self.DNSName).Tri
 if (-not $dns) { $dns = '<your-node>.<tailnet>.ts.net' }
 
 Write-Host "Idempotent rebuild: resetting existing serve config..." -ForegroundColor Cyan
-if (-not $DryRun) { & $ts serve reset 2>&1 | Out-Null }
+if (-not $DryRun) {
+    $savedServices = Save-HostedServiceConfig
+    & $ts serve reset 2>&1 | Out-Null
+    Restore-HostedServiceConfig $savedServices
+} else {
+    $hosted = Get-HostedServiceNames
+    if ($hosted) {
+        Write-Host ("  WOULD  keep {0} across the reset (get-config / set-config --all)" -f ($hosted -join ', ')) -ForegroundColor Yellow
+    }
+}
 
 $served = @()
 if ($null -ne $searxngPort) {

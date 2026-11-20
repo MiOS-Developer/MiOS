@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies it owns and serves the read-only agent share (--share-serve).
-# AI-related: /usr/share/mios/mios.toml, /etc/mios/mios.toml, tailscaled.service, mios-headscale, mios-tailscale-sync.timer, test_mios_tailscale_sync.py
-# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, sync_serve, share_serve
+# AI-hint: Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies and the [tailscale.services.*] svc: named services it owns (advertise / drain / clear for failover across every matching host), prints the tailnet policy they need (--policy) and serves the read-only agent share (--share-serve).
+# AI-related: /usr/share/mios/mios.toml, /etc/mios/mios.toml, tailscaled.service, mios-headscale, mios-tailscale-sync.timer, test_mios_tailscale_sync.py, usr/share/mios/windows/mios-tailscale-serve.ps1
+# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, plan_services, svc_cmd, gate_service, sync_services, render_policy, sync_serve, share_serve
 """'MiOS' Tailscale mesh client synchronization daemon/helper.
 
 Derives Tailscale connection settings from layered mios.toml SSOT:
@@ -58,6 +58,24 @@ host that still sets the retired [ttyd].tailnet_expose = true keeps it unowned.
 A forge_http route this sync actually serves renders the Forgejo ROOT_URL/DOMAIN
 drop-in under Quadlet's runtime dir from a validated DNS name (retired otherwise). --check prints the serve plan
 and exits 1 when anything differs.
+
+[tailscale.services] (enabled) publishes Tailscale Services: [tailscale.services.<label>]
+is svc:<label>, its own TailVIP and MagicDNS name <label>.<tailnet>, carrying the
+[tailscale.serve.routes.*] definitions its `routes` name (their proto, upstream, path and
+login rules; https endpoints on [ports].tailnet_https, tcp on the upstream's port). Any
+node its `hosts` selectors match (tag:<role> or host:<node>; default host_tags) hosts it
+with `tailscale serve --service=svc:<label>` -- so several Blades can advertise one service
+and the tailnet routes to the ones up. Tailscale requires a tagged host. Every run probes
+each endpoint: a service whose upstream stops answering is drained (`serve drain`: no new
+connections, open ones finish) and advertised again once it answers; a service this node
+no longer hosts is drained, then cleared drain_s later (`serve clear` when every handler
+in it is ours, else `off` per endpoint); a refused one (an open upstream behind
+require_auth, a vendor-default login) is withdrawn at once. Ownership is the same
+serve-owned.json record; a hand-made or foreign handler is never touched, a service
+drained by hand stays drained, and `serve reset` is never run. When this node serves the
+forge_http endpoint of a service, the Forgejo drop-in follows that service's name.
+--policy prints the tagOwners, autoApprovers.services, grants and service definitions
+the SSOT needs, for the operator to review -- this sync never edits tailnet policy.
 
 --share-serve --bind ADDR --port N [--root DIR] [--prefix /share/] is the
 read-only agent share mios-agent-share.service runs as a DynamicUser: loopback
@@ -444,6 +462,19 @@ OWNED_STATE_NAME = "serve-owned.json"             # in [paths].var_tailscale_syn
 DROPIN_NAME = "60-mios-tailnet.conf"
 LEGACY_TTYD_MARK = "migrated:ttyd-expose"         # owned-state marker, not a route key
 _PROBE_PATH = re.compile(r"^(?:ws:)?/[A-Za-z0-9._~/-]*$")   # ws: = a websocket handshake probe
+HTTPS_DEFAULT_PORT = 443                          # RFC 9110 4.2.2: the https scheme's own port, never in a URL
+_SOURCE = re.compile(r"^\[tailscale\.(?:serve\.routes\.[a-z0-9_]+|services\.[a-z0-9-]+)\]$")
+# Tailscale Services: a service is svc:<DNS label> (tailcfg.ServiceName.Validate); a host
+# selector is tag:<tag> (tailcfg.CheckTag: a letter, then letters, digits, dashes) or
+# host:<node name>. Owned state keys: "svc:<label>|<proto>:<port>:<path>" -> target, and
+# "svc:<label>#drained" -> the epoch second this sync drained it from this node.
+_SVC_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_TAG = re.compile(r"^tag:[A-Za-z][A-Za-z0-9-]*$")
+_SELECTOR = re.compile(rf"^(?:tag:[A-Za-z][A-Za-z0-9-]*|host:{_DNS_LABEL})$")
+_GRANT_SRC = re.compile(r"^(?:autogroup:[a-z-]+|tag:[A-Za-z][A-Za-z0-9-]*|group:[A-Za-z0-9._-]+|\*)$")
+SVC_KEY_SEP = "|"
+DRAIN_MARK = "#drained"
+SERVICE_HOST_CAP = "service-host"                 # Self.CapMap: the services control approved here
 
 
 def _loopback(data: dict) -> str:
@@ -475,6 +506,54 @@ def dns_name(host) -> str:
     return host if _DNS_NAME.match(host) else ""
 
 
+def _tailnet_https(data: dict) -> int:
+    """[ports].tailnet_https by its canonical name (MIOS_PORTS_TAILNET_HTTPS), else 0."""
+    try:
+        return _port(mios_toml.expand_refs(data, "${MIOS_PORTS_TAILNET_HTTPS}"))
+    except mios_toml.LayerError:
+        return 0
+
+
+def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None, str]:
+    """One [tailscale.serve.routes.<name>] definition as a loopback proxy (its tailnet
+    listener is the caller's), else (None, why). The definition is the ONE place a
+    published upstream's proto, [ports] key, path and auth requirements live: a node
+    route and a named service ([tailscale.services.*].routes) render the same entry."""
+    if not _ROUTE_NAME.match(str(name)):
+        return None, "a route name is [a-z0-9_]"
+    proto = str(r.get("proto", ""))
+    up = _port(ports.get(str(r.get("upstream", ""))))
+    if proto not in ("https", "tcp") or not up:
+        return None, "proto must be https|tcp and upstream a [ports] key"
+    path = "" if proto == "tcp" else str(r.get("path") or "/")
+    if proto == "https" and not _SERVE_PATH.match(path):
+        return None, "path must be / or /segment/.../ (ending in /)"
+    probes = r.get("auth_probe_paths", ["/"])
+    if not (isinstance(probes, list) and probes and all(isinstance(p, str) and _PROBE_PATH.match(p)
+                                                         for p in probes)):
+        return None, "auth_probe_paths must be a non-empty list of /paths"
+    cred = str(r.get("credential") or "")
+    if cred and cred not in _credential_surfaces():
+        return None, "credential must name a mios-credential surface"
+    auth = _authority(loop, up)
+    return {"name": str(name), "proto": proto, "upstream": up, "loopback": loop, "path": path,
+            "require_auth": bool(r.get("require_auth")), "credential": cred,
+            "target": f"tcp://{auth}" if proto == "tcp" else f"http://{auth}",
+            "probes": [] if proto == "tcp" else [
+                f"ws://{auth}{p[3:]}" if p.startswith("ws:") else f"http://{auth}{p}" for p in probes]}, ""
+
+
+def _collisions(eps: list[dict]) -> list[str]:
+    """One listener port is either one tcp endpoint or https endpoints with distinct paths."""
+    errors, seen = [], {}
+    for r in eps:
+        for o in seen.get(r["port"], []):
+            if "tcp" in (r["proto"], o["proto"]) or r["path"] == o["path"]:
+                errors.append(f"{r['name']}: listener {r['port']}{r['path']} collides with {o['name']}")
+        seen.setdefault(r["port"], []).append(r)
+    return errors
+
+
 def render_routes(data: dict) -> tuple[list[dict], list[str]]:
     """The desired routes from [tailscale.serve.routes.*] as (routes, errors). Every
     route PROXIES to [network].loopback:<[ports].upstream>; it listens on the tailnet at
@@ -489,53 +568,23 @@ def render_routes(data: dict) -> tuple[list[dict], list[str]]:
     loop = _loopback(data)
     if not loop:
         return [], ["*: [network].loopback is not a loopback address -- no route is rendered"]
-    try:  # the one tailnet HTTPS listener, by its canonical name
-        front = _port(mios_toml.expand_refs(data, "${MIOS_PORTS_TAILNET_HTTPS}"))
-    except mios_toml.LayerError:
-        front = 0
+    front = _tailnet_https(data)
     out, errors = [], []
     for name, r in sorted((serve.get("routes") or {}).items()):
         if not isinstance(r, dict) or not r.get("enabled"):
             continue
-        if not _ROUTE_NAME.match(str(name)):
-            errors.append(f"{name}: a route name is [a-z0-9_]")
+        ep, why = _render_endpoint(name, r, ports, loop)
+        if ep is None:
+            errors.append(f"{name}: {why}")
             continue
-        proto = str(r.get("proto", ""))
-        up = _port(ports.get(str(r.get("upstream", ""))))
-        if proto not in ("https", "tcp") or not up:
-            errors.append(f"{name}: proto must be https|tcp and upstream a [ports] key")
-            continue
-        port = up
+        ep["port"] = ep["upstream"]
         if r.get("front_door"):
-            if proto != "https" or not front:
+            if ep["proto"] != "https" or not front:
                 errors.append(f"{name}: a front_door route is https on [ports].tailnet_https")
                 continue
-            port = front
-        path = "" if proto == "tcp" else str(r.get("path") or "/")
-        if proto == "https" and not _SERVE_PATH.match(path):
-            errors.append(f"{name}: path must be / or /segment/.../ (ending in /)")
-            continue
-        probes = r.get("auth_probe_paths", ["/"])
-        if not (isinstance(probes, list) and probes and all(isinstance(p, str) and _PROBE_PATH.match(p)
-                                                             for p in probes)):
-            errors.append(f"{name}: auth_probe_paths must be a non-empty list of /paths")
-            continue
-        cred = str(r.get("credential") or "")
-        if cred and cred not in _credential_surfaces():
-            errors.append(f"{name}: credential must name a mios-credential surface")
-            continue
-        out.append({"name": name, "proto": proto, "port": port, "path": path,
-                    "require_auth": bool(r.get("require_auth")), "credential": cred,
-                    "target": f"tcp://{_authority(loop, up)}" if proto == "tcp" else f"http://{_authority(loop, up)}",
-                    "probes": [] if proto == "tcp" else [
-                        f"ws://{_authority(loop, up)}{p[3:]}" if p.startswith("ws:") else f"http://{_authority(loop, up)}{p}"
-                        for p in probes]})
-    seen: dict = {}
-    for r in out:
-        for o in seen.get(r["port"], []):
-            if "tcp" in (r["proto"], o["proto"]) or r["path"] == o["path"]:
-                errors.append(f"{r['name']}: listener {r['port']}{r['path']} collides with {o['name']}")
-        seen.setdefault(r["port"], []).append(r)
+            ep["port"] = front
+        out.append(ep)
+    errors += _collisions(out)
     bad = {e.split(":", 1)[0] for e in errors}
     return [r for r in out if r["name"] not in bad], errors
 
@@ -721,19 +770,23 @@ def dropin_path(data: dict) -> str:
     return os.path.join(QUADLET_RUNTIME_DIR, f"{ctr}.container.d", DROPIN_NAME)
 
 
-def forge_dropin(data: dict, host: str, ssh: bool, port: int) -> str:
+def forge_dropin(data: dict, host: str, ssh: bool, port: int,
+                 source: str = "[tailscale.serve.routes.forge_http]") -> str:
     """The generated mios-forge Quadlet drop-in for a tailnet-served Forgejo. host must be
-    a dns_name() and port the forge_http route's tailnet port: nothing unvalidated is
-    written into a unit."""
+    a dns_name() and port the forge_http endpoint's tailnet port: nothing unvalidated is
+    written into a unit. `source` names the SSOT table that put Forgejo on the tailnet
+    (a node route, or the named service whose MagicDNS name host is)."""
     loop = _loopback(data)
-    if not (dns_name(host) == host and loop and _port(port)):
-        raise ValueError("forge drop-in: host, loopback or port failed validation")
-    lines = ["# GENERATED by mios-tailscale-sync from [tailscale.serve.routes.forge_http] -- DO NOT EDIT;",
-             "# change [portal].public_host or the route in mios.toml / mios.html instead.",
+    if not (dns_name(host) == host and loop and _port(port) and _SOURCE.match(source)):
+        raise ValueError("forge drop-in: host, loopback, port or source failed validation")
+    authority = host if port == HTTPS_DEFAULT_PORT else f"{host}:{port}"
+    lines = [f"# GENERATED by mios-tailscale-sync from {source} -- DO NOT EDIT;",
+             "# change [portal].public_host or the route in mios.toml / mios.html instead." if source.startswith(
+                 "[tailscale.serve") else "# change the service in mios.toml / mios.html instead.",
              "[Container]",
              f"Environment=FORGEJO__server__HTTP_ADDR={loop}",
              f"Environment=GITEA__server__HTTP_ADDR={loop}",
-             f"Environment=FORGEJO__server__ROOT_URL=https://{host}:{port}/",
+             f"Environment=FORGEJO__server__ROOT_URL=https://{authority}/",
              f"Environment=FORGEJO__server__DOMAIN={host}",
              f"Environment=FORGEJO__server__SSH_DOMAIN={host}"]
     if ssh:
@@ -764,15 +817,21 @@ def _owned_state_path(data: dict) -> str:
     return os.path.join(mios_toml.expand_refs(data, raw), OWNED_STATE_NAME) if raw else ""
 
 
-def _sync_forge_dropin(data: dict, desired: list[dict], status: dict, check: bool) -> bool:
-    """Render or retire the generated drop-in; True when it differs (check) or changed."""
+def _sync_forge_dropin(data: dict, desired: list[dict], status: dict, check: bool,
+                       forge_svc: dict | None = None) -> bool:
+    """Render or retire the generated drop-in; True when it differs (check) or changed.
+    A named service this node hosts with the forge_http endpoint wins over the node route:
+    every host of svc:<name> then points Forgejo at the one MagicDNS name clients use."""
     path = dropin_path(data)
     if not path:
         _log("serve: [units].forge names no container -- forge drop-in left alone")
         return False
     by = {r["name"]: r for r in desired}
     want = ""
-    if "forge_http" in by:
+    if forge_svc:
+        want = forge_dropin(data, forge_svc["host"], forge_svc["ssh"], forge_svc["port"],
+                            f"[tailscale.services.{forge_svc['key']}]")
+    elif "forge_http" in by:
         raw = (str((data.get("portal") or {}).get("public_host") or "").strip()
                or str((status.get("Self") or {}).get("DNSName") or ""))
         host = dns_name(raw)
@@ -816,6 +875,440 @@ def _serve_status(ts_bin: str):
     return {} if doc is None else doc if isinstance(doc, dict) else None
 
 
+# ------------------------------------------------------------------ tailnet named services
+# [tailscale.services.<label>] publishes [tailscale.serve.routes.*] definitions as the
+# Tailscale Service svc:<label>: its own TailVIP and MagicDNS name <label>.<tailnet>,
+# hosted by EVERY node its `hosts` selectors match whose upstreams answer. Several hosts
+# advertise one service and the tailnet routes to the ones that are up, so a service is
+# never tied to one machine: a host whose upstream stops answering drains (no new
+# connections, open ones finish) and advertises again once it answers.
+
+def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
+    """(services, errors, settings) from [tailscale.services]. settings is None when the
+    table itself is unusable (no service is then planned and every owned one is kept).
+    A service's endpoints are its `routes` -- [tailscale.serve.routes.*] definitions,
+    whether or not that node route is enabled -- each https one on [ports].tailnet_https
+    under its path (every service has its own address, so no port is shared with another),
+    each tcp one on its upstream's port number. Only the enabled toggles may come from the
+    operator tier (operator_view enforces that)."""
+    ts = data.get("tailscale") or {}
+    svcs = ts.get("services") or {}
+    if not isinstance(svcs, dict) or not svcs:
+        return [], [], {"drain_s": 0, "host_tags": [], "clients": [], "tag_owners": []}
+    errors = []
+    try:
+        drain_s = int(svcs.get("drain_s"))
+        if drain_s < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return [], ["*: [tailscale.services].drain_s must be a whole number of seconds >= 0"], None
+    lists = {}
+    for key, rx in (("host_tags", _TAG), ("clients", _GRANT_SRC), ("tag_owners", _GRANT_SRC)):
+        v = svcs.get(key)
+        if not (isinstance(v, list) and all(isinstance(x, str) and rx.match(x) for x in v)):
+            return [], [f"*: [tailscale.services].{key} must be a list matching {rx.pattern}"], None
+        lists[key] = list(v)
+    settings = {"drain_s": drain_s, **lists}
+    if not svcs.get("enabled"):
+        return [], [], settings
+    ports = data.get("ports") or {}
+    loop = _loopback(data)
+    front = _tailnet_https(data)
+    if not loop or not front:
+        return [], ["*: [network].loopback / [ports].tailnet_https do not resolve -- no service is rendered"], None
+    routes = ((ts.get("serve") or {}).get("routes")) or {}
+    out = []
+    for label, s in sorted(svcs.items()):
+        if not isinstance(s, dict) or not s.get("enabled"):
+            continue
+        svc = f"svc:{label}"
+        if not _SVC_LABEL.match(str(label)):
+            errors.append(f"{svc}: a service name is a lowercase DNS label ([a-z0-9-], at most 63)")
+            continue
+        hosts = s.get("hosts", settings["host_tags"])
+        if not (isinstance(hosts, list) and hosts and all(isinstance(h, str) and _SELECTOR.match(h) for h in hosts)):
+            errors.append(f"{svc}: hosts must be a non-empty list of tag:<tag> / host:<node> selectors")
+            continue
+        clients = s.get("clients", settings["clients"])
+        if not (isinstance(clients, list) and all(isinstance(c, str) and _GRANT_SRC.match(c) for c in clients)):
+            errors.append(f"{svc}: clients must be a list of autogroup:/tag:/group: sources")
+            continue
+        names = s.get("routes")
+        if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names)
+                and len(set(names)) == len(names)):
+            errors.append(f"{svc}: routes must name one or more distinct [tailscale.serve.routes.*]")
+            continue
+        eps, bad = [], ""
+        for n in names:
+            r = routes.get(n)
+            ep, why = _render_endpoint(n, r, ports, loop) if isinstance(r, dict) else (None, "no such route")
+            if ep is None:
+                bad = f"route {n}: {why}"
+                break
+            ep["port"] = front if ep["proto"] == "https" else ep["upstream"]
+            eps.append(ep)
+        bad = bad or "; ".join(_collisions(eps))
+        if bad:
+            errors.append(f"{svc}: {bad}")
+            continue
+        out.append({"key": str(label), "svc": svc, "hosts": list(hosts), "clients": list(clients),
+                    "endpoints": eps})
+    return out, errors, settings
+
+
+def node_identity(status: dict) -> tuple[frozenset, frozenset]:
+    """(this node's tags, its names: the OS host name and the MagicDNS label)."""
+    me = status.get("Self") or {}
+    tags = frozenset(str(t) for t in me.get("Tags") or [] if isinstance(t, str))
+    names = {str(me.get("HostName") or "").lower(), str(me.get("DNSName") or "").split(".")[0].lower()}
+    return tags, frozenset(names - {""})
+
+
+def selects(hosts: list[str], tags: frozenset, names: frozenset) -> bool:
+    """True when a selector names this node: one of its tags (a role), or its name."""
+    return any((h in tags) if h.startswith("tag:") else (h[len("host:"):].lower() in names) for h in hosts)
+
+
+def tailnet_suffix(status: dict) -> str:
+    """The tailnet's MagicDNS suffix (e.g. tail0000.ts.net) when it is a DNS name, else ''."""
+    raw = status.get("MagicDNSSuffix") or (status.get("CurrentTailnet") or {}).get("MagicDNSSuffix")
+    return dns_name(raw)
+
+
+def live_services(serve_status: dict, suffix: str) -> tuple[dict, dict]:
+    """({svc: {endpoint key: target}}, {svc: [foreign HostPort]}) of the Services map of
+    `tailscale serve status --json`. Only Web handlers under the service's own name
+    (<label>.<suffix>) are keyed; one kept under any other name is foreign -- never ours,
+    and it keeps the service from being cleared wholesale. A TLS-terminated TCP forward,
+    a Tun service and an unknown listener get keys no endpoint of ours matches."""
+    live, foreign = {}, {}
+    for svc, cfg in ((serve_status or {}).get("Services") or {}).items():
+        svc, cfg = str(svc), cfg if isinstance(cfg, dict) else {}
+        label = svc[len("svc:"):] if svc.startswith("svc:") else ""
+        have, web_proto = {}, {}
+        for port, tcp in (cfg.get("TCP") or {}).items():
+            if not isinstance(tcp, dict):
+                continue
+            if tcp.get("TCPForward"):
+                have[_rkey("tlstcp" if tcp.get("TerminateTLS") else "tcp", port, "")] = "tcp://" + str(tcp["TCPForward"])
+            elif tcp.get("HTTPS"):
+                web_proto[str(port)] = "https"
+            elif tcp.get("HTTP"):
+                web_proto[str(port)] = "http"
+            else:
+                have[_rkey("other", port, "")] = "unknown:"
+        for hostport, web in (cfg.get("Web") or {}).items():
+            host, _, port = str(hostport).rpartition(":")
+            if not label or host.rstrip(".").lower() != f"{label}.{suffix}".lower():
+                foreign.setdefault(svc, []).append(str(hostport))
+                continue
+            for path, h in ((web or {}).get("Handlers") or {}).items():
+                h = h if isinstance(h, dict) else {}
+                target = h.get("Proxy") or h.get("Path") or ("text:" if "Text" in h else "unknown:")
+                have[_rkey(web_proto.get(port, "web"), port, path)] = str(target)
+        if cfg.get("Tun"):
+            have[_rkey("tun", "*", "")] = "tun:"
+        live[svc] = have
+    return live, foreign
+
+
+def _svc_owned(owned: dict) -> tuple[dict, dict]:
+    """({svc: {endpoint key: target}}, {svc: drained-at}) of the owned record."""
+    eps, marks = {}, {}
+    for k, v in owned.items():
+        if not k.startswith("svc:"):
+            continue
+        if k.endswith(DRAIN_MARK):
+            try:
+                marks[k[:-len(DRAIN_MARK)]] = float(v)
+            except (TypeError, ValueError):
+                marks[k[:-len(DRAIN_MARK)]] = 0.0
+        elif SVC_KEY_SEP in k:
+            svc, ek = k.split(SVC_KEY_SEP, 1)
+            if _is_rkey(ek):
+                eps.setdefault(svc, {})[ek] = str(v)
+    return eps, marks
+
+
+def _ep_of(k: str, target: str) -> dict:
+    proto, port, path = k.split(":", 2)
+    return {"name": k, "proto": proto, "port": int(port), "path": path, "target": target}
+
+
+def plan_services(desired: list[dict], live: dict, foreign: dict, owned: dict,
+                  advertised: frozenset | None, now: float, drain_s: int) -> list[tuple[str, str, dict | None]]:
+    """Pure plan: [(action, svc, endpoint or None)] for the services this node hosts or
+    once hosted. A desired service carries state 'up', 'down' or 'refused'; one absent
+    from `desired` is not (or no longer) this node's to host.
+      up:      add | adopt | keep | replace per endpoint, remove | forget for an owned endpoint
+               the service dropped; any endpoint held by a different unowned handler makes
+               the whole service a conflict (nothing of it changes). advertise when this
+               sync drained it; hand-drained when someone else did (left drained).
+      down:    drain an owned, live service (its config stays; it advertises again once up).
+      refused / not hosted: drain, wait drain_s, then clear (every live handler is ours) or
+               remove each owned endpoint; a refused service is withdrawn at once. A
+               service nothing of ours is live in is forgotten."""
+    plan = []
+    by = {s["svc"]: s for s in desired}
+    owned_eps, marks = _svc_owned(owned)
+    for svc in sorted(set(by) | set(owned_eps) | set(marks)):
+        s, have, mine = by.get(svc), live.get(svc, {}), owned_eps.get(svc, {})
+        drained = svc in marks
+        live_mine = {k: t for k, t in mine.items() if have.get(k) == t}
+        if s and s["state"] == "up":
+            protos: dict = {}
+            for k in have:
+                protos.setdefault(k.split(":", 2)[1], set()).add(k.split(":", 1)[0])
+            eps, want = [], set()
+            for ep in s["endpoints"]:
+                k = _rkey(ep["proto"], ep["port"], ep["path"])
+                want.add(k)
+                if k not in have:
+                    eps.append(("conflict" if protos.get(str(ep["port"]), set()) - {ep["proto"]} else "add", ep))
+                elif have[k] == ep["target"]:
+                    eps.append(("keep" if k in mine else "adopt", ep))
+                else:
+                    eps.append(("replace" if mine.get(k) == have[k] else "conflict", ep))
+            if any(a == "conflict" for a, _ep in eps):
+                plan += [(a if a == "conflict" else "hold", svc, ep) for a, ep in eps]
+                continue
+            plan += [(a, svc, ep) for a, ep in eps]
+            plan += [("remove" if k in live_mine else "forget", svc, _ep_of(k, t))
+                     for k, t in sorted(mine.items()) if k not in want]
+            if drained:
+                plan.append(("advertise", svc, None))
+            elif advertised is not None and svc not in advertised and not any(
+                    a in ("add", "replace") for a, _ep in eps):
+                plan.append(("hand-drained", svc, None))
+            continue
+        if s and s["state"] == "down":
+            if live_mine and not (drained and advertised is not None and svc not in advertised):
+                plan.append(("drain", svc, None))
+            else:
+                plan.append(("down", svc, None))
+            continue
+        # not hosted here (any more), or refused: withdraw what is ours
+        plan += [("forget", svc, _ep_of(k, t)) for k, t in sorted(mine.items()) if k not in live_mine]
+        if not live_mine:
+            if drained:
+                plan.append(("unmark", svc, None))
+            continue
+        refused = bool(s) and s["state"] == "refused"
+        if refused or drain_s == 0 or (drained and now - marks[svc] >= drain_s):
+            if set(have) == set(live_mine) and not foreign.get(svc):
+                plan.append(("clear", svc, None))
+            else:
+                plan += [("remove", svc, _ep_of(k, t)) for k, t in sorted(live_mine.items())]
+        elif not drained:
+            plan.append(("drain", svc, None))
+        else:
+            plan.append(("wait", svc, None))
+    return plan
+
+
+def svc_cmd(ts_bin: str, action: str, svc: str, ep: dict | None = None) -> list[str]:
+    """The `tailscale serve` argv of one service action (never reset, never funnel)."""
+    if action in ("advertise", "drain", "clear"):
+        return _ts(ts_bin, "serve", action, svc)
+    lst = [f"--service={svc}"] + ([f"--tcp={ep['port']}"] if ep["proto"] == "tcp"
+                                   else [f"--https={ep['port']}", f"--set-path={ep['path']}"])
+    return _ts(ts_bin, "serve", *lst, "off") if action == "remove" else \
+        _ts(ts_bin, "serve", "--bg", *lst, ep["target"])
+
+
+def _tcp_alive(host: str, port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def gate_service(data: dict, s: dict) -> str:
+    """'up', 'down' or 'refused: <why>' for a service this node would host. Its login rules
+    are its routes' (credential, require_auth with every auth probe) and one refused
+    endpoint refuses the service; it is up only while EVERY endpoint answers."""
+    for ep in s["endpoints"]:
+        why = _vendor_default_login(data, ep["credential"]) if ep.get("credential") else ""
+        why = why or (_auth_refusal(ep) if ep.get("require_auth") else "")
+        if why:
+            return f"refused: {ep['name']}: {why}"
+    for ep in s["endpoints"]:
+        if ep.get("require_auth"):
+            down = ep.get("down")
+        elif ep["proto"] == "tcp":
+            down = not _tcp_alive(ep["loopback"], ep["upstream"])
+        else:
+            down = _probe(ep["probes"][0]) in ("down", "invalid")
+        if down:
+            return "down"
+    return "up"
+
+
+def _advertised(ts_bin: str) -> frozenset | None:
+    """Prefs.AdvertiseServices (what this node offers to host) from `tailscale debug prefs`,
+    or None when it cannot be read -- an unknown state never reads as 'not advertised'."""
+    try:
+        res = subprocess.run(_ts(ts_bin, "debug", "prefs"), capture_output=True, text=True, timeout=10)
+        doc = json.loads(res.stdout) if res.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    adv = doc.get("AdvertiseServices")
+    return frozenset(str(a) for a in adv) if isinstance(adv, list) else frozenset() if adv is None else None
+
+
+def _approved(status: dict) -> frozenset | None:
+    """The services control has approved this node to host (Self.CapMap["service-host"])."""
+    caps = ((status.get("Self") or {}).get("CapMap") or {})
+    if SERVICE_HOST_CAP not in caps:
+        return frozenset()
+    out = set()
+    for m in caps.get(SERVICE_HOST_CAP) or []:
+        if isinstance(m, dict):
+            out.update(str(k) for k in m)
+    return frozenset(out)
+
+
+def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, owned: dict,
+                  check: bool, dry_run: bool) -> tuple[int, bool, dict | None]:
+    """Plan and apply [tailscale.services] on this node: (rc, drift, forge service). The
+    owned record is updated in place; the forge service is the svc this node now serves
+    the forge_http endpoint of ({key, host, port, ssh}) or None."""
+    services, errors, settings = render_services(data)
+    for e in errors:
+        _log(f"services: {e}")
+    rc = 1 if errors else 0
+    owned_eps, marks = _svc_owned(owned)
+    if settings is None:
+        if owned_eps or marks:
+            _log("services: [tailscale.services] is unusable -- the owned services are left as they are")
+        return 1, False, None
+    if not services and not owned_eps and not marks:
+        return rc, False, None
+    suffix = tailnet_suffix(status)
+    if not suffix:
+        _log("services: the tailnet has no MagicDNS suffix -- services left as they are")
+        return 1, False, None
+    tags, names = node_identity(status)
+    if services and not tags:
+        # `tailscale serve --service` refuses an untagged node ("service hosts must be tagged nodes").
+        _log("services: this node is untagged, so it hosts no service -- Tailscale lets only a tagged node "
+             f"host one; tag it with one of {', '.join(settings['host_tags']) or '[tailscale.services].host_tags'}")
+    desired = []
+    for s in services:
+        if not (tags and selects(s["hosts"], tags, names)):
+            continue
+        state = gate_service(data, s)
+        if state.startswith("refused"):
+            _log(f"services: {s['svc']}: {state}")
+            rc = 1
+        desired.append({**s, "state": "refused" if state.startswith("refused") else state})
+    live, foreign = live_services(serve_status, suffix)
+    for svc, hps in sorted(foreign.items()):
+        _log(f"services: {svc}: handlers under another name are not ours and are left alone: {', '.join(hps)}")
+    advertised = _advertised(ts_bin)
+    now = time.time()
+    drift = False
+    published: dict = {}                 # svc -> endpoint names live and ours once this plan has run
+    for action, svc, ep in plan_services(desired, live, foreign, owned, advertised, now, settings["drain_s"]):
+        k = _rkey(ep["proto"], ep["port"], ep["path"]) if ep else ""
+        label = f"{svc} ({ep['proto']}:{ep['port']}{ep['path']})" if ep else svc
+        if action in ("keep",):
+            published.setdefault(svc, set()).add(ep["name"])
+            continue
+        if action in ("conflict", "hold", "down", "wait", "hand-drained"):
+            _log({"conflict": f"services: {label}: a different hand-made handler or protocol holds this "
+                              f"listener -- the service is left alone",
+                  "hold": f"services: {label}: held while another endpoint of {svc} conflicts",
+                  "down": f"services: {svc}: an upstream is not answering -- not advertised from this node",
+                  "wait": f"services: {svc}: draining -- cleared {settings['drain_s']} s after the drain",
+                  "hand-drained": f"services: {svc}: drained by hand -- left drained "
+                                  f"(`tailscale serve advertise {svc}` resumes it)"}[action])
+            rc = 1 if action in ("conflict", "down") else rc
+            continue
+        if action == "unmark":
+            if not (check or dry_run):
+                owned.pop(svc + DRAIN_MARK, None)
+            continue
+        drift = True
+        _log(f"services: {action} {label}")
+        if action in ("add", "replace", "adopt"):
+            published.setdefault(svc, set()).add(ep["name"])     # what the plan would publish
+        if check or dry_run:
+            if dry_run and action not in ("adopt", "forget"):
+                print(" ".join(svc_cmd(ts_bin, action, svc, ep)))
+            continue
+        if action in ("add", "replace", "remove", "advertise", "drain", "clear"):
+            res = subprocess.run(svc_cmd(ts_bin, action, svc, ep), capture_output=True, text=True, timeout=30)
+            if res.returncode != 0:
+                _log(f"services: {action} {label} failed ({res.returncode}): {res.stderr.strip()[:300]}")
+                published.get(svc, set()).discard(ep["name"] if ep else "")
+                rc = 1
+                continue
+        if action in ("add", "replace", "adopt"):
+            owned[svc + SVC_KEY_SEP + k] = ep["target"]
+        elif action in ("remove", "forget"):
+            owned.pop(svc + SVC_KEY_SEP + k, None)
+        elif action == "advertise":
+            owned.pop(svc + DRAIN_MARK, None)
+        elif action == "drain":
+            owned.setdefault(svc + DRAIN_MARK, str(int(now)))
+        elif action == "clear":
+            for key in [key for key in owned if key.startswith(svc + SVC_KEY_SEP) or key == svc + DRAIN_MARK]:
+                owned.pop(key)
+    if not (check or dry_run):
+        left, _marks = _svc_owned(owned)
+        for svc in [m for m in _marks if m not in left]:
+            owned.pop(svc + DRAIN_MARK, None)          # nothing of it is ours any more
+    approved = _approved(status)
+    for s in desired:
+        if s["state"] == "up" and published.get(s["svc"]) and approved is not None and s["svc"] not in approved:
+            _log(f"services: {s['svc']}: offered from this node, awaiting approval (an admin, or the tailnet "
+                 f"policy's autoApprovers for this node's tag)")
+    forge_svc = None
+    for s in desired:
+        mine = published.get(s["svc"], set())
+        eps = {ep["name"]: ep for ep in s["endpoints"]}
+        host = dns_name(f"{s['key']}.{suffix}")
+        if s["state"] == "up" and host and "forge_http" in mine and "forge_http" in eps:
+            forge_svc = {"key": s["key"], "host": host, "port": eps["forge_http"]["port"],
+                         "ssh": "forge_ssh" in mine}
+            break
+    return rc, drift, forge_svc
+
+
+def render_policy(data: dict) -> dict:
+    """The tailnet policy additions [tailscale.services] needs, rendered from the SSOT for
+    the operator to review and apply in the admin console (this sync never edits policy):
+    tagOwners for every host tag, autoApprovers.services so a tagged host is approved, and
+    one grant per service for its clients and hosts to reach its endpoint ports. Service
+    DEFINITIONS (name + ports) are made in the admin console or API, not the policy file."""
+    ts = data.get("tailscale") or {}
+    # Every defined service is covered, switched on or not: the policy lands before the toggle.
+    forced = {k: ({**v, "enabled": True} if isinstance(v, dict) else v)
+              for k, v in (ts.get("services") or {}).items()}
+    every, errors, settings = render_services({**data, "tailscale": {**ts, "services": {**forced, "enabled": True}}})
+    if settings is None or errors:
+        raise ValueError("; ".join(errors) or "[tailscale.services] is unusable")
+    tags = sorted(set(settings["host_tags"]) | {h for s in every for h in s["hosts"] if h.startswith("tag:")})
+    approvers, grants, defs = {}, [], []
+    for s in every:
+        host_tags = sorted({h for h in s["hosts"] if h.startswith("tag:")}) or sorted(settings["host_tags"])
+        approvers[s["svc"]] = host_tags
+        nums = sorted({int(ep["port"]) for ep in s["endpoints"]})
+        # A grant's ip list takes bare ports for a svc: dst (the tailnet docs' own form); the
+        # service definition names its endpoints by transport, and TCP is the only one.
+        grants.append({"src": sorted(set(s["clients"]) | set(host_tags)), "dst": [s["svc"]],
+                       "ip": [str(n) for n in nums]})
+        defs.append({"name": s["svc"], "ports": [f"tcp:{n}" for n in nums],
+                     "comment": "endpoints: " + ", ".join(ep["name"] for ep in s["endpoints"])})
+    return {"tagOwners": {t: list(settings["tag_owners"]) for t in tags},
+            "autoApprovers": {"services": approvers}, "grants": grants, "serviceDefinitions": defs}
+
+
 def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = None) -> int:
     data = _load_data() if data is None else data
     state = _owned_state_path(data)
@@ -830,10 +1323,13 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
     for e in errors:
         _log(f"serve: route {e}")
     migrate = bool(state) and LEGACY_TTYD_MARK not in owned
-    if not desired and not any(_is_rkey(k) for k in owned) and not migrate:
+    services, svc_errors, _settings = render_services(data)       # logged by sync_services
+    in_play = (bool(desired) or any(_is_rkey(k) for k in owned) or bool(services) or bool(svc_errors)
+               or any(k.startswith("svc:") for k in owned))
+    if not in_play and not migrate:
         return 1 if errors else 0
     ts_bin = find_tailscale()
-    quiet = not desired and not any(_is_rkey(k) for k in owned)   # only the one-time migration is due
+    quiet = not in_play                                            # only the one-time migration is due
     if quiet and not shutil.which(ts_bin) and not os.path.isfile(ts_bin):
         return 1 if errors else 0                                  # no tailscale here: nothing to migrate
     status = get_status()
@@ -902,9 +1398,11 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
             published.add(r["name"])
         else:
             owned.pop(k, None)
-    # Forgejo is pointed at the tailnet URL only while its route is actually served by us.
+    svc_rc, svc_drift, forge_svc = sync_services(ts_bin, data, status, serve_status, owned, check, dry_run)
+    rc, drift = rc or svc_rc, drift or svc_drift
+    # Forgejo is pointed at the tailnet URL only while its route or service is actually served by us.
     drift = _sync_forge_dropin(data, [r for r in desired if r["name"] in published], status,
-                               check or dry_run) or drift
+                               check or dry_run, forge_svc) or drift
     if state and not (check or dry_run):
         if migrate:
             owned[LEGACY_TTYD_MARK] = "done"
@@ -1094,6 +1592,15 @@ def main() -> int:
             _SOCKET = arg.split("=", 1)[1]
     if "--status" in sys.argv:
         print(json.dumps(get_status(), indent=2))
+        return 0
+    if "--policy" in sys.argv:
+        # The tailnet policy additions for the operator to review; vendor + host only, and
+        # nothing is applied -- policy, tags and approvals are admin-console decisions.
+        try:
+            print(json.dumps(render_policy(mios_toml.derive_ports(mios_toml.base_view())), indent=2))
+        except (mios_toml.LayerError, ValueError) as exc:
+            _log(f"policy: {exc}")
+            return 3
         return 0
     if "--share-serve" in sys.argv:
         root, prefix = _arg("--root"), _arg("--prefix")

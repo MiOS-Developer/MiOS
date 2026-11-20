@@ -3084,7 +3084,7 @@ retry_backoff_max_s = 86400
 # vendor/host true (mios-vpn-killswitch ORs the vendor/host value with this toggle).
 [security.operator_tier]
 values  = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
-toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "network.vpn.killswitch"]
+toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tailscale.services.enabled", "tailscale.services.*.enabled", "network.vpn.killswitch"]
 
 [security.nohc_allowlist]
 # SSOT Allowlist for legitimate exceptions to the ports/IPs hardcode check (task_126).
@@ -11892,6 +11892,65 @@ path = "/"
 upstream = "ttyd_bash"
 require_auth = true
 credential = "ttyd"
+
+# Open WebUI's SPA shell is public by design, so the gate probes its API instead: every
+# path must ask for the OWUI login (ENABLE_SIGNUP=False -- accounts are the operator's).
+[tailscale.serve.routes.open_webui]
+enabled = false
+proto = "https"
+upstream = "open_webui"
+require_auth = true
+auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
+
+# The primary inference lane's OpenAI-compatible /v1. It has no login of its own: the
+# tailnet grant for svc:llm-light (clients + host tags, mios-tailscale-sync --policy) is
+# its only gate, which is what lets one Blade's agents fail over to another's lane.
+[tailscale.serve.routes.llm_light]
+enabled = false
+proto = "https"
+upstream = "llm_light"
+require_auth = false
+
+# Tailscale Services: [tailscale.services.<label>] is the tailnet-wide named service
+# svc:<label> -- its own TailVIP and MagicDNS name <label>.<tailnet>.ts.net, the <label>
+# being the table key (a lowercase DNS label). `routes` names the [tailscale.serve.routes.*]
+# definitions it carries (their proto, [ports] upstream, path and login rules; the route's
+# own `enabled` is the node-name route and independent of the service): https endpoints
+# listen on [ports].tailnet_https under their path, tcp ones on their upstream's port.
+# `hosts` says which nodes may host it -- tag:<role> (a Tailscale tag every node of that
+# role carries) or host:<node> (one Blade) -- defaulting to host_tags. mios-tailscale-sync on
+# EVERY matching node whose upstreams answer advertises it with `tailscale serve
+# --service=svc:<label>`, so several Blades can host one service and the tailnet routes to
+# the ones that are up; a host whose upstream stops answering drains (open connections
+# finish) and advertises again once it answers; a host that no longer matches drains, then
+# clears drain_s later. Tailscale requires a TAGGED host. `clients` (default the table's)
+# is who the tailnet grant lets reach it; `mios-tailscale-sync --policy` prints the
+# tagOwners / autoApprovers.services / grants / service definitions these need, for the
+# operator to apply in the admin console. Only the enabled toggles follow the operator
+# tier. A stateful service (forge, open-webui keep their data on the host) should have ONE
+# host until its data replicates: set its hosts = ["host:<blade>"] in /etc/mios/mios.toml.
+[tailscale.services]
+enabled    = false
+host_tags  = ["tag:mios-blade", "tag:mios-dev"]
+clients    = ["autogroup:member"]
+tag_owners = ["autogroup:admin"]
+drain_s    = 300
+
+[tailscale.services.portal]
+enabled = false
+routes  = ["portal", "agent_share"]
+
+[tailscale.services.forge]
+enabled = false
+routes  = ["forge_http", "forge_ssh"]
+
+[tailscale.services.open-webui]
+enabled = false
+routes  = ["open_webui"]
+
+[tailscale.services.llm-light]
+enabled = false
+routes  = ["llm_light"]
 
 # Per-vendor enable gate for the [gpu.cdi.<vendor>] wiring above. false here
 # keeps a vendor's CDI spec on disk but stops mios-gpu-passthrough from wiring
