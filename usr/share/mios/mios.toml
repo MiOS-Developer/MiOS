@@ -200,6 +200,8 @@ Description = "'MiOS' Tailscale SSOT sync and exit-node failover"
 After = ["tailscaled.service", "network-online.target"]
 Wants = ["network-online.target"]
 ConditionPathExists = "/usr/bin/tailscale"
+comment1 = "# An image without the helper skips the unit (a clean \"condition failed\") instead of\n# failing 203/EXEC on every timer tick."
+ConditionFileIsExecutable = "/usr/libexec/mios/mios-tailscale-sync"
 
 [units."mios-tailscale-sync.service".Service]
 Type = "oneshot"
@@ -257,6 +259,8 @@ comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_
 Description = "'MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)"
 Documentation = "file:///usr/libexec/mios/mios-tailscale-sync"
 After = "local-fs.target systemd-tmpfiles-setup.service"
+comment1 = "# The server IS mios-tailscale-sync: an image without it skips the unit (condition failed)\n# instead of crash-looping 203/EXEC every RestartSec."
+ConditionFileIsExecutable = "/usr/libexec/mios/mios-tailscale-sync"
 
 [units."mios-agent-share.service".Service]
 Type = "simple"
