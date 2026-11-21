@@ -15445,6 +15445,12 @@ Policy = "missing"
 
 [images.mios-micro.Service]
 TimeoutStartSec = 3600
+# Policy=missing sees the image through storage.conf's additionalimagestores, but
+# mios-llm-light mounts it with GlobalArgs --storage-opt=additionalimagestore=
+# [build.bake].additional_image_store, which replaces those stores: an image held
+# only in one of them is "image not known" to the mount. When the container's
+# view cannot see it, copy it into the writable primary store.
+ExecStartPost = "/bin/sh -c 'img=${MIOS_IMAGES_MIOS_MICRO_IMAGE_IMAGE}; opt=--storage-opt=additionalimagestore=${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE}; podman $$opt image exists \"$$img\" || podman image save \"$$img\" | podman $$opt image load'"
 
 # ============================================================================
 # [containers.*] -- auto-generated from static units
@@ -16076,13 +16082,19 @@ WantedBy = "multi-user.target default.target"
 [containers.mios-llm-light.Service]
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
+# Fail before podman when the micro model image is invisible to this unit's
+# store view (see [images.mios-micro.Service]); the backoff and start limit
+# keep a missing image from churning podman thousands of times.
+ExecStartPre = "/usr/bin/podman --storage-opt=additionalimagestore=${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE} image exists ${MIOS_IMAGES_MIOS_MICRO_IMAGE_IMAGE}"
 Restart = "on-failure"
-RestartSec = "10s"
+RestartSec = "60s"
 TimeoutStartSec = "1800s"
 
 [containers.mios-llm-light.Unit]
 After = "network-online.target mios-cdi-detect.service mios-light-backend.service mios-webtools-firstboot.service"
 Requires = "mios-light-backend.service"
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 ConditionPathExists = "/usr/share/mios/llamacpp/models/.ready"
 Description = "'MiOS' LLM-Light (llama.cpp multi-model + KV-paging lane, served via the upstream llama-swap proxy, FOSS)"
 Wants = "network-online.target"

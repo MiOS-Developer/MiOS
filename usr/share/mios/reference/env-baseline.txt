@@ -2734,6 +2734,7 @@ MIOS_IMAGES_MIOS_LLM_HEAVY_ENGINE_VLLM_IMAGE_IMAGE=docker.io/vllm/vllm-openai:la
 MIOS_IMAGES_MIOS_LLM_HEAVY_SERVICE_TIMEOUTSTARTSEC=3600
 MIOS_IMAGES_MIOS_MICRO_IMAGE_IMAGE=ghcr.io/mios-dev/mios-micro:latest
 MIOS_IMAGES_MIOS_MICRO_IMAGE_POLICY=missing
+MIOS_IMAGES_MIOS_MICRO_SERVICE_EXECSTARTPOST=/bin/sh -c 'img=ghcr.io/mios-dev/mios-micro:latest; opt=--storage-opt=additionalimagestore=/usr/lib/bootc/storage; podman $$opt image exists "$$img" || podman image save "$$img" | podman $$opt image load'
 MIOS_IMAGES_MIOS_MICRO_SERVICE_TIMEOUTSTARTSEC=3600
 MIOS_IMAGE_NAME=ghcr.io/mios-developer/mios
 MIOS_IMAGE_REF=ghcr.io/mios-developer/mios:latest

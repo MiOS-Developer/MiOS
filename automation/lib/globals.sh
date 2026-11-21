@@ -3112,6 +3112,7 @@ _mios_input MIOS_PORTS_IGPU MIOS_PORT_IGPU MIOS_IGPU_PORT || { return 1 2>/dev/n
 : "${MIOS_IMAGES_MIOS_LLM_HEAVY_SERVICE_TIMEOUTSTARTSEC:=3600}"
 : "${MIOS_IMAGES_MIOS_MICRO_IMAGE_IMAGE:=ghcr.io/mios-dev/mios-micro:latest}"
 : "${MIOS_IMAGES_MIOS_MICRO_IMAGE_POLICY:=missing}"
+[ -n "${MIOS_IMAGES_MIOS_MICRO_SERVICE_EXECSTARTPOST+x}" ] || MIOS_IMAGES_MIOS_MICRO_SERVICE_EXECSTARTPOST='/bin/sh -c '"'"'img='"${MIOS_IMAGES_MIOS_MICRO_IMAGE_IMAGE:-}"'; opt=--storage-opt=additionalimagestore='"${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE:-}"'; podman $$opt image exists "$$img" || podman image save "$$img" | podman $$opt image load'"'"''
 : "${MIOS_IMAGES_MIOS_MICRO_SERVICE_TIMEOUTSTARTSEC:=3600}"
 : "${MIOS_IMAGE_NAME:=ghcr.io/mios-developer/mios}"
 : "${MIOS_IMAGE_REF:=ghcr.io/mios-developer/mios:latest}"

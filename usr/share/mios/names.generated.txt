@@ -9320,6 +9320,7 @@ images.mios-llm-heavy.engine.sglang.Image.Image  MIOS_IMAGES_MIOS_LLM_HEAVY_ENGI
 images.mios-micro.Image.Image  MIOS_IMAGES_MIOS_MICRO_IMAGE_IMAGE
 images.mios-micro.Image.Policy  MIOS_IMAGES_MIOS_MICRO_IMAGE_POLICY
 images.mios-micro.Service.TimeoutStartSec  MIOS_IMAGES_MIOS_MICRO_SERVICE_TIMEOUTSTARTSEC
+images.mios-micro.Service.ExecStartPost  MIOS_IMAGES_MIOS_MICRO_SERVICE_EXECSTARTPOST
 containers.mios-adguard.Container.AddCapability  MIOS_CONTAINERS_MIOS_ADGUARD_CONTAINER_ADDCAPABILITY
 containers.mios-adguard.Container.ContainerName  MIOS_CONTAINERS_MIOS_ADGUARD_CONTAINER_CONTAINERNAME
 containers.mios-adguard.Container.Exec  MIOS_CONTAINERS_MIOS_ADGUARD_CONTAINER_EXEC
@@ -9628,11 +9629,14 @@ containers.mios-llm-light.Container.Volume  MIOS_CONTAINERS_MIOS_LLM_LIGHT_CONTA
 containers.mios-llm-light.Install.WantedBy  MIOS_CONTAINERS_MIOS_LLM_LIGHT_INSTALL_WANTEDBY
 containers.mios-llm-light.Service.Delegate  MIOS_CONTAINERS_MIOS_LLM_LIGHT_SERVICE_DELEGATE
 containers.mios-llm-light.Service.EnvironmentFile  MIOS_CONTAINERS_MIOS_LLM_LIGHT_SERVICE_ENVIRONMENTFILE
+containers.mios-llm-light.Service.ExecStartPre  MIOS_CONTAINERS_MIOS_LLM_LIGHT_SERVICE_EXECSTARTPRE
 containers.mios-llm-light.Service.Restart  MIOS_CONTAINERS_MIOS_LLM_LIGHT_SERVICE_RESTART
 containers.mios-llm-light.Service.RestartSec  MIOS_CONTAINERS_MIOS_LLM_LIGHT_SERVICE_RESTARTSEC
 containers.mios-llm-light.Service.TimeoutStartSec  MIOS_CONTAINERS_MIOS_LLM_LIGHT_SERVICE_TIMEOUTSTARTSEC
 containers.mios-llm-light.Unit.After  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_AFTER
 containers.mios-llm-light.Unit.Requires  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_REQUIRES
+containers.mios-llm-light.Unit.StartLimitIntervalSec  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_STARTLIMITINTERVALSEC
+containers.mios-llm-light.Unit.StartLimitBurst  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_STARTLIMITBURST
 containers.mios-llm-light.Unit.ConditionPathExists  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_CONDITIONPATHEXISTS
 containers.mios-llm-light.Unit.Description  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_DESCRIPTION
 containers.mios-llm-light.Unit.Wants  MIOS_CONTAINERS_MIOS_LLM_LIGHT_UNIT_WANTS

@@ -7,4 +7,5 @@ Image=ghcr.io/mios-dev/mios-micro:latest
 Policy=missing
 
 [Service]
+ExecStartPost=/bin/sh -c 'img=ghcr.io/mios-dev/mios-micro:latest; opt=--storage-opt=additionalimagestore=/usr/lib/bootc/storage; podman $$opt image exists "$$img" || podman image save "$$img" | podman $$opt image load'
 TimeoutStartSec=3600
