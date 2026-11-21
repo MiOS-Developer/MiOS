@@ -85,9 +85,13 @@ elif [ -f "/usr/share/mios/vendored/wheels/hermes_agent.tar.gz" ]; then
         || mios_warn "hermes_agent.tar.gz unusable: no python project root after extract"
 fi
 
+# Non-editable on purpose: pip copies hermes_cli, gateway and the rest into the
+# venv's site-packages. An editable install leaves a .pth pointing back at the
+# source tree, and the archive sources above unpack under /tmp, which is gone at
+# runtime -- the venv keeps bin/hermes but cannot import hermes_cli.
 if [ -n "$LOCAL_SOURCE" ]; then
     PIP_OFFLINE_ARGS="--no-index --find-links=/usr/share/mios/vendored/wheels/"
-    INSTALL_TARGET="-e $LOCAL_SOURCE"
+    INSTALL_TARGET="$LOCAL_SOURCE"
 else
     # No usable vendored source. That is fine for an online build, but on an
     # offline/air-gapped build the clone below cannot succeed, and failing
@@ -103,7 +107,7 @@ else
         git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" "${VENV_ROOT}" 2>/dev/null || \
             git clone "${HERMES_REPO}" "${VENV_ROOT}" 2>/dev/null || true
     fi
-    INSTALL_TARGET="-e ${VENV_ROOT}"
+    INSTALL_TARGET="${VENV_ROOT}"
     if [ -d "/usr/share/mios/vendored/wheels" ]; then
         PIP_OFFLINE_ARGS="--find-links=/usr/share/mios/vendored/wheels/"
         if [[ "${MIOS_ONLINE_BUILD:-0}" != "1" ]]; then
@@ -143,6 +147,23 @@ done
 if [ -z "${_venv_pip_ok}" ]; then
     mios_err "Agent-venv pip install failed after 3 attempts"
     rm -rf "${VENV_DIR}"
+    exit 1
+fi
+
+# bin/hermes alone proves nothing: it survives an install whose packages are
+# missing. Require the modules hermes-worker and hermes-dashboard import, and
+# the gateway file hermes-worker patches, to resolve inside this venv.
+if ! "${VENV_DIR}/bin/python3" - <<'PY'
+import importlib.util, os, sys, sysconfig
+site = os.path.realpath(sysconfig.get_paths()["purelib"])
+for mod in ("hermes_cli", "gateway.platforms.discord"):
+    spec = importlib.util.find_spec(mod)
+    origin = os.path.realpath(spec.origin) if spec and spec.origin else ""
+    if not origin.startswith(site + os.sep):
+        sys.exit(f"{mod}: resolved to {origin or 'nothing'}, not under {site}")
+PY
+then
+    mios_err "Hermes venv incomplete: hermes_cli or gateway.platforms.discord is not installed in ${VENV_DIR}"
     exit 1
 fi
 

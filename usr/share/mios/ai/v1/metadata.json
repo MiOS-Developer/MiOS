@@ -3,8 +3,8 @@
   "total_files_scanned": 4384,
   "total_metadata_entries": 3514,
   "total_hints": 3508,
-  "total_functions_indexed": 2299,
-  "total_related_links": 7153,
+  "total_functions_indexed": 2300,
+  "total_related_links": 7155,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -26462,16 +26462,18 @@
     },
     {
       "path": "usr/libexec/mios/hermes-worker-firstboot",
-      "hint": "First-boot seeder for the non-thin Hermes WORKER (:8643). Ensures /var/lib/mios/hermes-worker/config.yaml exists from the vendor template /usr/share/mios/hermes/config-worker.yaml, owned by mios-ai. Copy-if-absent + heal-on-vendor-update; NEVER touches the primary `hermes` config /var/lib/mios/hermes/config.yaml (mios-hermes-firstboot owns/re-thins it every boot).",
+      "hint": "First-boot seeder for the Hermes worker: renders /var/lib/mios/hermes-worker/config.yaml from /usr/share/mios/hermes/config-worker.yaml, filling ${MIOS_PORTS_*} from install.env. Never touches the primary /var/lib/mios/hermes/config.yaml.",
       "related": [
         "/usr/share/mios/hermes/config-worker.yaml",
         "/var/lib/mios/hermes-worker/config.yaml",
+        "/etc/mios/install.env",
         "hermes-worker.service",
         "mios-hermes-firstboot",
         "mios-ai"
       ],
       "functions": [
-        "_log"
+        "_log",
+        "_render"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -40433,8 +40435,9 @@
         "mios-mcp-server",
         "hermes-agent.service",
         "mios-hermes-browser-worker.service",
-        "localhost:8441",
-        "localhost:8450"
+        "hermes-worker-firstboot",
+        "MIOS_PORTS_LLM_LIGHT",
+        "MIOS_PORTS_LLM_HEAVY"
       ],
       "functions": [],
       "doc": null,

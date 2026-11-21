@@ -16,6 +16,9 @@ After=mios-agent-pipe.service
 # venv isn't there yet, skip rather than crash-loop.
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/fastapi
+# bin/hermes survives a venv whose packages never landed (an editable install
+# whose source tree is gone); require hermes_cli itself in site-packages.
+ConditionPathExistsGlob=/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli
 
 [Service]
 Type=simple

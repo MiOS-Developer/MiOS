@@ -1,5 +1,5 @@
 # AI-hint: MiOS configuration and runtime asset for config-worker.yaml.
-# AI-related: /usr/share/mios/hermes/config-worker.yaml, /usr/libexec/mios/mios-mcp-server, mios-hermes-firstboot, mios-heavy, mios-hermes-browser-worker, mios-mcp-server, hermes-agent.service, mios-hermes-browser-worker.service, localhost:8441, localhost:8450
+# AI-related: /usr/share/mios/hermes/config-worker.yaml, /usr/libexec/mios/mios-mcp-server, mios-hermes-firstboot, mios-heavy, mios-hermes-browser-worker, mios-mcp-server, hermes-agent.service, mios-hermes-browser-worker.service, hermes-worker-firstboot, MIOS_PORTS_LLM_LIGHT, MIOS_PORTS_LLM_HEAVY
 
 # DEPRECATED: This config has been migrated to the [gateway] section of mios.toml
 # /usr/share/mios/hermes/config-worker.yaml -- MiOS-seeded NON-THIN Hermes WORKER
@@ -8,10 +8,16 @@
 # by mios-hermes-firstboot (which only re-thins /var/lib/mios/hermes/config.yaml),
 # so this worker config is durable across boots.
 #
+# The lane URLs carry ${MIOS_PORTS_*} placeholders: hermes-worker-firstboot fills
+# them from the SSOT [ports] values in /etc/mios/install.env when it seeds, so no
+# port number is written here.
+#
 # This is the P1 worker: a REAL agent that runs its OWN
 # native browser_*/CDP + terminal + file + skills tool loop, doing its OWN
-# inference on the heavy lane ([ports].llm_heavy, mios-heavy; its engine, vLLM or SGLang, is
-# [ai].heavy_engine and emits native OpenAI tool_calls). It serves the OpenAI /v1 surface on :8643
+# inference on the light lane ([ports].llm_light, mios-llm-light). The heavy lane
+# ([ports].llm_heavy, mios-heavy; engine [ai].heavy_engine) is gated off by default
+# ([ai.vllm]/[ai.sglang].enable), so it stays a declared provider, not the primary.
+# It serves the OpenAI /v1 surface on [ports].hermes
 # and is the WORKER-DISPATCH target of [agents.hermes].endpoint in mios.toml.
 #
 # The [ports].hermes gateway (hermes-agent.service) is UNAFFECTED -- it stays the thin
@@ -19,7 +25,7 @@
 # Discord token => no contention for the host-global discord-bot-token scope
 # lock held by the [ports].hermes gateway).
 #
-# LOOP-SAFETY: this worker hits the REAL [ports].llm_heavy model lane for inference, so it
+# LOOP-SAFETY: this worker hits the REAL [ports].llm_light model lane for inference, so it
 # never relays back to :8700. mcp_servers.mios stays DISABLED here (the relay's
 # MIOS_AGENT_PIPE_URL=:8700 would let a worker re-enter the orchestrator ->
 # :8700 -> council -> worker cycle). The worker's native toolsets already give
@@ -27,94 +33,90 @@
 # Via guard (_HOP_HEADER/_VIA_HEADER, server.py) is the backstop either way.
 _config_version: 1
 
-# Primary model = the heavy lane on :11441 (served-name "mios-heavy").
-# MUST be a mapping (not a bare string) so resolve_requested_provider() sees
-# provider=. provider "custom:mios-heavy" resolves against the custom_providers
-# entry below. base_url :11441/v1 = the model lane DIRECTLY (NOT :8700, NOT :8642).
+# Primary model = the light lane ([ports].llm_light, granite4.1:8b), matching
+# HERMES_BACKEND_BASE_URL in hermes-worker.service. MUST be a mapping (not a bare
+# string) so resolve_requested_provider() sees provider=. provider
+# "custom:local-llm" resolves against the custom_providers entry below. base_url =
+# the model lane DIRECTLY (NOT [ports].agent_pipe). To run the worker on the heavy
+# lane once it is enabled, point provider/default/base_url at custom:mios-heavy.
 model:
-  provider: custom:mios-heavy
-  default: mios-heavy
-  base_url: http://localhost:8441/v1
+  provider: custom:local-llm
+  default: granite4.1:8b
+  base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
   api_key: ""
-  # mios-heavy max_model_len is 65536; Hermes v0.15+ refuses tool use under 64k.
+  # Hermes v0.15+ refuses tool use under 64k.
   ollama_num_ctx: 65536
   context_length: 65536
-  # Degrade to the light lane (granite4.1:8b on [ports].llm_light) if the heavy lane OOMs
-  # (the heavy engine OOMs at gaming-time per memory). Walks DOWN the tier, never up.
-  fallback_model:
-    - provider: custom:local-llm
-      model: granite4.1:8b
 
-# Heavy lane (main) + light lane (aux/delegation/fallback) providers.
+# Light lane (main + aux/delegation) and the gated heavy lane providers.
 custom_providers:
   - name: mios-heavy
-    base_url: http://localhost:8441/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1
     api_key: ""
   - name: local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     api_key: ""
 
-# Auxiliary lanes stay on the LIGHT lane (granite4.1:8b @ :11450): they don't
-# shape the final answer and granite is cheaper -- keeps the single heavy lane
-# free for the worker's main tool loop. >= 64k ctx required or Hermes refuses.
+# Auxiliary lanes stay on the LIGHT lane (granite4.1:8b): they don't shape the
+# final answer and granite is cheap. >= 64k ctx required or Hermes refuses.
 auxiliary:
   compression:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   session_search:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   title_generation:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   triage_specifier:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   curator:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   mcp:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   web_extract:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   approval:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   skills_hub:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: granite4.1:8b
     ollama_num_ctx: 65536
     context_length: 65536
   vision_grounding:
     provider: custom:local-llm
-    base_url: http://localhost:8450/v1
+    base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
     model: qwen3-vl:4b
 
 # Web SEARCH -> on-box SearXNG; web EXTRACT -> miosfetch (offline direct-fetch).
@@ -178,13 +180,13 @@ display:
 # primary :9222 browser's first-page target / cookies (browser_supervisor.py
 # attaches to next(type=='page')).
 browser:
-  cdp_url: http://localhost:9223
+  cdp_url: http://localhost:${MIOS_PORTS_CHROME_CDP_WORKER}
 
 # Multi-agent delegation: children + aux stay on the LIGHT lane so they don't
-# serialize against the worker's own heavy-lane tool loop.
+# serialize against the worker's own main tool loop.
 delegation:
   provider: custom:local-llm
-  base_url: http://localhost:8450/v1
+  base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1
   model: granite4.1:8b
   ollama_num_ctx: 65536
   context_length: 65536
@@ -230,7 +232,7 @@ agent:
 # MCP CLIENT: DISABLED on the worker (loop-safety). The relay's
 # MIOS_AGENT_PIPE_URL=:8700 would let this worker re-enter the orchestrator ->
 # council -> worker cycle. The worker's native toolsets already give it the
-# terminal/file/web/browser/skills surface; it does its OWN inference on :11441
+# terminal/file/web/browser/skills surface; it does its OWN inference on the light lane
 # and never needs to relay to :8700. Re-enable ONLY with a non-:8700 relay.
 mcp_servers:
   mios:

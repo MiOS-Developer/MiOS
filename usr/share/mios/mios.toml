@@ -119,7 +119,7 @@ unconsumed = [
 # ----------------------------------------------------------------------------
 [unit_projection]
 doc = "[units.*] is the SOURCE and usr/lib/systemd/system is the DERIVED artifact (Law 8), but the declarations went stale while nothing compared them: mios-unit-gen --check rendered into memory, printed PASSED and returned, and its golden test diffed the unit tree against tests/golden/, a byte copy of that same tree. This register lists every unit [units.*] declares whose rendering no longer matches the file it ships. It only shrinks -- tools/native/mios-unit-gen/tests/projection.rs fails an entry that has stopped drifting as loudly as one that starts, so the count cannot be padded. Draining an entry: `mios-unit-gen --render <unit> | diff - usr/lib/systemd/system/<unit>`, then correct [units.*] (the file on disk is what boots, so it wins). A unit absent from BOTH this register and [units.*] is not covered at all -- 52 of the tree's 120 units are in that state, which is the larger debt behind task_267."
-max_drift = 52
+max_drift = 51
 max_undeclared = 159
 max_undeclared_user = 19
 strict_no_write = [
@@ -137,7 +137,6 @@ strict_no_write_user = []
 drift = [
   "hermes-worker-firstboot.service",
   "hermes-worker.path",
-  "hermes-worker.service",
   "mios-account-sync.service",
   "mios-additionalimagestores-perms.path",
   "mios-adguard-firstboot.service",
@@ -1351,51 +1350,57 @@ WantedBy = "multi-user.target"
 
 
 [units."hermes-worker.service".Unit]
-Description = "'MiOS' Hermes-Worker (non-thin agent, native tool loop, :8643)"
-Documentation = "https://github.com/NousResearch/hermes-agent"
-comment2 = "# R8: dropped After=mios-ai-firstboot.service -- the worker rides the venv + its own\n# provisioner (hermes-worker-firstboot) + the inference lanes, NOT the boot-time\n# GGUF/vLLM fetch owned by mios-ai-firstboot."
-After = "network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service"
-Wants = "network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service"
-comment3 = "# Skip cleanly if the direct install didn't land."
-ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/hermes"
+comment = "# AI-hint: Systemd unit for the Hermes gateway -- the ONLY unit in the tree running `hermes gateway run`.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment_1 = "# /usr/lib/systemd/system/hermes-worker.service\n#\n# The MiOS Hermes gateway. It is the DISPATCH target of [agents.hermes].endpoint\n# and does its own inference on the light lane, so it never relays back to agent-pipe.\n#   * API_SERVER_PORT is the LOAD-BEARING bind var; PORT is inert in this Hermes\n#     build (no PORT->API_SERVER_PORT bridge). Both carry the `hermes` port key.\n#   * SEPARATE HERMES_HOME=/var/lib/mios/hermes-worker => its own gateway.pid /\n#     gateway.lock / gateway_state.json / state.db / kanban.db / config.yaml.\n#   * NO discord.env / NO DISCORD_BOT_TOKEN => the Discord adapter never calls\n#     _acquire_platform_lock('discord-bot-token', ...), so no host-global lock\n#     is contended and no SIGTERM flap can follow.\n#   * NO --replace: the HERMES_HOME-scoped pidfile is its own, and the eviction\n#     scan is profile-scoped (only --all crosses profiles, which is not used)."
+Description = "'MiOS' Hermes gateway (native tool loop, port key `hermes`)"
+Documentation = 'https://github.com/NousResearch/hermes-agent'
+comment_2 = "# R8: dropped After=mios-ai-firstboot.service -- the worker rides the venv + its own\n# provisioner (hermes-worker-firstboot) + the inference lanes, NOT the boot-time\n# GGUF/vLLM fetch owned by mios-ai-firstboot.\n# The heavy lane is ordering only: Wants= would start mios-llm-heavy even though\n# it is preset-disabled and gated by [ai.vllm]/[ai.sglang].enable."
+After = 'network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service'
+Wants = 'network-online.target mios-llm-light.service hermes-worker-firstboot.service'
+comment_3 = "# Skip cleanly if the direct install didn't land. bin/hermes survives a venv whose\n# packages never landed (an editable install whose source tree is gone), so\n# require hermes_cli itself in site-packages too."
+ConditionPathExists = '/usr/lib/mios/agents/.venv/bin/hermes'
+ConditionPathExistsGlob = '/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli'
 
 [units."hermes-worker.service".Service]
-Type = "simple"
-User = "mios-ai"
-Group = "mios-ai"
-comment = "# SEPARATE HERMES_HOME + HOME => fully isolated pid/lock/state/DBs/config AND a\n# distinct $HOME/XDG so the discord scope-lock dir (derived from $HOME) can\n# never collide with the :8642 gateway's. Discord is off here regardless."
-Environment = [
-  "HOME=/var/lib/mios/hermes-worker",
-  "HERMES_HOME=/var/lib/mios/hermes-worker",
-  "SEARXNG_URL=http://localhost:${MIOS_PORTS_SEARXNG}",
-  "MIOS_CRAWL_SERVICE_URL=http://127.0.0.1:${MIOS_PORTS_CRAWL4AI}",
-  "FIRECRAWL_API_URL=http://127.0.0.1:${MIOS_PORTS_FIRECRAWL}",
-  "PORT=${MIOS_PORTS_HERMES}",
-  "API_SERVER_PORT=${MIOS_PORTS_HERMES}",
-  "HERMES_BACKEND_BASE_URL=http://localhost:${MIOS_PORTS_LLM_HEAVY}",
-  "HERMES_MAX_TOKENS=8192",
-  "BROWSER_CDP_URL=http://localhost:${MIOS_PORTS_CHROME_CDP_WORKER:-9223}",
-]
-EnvironmentFile = ["-/etc/mios/install.env", "-/etc/mios/hermes/api.env"]
-ExecStartPre = [
-  "+/usr/bin/install -d -o mios-ai -g mios-ai -m 0700 /var/lib/mios/hermes-worker",
-  "-/usr/bin/python3 /usr/libexec/mios/mios-hermes-discord-reactions-patch /usr/lib/mios/agents/.venv/lib/python3.14/site-packages/gateway/platforms/discord.py",
-  "-+/usr/libexec/mios/mios-hermes-dashboard-auth-stub",
-]
-ExecStart = "/usr/lib/mios/agents/.venv/bin/hermes gateway run"
-Restart = "on-failure"
-RestartSec = "10s"
-TimeoutStartSec = "300s"
-TimeoutStopSec = "240s"
-LimitNOFILE = "1048576"
-ProtectSystem = "strict"
-ReadWritePaths = "/etc/mios /var/lib/mios /run/mios-launcher"
-ProtectHome = "false"
-NoNewPrivileges = "false"
-PrivateTmp = "yes"
+Type = 'simple'
+User = 'mios-ai'
+Group = 'mios-ai'
+comment_1 = "# SEPARATE HERMES_HOME + HOME => fully isolated pid/lock/state/DBs/config AND a\n# distinct $HOME/XDG so the discord scope-lock dir (derived from $HOME) can\n# never collide with another instance's. Discord is off here regardless."
+Environment = ['HOME=/var/lib/mios/hermes-worker', 'HERMES_HOME=/var/lib/mios/hermes-worker']
+comment_2 = '# Retrieval endpoints (same as the primary -- retrieval, not inference, Law 5).'
+"Environment#2" = ['SEARXNG_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}', 'MIOS_CRAWL_SERVICE_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CRAWL4AI:-8810}', 'FIRECRAWL_API_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_FIRECRAWL:-8820}']
+comment_3 = "# BIND: API_SERVER_PORT is the load-bearing var. PORT is set for parity/docs but\n# is INERT in this Hermes build (no PORT->API_SERVER_PORT bridge exists)."
+"Environment#3" = ['PORT=${MIOS_PORTS_HERMES:-8720}', 'API_SERVER_PORT=${MIOS_PORTS_HERMES:-8720}']
+comment_4 = "# Backend hint (the seeded config.yaml base_url wins at runtime; kept in sync).\n# This gateway does its OWN inference on the light lane (port key `llm_light`)."
+"Environment#4" = 'HERMES_BACKEND_BASE_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_LLM_LIGHT}/v1'
+comment_5 = "# COMPLETION CAP: with NO cap hermes lets the completion default to the full\n# context, so input+completion overflows -> HTTP 400 \"token count exceeds maximum\n# context\". Cap the per-call output so input has room. HERMES_MAX_TOKENS wins over\n# model.max_tokens."
+"Environment#5" = 'HERMES_MAX_TOKENS=8192'
+comment_6 = "# Dedicated CDP browser for the worker (own port + own profile) so it never\n# stomps the primary :9222 browser. Matches browser.cdp_url in the worker config."
+"Environment#6" = 'BROWSER_CDP_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CHROME_CDP_WORKER:-9223}'
+comment_7 = "# api.env carries API_SERVER_ENABLED=true, API_SERVER_HOST=0.0.0.0,\n# API_SERVER_KEY, GATEWAY_ALLOW_ALL_USERS=true. Shared with the dashboard\n# (same key => callers can reach both with one key). install.env is the\n# non-secret bridge. Both optional (- prefix). DISCORD env is DELIBERATELY NOT\n# loaded -- the worker must not contend for the discord-bot-token scope lock."
+EnvironmentFile = ['-/etc/mios/install.env', '-/etc/mios/hermes/api.env']
+comment_8 = "# Guarantee the worker HERMES_HOME exists, owned by the run user, mode 0700\n# (mirror the primary unit's ExecStartPre pattern; the gateway tightens to 0700\n# itself on startup, so owner mios-ai is the decisive bit). `+` runs as root."
+ExecStartPre = '+/usr/bin/install -d -o mios-ai -g mios-ai -m 0700 /var/lib/mios/hermes-worker'
+comment_9 = "# Idempotently apply the same Discord-reactions patch + dashboard-auth stub the\n# primary unit applies (harmless; keeps the venv consistent if the primary unit\n# hasn't run yet). Leading - so a failure can't block worker startup."
+"ExecStartPre#2" = ['-/usr/bin/python3 /usr/libexec/mios/mios-hermes-discord-reactions-patch /usr/lib/mios/agents/.venv/lib/python3.14/site-packages/gateway/platforms/discord.py', '-+/usr/libexec/mios/mios-hermes-dashboard-auth-stub']
+comment_10 = "# NO --replace (isolation; the worker recovers ONLY its own stale pidfile, which\n# `gateway run` does via its HERMES_HOME-scoped PID/lock check anyway)."
+ExecStart = '/usr/lib/mios/agents/.venv/bin/hermes gateway run'
+Restart = 'on-failure'
+RestartSec = '10s'
+TimeoutStartSec = '300s'
+TimeoutStopSec = '240s'
+LimitNOFILE = '1048576'
+ProtectSystem = 'strict'
+ReadWritePaths = '/etc/mios /var/lib/mios /run/mios-launcher'
+ProtectHome = 'false'
+comment_11 = "# NoNewPrivileges=false to honour the operator's sudo grant (same rationale as\n# the primary unit). Revoke via the sudoers drop-in if undesired."
+NoNewPrivileges = 'false'
+comment_12 = "# PrivateTmp=yes: the worker's terminal/code_execution tools need a writable\n# /tmp (ProtectSystem=strict makes /tmp read-only otherwise)."
+PrivateTmp = 'yes'
 
 [units."hermes-worker.service".Install]
-WantedBy = "multi-user.target"
+WantedBy = 'multi-user.target'
+
 
 
 [units."mios-agent-pipe.service".Unit]
