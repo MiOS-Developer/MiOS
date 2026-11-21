@@ -38,7 +38,9 @@ import uvicorn
 
 log = logging.getLogger("mios-model-router")
 
-PORT = int(os.environ.get("MIOS_PORTS_MODEL_ROUTER", os.environ.get("MIOS_ROUTER_PORT", "8645")))
+# [ports].model_router; MIOS_ROUTER_PORT is the legacy override. LOOPBACK only.
+PORT = int(os.environ.get("MIOS_PORTS_MODEL_ROUTER") or os.environ.get("MIOS_ROUTER_PORT") or "8750")
+BIND = os.environ.get("MIOS_ROUTER_BIND") or os.environ.get("MIOS_NETWORK_LOOPBACK") or "127.0.0.1"
 COOLDOWN_S = float(os.environ.get("MIOS_ROUTER_COOLDOWN_S", "30"))
 PROBE_S = float(os.environ.get("MIOS_ROUTER_PROBE_S", "8"))
 CTX = int(os.environ.get("MIOS_ROUTER_CTX", "16384"))
@@ -230,4 +232,4 @@ async def completions(req: Request):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
+    uvicorn.run(app, host=BIND, port=PORT, log_level="warning")

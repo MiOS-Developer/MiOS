@@ -1,0 +1,28 @@
+# AI-hint: Loopback model router on [ports].model_router: one OpenAI-compatible /v1 front door that fails over and fans out across the local inference lanes (light, cpu, igpu, heavy).
+# AI-doc: usr/share/doc/mios/manual/system.md
+[Unit]
+Description='MiOS' model router (OpenAI /v1 lane failover and fan-out, port key `model_router`)
+Documentation=file:///usr/libexec/mios/mios-model-router
+After=network-online.target mios-llm-light.service
+Wants=network-online.target
+ConditionPathExists=/usr/lib/mios/agents/.venv/bin/python3
+ConditionPathExists=/usr/libexec/mios/mios-model-router
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# install.env carries MIOS_PORTS_MODEL_ROUTER, the lane ports and MIOS_NETWORK_LOOPBACK.
+[Service]
+Type=simple
+User=mios-ai
+Group=mios-ai
+EnvironmentFile=-/etc/mios/install.env
+ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-model-router
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

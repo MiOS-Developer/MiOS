@@ -132,6 +132,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-luks-rotate.timer` | `usr/lib/systemd/system` | Monthly Automated LUKS2 Disk Encryption Key Rotation Timer |
 | `mios-mcp.service` | `usr/lib/systemd/system` | MiOS' Agent Context Service (MCP) |
 | `mios-mdns-mesh.service` | `usr/lib/systemd/system` | MiOS Zero-Configuration mDNS Peer Discovery & WireGuard Peering Daemon |
+| `mios-model-router.service` | `usr/lib/systemd/system` | MiOS' model router (OpenAI /v1 lane failover and fan-out, port key `model_router`) |
 | `mios-models-firstboot.service` | `usr/lib/systemd/system` | First-boot model provisioner |
 | `mios-models-firstboot.timer` | `usr/lib/systemd/system` | Retry first-boot model provisioning |
 | `mios-mok-enroll.service` | `usr/lib/systemd/system` | MiOS' first-boot MOK enrollment for Secure Boot UKI trust |
@@ -241,5 +242,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (233 unit(s)) -->
+<!-- derived from tracked unit files (234 unit(s)) -->
 <!-- /MIOS-GEN:units -->

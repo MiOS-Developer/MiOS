@@ -26,7 +26,6 @@ is the obvious case, since it cannot float.
 | admin | ssh_ca | 8130 |
 | admin | cockpit_internal (pinned) | 9090 |
 | agent | agent_pipe | 8700 |
-| agent | prefilter | 8710 |
 | agent | hermes | 8720 |
 | agent | daemon_agent | 8740 |
 | agent | model_router | 8750 |

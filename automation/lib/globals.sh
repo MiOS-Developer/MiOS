@@ -580,6 +580,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MCP:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MDNS_MESH:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_MODEL_ROUTER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_NODE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OPENCODE_GATEWAY:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OPEN_WEBUI:=service-plane}"
@@ -4478,8 +4479,8 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_ADMIN_PINNED_COCKPIT_INTERNAL:=9090}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_AGENT_BASE:=8700}"
-: "${MIOS_PORTS_CATEGORIES_AGENT_DOC:=Agent plane. Ordered along the request path: pipe -> prefilter -> hermes -> workers -> router -> arbiter, then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes.}"
-: "${MIOS_PORTS_CATEGORIES_AGENT_MEMBERS:=agent_pipe,prefilter,hermes,,daemon_agent,model_router,arbiter,mcp,opencode_gateway,agent_share}"
+: "${MIOS_PORTS_CATEGORIES_AGENT_DOC:=Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 held free: the retired delegation prefilter), then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes.}"
+: "${MIOS_PORTS_CATEGORIES_AGENT_MEMBERS:=agent_pipe,,hermes,,daemon_agent,model_router,arbiter,mcp,opencode_gateway,agent_share}"
 : "${MIOS_PORTS_CATEGORIES_AGENT_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_AUDIO_BASE:=8178}"
 [ -n "${MIOS_PORTS_CATEGORIES_AUDIO_DOC+x}" ] || MIOS_PORTS_CATEGORIES_AUDIO_DOC='Streaming speech engines in the mios-ai pod: whisper.cpp STT, then Piper TTS. The base is where the pair'"'"'s shipped Quadlets already bound (their :-N fallbacks predate this row), so registering them moved nothing; retarget the base to move both.'
@@ -4547,8 +4548,6 @@ _mios_input MIOS_PORTS_FIELD_LIVE_CHAT MIOS_PORT_FIELD_LIVE_CHAT || { return 1 2
 : "${MIOS_PORTS_FIELD_LIVE_CHAT:=8642}"
 _mios_input MIOS_PORTS_GUACAMOLE_WEB MIOS_PORT_GUACAMOLE MIOS_GUACAMOLE_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_GUACAMOLE_WEB:=8220}"
-_mios_input MIOS_PORTS_PREFILTER MIOS_PORT_PREFILTER MIOS_PREFILTER_PORT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PORTS_PREFILTER:=8710}"
 _mios_input MIOS_PORTS_PXE_HUB_API MIOS_PORT_PXE_HUB_API MIOS_PXE_HUB_API_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_PXE_HUB_API:=8585}"
 _mios_input MIOS_PORTS_RADOSGW MIOS_PORT_RADOSGW MIOS_RADOSGW_PORT || { return 1 2>/dev/null || exit 1; }
@@ -4620,7 +4619,6 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_PGVECTOR+x}" ] || MIOS_PORT_PGVECTOR="${MIOS_PORTS_PGVECTOR:-}"
 [ -n "${MIOS_PORT_PGVECTOR_INTERNAL+x}" ] || MIOS_PORT_PGVECTOR_INTERNAL="${MIOS_PORTS_PGVECTOR_INTERNAL:-}"
 [ -n "${MIOS_PORT_PIPER+x}" ] || MIOS_PORT_PIPER="${MIOS_PORTS_PIPER:-}"
-[ -n "${MIOS_PORT_PREFILTER+x}" ] || MIOS_PORT_PREFILTER="${MIOS_PORTS_PREFILTER:-}"
 [ -n "${MIOS_PORT_PXE_HUB_API+x}" ] || MIOS_PORT_PXE_HUB_API="${MIOS_PORTS_PXE_HUB_API:-}"
 [ -n "${MIOS_PORT_RADOSGW+x}" ] || MIOS_PORT_RADOSGW="${MIOS_PORTS_RADOSGW:-}"
 [ -n "${MIOS_PORT_RDP+x}" ] || MIOS_PORT_RDP="${MIOS_PORTS_RDP:-}"
@@ -4656,7 +4654,6 @@ _mios_input MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S MIOS_PREFILTER_CLASSIFY_TI
 _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE:=model}"
 [ -n "${MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE+x}" ] || MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE="${MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE:-}"
-[ -n "${MIOS_PREFILTER_PORT+x}" ] || MIOS_PREFILTER_PORT="${MIOS_PORTS_PREFILTER:-}"
 : "${MIOS_PREFLIGHT_BUILD_MIN_DISK_FREE_GB:=20}"
 : "${MIOS_PREFLIGHT_BUILD_REQUIRED_TOOLS:=podman,git,just}"
 : "${MIOS_PREFLIGHT_MIN_DISK_FREE_GB:=280}"
@@ -5748,7 +5745,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=19}"
 : "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service}"
 : "${MIOS_URLS_BOOTSTRAP_REPO:=https://github.com/mios-developer/mios-bootstrap.git}"
-: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,prefilter,pxe_hub_api,radosgw,rdp,redis,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper}"
+: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,pxe_hub_api,radosgw,rdp,redis,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_USER_FULLNAME:=MiOS Operator}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
