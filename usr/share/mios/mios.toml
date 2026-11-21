@@ -21302,6 +21302,7 @@ comment = "# AI-hint: Systemd socket activation unit for agent-pipe zero-downtim
 Description = 'MiOS Agent-Pipe Zero-Downtime Socket Activation'
 Documentation = 'man:agent-pipe(1) file:///usr/share/doc/mios/manual/ch87-socket-activation-handoff.md'
 PartOf = 'mios-agent-pipe.service'
+comment_1 = "# Not installed: mios-agent-pipe.service binds [ports].agent_pipe itself and\n# server.py does not accept systemd-passed sockets (no LISTEN_FDS handling), so\n# with this socket listening the service failed with EADDRINUSE. Restore an\n# [Install] section only together with fd inheritance in server.py."
 
 [units."mios-agent-pipe.socket".Socket]
 ListenStream = ['${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}', '/run/mios/agent-pipe.sock']
@@ -21309,8 +21310,6 @@ SocketMode = '0660'
 Backlog = '128'
 Service = 'mios-agent-pipe.service'
 
-[units."mios-agent-pipe.socket".Install]
-WantedBy = 'sockets.target'
 
 # Playable local virtual-pet sample; social features and full device emulation remain separate tasks.
 [mons]

@@ -283,7 +283,9 @@ disable mios-attest.service
 
 # --- Core MiOS System Daemons & Units (task_1993 complete preset roster) ---
 enable mios-account-sync.service
-enable mios-agent-pipe.socket
+# mios-agent-pipe.service owns [ports].agent_pipe; its socket unit would take the
+# port first (server.py takes no passed sockets), so it stays off.
+disable mios-agent-pipe.socket
 enable mios-agent-share.service
 enable mios-ai-legacy-forward.service
 enable mios-ai.target

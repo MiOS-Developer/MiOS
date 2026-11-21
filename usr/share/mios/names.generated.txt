@@ -5519,11 +5519,11 @@ units.mios-agent-pipe.socket.Unit.comment  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_UNI
 units.mios-agent-pipe.socket.Unit.Description  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_UNIT_DESCRIPTION
 units.mios-agent-pipe.socket.Unit.Documentation  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_UNIT_DOCUMENTATION
 units.mios-agent-pipe.socket.Unit.PartOf  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_UNIT_PARTOF
+units.mios-agent-pipe.socket.Unit.comment_1  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_UNIT_COMMENT_1
 units.mios-agent-pipe.socket.Socket.ListenStream  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_SOCKET_LISTENSTREAM
 units.mios-agent-pipe.socket.Socket.SocketMode  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_SOCKET_SOCKETMODE
 units.mios-agent-pipe.socket.Socket.Backlog  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_SOCKET_BACKLOG
 units.mios-agent-pipe.socket.Socket.Service  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_SOCKET_SERVICE
-units.mios-agent-pipe.socket.Install.WantedBy  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_INSTALL_WANTEDBY
 units.forge  MIOS_UNITS_FORGE
 units.forge_runner  MIOS_UNITS_FORGE_RUNNER
 units.llm_light  MIOS_UNITS_LLM_LIGHT
