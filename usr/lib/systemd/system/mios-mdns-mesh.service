@@ -5,6 +5,8 @@
 Description=MiOS Zero-Configuration mDNS Peer Discovery & WireGuard Peering Daemon
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -12,7 +14,7 @@ ExecStart=/usr/bin/python3 /usr/libexec/mios/net/mdns_mesh.py --discover --rende
 Restart=on-failure
 RestartSec=5s
 ProtectSystem=strict
-ReadWritePaths=/etc/wireguard
+ReadWritePaths=-/etc/wireguard
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=true
 PrivateTmp=true

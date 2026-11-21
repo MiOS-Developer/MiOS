@@ -4515,7 +4515,8 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_EDGE_STRIDE:=1}"
 : "${MIOS_PORTS_CATEGORIES_FORGE_BASE:=8400}"
 : "${MIOS_PORTS_CATEGORIES_FORGE_DOC:=Source forge and CI (Forgejo web + git-over-ssh).}"
-: "${MIOS_PORTS_CATEGORIES_FORGE_MEMBERS:=forge_http,forge_ssh}"
+: "${MIOS_PORTS_CATEGORIES_FORGE_MEMBERS:=forge_http,forge_ssh,registry}"
+: "${MIOS_PORTS_CATEGORIES_FORGE_PINNED_REGISTRY_INTERNAL:=5000}"
 : "${MIOS_PORTS_CATEGORIES_FORGE_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_BASE:=8500}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_DOC:=Model-serving lanes. Ordered cheapest-to-heaviest: always-on llama.cpp, CPU lane, then the GATED dGPU lane. The empty slot (8530) is the retired second heavy lane, folded into llm_heavy as an engine choice; it stays empty so the iGPU lanes keep their ports.}"
@@ -4557,6 +4558,10 @@ _mios_input MIOS_PORTS_RDP MIOS_PORT_RDP MIOS_RDP_PORT || { return 1 2>/dev/null
 : "${MIOS_PORTS_RDP:=8300}"
 _mios_input MIOS_PORTS_REDIS MIOS_PORT_REDIS MIOS_REDIS_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_REDIS:=8565}"
+_mios_input MIOS_PORTS_REGISTRY MIOS_PORT_REGISTRY MIOS_REGISTRY_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_REGISTRY:=8420}"
+_mios_input MIOS_PORTS_REGISTRY_INTERNAL MIOS_PORT_REGISTRY_INTERNAL MIOS_REGISTRY_INTERNAL_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_REGISTRY_INTERNAL:=5000}"
 _mios_input MIOS_PORTS_RPC_IGPU MIOS_PORT_RPC_IGPU MIOS_RPC_IGPU_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_RPC_IGPU:=8550}"
 _mios_input MIOS_PORTS_SSH MIOS_PORT_SSH || { return 1 2>/dev/null || exit 1; }
@@ -4625,6 +4630,8 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_RADOSGW+x}" ] || MIOS_PORT_RADOSGW="${MIOS_PORTS_RADOSGW:-}"
 [ -n "${MIOS_PORT_RDP+x}" ] || MIOS_PORT_RDP="${MIOS_PORTS_RDP:-}"
 [ -n "${MIOS_PORT_REDIS+x}" ] || MIOS_PORT_REDIS="${MIOS_PORTS_REDIS:-}"
+[ -n "${MIOS_PORT_REGISTRY+x}" ] || MIOS_PORT_REGISTRY="${MIOS_PORTS_REGISTRY:-}"
+[ -n "${MIOS_PORT_REGISTRY_INTERNAL+x}" ] || MIOS_PORT_REGISTRY_INTERNAL="${MIOS_PORTS_REGISTRY_INTERNAL:-}"
 [ -n "${MIOS_PORT_RPC_IGPU+x}" ] || MIOS_PORT_RPC_IGPU="${MIOS_PORTS_RPC_IGPU:-}"
 [ -n "${MIOS_PORT_SEARXNG+x}" ] || MIOS_PORT_SEARXNG="${MIOS_PORTS_SEARXNG:-}"
 [ -n "${MIOS_PORT_SSH+x}" ] || MIOS_PORT_SSH="${MIOS_PORTS_SSH:-}"
@@ -4741,6 +4748,8 @@ _mios_input MIOS_REFINE_TIMEOUT_SECONDS MIOS_REFINE_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_REFINE_TIMEOUT_SECONDS:=45}"
 [ -n "${MIOS_REFINE_TIMEOUT_S+x}" ] || MIOS_REFINE_TIMEOUT_S="${MIOS_REFINE_TIMEOUT_SECONDS:-}"
 [ -n "${MIOS_REFLECT_JUDGE_EXAMPLES+x}" ] || MIOS_REFLECT_JUDGE_EXAMPLES='a punt, refusal, '"'"'I cannot'"'"', or '"'"'where to look'"'"''
+[ -n "${MIOS_REGISTRY_INTERNAL_PORT+x}" ] || MIOS_REGISTRY_INTERNAL_PORT="${MIOS_PORTS_REGISTRY_INTERNAL:-}"
+[ -n "${MIOS_REGISTRY_PORT+x}" ] || MIOS_REGISTRY_PORT="${MIOS_PORTS_REGISTRY:-}"
 : "${MIOS_RELIABILITY_GATE_ENABLED:=false}"
 : "${MIOS_RELIABILITY_PASS_AND_K_COUNT:=3}"
 : "${MIOS_RELIABILITY_PASS_AND_K_DGM_COUNT:=5}"
@@ -5744,11 +5753,11 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_UNIT_PROJECTION_DOC+x}" ] || MIOS_UNIT_PROJECTION_DOC='[units.*] is the SOURCE and usr/lib/systemd/system is the DERIVED artifact (Law 8), but the declarations went stale while nothing compared them: mios-unit-gen --check rendered into memory, printed PASSED and returned, and its golden test diffed the unit tree against tests/golden/, a byte copy of that same tree. This register lists every unit [units.*] declares whose rendering no longer matches the file it ships. It only shrinks -- tools/native/mios-unit-gen/tests/projection.rs fails an entry that has stopped drifting as loudly as one that starts, so the count cannot be padded. Draining an entry: `mios-unit-gen --render <unit> | diff - usr/lib/systemd/system/<unit>`, then correct [units.*] (the file on disk is what boots, so it wins). A unit absent from BOTH this register and [units.*] is not covered at all -- 52 of the tree'"'"'s 120 units are in that state, which is the larger debt behind task_267.'
 : "${MIOS_UNIT_PROJECTION_DRIFT:=hermes-worker-firstboot.service,hermes-worker.path,hermes-worker.service,mios-account-sync.service,mios-additionalimagestores-perms.path,mios-adguard-firstboot.service,mios-agent-pipe.service,mios-agents.service,mios-ai-firstboot.timer,mios-aios-refresh.timer,mios-bound-images-firstboot.service,mios-ceph-bootstrap.service,mios-daemon.service,mios-dashboard-issue.timer,mios-desktop.target,mios-embed-backfill.service,mios-embed-backfill.timer,mios-finetune-serve.service,mios-firewall-ports.service,mios-firstboot.target,mios-forge-firstboot.service,mios-forgejo-runner-firstboot.service,mios-gpu-amd.service,mios-gpu-detect.service,mios-gpu-intel.service,mios-gpu-nvidia.service,mios-gpu-nvidia.service.d/10-cycle-fix.conf,mios-gpu-pv-detect.service,mios-gpu-status.service,mios-ha-node.target,mios-headless.target,mios-hermes-browser-worker.service,mios-hermes-browser.service,mios-hermes-firstboot.service,mios-hybrid.target,mios-k3s-master.target,mios-k3s-worker.target,mios-libexec-perms.path,mios-mcp.service,mios-opencode-gateway.service,mios-pgvector-backup.service,mios-pgvector-backup.timer,mios-podman-gc.service,mios-policy-arbiter.service,mios-shell-session-gc.service,mios-skills-miner.timer,mios-suggestion-refresh.timer,mios-sys-env-refresh.timer,mios-userdb-render.service,mios-webtools-firstboot.service,mios-wsl-firstboot.service,mios-wsl-flatpak-export-sync.path}"
 : "${MIOS_UNIT_PROJECTION_MAX_DRIFT:=52}"
-: "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=159}"
+: "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=157}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=19}"
 : "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service}"
 : "${MIOS_URLS_BOOTSTRAP_REPO:=https://github.com/mios-developer/mios-bootstrap.git}"
-: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,prefilter,pxe_hub_api,radosgw,rdp,redis,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper}"
+: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,prefilter,pxe_hub_api,radosgw,rdp,redis,registry,registry_internal,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_USER_FULLNAME:=MiOS Operator}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"

@@ -120,7 +120,7 @@ unconsumed = [
 [unit_projection]
 doc = "[units.*] is the SOURCE and usr/lib/systemd/system is the DERIVED artifact (Law 8), but the declarations went stale while nothing compared them: mios-unit-gen --check rendered into memory, printed PASSED and returned, and its golden test diffed the unit tree against tests/golden/, a byte copy of that same tree. This register lists every unit [units.*] declares whose rendering no longer matches the file it ships. It only shrinks -- tools/native/mios-unit-gen/tests/projection.rs fails an entry that has stopped drifting as loudly as one that starts, so the count cannot be padded. Draining an entry: `mios-unit-gen --render <unit> | diff - usr/lib/systemd/system/<unit>`, then correct [units.*] (the file on disk is what boots, so it wins). A unit absent from BOTH this register and [units.*] is not covered at all -- 52 of the tree's 120 units are in that state, which is the larger debt behind task_267."
 max_drift = 52
-max_undeclared = 159
+max_undeclared = 157
 max_undeclared_user = 19
 strict_no_write = [
   "mios-agent-share.service",
@@ -1296,6 +1296,55 @@ RestartSec = "30"
 [units."mios-forgejo-runner-firstboot.service".Install]
 WantedBy = "multi-user.target"
 
+
+[units."mios-registry.service".Unit]
+comment = "# AI-hint: Systemd service unit running the local OCI distribution registry on loopback for image staging (task_454).\n# AI-doc: usr/share/doc/mios/manual/ch43-local-registry-and-oci-distribution.md\n\n"
+Description = 'MiOS Local OCI Distribution Registry (task_454)'
+Documentation = 'https://github.com/mios-dev/mios'
+After = 'network-online.target podman.service'
+Wants = 'network-online.target'
+StartLimitIntervalSec = "300"
+StartLimitBurst = "5"
+
+[units."mios-registry.service".Service]
+Type = 'exec'
+comment_1 = "# install.env supplies the ports at start (host tier wins); the loopback\n# address is rendered, so a missing value can never publish on every interface."
+EnvironmentFile = '-/etc/mios/install.env'
+Restart = 'on-failure'
+RestartSec = '5s'
+NoNewPrivileges = 'yes'
+ProtectSystem = 'full'
+ProtectHome = 'read-only'
+PrivateTmp = 'yes'
+ExecStartPre = '-/usr/bin/podman rm -f mios-registry'
+ExecStart = "/usr/bin/podman run --name mios-registry --rm \\\n    -p ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY_INTERNAL} \\\n    -v /var/lib/mios/registry:/var/lib/registry:Z \\\n    docker.io/library/registry:2"
+ExecStop = '/usr/bin/podman stop -t 10 mios-registry'
+
+[units."mios-registry.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-mdns-mesh.service".Unit]
+comment = "# AI-hint: Systemd service for zero-configuration mDNS peer discovery and WireGuard mesh configuration.\n# AI-related: /usr/libexec/mios/net/mdns_mesh.py, network-online.target, multi-user.target\n\n"
+Description = 'MiOS Zero-Configuration mDNS Peer Discovery & WireGuard Peering Daemon'
+After = 'network-online.target'
+Wants = 'network-online.target'
+StartLimitIntervalSec = "300"
+StartLimitBurst = "5"
+
+[units."mios-mdns-mesh.service".Service]
+Type = 'simple'
+ExecStart = '/usr/bin/python3 /usr/libexec/mios/net/mdns_mesh.py --discover --render-config --output /etc/wireguard/wg0.conf'
+Restart = 'on-failure'
+RestartSec = '5s'
+ProtectSystem = 'strict'
+ReadWritePaths = '-/etc/wireguard'
+CapabilityBoundingSet = 'CAP_NET_ADMIN'
+NoNewPrivileges = 'true'
+PrivateTmp = 'true'
+ProtectHome = 'true'
+
+[units."mios-mdns-mesh.service".Install]
+WantedBy = 'multi-user.target'
 
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts. Distinct from mios-hermes-firstboot (which owns and re-thins the primary :8642 config); this one NEVER touches the primary path.\n# AI-related: /usr/libexec/mios/hermes-worker-firstboot, /usr/share/mios/hermes/config-worker.yaml, /var/lib/mios/hermes-worker/config.yaml, hermes-worker.service"
@@ -11067,6 +11116,8 @@ stack_id           = 0        # Multiplier offset: ports dynamically shift by +(
 ssh                = 8100     # host admin sshd. "mios-dev ssh should be port 2222" -- hardened off :22, off the prior :49955. firewall opens this; sshd_config Port drop-in lives at /etc/ssh/sshd_config.d/09-mios-ssh-port.conf and must match. Forgejo git-ssh moved to forge_ssh=49922 to vacate 2222.
 forge_http         = 8400     # Forgejo HTTP web UI
 forge_ssh          = 8410    # Forgejo git+ssh (vacated 2222 for host admin sshd). Non-22 to coexist with sshd; non-2222 to leave that as the canonical operator-SSH port.
+registry           = 8420    # mios-registry: local OCI distribution registry for image staging (task_454). LOOPBACK only.
+registry_internal  = 5000    # registry container internal listening port (upstream default 5000; host maps registry->5000)
 cockpit            = 8110     # host Cockpit web console
 cockpit_internal   = 9090     # Cockpit internal container listening port (upstream standard 9090; host maps 8110->9090)
 cockpit_link       = 8120    # mios-cockpit-link Podman Desktop discovery shim
@@ -11167,7 +11218,8 @@ doc     = "Remote desktop and browser-pty session surfaces."
 [ports.categories.forge]
 base    = 8400
 stride  = 10
-members = ["forge_http", "forge_ssh"]
+members = ["forge_http", "forge_ssh", "registry"]
+pinned  = { registry_internal = 5000 }
 doc     = "Source forge and CI (Forgejo web + git-over-ssh)."
 
 [ports.categories.cluster]
@@ -11296,7 +11348,7 @@ non_addressable = [
   "firecrawl",
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
-  "otelcol_otlp", "piper", "prefilter", "pxe_hub_api", "radosgw", "rdp", "redis",
+  "otelcol_otlp", "piper", "prefilter", "pxe_hub_api", "radosgw", "rdp", "redis", "registry", "registry_internal",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper",
 ]
 

@@ -6,9 +6,14 @@ Description=MiOS Local OCI Distribution Registry (task_454)
 Documentation=https://github.com/mios-dev/mios
 After=network-online.target podman.service
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=exec
+# install.env supplies the ports at start (host tier wins); the loopback
+# address is rendered, so a missing value can never publish on every interface.
+EnvironmentFile=-/etc/mios/install.env
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes
@@ -17,7 +22,7 @@ ProtectHome=read-only
 PrivateTmp=yes
 ExecStartPre=-/usr/bin/podman rm -f mios-registry
 ExecStart=/usr/bin/podman run --name mios-registry --rm \
-    -p ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REGISTRY:-5000}:${MIOS_PORTS_REGISTRY_INTERNAL:-5000} \
+    -p 127.0.0.1:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY_INTERNAL} \
     -v /var/lib/mios/registry:/var/lib/registry:Z \
     docker.io/library/registry:2
 ExecStop=/usr/bin/podman stop -t 10 mios-registry
