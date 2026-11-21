@@ -13102,7 +13102,7 @@ pkgs = ["rpm-build", "gcc", "glibc-devel", "binutils", "curl", "git", "tar", "gz
 # leaving only the patched binary and its runtime libraries (libevent, ncurses-libs via tmux).
 [packages.tmux-desktop-build]
 enable = true
-pkgs = ["gcc", "make", "libevent-devel", "ncurses-devel", "bison", "pkgconf-pkg-config", "patch", "binutils", "curl", "tar", "gzip"]
+pkgs = ["gcc", "make", "libevent-devel", "ncurses-devel", "bison", "pkgconf-pkg-config", "patch", "binutils", "curl", "tar", "gzip", "jq", "git"]  # jq/git: the bake-time release resolution (upstream-latest.sh)
 
 [theme.cursor_windows]
 base_size           = 24

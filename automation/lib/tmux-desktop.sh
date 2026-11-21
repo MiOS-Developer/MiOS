@@ -30,7 +30,8 @@ main() {
     trap "rm -rf -- '$work'" EXIT
     chmod 0700 "$work"
     local resolved release sha url
-    resolved="$(mios_tmux_source_fetch "$template" "$version" "$pinned" "$shape" "$work/source.tar.gz")" \
+    # [build.float] comes from the same source root as the table above.
+    resolved="$(MIOS_ROOT="$root" mios_tmux_source_fetch "$template" "$version" "$pinned" "$shape" "$work/source.tar.gz")" \
         || { mios_ul_pass $? || { echo "[tmux-desktop] no verified tmux source release" >&2; return 1; }; }
     read -r release sha url <<<"$resolved"
     install -d -m 0700 "$work/root"
