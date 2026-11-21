@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4378,
+  "total_files_scanned": 4373,
   "total_metadata_entries": 3504,
   "total_hints": 3498,
-  "total_functions_indexed": 2295,
-  "total_related_links": 7113,
+  "total_functions_indexed": 2297,
+  "total_related_links": 7116,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2362,10 +2362,11 @@
     },
     {
       "path": "automation/lib/tmux-desktop.sh",
-      "hint": "Fetch the pinned [keybindings.tmux.desktop.source] tarball, build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which verifies the digest, the patch and an admitted build context), and install the binary with its build receipt under an install root. The image bake (59-tools.sh) and CI's drift-gate job both run it.",
+      "hint": "Resolve the [keybindings.tmux.desktop.source] release (version \"latest\" floats to the newest upstream tmux release, proven by GitHub's published asset digest; a concrete version is proven by its pinned sha256), build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which re-verifies the digest, the patch and an admitted build context), install the binary with its build receipt under an install root, and record the resolved release as build output. The image bake (59-tools.sh) and CI's drift-gate job both run it.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
         "tools/native/mios-gen/src/tmux_desktop_build.rs",
+        "automation/lib/upstream-latest.sh",
         "automation/59-tools.sh",
         ".github/workflows/mios-ci.yml"
       ],
@@ -11457,7 +11458,7 @@
     },
     {
       "path": "tests/test-upstream-latest.sh",
-      "hint": "Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 59-tools (code-server) and 64-bake-fan-control: mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, and that a failed integrity check aborts without installing anything.",
+      "hint": "Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 59-tools (code-server), 64-bake-fan-control and lib/tmux-desktop (MiOS-Tmux): mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, and that a failed integrity check aborts without installing anything.",
       "related": [
         "automation/lib/upstream-latest.sh",
         "automation/25-gpu-cdi-toolkits.sh",
@@ -11465,6 +11466,7 @@
         "automation/56-fonts.sh",
         "automation/59-tools.sh",
         "automation/64-bake-fan-control.sh",
+        "automation/lib/tmux-desktop.sh",
         "tools/native/mios-bake-plan/src/latest.rs"
       ],
       "functions": [],
@@ -13702,14 +13704,16 @@
     },
     {
       "path": "tools/native/mios-gen/src/tmux_desktop_build.rs",
-      "hint": "Build verified upstream MiOS-Tmux source inside an admitted MiOS-DEV container, then atomically stage its binary and digest receipt.",
+      "hint": "Build verified upstream MiOS-Tmux source (the newest release resolved at bake, or a pinned one) inside an admitted build context, then atomically stage its binary and digest receipt.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
         "tools/patches/tmux-desktop.patch",
-        "tools/native/mios-gen/src/main.rs"
+        "tools/native/mios-gen/src/main.rs",
+        "automation/lib/upstream-latest.sh"
       ],
       "functions": [
         "run",
+        "source_plan",
         "container_name",
         "fresh_build_directory",
         "stage"
@@ -21819,6 +21823,7 @@
         "peer_name",
         "sync_rows",
         "set_table_header",
+        "ClientTable",
         "ClientView",
         "AgentView",
         "SystemSummary"

@@ -1180,7 +1180,7 @@ keybindings.tmux.desktop.panel.min_canvas_rows_source  MIOS_KEYBINDINGS_TMUX_DES
 keybindings.tmux.desktop.sidebar.enabled  MIOS_KEYBINDINGS_TMUX_DESKTOP_SIDEBAR_ENABLED
 keybindings.tmux.desktop.source.version  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_VERSION
 keybindings.tmux.desktop.source.url  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_URL
-keybindings.tmux.desktop.source.sha256  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_SHA256
+keybindings.tmux.desktop.source.release_shape  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_RELEASE_SHAPE
 keybindings.tmux.desktop.source.patch  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_PATCH
 keybindings.tmux.desktop.source.admit  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_ADMIT
 keybindings.tmux.desktop.source.configure_args  MIOS_KEYBINDINGS_TMUX_DESKTOP_SOURCE_CONFIGURE_ARGS
