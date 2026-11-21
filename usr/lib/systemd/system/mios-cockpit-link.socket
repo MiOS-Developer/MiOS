@@ -2,7 +2,8 @@
 # AI-related: usr/lib/systemd/system/mios-cockpit-link.service
 [Unit]
 Description='MiOS' Cockpit Link Proxy Socket
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 After=mios-selinux-init.service
 Requires=mios-selinux-init.service
 

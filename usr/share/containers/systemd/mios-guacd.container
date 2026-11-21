@@ -4,7 +4,8 @@
 
 [Unit]
 After=network-online.target mios-webtools-firstboot.service
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 Description='MiOS' Apache Guacamole Daemon
 Wants=network-online.target
 

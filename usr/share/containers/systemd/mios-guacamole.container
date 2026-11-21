@@ -4,7 +4,8 @@
 
 [Unit]
 After=network-online.target mios-pgvector.service
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 Description='MiOS' Apache Guacamole Web
 Wants=network-online.target mios-pgvector.service
 
