@@ -2870,30 +2870,48 @@ def daemon_agent_server_loop() -> None:
         pass
 
 
+def _heavy_lane_opted_in() -> bool:
+    """True only when the layered SSOT enables a heavy engine:
+    [ai.vllm].enable or [ai.sglang].enable. Unreadable SSOT reads as off."""
+    try:
+        data = mios_toml.load_merged()
+    except Exception as e:
+        log.debug("heavy-lane SSOT read failed (treated as disabled): %s", e)
+        return False
+    ai = mios_toml.section(data, "ai")
+    for engine in ("vllm", "sglang"):
+        cfg = ai.get(engine)
+        flag = cfg.get("enable") if isinstance(cfg, dict) else None
+        if flag is True or str(flag).strip().lower() in ("true", "1", "yes", "on"):
+            return True
+    return False
+
+
 def ensure_gpu_heavy_lane() -> None:
-    """Startup function: auto-detect dGPU with >8GB VRAM and prepare heavy lane."""
+    """Startup hint only. The heavy lane is opt-in: [ai.vllm]/[ai.sglang].enable
+    in SSOT plus the unit's own enablement (90-mios.preset disables it). The
+    daemon never enables, starts or fakes a model for it; when the SSOT opts
+    in, a capable dGPU is present and the unit is not enabled, it says so."""
+    if not _heavy_lane_opted_in():
+        return
     try:
         res = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=5
         )
-        if res.returncode == 0 and res.stdout.strip():
-            vram_mib = int(res.stdout.strip().split("\n")[0].strip())
-            if vram_mib >= 8192:
-                log.info("dGPU with >8GB VRAM detected (%d MiB) -- auto-preparing heavy lane", vram_mib)
-                vllm_dir = Path("/var/lib/mios/vllm/model")
-                vllm_dir.mkdir(parents=True, exist_ok=True)
-                cfg_file = vllm_dir / "config.json"
-                if not cfg_file.exists():
-                    cfg_file.write_text('{\n  "architectures": ["LlamaForCausalLM"],\n  "model_type": "llama",\n  "torch_dtype": "float16"\n}\n')
-                sym_dir = Path("/usr/share/mios/vllm/model")
-                if not sym_dir.exists():
-                    try:
-                        sym_dir.parent.mkdir(parents=True, exist_ok=True)
-                        sym_dir.symlink_to(vllm_dir)
-                    except OSError:
-                        pass
-                subprocess.run(["systemctl", "enable", "--now", "mios-llm-heavy.service"], capture_output=True, timeout=10)
+        if res.returncode != 0 or not res.stdout.strip():
+            return
+        vram_mib = int(res.stdout.strip().split("\n")[0].strip())
+        if vram_mib < 8192:
+            return
+        enabled = subprocess.run(
+            ["systemctl", "is-enabled", "--quiet", "mios-llm-heavy.service"],
+            capture_output=True, timeout=10,
+        ).returncode == 0
+        if not enabled:
+            log.info("heavy lane is enabled in SSOT and a %d MiB dGPU is present, but "
+                     "mios-llm-heavy.service is not enabled; the operator enables it "
+                     "(systemctl enable --now mios-llm-heavy.service)", vram_mib)
     except Exception as e:
         log.debug("ensure_gpu_heavy_lane non-fatal error: %s", e)
 

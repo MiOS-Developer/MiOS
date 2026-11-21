@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4384,
-  "total_metadata_entries": 3514,
-  "total_hints": 3508,
+  "total_files_scanned": 4385,
+  "total_metadata_entries": 3515,
+  "total_hints": 3509,
   "total_functions_indexed": 2299,
   "total_related_links": 7153,
   "entries": [
@@ -32272,6 +32272,15 @@
     {
       "path": "usr/libexec/mios/test_mios_daemon_escalation.py",
       "hint": "Standalone unit test for the mios-daemon escalation governor (GUARD-01): loads the hyphenated CLI by path with its side-e...",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
+      "hint": "Standalone unit test proving mios-daemon never enables or starts the gated heavy lane: it only reads SSOT [ai.vllm]/[ai.sglang].enable and logs a hint.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
