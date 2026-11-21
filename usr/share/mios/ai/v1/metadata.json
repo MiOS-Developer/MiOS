@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4384,
-  "total_metadata_entries": 3514,
-  "total_hints": 3508,
+  "total_files_scanned": 4385,
+  "total_metadata_entries": 3515,
+  "total_hints": 3509,
   "total_functions_indexed": 2299,
-  "total_related_links": 7153,
+  "total_related_links": 7155,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -16617,6 +16617,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/NetworkManager/conf.d/00-mios-wsl-unmanaged.conf",
+      "hint": "Keeps NetworkManager off loopback0, which WSL2 mirrored networking owns: NM managing it applies rand_mac.conf and breaks Windows<->WSL loopback. The name exists only under WSL mirrored mode, so on Blades this matches nothing.",
+      "related": [
+        "usr/lib/systemd/system/NetworkManager.service.d/10-mios-container-gate.conf",
+        "usr/lib/NetworkManager/conf.d/rand_mac.conf"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/conf.d.md",
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/NetworkManager/conf.d/22-wifi-mac-addr.conf",
