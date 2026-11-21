@@ -78,6 +78,13 @@ open_ports = [
   "llm_heavy",
   "cpu_node",
   "ssh_ca",
+  "agent_pipe",
+  "ai_legacy",
+  "cockpit_internal",
+  "whisper",
+  "piper",
+  "otelcol_otlp",
+  "otelcol_ui",
 ]
 
 # [firewall.windows] -- the Windows-host exposure of MiOS-DEV (Get-MiOS.ps1:
@@ -119,7 +126,7 @@ unconsumed = [
 # ----------------------------------------------------------------------------
 [unit_projection]
 doc = "[units.*] is the SOURCE and usr/lib/systemd/system is the DERIVED artifact (Law 8), but the declarations went stale while nothing compared them: mios-unit-gen --check rendered into memory, printed PASSED and returned, and its golden test diffed the unit tree against tests/golden/, a byte copy of that same tree. This register lists every unit [units.*] declares whose rendering no longer matches the file it ships. It only shrinks -- tools/native/mios-unit-gen/tests/projection.rs fails an entry that has stopped drifting as loudly as one that starts, so the count cannot be padded. Draining an entry: `mios-unit-gen --render <unit> | diff - usr/lib/systemd/system/<unit>`, then correct [units.*] (the file on disk is what boots, so it wins). A unit absent from BOTH this register and [units.*] is not covered at all -- 52 of the tree's 120 units are in that state, which is the larger debt behind task_267."
-max_drift = 52
+max_drift = 51
 max_undeclared = 159
 max_undeclared_user = 19
 strict_no_write = [
@@ -127,6 +134,7 @@ strict_no_write = [
   "mios-boot-display-report.service",
   "mios-cockpit-link.service",
   "mios-embed-backfill.service",
+  "mios-firewall-ports.service",
   "mios-node.service",
   "mios-policy-arbiter.service",
   "mios-ras-check.service",
@@ -153,7 +161,6 @@ drift = [
   "mios-embed-backfill.service",
   "mios-embed-backfill.timer",
   "mios-finetune-serve.service",
-  "mios-firewall-ports.service",
   "mios-firstboot.target",
   "mios-forge-firstboot.service",
   "mios-forgejo-runner-firstboot.service",
@@ -692,48 +699,29 @@ BindIPv6Only = "both"
 WantedBy = "sockets.target"
 
 [units."mios-firewall-ports.service".Unit]
+comment = "# AI-hint: Ensures critical MiOS service ports (resolved from the `[ports]` SSOT: open_webui, hermes, searxng, cockpit and peers, plus DNS 53) are opened in firewalld at boot to prevent connectivity loss for Open WebUI, Hermes, Cockpit, and...\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment_1 = "# Ensure MiOS service ports are open in firewalld at every boot.\n#\n# Why this exists: automation/44-firewall-ports.sh writes the firewalld\n# zone XML at OCI build time via firewall-offline-cmd. On stale OCI\n# images (pre-2026-05) OR when the install-time script didn't run / the\n# XML didn't persist, firewalld comes up with no ports open and ALL\n# Windows->WSL bridging silently times out (operator-confirmed\n# regression 2026-05-15: Open WebUI/Hermes/Cockpit/SearXNG inaccessible\n# post-reinstall; firewall-cmd --list-ports returned empty; adding the\n# ports manually instantly restored all 4 services).\n#\n# This unit runs at every boot and is idempotent: --add-port on a port\n# that's already open is a no-op. No-ops cleanly when firewalld is\n# absent (ConditionPathExists) or inactive."
 Description = "'MiOS': ensure firewalld has the MiOS service ports open"
-After = "firewalld.service network-online.target"
-Wants = "firewalld.service network-online.target"
-Before = "mios-agent-pipe.service mios-open-webui.service mios-searxng.service"
-ConditionPathExists = "/usr/bin/firewall-cmd"
+After = 'firewalld.service network-online.target'
+Wants = 'firewalld.service network-online.target'
+Before = 'mios-agent-pipe.service mios-open-webui.service mios-searxng.service'
+ConditionPathExists = '/usr/bin/firewall-cmd'
 
 [units."mios-firewall-ports.service".Service]
-Type = "oneshot"
-RemainAfterExit = "yes"
-ExecStart = '''/bin/bash -c '\
-    set +e; \
-    if [ -f /etc/mios/install.env ]; then source /etc/mios/install.env; fi; \
-    ports=(\
-        "${MIOS_PORTS_FORGE_HTTP:-8400}" \
-        "${MIOS_PORTS_OPEN_WEBUI:-8200}" \
-        "${MIOS_PORTS_CODE_SERVER:-8900}" \
-        "${MIOS_PORTS_HERMES:-8720}" \
-        "${MIOS_PORTS_SEARXNG}" \
-        "${MIOS_PORTS_COCKPIT:-8110}" \
-        "${MIOS_PORTS_HERMES_DASHBOARD:-8210}" \
-        "${MIOS_PORTS_LLM_LIGHT:-8500}" \
-        "${MIOS_PORTS_PGVECTOR:-8600}" \
-        "${MIOS_PORTS_COCKPIT_LINK:-8120}" \
-        "${MIOS_PORTS_SSH_CA:-8130}" \
-        "${MIOS_PORTS_ADGUARD_UI:-8050}" \
-        "${MIOS_PORTS_SSH:-8100}" \
-        "${MIOS_PORTS_FORGE_SSH:-8410}" \
-        "${MIOS_PORTS_LLM_HEAVY:-8520}" \
-        "${MIOS_PORTS_CPU_NODE:-8510}" \
-        53 \
-    ); \
-    for p in "${ports[@]}"; do \
-        /usr/bin/firewall-cmd --permanent --add-port=${p}/tcp >/dev/null 2>&1; \
-    done; \
-    /usr/bin/firewall-cmd --permanent --add-port=53/udp >/dev/null 2>&1; \
-    /usr/bin/firewall-cmd --reload >/dev/null 2>&1; \
-    echo "MiOS firewalld ports: $(/usr/bin/firewall-cmd --list-ports 2>/dev/null)"; \
-    exit 0\''''
-ProtectKernelTunables = "yes"
-ProtectControlGroups = "yes"
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+comment_1 = "# The list is SSOT [firewall].open_ports (keys of [ports]), read from its\n# install.env projection MIOS_FIREWALL_OPEN_PORTS; each key resolves through\n# MIOS_PORTS_<KEY>. An empty or unreadable selector opens nothing rather than\n# a guessed set. AdGuard DNS ([ports].adguard_dns) needs both tcp and udp."
+ExecStart = "/bin/bash -c '\\\n    set +e; \\\n    if [ -f /etc/mios/install.env ]; then source /etc/mios/install.env; fi; \\\n    if [ -z \"$${MIOS_FIREWALL_OPEN_PORTS}\" ]; then \\\n        echo \"mios-firewall-ports: [firewall].open_ports is empty or install.env is unreadable -- opening nothing\"; \\\n        exit 0; \\\n    fi; \\\n    for key in $${MIOS_FIREWALL_OPEN_PORTS//,/ }; do \\\n        var=\"MIOS_PORTS_$${key^^}\"; p=\"$${!var}\"; \\\n        case \"$$p\" in \"\"|*[!0-9]*) echo \"mios-firewall-ports: [ports].$$key has no numeric value -- skipped\"; continue ;; esac; \\\n        /usr/bin/firewall-cmd --permanent --add-port=$${p}/tcp >/dev/null 2>&1; \\\n    done; \\\n    dns=\"$${MIOS_PORTS_ADGUARD_DNS}\"; \\\n    case \"$$dns\" in \"\"|*[!0-9]*) ;; *) /usr/bin/firewall-cmd --permanent --add-port=$${dns}/tcp --add-port=$${dns}/udp >/dev/null 2>&1 ;; esac; \\\n    /usr/bin/firewall-cmd --reload >/dev/null 2>&1; \\\n    echo \"MiOS firewalld ports: $$(/usr/bin/firewall-cmd --list-ports 2>/dev/null)\"; \\\n    exit 0'"
+comment_2 = "\n# Hardening: only the firewall-cmd binary needs system privileges; lock\n# everything else down."
+NoNewPrivileges = 'yes'
+ProtectSystem = 'strict'
+ProtectHome = 'yes'
+PrivateTmp = 'yes'
+ProtectKernelTunables = 'yes'
+ProtectControlGroups = 'yes'
+
 [units."mios-firewall-ports.service".Install]
-WantedBy = "multi-user.target"
+WantedBy = 'multi-user.target'
 
 # [remote.rdp] system side: xrdp + xrdp-sesman run from configs rendered out of the SSOT
 # into /run/mios/rdp (TLS cert generated once under [remote.rdp].cert_dir), and the RDP
@@ -1296,6 +1284,27 @@ RestartSec = "30"
 [units."mios-forgejo-runner-firstboot.service".Install]
 WantedBy = "multi-user.target"
 
+
+[units."mios-wsl-firewall-loopback.service".Unit]
+comment = "# AI-hint: On WSL2 mirrored networking, binds loopback0 (the interface that carries only this Windows host's own traffic) to firewalld's trusted zone, as lo already is, so the host reaches every MiOS-DEV listener.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' WSL: trust the mirrored-mode loopback0 interface in firewalld"
+After = "firewalld.service mios-firewall-ports.service"
+Wants = "firewalld.service"
+ConditionVirtualization = "wsl"
+ConditionPathExists = ["/usr/bin/firewall-cmd", "/sys/class/net/loopback0"]
+
+[units."mios-wsl-firewall-loopback.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+comment = "# Permanent so a later firewall-cmd --reload keeps it; the second call applies it now.\n# NetworkManager leaves loopback0 unmanaged (00-mios-wsl-unmanaged.conf), so no\n# connection profile assigns it a zone."
+ExecStart = ["/usr/bin/firewall-cmd --permanent --zone=trusted --change-interface=loopback0", "/usr/bin/firewall-cmd --zone=trusted --change-interface=loopback0"]
+NoNewPrivileges = "yes"
+ProtectSystem = "full"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+
+[units."mios-wsl-firewall-loopback.service".Install]
+WantedBy = "multi-user.target"
 
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts. Distinct from mios-hermes-firstboot (which owns and re-thins the primary :8642 config); this one NEVER touches the primary path.\n# AI-related: /usr/libexec/mios/hermes-worker-firstboot, /usr/share/mios/hermes/config-worker.yaml, /var/lib/mios/hermes-worker/config.yaml, hermes-worker.service"

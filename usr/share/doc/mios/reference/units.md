@@ -221,6 +221,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-wol-proxy.service` | `usr/lib/systemd/system` | MiOS Signed Proxy Wake-on-LAN Daemon with SecureON Payload |
 | `mios-wsl-early.service` | `usr/lib/systemd/system` | MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse}) |
 | `mios-wsl-env-import.service` | `usr/lib/systemd/user` | MiOS': import WSLg env into systemd user-bus + dbus activation |
+| `mios-wsl-firewall-loopback.service` | `usr/lib/systemd/system` | MiOS' WSL: trust the mirrored-mode loopback0 interface in firewalld |
 | `mios-wsl-firstboot.service` | `usr/lib/systemd/system` | MiOS' WSL2 First Boot Initialization |
 | `mios-wsl-flatpak-export-sync.path` | `usr/lib/systemd/system` | MiOS' Re-fire flatpak->WSL .desktop sync when flatpak installs/uninstalls land |
 | `mios-wsl-flatpak-export-sync.service` | `usr/lib/systemd/system` | MiOS' Sync flatpak .desktop + icon exports into /usr/share so WSL Start Menu picks them up |
@@ -241,5 +242,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (233 unit(s)) -->
+<!-- derived from tracked unit files (234 unit(s)) -->
 <!-- /MIOS-GEN:units -->

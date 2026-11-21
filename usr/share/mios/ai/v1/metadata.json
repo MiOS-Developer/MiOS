@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4384,
-  "total_metadata_entries": 3514,
-  "total_hints": 3508,
+  "total_files_scanned": 4385,
+  "total_metadata_entries": 3515,
+  "total_hints": 3509,
   "total_functions_indexed": 2299,
   "total_related_links": 7153,
   "entries": [
@@ -24353,6 +24353,15 @@
     {
       "path": "usr/lib/systemd/system/mios-wsl-early.service",
       "hint": "Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-wsl-firewall-loopback.service",
+      "hint": "On WSL2 mirrored networking, binds loopback0 (the interface that carries only this Windows host's own traffic) to firewalld's trusted zone, as lo already is, so the host reaches every MiOS-DEV listener.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",

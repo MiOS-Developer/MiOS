@@ -1,0 +1,25 @@
+# AI-hint: On WSL2 mirrored networking, binds loopback0 (the interface that carries only this Windows host's own traffic) to firewalld's trusted zone, as lo already is, so the host reaches every MiOS-DEV listener.
+# AI-doc: usr/share/doc/mios/manual/system.md
+[Unit]
+Description='MiOS' WSL: trust the mirrored-mode loopback0 interface in firewalld
+After=firewalld.service mios-firewall-ports.service
+Wants=firewalld.service
+ConditionVirtualization=wsl
+ConditionPathExists=/usr/bin/firewall-cmd
+ConditionPathExists=/sys/class/net/loopback0
+
+# Permanent so a later firewall-cmd --reload keeps it; the second call applies it now.
+# NetworkManager leaves loopback0 unmanaged (00-mios-wsl-unmanaged.conf), so no
+# connection profile assigns it a zone.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/firewall-cmd --permanent --zone=trusted --change-interface=loopback0
+ExecStart=/usr/bin/firewall-cmd --zone=trusted --change-interface=loopback0
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

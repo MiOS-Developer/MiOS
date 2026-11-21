@@ -24,39 +24,24 @@ ConditionPathExists=/usr/bin/firewall-cmd
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Ports: 3000=Forge, 3030=OWUI, 8080=code-server, 8642=Hermes-Agent,
-#        SearXNG=[ports].searxng, 9090=Cockpit, 9119=Hermes-Dashboard,
-#        11450=LLM-Light, 5432=pgvector, 19090=Cockpit-link, 3053=AdGuard UI, 53=AdGuard DNS.
-# (crawl4ai :11235 removed 2026-05-24: the crawl engine is now a LOOPBACK-only
-#  venv service -- mios-crawl4ai.service binds 127.0.0.1, never LAN-exposed.)
-# AdGuard DNS needs BOTH 53/tcp and 53/udp (UDP is the normal query path).
+# The list is SSOT [firewall].open_ports (keys of [ports]), read from its
+# install.env projection MIOS_FIREWALL_OPEN_PORTS; each key resolves through
+# MIOS_PORTS_<KEY>. An empty or unreadable selector opens nothing rather than
+# a guessed set. AdGuard DNS ([ports].adguard_dns) needs both tcp and udp.
 ExecStart=/bin/bash -c '\
     set +e; \
     if [ -f /etc/mios/install.env ]; then source /etc/mios/install.env; fi; \
-    ports=(\
-        "8400" \
-        "8200" \
-        "8900" \
-        "8720" \
-        "${MIOS_PORTS_SEARXNG}" \
-        "8110" \
-        "8210" \
-        "8500" \
-        "8600" \
-        "8120" \
-        "8130" \
-        "8050" \
-        "8100" \
-        "8410" \
-        "8520" \
-        "8530" \
-        "8510" \
-        53 \
-    ); \
-    for p in "$${ports[@]}"; do \
+    if [ -z "$${MIOS_FIREWALL_OPEN_PORTS}" ]; then \
+        echo "mios-firewall-ports: [firewall].open_ports is empty or install.env is unreadable -- opening nothing"; \
+        exit 0; \
+    fi; \
+    for key in $${MIOS_FIREWALL_OPEN_PORTS//,/ }; do \
+        var="MIOS_PORTS_$${key^^}"; p="$${!var}"; \
+        case "$$p" in ""|*[!0-9]*) echo "mios-firewall-ports: [ports].$$key has no numeric value -- skipped"; continue ;; esac; \
         /usr/bin/firewall-cmd --permanent --add-port=$${p}/tcp >/dev/null 2>&1; \
     done; \
-    /usr/bin/firewall-cmd --permanent --add-port=53/udp >/dev/null 2>&1; \
+    dns="$${MIOS_PORTS_ADGUARD_DNS}"; \
+    case "$$dns" in ""|*[!0-9]*) ;; *) /usr/bin/firewall-cmd --permanent --add-port=$${dns}/tcp --add-port=$${dns}/udp >/dev/null 2>&1 ;; esac; \
     /usr/bin/firewall-cmd --reload >/dev/null 2>&1; \
     echo "MiOS firewalld ports: $$(/usr/bin/firewall-cmd --list-ports 2>/dev/null)"; \
     exit 0'
