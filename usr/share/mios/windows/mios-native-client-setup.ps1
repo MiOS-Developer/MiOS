@@ -284,8 +284,9 @@ function Show-MiosDashboard {
 $_miosNativeBin = '__BIN__'
 . (Join-Path $_miosNativeBin 'mios-native-shell.ps1') -BinDirectory $_miosNativeBin
 if (-not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not $env:SSH_CONNECTION -and -not [Console]::IsInputRedirected) {
-    & (Join-Path $_miosNativeBin 'mios-launch.exe') --host-terminal
-    if ($LASTEXITCODE -ne 0) { throw "Native MiOS host terminal failed (exit $LASTEXITCODE)" }
+    # mios-launch.exe is a GUI-subsystem binary: & neither waits for it nor sets $LASTEXITCODE.
+    $_miosHost = Start-Process -FilePath (Join-Path $_miosNativeBin 'mios-launch.exe') -ArgumentList '--host-terminal' -NoNewWindow -Wait -PassThru
+    if ($_miosHost.ExitCode -ne 0) { throw "Native MiOS host terminal failed (exit $($_miosHost.ExitCode))" }
     return
 }
 # <<< MiOS native SSOT runtime <<<

@@ -39,6 +39,30 @@ Describe 'Native SSOT profile migration' {
         [IO.File]::ReadAllText($path) | Should -BeExactly $actual
     }
 
+    It 'waits for the GUI-subsystem host launcher and checks its own exit code' {
+        # mios-launch.exe is PE subsystem 2: `& exe` returns at once and leaves
+        # $LASTEXITCODE unset, so the old check threw "(exit )" on every launch.
+        $path = Join-Path $TestDrive 'launcher.ps1'
+        [IO.File]::WriteAllText($path, "`$Global:MiosProfileLoaded = `$true`n")
+        Set-MiosNativeProfile $path 'C:\MiOS\bin'
+        $text = [IO.File]::ReadAllText($path)
+        $hook = [regex]::Match($text, '(?ms)^# >>> MiOS native SSOT runtime >>>.*?^# <<< MiOS native SSOT runtime <<<').Value
+        $hook | Should -Not -BeNullOrEmpty
+        $tokens = $null; $errors = $null
+        $hookAst = [Management.Automation.Language.Parser]::ParseInput($hook, [ref]$tokens, [ref]$errors)
+        $errors.Count | Should -Be 0
+        $commands = @($hookAst.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true))
+        $start = @($commands | Where-Object { $_.GetCommandName() -eq 'Start-Process' -and $_.Extent.Text -match 'mios-launch\.exe' })
+        $start.Count | Should -Be 1
+        $start[0].Extent.Text | Should -Match "-ArgumentList '--host-terminal'"
+        $start[0].Extent.Text | Should -Match '-Wait\b'
+        $start[0].Extent.Text | Should -Match '-PassThru\b'
+        @($commands | Where-Object { $_.InvocationOperator -eq 'Ampersand' -and $_.Extent.Text -match 'mios-launch\.exe' }).Count | Should -Be 0
+        $code = ($hook -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+        $code | Should -Not -Match '\$LASTEXITCODE'
+        $code | Should -Match '\$_miosHost\.ExitCode -ne 0'
+    }
+
     It 'refuses malformed operator input without changing any byte' {
         $path = Join-Path $TestDrive 'invalid.ps1'
         [IO.File]::WriteAllText($path, 'function unfinished {')
