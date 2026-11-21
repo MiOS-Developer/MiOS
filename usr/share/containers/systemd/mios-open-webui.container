@@ -3,7 +3,7 @@
 # /usr/share/containers/systemd/mios-open-webui.container
 
 [Unit]
-After=network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service
+After=network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service
 ConditionPathExists=/etc/mios/hermes/api.env
 Description='MiOS' Open WebUI
 Wants=network-online.target mios-agent-pipe.service mios-cdi-detect.service
@@ -63,8 +63,6 @@ Volume=/usr/local/sbin:/usr/local/sbin:ro
 Volume=/usr/libexec/mios:/usr/libexec/mios:ro
 Volume=/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro
 Volume=/run/mios-launcher:/run/mios-launcher
-Volume=/mnt/c:/mnt/c:ro
-Volume=/mnt/m:/mnt/m:ro
 
 [Install]
 WantedBy=multi-user.target

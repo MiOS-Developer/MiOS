@@ -6096,6 +6096,7 @@ wsl2.desktop_compat.gdk_backend  MIOS_WSL2_DESKTOP_COMPAT_GDK_BACKEND
 wsl2.desktop_compat.moz_wayland  MIOS_WSL2_DESKTOP_COMPAT_MOZ_WAYLAND
 wsl2.desktop_compat.qt_platform  MIOS_WSL2_DESKTOP_COMPAT_QT_PLATFORM
 wsl2.dev_vm.quadlet_network_mode  MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE
+wsl2.open_webui.drive_mounts  MIOS_WSL2_OPEN_WEBUI_DRIVE_MOUNTS
 desktop.start_menu.publish  MIOS_DESKTOP_START_MENU_PUBLISH
 desktop.start_menu.forge_label  MIOS_DESKTOP_START_MENU_FORGE_LABEL
 desktop.start_menu.forge_scheme  MIOS_DESKTOP_START_MENU_FORGE_SCHEME

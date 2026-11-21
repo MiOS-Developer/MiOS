@@ -3,7 +3,7 @@
   "total_files_scanned": 4384,
   "total_metadata_entries": 3514,
   "total_hints": 3508,
-  "total_functions_indexed": 2299,
+  "total_functions_indexed": 2300,
   "total_related_links": 7153,
   "entries": [
     {
@@ -33558,7 +33558,8 @@
       ],
       "functions": [
         "_log",
-        "_repair_podman_subnet"
+        "_repair_podman_subnet",
+        "_owui_drive_dropin"
       ],
       "doc": null,
       "comment_style": "hash",
