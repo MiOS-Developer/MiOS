@@ -1430,6 +1430,19 @@ class tbc_TestSeatDeadWeight(unittest.TestCase):
             }, seat=["browser-w"], req={})
             self.assertEqual(tbc_mod.bc_seat_dead_weight(d, tmp), [])
 
+    def test_a_longer_key_sharing_the_prefix_does_not_name_the_port(self):
+        # The real collision: the dashboard's MIOS_PORTS_HERMES_DASHBOARD must not
+        # make it a binder of the hermes port.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = self._tree(tmp, {
+                "dash.service": "ExecStart=/usr/bin/dash --port ${MIOS_PORTS_HERMES_DASHBOARD}\n",
+                "worker.service": "Environment=API_SERVER_PORT=8720\n",
+            }, seat=["dash"], req={"worker": ["service-plane"]})
+            d["ports"]["hermes"] = 8720
+            self.assertEqual(tbc_mod.bc_seat_dead_weight(d, tmp), [])
+            self.assertNotIn("dash", tbc_mod.bc_port_namers(d, tmp)["hermes"])
+
     def test_a_person_facing_port_is_exempt(self):
         # The front door's client is every human and CLI, not another unit.
         import tempfile

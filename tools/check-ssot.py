@@ -1551,7 +1551,9 @@ def bc_port_namers(data: dict, root: str) -> dict:
                               if not l.lstrip().startswith("#"))
             stem = name.rsplit(".", 1)[0]
             for key, num in ports.items():
-                if any((prefix + key.upper()) in code for prefix in ("MIOS_PORTS_", "MIOS_PORT_")) or \
+                # Whole names only: MIOS_PORTS_HERMES must not match inside
+                # MIOS_PORTS_HERMES_DASHBOARD.
+                if re.search(r"\bMIOS_(?:PORTS?)_%s\b" % re.escape(key.upper()), code) or \
                         re.search(r"(?<![0-9])%d(?![0-9])" % num, code):
                     out[key].add(stem)
     return out
