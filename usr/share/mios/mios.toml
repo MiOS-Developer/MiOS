@@ -4792,6 +4792,22 @@ admit = ["podman-MiOS-DEV", "image-bake", "drift-gate"]
 configure_args = ["--prefix=/usr", "--libexecdir=/usr/libexec/mios", "--enable-sixel", "--disable-systemd", "--disable-utempter", "--disable-utf8proc", "--disable-jemalloc"]
 make_jobs = 2
 
+# The native Windows MiOS-Tmux (tmux.exe), cross-built in MiOS-DEV by automation/lib/tmux-windows.sh:
+# the same floating release and patch above, then this Windows layer (--fuzz=0), for
+# [build.native.windows].target with its linker and a static CRT, against a libevent release that
+# floats the same way. Every DLL import must be in [build.native.windows].system_dlls.
+[keybindings.tmux.desktop.source.windows]
+patch = "tools/patches/tmux-windows.patch"
+binary = "/usr/share/mios/windows/bin/mios-tmux.exe"   # staged under the install root; installed per [terminal.windows].mios_tmux
+libevent_version = "latest"
+libevent_url = "https://github.com/libevent/libevent/releases/download/{version}/libevent-{bare}.tar.gz"   # {bare}: the tag without release-
+libevent_release_shape = '^release-[0-9]+\.[0-9]+\.[0-9]+-stable$'
+libevent_cmake_args = ["-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DEVENT__LIBRARY_TYPE=STATIC", "-DEVENT__MSVC_STATIC_RUNTIME=ON", "-DEVENT__DISABLE_OPENSSL=ON", "-DEVENT__DISABLE_MBEDTLS=ON", "-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_REGRESS=ON", "-DEVENT__DISABLE_SAMPLES=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_DEBUG_MODE=ON"]
+# The upstream sources pass libevent callbacks taking int fds and use one implicit declaration;
+# MSVC only warns there and so does clang-cl with these (a Windows handle fits 32 bits).
+c_flags = ["-Wno-error=incompatible-function-pointer-types", "-Wno-error=implicit-function-declaration", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types"]
+cmake_jobs = 4
+
 [keybindings.tmux.desktop.labels]
 apps = "Apps"
 windows = "Windows"
@@ -12640,7 +12656,8 @@ argv = ["fastfetch"]
 [terminal.windows]
 command_timeout_ms = 3000 # bounded control clients; never kill an existing tmux server
 backend = "native-tmux"
-executable = "tmux.exe"
+executable = "tmux.exe"   # fallback: a tmux found on PATH
+mios_tmux = 'MiOS\bin\mios-tmux.exe'   # the native MiOS-Tmux, under %LOCALAPPDATA%; preferred whenever it is installed
 socket_name = "mios-windows"
 glyph_mode = "auto" # nerd only after the native client font is verified; ascii is always safe
 session_name = "MiOS-WIN"

@@ -42,6 +42,7 @@ mod sync;
 mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
+mod tmux_windows_build;
 mod tmux_os;
 mod wl_device_proxy;
 
@@ -240,6 +241,19 @@ enum Commands {
         /// That release's published sha256 for the source archive.
         #[arg(long)]
         source_sha256: Option<String>,
+        /// linux (the image's mios-tmux) or windows (the native tmux.exe).
+        #[arg(long, default_value = "linux")]
+        target: String,
+        /// Windows: the verified libevent source archive and its resolved release.
+        #[arg(long)]
+        libevent_archive: Option<PathBuf>,
+        #[arg(long)]
+        libevent_version: Option<String>,
+        #[arg(long)]
+        libevent_sha256: Option<String>,
+        /// Windows: the CMake toolchain file of [build.native.windows].driver.
+        #[arg(long)]
+        cmake_toolchain: Option<PathBuf>,
     },
     /// Render the complete Windows host tmux configuration from layered SSOT.
     RenderHostTmux {
@@ -1794,16 +1808,42 @@ fn main() -> ExitCode {
             install_root,
             source_version,
             source_sha256,
+            target,
+            libevent_archive,
+            libevent_version,
+            libevent_sha256,
+            cmake_toolchain,
         } => {
             let root = resolve_root(root);
-            return match tmux_desktop_build::run(
-                &root,
-                &source_archive,
-                &build_dir,
-                &install_root,
-                source_version.as_deref(),
-                source_sha256.as_deref(),
-            ) {
+            let result = match target.as_str() {
+                "linux" => tmux_desktop_build::run(
+                    &root,
+                    &source_archive,
+                    &build_dir,
+                    &install_root,
+                    source_version.as_deref(),
+                    source_sha256.as_deref(),
+                ),
+                "windows" => match (libevent_archive.as_deref(), cmake_toolchain.as_deref()) {
+                    (Some(libevent_archive), Some(cmake_toolchain)) => tmux_windows_build::run(
+                        &root,
+                        &source_archive,
+                        &build_dir,
+                        &install_root,
+                        source_version.as_deref(),
+                        source_sha256.as_deref(),
+                        &tmux_windows_build::Inputs {
+                            libevent_archive,
+                            libevent_version: libevent_version.as_deref(),
+                            libevent_sha256: libevent_sha256.as_deref(),
+                            cmake_toolchain,
+                        },
+                    ),
+                    _ => Err("--target windows needs --libevent-archive and --cmake-toolchain".into()),
+                },
+                other => Err(format!("unknown --target {other}: linux or windows")),
+            };
+            return match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("[build-tmux-desktop] {error}");

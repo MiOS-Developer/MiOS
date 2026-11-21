@@ -66,6 +66,34 @@ pub fn terminal_config(
     ])
 }
 
+/// The Windows host tmux: the native MiOS-Tmux under %LOCALAPPDATA% ([terminal.windows].mios_tmux)
+/// when it is installed, else [terminal.windows].executable from PATH.
+pub fn host_tmux_executable(
+    config: &Value,
+    local_app_data: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, String> {
+    let fallback = text(config, "/terminal/windows/executable")?;
+    let rel = config
+        .pointer("/terminal/windows/mios_tmux")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let (Some(base), Some(rel)) = (local_app_data, rel) {
+        let parts: Vec<&str> = rel.split(['\\', '/']).collect();
+        if rel.contains(':')
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || *p == "." || *p == "..")
+        {
+            return Err("Invalid SSOT terminal.windows.mios_tmux: a path under %LOCALAPPDATA%".into());
+        }
+        let candidate = parts.iter().fold(base.to_path_buf(), |p, c| p.join(c));
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Ok(std::path::PathBuf::from(fallback))
+}
+
 pub fn host_tmux_args(config: &Value, config_path: &str) -> Result<Vec<String>, String> {
     if text(config, "/terminal/windows/backend")? != "native-tmux" {
         return Err("Unsupported SSOT terminal.windows.backend".into());
@@ -369,6 +397,30 @@ mod tests {
             "keybindings":{"mouse":true,"socket_name":"guest","terminal_session":"MiOS","actions":[{"id":"agents","command":"mios agents --watch","label":"Agents"},{"id":"ai","command":"mios ai","label":"AI"}]},
             "mcp":{"agents":{"observation":{"window_name":"MiOS Agents"}},"tmux":{"workspace":{"head_percent":38}}},
             "theme":{"launch_mode":"focus","terminal":{"profile_name":"MiOS-WIN","scheme_name":"MiOS"}}})
+    }
+    #[test]
+    fn the_installed_native_mios_tmux_is_preferred_over_path_tmux() {
+        let mut config = fixture();
+        config["terminal"]["windows"]["executable"] = json!("tmux.exe");
+        config["terminal"]["windows"]["mios_tmux"] = json!(r"MiOS\bin\mios-tmux.exe");
+        let local = tempfile::tempdir().unwrap();
+        // Not installed yet: PATH tmux.
+        let chosen = host_tmux_executable(&config, Some(local.path())).unwrap();
+        assert_eq!(chosen, std::path::PathBuf::from("tmux.exe"));
+        assert_eq!(host_tmux_executable(&config, None).unwrap(), std::path::PathBuf::from("tmux.exe"));
+        // Installed: that exact file.
+        let bin = local.path().join("MiOS").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("mios-tmux.exe"), b"MZ").unwrap();
+        assert_eq!(host_tmux_executable(&config, Some(local.path())).unwrap(), bin.join("mios-tmux.exe"));
+        // A path that escapes %LOCALAPPDATA% is refused, not resolved.
+        for bad in [r"..\x\tmux.exe", r"C:\tmux.exe", r"MiOS\\bin\tmux.exe", r"MiOS\.\tmux.exe"] {
+            config["terminal"]["windows"]["mios_tmux"] = json!(bad);
+            assert!(host_tmux_executable(&config, Some(local.path())).is_err(), "{bad}");
+        }
+        // Unset or empty keeps the PATH tmux.
+        config["terminal"]["windows"]["mios_tmux"] = json!("");
+        assert_eq!(host_tmux_executable(&config, Some(local.path())).unwrap(), std::path::PathBuf::from("tmux.exe"));
     }
     #[test]
     fn shared_policy_preserves_host_and_guest_namespaces_and_operator_values() {

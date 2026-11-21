@@ -12,16 +12,16 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use toml::Value;
 
-fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
+pub(crate) fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
     v.get(name)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
         .ok_or_else(|| format!("desktop source {name} must be a nonempty string"))
 }
-fn normal_relative(path: &Path) -> bool {
+pub(crate) fn normal_relative(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
-fn absolute_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn absolute_directory(path: &Path) -> Result<(), String> {
     if path.to_str().is_none()
         || !path.is_absolute()
         || path == Path::new("/")
@@ -104,7 +104,7 @@ fn directories(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn fresh_build_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn fresh_build_directory(path: &Path) -> Result<(), String> {
     absolute_directory(path)?;
     match fs::symlink_metadata(path) {
         Ok(m) => {
@@ -212,7 +212,7 @@ fn digest_copy(input: &Path, mut output: Option<&mut File>) -> Result<String, St
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-fn command(program: &Path, args: &[String], cwd: &Path) -> Result<(), String> {
+pub(crate) fn command(program: &Path, args: &[String], cwd: &Path) -> Result<(), String> {
     let status = Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -239,7 +239,7 @@ fn listing(archive: &Path, verbose: bool, cwd: &Path) -> Result<String, String> 
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
-fn regular_destination(path: &Path) -> Result<(), String> {
+pub(crate) fn regular_destination(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() && !m.file_type().is_symlink() => Ok(()),
         Ok(_) => Err(format!(
@@ -250,7 +250,7 @@ fn regular_destination(path: &Path) -> Result<(), String> {
         Err(e) => Err(e.to_string()),
     }
 }
-fn stage(binary: &Path, target: &Path, mut receipt: serde_json::Value) -> Result<(), String> {
+pub(crate) fn stage(binary: &Path, target: &Path, mut receipt: serde_json::Value) -> Result<(), String> {
     let parent = target.parent().ok_or("binary destination has no parent")?;
     directories(parent)?;
     regular_destination(target)?;
@@ -285,41 +285,67 @@ fn stage(binary: &Path, target: &Path, mut receipt: serde_json::Value) -> Result
 /// The one upstream release a build uses, as [keybindings.tmux.desktop.source] and the
 /// caller's bake-time resolution together prove it.
 #[derive(Debug, PartialEq, Eq)]
-struct SourcePlan {
+pub(crate) struct SourcePlan {
     /// The SSOT reference: "latest" (floating) or a pinned release.
-    reference: String,
-    version: String,
-    url: String,
-    sha256: String,
+    pub reference: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
 }
 
-fn hex64(value: &str) -> bool {
+pub(crate) fn hex64(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+/// The SSOT keys one floating release input is declared with.
+pub(crate) struct ReleaseKeys {
+    pub version: &'static str,
+    pub url: &'static str,
+    pub shape: &'static str,
+    pub sha256: &'static str,
+}
+const TMUX_KEYS: ReleaseKeys = ReleaseKeys {
+    version: "version",
+    url: "url",
+    shape: "release_shape",
+    sha256: "sha256",
+};
 
 /// `version = "latest"` floats: the caller resolves the newest upstream release at bake time
 /// (automation/lib/upstream-latest.sh) and passes its tag and published asset digest, which
 /// must match `release_shape` and be a sha256. A concrete version pins the release and its
 /// SSOT `sha256`; anything the caller passes must then agree with both.
-fn source_plan(
+pub(crate) fn source_plan(
     source: &Value,
     resolved_version: Option<&str>,
     resolved_sha256: Option<&str>,
 ) -> Result<SourcePlan, String> {
-    let reference = field(source, "version")?;
-    let template = field(source, "url")?;
+    release_plan(source, &TMUX_KEYS, resolved_version, resolved_sha256)
+}
+
+/// [`source_plan`] for any release input. The url template may also use `{bare}`, the tag
+/// without a leading `release-` (release-2.1.13-stable -> 2.1.13-stable).
+pub(crate) fn release_plan(
+    source: &Value,
+    keys: &ReleaseKeys,
+    resolved_version: Option<&str>,
+    resolved_sha256: Option<&str>,
+) -> Result<SourcePlan, String> {
+    let reference = field(source, keys.version)?;
+    let template = field(source, keys.url)?;
     if !template.starts_with("https://")
         || template.chars().any(char::is_whitespace)
         || !template.contains("{version}")
     {
-        return Err(
-            "desktop source url must be an HTTPS release template containing {version}".into(),
-        );
+        return Err(format!(
+            "{} must be an HTTPS release template containing {{version}}",
+            keys.url
+        ));
     }
-    let shape = regex::Regex::new(field(source, "release_shape")?)
-        .map_err(|e| format!("desktop source release_shape is not a regex: {e}"))?;
+    let shape = regex::Regex::new(field(source, keys.shape)?)
+        .map_err(|e| format!("{} is not a regex: {e}", keys.shape))?;
     let pinned = source
-        .get("sha256")
+        .get(keys.sha256)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let (version, sha256) = if reference == "latest" {
@@ -355,12 +381,125 @@ fn source_plan(
     if !hex64(&sha256) {
         return Err("desktop source sha256 must contain 64 hexadecimal characters".into());
     }
+    let bare = version.strip_prefix("release-").unwrap_or(&version);
     Ok(SourcePlan {
         reference: reference.to_owned(),
-        url: template.replace("{version}", &version),
+        url: template.replace("{version}", &version).replace("{bare}", bare),
         version,
         sha256,
     })
+}
+
+/// The admitted build context for a [keybindings.tmux.desktop.source] build.
+pub(crate) fn admitted(source: &Value) -> Result<String, String> {
+    let admit = source
+        .get("admit")
+        .and_then(Value::as_array)
+        .ok_or("desktop source admit must be an array")?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or("admit entries must be strings")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    admission(
+        &admit,
+        fs::read_to_string("/run/.containerenv").ok().as_deref(),
+        std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        Path::new("/.dockerenv").exists(),
+    )
+}
+
+/// A repository-relative input file (a patch), checked like the desktop source patch.
+pub(crate) fn repo_file(root: &Path, rel: &str, what: &str) -> Result<(PathBuf, PathBuf), String> {
+    let rel = Path::new(rel);
+    if !normal_relative(rel) {
+        return Err(format!("{what} must be repository-relative without traversal"));
+    }
+    let path = root.join(rel);
+    absolute_directory(path.parent().ok_or("input file has no parent")?)?;
+    regular_destination(&path)?;
+    Ok((rel.to_path_buf(), path))
+}
+
+/// Copy, hash and prove an archive, then extract it below `build_dir`. Its tree must be
+/// exactly `top/` holding regular files and directories only; the extracted bytes are the
+/// hashed copy, so the original cannot change between verification and use.
+pub(crate) fn extract_verified(
+    archive: &Path,
+    expected: &str,
+    top: &str,
+    build_dir: &Path,
+    label: &str,
+) -> Result<(PathBuf, String), String> {
+    let mut tar = tempfile::NamedTempFile::new_in(build_dir).map_err(|e| e.to_string())?;
+    let actual = digest_copy(archive, Some(tar.as_file_mut()))?;
+    if actual != expected {
+        return Err(format!(
+            "{label} archive SHA256 mismatch: expected {expected}, got {actual}"
+        ));
+    }
+    tar.as_file().sync_all().map_err(|e| e.to_string())?;
+    let names = listing(tar.path(), false, build_dir)?;
+    if names.is_empty()
+        || names.lines().any(|name| {
+            let path = Path::new(name.trim_end_matches('/'));
+            !normal_relative(path) || path.components().next() != Some(Component::Normal(top.as_ref()))
+        })
+    {
+        return Err(format!(
+            "{label} tar contains escaped paths or an unexpected top directory"
+        ));
+    }
+    if listing(tar.path(), true, build_dir)?
+        .lines()
+        .any(|line| !matches!(line.as_bytes().first(), Some(b'-' | b'd')))
+    {
+        return Err(format!("{label} tar may contain only regular files and directories"));
+    }
+    command(
+        Path::new("tar"),
+        &[
+            "--extract".into(),
+            "--gzip".into(),
+            "--no-same-owner".into(),
+            "--no-same-permissions".into(),
+            "--file".into(),
+            tar.path().display().to_string(),
+            "--directory".into(),
+            build_dir.display().to_string(),
+        ],
+        build_dir,
+    )?;
+    let tree = build_dir.join(top);
+    for entry in walkdir::WalkDir::new(&tree).follow_links(false) {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().is_dir() && !entry.file_type().is_file() {
+            return Err(format!("extracted {label} contains a link or special file"));
+        }
+    }
+    Ok((tree, actual))
+}
+
+/// Apply one patch file to `tree` exactly (--fuzz=0), from a hashed copy; returns its sha256.
+pub(crate) fn apply_patch(patch: &Path, tree: &Path, build_dir: &Path) -> Result<String, String> {
+    let mut input = tempfile::NamedTempFile::new_in(build_dir).map_err(|e| e.to_string())?;
+    let hash = digest_copy(patch, Some(input.as_file_mut()))?;
+    input.as_file().sync_all().map_err(|e| e.to_string())?;
+    command(
+        Path::new("patch"),
+        &[
+            "--batch".into(),
+            "--forward".into(),
+            "--fuzz=0".into(),
+            "-p1".into(),
+            "--input".into(),
+            input.path().display().to_string(),
+        ],
+        tree,
+    )?;
+    Ok(hash)
 }
 
 /// Host wrapper owns memory admission, the heavy lock and container resources.
@@ -381,23 +520,7 @@ pub fn run(
     let source = desktop
         .get("source")
         .ok_or("missing keybindings.tmux.desktop.source")?;
-    let admit = source
-        .get("admit")
-        .and_then(Value::as_array)
-        .ok_or("desktop source admit must be an array")?
-        .iter()
-        .map(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .ok_or("admit entries must be strings")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let container = admission(
-        &admit,
-        fs::read_to_string("/run/.containerenv").ok().as_deref(),
-        std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
-        Path::new("/.dockerenv").exists(),
-    )?;
+    let container = admitted(source)?;
     let plan = source_plan(source, resolved_version, resolved_sha256)?;
     let (version, url, expected) = (plan.version.as_str(), plan.url.as_str(), &plan.sha256);
     let patch_rel = Path::new(field(source, "patch")?);
@@ -435,71 +558,9 @@ pub fn run(
     absolute_directory(install_root)?;
     fresh_build_directory(build_dir)?;
 
-    // Extract the copied, hashed bytes; the original input cannot change between verification and use.
-    let mut tar = tempfile::NamedTempFile::new_in(build_dir).map_err(|e| e.to_string())?;
-    let actual = digest_copy(archive, Some(tar.as_file_mut()))?;
-    if actual != *expected {
-        return Err(format!(
-            "source archive SHA256 mismatch: expected {expected}, got {actual}"
-        ));
-    }
-    tar.as_file().sync_all().map_err(|e| e.to_string())?;
-    let mut patch_input = tempfile::NamedTempFile::new_in(build_dir).map_err(|e| e.to_string())?;
-    let patch_hash = digest_copy(&patch, Some(patch_input.as_file_mut()))?;
-    patch_input
-        .as_file()
-        .sync_all()
-        .map_err(|e| e.to_string())?;
-    let top = format!("tmux-{version}");
-    let names = listing(tar.path(), false, build_dir)?;
-    if names.is_empty()
-        || names.lines().any(|name| {
-            let path = Path::new(name.trim_end_matches('/'));
-            !normal_relative(path)
-                || path.components().next() != Some(Component::Normal(top.as_ref()))
-        })
-    {
-        return Err("source tar contains escaped paths or an unexpected top directory".into());
-    }
-    if listing(tar.path(), true, build_dir)?
-        .lines()
-        .any(|line| !matches!(line.as_bytes().first(), Some(b'-' | b'd')))
-    {
-        return Err("source tar may contain only regular files and directories".into());
-    }
-    command(
-        Path::new("tar"),
-        &[
-            "--extract".into(),
-            "--gzip".into(),
-            "--no-same-owner".into(),
-            "--no-same-permissions".into(),
-            "--file".into(),
-            tar.path().display().to_string(),
-            "--directory".into(),
-            build_dir.display().to_string(),
-        ],
-        build_dir,
-    )?;
-    let tree = build_dir.join(top);
-    for entry in walkdir::WalkDir::new(&tree).follow_links(false) {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().is_dir() && !entry.file_type().is_file() {
-            return Err("extracted source contains a link or special file".into());
-        }
-    }
-    command(
-        Path::new("patch"),
-        &[
-            "--batch".into(),
-            "--forward".into(),
-            "--fuzz=0".into(),
-            "-p1".into(),
-            "--input".into(),
-            patch_input.path().display().to_string(),
-        ],
-        &tree,
-    )?;
+    let (tree, actual) =
+        extract_verified(archive, expected, &format!("tmux-{version}"), build_dir, "source")?;
+    let patch_hash = apply_patch(&patch, &tree, build_dir)?;
     command(&tree.join("configure"), &configure, &tree)?;
     command(Path::new("make"), &[format!("-j{jobs}")], &tree)?;
     let built = tree.join("tmux");
