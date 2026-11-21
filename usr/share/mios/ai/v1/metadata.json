@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4373,
-  "total_metadata_entries": 3504,
-  "total_hints": 3498,
-  "total_functions_indexed": 2297,
-  "total_related_links": 7116,
+  "total_files_scanned": 4376,
+  "total_metadata_entries": 3506,
+  "total_hints": 3500,
+  "total_functions_indexed": 2302,
+  "total_related_links": 7124,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2369,6 +2369,22 @@
         "automation/lib/upstream-latest.sh",
         "automation/59-tools.sh",
         ".github/workflows/mios-ci.yml"
+      ],
+      "functions": [
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/lib/tmux-windows.sh",
+      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in MiOS-DEV: resolve the floating [keybindings.tmux.desktop.source] release and the libevent release of its .windows table (each proven by GitHub's published asset digest, or by a pinned sha256), then run `mios-gen build-tmux-desktop --target windows` (which re-verifies both, applies the desktop and Windows patches with --fuzz=0, builds with the [build.native.windows] toolchain and audits the DLL imports) and install tmux.exe with its build receipt under an install root.",
+      "related": [
+        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows]",
+        "tools/native/mios-gen/src/tmux_windows_build.rs",
+        "automation/lib/upstream-latest.sh",
+        "automation/lib/tmux-desktop.sh"
       ],
       "functions": [
         "main"
@@ -13736,6 +13752,25 @@
         "menu_argv",
         "tui_spec",
         "client_arg"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/tmux_windows_build.rs",
+      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in an admitted MiOS-DEV context: the floating tmux release with the desktop and Windows patches (--fuzz=0), a verified libevent release, clang-cl/lld-link against the cargo-xwin CRT/SDK with a static CRT, then audit the PE image and its DLL imports against [build.native.windows] and stage it with a digest receipt.",
+      "related": [
+        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows]",
+        "tools/patches/tmux-windows.patch",
+        "tools/native/mios-gen/src/tmux_desktop_build.rs",
+        "automation/lib/tmux-windows.sh"
+      ],
+      "functions": [
+        "run",
+        "libevent_plan",
+        "audit_image",
+        "strings"
       ],
       "doc": null,
       "comment_style": "slash",
