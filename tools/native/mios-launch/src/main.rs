@@ -74,13 +74,65 @@ fn geometry_proof(negative: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Reload a running host tmux server's config. Ok(None): reloaded, or no
+/// server to reload. Ok(Some(warning)): the reload failed or timed out and the
+/// launch should go on -- the winget tmux 3.6a client hangs on `source-file`
+/// for any file while plain `set`/`display-message` answer, and the server
+/// start applies the config itself (`-f`). Err: the server did not answer the
+/// probe. An existing server is never killed (SSOT terminal.windows).
+#[cfg(any(windows, test))]
+fn refresh_tmux(
+    executable: &str,
+    socket: Option<&str>,
+    config: &std::path::Path,
+    timeout: std::time::Duration,
+) -> Result<Option<String>, String> {
+    let command = || {
+        let mut command = std::process::Command::new(executable);
+        if let Some(socket) = socket {
+            command.args(["-L", socket]);
+        }
+        command
+    };
+    let probe = mios_service_core::process::output_timeout(command().arg("has-session"), timeout)
+        .map_err(|e| format!("tmux probe: {e}"))?;
+    if !probe.status.success() {
+        let error = String::from_utf8_lossy(&probe.stderr);
+        if probe.status.code() == Some(1)
+            && (error.contains("no server")
+                || error.contains("no sessions")
+                || error.contains("error connecting"))
+        {
+            return Ok(None);
+        }
+        return Err(format!("tmux probe failed: {}: {error}", probe.status));
+    }
+    let skipped = |why: String| {
+        Some(format!(
+            "mios-launch: tmux config reload skipped ({why}); it applies when the server next starts"
+        ))
+    };
+    match mios_service_core::process::output_timeout(
+        command().arg("source-file").arg(config),
+        timeout,
+    ) {
+        Err(e) => Ok(skipped(e)),
+        Ok(reload) if !reload.status.success() => Ok(skipped(format!(
+            "source-file {}: {}",
+            reload.status,
+            String::from_utf8_lossy(&reload.stderr).trim()
+        ))),
+        Ok(_) => Ok(None),
+    }
+}
+
 #[cfg(windows)]
 mod desktop {
-    use super::{center, Bounds};
+    use super::{center, refresh_tmux, Bounds};
     use serde_json::Value;
     use std::{
         env, fs, mem,
-        path::{Path, PathBuf},
+        path::PathBuf,
         process::Command,
         ptr, thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -336,48 +388,6 @@ mod desktop {
         )
     }
 
-    fn refresh_tmux(
-        executable: &str,
-        socket: Option<&str>,
-        config: &Path,
-        timeout: Duration,
-    ) -> Result<(), String> {
-        let command = || {
-            let mut command = Command::new(executable);
-            if let Some(socket) = socket {
-                command.args(["-L", socket]);
-            }
-            command
-        };
-        let probe =
-            mios_service_core::process::output_timeout(command().arg("has-session"), timeout)
-                .map_err(|e| format!("tmux probe: {e}"))?;
-        if !probe.status.success() {
-            let error = String::from_utf8_lossy(&probe.stderr);
-            if probe.status.code() == Some(1)
-                && (error.contains("no server")
-                    || error.contains("no sessions")
-                    || error.contains("error connecting"))
-            {
-                return Ok(());
-            }
-            return Err(format!("tmux probe failed: {}: {error}", probe.status));
-        }
-        let reload = mios_service_core::process::output_timeout(
-            command().arg("source-file").arg(config),
-            timeout,
-        )
-        .map_err(|e| format!("tmux reload: {e}"))?;
-        if !reload.status.success() {
-            return Err(format!(
-                "tmux source-file failed: {}: {}",
-                reload.status,
-                String::from_utf8_lossy(&reload.stderr)
-            ));
-        }
-        Ok(())
-    }
-
     pub fn run(args: &[String]) -> Result<(), String> {
         if args.first().is_some_and(|a| {
             matches!(
@@ -465,14 +475,14 @@ mod desktop {
                 .filter(|n| *n > 0 && *n <= 30000)
                 .ok_or("Invalid SSOT terminal.windows.command_timeout_ms")?;
             let timeout = Duration::from_millis(timeout);
-            refresh_tmux(
-                executable,
-                Some(text(&config["terminal"]["windows"], "socket_name")?),
-                &config_path,
-                timeout,
-            )?;
+            let mut sockets = vec![Some(text(&config["terminal"]["windows"], "socket_name")?)];
             if legacy.iter().any(|p| owned.contains(p)) {
-                refresh_tmux(executable, None, &config_path, timeout)?;
+                sockets.push(None);
+            }
+            for socket in sockets {
+                if let Some(warning) = refresh_tmux(executable, socket, &config_path, timeout)? {
+                    eprintln!("{warning}");
+                }
             }
             let status = Command::new(text(&config["terminal"]["windows"], "executable")?)
                 .args(arguments)
@@ -832,6 +842,124 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in tmux client: `body` is POSIX sh that sees the real argv.
+    #[cfg(unix)]
+    fn fake_tmux(name: &str, body: &str) -> (std::path::PathBuf, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mios-launch-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tmux");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> \"{}/argv\"\n{body}\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, path.to_string_lossy().into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hanging_source_file_warns_and_lets_the_launch_continue() {
+        let (dir, tmux) = fake_tmux(
+            "hang",
+            "case \" $* \" in *' has-session '*) exit 0;; *' source-file '*) exec sleep 30;; esac; exit 2",
+        );
+        let start = std::time::Instant::now();
+        let result = refresh_tmux(
+            &tmux,
+            Some("mios"),
+            std::path::Path::new("/x/mios-host.tmux.conf"),
+            std::time::Duration::from_millis(300),
+        );
+        let warning = result
+            .expect("a hung reload must not stop the launch")
+            .expect("warning");
+        assert!(
+            warning.contains("reload skipped") && warning.contains("timed out"),
+            "{warning}"
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
+        assert!(
+            argv.contains("-L mios has-session")
+                && argv.contains("-L mios source-file /x/mios-host.tmux.conf"),
+            "{argv}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failing_source_file_is_reported_not_fatal() {
+        let (dir, tmux) = fake_tmux(
+            "fail",
+            "case \" $* \" in *' has-session '*) exit 0;; esac; echo 'bad option: x' >&2; exit 1",
+        );
+        let warning = refresh_tmux(
+            &tmux,
+            None,
+            std::path::Path::new("/x.conf"),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap()
+        .expect("warning");
+        assert!(warning.contains("bad option: x"), "{warning}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_server_is_quiet_and_a_working_reload_returns_none() {
+        let (dir, tmux) = fake_tmux(
+            "none",
+            "echo 'no server running on /tmp/tmux-1000/mios' >&2; exit 1",
+        );
+        assert_eq!(
+            refresh_tmux(
+                &tmux,
+                Some("mios"),
+                std::path::Path::new("/x.conf"),
+                std::time::Duration::from_secs(5)
+            ),
+            Ok(None)
+        );
+        std::fs::remove_dir_all(dir).ok();
+        let (dir, tmux) = fake_tmux("ok", "exit 0");
+        assert_eq!(
+            refresh_tmux(
+                &tmux,
+                Some("mios"),
+                std::path::Path::new("/x.conf"),
+                std::time::Duration::from_secs(5)
+            ),
+            Ok(None)
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unexpected_probe_failure_still_stops_the_launch() {
+        let (dir, tmux) = fake_tmux("probe", "echo 'permission denied' >&2; exit 1");
+        let error = refresh_tmux(
+            &tmux,
+            Some("mios"),
+            std::path::Path::new("/x.conf"),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("tmux probe failed") && error.contains("permission denied"),
+            "{error}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn geometry_and_planted_negative() {
         assert!(geometry_proof(false).is_ok());
