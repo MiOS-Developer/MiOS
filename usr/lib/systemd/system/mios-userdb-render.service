@@ -10,7 +10,7 @@ Requires=mios-pgvector.service
 [Service]
 Type=oneshot
 EnvironmentFile=-/etc/mios/install.env
-ExecStartPre=-/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p 8432 -U mios -d mios
+ExecStartPre=-/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p ${MIOS_PORTS_PGVECTOR} -U mios -d mios
 ExecStart=/usr/libexec/mios/mios-userdb-render
 RemainAfterExit=yes
 
