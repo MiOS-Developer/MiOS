@@ -234,6 +234,12 @@ enum Commands {
         build_dir: PathBuf,
         #[arg(long)]
         install_root: PathBuf,
+        /// The release a floating source (version = "latest") resolved to at bake time.
+        #[arg(long)]
+        source_version: Option<String>,
+        /// That release's published sha256 for the source archive.
+        #[arg(long)]
+        source_sha256: Option<String>,
     },
     /// Render the complete Windows host tmux configuration from layered SSOT.
     RenderHostTmux {
@@ -1786,10 +1792,18 @@ fn main() -> ExitCode {
             source_archive,
             build_dir,
             install_root,
+            source_version,
+            source_sha256,
         } => {
             let root = resolve_root(root);
-            return match tmux_desktop_build::run(&root, &source_archive, &build_dir, &install_root)
-            {
+            return match tmux_desktop_build::run(
+                &root,
+                &source_archive,
+                &build_dir,
+                &install_root,
+                source_version.as_deref(),
+                source_sha256.as_deref(),
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("[build-tmux-desktop] {error}");

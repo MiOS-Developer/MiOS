@@ -210,6 +210,35 @@ mios_cosign_fetch_latest() {
     printf '%s %s\n' "$tag" "$want"
 }
 
+# MiOS-Tmux source ([keybindings.tmux.desktop.source]): TEMPLATE is the GitHub
+# release-asset URL with {version}. VERSION "latest" floats to the newest
+# upstream release, whose tag must match the ERE SHAPE, proven by GitHub's
+# published asset digest; a concrete VERSION is proven by its pinned SHA.
+# Prints "<version> <sha256> <url>".
+mios_tmux_source_fetch() {
+    local template="$1" version="$2" pinned="${3:-}" shape="$4" dest="$5" repo_url asset sha url
+    [[ "$template" == https://github.com/*/releases/download/*'{version}'* ]] \
+        || { mios_err "tmux source: ${template} is not a GitHub release-asset template"; return 1; }
+    repo_url="${template%%/releases/download/*}.git"
+    if [[ "$version" == latest ]]; then
+        [[ -z "$pinned" ]] || { mios_err "tmux source: a floating version pins no sha256"; return 1; }
+        version="$(mios_latest_git_ref "$repo_url")" \
+            || { mios_err "tmux source: newest release of ${repo_url} could not be resolved"; return 1; }
+    fi
+    grep -Eq -- "$shape" <<<"$version" \
+        || { mios_err "tmux source: ${version} is not a release of shape ${shape}"; return 1; }
+    url="${template//\{version\}/$version}"
+    asset="${url##*/}"
+    if [[ -n "$pinned" ]]; then
+        mios_fetch_verified "$url" "$dest" "$pinned" "mios-tmux ${version}" || { mios_ul_pass $? || return 1; }
+        sha="${pinned,,}"
+    else
+        sha="$(mios_fetch_gh_release_asset "$repo_url" "$version" "$asset" "$dest" "mios-tmux ${version}")" \
+            || { mios_ul_pass $? || return 1; }
+    fi
+    printf '%s %s %s\n' "$version" "$sha" "$url"
+}
+
 # Git bakes (ventulusd, ...): REF "latest" or empty floats to the newest
 # release; the clone is proven against the advertised commit. Prints "<ref> <commit>".
 mios_git_bake_checkout() {

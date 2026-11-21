@@ -90,19 +90,19 @@ class NativeFocus(unittest.TestCase):
         cls.await_value(lambda: len(cls.client_rows()), lambda count: count == 2)
         for row in cls.client_rows().values():
             assert row[10] == "1", "this fixture requires the new guarded focus protocol"
-            assert "active-pane" in row[9]
+            # tmux 3.8 removed per-client pane overrides: every client's input
+            # pane is its current window's active pane.
+            assert "active-pane" not in row[9].split(",")
 
     @classmethod
-    def new_client(cls, flags="active-pane"):
+    def new_client(cls, flags=None):
         pid, master = pty.fork()
         if pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
-            os.execve(
-                cls.binary,
-                [str(cls.binary), "-S", str(cls.socket), "attach-session",
-                 "-f", flags, "-t", "proof"],
-                cls.environment,
-            )
+            attach = [str(cls.binary), "-S", str(cls.socket), "attach-session"]
+            if flags:
+                attach += ["-f", flags]
+            os.execve(cls.binary, attach + ["-t", "proof"], cls.environment)
         os.set_blocking(master, False)
         client = {"pid": pid, "master": master, "identity": process(pid)}
         cls.owned_clients.append(client)
@@ -157,9 +157,12 @@ class NativeFocus(unittest.TestCase):
     def select_for(cls, client, key, pane):
         sequence = {"F9": b"\x1b[20~", "F10": b"\x1b[21~", "F11": b"\x1b[23~"}[key]
         os.write(client["master"], sequence)
+        # Focus is shared: the change is witnessed on every attached client.
         cls.await_value(
-            lambda: cls.client_rows().get(client["pid"], []),
-            lambda row: len(row) == 11 and row[5] == pane,
+            cls.client_rows,
+            lambda rows: rows.get(client["pid"]) is not None and all(
+                len(row) == 11 and row[5] == pane for row in rows.values()
+            ),
         )
 
     @classmethod
@@ -196,26 +199,23 @@ class NativeFocus(unittest.TestCase):
         if self.zoomed() == "1":
             self.run_cli("resize-pane", "-Z", "-t", self.base)
         self.run_cli("select-pane", "-t", self.base)
-        self.select_for(self.clients[0], "F9", self.split)
-        # Establish an explicit second-client override, even when it equals
-        # the window default. A no-op select alone would not create one.
-        self.select_for(self.clients[1], "F9", self.split)
         self.select_for(self.clients[1], "F11", self.base)
+        self.select_for(self.clients[0], "F9", self.split)
         self.run_cli("set-option", "-gu", "@mios-focus-proof-choice")
 
-    def test_actual_client_focus_differs_from_default_and_tiled_zoom_restores(self):
+    def test_actual_client_focus_is_the_shared_window_pane_and_tiled_zoom_restores(self):
         first, second = self.clients
         rows = self.client_rows()
-        self.assertEqual(rows[first["pid"]][5], self.split)
-        self.assertEqual(rows[first["pid"]][8], self.base)
-        self.assertEqual(rows[second["pid"]][5], self.base)
+        for client in self.clients:
+            self.assertEqual(rows[client["pid"]][5], self.split)
+            self.assertEqual(rows[client["pid"]][8], self.split)
         before = self.pane_state()
         identities = {pane: process(int(row.split("|")[1])) for pane, row in before.items()}
         self.assert_zoom(first)
         self.assertEqual(self.zoomed(), "1")
         self.assertEqual(self.client_rows()[first["pid"]][5], self.split)
-        self.assertEqual(self.client_rows()[second["pid"]][5], self.base)
-        self.assert_zoom(first)
+        self.assertEqual(self.client_rows()[second["pid"]][5], self.split)
+        self.assert_zoom(second)
         self.assertEqual(self.zoomed(), "0")
         self.assertEqual(self.pane_state(), before)
         self.assertEqual(
@@ -264,19 +264,23 @@ class NativeFocus(unittest.TestCase):
         self.assertNotEqual(self.run_cli("client-window-action", *changed, check=False).returncode, 0)
         self.assertEqual(self.pane_state(), before)
 
-    def test_readonly_client_and_hidden_independent_pane_are_refused(self):
+    def test_readonly_client_and_a_ticket_staled_by_another_client_are_refused(self):
         first, second = self.clients
         # Read-only is deliberately irreversible on a client. Use a third,
         # disposable attachment instead of weakening its flag for later tests.
-        readonly = self.new_client("active-pane,read-only")
+        readonly = self.new_client("read-only")
         self.await_value(self.client_rows, lambda rows: readonly["pid"] in rows)
         ticket = self.ticket(readonly)
         self.assertNotEqual(self.run_cli("client-window-action", *ticket, check=False).returncode, 0)
         self.run_cli("detach-client", "-t", ticket[1])
-        self.assert_zoom(first)
-        self.assertNotEqual(
-            self.run_cli("client-window-action", *self.ticket(second), check=False).returncode, 0
-        )
+        # Another client's focus change invalidates a ticket issued before it.
+        stale = self.ticket(second)
+        before = self.pane_state()
+        self.select_for(first, "F11", self.base)
+        self.assertNotEqual(self.run_cli("client-window-action", *stale, check=False).returncode, 0)
+        self.assertEqual(self.zoomed(), "0")
+        self.assertEqual(self.pane_state(), before)
+        self.assert_zoom(second)
         self.assertEqual(self.zoomed(), "1")
         self.assert_zoom(first)
 

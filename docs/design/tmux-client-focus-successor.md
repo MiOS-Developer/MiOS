@@ -30,6 +30,13 @@ been run by this lane. Root's R7 patch and sealed receipts remain untouched.
 Consequently, `list-clients -F '#{pane_id}'` does not describe a client's
 `active-pane` override, whereas input uses `server_client_get_pane(c)`.
 
+Upstream tmux 3.8 removed the `active-pane` client flag. On 3.8 and later, the
+MiOS patch's `server_client_get_pane(c)` is the active pane of the client's
+current window, so every client attached to a window shares one input focus.
+The formats and the guarded action keep their contract: a ticket taken before
+any client changes that focus is stale and is refused. The acceptance fixture
+asserts exactly that and passes on both 3.7c and 3.8.
+
 Dedicated formats now use that actual input lookup:
 
 | Format | Value |

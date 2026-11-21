@@ -1,8 +1,8 @@
 diff --git a/client.c b/client.c
-index 26e48df..9fc53eb 100644
+index 97f0538..f7dbc0d 100644
 --- a/client.c
 +++ b/client.c
-@@ -364,7 +364,11 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
+@@ -363,7 +363,11 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
  	/* Send identify messages. */
  	client_send_identify(ttynam, termname, caps, ncaps, cwd, feat);
  	tty_term_free_list(caps, ncaps);
@@ -16,18 +16,18 @@ index 26e48df..9fc53eb 100644
  	/* Send first command. */
  	if (msg == MSG_COMMAND) {
 diff --git a/cmd-display-menu.c b/cmd-display-menu.c
-index e1766fc..5ca72a5 100644
+index 0600c61..fce99db 100644
 --- a/cmd-display-menu.c
 +++ b/cmd-display-menu.c
-@@ -305,6 +305,7 @@ cmd_display_menu_exec(struct cmd *self, struct cmdq_item *item)
- 		return (CMD_RETURN_NORMAL);
+@@ -487,6 +487,7 @@ cmd_display_menu_exec(struct cmd *self, struct cmdq_item *item)
+ 	struct options_entry	*oe;
  
  	if (args_has(args, 'C')) {
 +		flags |= MENU_INITIAL_CHOICE;
  		if (strcmp(args_get(args, 'C'), "-") == 0)
  			starting_choice = -1;
  		else {
-@@ -366,7 +367,7 @@ cmd_display_menu_exec(struct cmd *self, struct cmdq_item *item)
+@@ -548,7 +549,7 @@ cmd_display_menu_exec(struct cmd *self, struct cmdq_item *item)
  
  	if (args_has(args, 'O'))
  		flags |= MENU_STAYOPEN;
@@ -37,39 +37,36 @@ index e1766fc..5ca72a5 100644
  	if (menu_display(menu, flags, starting_choice, item, px, py, tc, lines,
  	    style, selected_style, border_style, target, NULL, NULL) != 0)
 diff --git a/cmd-queue.c b/cmd-queue.c
-index 2a22151..9dfcf4a 100644
+index e84c265..b9aa76d 100644
 --- a/cmd-queue.c
 +++ b/cmd-queue.c
-@@ -607,6 +607,11 @@ cmdq_fire_command(struct cmdq_item *item)
- 	int			 flags, quiet = 0;
- 	char			*tmp;
+@@ -582,6 +582,10 @@ cmdq_fire_command(struct cmdq_item *item)
  
+ 	if (item->client != NULL && (item->client->flags & CLIENT_DEAD))
+ 		return (CMD_RETURN_ERROR);
 +	/* A queued mouse binding may outlive its Inputd control lease. */
 +	if (state->event.m.pointer_generation != 0 &&
 +	    !server_client_pointer_valid(&state->event.m))
 +		return (CMD_RETURN_NORMAL);
-+
+ 
  	if (cfg_finished)
  		cmdq_add_message(item);
- 	if (log_get_level() > 1) {
 diff --git a/cmd-resize-pane.c b/cmd-resize-pane.c
-index 8ad2655..d9fe038 100644
+index c644dd7..0d42f6f 100644
 --- a/cmd-resize-pane.c
 +++ b/cmd-resize-pane.c
-@@ -27,6 +27,11 @@
+@@ -28,6 +28,9 @@
   * Increase or decrease pane size.
   */
  
 +static enum cmd_retval	cmd_float_pane_exec(struct cmd *, struct cmdq_item *);
 +static enum cmd_retval	cmd_client_window_action_exec(struct cmd *,
 +			    struct cmdq_item *);
-+static enum cmd_retval	cmd_resize_pane_floating(struct cmd *,
-+			    struct cmdq_item *, u_int);
  static enum cmd_retval	cmd_resize_pane_exec(struct cmd *, struct cmdq_item *);
  
  static enum cmd_retval	cmd_resize_pane_mouse_update(struct cmd *,
-@@ -36,6 +41,206 @@ static void		cmd_resize_pane_mouse_update_floating(struct client *,
- static void		cmd_resize_pane_mouse_update_tiled(struct client *,
+@@ -37,6 +40,173 @@ static void		cmd_resize_pane_mouse_resize_move_floating(
+ static void		cmd_resize_pane_mouse_resize_tiled(struct client *,
  			    struct mouse_event *);
  
 +/* A stale controller request must not resolve through a default client. */
@@ -139,7 +136,7 @@ index 8ad2655..d9fe038 100644
 +	w = c->session->curw->window;
 +	if (client_pid != c->pid || (uint64_t)instance != c->instance ||
 +	    wp == NULL || wp->window != w || pane_pid != wp->pid ||
-+	    window_pane_exited(wp) || !window_pane_visible(wp) ||
++	    window_pane_exited(wp) || !window_pane_is_visible(wp) ||
 +	    !cmd_client_window_action_id(args, 's', '$', c->session->id) ||
 +	    !cmd_client_window_action_id(args, 'w', '@', w->id) ||
 +	    !cmd_client_window_action_id(args, 'p', '%', wp->id)) {
@@ -188,8 +185,8 @@ index 8ad2655..d9fe038 100644
 +	struct layout_cell	*lc = wp->saved_layout_cell != NULL ?
 +			    wp->saved_layout_cell : wp->layout_cell;
 +	char			*cause = NULL;
-+	int			 sx = lc->sx, sy = lc->sy;
-+	int			 xoff = lc->xoff, yoff = lc->yoff;
++	int			 sx = lc->g.sx, sy = lc->g.sy;
++	int			 xoff = lc->g.xoff, yoff = lc->g.yoff;
 +	int			 changed = 0;
 +
 +	if (args_has(args, 'x'))
@@ -211,19 +208,22 @@ index 8ad2655..d9fe038 100644
 +	}
 +
 +	server_unzoom_window(w);
++	lc = wp->layout_cell; /* may have been replaced by unzoom */
 +	if (!window_pane_is_floating(wp)) {
 +		if (window_count_panes(w, 0) <= 1) {
 +			cmdq_error(item, "cannot float the last tiled pane");
 +			return (CMD_RETURN_ERROR);
 +		}
-+		layout_close_pane(wp);
-+		lc = layout_floating_pane(w, sx, sy, xoff, yoff);
-+		layout_assign_pane(lc, wp, 0);
++		/* As break-pane -f: the cell, pane, process and PTY are kept. */
++		layout_remove_tile(w, lc);
++		lc->flags |= LAYOUT_CELL_FLOATING;
 +		TAILQ_REMOVE(&w->z_index, wp, zentry);
 +		TAILQ_INSERT_HEAD(&w->z_index, wp, zentry);
++		layout_fix_offsets(w);
++		layout_fix_panes(w, NULL);
 +		changed = 1;
 +	}
-+	changed |= layout_resize_floating_pane(wp, sx, sy, xoff, yoff);
++	changed |= layout_set_floating_geometry(wp, sx, sy, xoff, yoff);
 +	if (!args_has(args, 'd') && wp != w->active) {
 +		window_redraw_active_switch(w, wp);
 +		window_set_active_pane(w, wp, 1);
@@ -231,43 +231,7 @@ index 8ad2655..d9fe038 100644
 +	if (changed) {
 +		server_redraw_window(w);
 +		server_redraw_window_borders(w);
-+		notify_window("window-layout-changed", w);
-+	}
-+	return (CMD_RETURN_NORMAL);
-+}
-+
-+/* Floating sizes must never be adjusted through the tiled layout tree. */
-+static enum cmd_retval
-+cmd_resize_pane_floating(struct cmd *self, struct cmdq_item *item, u_int adjust)
-+{
-+	struct args		*args = cmd_get_args(self);
-+	struct window_pane	*wp = cmdq_get_target(item)->wp;
-+	struct window		*w = wp->window;
-+	struct layout_cell	*lc = wp->layout_cell;
-+	char			*cause = NULL;
-+	int			 sx = lc->sx, sy = lc->sy;
-+
-+	if (args_has(args, 'x'))
-+		sx = args_percentage(args, 'x', 1, INT_MAX, w->sx, &cause);
-+	if (cause == NULL && args_has(args, 'y'))
-+		sy = args_percentage(args, 'y', 1, INT_MAX, w->sy, &cause);
-+	if (cause != NULL) {
-+		cmdq_error(item, "size %s", cause);
-+		free(cause);
-+		return (CMD_RETURN_ERROR);
-+	}
-+	if (args_has(args, 'L'))
-+		sx = adjust >= (u_int)sx ? 1 : sx - adjust;
-+	else if (args_has(args, 'R'))
-+		sx = adjust > (u_int)(INT_MAX - sx) ? INT_MAX : sx + adjust;
-+	else if (args_has(args, 'U'))
-+		sy = adjust >= (u_int)sy ? 1 : sy - adjust;
-+	else if (args_has(args, 'D'))
-+		sy = adjust > (u_int)(INT_MAX - sy) ? INT_MAX : sy + adjust;
-+	if (layout_resize_floating_pane(wp, sx, sy, lc->xoff, lc->yoff)) {
-+		server_redraw_window(w);
-+		server_redraw_window_borders(w);
-+		notify_window("window-layout-changed", w);
++		events_fire_window("window-layout-changed", w);
 +	}
 +	return (CMD_RETURN_NORMAL);
 +}
@@ -275,96 +239,86 @@ index 8ad2655..d9fe038 100644
  const struct cmd_entry cmd_resize_pane_entry = {
  	.name = "resize-pane",
  	.alias = "resizep",
-@@ -99,6 +304,9 @@ cmd_resize_pane_exec(struct cmd *self, struct cmdq_item *item)
- 		}
- 	}
- 
-+	if (window_pane_is_floating(wp))
-+		return (cmd_resize_pane_floating(self, item, adjust));
-+
- 	if (args_has(args, 'x')) {
- 		x = args_percentage(args, 'x', 0, INT_MAX, w->sx, &cause);
- 		if (cause != NULL) {
-@@ -224,8 +432,7 @@ cmd_resize_pane_mouse_update_floating(struct client *c, struct mouse_event *m)
+@@ -280,8 +450,7 @@ cmd_resize_pane_mouse_resize_move_floating(struct client *c,
  			new_sy = PANE_MINIMUM;
  		new_xoff = x + 1; /* because mouse is on border at xoff - 1 */
  		new_yoff = y + 1;
 -		layout_set_size(lc, new_sx, new_sy, new_xoff, new_yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, new_sx, new_sy, new_xoff, new_yoff);
++		resizes += layout_set_floating_geometry(wp, new_sx, new_sy, new_xoff, new_yoff);
  	} else if ((lx == right + 1 || lx == right) &&
  	    ly == wp->yoff - 1) {
  		/* Top right corner. */
-@@ -236,8 +443,7 @@ cmd_resize_pane_mouse_update_floating(struct client *c, struct mouse_event *m)
+@@ -292,8 +461,7 @@ cmd_resize_pane_mouse_resize_move_floating(struct client *c,
  		if (new_sy < PANE_MINIMUM)
  			new_sy = PANE_MINIMUM;
  		new_yoff = y + 1;
--		layout_set_size(lc, new_sx, new_sy, lc->xoff, new_yoff);
+-		layout_set_size(lc, new_sx, new_sy, lc->g.xoff, new_yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, new_sx, new_sy, lc->xoff, new_yoff);
++		resizes += layout_set_floating_geometry(wp, new_sx, new_sy, lc->g.xoff, new_yoff);
  	} else if ((lx == left || lx == left + 1) &&
  	    ly == wp->yoff + sy) {
  		/* Bottom left corner. */
-@@ -248,8 +454,7 @@ cmd_resize_pane_mouse_update_floating(struct client *c, struct mouse_event *m)
+@@ -304,8 +472,7 @@ cmd_resize_pane_mouse_resize_move_floating(struct client *c,
  		if (new_sy < PANE_MINIMUM)
  			return;
  		new_xoff = x + 1;
--		layout_set_size(lc, new_sx, new_sy, new_xoff, lc->yoff);
+-		layout_set_size(lc, new_sx, new_sy, new_xoff, lc->g.yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, new_sx, new_sy, new_xoff, lc->yoff);
++		resizes += layout_set_floating_geometry(wp, new_sx, new_sy, new_xoff, lc->g.yoff);
  	} else if ((lx == right + 1 || lx == right) &&
  	    ly == wp->yoff + sy) {
  		/* Bottom right corner. */
-@@ -259,41 +464,36 @@ cmd_resize_pane_mouse_update_floating(struct client *c, struct mouse_event *m)
- 		new_sy = y - lc->yoff;
+@@ -315,41 +482,36 @@ cmd_resize_pane_mouse_resize_move_floating(struct client *c,
+ 		new_sy = y - lc->g.yoff;
  		if (new_sy < PANE_MINIMUM)
  			new_sy = PANE_MINIMUM;
--		layout_set_size(lc, new_sx, new_sy, lc->xoff, lc->yoff);
+-		layout_set_size(lc, new_sx, new_sy, lc->g.xoff, lc->g.yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, new_sx, new_sy, lc->xoff, lc->yoff);
++		resizes += layout_set_floating_geometry(wp, new_sx, new_sy, lc->g.xoff, lc->g.yoff);
  	} else if (lx == right) {
  		/* Right border. */
- 		new_sx = x - lc->xoff;
+ 		new_sx = x - lc->g.xoff;
  		if (new_sx < PANE_MINIMUM)
  			return;
--		layout_set_size(lc, new_sx, lc->sy, lc->xoff, lc->yoff);
+-		layout_set_size(lc, new_sx, lc->g.sy, lc->g.xoff, lc->g.yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, new_sx, lc->sy, lc->xoff, lc->yoff);
++		resizes += layout_set_floating_geometry(wp, new_sx, lc->g.sy, lc->g.xoff, lc->g.yoff);
  	} else if (lx == left) {
  		/* Left border. */
- 		new_sx = lc->sx + (lx - x);
+ 		new_sx = lc->g.sx + (lx - x);
  		if (new_sx < PANE_MINIMUM)
  			return;
  		new_xoff = x + 1;
--		layout_set_size(lc, new_sx, lc->sy, new_xoff, lc->yoff);
+-		layout_set_size(lc, new_sx, lc->g.sy, new_xoff, lc->g.yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, new_sx, lc->sy, new_xoff, lc->yoff);
++		resizes += layout_set_floating_geometry(wp, new_sx, lc->g.sy, new_xoff, lc->g.yoff);
  	} else if (ly == wp->yoff + sy) {
  		/* Bottom border. */
- 		new_sy = y - lc->yoff;
+ 		new_sy = y - lc->g.yoff;
  		if (new_sy < PANE_MINIMUM)
  			return;
--		layout_set_size(lc, lc->sx, new_sy, lc->xoff, lc->yoff);
+-		layout_set_size(lc, lc->g.sx, new_sy, lc->g.xoff, lc->g.yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, lc->sx, new_sy, lc->xoff, lc->yoff);
++		resizes += layout_set_floating_geometry(wp, lc->g.sx, new_sy, lc->g.xoff, lc->g.yoff);
  	} else if (ly == wp->yoff - 1) {
  		/* Top border (move instead of resize). */
- 		new_xoff = lc->xoff + (x - lx);
+ 		new_xoff = lc->g.xoff + (x - lx);
  		new_yoff = y + 1;
--		layout_set_size(lc, lc->sx, lc->sy, new_xoff, new_yoff);
+-		layout_set_size(lc, lc->g.sx, lc->g.sy, new_xoff, new_yoff);
 -		resizes++;
-+		resizes += layout_resize_floating_pane(wp, lc->sx, lc->sy, new_xoff, new_yoff);
++		resizes += layout_set_floating_geometry(wp, lc->g.sx, lc->g.sy, new_xoff, new_yoff);
  	}
  	if (resizes != 0) {
 -		layout_fix_panes(w, NULL);
  		server_redraw_window(w);
  		server_redraw_window_borders(w);
-+		notify_window("window-layout-changed", w);
++		events_fire_window("window-layout-changed", w);
  	}
  }
  
 diff --git a/cmd-send-keys.c b/cmd-send-keys.c
-index 86e7dae..23a7b98 100644
+index 06043bd..6c4f8c0 100644
 --- a/cmd-send-keys.c
 +++ b/cmd-send-keys.c
 @@ -18,6 +18,7 @@
@@ -375,7 +329,7 @@ index 86e7dae..23a7b98 100644
  #include <stdlib.h>
  #include <string.h>
  
-@@ -243,3 +244,79 @@ cmd_send_keys_exec(struct cmd *self, struct cmdq_item *item)
+@@ -252,3 +253,79 @@ cmd_send_keys_exec(struct cmd *self, struct cmdq_item *item)
  
  	return (CMD_RETURN_NORMAL);
  }
@@ -456,7 +410,7 @@ index 86e7dae..23a7b98 100644
 +	return (CMD_RETURN_ERROR);
 +}
 diff --git a/cmd.c b/cmd.c
-index 6916da7..533b60e 100644
+index 64fc0bb..07d2d3c 100644
 --- a/cmd.c
 +++ b/cmd.c
 @@ -83,6 +83,7 @@ extern const struct cmd_entry cmd_previous_window_entry;
@@ -476,7 +430,7 @@ index 6916da7..533b60e 100644
  extern const struct cmd_entry cmd_send_keys_entry;
  extern const struct cmd_entry cmd_send_prefix_entry;
  extern const struct cmd_entry cmd_server_access_entry;
-@@ -129,6 +132,8 @@ const struct cmd_entry *cmd_table[] = {
+@@ -130,6 +133,8 @@ const struct cmd_entry *cmd_table[] = {
  	&cmd_choose_tree_entry,
  	&cmd_clear_history_entry,
  	&cmd_clear_prompt_history_entry,
@@ -485,7 +439,7 @@ index 6916da7..533b60e 100644
  	&cmd_clock_mode_entry,
  	&cmd_command_prompt_entry,
  	&cmd_confirm_before_entry,
-@@ -176,6 +181,7 @@ const struct cmd_entry *cmd_table[] = {
+@@ -177,6 +182,7 @@ const struct cmd_entry *cmd_table[] = {
  	&cmd_refresh_client_entry,
  	&cmd_rename_session_entry,
  	&cmd_rename_window_entry,
@@ -538,10 +492,10 @@ index c35f94d..b66bbb1 100644
  	return (0);
  }
 diff --git a/format.c b/format.c
-index 1a6d73a..88dc74f 100644
+index 26a64f9..7049944 100644
 --- a/format.c
 +++ b/format.c
-@@ -1534,6 +1534,80 @@ format_cb_client_last_session(struct format_tree *ft)
+@@ -1640,6 +1640,80 @@ format_cb_client_last_session(struct format_tree *ft)
  	return (NULL);
  }
  
@@ -622,7 +576,7 @@ index 1a6d73a..88dc74f 100644
  /* Callback for client_name. */
  static void *
  format_cb_client_name(struct format_tree *ft)
-@@ -1950,6 +2024,57 @@ format_cb_mouse_utf8_flag(struct format_tree *ft)
+@@ -2078,6 +2152,57 @@ format_cb_mouse_utf8_flag(struct format_tree *ft)
  	return (NULL);
  }
  
@@ -680,7 +634,7 @@ index 1a6d73a..88dc74f 100644
  /* Callback for mouse_x. */
  static void *
  format_cb_mouse_x(struct format_tree *ft)
-@@ -3236,6 +3361,9 @@ static const struct format_table_entry format_table[] = {
+@@ -3645,6 +3770,9 @@ static const struct format_table_entry format_table[] = {
  	{ "client_height", FORMAT_TABLE_STRING,
  	  format_cb_client_height
  	},
@@ -690,7 +644,7 @@ index 1a6d73a..88dc74f 100644
  	{ "client_key_table", FORMAT_TABLE_STRING,
  	  format_cb_client_key_table
  	},
-@@ -3248,6 +3376,12 @@ static const struct format_table_entry format_table[] = {
+@@ -3657,6 +3785,12 @@ static const struct format_table_entry format_table[] = {
  	{ "client_name", FORMAT_TABLE_STRING,
  	  format_cb_client_name
  	},
@@ -703,7 +657,7 @@ index 1a6d73a..88dc74f 100644
  	{ "client_pid", FORMAT_TABLE_STRING,
  	  format_cb_client_pid
  	},
-@@ -3287,6 +3421,15 @@ static const struct format_table_entry format_table[] = {
+@@ -3696,6 +3830,15 @@ static const struct format_table_entry format_table[] = {
  	{ "client_width", FORMAT_TABLE_STRING,
  	  format_cb_client_width
  	},
@@ -719,7 +673,7 @@ index 1a6d73a..88dc74f 100644
  	{ "client_written", FORMAT_TABLE_STRING,
  	  format_cb_client_written
  	},
-@@ -3383,6 +3526,12 @@ static const struct format_table_entry format_table[] = {
+@@ -3798,6 +3941,12 @@ static const struct format_table_entry format_table[] = {
  	{ "mouse_utf8_flag", FORMAT_TABLE_STRING,
  	  format_cb_mouse_utf8_flag
  	},
@@ -733,7 +687,7 @@ index 1a6d73a..88dc74f 100644
  	  format_cb_mouse_word
  	},
 diff --git a/input-keys.c b/input-keys.c
-index fdce540..9758c14 100644
+index 4cade4e..33cf203 100644
 --- a/input-keys.c
 +++ b/input-keys.c
 @@ -802,7 +802,7 @@ input_key_mouse(struct window_pane *wp, struct mouse_event *m)
@@ -754,136 +708,27 @@ index fdce540..9758c14 100644
  	input_key_write(__func__, wp->event, buf, len);
  }
 diff --git a/layout.c b/layout.c
-index 157093d..3d9d0da 100644
+index 74c3c29..8758ee3 100644
 --- a/layout.c
 +++ b/layout.c
-@@ -33,6 +33,7 @@
-  * cell a pointer to its parent cell.
-  */
- 
-+static void	layout_fix_pane(struct window_pane *, int);
- static u_int	layout_resize_check(struct window *, struct layout_cell *,
- 		    enum layout_type);
- static int	layout_resize_pane_grow(struct window *, struct layout_cell *,
-@@ -353,59 +354,105 @@ layout_add_horizontal_border(struct window *w, struct layout_cell *lc,
- 	return (0);
+@@ -484,6 +484,46 @@ layout_fix_panes(struct window *w, struct window_pane *skip)
+ 		redraw_invalidate_scene(w);
  }
  
-+/* Update one pane without traversing or resizing the tiled layout. */
-+static void
-+layout_fix_pane(struct window_pane *wp, int status)
-+{
-+	struct window		*w = wp->window;
-+	struct layout_cell	*lc = wp->layout_cell;
-+	int			 sb_w, sb_pad;
-+	u_int			 sx, sy;
-+
-+	wp->xoff = lc->xoff;
-+	wp->yoff = lc->yoff;
-+	sx = lc->sx;
-+	sy = lc->sy;
-+
-+	if (!window_pane_is_floating(wp) &&
-+	    layout_add_horizontal_border(w, lc, status)) {
-+		if (status == PANE_STATUS_TOP)
-+			wp->yoff++;
-+		sy--;
-+	}
-+
-+	if (window_pane_show_scrollbar(wp)) {
-+		sb_w = wp->scrollbar_style.width;
-+		sb_pad = wp->scrollbar_style.pad;
-+		if (sb_w < 1)
-+			sb_w = 1;
-+		if (sb_pad < 0)
-+			sb_pad = 0;
-+		if (w->sb_pos == PANE_SCROLLBARS_LEFT) {
-+			if ((int)sx - sb_w < PANE_MINIMUM) {
-+				wp->xoff = wp->xoff +
-+				    (int)sx - PANE_MINIMUM;
-+				sx = PANE_MINIMUM;
-+			} else {
-+				sx = sx - sb_w - sb_pad;
-+				wp->xoff = wp->xoff + sb_w + sb_pad;
-+			}
-+		} else /* w->sb_pos == PANE_SCROLLBARS_RIGHT */
-+			if ((int)sx - sb_w - sb_pad < PANE_MINIMUM)
-+				sx = PANE_MINIMUM;
-+			else
-+				sx = sx - sb_w - sb_pad;
-+		wp->flags |= PANE_REDRAWSCROLLBAR;
-+	}
-+
-+	window_pane_resize(wp, sx, sy);
-+}
-+
- /* Update pane offsets and sizes based on their cells. */
- void
- layout_fix_panes(struct window *w, struct window_pane *skip)
- {
- 	struct window_pane	*wp;
--	struct layout_cell	*lc;
--	int			 status, sb_w, sb_pad;
--	u_int			 sx, sy;
-+	int			 status;
- 
- 	status = options_get_number(w->options, "pane-border-status");
--
- 	TAILQ_FOREACH(wp, &w->panes, entry) {
--		if ((lc = wp->layout_cell) == NULL || wp == skip)
--			continue;
--
--		wp->xoff = lc->xoff;
--		wp->yoff = lc->yoff;
--		sx = lc->sx;
--		sy = lc->sy;
-+		if (wp->layout_cell != NULL && wp != skip)
-+			layout_fix_pane(wp, status);
-+	}
-+}
- 
--		if (!window_pane_is_floating(wp) &&
--		    layout_add_horizontal_border(w, lc, status)) {
--			if (status == PANE_STATUS_TOP)
--				wp->yoff++;
--			sy--;
--		}
 +/*
-+ * Change floating geometry only. In particular, never pass floating cells to
-+ * the tiled resize functions. A move leaves the pane grid and PTY unchanged;
-+ * an identical request does not redraw, notify, or reflow any pane.
++ * Set a floating pane's geometry, clamped inside the window. A floating cell
++ * is never passed to the tiled resize functions. A move leaves the pane grid
++ * and PTY unchanged; an identical request returns 0 so callers neither
++ * redraw nor notify.
 + */
 +int
-+layout_resize_floating_pane(struct window_pane *wp, int sx, int sy,
++layout_set_floating_geometry(struct window_pane *wp, int sx, int sy,
 +    int xoff, int yoff)
 +{
 +	struct window		*w = wp->window;
 +	struct layout_cell	*lc = wp->layout_cell;
- 
--		if (window_pane_show_scrollbar(wp)) {
--			sb_w = wp->scrollbar_style.width;
--			sb_pad = wp->scrollbar_style.pad;
--			if (sb_w < 1)
--				sb_w = 1;
--			if (sb_pad < 0)
--				sb_pad = 0;
--			if (w->sb_pos == PANE_SCROLLBARS_LEFT) {
--				if ((int)sx - sb_w < PANE_MINIMUM) {
--					wp->xoff = wp->xoff +
--					    (int)sx - PANE_MINIMUM;
--					sx = PANE_MINIMUM;
--				} else {
--					sx = sx - sb_w - sb_pad;
--					wp->xoff = wp->xoff + sb_w + sb_pad;
--				}
--			} else /* w->sb_pos == PANE_SCROLLBARS_RIGHT */
--				if ((int)sx - sb_w - sb_pad < PANE_MINIMUM)
--					sx = PANE_MINIMUM;
--				else
--					sx = sx - sb_w - sb_pad;
--			wp->flags |= PANE_REDRAWSCROLLBAR;
--		}
-+	if (!window_pane_is_floating(wp))
++
++	if (lc == NULL || !window_pane_is_floating(wp))
 +		return (0);
 +	if (sx < PANE_MINIMUM)
 +		sx = PANE_MINIMUM;
@@ -893,40 +738,40 @@ index 157093d..3d9d0da 100644
 +		sx = w->sx;
 +	if ((u_int)sy > w->sy)
 +		sy = w->sy;
-+	if (xoff < 0)
-+		xoff = 0;
-+	if (yoff < 0)
-+		yoff = 0;
 +	if (xoff > (int)w->sx - sx)
 +		xoff = w->sx - sx;
 +	if (yoff > (int)w->sy - sy)
 +		yoff = w->sy - sy;
-+	if (lc->sx == (u_int)sx && lc->sy == (u_int)sy &&
-+	    lc->xoff == xoff && lc->yoff == yoff)
++	if (xoff < 0)
++		xoff = 0;
++	if (yoff < 0)
++		yoff = 0;
++	if (lc->g.sx == (u_int)sx && lc->g.sy == (u_int)sy &&
++	    lc->g.xoff == xoff && lc->g.yoff == yoff)
 +		return (0);
- 
--		window_pane_resize(wp, sx, sy);
--	}
++
 +	layout_set_size(lc, sx, sy, xoff, yoff);
-+	layout_fix_pane(wp, options_get_number(w->options, "pane-border-status"));
++	layout_fix_panes(w, NULL);
 +	return (1);
- }
- 
++}
++
  /* Count the number of available cells in a layout. */
+ u_int
+ layout_count_cells(struct layout_cell *lc, int with_floating)
 diff --git a/menu.c b/menu.c
-index 31f4529..30e12ab 100644
+index 2816056..9f23502 100644
 --- a/menu.c
 +++ b/menu.c
-@@ -319,6 +319,8 @@ menu_key_cb(struct client *c, void *data, struct key_event *event)
- 	const char			*name = NULL;
+@@ -335,6 +335,8 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
  	const struct menu_item		*item;
+ 	struct key_event		 saved_event;
  	struct cmdq_state		*state;
 +	struct key_event		 cause_event;
 +	uint64_t			 pointer_generation = event->m.pointer_generation;
  	enum cmd_parse_status		 status;
  	char				*error;
- 
-@@ -328,12 +330,12 @@ menu_key_cb(struct client *c, void *data, struct key_event *event)
+ 	key_code			 key;
+@@ -353,8 +355,8 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
  				return (1);
  			return (0);
  		}
@@ -935,38 +780,32 @@ index 31f4529..30e12ab 100644
 +		if (m->x <= md->px ||
 +		    m->x >= md->px + 3 + menu->width ||
  		    m->y < md->py + 1 ||
- 		    m->y > md->py + 1 + count - 1) {
+ 		    m->y > md->py + 1 + n - 1) {
  			if (~md->flags & MENU_STAYOPEN) {
--				if (MOUSE_RELEASE(m->b))
-+				if (MOUSE_RELEASE(m->b) && !MOUSE_DRAG(m->b))
- 					return (1);
- 			} else {
- 				if (!MOUSE_RELEASE(m->b) &&
-@@ -347,16 +349,17 @@ menu_key_cb(struct client *c, void *data, struct key_event *event)
+@@ -372,6 +374,10 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
  			}
  			return (0);
  		}
 +		/* A click without prior motion must choose its own interior row. */
 +		md->choice = m->y - (md->py + 1);
 +		if (md->choice != old)
-+			c->flags |= CLIENT_REDRAWOVERLAY;
++			server_redraw_window_menu(md->w);
  		if (~md->flags & MENU_STAYOPEN) {
--			if (MOUSE_RELEASE(m->b))
-+			if (MOUSE_RELEASE(m->b) && !MOUSE_DRAG(m->b))
+ 			if (!move && MOUSE_RELEASE(m->b))
  				goto chosen;
- 		} else {
+@@ -379,9 +385,6 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
  			if (!MOUSE_WHEEL(m->b) && !MOUSE_DRAG(m->b))
  				goto chosen;
  		}
 -		md->choice = m->y - (md->py + 1);
 -		if (md->choice != old)
--			c->flags |= CLIENT_REDRAWOVERLAY;
+-			server_redraw_window_menu(md->w);
  		return (0);
  	}
- 	for (i = 0; i < (u_int)count; i++) {
-@@ -498,6 +501,14 @@ chosen:
- 		event = cmdq_get_event(md->item);
- 	else
+ 	for (i = 0; i < (u_int)n; i++) {
+@@ -527,6 +530,14 @@ chosen:
+ 		event = &saved_event;
+ 	} else
  		event = NULL;
 +	/* Preserve the menu's source context, but use the selecting input's lease. */
 +	if (event != NULL || pointer_generation != 0) {
@@ -979,9 +818,9 @@ index 31f4529..30e12ab 100644
  	state = cmdq_new_state(&md->fs, event, 0);
  
  	status = cmd_parse_and_append(item->command, NULL, c, state, &error);
-@@ -589,7 +600,7 @@ menu_prepare(struct menu *menu, int flags, int starting_choice,
- 	md->menu = menu;
- 	md->choice = -1;
+@@ -644,7 +655,7 @@ menu_display(struct menu *menu, int flags, int starting_choice,
+ 	md->cb = cb;
+ 	md->data = data;
  
 -	if (md->flags & MENU_NOMOUSE) {
 +	if (md->flags & (MENU_NOMOUSE|MENU_INITIAL_CHOICE)) {
@@ -989,10 +828,10 @@ index 31f4529..30e12ab 100644
  			starting_choice = menu->count - 1;
  			choice = starting_choice + 1;
 diff --git a/popup.c b/popup.c
-index 908b2a7..1f5363b 100644
+index 0345fa3..af6708b 100644
 --- a/popup.c
 +++ b/popup.c
-@@ -73,6 +73,10 @@ struct popup_data {
+@@ -70,6 +70,10 @@ struct popup_data {
  	u_int			  lx;
  	u_int			  ly;
  	u_int			  lb;
@@ -1002,16 +841,8 @@ index 908b2a7..1f5363b 100644
 +	u_int			  pointer_x, pointer_y;
  };
  
- struct popup_editor {
-@@ -472,6 +476,7 @@ popup_menu_done(__unused struct menu *menu, __unused u_int choice,
- 		pb = paste_get_top(NULL);
- 		if (pb != NULL) {
- 			buf = paste_buffer_data(pb, &len);
-+
- 			bufferevent_write(job_get_event(pd->job), buf, len);
- 		}
- 		break;
-@@ -614,6 +619,7 @@ popup_key_cb(struct client *c, void *data, struct key_event *event)
+ static void
+@@ -422,6 +426,7 @@ popup_key_cb(struct client *c, void *data, struct key_event *event)
  				pd->dragging = MOVE;
  			else if (MOUSE_BUTTONS(m->lb) == MOUSE_BUTTON_3)
  				pd->dragging = SIZE;
@@ -1019,7 +850,7 @@ index 908b2a7..1f5363b 100644
  			pd->dx = m->lx - pd->px;
  			pd->dy = m->ly - pd->py;
  			goto out;
-@@ -638,6 +644,15 @@ popup_key_cb(struct client *c, void *data, struct key_event *event)
+@@ -446,6 +451,15 @@ popup_key_cb(struct client *c, void *data, struct key_event *event)
  			}
  			if (!input_key_get_mouse(&pd->s, m, px, py, &buf, &len))
  				return (0);
@@ -1035,8 +866,8 @@ index 908b2a7..1f5363b 100644
  			bufferevent_write(job_get_event(pd->job), buf, len);
  			return (0);
  		}
-@@ -982,3 +997,34 @@ popup_editor(struct client *c, const char *buf, size_t len,
- 	free(cmd);
+@@ -659,3 +673,34 @@ popup_display(int flags, enum box_lines lines, struct cmdq_item *item, u_int px,
+ 	    popup_draw_cb, popup_key_cb, popup_free_cb, popup_resize_cb, pd);
  	return (0);
  }
 +
@@ -1070,58 +901,11 @@ index 908b2a7..1f5363b 100644
 +	pd->pointer_buttons = 0;
 +	pd->pointer_generation = 0;
 +}
-diff --git a/screen-redraw.c b/screen-redraw.c
-index e1d8c62..8226de8 100644
---- a/screen-redraw.c
-+++ b/screen-redraw.c
-@@ -1164,9 +1164,9 @@ screen_redraw_get_visible_ranges(struct window_pane *base_wp, int px,
- 	}
- 
- 	w = base_wp->window;
--	if ((u_int)py >= w->sy)
-+	if ((u_int)py >= w->sy || (u_int)px >= w->sx)
- 		goto empty;
--	if (px + width > w->sx)
-+	if (width > w->sx - (u_int)px)
- 		width = w->sx - px;
- 
- 	if (r == NULL) {
-@@ -1201,6 +1201,8 @@ screen_redraw_get_visible_ranges(struct window_pane *base_wp, int px,
- 
- 		for (i = 0; i < r->used; i++) {
- 			ri = &r->ranges[i];
-+			if (ri->nx == 0)
-+				continue;
- 			if (w->sb_pos == PANE_SCROLLBARS_LEFT) {
- 				if (wp->xoff > sb_w)
- 					lb = wp->xoff - 1 - sb_w;
-@@ -1216,8 +1218,11 @@ screen_redraw_get_visible_ranges(struct window_pane *base_wp, int px,
- 				rb = wp->xoff + wp->sx;
- 			else /* PANE_SCROLLBARS_RIGHT or none. */
- 				rb = wp->xoff + wp->sx + sb_w;
--			if (rb > (int)w->sx)
-+			if (rb >= (int)w->sx)
- 				rb = w->sx - 1;
-+			/* A float can lie outside the viewport after a resize. */
-+			if (lb > rb || rb < 0 || lb >= (int)w->sx)
-+				continue;
- 
- 			sx = ri->px;
- 			ex = sx + ri->nx - 1;
-@@ -1254,6 +1259,8 @@ screen_redraw_get_visible_ranges(struct window_pane *base_wp, int px,
- 				/* ri->px was copied, unchanged. */
- 				ri->nx = lb - sx;
- 				r->used++;
-+				/* This pane cannot cover the new right fragment. */
-+				i++;
- 			} else if (lb <= sx && rb > ex) {
- 				/*
- 				 * If floating pane completely covers this range
 diff --git a/server-client.c b/server-client.c
-index 52886f0..702da9b 100644
+index 9508809..405f98c 100644
 --- a/server-client.c
 +++ b/server-client.c
-@@ -50,6 +50,236 @@ static int	server_client_dispatch_identify(struct client *, struct imsg *);
+@@ -52,6 +52,248 @@ static int	server_client_dispatch_identify(struct client *, struct imsg *);
  static int	server_client_dispatch_shell(struct client *);
  static void	server_client_report_theme(struct client *, enum client_theme);
  
@@ -1355,10 +1139,22 @@ index 52886f0..702da9b 100644
 +	return (0);
 +}
 +
- /* Compare client windows. */
- static int
- server_client_window_cmp(struct client_window *cw1,
-@@ -166,10 +396,19 @@ server_client_ranges_is_empty(struct visible_ranges *r)
++/*
++ * The client's input pane. 3.8 removed the per-client active-pane flag, so
++ * this is the active pane of the client's current window.
++ */
++struct window_pane *
++server_client_get_pane(struct client *c)
++{
++	if (c->session == NULL || c->session->curw == NULL)
++		return (NULL);
++	return (c->session->curw->window->active);
++}
++
+ /* Number of attached clients. */
+ u_int
+ server_client_how_many(void)
+@@ -155,10 +397,19 @@ server_client_ranges_is_empty(struct visible_ranges *r)
  void
  server_client_ensure_ranges(struct visible_ranges *r, u_int n)
  {
@@ -1380,7 +1176,7 @@ index 52886f0..702da9b 100644
  }
  
  /*
-@@ -292,6 +531,9 @@ server_client_create(int fd)
+@@ -282,6 +533,9 @@ server_client_create(int fd)
  
  	c = xcalloc(1, sizeof *c);
  	c->references = 1;
@@ -1390,12 +1186,14 @@ index 52886f0..702da9b 100644
  	c->peer = proc_add_peer(server_proc, fd, server_client_dispatch, c);
  
  	if (gettimeofday(&c->creation_time, NULL) != 0)
-@@ -437,6 +679,12 @@ server_client_lost(struct client *c)
+@@ -486,8 +740,14 @@ server_client_lost(struct client *c)
+ {
  	struct client_file	*cf, *cf1;
- 	struct client_window	*cw, *cw1;
  
-+	struct client *pointer_client;
++	struct client		*pointer_client;
 +
+ 	if (cfg_client == c)
+ 		cfg_client = NULL;
 +	TAILQ_FOREACH(pointer_client, &clients, entry) {
 +		if (pointer_client == c || pointer_client->pointer_owner == c)
 +			server_client_pointer_cancel(pointer_client, 1);
@@ -1403,7 +1201,7 @@ index 52886f0..702da9b 100644
  	c->flags |= CLIENT_DEAD;
  
  	server_client_clear_overlay(c);
-@@ -990,6 +1238,7 @@ have_event:
+@@ -1175,6 +1435,7 @@ have_event:
  		 */
  		type = KEYC_TYPE_MOUSEDRAGEND;
  		c->tty.mouse_drag_flag = 0;
@@ -1411,17 +1209,17 @@ index 52886f0..702da9b 100644
  		c->tty.mouse_slider_mpos = -1;
  		c->tty.mouse_last_pane = -1;
  	}
-@@ -1017,6 +1266,7 @@ have_event:
- 		 * where the user grabbed.
- 		 */
+@@ -1211,6 +1472,7 @@ have_event:
+ 			}
+ 		}
  		c->tty.mouse_drag_flag = MOUSE_BUTTONS(b) + 1;
 +		c->pointer_drag_generation = m->pointer_generation;
  
- 		/* Only change pane if not already dragging a pane border. */
- 		if (lwp == NULL) {
-@@ -1187,6 +1437,19 @@ server_client_key_callback(struct cmdq_item *item, void *data)
- 	struct cmd_find_state		 fs;
- 	key_code			 key0, prefix, prefix2;
+ 		/* Change the pane if the drag did not start on status line. */
+ 		if (!c->tty.mouse_drag_status && lwp == NULL) {
+@@ -1456,6 +1718,19 @@ server_client_key_callback(struct cmdq_item *item, void *data)
+ 		c = cmdq_get_client(item);
+ 	s = c->session;
  
 +	if (m->pointer_generation != 0) {
 +		if (event->pointer_queued && c->pointer_pending != 0)
@@ -1439,7 +1237,7 @@ index 52886f0..702da9b 100644
  	/* Check the client is good to accept input. */
  	if (s == NULL || (c->flags & CLIENT_UNATTACHEDFLAGS))
  		goto out;
-@@ -1449,6 +1712,29 @@ server_client_handle_key(struct client *c, struct key_event *event)
+@@ -1763,6 +2038,29 @@ server_client_handle_key0(struct client *c, struct key_event *event,
  	if (s == NULL || (c->flags & CLIENT_UNATTACHEDFLAGS))
  		return (0);
  
@@ -1469,12 +1267,12 @@ index 52886f0..702da9b 100644
  	/*
  	 * Handle theme reporting keys before overlays so they work even when a
  	 * popup is open.
-@@ -1793,8 +2079,14 @@ server_client_reset_state(struct client *c)
+@@ -2216,8 +2514,14 @@ server_client_reset_state(struct client *c)
  	tty_region_off(tty);
  	tty_margin_off(tty);
  
 -	/* Move cursor to pane cursor and offset. */
--	if (c->prompt_string != NULL) {
+-	if (c->prompt != NULL) {
 +	/* The pointer is terminal-local: never change the grid or pane layout. */
 +	if (c->pointer_owner != NULL && c->pointer_visible) {
 +		if (c->pointer_x >= tty->sx) c->pointer_x = tty->sx - 1;
@@ -1482,11 +1280,11 @@ index 52886f0..702da9b 100644
 +		cx = c->pointer_x; cy = c->pointer_y;
 +		mode |= MODE_CURSOR;
 +		mode &= ~(MODE_CURSOR_BLINKING|MODE_CURSOR_BLINKING_SET);
-+	} else if (c->prompt_string != NULL) {
- 		n = options_get_number(oo, "status-position");
- 		if (n == 0)
- 			cy = status_prompt_line_at(c);
-@@ -1858,7 +2150,17 @@ server_client_reset_state(struct client *c)
++	} else if (c->prompt != NULL) {
+ 		prompt = 1;
+ 		status_prompt_cursor(c, &cx, &cy);
+ 	} else if (wp != NULL && c->overlay_draw == NULL) {
+@@ -2312,7 +2616,17 @@ server_client_reset_state(struct client *c)
  		mode &= ~MODE_BRACKETPASTE;
  
  	/* Set the terminal mode and reset attributes. */
@@ -1506,10 +1304,10 @@ index 52886f0..702da9b 100644
  
  	/* All writing must be done, send a sync end (if it was started). */
 diff --git a/tmux.1 b/tmux.1
-index f0dafb1..2403cc0 100644
+index b307484..f123622 100644
 --- a/tmux.1
 +++ b/tmux.1
-@@ -3835,6 +3835,105 @@ if
+@@ -4273,6 +4273,104 @@ if
  is specified and the window is linked to only one session, it is unlinked and
  destroyed.
  .El
@@ -1531,9 +1329,8 @@ index f0dafb1..2403cc0 100644
 +.Pp
 +The invoking peer and target client must have the same UID.
 +The target must be an attached, writable, nonsuspended terminal client.
-+The session, window and pane must match its actual input focus, including an
-+.Li active-pane
-+override. Hidden or exited panes are refused.
++The session, window and pane must match its actual input focus, the active
++pane of its current window. Hidden or exited panes are refused.
 +The checks and zoom toggle run synchronously in the server event loop:
 +there is no default-client lookup or deferred shell callback.
 +Success prints exactly
@@ -1615,7 +1412,7 @@ index f0dafb1..2403cc0 100644
  .Sh KEY BINDINGS
  .Nm
  allows a command to be bound to most keys, with or without a prefix key.
-@@ -6478,9 +6577,12 @@ The following variables are available, where appropriate:
+@@ -7316,9 +7414,12 @@ The following variables are available, where appropriate:
  .It Li "client_discarded" Ta "" Ta "Bytes discarded when client behind"
  .It Li "client_flags" Ta "" Ta "List of client flags"
  .It Li "client_height" Ta "" Ta "Height of client"
@@ -1628,7 +1425,7 @@ index f0dafb1..2403cc0 100644
  .It Li "client_pid" Ta "" Ta "PID of client process"
  .It Li "client_prefix" Ta "" Ta "1 if prefix key has been pressed"
  .It Li "client_readonly" Ta "" Ta "1 if client is read-only"
-@@ -6493,6 +6595,9 @@ The following variables are available, where appropriate:
+@@ -7331,6 +7432,9 @@ The following variables are available, where appropriate:
  .It Li "client_user" Ta "" Ta "User of client process"
  .It Li "client_utf8" Ta "" Ta "1 if client supports UTF\-8"
  .It Li "client_width" Ta "" Ta "Width of client"
@@ -1638,7 +1435,7 @@ index f0dafb1..2403cc0 100644
  .It Li "client_written" Ta "" Ta "Bytes written to client"
  .It Li "command" Ta "" Ta "Name of command in use, if any"
  .It Li "command_list_alias" Ta "" Ta "Command alias if listing commands"
-@@ -6552,6 +6657,8 @@ The following variables are available, where appropriate:
+@@ -7402,6 +7506,8 @@ The following variables are available, where appropriate:
  .It Li "mouse_status_line" Ta "" Ta "Status line on which mouse event took place"
  .It Li "mouse_status_range" Ta "" Ta "Range type or argument of mouse event on status line"
  .It Li "mouse_utf8_flag" Ta "" Ta "Pane mouse UTF\-8 flag"
@@ -1647,7 +1444,7 @@ index f0dafb1..2403cc0 100644
  .It Li "mouse_word" Ta "" Ta "Word under mouse, if any"
  .It Li "mouse_x" Ta "" Ta "Mouse X position, if any"
  .It Li "mouse_y" Ta "" Ta "Mouse Y position, if any"
-@@ -7329,8 +7436,15 @@ is a format for the menu title (see
+@@ -8231,8 +8337,15 @@ is a format for the menu title (see
  .Sx FORMATS ) .
  .Pp
  .Fl C
@@ -1665,7 +1462,7 @@ index f0dafb1..2403cc0 100644
  .Pp
  .Fl x
  and
-@@ -7384,7 +7498,9 @@ must be clicked to choose an item.
+@@ -8289,7 +8402,9 @@ must be clicked to choose an item.
  tells
  .Nm
  the menu should handle mouse events; by default only menus opened from mouse
@@ -1677,10 +1474,10 @@ index f0dafb1..2403cc0 100644
  The following keys are available in menus:
  .Bl -column "Key" "Function" -offset indent
 diff --git a/tmux.h b/tmux.h
-index 5dc86b2..8d7d653 100644
+index b53dae8..9336d7a 100644
 --- a/tmux.h
 +++ b/tmux.h
-@@ -1610,10 +1610,12 @@ struct mouse_event {
+@@ -1709,12 +1709,14 @@ struct mouse_event {
  
  	u_int		sgr_type;
  	u_int		sgr_b;
@@ -1689,24 +1486,26 @@ index 5dc86b2..8d7d653 100644
  
  /* Key event. */
  struct key_event {
+ 	struct client		*client;
+ 
 +	int			 pointer_queued;
  	key_code		 key;
  	struct mouse_event	 m;
  
-@@ -2031,6 +2033,12 @@ typedef void (*overlay_draw_cb)(struct client *, void *,
- typedef int (*overlay_key_cb)(struct client *, void *, struct key_event *);
+@@ -2207,6 +2209,12 @@ typedef int (*overlay_key_cb)(struct client *, void *, struct key_event *);
  typedef void (*overlay_free_cb)(struct client *, void *);
  typedef void (*overlay_resize_cb)(struct client *, void *);
+ 
 +struct pointer_press {
 +	int		pane;
 +	pid_t		pid;
 +	u_int		x, y;
 +};
 +
+ /* Client connection. */
  struct client {
  	const char		*name;
- 	struct tmuxpeer		*peer;
-@@ -2048,6 +2056,16 @@ struct client {
+@@ -2223,6 +2231,16 @@ struct client {
  	struct event		 event;
  	int			 retval;
  
@@ -1723,27 +1522,28 @@ index 5dc86b2..8d7d653 100644
  	struct timeval		 creation_time;
  	struct timeval		 activity_time;
  	struct timeval	 	 last_activity_time;
-@@ -3076,6 +3094,10 @@ void	 server_client_set_key_table(struct client *, const char *);
- const char *server_client_get_key_table(struct client *);
- int	 server_client_check_nested(struct client *);
+@@ -3336,6 +3354,11 @@ int	 server_client_check_nested(struct client *);
  int	 server_client_handle_key(struct client *, struct key_event *);
+ int	 server_client_handle_key_after(struct client *, struct key_event *,
+ 	     struct cmdq_item *, struct cmdq_item **);
 +int	 server_client_pointer(struct client *, struct client *, const char *, int, int, int, int, struct cmdq_item *);
 +int	 server_client_pointer_valid(struct mouse_event *);
++struct window_pane *server_client_get_pane(struct client *);
 +void	 server_client_pointer_delivered(struct window_pane *, struct mouse_event *, u_int, u_int);
 +void	 popup_pointer_cancel(struct client *, uint64_t);
  struct client *server_client_create(int);
  int	 server_client_open(struct client *, char **);
  void	 server_client_unref(struct client *);
-@@ -3526,6 +3548,8 @@ void		 layout_make_node(struct layout_cell *, enum layout_type);
- void		 layout_fix_zindexes(struct window *, struct layout_cell *);
+@@ -3878,6 +3901,8 @@ int		 layout_add_horizontal_border(struct layout_cell *,
+ 		     struct layout_cell *, int);
  void		 layout_fix_offsets(struct window *);
  void		 layout_fix_panes(struct window *, struct window_pane *);
-+int		 layout_resize_floating_pane(struct window_pane *, int, int, int,
-+		     int);
++int		 layout_set_floating_geometry(struct window_pane *, int, int,
++		     int, int);
  void		 layout_resize_adjust(struct window *, struct layout_cell *,
  		     enum layout_type, int);
- void		 layout_init(struct window *, struct window_pane *);
-@@ -3629,6 +3653,7 @@ void		 window_copy_scroll(struct window_pane *, int, u_int, u_int, int);
+ void		 layout_resize_set_size(struct window *, struct layout_cell *,
+@@ -4017,6 +4042,7 @@ void		 window_copy_scroll(struct window_pane *, int, u_int, u_int, int);
  void		 window_copy_pageup(struct window_pane *, int);
  void		 window_copy_pagedown(struct window_pane *, int, int);
  void		 window_copy_start_drag(struct client *, struct mouse_event *);
@@ -1751,7 +1551,7 @@ index 5dc86b2..8d7d653 100644
  char		*window_copy_get_word(struct window_pane *, u_int, u_int);
  char		*window_copy_get_line(struct window_pane *, u_int);
  int		 window_copy_get_current_offset(struct window_pane *, u_int *,
-@@ -3776,6 +3801,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
+@@ -4172,6 +4198,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
  #define MENU_NOMOUSE 0x1
  #define MENU_TAB 0x2
  #define MENU_STAYOPEN 0x4
@@ -1760,10 +1560,10 @@ index 5dc86b2..8d7d653 100644
  void		 menu_add_items(struct menu *, const struct menu_item *,
  		    struct cmdq_item *, struct client *,
 diff --git a/tty-keys.c b/tty-keys.c
-index d3a93f1..a485644 100644
+index 7125dca..626767a 100644
 --- a/tty-keys.c
 +++ b/tty-keys.c
-@@ -1305,6 +1305,7 @@ tty_keys_mouse(struct tty *tty, const char *buf, size_t len, size_t *size,
+@@ -1329,6 +1329,7 @@ tty_keys_mouse(struct tty *tty, const char *buf, size_t len, size_t *size,
  		return (-1);
  
  	/* Fill mouse event. */
@@ -1772,10 +1572,10 @@ index d3a93f1..a485644 100644
  	m->x = x;
  	m->ly = tty->mouse_last_y;
 diff --git a/window-copy.c b/window-copy.c
-index 916d12e..9d691dc 100644
+index 25b3a71..e723469 100644
 --- a/window-copy.c
 +++ b/window-copy.c
-@@ -6645,3 +6645,22 @@ window_copy_acquire_cursor_down(struct window_mode_entry *wme, u_int hsize,
+@@ -7298,3 +7298,22 @@ window_copy_acquire_cursor_down(struct window_mode_entry *wme, u_int hsize,
  	if (window_copy_update_selection(wme, 1, no_reset))
  		window_copy_redraw_lines(wme, oldy, nd);
  }
@@ -1798,3 +1598,16 @@ index 916d12e..9d691dc 100644
 +	data = wme->data;
 +	evtimer_del(&data->dragtimer);
 +}
+diff --git a/window-visible.c b/window-visible.c
+index a49bfa2..872c74e 100644
+--- a/window-visible.c
++++ b/window-visible.c
+@@ -83,7 +83,7 @@ window_visible_ranges(struct window_pane *base_wp, int px, int py, u_int width,
+ 	w = base_wp->window;
+ 	if ((u_int)py >= w->sy || (u_int)px >= w->sx)
+ 		goto empty;
+-	if (px + width > w->sx)
++	if (width > w->sx - (u_int)px)	/* px + width can wrap */
+ 		width = w->sx - px;
+ 
+ 	if (r == NULL) {

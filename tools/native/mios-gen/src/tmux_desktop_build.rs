@@ -1,6 +1,6 @@
-// AI-hint: Build verified upstream MiOS-Tmux source inside an admitted MiOS-DEV container, then atomically stage its binary and digest receipt.
-// AI-related: usr/share/mios/mios.toml [keybindings.tmux.desktop.source], tools/patches/tmux-desktop.patch, tools/native/mios-gen/src/main.rs
-// AI-functions: run, container_name, fresh_build_directory, stage
+// AI-hint: Build verified upstream MiOS-Tmux source (the newest release resolved at bake, or a pinned one) inside an admitted build context, then atomically stage its binary and digest receipt.
+// AI-related: usr/share/mios/mios.toml [keybindings.tmux.desktop.source], tools/patches/tmux-desktop.patch, tools/native/mios-gen/src/main.rs, automation/lib/upstream-latest.sh
+// AI-functions: run, source_plan, container_name, fresh_build_directory, stage
 #![forbid(unsafe_code)]
 
 use sha2::{Digest, Sha256};
@@ -282,12 +282,95 @@ fn stage(binary: &Path, target: &Path, mut receipt: serde_json::Value) -> Result
     Ok(())
 }
 
+/// The one upstream release a build uses, as [keybindings.tmux.desktop.source] and the
+/// caller's bake-time resolution together prove it.
+#[derive(Debug, PartialEq, Eq)]
+struct SourcePlan {
+    /// The SSOT reference: "latest" (floating) or a pinned release.
+    reference: String,
+    version: String,
+    url: String,
+    sha256: String,
+}
+
+fn hex64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `version = "latest"` floats: the caller resolves the newest upstream release at bake time
+/// (automation/lib/upstream-latest.sh) and passes its tag and published asset digest, which
+/// must match `release_shape` and be a sha256. A concrete version pins the release and its
+/// SSOT `sha256`; anything the caller passes must then agree with both.
+fn source_plan(
+    source: &Value,
+    resolved_version: Option<&str>,
+    resolved_sha256: Option<&str>,
+) -> Result<SourcePlan, String> {
+    let reference = field(source, "version")?;
+    let template = field(source, "url")?;
+    if !template.starts_with("https://")
+        || template.chars().any(char::is_whitespace)
+        || !template.contains("{version}")
+    {
+        return Err(
+            "desktop source url must be an HTTPS release template containing {version}".into(),
+        );
+    }
+    let shape = regex::Regex::new(field(source, "release_shape")?)
+        .map_err(|e| format!("desktop source release_shape is not a regex: {e}"))?;
+    let pinned = source
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let (version, sha256) = if reference == "latest" {
+        if pinned.is_some() {
+            return Err("a floating desktop source (version = \"latest\") pins no sha256".into());
+        }
+        let version = resolved_version
+            .ok_or("version = \"latest\": pass the bake-time resolved --source-version")?;
+        let sha256 = resolved_sha256
+            .ok_or("version = \"latest\": pass the published --source-sha256")?;
+        (version.to_owned(), sha256.to_ascii_lowercase())
+    } else {
+        let sha256 = pinned
+            .ok_or("a pinned desktop source version needs its sha256")?
+            .to_ascii_lowercase();
+        if resolved_version.is_some_and(|v| v != reference) {
+            return Err(format!("resolved version differs from the pinned {reference}"));
+        }
+        if resolved_sha256.is_some_and(|s| !s.eq_ignore_ascii_case(&sha256)) {
+            return Err("resolved sha256 differs from the pinned desktop source sha256".into());
+        }
+        (reference.to_owned(), sha256)
+    };
+    if !shape.is_match(&version)
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(format!(
+            "upstream tmux version {version:?} is not a release of the declared shape"
+        ));
+    }
+    if !hex64(&sha256) {
+        return Err("desktop source sha256 must contain 64 hexadecimal characters".into());
+    }
+    Ok(SourcePlan {
+        reference: reference.to_owned(),
+        url: template.replace("{version}", &version),
+        version,
+        sha256,
+    })
+}
+
 /// Host wrapper owns memory admission, the heavy lock and container resources.
 pub fn run(
     root: &Path,
     archive: &Path,
     build_dir: &Path,
     install_root: &Path,
+    resolved_version: Option<&str>,
+    resolved_sha256: Option<&str>,
 ) -> Result<(), String> {
     let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
     let desktop = data
@@ -315,21 +398,8 @@ pub fn run(
         std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
         Path::new("/.dockerenv").exists(),
     )?;
-    let version = field(source, "version")?;
-    if !version
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        return Err("invalid upstream tmux version".into());
-    }
-    let url = field(source, "url")?;
-    if !url.starts_with("https://") || url.chars().any(char::is_whitespace) {
-        return Err("desktop source URL must be HTTPS without whitespace".into());
-    }
-    let expected = field(source, "sha256")?.to_ascii_lowercase();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("desktop source sha256 must contain 64 hexadecimal characters".into());
-    }
+    let plan = source_plan(source, resolved_version, resolved_sha256)?;
+    let (version, url, expected) = (plan.version.as_str(), plan.url.as_str(), &plan.sha256);
     let patch_rel = Path::new(field(source, "patch")?);
     if !normal_relative(patch_rel) {
         return Err("desktop source patch must be repository-relative without traversal".into());
@@ -368,7 +438,7 @@ pub fn run(
     // Extract the copied, hashed bytes; the original input cannot change between verification and use.
     let mut tar = tempfile::NamedTempFile::new_in(build_dir).map_err(|e| e.to_string())?;
     let actual = digest_copy(archive, Some(tar.as_file_mut()))?;
-    if actual != expected {
+    if actual != *expected {
         return Err(format!(
             "source archive SHA256 mismatch: expected {expected}, got {actual}"
         ));
@@ -440,7 +510,8 @@ pub fn run(
         &install_root.join(binary_rel),
         serde_json::json!({
             "schema": 1, "kind": "mios-tmux-desktop-build", "container": container,
-            "source_version": version, "source_url": url, "source_sha256": actual,
+            "source_ref": plan.reference, "source_version": version, "source_url": url,
+            "source_sha256": actual,
             "patch": patch_rel, "patch_sha256": patch_hash, "configure_args": configure,
             "make_jobs": jobs, "build_dir": build_dir, "install_root": install_root,
         }),
@@ -450,6 +521,63 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SHA: &str = "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e";
+    fn source(version: &str, sha256: Option<&str>) -> Value {
+        let mut text = format!(
+            "version = {version:?}\n\
+             url = \"https://github.com/tmux/tmux/releases/download/{{version}}/tmux-{{version}}.tar.gz\"\n\
+             release_shape = '^[0-9]+\\.[0-9]+[a-z]?$'\n"
+        );
+        if let Some(s) = sha256 {
+            text.push_str(&format!("sha256 = {s:?}\n"));
+        }
+        toml::from_str(&text).unwrap()
+    }
+    #[test]
+    fn a_floating_source_takes_the_bake_time_release_and_its_published_digest() {
+        let plan = source_plan(&source("latest", None), Some("3.8"), Some(&SHA.to_uppercase()))
+            .unwrap();
+        assert_eq!(plan.reference, "latest");
+        assert_eq!(plan.version, "3.8");
+        assert_eq!(plan.sha256, SHA);
+        assert_eq!(
+            plan.url,
+            "https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz"
+        );
+        // Letter point releases are releases; the shape excludes pre-releases and junk.
+        assert_eq!(
+            source_plan(&source("latest", None), Some("3.8a"), Some(SHA))
+                .unwrap()
+                .version,
+            "3.8a"
+        );
+        for bad in ["3.8-rc", "next-3.9", "3.8/../x", "", "v3.8"] {
+            assert!(source_plan(&source("latest", None), Some(bad), Some(SHA)).is_err(), "{bad}");
+        }
+        // Nothing resolved, no digest, a malformed digest, or a pin on a float: refused.
+        assert!(source_plan(&source("latest", None), None, Some(SHA)).is_err());
+        assert!(source_plan(&source("latest", None), Some("3.8"), None).is_err());
+        assert!(source_plan(&source("latest", None), Some("3.8"), Some("abc")).is_err());
+        assert!(source_plan(&source("latest", Some(SHA)), Some("3.8"), Some(SHA)).is_err());
+    }
+    #[test]
+    fn a_pinned_source_keeps_its_ssot_digest_and_refuses_a_different_resolution() {
+        let pinned = source("3.8", Some(SHA));
+        let plan = source_plan(&pinned, None, None).unwrap();
+        assert_eq!((plan.reference.as_str(), plan.version.as_str()), ("3.8", "3.8"));
+        assert_eq!(plan.sha256, SHA);
+        assert!(source_plan(&pinned, Some("3.8"), Some(SHA)).is_ok());
+        assert!(source_plan(&pinned, Some("3.8a"), None).is_err());
+        assert!(source_plan(&pinned, None, Some(&"0".repeat(64))).is_err());
+        assert!(source_plan(&source("3.8", None), None, None).is_err());
+        assert!(source_plan(&source("3.8-rc1", Some(SHA)), None, None).is_err());
+        // The URL must stay an HTTPS release template.
+        let mut plain = source("latest", None);
+        plain["url"] = Value::String("http://github.com/tmux/{version}.tar.gz".into());
+        assert!(source_plan(&plain, Some("3.8"), Some(SHA)).is_err());
+        plain["url"] = Value::String("https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz".into());
+        assert!(source_plan(&plain, Some("3.8"), Some(SHA)).is_err());
+    }
     #[test]
     fn actual_container_name_is_required() {
         assert!(container_name("name=\"podman-MiOS-DEV-build\"\n").is_ok());

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AI-hint: Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 59-tools (code-server) and 64-bake-fan-control: mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, and that a failed integrity check aborts without installing anything.
-# AI-related: automation/lib/upstream-latest.sh, automation/25-gpu-cdi-toolkits.sh, automation/49-cosign-policy.sh, automation/56-fonts.sh, automation/59-tools.sh, automation/64-bake-fan-control.sh, tools/native/mios-bake-plan/src/latest.rs
+# AI-hint: Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 59-tools (code-server), 64-bake-fan-control and lib/tmux-desktop (MiOS-Tmux): mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, and that a failed integrity check aborts without installing anything.
+# AI-related: automation/lib/upstream-latest.sh, automation/25-gpu-cdi-toolkits.sh, automation/49-cosign-policy.sh, automation/56-fonts.sh, automation/59-tools.sh, automation/64-bake-fan-control.sh, automation/lib/tmux-desktop.sh, tools/native/mios-bake-plan/src/latest.rs
 set -euo pipefail
 ROOT="${MIOS_TEST_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 SSOT="${MIOS_TEST_SSOT:-$ROOT/usr/share/mios/mios.toml}"
@@ -243,5 +243,51 @@ printf 'evil\n' > "$T/http/github.com/coder/code-server/releases/download/v4.142
 mkdir -p "$T/csbad"; set +e; ( _cs_fetch_rpm "ghcr.io/coder/code-server:latest" "$T/csbad" ) >/dev/null 2>"$T/err"; rc=$?; set -e
 [[ $rc -eq 3 && -z "$(ls -A "$T/csbad")" ]] && grep -q INTEGRITY "$T/err" || fail "code-server tamper not aborted (rc=$rc)"
 pass "code-server: tampered RPM aborts (exit 3)"
+
+# --- tmux-desktop: MiOS-Tmux floats to the newest release, proven by its asset digest
+grep -q 'mios_tmux_source_fetch' "$ROOT/automation/lib/tmux-desktop.sh" || fail "tmux-desktop.sh does not use the resolver"
+python3 - "$SSOT" <<'PY' || fail "[keybindings.tmux.desktop.source] does not float"
+import sys, tomllib
+s = tomllib.load(open(sys.argv[1], "rb"))["keybindings"]["tmux"]["desktop"]["source"]
+assert s["version"] == "latest" and "{version}" in s["url"] and "sha256" not in s, s
+PY
+_tt='https://github.com/tmux/tmux/releases/download/{version}/tmux-{version}.tar.gz'
+_ts='^[0-9]+\.[0-9]+[a-z]?$'
+repo tmux/tmux 3.7c 3.8 3.9-rc
+latest_release tmux/tmux 3.8
+printf 'tmux-3.8-source\n' > "$T/tsrc"
+asset tmux/tmux 3.8 tmux-3.8.tar.gz "$T/tsrc"
+out="$(mios_tmux_source_fetch "$_tt" latest "" "$_ts" "$T/out/tmux.tar.gz")"
+[[ "$out" == "3.8 $(sha "$T/tsrc") https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz" \
+    && "$(sha "$T/out/tmux.tar.gz")" == "$(sha "$T/tsrc")" ]] || fail "tmux latest: $out"
+grep -q 'api.github.com/repos/tmux/tmux/releases/latest' "$T/curl.log" || fail "tmux: forge latest not consulted"
+pass "tmux: latest -> 3.8 (not 3.9-rc), tarball proven by its published digest"
+# A letter point release is the newest release when upstream says so.
+latest_release tmux/tmux 3.8a
+printf 'tmux-3.8a-source\n' > "$T/tsrc_a"
+asset tmux/tmux 3.8a tmux-3.8a.tar.gz "$T/tsrc_a"
+read -r _tv _ <<<"$(mios_tmux_source_fetch "$_tt" latest "" "$_ts" "$T/out/tmux-a.tar.gz")"
+[[ "$_tv" == 3.8a ]] || fail "tmux letter release: $_tv"
+pass "tmux: a letter point release (3.8a) floats in"
+# A latest release outside the shape, a tampered tarball, or no published digest: nothing usable.
+latest_release tmux/tmux next-3.9
+set +e; ( mios_tmux_source_fetch "$_tt" latest "" "$_ts" "$T/out/tmux-n.tar.gz" ) >/dev/null 2>"$T/err"; rc=$?; set -e
+[[ $rc -ne 0 && ! -e "$T/out/tmux-n.tar.gz" ]] || fail "tmux: off-shape latest accepted"
+latest_release tmux/tmux 3.8
+printf 'evil\n' > "$T/http/github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz"
+set +e; ( mios_tmux_source_fetch "$_tt" latest "" "$_ts" "$T/out/tmux-bad.tar.gz" ) >/dev/null 2>"$T/err"; rc=$?; set -e
+[[ $rc -eq 3 && ! -e "$T/out/tmux-bad.tar.gz" ]] && grep -q INTEGRITY "$T/err" || fail "tmux tamper not aborted (rc=$rc)"
+jq '.assets |= map(del(.digest))' "$T/http/api.github.com/repos/tmux/tmux/releases/tags/3.8" > "$T/j" \
+    && mv "$T/j" "$T/http/api.github.com/repos/tmux/tmux/releases/tags/3.8"
+set +e; ( mios_tmux_source_fetch "$_tt" latest "" "$_ts" "$T/out/tmux-nod.tar.gz" ) >/dev/null 2>"$T/err"; rc=$?; set -e
+[[ $rc -ne 0 && ! -e "$T/out/tmux-nod.tar.gz" ]] || fail "tmux fetched without a published digest"
+pass "tmux: off-shape latest, tampered tarball (exit 3) and missing digest all fetch nothing"
+# A pinned version is proven by its SSOT digest, not by the forge.
+cp "$T/tsrc" "$T/http/github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz"
+out="$(mios_tmux_source_fetch "$_tt" 3.8 "$(sha "$T/tsrc")" "$_ts" "$T/out/tmux-pin.tar.gz")"
+[[ "$out" == "3.8 $(sha "$T/tsrc") "* ]] || fail "tmux pinned: $out"
+set +e; ( mios_tmux_source_fetch "$_tt" 3.8 "$(printf 0%.0s {1..64})" "$_ts" "$T/out/tmux-pbad.tar.gz" ) >/dev/null 2>"$T/err"; rc=$?; set -e
+[[ $rc -eq 3 && ! -e "$T/out/tmux-pbad.tar.gz" ]] || fail "tmux pinned mismatch not aborted (rc=$rc)"
+pass "tmux: a pinned release is proven by its SSOT sha256"
 
 echo "PASS test-upstream-latest: all consumers resolve latest, record it, and abort on integrity failure"
