@@ -266,6 +266,7 @@ def _run_extra_launch():
 # Linux clients: real entrypoints with hermetic HTTP responses and layered SSOT.
 # ==============================================================================
 import contextlib
+import base64
 import importlib.machinery
 import importlib.util
 import io
@@ -389,6 +390,109 @@ class ClientContracts(unittest.TestCase):
                       self.response({"received": True}), self.response({"ok": "false"})):
             with patch.object(client.urllib.request, "urlopen", return_value=reply), self.assertRaises(ValueError):
                 client.request_json("http://localhost/test")
+
+    def interop_response(self, body=None, status=200, returncode=0, stdout=None):
+        if stdout is None:
+            stdout = json.dumps({"status": status, "body": json.dumps(body)})
+        return subprocess.CompletedProcess([], returncode, stdout, "private executor diagnostic")
+
+    def test_transport_is_explicit_http_default_and_rejects_unknown_values(self):
+        with patch.object(client.subprocess, "run", side_effect=AssertionError("unexpected interop")), \
+                patch.object(client.urllib.request, "urlopen", return_value=self.response({"ok": True})):
+            self.assertEqual(client.request_json("http://localhost/test"), {"ok": True})
+        for value in ("auto", "ssh", "", None, False, []):
+            self.config.return_value["os_control"]["executor_transport"] = value
+            with self.subTest(value=value), patch.object(client.subprocess, "run") as run, \
+                    patch.object(client.urllib.request, "urlopen") as http, self.assertRaises(ValueError):
+                client.request_json("http://localhost/test")
+            run.assert_not_called()
+            http.assert_not_called()
+
+    def test_interop_data_is_stdin_json_not_executable_program_or_argv(self):
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        payload = {"app": "Milady'; $(Get-Item env:PATH); `\né🪷", "args": "a\\b\"c"}
+        with patch.dict(os.environ, {"MIOS_WINDOWS_PWSH": "/mnt/c/Program Files/PowerShell/pwsh.exe"}), \
+                patch.object(client.subprocess, "run", return_value=self.interop_response({"launched": True})) as run, \
+                patch.object(client.urllib.request, "urlopen", side_effect=AssertionError("Linux HTTP used")):
+            self.assertEqual(client.request_json("http://127.0.0.1:9659/launch", "POST", payload,
+                                                timeout=45, required="launched"), {"launched": True})
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:-1], ["/mnt/c/Program Files/PowerShell/pwsh.exe", "-NoLogo", "-NoProfile",
+                                    "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand"])
+        program = base64.b64decode(argv[-1]).decode("utf-16le")
+        self.assertNotIn(payload["app"], program)
+        self.assertNotIn("9659", program)
+        request = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(json.loads(request["body"]), payload)
+        self.assertEqual((request["url"], request["method"], request["timeout_ms"]),
+                         ("http://127.0.0.1:9659/launch", "POST", 45000))
+        self.assertEqual(run.call_args.kwargs["timeout"], 45)
+        self.assertFalse(run.call_args.kwargs["shell"])
+
+    def test_interop_accepts_only_loopback_urls_before_spawning(self):
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        for url in ("http://localhost:9659/health", "http://127.0.0.1:9659/windows",
+                    "http://[::1]:9659/health"):
+            with self.subTest(url=url), patch.object(client.subprocess, "run",
+                    return_value=self.interop_response({"ok": True})) as run:
+                self.assertEqual(client.request_json(url), {"ok": True})
+                self.assertIsNone(json.loads(run.call_args.kwargs["input"])["body"])
+        for url in ("http://192.0.2.1:9659/", "http://localhost.example/", "http://2130706433/",
+                    "file:///etc/passwd", "http://user:secret@localhost/", "http://localhost/#secret",
+                    "http://localhost:70000/", "http://localhost:0/", "http://localhost/\nsecret",
+                    "http://localhost/\"", "http://localhost\\example/", "https://example.test/"):
+            with self.subTest(url=url), patch.object(client.subprocess, "run") as run, self.assertRaises(ValueError):
+                client.request_json(url)
+            run.assert_not_called()
+
+    def test_interop_failures_and_redirects_never_become_success_or_leak_bodies(self):
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        replies = [self.interop_response({"ok": True}, returncode=1),
+                   self.interop_response({"ok": True}, status=302),
+                   self.interop_response({"ok": True}, status=503),
+                   self.interop_response(stdout="private executor diagnostic"),
+                   self.interop_response(stdout='{"status":true,"body":"private executor diagnostic"}'),
+                   self.interop_response(stdout='{"status":200,"body":null}'),
+                   self.interop_response(stdout='{"status":200,"body":"private executor diagnostic"}'),
+                   self.interop_response({"ok": True, "verified": False}),
+                   self.interop_response({"ok": "true"}), self.interop_response({"received": True})]
+        for reply in replies:
+            with self.subTest(reply=reply.stdout), patch.object(client.subprocess, "run", return_value=reply), \
+                    self.assertRaises(ValueError) as error:
+                client.request_json("http://localhost:9659/health", required="ok")
+            self.assertNotIn("private executor diagnostic", str(error.exception))
+
+    def test_interop_unavailable_and_timeout_never_fall_back_to_linux_http(self):
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        for failure in (FileNotFoundError("private executable"), PermissionError("private executable"),
+                        subprocess.TimeoutExpired("private executable", 3)):
+            with self.subTest(failure=type(failure)), patch.object(client.subprocess, "run", side_effect=failure), \
+                    patch.object(client.urllib.request, "urlopen") as http, \
+                    self.assertRaises((ValueError, TimeoutError)) as error:
+                client.request_json("http://localhost/health")
+            self.assertNotIn("private executable", str(error.exception))
+            http.assert_not_called()
+
+    def test_interop_rejects_invalid_timeouts_and_methods_before_spawning(self):
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        for timeout in (None, False, 0, -1, float("inf"), float("nan"), 2147484):
+            with self.subTest(timeout=timeout), patch.object(client.subprocess, "run") as run, \
+                    self.assertRaises(ValueError):
+                client.request_json("http://localhost/health", timeout=timeout)
+            run.assert_not_called()
+        for method in ("GET\r\nX-Test: value", "$(Invoke-Expression x)", "", None):
+            with self.subTest(method=method), patch.object(client.subprocess, "run") as run, \
+                    self.assertRaises(ValueError):
+                client.request_json("http://localhost/health", method=method)
+            run.assert_not_called()
+
+    def test_interop_launch_retains_required_and_contradictory_verdict_checks(self):
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        for body in ({"ok": True}, {"fired": True, "launched": False},
+                     {"launched": True, "verdict": {"launched": False}}):
+            with self.subTest(body=body), patch.object(client.subprocess, "run",
+                    return_value=self.interop_response(body)), self.assertRaises(ValueError):
+                client.request_json("http://localhost/launch", "POST", {"app": "fixture"}, required="launched")
 
     def test_health_requires_executor_verdict_instead_of_status_code(self):
         for body, valid in (({"ok": True, "implementation": "powershell-win32"}, True),
