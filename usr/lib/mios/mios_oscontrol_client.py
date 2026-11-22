@@ -2,13 +2,25 @@
 # AI-related: mios-pc-control, mios-oscontrol-health, mios-windows, mios_toml
 """Transport success is not evidence that a desktop action succeeded."""
 
+import base64
+import ipaddress
 import json
+import math
 import os
+import re
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
 
 import mios_toml
+
+
+def executor_transport():
+    transport = mios_toml.load_merged().get("os_control", {}).get("executor_transport", "http")
+    if transport not in ("http", "windows-interop"):
+        raise ValueError("OS-control executor transport must be http or windows-interop")
+    return transport
 
 
 def executor_endpoint():
@@ -64,7 +76,132 @@ def require_verdict(response, required=None):
     return response
 
 
-def request_json(url, method="GET", data=None, timeout=15, required=None):
+# The program is constant; URLs, methods and action payloads enter only as JSON
+# on stdin. No caller data is evaluated as PowerShell or placed on its argv.
+_WINDOWS_HTTP_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+try {
+    $inputRequest = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    $uri = [Uri]$inputRequest.url
+    if (-not $uri.IsAbsoluteUri -or -not $uri.IsLoopback -or
+        $uri.Scheme -notin @('http', 'https') -or $uri.UserInfo -or $uri.Fragment) {
+        throw 'Invalid loopback executor URL'
+    }
+    $request = [System.Net.HttpWebRequest]::Create($uri)
+    $request.AllowAutoRedirect = $false
+    $request.Proxy = $null
+    $request.Method = [string]$inputRequest.method
+    $request.Timeout = [int]$inputRequest.timeout_ms
+    $request.ReadWriteTimeout = [int]$inputRequest.timeout_ms
+    if ($null -ne $inputRequest.body) {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$inputRequest.body)
+        $request.ContentType = 'application/json'
+        $request.ContentLength = $bytes.Length
+        $stream = $request.GetRequestStream()
+        try { $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
+    }
+    try { $response = $request.GetResponse() }
+    catch [System.Net.WebException] {
+        if ($null -eq $_.Exception.Response) { throw }
+        $response = $_.Exception.Response
+    }
+    try {
+        $reader = New-Object System.IO.StreamReader($response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try { $body = $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+        [Console]::Out.Write((@{status = [int]$response.StatusCode; body = $body} | ConvertTo-Json -Compress))
+    }
+    finally { $response.Dispose() }
+}
+catch {
+    [Console]::Error.Write('OS-control Windows interop transport failed')
+    exit 1
+}
+"""
+_WINDOWS_HTTP_COMMAND = base64.b64encode(_WINDOWS_HTTP_SCRIPT.encode("utf-16le")).decode("ascii")
+
+
+def _windows_interop_prefix():
+    """An explicit existing non-root account may own WSL's executable mount.
+
+    This never grants permission: a different caller must already be allowed
+    to use non-interactive sudo for that account and executable.
+    """
+    user = mios_toml.load_merged().get("os_control", {}).get("windows_interop_user", "")
+    if user == "":
+        return []
+    if not isinstance(user, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", user):
+        raise ValueError("Windows interop user must be an existing non-root account name")
+    try:
+        import pwd
+        account = pwd.getpwnam(user)
+    except (ImportError, KeyError):
+        raise ValueError("Windows interop user must be an existing non-root account") from None
+    if account.pw_uid == 0:
+        raise ValueError("Windows interop user must not be root")
+    if os.geteuid() == account.pw_uid:
+        return []
+    return ["sudo", "-n", "-u", user, "--"]
+
+
+def _windows_interop_json(url, method, data, timeout):
+    if not isinstance(url, str) or any(ord(char) < 33 or char in '\"\\' for char in url):
+        raise ValueError("Windows interop requires a valid loopback HTTP URL")
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if (parsed.scheme not in ("http", "https") or not loopback
+            or parsed.username is not None or parsed.password is not None
+            or parsed.fragment or parsed.port == 0):
+        raise ValueError("Windows interop requires a loopback HTTP URL without credentials or fragment")
+    if (not isinstance(method, str) or not method.isascii() or not method.isalpha()
+            or not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
+            or not math.isfinite(timeout) or not 0 < timeout <= 2147483):
+        raise ValueError("Windows interop requires a valid HTTP method and finite positive timeout")
+    request = {"url": url, "method": method, "timeout_ms": math.ceil(timeout * 1000),
+               "body": None if data is None else json.dumps(data)}
+    executable = os.environ.get("MIOS_WINDOWS_PWSH") or \
+        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    argv = _windows_interop_prefix() + [
+        executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+        "-EncodedCommand", _WINDOWS_HTTP_COMMAND]
+    try:
+        result = subprocess.run(
+            argv,
+            input=json.dumps(request), capture_output=True, text=True, encoding="utf-8",
+            timeout=timeout, shell=False, check=False)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError("Windows interop executor request timed out") from None
+    except OSError:
+        raise ValueError("Windows interop executor transport is unavailable") from None
+    if result.returncode != 0:
+        raise ValueError("Windows interop executor request failed")
+    try:
+        envelope = json.loads(result.stdout)
+        if not isinstance(envelope, dict) or type(envelope.get("status")) is not int:
+            raise ValueError()
+        if not isinstance(envelope.get("body"), str):
+            raise ValueError()
+    except (ValueError, TypeError):
+        # Never echo a remote body or subprocess stderr into an action result.
+        raise ValueError("Windows interop executor returned an invalid response") from None
+    if not 200 <= envelope["status"] < 300:
+        raise ValueError(f"executor HTTP status {envelope['status']}")
+    try:
+        return json.loads(envelope["body"])
+    except ValueError:
+        raise ValueError("Windows interop executor returned invalid JSON") from None
+
+
+def _request_json(url, method="GET", data=None, timeout=15):
+    if executor_transport() == "windows-interop":
+        return _windows_interop_json(url, method, data, timeout)
     payload = None if data is None else json.dumps(data).encode("utf-8")
     headers = {} if payload is None else {"Content-Type": "application/json"}
     req = urllib.request.Request(url, data=payload, method=method, headers=headers)
@@ -72,7 +209,53 @@ def request_json(url, method="GET", data=None, timeout=15, required=None):
         if not 200 <= response.status < 300:
             raise ValueError(f"executor HTTP status {response.status}")
         body = json.loads(response.read().decode("utf-8"))
-    return require_verdict(body, required)
+    return body
+
+
+def request_json(url, method="GET", data=None, timeout=15, required=None):
+    return require_verdict(_request_json(url, method, data, timeout), required)
+
+
+def request_launch(url, data, timeout=45):
+    """Preserve dispatch evidence separately from the broker's window verdict.
+
+    Only this launch-specific contract accepts an unconfirmed dispatch. Generic
+    reads/actions retain require_verdict, and callers must inspect confirmed.
+    An absent or contradictory receipt is unknown, never a confirmed failure.
+    """
+    body = _request_json(url, "POST", data, timeout)
+    if not isinstance(body, dict):
+        raise ValueError("executor launch receipt must be an object")
+    if type(body.get("fired")) is not bool or type(body.get("launched")) is not bool:
+        raise ValueError("executor launch receipt requires literal booleans")
+    fired, launched = body["fired"], body["launched"]
+    if launched and not fired:
+        raise ValueError("executor window verdict contradicts dispatch")
+    for key in ("ok", "success", "verified"):
+        if key in body and (type(body[key]) is not bool or (launched and not body[key])):
+            raise ValueError("executor launch verdict is contradictory")
+    nested = body.get("verdict")
+    if nested is not None:
+        if not isinstance(nested, dict):
+            raise ValueError("executor nested launch verdict must be an object")
+        if "launched" in nested and (type(nested["launched"]) is not bool
+                                    or nested["launched"] != launched):
+            raise ValueError("executor nested launch verdict is contradictory")
+    if (launched and body.get("error")) or (fired and body.get("fire_error")):
+        raise ValueError("executor launch error contradicts its verdict")
+    unresolved = body.get("failure_kind") == "unresolved"
+    empty = (body.get("target") == "" and body.get("resolution") == "empty"
+             and body.get("native_error_code") is None)
+    name_miss = (isinstance(body.get("target"), str) and bool(body["target"])
+                 and body.get("resolution") == "unresolved_name"
+                 and type(body.get("native_error_code")) is int
+                 and body["native_error_code"] == 2)
+    if unresolved and (fired or launched or not (empty or name_miss)):
+        raise ValueError("executor unresolved verdict contradicts dispatch or resolution")
+    return dict(body, dispatched=fired, confirmed=launched,
+                status="confirmed" if launched else
+                       "dispatched_unconfirmed" if fired else
+                       "unresolved" if unresolved else "not_dispatched")
 
 
 def main():

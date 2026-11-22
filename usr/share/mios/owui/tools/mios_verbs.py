@@ -135,6 +135,87 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
     return {"success": False, "exit_code": -1,
             "stdout": "", "stderr": raw or "broker returned no reply"}
 
+def _parse_launch_receipt(out: str) -> Optional[dict]:
+    """Extract the structured JSON launch receipt from broker stdout, if present."""
+    for line in reversed((out or "").splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (json.JSONDecodeError, ValueError):
+                continue
+    return None
+
+
+def _format_launch_result(result: dict) -> dict:
+    """Build an accurate, non-retry-inducing launch result from mios-launch/mios-windows."""
+    out = (result.get("stdout") or "").strip()
+    stderr = result.get("stderr", "")
+    receipt = _parse_launch_receipt(out)
+    target = ""
+    verdict = None
+    status = None
+    dispatched = None
+    confirmed = None
+    if isinstance(receipt, dict):
+        target = str(receipt.get("target") or receipt.get("app") or "").strip()
+        verdict = receipt.get("verdict")
+        status = receipt.get("status")
+        if isinstance(receipt.get("dispatched"), bool):
+            dispatched = receipt["dispatched"]
+        elif isinstance(receipt.get("fired"), bool):
+            dispatched = receipt["fired"]
+        if isinstance(receipt.get("confirmed"), bool):
+            confirmed = receipt["confirmed"]
+        elif isinstance(receipt.get("launched"), bool):
+            confirmed = receipt["launched"]
+    if not target:
+        for line in out.splitlines():
+            if line.startswith("mios-launch:") and " -> " in line:
+                target = line.split(" -> ", 1)[1].strip()
+                break
+            if "launched" in line.lower() or " -> " in line:
+                target = line.strip()[:300]
+                break
+
+    # A dispatched-but-unconfirmed launch (e.g., protocol handler / launcher such as
+    # steam:// or an already-running single-instance app) already fired on the OS.
+    # Surface dispatch truthfully and instruct the model NOT to retry in a loop.
+    dispatched_unconfirmed = (
+        status == "dispatched_unconfirmed"
+        or (dispatched is True and confirmed is False)
+    )
+    success = bool(result.get("success")) or dispatched_unconfirmed
+    payload: dict = {
+        "success": success,
+        "target": target,
+        "broker_output": out[:600],
+        "stderr": stderr,
+    }
+    if status:
+        payload["status"] = status
+    elif confirmed is True:
+        payload["status"] = "confirmed"
+    elif dispatched_unconfirmed:
+        payload["status"] = "dispatched_unconfirmed"
+    if dispatched is not None:
+        payload["dispatched"] = dispatched
+    if confirmed is not None:
+        payload["confirmed"] = confirmed
+    if verdict is not None:
+        payload["verdict"] = verdict
+    if dispatched_unconfirmed:
+        payload["note"] = (
+            "Launch command was dispatched to the OS/launcher, but a new foreground "
+            "window was not confirmed within the verification timeout (for example, "
+            "a game launcher or background app is still starting, or it is already open). "
+            "Do NOT call launch_app or open_app again; report this dispatched status honestly."
+        )
+    return payload
+
+
 class Tools:
     class Valves(BaseModel):
         ENABLED: bool = Field(
@@ -142,8 +223,8 @@ class Tools:
             description="Master on/off for all MiOS verbs.",
         )
         LAUNCH_TIMEOUT_S: float = Field(
-            default=15.0,
-            description="Timeout for launch_app dispatch (Steam/Epic protocol handler returns near-instantly; long timeout only matters if the broker stalls).",
+            default=45.0,
+            description="Timeout for launch_app/open_app dispatch and executor window verification (matches mios-windows executor 45s verify budget for Steam/UWP/GUI apps).",
         )
         SEARCH_TIMEOUT_S: float = Field(
             default=20.0,
@@ -183,17 +264,7 @@ class Tools:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
         cmd = f"mios-launch {shlex.quote(name)}"
         result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        target = ""
-        for line in (result.get("stdout") or "").splitlines():
-            if line.startswith("mios-launch:") and " -> " in line:
-                target = line.split(" -> ", 1)[1].strip()
-                break
-        return json.dumps({
-            "success": result["success"],
-            "target": target,
-            "broker_output": result.get("stdout", "")[:600],
-            "stderr": result.get("stderr", ""),
-        })
+        return json.dumps(_format_launch_result(result))
 
     async def everything_search(
         self,
@@ -291,7 +362,9 @@ class Tools:
         directory_lookup find FILES on disk and return nothing useful
         for a knowledge or current-events query.
 
-        :param query: the natural-language search query.
+        :param query: the natural-language search query. For "latest",
+            "newest", or "recent" topics, always use the live current year
+            (never an outdated past year).
         :param limit: max results to return (default 5).
         :return: JSON {success, query, count, answers[], infoboxes[],
             results:[{title,url,content}]}. success=false with an
@@ -317,27 +390,55 @@ class Tools:
         filter: str = "",
         __user__: Optional[dict] = None,
     ) -> str:
-        """Inventory every installed app across all sources (Steam,
-        Epic, Xbox/Microsoft Store, flatpak, RPM with .desktop,
-        Windows shortcuts, MiOS shims, CLIs). Cached 5 minutes.
+        """Inventory installed apps across all sources (Steam, Epic,
+        Xbox/Microsoft Store, flatpak, RPM with .desktop, Windows
+        shortcuts, MiOS shims, CLIs). Cached 5 minutes.
 
-        :param filter: Optional case-insensitive substring filter on
-            display name. Empty = full inventory.
+        :param filter: Case-insensitive substring filter on app names.
+            Supports comma-separated keywords (e.g. "steam,edge") to
+            check multiple apps in ONE small response. Always pass a
+            filter when checking specific apps instead of empty string.
         :return: JSON string with {success, output, stderr} where
-            output is the formatted inventory block (one section per
-            source).
+            output is the formatted matching inventory lines.
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        cmd = "mios-apps"
-        if filter.strip():
-            cmd += f" --filter {shlex.quote(filter.strip())}"
+        raw_filter = (filter or "").strip()
+        terms = [t.strip().lower() for t in raw_filter.replace("|", ",").split(",") if t.strip()]
+        if len(terms) == 1:
+            cmd = f"mios-apps --filter {shlex.quote(terms[0])}"
+        else:
+            cmd = "mios-apps"
         result = _broker_send(cmd, timeout=self.valves.INVENTORY_TIMEOUT_S, capture=True)
-        return json.dumps({
+        out = result.get("stdout") or ""
+        if len(terms) > 1:
+            matched: list[str] = []
+            current_hdr = ""
+            hdr_emitted = False
+            for line in out.splitlines():
+                if line.startswith("== ") and line.endswith(" =="):
+                    current_hdr = line
+                    hdr_emitted = False
+                    continue
+                low = line.lower()
+                if any(term in low for term in terms):
+                    if current_hdr and not hdr_emitted:
+                        matched.append(current_hdr)
+                        hdr_emitted = True
+                    matched.append(line)
+            out = "\n".join(matched) if matched else f"(no installed apps matched: {', '.join(terms)})"
+        max_chars = 3500
+        truncated = len(out) > max_chars
+        payload: dict = {
             "success": result["success"],
-            "output": (result.get("stdout") or "")[:10000],
+            "output": out[:max_chars],
             "stderr": result.get("stderr", ""),
-        })
+        }
+        if truncated:
+            payload["truncated"] = True
+            payload["total_chars"] = len(out)
+            payload["hint"] = "Output truncated. Pass filter='term1,term2' to check specific apps."
+        return json.dumps(payload)
 
     async def mios_find(self, name: str, __user__: Optional[dict] = None) -> str:
         """Look up an app's launch info across all MiOS-known sources.
@@ -510,24 +611,21 @@ class Tools:
             })
 
     async def system_status(self, __user__: Optional[dict] = None) -> str:
-        """Return a structured snapshot of the live MiOS host: GPU(s) +
-        VRAM, RAM, disk, failed/active service count, MiOS service
-        health roll-up (hermes / OWUI / prefilter / hermes-tail /
-        llm_light), and the full model list. ONE tool call,
-        deterministic JSON, no fabrication.
+        """Return a structured snapshot of the live MiOS host: OS (Linux distro,
+        WSL2 kernel, and Windows host OS version/build), CPU, GPU(s) + VRAM +
+        driver, RAM, disk, failed/active service count, MiOS service health
+        roll-up, and the full model list. ONE tool call, deterministic JSON,
+        no fabrication.
 
         Use this when the operator asks "system status", "dashboard",
-        "what's running", "what GPU do I have", "how much disk left",
-        "list models", or any system-overview question. Beats
-        running df / nvidia-smi / systemctl / mios-llm-light models separately
-        and assembling them in prose -- the model has been observed
-        fabricating GPU fields ("No NVIDIA driver detected") when
-        forced to do the assembly itself.
+        "what's running", "what GPU do I have", "what Windows version am I
+        running", "OS version", "how much disk left", "list models", or any
+        hardware/OS/system-overview question. NEVER guess GPU or OS versions
+        from memory -- always call this tool.
 
-        :return: JSON string with {ts, uptime_s, gpu[], memory{},
-            disk[], services{failed[], active_count, mios{}},
-            models[]}. Missing probes come back as null or empty
-            list -- never fabricated.
+        :return: JSON string with {ts, uptime_s, os{distro, kernel, arch,
+            is_wsl, windows_host}, cpu{}, gpu[], memory{}, disk[],
+            services{failed[], active_count, mios{}}, models[]}.
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
@@ -581,19 +679,9 @@ class Tools:
             extra = " ".join(shlex.quote(a) for a in args)
             cmd = f"{env_prefix}mios-windows launch {shlex.quote(name)} {extra}"
         else:
-            cmd = f"{env_prefix}mios-find {shlex.quote(name)} | bash"
+            cmd = f"{env_prefix}mios-launch {shlex.quote(name)}"
         result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        target = ""
-        for line in (result.get("stdout") or "").splitlines():
-            if "launched" in line.lower() or " -> " in line:
-                target = line.strip()[:300]
-                break
-        return json.dumps({
-            "success": result["success"],
-            "target": target,
-            "broker_output": (result.get("stdout") or "")[:600],
-            "stderr": result.get("stderr", ""),
-        })
+        return json.dumps(_format_launch_result(result))
 
     async def focus_window(
         self,
@@ -681,13 +769,13 @@ class Tools:
         self,
         __user__: Optional[dict] = None,
     ) -> str:
-        """Enumerate visible top-level windows on the operator's
-        desktop. Use this to disambiguate when the operator's title
-        pattern matches multiple windows, or to verify a window is
-        actually presented.
+        """Enumerate visible top-level windows on the operator's desktop,
+        including each window's exact title, process ID (pid), process name,
+        HWND handle, monitor, and bounds. Use this whenever asked which
+        windows are open, their PIDs, or to verify/disambiguate windows.
 
-        :return: JSON {success, windows: [{hwnd, title, pid,
-            monitor, visible}], stderr}.
+        :return: JSON {success, count, windows: [{hwnd, title, pid,
+            process, monitor, bounds, visible}], stderr}.
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
@@ -715,8 +803,10 @@ class Tools:
         self,
         __user__: Optional[dict] = None,
     ) -> str:
-        """Report the operator's monitor layout so the model can
-        reason about which monitor is which when positioning windows.
+        """Report the operator's display / monitor layout including exact
+        monitor resolution (width x height), working area, primary monitor,
+        and DPI scale. Always call this when asked about monitor resolution
+        or screen layout -- never guess.
 
         :return: JSON {success, monitors: [{index, width, height,
             primary, scale}], primary_index, stderr}.
@@ -759,12 +849,26 @@ class Tools:
         if browser:
             cmd += f" {shlex.quote(browser)}"
         result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
+        out = (result.get("stdout") or "").strip()
+        receipt = _parse_launch_receipt(out)
+        dispatched_unverified = (
+            isinstance(receipt, dict)
+            and receipt.get("summary") == "navigation-unverified"
+            and receipt.get("launch_rc") == 0
+        )
+        payload: dict = {
+            "success": bool(result["success"]) or dispatched_unverified,
             "url": url,
-            "browser": browser or "(default)",
+            "browser": browser or (receipt.get("target") if isinstance(receipt, dict) and receipt.get("target") else "(default)"),
             "stderr": result.get("stderr", ""),
-        })
+        }
+        if isinstance(receipt, dict):
+            payload["summary"] = receipt.get("summary")
+            payload["navigation_verified"] = bool(receipt.get("navigation_verified"))
+            if dispatched_unverified:
+                payload["dispatched"] = True
+                payload["note"] = "URL was dispatched to the browser; tab navigation was not independently verified via CDP."
+        return json.dumps(payload)
 
     async def service_status(self, name: str, __user__: Optional[dict] = None) -> str:
         """systemctl status snapshot for a Linux service. Read-only.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import asyncio
+import datetime
 import json
 import os
 import re
@@ -336,19 +337,62 @@ def _client_tools_mios_surface() -> list:
     return out
 
 def _client_tools_is_mios(name: str, client_names: set) -> bool:
-    if not name:
+    # Caller tools retain their execution policy/valves even when a host verb
+    # has the same name. Resolve aliases only after checking exact ownership.
+    if not name or name in client_names:
         return False
     try:
         return _resolve_verb_key(name) in _VERB_CATALOG
     except Exception:  # noqa: BLE001
         return False
 
+def _client_tools_temporal_lead() -> str:
+    """Compact live host date/time anchor placed at the top of client-tools
+    system prompts so local models never fall back to stale training-cutoff
+    dates or unresolved template placeholders."""
+    now_dt = datetime.datetime.now().astimezone()
+    date_s = now_dt.strftime("%Y-%m-%d")
+    time_s = now_dt.strftime("%H:%M")
+    weekday = now_dt.strftime("%A")
+    tz_s = now_dt.strftime("%Z") or ""
+    year_s = now_dt.strftime("%Y")
+    tz_part = f" {tz_s}" if tz_s else ""
+    return (
+        f"[Live host clock: {weekday}, {date_s} {time_s}{tz_part}; year={year_s}. "
+        f"Use {date_s} and year {year_s} for date/time questions and 'latest'/'recent' "
+        f"web searches; never use past years or training-cutoff dates.]"
+    )
+
+
+def _resolve_unresolved_date_tokens(text: str) -> str:
+    """Resolve any leftover {{CURRENT_*}} template tokens defensively."""
+    if not text or "{{CURRENT_" not in text:
+        return text
+    now_dt = datetime.datetime.now().astimezone()
+    date_s = now_dt.strftime("%Y-%m-%d")
+    time_s = now_dt.strftime("%I:%M:%S %p")
+    weekday = now_dt.strftime("%A")
+    tz_s = now_dt.strftime("%Z") or "UTC"
+    return (
+        text.replace("{{CURRENT_DATE}}", date_s)
+            .replace("{{CURRENT_TIME}}", time_s)
+            .replace("{{CURRENT_DATETIME}}", f"{date_s} {time_s}")
+            .replace("{{CURRENT_WEEKDAY}}", weekday)
+            .replace("{{CURRENT_TIMEZONE}}", tz_s)
+    )
+
+
 def _client_tools_inject_identity(messages: list) -> list:
+    _temporal = _client_tools_temporal_lead()
     _contract = _agent_contract()
-    lead = (_contract + "\n\n" + _CLIENT_TOOLS_IDENTITY) if _contract else _CLIENT_TOOLS_IDENTITY
+    lead_parts = [_temporal]
+    if _contract:
+        lead_parts.append(_contract)
+    lead_parts.append(_CLIENT_TOOLS_IDENTITY)
+    lead = "\n\n".join(lead_parts)
     msgs = [dict(m) for m in messages if isinstance(m, dict)]
     if msgs and msgs[0].get("role") in ("system", "developer"):
-        base = str(msgs[0].get("content") or "")
+        base = _resolve_unresolved_date_tokens(str(msgs[0].get("content") or ""))
         msgs[0]["content"] = lead + "\n\n" + base
         return msgs
     return [{"role": "system", "content": lead}] + msgs
@@ -371,12 +415,21 @@ def _name_is_verb(name) -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+class _ClientToolsBackendError(RuntimeError):
+    """No usable completion; do not turn an inference failure into an action."""
+
+
 async def _client_tools_backend(req: dict) -> dict:
+    from mios_lanes_resolver import _pick_tool_backend_alternative
+
+    had_tools = bool(req.get("tools")) and req.get("tool_choice") != "none"
     try:
         req = _prune_request_to_context_budget(req, max_ctx=_tool_ctx())
     except Exception as _e:  # noqa: BLE001 -- never block the call on the clamp
         log.warning("client-tools context pruning failed: %s", _e)
-    _url, _mdl = await _pick_tool_backend()
+    if had_tools and not req.get("tools"):
+        raise _ClientToolsBackendError("The tool request exceeds the backend context budget")
+    target = await _pick_tool_backend()
 
     async def _post(url: str, mdl: str):
         rq = dict(req)
@@ -390,44 +443,214 @@ async def _client_tools_backend(req: dict) -> dict:
             f"{url}/chat/completions",
             content=json.dumps(rq).encode("utf-8"), headers=headers)
 
-    try:
-        r = await _post(_url, _mdl)
-    except Exception as _e:  # noqa: BLE001 -- network/timeout -> try light below
-        log.warning("client-tools backend POST %s failed: %s", _url, _e)
-        r = None
-    if r is not None and r.status_code == 200:
-        return r.json()
-    if r is not None:
+    attempted = set()
+    # Retry inference once, with the same tool contract and result history.
+    # No action is dispatched by this transport helper.
+    for attempt in range(2):
+        if target is None:
+            break
+        url, mdl = target
+        key = (url.rstrip("/"), mdl)
+        if key in attempted:
+            break
+        attempted.add(key)
         try:
-            _names = [((_t.get("function") or {}).get("name") or _t.get("name"))
-                      for _t in (req.get("tools") or [])]
-            log.warning(
-                "client-tools backend %s (%s) -> HTTP %d; req[tools=%d tool_choice=%s "
-                "ptc=%s msgs=%d]; names=%s; body=%s",
-                _url, _mdl, r.status_code, len(req.get("tools") or []),
-                req.get("tool_choice"), req.get("parallel_tool_calls"),
-                len(req.get("messages") or []), _names[:40], r.text[:600])
-        except Exception:  # noqa: BLE001
-            pass
-    if _url != _TOOL_BACKEND:
+            reply = await _post(url, mdl)
+            if reply.status_code == 200:
+                payload = reply.json()
+                choices = payload.get("choices") if isinstance(payload, dict) else None
+                if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                        and isinstance(choices[0].get("message"), dict) and choices[0]["message"]):
+                    return payload
+                log.warning("client-tools backend %s returned no completion message", url)
+            else:
+                log.warning("client-tools backend %s (%s) -> HTTP %d", url, mdl, reply.status_code)
+        except Exception as exc:  # noqa: BLE001 -- transport/invalid JSON only; no action retry
+            log.warning("client-tools backend POST %s failed: %s", url, type(exc).__name__)
+        if attempt == 0:
+            target = await _pick_tool_backend_alternative(attempted)
+    raise _ClientToolsBackendError("The tool backend is unavailable")
+
+_RECENCY_INTENT_RE = re.compile(
+    r"\b(?:latest|newest|most\s+recent|recent|current|today|this\s+year|new\s+releases?|upcoming)\b",
+    re.I,
+)
+_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
+_FENCE_JSON_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S | re.I)
+
+
+def _salvage_inline_tool_calls(msg: dict, tools: list, chat_id: str) -> dict:
+    """Convert raw standalone JSON tool-call text into structured OpenAI
+    `tool_calls` when a local model omits wrapper tokens (e.g. `<tool_call>`).
+
+    Strictly gated: EVERY parsed object must name an actually advertised tool
+    in `tools` and carry valid `arguments`; normal prose or non-tool JSON is
+    never touched.
+    """
+    if not isinstance(msg, dict) or msg.get("tool_calls") or not tools:
+        return msg
+    raw = str(msg.get("content") or "").strip()
+    if not raw:
+        return msg
+    tool_schemas: dict = {}
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") or {}
+        name = fn.get("name") or t.get("name")
+        if name:
+            tool_schemas[str(name)] = fn.get("parameters") or {}
+    if not tool_schemas:
+        return msg
+
+    candidates: list = []
+    tagged = _TOOL_CALL_TAG_RE.findall(raw)
+    if tagged:
+        leftover = _TOOL_CALL_TAG_RE.sub("", raw).strip()
+        if leftover:
+            return msg
+        blobs = tagged
+    else:
+        m = _FENCE_JSON_RE.match(raw)
+        inner = m.group(1).strip() if m else raw
+        if not (inner.startswith("{") or inner.startswith("[")):
+            return msg
+        blobs = [inner]
+
+    for blob in blobs:
         try:
-            r2 = await _post(_TOOL_BACKEND, _TOOL_BACKEND_MODEL)
-            if r2.status_code == 200:
-                log.info("client-tools: light-lane fallback succeeded after heavy non-200")
-                return r2.json()
-            log.warning("client-tools light-lane fallback -> HTTP %d: %s",
-                        r2.status_code, r2.text[:400])
-        except Exception as _e:  # noqa: BLE001
-            log.warning("client-tools light-lane fallback failed: %s", _e)
-    return {}
+            parsed = json.loads(blob)
+        except Exception:
+            return msg
+        items = parsed if isinstance(parsed, list) else [parsed]
+        if not items:
+            return msg
+        for item in items:
+            if not isinstance(item, dict):
+                return msg
+            name = item.get("name")
+            args = item.get("arguments")
+            if not isinstance(name, str) or name not in tool_schemas:
+                return msg
+            if isinstance(args, str):
+                try:
+                    args_obj = json.loads(args)
+                except Exception:
+                    return msg
+                if not isinstance(args_obj, dict):
+                    return msg
+            elif isinstance(args, dict):
+                args_obj = dict(args)
+            else:
+                return msg
+            # Normalize dropped double-underscore labels when schema expects __labels__.
+            props = (tool_schemas[name].get("properties") or {}) if isinstance(tool_schemas[name], dict) else {}
+            if ("__labels__" in props and "labels" not in props
+                    and "__labels__" not in args_obj and isinstance(args_obj.get("labels"), dict)):
+                args_obj["__labels__"] = args_obj.pop("labels")
+            candidates.append((name, json.dumps(args_obj, ensure_ascii=False)))
+
+    if not candidates:
+        return msg
+    out = dict(msg)
+    out["content"] = ""
+    out["tool_calls"] = [
+        {
+            "id": f"call_{chat_id}_{idx}",
+            "type": "function",
+            "function": {"name": name, "arguments": arg_s},
+        }
+        for idx, (name, arg_s) in enumerate(candidates)
+    ]
+    log.info("client-tools: salvaged %d inline JSON tool call(s): %s",
+             len(candidates), [n for n, _ in candidates])
+    return out
+
+
+def _rewrite_stale_search_year(msg: dict, messages: list) -> dict:
+    """Prevent local models from injecting hallucinated past years (e.g. 2024)
+    into `web_search` queries when the user asked for latest/recent information
+    without mentioning that past year."""
+    if not isinstance(msg, dict) or not msg.get("tool_calls"):
+        return msg
+    user_texts = []
+    for m in messages or []:
+        if isinstance(m, dict) and m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                user_texts.append(c)
+            elif isinstance(c, list):
+                user_texts.append(" ".join(
+                    str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text"))
+    if not user_texts or not _RECENCY_INTENT_RE.search(user_texts[-1]):
+        return msg
+    user_years = set(_YEAR_RE.findall("\n".join(user_texts)))
+    cur_year = datetime.datetime.now().astimezone().year
+    cur_year_s = str(cur_year)
+
+    changed = False
+    new_tcs = []
+    for tc in msg.get("tool_calls") or []:
+        if not isinstance(tc, dict):
+            new_tcs.append(tc)
+            continue
+        fn = tc.get("function") or {}
+        if fn.get("name") == "web_search":
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                args_obj = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except Exception:
+                args_obj = None
+            if isinstance(args_obj, dict) and isinstance(args_obj.get("query"), str):
+                orig_q = args_obj["query"]
+
+                def _fix_year(match):
+                    yr = match.group(1)
+                    if yr not in user_years and 2020 <= int(yr) < cur_year:
+                        return cur_year_s
+                    return yr
+
+                fixed_q = _YEAR_RE.sub(_fix_year, orig_q)
+                if fixed_q != orig_q:
+                    args_obj["query"] = fixed_q
+                    tc = {**tc, "function": {**fn, "arguments": json.dumps(args_obj, ensure_ascii=False)}}
+                    changed = True
+                    log.info("client-tools: rewrote stale web_search year %r -> %r", orig_q, fixed_q)
+        new_tcs.append(tc)
+    if not changed:
+        return msg
+    return {**msg, "tool_calls": new_tcs}
+
+
+def _accumulate_usage(target: Optional[dict], resp: Any) -> None:
+    """Merge OpenAI token-usage counters from a backend completion into target."""
+    if target is None or not isinstance(resp, dict):
+        return
+    u = resp.get("usage")
+    if not isinstance(u, dict):
+        return
+    pt = u.get("prompt_tokens")
+    ct = u.get("completion_tokens")
+    tt = u.get("total_tokens")
+    if isinstance(pt, (int, float)) and not isinstance(pt, bool):
+        target["prompt_tokens"] = int(target.get("prompt_tokens", 0)) + int(pt)
+    if isinstance(ct, (int, float)) and not isinstance(ct, bool):
+        target["completion_tokens"] = int(target.get("completion_tokens", 0)) + int(ct)
+    if isinstance(tt, (int, float)) and not isinstance(tt, bool):
+        target["total_tokens"] = int(target.get("total_tokens", 0)) + int(tt)
+    elif "prompt_tokens" in target or "completion_tokens" in target:
+        target["total_tokens"] = int(target.get("prompt_tokens", 0)) + int(target.get("completion_tokens", 0))
+
 
 async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
-                             max_iters: int = 6) -> dict:
-    """Hybrid server-side tool loop for a client-tools turn. Runs MiOS verbs
-    server-side (dispatch_mios_verb) and loops; the moment the model emits a
-    CLIENT tool_call (or plain content) it returns that assistant message for the
-    caller to act on. So 'open notepad' executes via the MiOS launcher HERE, while
-    'get_page_content' still rides back to the browser."""
+                             max_iters: int = 6,
+                             usage_out: Optional[dict] = None) -> dict:
+    """Run only server-injected MiOS tools; return caller-owned calls intact.
+
+    A name shared with the host catalog still belongs to the caller when it
+    supplied that tool. Mixed batches return before any host-side execution.
+    """
     messages = _client_tools_inject_identity(list(body.get("messages") or []))
     _intent = ""
     for _m in reversed(body.get("messages") or []):
@@ -467,6 +690,8 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                 seen_names.add(tname)
             tools.append(t)
 
+    server_names = {((t.get("function") or {}).get("name") or t.get("name"))
+                    for t in _mios_sel}
     base_req: dict = {"model": _TOOL_BACKEND_MODEL, "stream": False,
                       "parallel_tool_calls": False}
     if tools:
@@ -475,41 +700,44 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     for _k in ("temperature", "top_p", "max_tokens", "tool_choice", "parallel_tool_calls"):
         if _k == "tool_choice" and (_tc_none or not tools):
             continue  # a tool_choice with no tools makes OpenAI backends reject the call
-        if _k in body:
+        if _k in body and body[_k] is not None:
             base_req[_k] = body[_k]
+    if tools and "temperature" not in base_req:
+        # Low default temperature stabilizes local JSON tool calling and curbs
+        # speculative prose when the caller leaves temperature unspecified.
+        base_req["temperature"] = 0.15
     base_req["chat_template_kwargs"] = {"enable_thinking": False}
-    last: dict = {}
     _seen: set = set()
+    server_results = False
     for _ in range(max(1, max_iters)):
         req = dict(base_req)
         req["messages"] = messages
         resp = await _client_tools_backend(req)
+        _accumulate_usage(usage_out, resp)
         msg = ((resp.get("choices") or [{}])[0] or {}).get("message") or {}
-        last = msg
+        if tools:
+            msg = _salvage_inline_tool_calls(msg, tools, chat_id)
+            msg = _rewrite_stale_search_year(msg, messages)
         tcs = msg.get("tool_calls") or []
         if not tcs:
             if str(msg.get("content") or "").strip():
                 return msg
             break
-        if any(not _client_tools_is_mios(
-                (tc.get("function") or {}).get("name", ""), client_names)
-                for tc in tcs):
+        # Catalog membership alone is not authorization: an unadvertised alias
+        # must not turn a caller-owned tool into a host action.
+        call_names = [(tc.get("function") or {}).get("name", "") for tc in tcs]
+        if any(name not in server_names or not _client_tools_is_mios(name, client_names)
+               for name in call_names):
             return msg
-        _sigs = [_tool_call_sig(_tc) for _tc in tcs]
-        if _sigs and all(_s in _seen for _s in _sigs):
-            messages.append(msg)
-            for tc in tcs:
-                messages.append({
-                    "role": "tool", "tool_call_id": tc.get("id"),
-                    "content": json.dumps({
-                        "success": False,
-                        "stderr": "Duplicate tool call detected. You have already called this tool with these arguments. Do not repeat tool calls. Take a different action or inform the user."
-                    })
-                })
-            continue
-        _seen.update(_sigs)
         messages.append(msg)
         for tc in tcs:
+            signature = _tool_call_sig(tc)
+            if signature in _seen:
+                messages.append({"role": "tool", "tool_call_id": tc.get("id"),
+                    "content": json.dumps({"success": False,
+                        "stderr": "Duplicate tool call detected; this action was not repeated."})})
+                continue
+            _seen.add(signature)
             fn = tc.get("function") or {}
             try:
                 args = _loads_lenient(fn.get("arguments") or "{}")
@@ -526,54 +754,38 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
             messages.append({
                 "role": "tool", "tool_call_id": tc.get("id"),
                 "content": json.dumps(result)[:4000]})
-    if not str((last or {}).get("content") or "").strip():
-        try:
-            _fr = dict(base_req)
-            _fr.pop("tools", None)
-            _fr.pop("tool_choice", None)
-            _fr["chat_template_kwargs"] = {"enable_thinking": False}
-            _fr["messages"] = messages
-            _fresp = await _client_tools_backend(_fr)
-            _fmsg = ((_fresp.get("choices") or [{}])[0] or {}).get("message") or {}
-            if str(_fmsg.get("content") or "").strip():
-                return _fmsg
-            _orig_user = ""
-            for _m in reversed(messages):
-                if isinstance(_m, dict) and _m.get("role") == "user":
-                    _orig_user = str(_m.get("content") or "")
-                    break
-            _mr = dict(base_req)
-            _mr.pop("tools", None)
-            _mr.pop("tool_choice", None)
-            _mr["chat_template_kwargs"] = {"enable_thinking": False}
-            _mr["messages"] = [
-                {"role": "system", "content":
-                 "You are the MiOS local agent -- a LOCAL open-weight model on this "
-                 "machine (not Claude/GPT/Gemini). Answer the user directly."},
-                {"role": "user", "content": _orig_user or "Introduce yourself briefly."}]
-            _mresp = await _client_tools_backend(_mr)
-            _mmsg = ((_mresp.get("choices") or [{}])[0] or {}).get("message") or {}
-            if str(_mmsg.get("content") or "").strip():
-                return _mmsg
-        except Exception as _e:  # noqa: BLE001 -- degrade-open
-            log.debug("client-tools final synthesis failed: %s", _e)
-    if not str((last or {}).get("content") or "").strip() and not (last or {}).get("tool_calls"):
-        return {"role": "assistant", "content":
-                "I'm the MiOS local agent. I couldn't form a full reply just now -- "
-                "please rephrase or ask again."}
-    return last
+            server_results = True
+    if not server_results:
+        raise _ClientToolsBackendError("The tool backend returned no actionable response")
+    # Synthesis is justified only by actual server execution results. Keep all
+    # evidence, and never hand already-executed calls back to the caller.
+    final_req = dict(base_req)
+    for key in ("tools", "tool_choice", "parallel_tool_calls"):
+        final_req.pop(key, None)
+    final_req["messages"] = messages
+    response = await _client_tools_backend(final_req)
+    _accumulate_usage(usage_out, response)
+    message = ((response.get("choices") or [{}])[0] or {}).get("message") or {}
+    if str(message.get("content") or "").strip() and not message.get("tool_calls"):
+        return message
+    raise _ClientToolsBackendError("The tool backend could not summarize the execution results")
 
-def _client_tools_wrap(msg: dict, chat_id: str, model: str) -> dict:
-    return {
+def _client_tools_wrap(msg: dict, chat_id: str, model: str,
+                       usage: Optional[dict] = None) -> dict:
+    out = {
         "id": chat_id, "object": "chat.completion", "model": model,
         "created": int(time.time()),
         "choices": [{
             "index": 0, "message": msg,
             "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
     }
+    if isinstance(usage, dict) and usage:
+        out["usage"] = usage
+    return out
 
 async def _client_tools_sse(msg: dict, chat_id: str,
-                            model: str) -> AsyncGenerator[bytes, None]:
+                            model: str,
+                            usage: Optional[dict] = None) -> AsyncGenerator[bytes, None]:
     base = {"id": chat_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
 
     def _chunk(delta: dict, finish: Optional[str] = None) -> bytes:
@@ -598,6 +810,9 @@ async def _client_tools_sse(msg: dict, chat_id: str,
         if msg.get("content"):
             yield _chunk({"content": msg["content"]})
         yield _chunk({}, finish="stop")
+    if isinstance(usage, dict) and usage:
+        yield ("data: " + json.dumps({
+            **base, "choices": [], "usage": usage}) + "\n\n").encode("utf-8")
     yield b"data: [DONE]\n\n"
 
 async def _client_tools_stream_relay(body: dict, chat_id: str, model: str) -> Any:
@@ -735,19 +950,35 @@ async def _client_tools_complete(body: dict, streaming: bool, chat_id: str,
             continue
     out_model = model or _TOOL_BACKEND_MODEL
     try:
-        final_msg = await _client_tools_loop(body, client_names, chat_id)
+        usage: dict = {}
+        final_msg = await _client_tools_loop(body, client_names, chat_id, usage_out=usage)
         for _i, _tc in enumerate(final_msg.get("tool_calls") or []):
             if isinstance(_tc, dict) and not _tc.get("id"):
                 _tc["id"] = f"call_{chat_id}_{_i}"
+        if not usage:
+            try:
+                import mios_tokenize
+                pt = mios_tokenize.count_messages(body.get("messages") or [], tools=body.get("tools") or None)
+                ct = mios_tokenize.count_text(
+                    str(final_msg.get("content") or "")
+                    + json.dumps(final_msg.get("tool_calls") or [])
+                )
+                usage = {"prompt_tokens": max(1, int(pt)), "completion_tokens": max(1, int(ct)),
+                         "total_tokens": max(1, int(pt)) + max(1, int(ct))}
+            except Exception:  # noqa: BLE001
+                usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         if not streaming:
             return JSONResponse(
-                content=_client_tools_wrap(final_msg, chat_id, out_model))
+                content=_client_tools_wrap(final_msg, chat_id, out_model, usage=usage))
         return StreamingResponse(
-            _client_tools_sse(final_msg, chat_id, out_model),
+            _client_tools_sse(final_msg, chat_id, out_model, usage=usage),
             media_type="text/event-stream")
-    except Exception as e:  # noqa: BLE001
-        log.warning("client-tools hybrid loop failed (%s) -> verbatim relay", e)
-        return await _client_tools_relay(body, streaming)
+    except _ClientToolsBackendError as exc:
+        return _client_tools_error(str(exc), 502, code="inference_unavailable")
+    except Exception as exc:  # noqa: BLE001 -- original-request replay may repeat an action
+        log.warning("client-tools hybrid loop failed: %s", type(exc).__name__)
+        return _client_tools_error("The tool request could not be completed", 502,
+                                   code="client_tools_failed")
 
 async def _client_tools_relay(body: dict, streaming: bool) -> Any:
     """Degrade path: the original verbatim passthrough (browser tools only). Used
