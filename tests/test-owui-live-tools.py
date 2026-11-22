@@ -463,6 +463,34 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertTrue(out["dispatched"])
         self.assertFalse(out["navigation_verified"])
 
+    def test_web_search_adds_grounding_rule_and_mios_apps_derives_searxng_port(self):
+        tools = VERBS.Tools()
+        sample = {"success": True, "query": "test", "count": 1, "results": [{"title": "Demo", "url": "https://example.com", "content": "hi"}]}
+        with mock.patch.object(
+            VERBS,
+            "_broker_send",
+            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(sample), "stderr": ""},
+        ):
+            out = json.loads(asyncio.run(tools.web_search("test")))
+        self.assertIn("grounding_rule", out)
+        self.assertIn("results[]", out["grounding_rule"])
+
+        if os.name != "nt":
+            script = REPO / "usr/libexec/mios/mios-apps"
+            r = subprocess.run(
+                ["bash", str(script), "--json", "--category", "service-url"],
+                env={**os.environ, "MIOS_URLS_SEARXNG": "", "MIOS_PORTS_SEARXNG": "8800"},
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("MIOS_URLS_SEARXNG is unresolved", r.stderr)
+            rows = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+            self.assertTrue(any(row.get("name") == "searxng" and "8800" in row.get("launch", "") for row in rows))
+
+        prompt = (REPO / "usr/share/mios/open-webui/system-prompts/mios-agent.md").read_text(encoding="utf-8")
+        self.assertIn("run_command", prompt)
+        self.assertIn("verbatim", prompt.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
