@@ -40,6 +40,7 @@ requirements:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -135,6 +136,15 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                 "stdout": "", "stderr": f"broker timed out after {timeout}s"}
     return {"success": False, "exit_code": -1,
             "stdout": "", "stderr": raw or "broker returned no reply"}
+
+
+async def _broker_send_async(line: str, timeout: float, capture: bool) -> dict:
+    """Run blocking broker socket I/O off the Open WebUI asyncio event loop.
+
+    Prevents starving UI SSE heartbeats and avoids self-call deadlocks when a
+    brokered CLI (such as mios-knowledge-search) queries Open WebUI's HTTP API.
+    """
+    return await asyncio.to_thread(_broker_send, line, timeout, capture)
 
 def _parse_launch_receipt(out: str) -> Optional[dict]:
     """Extract the structured JSON launch receipt from broker stdout, if present."""
@@ -306,7 +316,7 @@ class Tools:
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
         cmd = f"mios-launch {shlex.quote(name)}"
-        result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
         return json.dumps(_format_launch_result(result))
 
     async def everything_search(
@@ -335,7 +345,7 @@ class Tools:
         cmd = f"mios-everything {shlex.quote(query)} -n {int(limit)}"
         if ext.strip():
             cmd += f" -ext {shlex.quote(ext.strip())}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         paths = [p for p in (result.get("stdout") or "").splitlines() if p.strip()]
         return json.dumps({
             "success": result["success"] and bool(paths),
@@ -375,7 +385,7 @@ class Tools:
             cmd += f" -path {shlex.quote(path.strip())}"
         if type.strip() in ("f", "d"):
             cmd += f" -type {type.strip()}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         paths = [p for p in (result.get("stdout") or "").splitlines() if p.strip()]
         return json.dumps({
             "success": result["success"] and bool(paths),
@@ -417,7 +427,7 @@ class Tools:
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
         cmd = f"mios-web-search -n {int(limit)} {shlex.quote(query)}"
-        result = _broker_send(cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
+        result = await _broker_send_async(cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
         out = (result.get("stdout") or "").strip()
         try:
             parsed = json.loads(out)
@@ -469,7 +479,7 @@ class Tools:
         cap = max(500, min(12000, int(max_chars or 4000)))
         raw_cap = max(cap * 4, 16000)
         ext_cmd = f"mios-web-extract -n {raw_cap} {shlex.quote(clean_url)}"
-        ext_res = _broker_send(ext_cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
+        ext_res = await _broker_send_async(ext_cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
         title = ""
         published_date = ""
         content = ""
@@ -489,7 +499,7 @@ class Tools:
             crawl_cmd = (
                 f"mios-crawl --json --max-chars {raw_cap} --timeout 25 {shlex.quote(clean_url)}"
             )
-            crawl_res = _broker_send(crawl_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
+            crawl_res = await _broker_send_async(crawl_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
             try:
                 crawl_json = json.loads((crawl_res.get("stdout") or "").strip())
                 if isinstance(crawl_json, dict) and crawl_json.get("success"):
@@ -547,7 +557,7 @@ class Tools:
             cmd = f"mios-apps --filter {shlex.quote(terms[0])}"
         else:
             cmd = "mios-apps"
-        result = _broker_send(cmd, timeout=self.valves.INVENTORY_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.INVENTORY_TIMEOUT_S, capture=True)
         out = result.get("stdout") or ""
         if len(terms) > 1:
             matched: list[str] = []
@@ -592,7 +602,7 @@ class Tools:
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
         cmd = f"mios-find {shlex.quote(name)}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "output": (result.get("stdout") or "")[:4000],
@@ -639,7 +649,7 @@ class Tools:
                f"{shlex.quote(query)}")
         if collection.strip():
             cmd += f" --collection {shlex.quote(collection.strip())}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return (result.get("stdout") or "").strip() or json.dumps({
             "success": False,
             "stderr": (result.get("stderr") or "")[:400],
@@ -687,7 +697,7 @@ class Tools:
             cmd += f" --ext {shlex.quote(ext.strip())}"
         if kind.strip():
             cmd += f" --kind {shlex.quote(kind.strip())}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return (result.get("stdout") or "").strip() or json.dumps({
             "success": False,
             "stderr": (result.get("stderr") or "")[:400],
@@ -712,9 +722,10 @@ class Tools:
             * Only declared `args` survive (unknown kwargs dropped).
             * permission="write" recipes require MIOS_OS_RECIPE_WRITE=1.
 
-        :param name: Recipe key (e.g. "open-folder", "lock-screen",
-            "open-shell-folder", "show-network", "reveal-in-folder",
-            "copy-to-clipboard", "show-process", "toast", "reboot").
+        :param name: Recipe key (e.g. "disk-usage", "list-drives",
+            "show-network", "show-process", "service-status", "open-folder",
+            "open-shell-folder", "reveal-in-folder", "copy-to-clipboard",
+            "lock-screen", "toast", "reboot").
             Use `mios-os-recipe list` from a shell to enumerate.
         :param params: Dict of {arg: value} matching the recipe's
             declared `args` list. Unknown keys are dropped.
@@ -737,7 +748,7 @@ class Tools:
         if os and os.strip().lower() in ("linux", "windows"):
             os_flag = f"--os {shlex.quote(os.strip().lower())} "
         cmd = f"mios-os-recipe --json {os_flag}{shlex.quote(name)} {kv}".strip()
-        result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
         raw = (result.get("stdout") or "").strip()
         try:
             return json.dumps(json.loads(raw))
@@ -767,7 +778,7 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        result = _broker_send("mios-system-status",
+        result = await _broker_send_async("mios-system-status",
                               timeout=self.valves.INVENTORY_TIMEOUT_S,
                               capture=True)
         raw = result.get("stdout") or ""
@@ -818,7 +829,7 @@ class Tools:
             cmd = f"{env_prefix}mios-windows launch {shlex.quote(name)} {extra}"
         else:
             cmd = f"{env_prefix}mios-launch {shlex.quote(name)}"
-        result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
         return json.dumps(_format_launch_result(result))
 
     async def focus_window(
@@ -835,7 +846,7 @@ class Tools:
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
         cmd = f"mios-window focus {shlex.quote(title)}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "output": (result.get("stdout") or "")[:500],
@@ -865,7 +876,7 @@ class Tools:
             return json.dumps({"success": True, "applied_position": "as-is",
                                "stderr": "noop"})
         cmd = f"mios-window {shlex.quote(position)} {shlex.quote(title)}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "applied_position": position,
@@ -895,7 +906,7 @@ class Tools:
             return json.dumps({"success": False, "stderr": "disabled"})
         subcmd = "close" if mode == "graceful" else "kill"
         cmd = f"mios-window {subcmd} {shlex.quote(title)}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "mode": mode,
@@ -917,7 +928,7 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
-        result = _broker_send("mios-pc-control window-list --json",
+        result = await _broker_send_async("mios-pc-control window-list --json",
                               timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         raw = (result.get("stdout") or "").strip()
         try:
@@ -951,7 +962,7 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
-        result = _broker_send("mios-pc-control screen-layout --json",
+        result = await _broker_send_async("mios-pc-control screen-layout --json",
                               timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         raw = (result.get("stdout") or "").strip()
         try:
@@ -986,7 +997,7 @@ class Tools:
         cmd = f"mios-open-url {shlex.quote(url)}"
         if browser:
             cmd += f" {shlex.quote(browser)}"
-        result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
         out = (result.get("stdout") or "").strip()
         receipt = _parse_launch_receipt(out)
         dispatched_unverified = (
@@ -1020,7 +1031,7 @@ class Tools:
             f"echo; echo '=== status ==='; "
             f"systemctl --no-pager status {q} | head -20"
         )
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "name": name,
@@ -1039,7 +1050,7 @@ class Tools:
             f"systemctl restart {q} && "
             f"echo \"restarted; is-active=$(systemctl is-active {q})\""
         )
-        result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "name": name,
@@ -1067,7 +1078,7 @@ class Tools:
         if filter.strip():
             base += f" | grep -i -- {shlex.quote(filter.strip())}"
         cmd = f"{base} | head -{int(limit)}"
-        result = _broker_send(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         lines = [ln for ln in (result.get("stdout") or "").splitlines() if ln.strip()]
         return json.dumps({
             "success": result["success"],
@@ -1086,7 +1097,7 @@ class Tools:
         base = "podman ps -a --format '{{.Names}}\\t{{.Status}}\\t{{.Image}}'"
         if name.strip():
             base += f" | grep -i -- {shlex.quote(name.strip())}"
-        result = _broker_send(base, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(base, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "output": (result.get("stdout") or "")[:4000],
@@ -1105,7 +1116,7 @@ class Tools:
             f"podman restart {q} && "
             f"podman ps --filter name={q} --format '{{{{.Names}}}}\\t{{{{.Status}}}}'"
         )
-        result = _broker_send(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "name": name,
