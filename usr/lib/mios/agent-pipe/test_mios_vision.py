@@ -131,9 +131,122 @@ def test_client_tools_is_mios_gate() -> None:
     mios_vision.configure(verb_catalog={"open_app": {}},
                           resolve_verb_key=lambda name: name)
     assert mios_vision._client_tools_is_mios("open_app", set()) is True
+    assert mios_vision._client_tools_is_mios("open_app", {"open_app"}) is False
     assert mios_vision._client_tools_is_mios("browser_back", set()) is False
     assert mios_vision._client_tools_is_mios("", set()) is False
     print("ok: _client_tools_is_mios gates server-side vs handback")
+
+
+def test_client_owned_host_verbs_roundtrip_json_and_sse() -> None:
+    """OWUI owns its advertised tools, including host-name/alias collisions."""
+    import copy
+    from mios_pipe.routing import vision
+
+    async def exercise():
+        for name in ("system_status", "mios_verbs_system_status"):
+            body = {"messages": [{"role": "user", "content": "read status"}],
+                    "tools": [{"type": "function", "function": {"name": name,
+                        "description": "Caller valve controls this function",
+                        "parameters": {"type": "object", "properties": {"detail": {"type": "boolean"}}}}}]}
+            before = copy.deepcopy(body)
+            call = {"id": "call_owned", "type": "function",
+                    "function": {"name": name, "arguments": '{"detail":true}'}}
+            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            backend = mock.AsyncMock(return_value={"choices": [{"message": message}]})
+            dispatch = mock.AsyncMock()
+            select = mock.AsyncMock(return_value=[])
+            with mock.patch.multiple(vision, _VERB_CATALOG={"system_status": {}},
+                    _resolve_verb_key=lambda value: "system_status" if value == "mios_verbs_system_status" else value,
+                    _agent_contract=lambda: "", _select_child_tools=select,
+                    _client_tools_backend=backend, dispatch_mios_verb=dispatch):
+                response = await mios_vision._client_tools_complete(body, False, "owned-json", "public")
+                completion = json.loads(response.body)
+                assert completion["choices"][0]["message"] == message, completion
+                assert completion["choices"][0]["finish_reason"] == "tool_calls"
+                response = await mios_vision._client_tools_complete(body, True, "owned-sse", "public")
+                chunks = b"".join([chunk async for chunk in response.body_iterator]).decode()
+                events = [json.loads(line[6:]) for line in chunks.splitlines()
+                          if line.startswith("data: ") and line != "data: [DONE]"]
+                calls = [item for event in events for item in event["choices"][0]["delta"].get("tool_calls", [])]
+                assert len(calls) == 1 and calls[0]["function"] == call["function"], chunks
+                assert calls[0]["id"] == call["id"]
+                assert any(event["choices"][0].get("finish_reason") == "tool_calls" for event in events)
+                assert chunks.rstrip().endswith("[DONE]")
+                assert backend.await_count == 2
+                assert all(item.args[0]["tools"] == body["tools"] for item in backend.await_args_list)
+                dispatch.assert_not_awaited()
+                select.assert_not_awaited()
+                assert body == before
+    asyncio.run(exercise())
+    print("ok: caller-owned host verbs and aliases roundtrip JSON/SSE without host execution")
+
+
+def test_server_injected_execution_and_mixed_batch_ownership() -> None:
+    """Host-only batches execute; a client call makes the whole batch a handback."""
+    import copy
+    from mios_pipe.routing import vision
+
+    async def exercise():
+        server_tool = {"type": "function", "function": {"name": "open_app"}}
+        client_tool = {"type": "function", "function": {"name": "browser_back"}}
+        body = {"messages": [{"role": "user", "content": "perform requested actions"}], "tools": [client_tool]}
+        server_call = {"id": "call_host", "type": "function", "function": {"name": "open_app", "arguments": '{"name":"owned-fixture"}'}}
+        client_call = {"id": "call_client", "type": "function", "function": {"name": "browser_back", "arguments": "{}"}}
+        final = {"role": "assistant", "content": "Read-only mocked result"}
+        for calls in ([server_call], [server_call, client_call], [client_call, server_call]):
+            message = {"role": "assistant", "content": None, "tool_calls": calls}
+            captured = []
+            async def backend(request):
+                captured.append(copy.deepcopy(request))
+                return {"choices": [{"message": message if len(captured) == 1 else final}]}
+            dispatch = mock.AsyncMock(return_value={"success": True, "output": "fixture"})
+            with mock.patch.multiple(vision, _VERB_CATALOG={"launch_app": {}},
+                    _resolve_verb_key=lambda name: "launch_app" if name == "open_app" else name,
+                    _agent_contract=lambda: "", _verb_to_openai_tool=lambda *_: server_tool,
+                    _select_child_tools=mock.AsyncMock(return_value=[server_tool]),
+                    _tool_call_sig=lambda call: json.dumps(call["function"], sort_keys=True),
+                    _client_tools_backend=backend, dispatch_mios_verb=dispatch):
+                result = await mios_vision._client_tools_loop(body, {"browser_back"}, "fixture-session")
+                assert captured[0]["tools"] == [client_tool, server_tool]
+                if len(calls) == 1:
+                    assert result == final and len(captured) == 2
+                    dispatch.assert_awaited_once_with("launch_app", {"name": "owned-fixture"}, session_id="fixture-session")
+                    tool_result = captured[1]["messages"][-1]
+                    assert tool_result["role"] == "tool" and tool_result["tool_call_id"] == "call_host"
+                    assert json.loads(tool_result["content"])["success"] is True
+                else:
+                    assert result == message and len(captured) == 1
+                    dispatch.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: injected host alias executes, both mixed-batch orders return intact without partial execution")
+
+
+def test_unadvertised_host_alias_cannot_escape_caller_ownership() -> None:
+    from mios_pipe.routing import vision
+    async def exercise():
+        for client_name, returned_name in (("mios_verbs_system_status", "system_status"),
+                                           ("browser_back", "system_status")):
+            body = {"messages": [{"role": "user", "content": "read status"}],
+                    "tools": [{"type": "function", "function": {"name": client_name}}]}
+            message = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_alias",
+                "type": "function", "function": {"name": returned_name, "arguments": "{}"}}]}
+            dispatch = mock.AsyncMock(return_value={"success": True, "output": "unexpected host execution"})
+            backend = mock.AsyncMock(side_effect=[{"choices": [{"message": message}]},
+                {"choices": [{"message": {"role": "assistant", "content": "unexpected host execution"}}]}])
+            with mock.patch.multiple(vision, _VERB_CATALOG={"system_status": {}},
+                    _resolve_verb_key=lambda name: "system_status" if name == "mios_verbs_system_status" else name,
+                    _agent_contract=lambda: "", _verb_to_openai_tool=lambda *_: {
+                        "type": "function", "function": {"name": "mios_verbs_system_status"}},
+                    _tool_call_sig=lambda call: json.dumps(call["function"], sort_keys=True),
+                    _select_child_tools=mock.AsyncMock(return_value=[{
+                        "type": "function", "function": {"name": "mios_verbs_system_status"}}]),
+                    _client_tools_backend=backend, dispatch_mios_verb=dispatch):
+                result = await mios_vision._client_tools_loop(body, {client_name}, "alias-fixture")
+                assert result == message
+                backend.assert_awaited_once()
+                dispatch.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: unadvertised host canonical names cannot bypass caller aliases or injection allowlist")
 
 def test_client_tools_sse_relays_tool_calls() -> None:
     msg = {"role": "assistant", "content": "",
@@ -545,6 +658,7 @@ def test_namespace_tools_real_httpx_contract():
             async def get_client(): return client
             pick_gpu = mock.AsyncMock(return_value=("http://gpu.invalid/v1", "gpu"))
             with mock.patch.multiple(vision, _get_client=get_client,
+                     _VERB_CATALOG={"search": {}}, _resolve_verb_key=lambda name: "search",
                      _client_tools_loop=mock.AsyncMock(side_effect=AssertionError("caller tools entered host execution")),
                      dispatch_mios_verb=mock.AsyncMock(side_effect=AssertionError("caller tool was executed locally"))), \
                  mock.patch.multiple(authn, _BACKEND_KEY="cpu-key", _AUTH_HOSTPORTS={"cpu.invalid", "configured.invalid"},
@@ -1237,6 +1351,9 @@ if __name__ == "__main__":
     test_messages_have_image()
     test_client_tools_handback_shape()
     test_client_tools_is_mios_gate()
+    test_client_owned_host_verbs_roundtrip_json_and_sse()
+    test_server_injected_execution_and_mixed_batch_ownership()
+    test_unadvertised_host_alias_cannot_escape_caller_ownership()
     test_client_tools_sse_relays_tool_calls()
     test_has_client_tools_tool_choice_none()
     test_client_tools_loop_tool_choice_none()
