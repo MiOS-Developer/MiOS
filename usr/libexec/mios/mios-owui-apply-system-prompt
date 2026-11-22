@@ -89,6 +89,38 @@ def disable_legacy_images(model_id):
             raise RuntimeError("legacy metadata changed concurrently")
 
 
+def hide_legacy_model(model_id, backend_id):
+    """Hide only an active duplicate after its visible wrapper was API-verified.
+
+    Spaced legacy IDs cannot pass the current update API. Recheck both records
+    under the write lock, preserving disabled states, routing, prompts and chats.
+    """
+    if model_id == backend_id:
+        return False
+    db = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
+    if not db.is_file():
+        raise FileNotFoundError("legacy model database unavailable")
+    with contextlib.closing(sqlite3.connect(str(db), timeout=5)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        wrapper = conn.execute("SELECT base_model_id,is_active,meta FROM model WHERE id=?",
+                               (model_id,)).fetchone()
+        legacy = conn.execute("SELECT is_active,meta FROM model WHERE id=?",
+                              (backend_id,)).fetchone()
+        if (not wrapper or wrapper[0] != backend_id or wrapper[1] != 1
+                or (json.loads(wrapper[2]) if wrapper[2] else {}).get("hidden") is not False
+                or not legacy or legacy[0] != 1):
+            return False
+        meta = json.loads(legacy[1]) if legacy[1] else {}
+        if meta.get("hidden") is True:
+            return False
+        meta["hidden"] = True
+        updated = conn.execute("UPDATE model SET meta=? WHERE id=? AND meta IS ?",
+                               (json.dumps(meta), backend_id, legacy[1]))
+        if updated.rowcount != 1:
+            raise RuntimeError("legacy metadata changed concurrently")
+        return True
+
+
 def main():
     source = _resolve_source()
     if source is None:
@@ -134,6 +166,7 @@ def main():
         images = request(base, "/api/v1/images/config", token)
         images_enabled = images.get("ENABLE_IMAGE_GENERATION") is True
         meta = candidate["meta"]
+        meta["hidden"] = False
         meta.setdefault("description", DESCRIPTION)
         capabilities = meta.setdefault("capabilities", {})
         if not images_enabled or not reference:
@@ -145,19 +178,23 @@ def main():
                                          if item != "image_generation"]
         if not images_enabled:
             disable_legacy_images(backend_id)
-        if existing and all(existing.get(key) == value for key, value in candidate.items()):
-            _log("workspace model already configured")
-            return 0
-        route = "/api/v1/models/model/update" if existing else "/api/v1/models/create"
-        request(base, route, token, candidate)
-        after = get_model(base, token, model_id)
+        unchanged = existing and all(existing.get(key) == value for key, value in candidate.items())
+        if unchanged:
+            after = existing
+        else:
+            route = "/api/v1/models/model/update" if existing else "/api/v1/models/create"
+            request(base, route, token, candidate)
+            after = get_model(base, token, model_id)
         if not after or any(after.get(key) != value for key, value in candidate.items()):
             # ModelMeta may add optional null fields; provided metadata must survive.
             if not after or any(after.get(key) != value for key, value in candidate.items() if key != "meta"):
                 raise ValueError("workspace model update verification failed")
             if any(after.get("meta", {}).get(key) != value for key, value in candidate["meta"].items()):
                 raise ValueError("workspace metadata update verification failed")
-        _log("workspace model updated" if existing else "workspace model created; legacy row preserved")
+        if hide_legacy_model(model_id, backend_id):
+            request(base, "/api/models?refresh=true", token)
+        _log("workspace model already configured" if unchanged else
+             "workspace model updated" if existing else "workspace model created; legacy row preserved")
         return 0
     except Exception as error:
         detail = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__

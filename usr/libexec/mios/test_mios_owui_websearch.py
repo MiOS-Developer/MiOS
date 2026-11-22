@@ -159,9 +159,9 @@ class ModelBootstrapTests(unittest.TestCase):
             'access_grants': [{'principal_id': 'owner'}], 'is_active': True}
         self.models = {'MiOS AI': copy.deepcopy(self.legacy)}
         with sqlite3.connect(self.db) as conn:
-            conn.execute('CREATE TABLE model(id TEXT PRIMARY KEY,meta TEXT,params TEXT,user_id TEXT,updated_at INT)')
-            conn.execute('INSERT INTO model VALUES(?,?,?,?,?)',
-                ('MiOS AI', json.dumps(self.legacy['meta']), json.dumps(self.legacy['params']), 'owner', 123))
+            conn.execute('''CREATE TABLE model(id TEXT PRIMARY KEY,meta TEXT,params TEXT,
+                user_id TEXT,updated_at INT,base_model_id TEXT,is_active INT)''')
+        self.persist_model(self.legacy)
         self.calls = []
         self.fail_path = None
         self.ignore_update = False
@@ -176,6 +176,18 @@ class ModelBootstrapTests(unittest.TestCase):
         patch.dict(sys.modules, {'mios_credentials': credentials,
             'mios_toml': types.SimpleNamespace(resolved_export=self.exports.__getitem__)}).start()
         patch.object(self.module.urllib.request, 'urlopen', self.urlopen).start()
+
+    def persist_model(self, model):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute('''INSERT INTO model VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                meta=excluded.meta,params=excluded.params,base_model_id=excluded.base_model_id,
+                is_active=excluded.is_active''', (model['id'], json.dumps(model['meta']),
+                json.dumps(model['params']), 'owner', 123, model.get('base_model_id'), model['is_active']))
+
+    def legacy_hidden(self):
+        with sqlite3.connect(self.db) as conn:
+            row = conn.execute('SELECT meta FROM model WHERE id=?', ('MiOS AI',)).fetchone()
+        return json.loads(row[0]).get('hidden', False)
 
     def urlopen(self, request, timeout):
         self.assertEqual(timeout, 20)
@@ -200,7 +212,12 @@ class ModelBootstrapTests(unittest.TestCase):
                 self.assertNotRegex(payload['id'], r'\s')
                 if not self.ignore_update:
                     self.models[payload['id']] = copy.deepcopy(payload)
+                    self.persist_model(payload)
                 result = payload
+            elif path == '/api/models':
+                self.assertEqual(parsed.query, 'refresh=true')
+                self.assertTrue(self.legacy_hidden())
+                result = {'data': list(self.models.values())}
             else:
                 self.assertEqual(path, '/api/v1/images/config')
                 result = {'ENABLE_IMAGE_GENERATION': self.images_enabled}
@@ -224,12 +241,15 @@ class ModelBootstrapTests(unittest.TestCase):
         self.assertEqual(model['meta']['toolIds'], ['custom-tool'])
         self.assertEqual(model['meta']['defaultFeatureIds'], ['custom-feature'])
         self.assertFalse(model['meta']['capabilities']['image_generation'])
+        self.assertIs(model['meta']['hidden'], False)
         self.assertEqual(self.models['MiOS AI'], self.legacy)
         with sqlite3.connect(self.db) as conn:
-            meta, params, owner, stamp = conn.execute('SELECT meta,params,user_id,updated_at FROM model').fetchone()
+            meta, params, owner, stamp = conn.execute(
+                'SELECT meta,params,user_id,updated_at FROM model WHERE id=?', ('MiOS AI',)).fetchone()
         expected = copy.deepcopy(self.legacy['meta'])
         expected['capabilities']['image_generation'] = False
         expected['defaultFeatureIds'] = ['custom-feature']
+        expected['hidden'] = True
         self.assertEqual(json.loads(meta), expected)
         self.assertEqual((json.loads(params), owner, stamp), (self.legacy['params'], 'owner', 123))
 
@@ -269,6 +289,64 @@ class ModelBootstrapTests(unittest.TestCase):
     def test_unpersisted_create_is_not_success(self):
         self.ignore_update = True
         self.assertEqual(self.run_helper(), 1)
+        self.assertFalse(self.legacy_hidden())
+
+    def test_hidden_legacy_does_not_hide_new_wrapper(self):
+        self.models['MiOS AI']['meta']['hidden'] = True
+        self.persist_model(self.models['MiOS AI'])
+        self.assertEqual(self.run_helper(), 0)
+        self.assertIs(self.models['mios-ai']['meta']['hidden'], False)
+        self.assertTrue(self.legacy_hidden())
+
+    def test_existing_hidden_wrapper_becomes_visible_before_legacy_is_hidden(self):
+        wrapper = copy.deepcopy(self.legacy)
+        wrapper.update(id='mios-ai', base_model_id='MiOS AI')
+        wrapper['meta']['hidden'] = True
+        self.models['mios-ai'] = wrapper
+        self.persist_model(wrapper)
+        self.assertEqual(self.run_helper(), 0)
+        self.assertIs(self.models['mios-ai']['meta']['hidden'], False)
+        self.assertTrue(self.legacy_hidden())
+
+    def test_rejected_create_keeps_legacy_visible(self):
+        self.fail_path = '/api/v1/models/create'
+        self.assertEqual(self.run_helper(), 1)
+        self.assertFalse(self.legacy_hidden())
+        self.assertNotIn('mios-ai', self.models)
+
+    def test_inactive_legacy_preserves_disabled_states_and_visibility(self):
+        self.models['MiOS AI']['is_active'] = False
+        self.persist_model(self.models['MiOS AI'])
+        self.assertEqual(self.run_helper(), 0)
+        self.assertFalse(self.models['mios-ai']['is_active'])
+        self.assertFalse(self.models['MiOS AI']['is_active'])
+        self.assertFalse(self.legacy_hidden())
+
+    def test_inactive_or_different_base_wrapper_does_not_hide_legacy(self):
+        for active, base in ((False, 'MiOS AI'), (True, 'custom-backend')):
+            with self.subTest(active=active, base=base):
+                wrapper = copy.deepcopy(self.legacy)
+                wrapper.update(id='mios-ai', base_model_id=base, is_active=active)
+                self.models['mios-ai'] = wrapper
+                self.persist_model(wrapper)
+                self.assertEqual(self.run_helper(), 0)
+                self.assertEqual(self.models['mios-ai']['is_active'], active)
+                self.assertEqual(self.models['mios-ai']['base_model_id'], base)
+                self.assertIs(self.models['mios-ai']['meta']['hidden'], False)
+                self.assertFalse(self.legacy_hidden())
+
+    def test_disabling_wrapper_after_api_verification_keeps_legacy_visible(self):
+        hide = self.module.hide_legacy_model
+
+        def disable_then_hide(model_id, backend_id):
+            self.assertIs(self.models[model_id]['meta']['hidden'], False)
+            with sqlite3.connect(self.db) as conn:
+                conn.execute('UPDATE model SET is_active=0 WHERE id=?', (model_id,))
+            return hide(model_id, backend_id)
+
+        with patch.object(self.module, 'hide_legacy_model', disable_then_hide):
+            self.assertEqual(self.run_helper(), 0)
+        self.assertFalse(self.legacy_hidden())
 
 
 class NativeAssetAttachmentTests(unittest.TestCase):
