@@ -743,7 +743,20 @@ async def chat_completions_logic(request: Request) -> Any:
 
     # Explicit tool-free API requests do not enter the agent routing graph or
     # consume pending desktop approvals. The ingress middleware remains in force.
-    if str(body.get("tool_choice") or "").strip().lower() == "none":
+    _last_raw_user = ""
+    for _m in reversed(messages):
+        if isinstance(_m, dict) and _m.get("role") == "user":
+            _c = _m.get("content")
+            if isinstance(_c, str):
+                _last_raw_user = _c
+            break
+    from mios_owui import is_owui_task_prompt as _is_owui_task_prompt
+    _is_utility_task = (
+        not _has_client_tools(body)
+        and bool(_last_raw_user)
+        and _is_owui_task_prompt(_last_raw_user)
+    )
+    if str(body.get("tool_choice") or "").strip().lower() == "none" or _is_utility_task:
         if _INGRESS_KEY:
             authorization = request.headers.get("authorization") or ""
             credential = authorization.removeprefix("Bearer ").strip()
@@ -753,6 +766,10 @@ async def chat_completions_logic(request: Request) -> Any:
                     "message": "unauthorized", "type": "invalid_request_error"}})
         _record_active.set(False)
         _replay_active.set(False)
+        if _is_utility_task:
+            log.info("OWUI background utility task detected -> direct plain inference")
+            body = dict(body)
+            body.setdefault("chat_template_kwargs", {"enable_thinking": False})
         return await _plain_chat_complete(body)
 
     gateway_cfg = _toml_section("gateway") or {}
@@ -1069,7 +1086,17 @@ async def chat_completions_logic(request: Request) -> Any:
     _routed_domain_var.set(await _route_domain(last_user_text))
     if _client_tools_turn:
         _ct_user = last_user_text
-        if not _incoming_turn and _ct_user and _routed_domain_var.get(None) == "web":
+        _ct_names = {
+            ((t.get("function") or {}).get("name") or t.get("name"))
+            for t in (body.get("tools") or []) if isinstance(t, dict)
+        }
+        # Skip redundant server-side web/file prefetch when the caller already
+        # supplies native web_search / file-search tools (e.g., Open WebUI or
+        # Hermes), so the caller's tool loop executes visibly without a 30s
+        # pre-turn stall or trailing system-message citation interference.
+        if (not _incoming_turn and _ct_user
+                and _routed_domain_var.get(None) == "web"
+                and "web_search" not in _ct_names):
             try:
                 _refined = await refine_intent(_ct_user)
                 if not _refined or _refined.get("intent") != "chat":
@@ -1088,7 +1115,8 @@ async def chat_completions_logic(request: Request) -> Any:
                                  "(prefetched deep web_research, anti-fabrication)")
             except Exception as _e:  # noqa: BLE001 -- degrade-open
                 log.debug("client-tools web prefetch skipped: %s", _e)
-        if _ct_user and _routed_domain_var.get(None) == "files":
+        if (_ct_user and _routed_domain_var.get(None) == "files"
+                and not _ct_names.intersection({"everything_search", "fs_search"})):
             _mfn = (re.search(r"['\"]([^'\"]+\.[A-Za-z0-9]{1,8})['\"]", _ct_user)
                     or re.search(r"\b([\w.+-]+\.[A-Za-z0-9]{1,8})\b", _ct_user))
             _fn = _mfn.group(1).strip() if _mfn else None

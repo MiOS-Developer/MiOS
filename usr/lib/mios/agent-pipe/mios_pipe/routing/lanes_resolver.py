@@ -200,6 +200,20 @@ async def _pick_tool_backend() -> tuple:
     return _TOOL_BACKEND, _TOOL_BACKEND_MODEL
 
 
+async def _pick_tool_backend_alternative(attempted):
+    """One ready alternative from native routing policy, never a literal node.
+
+    The resolver's probe retains GPU-arbiter and served-model checks. Fresh
+    readiness here is bounded to recovery after an actual inference failure.
+    """
+    try:
+        lane = await _lane_resolver().pick_alternative("tool", attempted)
+        return lane.as_tuple() if lane is not None else None
+    except Exception as exc:
+        log.warning("tool backend alternative selection failed: %s", type(exc).__name__)
+        return None
+
+
 async def _pick_inference_backend(endpoint: str, model: str, *,
                                   endpoint_env=(), model_env=(),
                                   explicit_model: bool = False) -> tuple:

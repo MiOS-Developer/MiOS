@@ -360,9 +360,9 @@ if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 
             exit 0
         else
             _windows_rc=$?
-            if [ "$_windows_rc" -eq 69 ]; then
+            if [ "$_windows_rc" -ne 1 ]; then
                 [ -n "$_windows_output" ] && printf '%s\n' "$_windows_output"
-                echo "Mios-launch: selected Windows target failed; refusing alternate application resolution" >&2
+                echo "Mios-launch: Windows launch outcome is not confirmed; refusing alternate application resolution" >&2
                 exit "$_windows_rc"
             fi
         fi

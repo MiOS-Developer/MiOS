@@ -71,12 +71,12 @@ class LaneResolver:
         self._health: dict = {}          # id -> (ts, ok)
         self._cooldown_until: dict = {}   # id -> ts
 
-    async def _is_up(self, lane: Lane) -> bool:
+    async def _is_up(self, lane: Lane, *, refresh: bool = False) -> bool:
         now = self._clock()
-        if now < self._cooldown_until.get(lane.id, 0.0):
+        if not refresh and now < self._cooldown_until.get(lane.id, 0.0):
             return False                  # parked -> skip the probe, treat as down
         cached = self._health.get(lane.id)
-        if cached is not None and (now - cached[0]) < self._ttl:
+        if not refresh and cached is not None and (now - cached[0]) < self._ttl:
             return cached[1]
         try:
             ok = bool(await self._probe(lane.url))
@@ -103,6 +103,31 @@ class LaneResolver:
             if await self._is_up(lane):
                 return lane
         return last                       # terminal floor (e.g. light) or None
+
+    async def pick_alternative(self, role: str, attempted):
+        """Freshly probe untried destinations in the configured chain after a POST
+        failed. A previously warming lane may now be ready. Never return a known
+        failed floor or probe aliases of an attempted destination again.
+        """
+        excluded = {(url.rstrip("/"), model) for url, model in attempted}
+        for lane in self._lanes.values():
+            if (lane.url.rstrip("/"), lane.model) in excluded:
+                self.mark_down(lane.id)
+        seen = set(excluded)
+        chain = self._chains.get(role) or self._chains.get("heavy") or []
+        for lid in chain:
+            lane = self._lanes.get(lid)
+            if lane is None:
+                continue
+            key = (lane.url.rstrip("/"), lane.model)
+            if key in excluded:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            if await self._is_up(lane, refresh=True):
+                return lane
+        return None
 
     def mark_down(self, lane_id: str) -> None:
         """Force a lane onto cooldown (e.g. after a dispatch 404/connect error at a
