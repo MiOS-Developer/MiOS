@@ -77,6 +77,7 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
         payload = (f"CAPTURE_JSON: {line}").encode("utf-8") + b"\n"
     else:
         payload = line.encode("utf-8") + b"\n"
+    timed_out = False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
@@ -90,7 +91,7 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                     break
                 chunks.append(buf)
         except socket.timeout:
-            pass
+            timed_out = True
         finally:
             s.close()
     except OSError as e:
@@ -98,11 +99,21 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                 "stdout": "", "stderr": f"broker connect: {e}"}
     raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
     if capture:
+        if timed_out and not raw:
+            return {"success": False, "exit_code": -1,
+                    "stdout": "", "stderr": f"broker timed out after {timeout}s"}
+        if not raw:
+            return {"success": False, "exit_code": -1,
+                    "stdout": "", "stderr": "broker returned empty reply"}
         try:
-            j = json.loads(raw) if raw else {}
+            j = json.loads(raw)
         except (json.JSONDecodeError, ValueError):
-            j = {}
-        if not j:
+            j = None
+        if not isinstance(j, dict) or not j:
+            if timed_out:
+                return {"success": False, "exit_code": -1,
+                        "stdout": raw[:12000],
+                        "stderr": f"broker timed out after {timeout}s with incomplete reply"}
             if raw.startswith("ERROR:"):
                 return {"success": False, "exit_code": -1,
                         "stdout": "", "stderr": raw}
@@ -118,6 +129,9 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
     if raw.startswith("OK"):
         return {"success": True, "exit_code": 0,
                 "stdout": "", "stderr": ""}
+    if timed_out and not raw:
+        return {"success": False, "exit_code": -1,
+                "stdout": "", "stderr": f"broker timed out after {timeout}s"}
     return {"success": False, "exit_code": -1,
             "stdout": "", "stderr": raw or "broker returned no reply"}
 
@@ -677,11 +691,18 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
-        result = _broker_send("mios-pc-control window-list",
+        result = _broker_send("mios-pc-control window-list --json",
                               timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         raw = (result.get("stdout") or "").strip()
         try:
             parsed = json.loads(raw)
+            if isinstance(parsed, dict) and isinstance(parsed.get("windows"), list):
+                return json.dumps({
+                    "success": bool(parsed.get("ok", result["success"])),
+                    "count": parsed.get("count", len(parsed["windows"])),
+                    "windows": parsed["windows"],
+                    "stderr": result.get("stderr", ""),
+                })
             return json.dumps({"success": True, "windows": parsed})
         except (json.JSONDecodeError, ValueError):
             return json.dumps({
@@ -702,7 +723,7 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
-        result = _broker_send("mios-pc-control screen-layout",
+        result = _broker_send("mios-pc-control screen-layout --json",
                               timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
         raw = (result.get("stdout") or "").strip()
         try:
