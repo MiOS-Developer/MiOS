@@ -643,6 +643,237 @@ def _accumulate_usage(target: Optional[dict], resp: Any) -> None:
         target["total_tokens"] = int(target.get("prompt_tokens", 0)) + int(target.get("completion_tokens", 0))
 
 
+_WEB_EVIDENCE_TOOL_NAMES = frozenset({
+    "web_search", "fetch_page", "fetch_url_markdown", "fetch_url_text",
+    "crawl", "web_scrape", "web_extract",
+    "mios_native_web_search", "mios_native_fetch_page",
+    "mios_native_fetch_url_markdown", "mios_native_fetch_url_text",
+})
+_LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
+_SYNTHESIS_GROUNDING_ANCHOR = (
+    "[Tool synthesis rule: Base your final reply strictly on the actual tool outputs "
+    "returned in this turn. Include requested tool results (folder/file names, apps, "
+    "PIDs, titles, versions, URLs) completely and verbatim; never invent titles, dates, "
+    "versions, or facts absent from the returned tool evidence.]"
+)
+
+
+def _current_turn_tool_evidence(messages: list) -> tuple[bool, bool, str]:
+    """Inspect messages after the last user message in `messages`.
+
+    Returns (has_tool_outputs, has_web_outputs, grounding_corpus).
+    """
+    if not isinstance(messages, list):
+        return False, False, ""
+    last_user_idx = -1
+    last_user_text = ""
+    for idx, m in enumerate(messages):
+        if isinstance(m, dict) and m.get("role") == "user":
+            last_user_idx = idx
+            c = m.get("content")
+            if isinstance(c, str):
+                last_user_text = c
+            elif isinstance(c, list):
+                last_user_text = " ".join(
+                    str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+    if last_user_idx < 0:
+        return False, False, ""
+    tail = messages[last_user_idx + 1:]
+    id_to_name: dict[str, str] = {}
+    tool_chunks: list[str] = []
+    has_web = False
+    for m in tail:
+        if not isinstance(m, dict):
+            continue
+        if m.get("role") == "assistant":
+            for tc in (m.get("tool_calls") or []):
+                if isinstance(tc, dict):
+                    tid = str(tc.get("id") or "")
+                    fn_name = str((tc.get("function") or {}).get("name") or "").strip().lower()
+                    if tid and fn_name:
+                        id_to_name[tid] = fn_name
+        elif m.get("role") == "tool":
+            tname = str(m.get("name") or id_to_name.get(str(m.get("tool_call_id") or ""), "")).strip().lower()
+            content = str(m.get("content") or "")
+            if content.strip():
+                tool_chunks.append(content)
+            if (tname in _WEB_EVIDENCE_TOOL_NAMES
+                    or tname.endswith(("web_search", "fetch_page", "fetch_url_markdown", "fetch_url_text"))
+                    or ('"results":' in content and '"url":' in content)):
+                has_web = True
+    if not tool_chunks:
+        return False, False, ""
+    now_dt = datetime.datetime.now().astimezone()
+    date_ctx = (
+        f"{now_dt.strftime('%Y-%m-%d')} {now_dt.strftime('%B %d, %Y')} "
+        f"{now_dt.strftime('%A')} {now_dt.strftime('%Y')}"
+    )
+    corpus = "\n\n".join([date_ctx, last_user_text] + tool_chunks)
+    return True, has_web, corpus
+
+
+def _verity_ground_web_text(answer: str, corpus: str,
+                            *, min_entities: int, ground_min: float) -> tuple[str, bool]:
+    """Structural, Unicode-aware per-section & per-list-item entity grounding
+    for web/search answers (no English wordlists; degrades open on thin signal)."""
+    from mios_pipe.routing.native_loop import _entity_tokens, _norm
+    nc = _norm(corpus)
+    if not nc.strip() or not (answer or "").strip():
+        return answer, False
+
+    def _is_grounded(chunk: str) -> bool:
+        ents = _entity_tokens(chunk)
+        if len(ents) < min_entities:
+            return True
+        hits = 0
+        for e in ents:
+            ne = _norm(e).strip()
+            if ne and ne in nc:
+                hits += 1
+        return (hits / len(ents)) >= ground_min
+
+    sections = re.split(r"(?m)\n\s*\n|^(?=[ \t]*#{1,6}\s)", answer)
+    kept_sections: list[str] = []
+    stripped_any = False
+    for sec in sections:
+        if not sec or not sec.strip():
+            continue
+        lines = sec.splitlines()
+        has_list = any(_LIST_ITEM_RE.match(ln) for ln in lines)
+        if has_list:
+            kept_lines: list[str] = []
+            items_seen = 0
+            items_kept = 0
+            cur_item: list[str] = []
+
+            def _flush_item():
+                nonlocal stripped_any, items_seen, items_kept
+                if not cur_item:
+                    return
+                items_seen += 1
+                item_text = "\n".join(cur_item)
+                if _is_grounded(item_text):
+                    kept_lines.append(item_text)
+                    items_kept += 1
+                else:
+                    stripped_any = True
+                cur_item.clear()
+
+            for ln in lines:
+                if _LIST_ITEM_RE.match(ln):
+                    _flush_item()
+                    cur_item.append(ln)
+                elif cur_item and (ln.startswith("  ") or ln.startswith("\t")):
+                    cur_item.append(ln)
+                else:
+                    _flush_item()
+                    kept_lines.append(ln)
+            _flush_item()
+            if items_seen > 0 and items_kept == 0:
+                continue  # every list item in this block was ungrounded; drop orphan intro/heading
+            block = "\n".join(kept_lines).strip()
+            if block:
+                kept_sections.append(block)
+        else:
+            if _is_grounded(sec):
+                kept_sections.append(sec.strip())
+            else:
+                stripped_any = True
+
+    if not stripped_any:
+        return answer, False
+    rebuilt = "\n\n".join(kept_sections).strip()
+    return rebuilt, True
+
+
+async def _apply_client_tools_verity(msg: dict, messages: list, base_req: dict,
+                                     usage_out: Optional[dict] = None) -> dict:
+    """Apply MiOS Verity anti-fabrication guards on final client-tools prose when
+    this turn contains tool outputs (degrade-open, SSOT env-controlled)."""
+    if not isinstance(msg, dict) or msg.get("tool_calls"):
+        return msg
+    content = str(msg.get("content") or "").strip()
+    if not content:
+        return msg
+    enabled = os.environ.get("MIOS_VERITY_ANTIFAB_ENABLE", "true").strip().lower() not in {
+        "false", "0", "no", "off"
+    }
+    if not enabled:
+        return msg
+    has_tools, has_web, corpus = _current_turn_tool_evidence(messages)
+    if not has_tools:
+        return msg
+
+    try:
+        from mios_pipe.routing.native_loop import (
+            _guard_fabricated_execution, _antifab_min_entities, _antifab_ground_min,
+        )
+        content = _guard_fabricated_execution(
+            content, surfaced_raw_evidence=False, m2=messages, enable=True)
+    except Exception:  # noqa: BLE001 -- degrade-open
+        pass
+
+    if has_web and corpus.strip():
+        try:
+            from mios_pipe.lifecycle.verity import _strip_ungrounded_figures
+            content = _strip_ungrounded_figures(content, corpus)
+        except Exception:  # noqa: BLE001 -- degrade-open
+            pass
+        try:
+            min_e = _antifab_min_entities()
+            ground_min = _antifab_ground_min()
+            grounded, stripped = _verity_ground_web_text(
+                content, corpus, min_entities=min_e, ground_min=ground_min)
+            if stripped:
+                # If stripping removed all substantive prose, run one bounded grounded recovery pass.
+                substantive = re.sub(r"(?m)^\s*#{1,6}\s+.*$", "", grounded).strip()
+                if len(substantive) < 40:
+                    log.warning("client-tools verity: web answer mostly ungrounded -> bounded grounded recovery")
+                    rec_msgs = list(messages) + [{
+                        "role": "user",
+                        "content": (
+                            "Your previous draft contained unverified claims or titles not present "
+                            "in the fetched tool results. Rewrite the answer using ONLY the exact "
+                            "titles, facts, dates, versions, and URLs that actually appear in the "
+                            "tool outputs above. If the snippets do not list specific items, report "
+                            "the exact source titles and URLs found and state clearly what was not "
+                            "detailed in the retrieved snippets. Do not invent any items."
+                        ),
+                    }]
+                    rec_req = dict(base_req)
+                    for k in ("tools", "tool_choice", "parallel_tool_calls"):
+                        rec_req.pop(k, None)
+                    rec_req["temperature"] = 0.0
+                    rec_req["messages"] = rec_msgs
+                    try:
+                        rec_resp = await _client_tools_backend(rec_req)
+                        _accumulate_usage(usage_out, rec_resp)
+                        rec_msg = ((rec_resp.get("choices") or [{}])[0] or {}).get("message") or {}
+                        rec_text = str(rec_msg.get("content") or "").strip()
+                        if rec_text and not rec_msg.get("tool_calls"):
+                            rec_grounded, _ = _verity_ground_web_text(
+                                rec_text, corpus, min_entities=min_e, ground_min=ground_min)
+                            content = rec_grounded or rec_text
+                        elif grounded:
+                            content = grounded
+                    except Exception as exc:  # noqa: BLE001 -- degrade-open
+                        log.warning("client-tools verity recovery failed: %s", type(exc).__name__)
+                        if grounded:
+                            content = grounded
+                else:
+                    log.warning("client-tools verity: stripped ungrounded web claim(s)/item(s)")
+                    content = (
+                        grounded.rstrip()
+                        + "\n\n*Note: unverified details absent from the fetched web sources were omitted.*"
+                    )
+        except Exception:  # noqa: BLE001 -- degrade-open
+            pass
+
+    if content == str(msg.get("content") or "").strip():
+        return msg
+    return {**msg, "content": content}
+
+
 async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                              max_iters: int = 6,
                              usage_out: Optional[dict] = None) -> dict:
@@ -652,6 +883,12 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     supplied that tool. Mixed batches return before any host-side execution.
     """
     messages = _client_tools_inject_identity(list(body.get("messages") or []))
+    _has_turn_tools, _, _ = _current_turn_tool_evidence(messages)
+    if _has_turn_tools and messages and messages[0].get("role") in ("system", "developer"):
+        messages[0] = {
+            **messages[0],
+            "content": str(messages[0].get("content") or "") + "\n\n" + _SYNTHESIS_GROUNDING_ANCHOR,
+        }
     _intent = ""
     for _m in reversed(body.get("messages") or []):
         if isinstance(_m, dict) and _m.get("role") == "user":
@@ -721,7 +958,7 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
         tcs = msg.get("tool_calls") or []
         if not tcs:
             if str(msg.get("content") or "").strip():
-                return msg
+                return await _apply_client_tools_verity(msg, messages, base_req, usage_out=usage_out)
             break
         # Catalog membership alone is not authorization: an unadvertised alias
         # must not turn a caller-owned tool into a host action.
@@ -767,7 +1004,7 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     _accumulate_usage(usage_out, response)
     message = ((response.get("choices") or [{}])[0] or {}).get("message") or {}
     if str(message.get("content") or "").strip() and not message.get("tool_calls"):
-        return message
+        return await _apply_client_tools_verity(message, messages, base_req, usage_out=usage_out)
     raise _ClientToolsBackendError("The tool backend could not summarize the execution results")
 
 def _client_tools_wrap(msg: dict, chat_id: str, model: str,

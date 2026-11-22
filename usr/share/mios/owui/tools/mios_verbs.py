@@ -239,9 +239,13 @@ class Tools:
         self.valves = self.Valves()
 
     async def launch_app(self, name: str, __user__: Optional[dict] = None) -> str:
-        """Launch a MiOS-registered app by short name. Resolves through
-        the canonical mios-launch chain (internal-service alias ->
-        URL/URI literal -> Windows GUI shortname -> Windows games
+        """Launch a MiOS-registered app by short name (SIDE-EFFECT WRITE
+        action -- actually starts the application). NEVER call this just
+        to check whether an app is installed; use read-only `mios_apps`
+        or `mios_find` for installation checks.
+
+        Resolves through the canonical mios-launch chain (internal-service
+        alias -> URL/URI literal -> Windows GUI shortname -> Windows games
         inventory -> MiOS shim -> Linux GUI -> plain CLI). Steam, Epic,
         GOG, Xbox, Battle.net games all dispatch via the Windows
         protocol handler.
@@ -380,8 +384,10 @@ class Tools:
             parsed = json.loads(out)
             if isinstance(parsed, dict) and parsed.get("results"):
                 parsed["grounding_rule"] = (
-                    "Report ONLY titles, facts, dates, and URLs actually present in results[] above. "
-                    "Do NOT invent or pad extra items from training memory."
+                    "Report ONLY titles, facts, dates, versions, and URLs actually present in results[] above. "
+                    "If snippets are truncated or mention a list/compilation without listing specific items, "
+                    "call fetch_page(url) on the top article URL to read the actual page before answering. "
+                    "NEVER invent or pad extra titles or facts from training memory."
                 )
             return json.dumps(parsed)
         except Exception:
@@ -390,6 +396,89 @@ class Tools:
                 "raw": out[:2000],
                 "stderr": result.get("stderr", ""),
             })
+
+    async def fetch_page(
+        self,
+        url: str,
+        max_chars: int = 4000,
+        __user__: Optional[dict] = None,
+    ) -> str:
+        """Fetch and extract the actual readable content of ONE web page URL
+        (fast HTML extraction with automatic Crawl4AI Chrome-CDP / Camoufox
+        fallback for JS-rendered pages).
+
+        USE THIS right after `web_search` whenever a search snippet is
+        truncated, refers to a list/article/release notes without showing the
+        actual items or details, or when you need to verify exact facts,
+        versions, release dates, or specs directly from the source page.
+
+        :param url: Concrete http:// or https:// URL to fetch and read.
+        :param max_chars: Maximum characters of extracted text/markdown to
+            return (default 4000, capped at 12000).
+        :return: JSON {success, url, title, published_date, engine, content,
+            grounding_rule, stderr}.
+        """
+        if not self.valves.ENABLED:
+            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+        clean_url = (url or "").strip()
+        if not clean_url.lower().startswith(("http://", "https://")):
+            return json.dumps({
+                "success": False,
+                "url": clean_url,
+                "stderr": "fetch_page requires an absolute http:// or https:// URL (call web_search first to find URLs).",
+            })
+        cap = max(500, min(12000, int(max_chars or 4000)))
+        ext_cmd = f"mios-web-extract -n {cap} {shlex.quote(clean_url)}"
+        ext_res = _broker_send(ext_cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
+        title = ""
+        published_date = ""
+        content = ""
+        engine = "web_extract"
+        try:
+            ext_json = json.loads((ext_res.get("stdout") or "").strip())
+            if isinstance(ext_json, dict) and ext_json.get("success"):
+                title = str(ext_json.get("title") or "").strip()
+                published_date = str(ext_json.get("published_date") or "").strip()
+                content = str(ext_json.get("article_text") or ext_json.get("content") or "").strip()
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+        if len(content) < 250:
+            crawl_cmd = (
+                f"mios-crawl --json --max-chars {cap} --timeout 25 {shlex.quote(clean_url)}"
+            )
+            crawl_res = _broker_send(crawl_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
+            try:
+                crawl_json = json.loads((crawl_res.get("stdout") or "").strip())
+                if isinstance(crawl_json, dict) and crawl_json.get("success"):
+                    c_md = str(crawl_json.get("markdown") or "").strip()
+                    if len(c_md) > len(content):
+                        content = c_md
+                        title = str(crawl_json.get("title") or title).strip()
+                        engine = str(crawl_json.get("engine") or "crawl4ai")
+            except (json.JSONDecodeError, ValueError):
+                pass
+
+        if not content:
+            return json.dumps({
+                "success": False,
+                "url": clean_url,
+                "engine": engine,
+                "stderr": (ext_res.get("stderr") or "Page returned no extractable content.")[:400],
+            })
+        return json.dumps({
+            "success": True,
+            "url": clean_url,
+            "title": title,
+            "published_date": published_date,
+            "engine": engine,
+            "chars": len(content[:cap]),
+            "content": content[:cap],
+            "grounding_rule": (
+                "Summarize ONLY facts, titles, dates, and versions actually present in content above. "
+                "Do NOT invent or pad details from training memory."
+            ),
+        })
 
     async def mios_apps(
         self,

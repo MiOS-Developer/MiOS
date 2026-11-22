@@ -50,10 +50,16 @@ _emit_json_error() {
         "$(printf '%s' "$reason" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
 }
 
-WINGET="$(_find_winget)" || {
-    _emit_json_error "${1:-help}" "winget.exe not found on this host"
-    exit 1
-}
+WINGET="$(_find_winget || true)"
+_WINGET_VIA_INTEROP=0
+if [[ -z "$WINGET" ]]; then
+    if command -v mios-windows >/dev/null 2>&1 || [[ -x /usr/libexec/mios/mios-windows ]]; then
+        _WINGET_VIA_INTEROP=1
+    else
+        _emit_json_error "${1:-help}" "winget.exe not found on this host"
+        exit 1
+    fi
+fi
 
 if [[ "$#" -lt 1 ]] || [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]] \
         || [[ "$1" == "help" ]]; then
@@ -69,7 +75,14 @@ _run_winget() {
     err_file="$(mktemp -t mios-wg-err-XXXXXX)"
     trap 'rm -f "$out_file" "$err_file"' RETURN
     local rc=0
-    "$WINGET" "$@" >"$out_file" 2>"$err_file" || rc=$?
+    if [[ "$_WINGET_VIA_INTEROP" -eq 1 ]]; then
+        local _mw _cmdline
+        _mw="$(command -v mios-windows 2>/dev/null || echo /usr/libexec/mios/mios-windows)"
+        _cmdline="$(python3 -c 'import subprocess,sys; print(subprocess.list2cmdline(["winget", *sys.argv[1:]]))' "$@")"
+        "$_mw" cmd "$_cmdline" >"$out_file" 2>"$err_file" || rc=$?
+    else
+        "$WINGET" "$@" >"$out_file" 2>"$err_file" || rc=$?
+    fi
     sed -i 's/\r$//' "$out_file" "$err_file" 2>/dev/null || true
     for f in "$out_file" "$err_file"; do
         size="$(wc -c <"$f")"

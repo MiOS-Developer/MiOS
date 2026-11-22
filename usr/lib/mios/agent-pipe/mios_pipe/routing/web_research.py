@@ -303,11 +303,33 @@ def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
     import socket
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.1)
+            s.settimeout(0.2)
             s.connect((host, port))
             return True
     except Exception:
         return False
+
+
+def _resolve_webtool_hostport(url_env: str, port_env: str, toml_key: str) -> tuple[str, int]:
+    """Resolve a local webtool's (host, port) from SSOT env or mios.toml [ports]."""
+    from urllib.parse import urlsplit
+    raw_url = os.environ.get(url_env, "").strip()
+    if raw_url:
+        parsed = urlsplit(raw_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return host, port
+    raw_port = os.environ.get(port_env, "").strip()
+    if raw_port.isdigit():
+        return "127.0.0.1", int(raw_port)
+    try:
+        ports = _toml_section("ports")
+        val = ports.get(toml_key) if isinstance(ports, dict) else None
+        if isinstance(val, int) and val > 0:
+            return "127.0.0.1", val
+    except Exception:
+        pass
+    return "", 0
 
 async def _web_research_enrich(query: str, refined: Optional[dict],
                                emit=None, quick: bool = False) -> str:
@@ -369,7 +391,9 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
             return ""
 
     async def _crawl(url: str) -> tuple:
-        if not _is_port_open(11235):
+        c_host, c_port = _resolve_webtool_hostport(
+            "MIOS_CRAWL_SERVICE_URL", "MIOS_PORTS_CRAWL4AI", "crawl4ai")
+        if not c_port or not _is_port_open(c_port, c_host):
             return "", []
         try:
             p = await asyncio.create_subprocess_exec(
@@ -388,7 +412,9 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
             return "", []
 
     async def _firecrawl(url: str) -> tuple:
-        if not _is_port_open(3002):
+        f_host, f_port = _resolve_webtool_hostport(
+            "MIOS_FIRECRAWL_URL", "MIOS_PORTS_FIRECRAWL", "firecrawl")
+        if not f_port or not _is_port_open(f_port, f_host):
             return "", []
         try:
             p = await asyncio.create_subprocess_exec(

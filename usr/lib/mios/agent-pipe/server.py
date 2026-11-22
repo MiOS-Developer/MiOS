@@ -4638,6 +4638,11 @@ sys.modules["mios_clusterhealth"].configure(
     DB_URL=DB_URL,
 )
 app.include_router(clusterhealth_router)
+try:
+    from mios_pipe.routing.audio import audio_router as _audio_router  # noqa: E402
+    app.include_router(_audio_router)
+except Exception as _audio_err:  # noqa: BLE001 -- degrade-open if multipart/audio unavailable
+    log.warning("local audio router unavailable: %s", _audio_err)
 globals()["cluster_health_logic"] = sys.modules["mios_clusterhealth"].cluster_health_logic
 globals()["scheduler_state_logic"] = sys.modules["mios_clusterhealth"].scheduler_state_logic
 globals()["health_logic"] = sys.modules["mios_clusterhealth"].health_logic
@@ -4650,7 +4655,8 @@ async def _psi_cluster_health_logic() -> JSONResponse:
         mon = get_psi_monitor()
         body = json.loads(bytes(resp.body).decode("utf-8"))
         body["psi"] = mon.get_metrics_dict()
-        return JSONResponse(status_code=resp.status_code, content=body, headers=dict(resp.headers))
+        clean_hdrs = {k: v for k, v in dict(resp.headers).items() if k.lower() != "content-length"}
+        return JSONResponse(status_code=resp.status_code, content=body, headers=clean_hdrs)
     except Exception:
         return resp
 

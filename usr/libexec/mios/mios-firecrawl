@@ -29,16 +29,57 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
-FIRECRAWL_URL = os.environ.get(
-    "MIOS_FIRECRAWL_URL", "http://127.0.0.1:3002").rstrip("/")
+_LIB = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+
+
+def _ssot_port(env_key: str, toml_key: str) -> int | None:
+    raw = os.environ.get(env_key, "").strip()
+    if raw.isdigit():
+        return int(raw)
+    try:
+        if _LIB not in sys.path:
+            sys.path.insert(0, _LIB)
+        import mios_toml
+        ports = mios_toml.section(mios_toml.load_merged(), "ports")
+        val = ports.get(toml_key)
+        if isinstance(val, int) and val > 0:
+            return val
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_service_url(url_env: str, port_env: str, toml_key: str) -> str:
+    override = os.environ.get(url_env, "").strip()
+    if override:
+        return override.rstrip("/")
+    port = _ssot_port(port_env, toml_key)
+    if port:
+        return f"http://127.0.0.1:{port}"
+    return ""
+
+
+def _url_host_port(url: str) -> tuple[str, int]:
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    return host, port
+
+
+FIRECRAWL_URL = _resolve_service_url(
+    "MIOS_FIRECRAWL_URL", "MIOS_PORTS_FIRECRAWL", "firecrawl")
+CRAWL_URL = _resolve_service_url(
+    "MIOS_CRAWL_SERVICE_URL", "MIOS_PORTS_CRAWL4AI", "crawl4ai")
 
 
 def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.1)
+            s.settimeout(0.2)
             s.connect((host, port))
             return True
     except Exception:
@@ -49,8 +90,11 @@ def scrape(url: str, max_chars: int, timeout: float) -> dict:
     """POST /v1/scrape -> clean markdown of the page. Firecrawl renders the
     page (JS) server-side and strips chrome/nav, so the markdown is article
     text ready to ground on."""
-    if not _is_port_open(3002):
-        raise ConnectionError("Firecrawl (3002) port is closed")
+    if not FIRECRAWL_URL:
+        raise ConnectionError("Firecrawl endpoint is not configured in SSOT")
+    host, port = _url_host_port(FIRECRAWL_URL)
+    if not _is_port_open(port, host):
+        raise ConnectionError(f"Firecrawl ({host}:{port}) port is closed")
 
     payload = {
         "url": url,
@@ -113,7 +157,10 @@ def scrape(url: str, max_chars: int, timeout: float) -> dict:
 
 def _fallback_crawl(url: str, max_chars: int) -> dict:
     """Fall back to mios-crawl (crawl4ai). Returns {} on failure."""
-    if not _is_port_open(11235):
+    if not CRAWL_URL:
+        return {}
+    host, port = _url_host_port(CRAWL_URL)
+    if not _is_port_open(port, host):
         return {}
     n = str(max_chars if max_chars and max_chars > 0 else 20000)
     try:
@@ -121,7 +168,7 @@ def _fallback_crawl(url: str, max_chars: int) -> dict:
                            capture_output=True, text=True, timeout=60)
         if p.returncode == 0 and p.stdout.strip():
             j = json.loads(p.stdout)
-            if j.get("success"):
+            if j.get("success") and str(j.get("markdown") or "").strip():
                 return j
     except Exception:
         pass
@@ -168,7 +215,9 @@ def main() -> int:
         return 64
     try:
         out = scrape(url, max(0, a.max_chars), a.timeout)
-    except Exception as e:  # offline / firecrawl down -> cascade fallback
+        if not out.get("success") or not str(out.get("markdown") or "").strip():
+            raise RuntimeError("firecrawl returned empty markdown")
+    except Exception as e:  # offline / firecrawl down or empty -> cascade fallback
         fb_crawl = _fallback_crawl(url, a.max_chars)
         if fb_crawl:
             out = fb_crawl
