@@ -1,0 +1,15 @@
+{
+  "id": "mios-open-terminal",
+  "name": "MiOS Terminal",
+  "enabled": true,
+  "url": "http://127.0.0.1:8330",
+  "path": "/openapi.json",
+  "key": "<load dedicated secret privately at apply time>",
+  "auth_type": "bearer",
+  "forward_cookies": false,
+  "config": {
+    "enable": true,
+    "access_grants": []
+  },
+  "server_type": "terminal"
+}

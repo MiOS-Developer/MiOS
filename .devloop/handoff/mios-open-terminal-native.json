@@ -1,0 +1,108 @@
+{
+  "base_commit": "4ea4fe1ee0db5b886270f51c4c7eddfbd2d48bc9",
+  "scope": "reviewed host integration; general image native catalog integration remains pending",
+  "source_manifest": {
+    "etc/mios/mios.d/58-open-terminal.toml": {
+      "sha256": "8ad3360ed235fc73a773523f9d6b1de14926d3c029be4ec6b56b593379952da2",
+      "bytes": 2986
+    },
+    "etc/systemd/system/mios-open-terminal.service": {
+      "sha256": "24396e45bd36f302c3c344d94c871301a3d81142f78afc339615cc5636695b51",
+      "bytes": 2424
+    },
+    "tools/native/mios-open-terminal-shell.rs": {
+      "sha256": "0e6f22263c2a0afcbfbf3746dac277d08b5327dacd7c1cc774f6248956afae5f",
+      "bytes": 921
+    },
+    "tools/native/mios-open-terminal-shell-config.rs": {
+      "sha256": "da9e1a811fa847cfbb090a819f96010f3dc22f812101a7ba5e3e6a96c7aa54e6",
+      "bytes": 382
+    },
+    "usr/share/mios/open-terminal/requirements-pinned.txt": {
+      "sha256": "40743c1017176486783a5ce081c4f0dd444b44ae0bb1917226ef6e8d802f8309",
+      "bytes": 836
+    },
+    "usr/share/mios/open-terminal/requirements-artifacts.lock": {
+      "sha256": "892631ce145ce9c742c07261ed9dd8dd7b94b492e1864a60e0d1ac43b04960be",
+      "bytes": 11461
+    },
+    "usr/share/mios/open-terminal/build-tools.json": {
+      "sha256": "0a28a371328e8cc6699508f2e67ed4d0721761e831004f029247a88d62aa825f",
+      "bytes": 735
+    },
+    "usr/share/mios/open-terminal/connection.template.json": {
+      "sha256": "f376ba3e65ba250d1aa866c4c1d31b146fa6bf363c8d04f940d2c6509b7730d1",
+      "bytes": 345
+    },
+    "usr/share/doc/mios/open-terminal.md": {
+      "sha256": "9fc0d6b655dfe533809ecae9104bda8c7f36ad3f1c8067e70bc16362630e508a",
+      "bytes": 7696
+    }
+  },
+  "source_matches_deployed_proofs": true,
+  "static_validation": {
+    "toml_parse": true,
+    "json_parse": true,
+    "controller_ast": true
+  },
+  "native_build": {
+    "complete": true,
+    "compiler_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "compiler_sha256": "5073422953727c9427a76b7fce03aa9404da46315e5a1e4965389512a41e8db0",
+    "binary_sha256": "e3da779b1988eb0fc9dfa39af83c98abd97fb4e1bf188e31bf1ea9499a8fa965",
+    "binary_bytes": 467648,
+    "static_elf_verified": true,
+    "elapsed_s": 1.8542592525482178,
+    "max_child_rss_kib": 102096
+  },
+  "native_projection": {
+    "candidate_sha256": "8ad3360ed235fc73a773523f9d6b1de14926d3c029be4ec6b56b593379952da2",
+    "unit_sha256": "24396e45bd36f302c3c344d94c871301a3d81142f78afc339615cc5636695b51",
+    "systemd_verify_exit": 0,
+    "resolver_binary_sha256": "0a196625afb87b7c9ca035bc92540609162d43fe7cac7a1ffd475474d5e14c91",
+    "unit_gen_binary_sha256": "9865d23792db2eaa9a1876f13324ab2e2cbbb5b80b16492f9d5bda132283766c"
+  },
+  "activation_receipt": "/var/tmp/mios-open-terminal-activation-nr8jr3fg/receipt.json",
+  "activation": {
+    "complete": true,
+    "phase": "active_and_registered",
+    "main_pid": "470451",
+    "admin_terminal_visible": true,
+    "existing_connections_preserved": true,
+    "compute_identity_preserved": {
+      "mios-cpu-node.service": true,
+      "mios-llm-light.service": true,
+      "mios-llm-heavy.service": true
+    }
+  },
+  "real_owui_proxy_receipt": "/var/tmp/mios-open-terminal-owui-proof-of_jw31r/receipt.json",
+  "real_owui_proxy": {
+    "complete": true,
+    "one_visible_admin_terminal": true,
+    "http_invalid_auth_rejected": true,
+    "websocket_invalid_auth_rejected": true,
+    "pty_uid_1000": true,
+    "binary_io": true,
+    "resize_37x101": true,
+    "native_fast_bash_argv": [
+      "/bin/bash",
+      "--noprofile",
+      "--rcfile",
+      "/usr/share/mios/tmux/mios-bashrc",
+      "-i"
+    ],
+    "shell_variable_native_adapter": true,
+    "own_pty_deleted": true,
+    "no_chat_created": true,
+    "settings_unchanged": true,
+    "service_changes": false,
+    "compute_identity_preserved": {
+      "mios-cpu-node.service": true,
+      "mios-llm-light.service": true,
+      "mios-llm-heavy.service": true
+    },
+    "terminal_service_identity_preserved": true
+  },
+  "keys_tokens_and_chat_content_included": false,
+  "new_tests_or_builds_run_by_this_recorder": false
+}
