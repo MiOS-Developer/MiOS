@@ -277,7 +277,11 @@ def _probe_os() -> dict:
                         break
         except OSError:
             pass
-        mw = _resolve_bin("mios-windows", ["/usr/libexec/mios", "/usr/local/bin"])
+        if not info["wsl_distro"]:
+            env_distro = (os.environ.get("WSL_DISTRO_NAME") or "").strip()
+            if env_distro:
+                info["wsl_distro"] = env_distro
+        mw = _resolve_bin("mios-windows", ["/usr/local/sbin", "/usr/libexec/mios", "/usr/local/bin"])
         if mw:
             rc, out, _ = _run([
                 mw, "ps",
