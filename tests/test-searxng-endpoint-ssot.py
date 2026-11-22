@@ -310,17 +310,12 @@ def portal_port(stack: Stack, **extra) -> subprocess.CompletedProcess:
 
 
 def owui_query(stack: Stack, **extra) -> tuple[subprocess.CompletedProcess, str | None]:
-    db = os.path.join(stack.tmp, "webui.db")
-    if os.path.exists(db):
-        os.unlink(db)
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE config (id INTEGER PRIMARY KEY, data TEXT)")
-        conn.execute("INSERT INTO config (id, data) VALUES (1, '{}')")
-    r = run([sys.executable, os.path.join(_LIBEXEC, "mios-owui-apply-websearch")],
-            stack.env(MIOS_OWUI_DB=db, **extra))
-    with sqlite3.connect(db) as conn:
-        data = json.loads(conn.execute("SELECT data FROM config WHERE id = 1").fetchone()[0])
-    url = data.get("rag", {}).get("web", {}).get("search", {}).get("searxng_query_url")
+    # Endpoint projection is independent of OWUI's private database layout.
+    # Authenticated API application has dedicated tests beside the helper.
+    helper = os.path.join(_LIBEXEC, "mios-owui-apply-websearch")
+    code = f"import json,runpy; m=runpy.run_path({helper!r}); print(json.dumps(m['searxng_query_url']()))"
+    r = run_py(code, stack.env(**extra))
+    url = json.loads(r.stdout) if r.returncode == 0 else None
     return r, url
 
 
@@ -1676,7 +1671,7 @@ class TestMissingSettings(Base):
         self.assertFalse(out["success"])
         self.assertIn("MIOS_URLS_SEARXNG does not resolve", out["error"])
 
-    def test_open_webui_applier_leaves_the_db_alone(self):
+    def test_open_webui_applier_rejects_missing_endpoint(self):
         r, url = owui_query(self.s)
         self.assertEqual(1, r.returncode)
         self.assertIn("MIOS_SEARCH_ENDPOINT", r.stderr)

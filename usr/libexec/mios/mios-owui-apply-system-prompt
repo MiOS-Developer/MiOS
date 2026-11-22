@@ -1,159 +1,170 @@
 #!/usr/bin/env python3
-# AI-hint: Python script that synchronizes the Open WebUI database with the MiOS-managed system prompt for the "MiOS-Agent" model, ensuring the agent's persona and capabilities are correctly injected into the UI.
-# AI-related: /usr/share/mios/open-webui/system-prompts/mios-agent.md, mios-agent
-"""mios-owui-apply-system-prompt -- seed the MiOS-Agent model registration in
-Open WebUI with the MiOS-managed system prompt.
+# AI-hint: Creates or updates the native MiOS Open WebUI workspace model through its authenticated API, preserving legacy models, existing chats, and operator-customized prompts.
+# AI-related: mios-owui-apply-knowledge, mios-owui-install-tools, mios-owui-install-computer-use, mios.toml [owui]
+"""Seed the API-valid MiOS workspace model from the canonical FHS prompt.
 
-OWUI stores per-model overrides in its sqlite db at
-/var/lib/mios/open-webui/webui.db, table `model`, column `params` (JSON).
-The `params.system` field is what OWUI prepends to the user's first
-message in every chat that selects this model -- it rides on top of
-Hermes's SOUL.md (the agent's own persona) as belt-and-suspenders
-reinforcement. See /usr/share/mios/open-webui/system-prompts/mios-agent.md
-for the rationale.
-
-Idempotent. Re-seed conditions (mirror SOUL.md re-seed logic):
-  * model row absent: skip with a clear log line
-  * params.system absent OR contains "MiOS-managed" marker AND content
-    differs from source: write source content
-  * params.system has been edited away from the marker: leave alone
-    (operator has taken ownership)
-
-Designed to be safe to run from a Quadlet ExecStartPost, a oneshot
-service, or the operator's shell. Returns 0 on success/no-op.
+The workspace ID comes from [owui].model_id; its display name and the gateway's
+model ID may contain spaces. Legacy IDs and prompts remain intact. When creating
+an API-valid wrapper, copy existing parameters and metadata rather than discarding
+operator configuration. Existing non-MiOS-managed prompts are kept.
 """
+from __future__ import annotations
+
+import copy
+import contextlib
 import json
 import os
+from pathlib import Path
+import re
 import sqlite3
 import sys
-from pathlib import Path
+import urllib.error
+import urllib.parse
+import urllib.request
 
-DB = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
 SRC_CANDIDATES = [
-    Path(os.environ.get("MIOS_OWUI_PROMPT_SRC", "")),
+    Path(os.environ.get("MIOS_OWUI_SYSTEM_PROMPT_SRC", "")),
     Path("/usr/share/mios/open-webui/system-prompts/mios-agent.md"),
     Path(f"{os.environ.get('MIOS_REPO', '')}/usr/share/mios/open-webui/system-prompts/mios-agent.md"),
 ]
-MODEL_ID = os.environ.get("MIOS_OWUI_MODEL_ID", "MiOS AI")
 MARKER = "MiOS-managed"
+DESCRIPTION = "MiOS AI -- the local agentic AI of this MiOS workstation (front-door agent-pipe over local inference lanes + live web)."
 
 
-def _log(msg):
-    print(f"[mios-owui-apply-system-prompt] {msg}", file=sys.stderr)
+def _log(message):
+    print(f"[mios-owui-apply-system-prompt] {message}", file=sys.stderr)
 
 
 def _resolve_source():
-    for p in SRC_CANDIDATES:
-        if p and p.is_file():
-            return p
-    return None
+    return next((path for path in SRC_CANDIDATES if path.is_file()), None)
 
 
-DISPLAY_NAME = os.environ.get("MIOS_OWUI_DISPLAY_NAME", "MiOS AI")
-DESCRIPTION = "MiOS AI -- the local agentic AI of this MiOS workstation (front-door agent-pipe over local inference lanes + live web)."
+def request(base, path, token="", payload=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(base.rstrip("/") + path, headers=headers,
+        data=json.dumps(payload).encode() if payload is not None else None)
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return json.load(response)
 
-DEFAULT_FEATURE_IDS = ["web_search", "image_generation"]
+
+def get_model(base, token, model_id):
+    try:
+        return request(base, "/api/v1/models/model?" + urllib.parse.urlencode({"id": model_id}), token)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        error.close()
+        return None
+
+
+def disable_legacy_images(model_id):
+    """Current model APIs reject spaced IDs; update only unavailable image metadata.
+
+    Tool/knowledge installers already attach to this legacy ID without changing
+    its prompt or history. Use the same local DB, with a compare-and-swap guard.
+    """
+    if re.fullmatch(r"\S+", model_id):
+        return
+    db = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
+    if not db.is_file():
+        raise FileNotFoundError("legacy model database unavailable")
+    with contextlib.closing(sqlite3.connect(str(db), timeout=5)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT meta FROM model WHERE id=?", (model_id,)).fetchone()
+        if not row:
+            return
+        meta = json.loads(row[0]) if row[0] else {}
+        before = copy.deepcopy(meta)
+        meta.setdefault("capabilities", {})["image_generation"] = False
+        if "defaultFeatureIds" in meta:
+            meta["defaultFeatureIds"] = [item for item in meta["defaultFeatureIds"] or []
+                                         if item != "image_generation"]
+        if meta == before:
+            return
+        updated = conn.execute("UPDATE model SET meta=? WHERE id=? AND meta IS ?",
+                               (json.dumps(meta), model_id, row[0]))
+        if updated.rowcount != 1:
+            raise RuntimeError("legacy metadata changed concurrently")
 
 
 def main():
-    src = _resolve_source()
-    if src is None:
-        _log("FATAL: no system-prompt source found in any candidate path")
+    source = _resolve_source()
+    if source is None:
+        _log("canonical system-prompt source unavailable")
         return 2
-    if not DB.exists():
-        _log(f"OWUI db {DB} not present yet -- skipping (re-run after OWUI first start)")
-        return 0
-    src_text = src.read_text(encoding="utf-8")
-
-    import time
-    conn = sqlite3.connect(str(DB))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib/mios"))
     try:
-        row = conn.execute(
-            "SELECT id, name, params, meta FROM model WHERE id = ? LIMIT 1", (MODEL_ID,)
-        ).fetchone()
-        now = int(time.time())
-
-        if row is None:
-            params = {"system": src_text}
-            meta = {
-                "profile_image_url": "/static/favicon.png",
-                "description": DESCRIPTION,
-                "capabilities": {
-                    "file_context": True, "vision": True, "file_upload": True,
-                    "web_search": True, "image_generation": True,
-                    "code_interpreter": True, "terminal": True, "citations": True,
-                    "status_updates": True, "usage": True, "builtin_tools": True
-                },
-                "defaultFeatureIds": list(DEFAULT_FEATURE_IDS),
-                "suggestion_prompts": None, "tags": []
-            }
-            conn.execute(
-                "INSERT INTO model (id, user_id, base_model_id, name, "
-                "meta, params, created_at, updated_at, is_active) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (MODEL_ID, "", None, DISPLAY_NAME,
-                 json.dumps(meta), json.dumps(params), now, now, 1)
-            )
-            conn.commit()
-            _log(f"created MiOS AI model row (id={MODEL_ID!r}, name={DISPLAY_NAME!r}) "
-                 f"with system prompt + capabilities + favicon")
-            return 0
-
-        _id, name, params_json, meta_json = row
-        params = json.loads(params_json) if params_json else {}
-        meta = json.loads(meta_json) if meta_json else {}
-        existing_system = params.get("system", "")
-
-        if existing_system and MARKER not in existing_system:
-            _log(
-                f"model {_id!r}: operator-customised system prompt detected (no '{MARKER}' "
-                "marker) -- leaving the entire row alone"
-            )
-            return 0
-
-        changes = []
-        if name != DISPLAY_NAME:
-            changes.append(f"name {name!r} -> {DISPLAY_NAME!r}")
-        if existing_system != src_text:
-            changes.append(f"system prompt ({len(src_text)} chars; "
-                          f"{'replaced MiOS-managed' if existing_system else 'was empty'})")
-        meta_desc = meta.get("description") if isinstance(meta, dict) else None
-        if meta_desc != DESCRIPTION:
-            changes.append("meta.description")
-        existing_default_features = (
-            meta.get("defaultFeatureIds") if isinstance(meta, dict) else None
-        )
-        if list(existing_default_features or []) != list(DEFAULT_FEATURE_IDS):
-            changes.append(
-                f"meta.defaultFeatureIds {existing_default_features!r} -> "
-                f"{list(DEFAULT_FEATURE_IDS)!r}"
-            )
-
-        if not changes:
-            _log(f"model {_id!r}: name + system + description + defaultFeatureIds all current -- no-op")
-            return 0
-
-        params["system"] = src_text
-        if isinstance(meta, dict):
-            meta["description"] = DESCRIPTION
-            meta.setdefault("profile_image_url", "/static/favicon.png")
-            meta["defaultFeatureIds"] = list(DEFAULT_FEATURE_IDS)
+        import mios_credentials
+        import mios_toml
+        model_id = os.environ.get("MIOS_OWUI_MODEL_ID") or mios_toml.resolved_export("MIOS_OWUI_MODEL_ID")
+        if not re.fullmatch(r"\S+", model_id):
+            raise ValueError("workspace model ID contains whitespace")
+        display = os.environ.get("MIOS_OWUI_DISPLAY_NAME") or mios_toml.resolved_export("MIOS_OWUI_DISPLAY_NAME")
+        backend_id = mios_toml.resolved_export("MIOS_AI_AGENT_MODEL")
+        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+        data = mios_credentials.operator_load()[0]
+        password = mios_credentials.surface_password("owui", data)["value"]
+        if not password or password == mios_credentials.RANDOM_OPT_IN:
+            raise ValueError("existing Open WebUI credential unavailable")
+        session = request(base, "/api/v1/auths/signin", payload={
+            "email": data["identity"]["email"], "password": password})
+        token = session.get("token")
+        if not isinstance(token, str) or not token:
+            raise ValueError("authentication returned no session")
+        existing = get_model(base, token, model_id)
+        legacy = get_model(base, token, backend_id) if not existing and backend_id != model_id else None
+        reference = existing or legacy
+        if reference:
+            candidate = {key: copy.deepcopy(reference[key]) for key in
+                         ("name", "meta", "params", "access_grants", "is_active") if key in reference}
         else:
-            meta = {
-                "profile_image_url": "/static/favicon.png",
-                "description": DESCRIPTION,
-                "defaultFeatureIds": list(DEFAULT_FEATURE_IDS),
-            }
-
-        conn.execute(
-            "UPDATE model SET name = ?, params = ?, meta = ?, updated_at = ? WHERE id = ?",
-            (DISPLAY_NAME, json.dumps(params), json.dumps(meta), now, _id)
-        )
-        conn.commit()
-        _log(f"model {_id!r}: applied {', '.join(changes)}")
+            candidate = {"params": {"system": source.read_text()}, "meta": {
+                "profile_image_url": "/static/favicon.png", "description": DESCRIPTION,
+                "capabilities": {"file_context": True, "vision": True, "file_upload": True,
+                    "web_search": True, "code_interpreter": True, "terminal": True,
+                    "citations": True, "status_updates": True, "usage": True, "builtin_tools": True},
+                "suggestion_prompts": None, "tags": []}, "is_active": True}
+        candidate.update(id=model_id, name=existing["name"] if existing else display,
+                         base_model_id=existing.get("base_model_id") if existing else
+                         (backend_id if backend_id != model_id else None))
+        if existing and MARKER in (existing.get("params", {}).get("system") or ""):
+            candidate["params"]["system"] = source.read_text()
+        images = request(base, "/api/v1/images/config", token)
+        images_enabled = images.get("ENABLE_IMAGE_GENERATION") is True
+        meta = candidate["meta"]
+        meta.setdefault("description", DESCRIPTION)
+        capabilities = meta.setdefault("capabilities", {})
+        if not images_enabled or not reference:
+            capabilities["image_generation"] = images_enabled
+        if not reference:
+            meta["defaultFeatureIds"] = ["web_search"] + (["image_generation"] if images_enabled else [])
+        elif not images_enabled and "defaultFeatureIds" in meta:
+            meta["defaultFeatureIds"] = [item for item in meta["defaultFeatureIds"] or []
+                                         if item != "image_generation"]
+        if not images_enabled:
+            disable_legacy_images(backend_id)
+        if existing and all(existing.get(key) == value for key, value in candidate.items()):
+            _log("workspace model already configured")
+            return 0
+        route = "/api/v1/models/model/update" if existing else "/api/v1/models/create"
+        request(base, route, token, candidate)
+        after = get_model(base, token, model_id)
+        if not after or any(after.get(key) != value for key, value in candidate.items()):
+            # ModelMeta may add optional null fields; provided metadata must survive.
+            if not after or any(after.get(key) != value for key, value in candidate.items() if key != "meta"):
+                raise ValueError("workspace model update verification failed")
+            if any(after.get("meta", {}).get(key) != value for key, value in candidate["meta"].items()):
+                raise ValueError("workspace metadata update verification failed")
+        _log("workspace model updated" if existing else "workspace model created; legacy row preserved")
         return 0
-    finally:
-        conn.close()
+    except Exception as error:
+        detail = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        _log(f"workspace model configuration failed ({detail}); existing accounts preserved")
+        return 1
 
 
 if __name__ == "__main__":
