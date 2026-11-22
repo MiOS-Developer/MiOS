@@ -21,11 +21,17 @@ clients that consume MCP rather than OWUI's tool surface.
 from __future__ import annotations
 
 import datetime
+import copy
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 DB_PATH = Path("/var/lib/mios/open-webui/webui.db")
@@ -55,7 +61,7 @@ def _admin_user_id(c: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 
-def main() -> int:
+def install_local_tools() -> int:
     if not DB_PATH.is_file():
         _log(f"{DB_PATH} not present -- skipping (OWUI hasn't bootstrapped)")
         return 0
@@ -467,6 +473,172 @@ def main() -> int:
     c.commit()
     _log(f"created {TOOL_ID} ({len(content)} chars, attributed to admin {user_id[:8]}...)")
     return 0
+
+
+def native_mcp_settings() -> dict | None:
+    """Resolve the optional native connection through the existing layered SSOT."""
+    raw = subprocess.run(["/usr/bin/mios-toml-get", "--section", "owui.native_mcp"],
+                         check=True, capture_output=True, text=True, timeout=10)
+    settings = json.loads(raw.stdout)
+    if not settings or settings.get("enabled") is False:
+        return None
+    if settings.get("enabled") is not True:
+        raise ValueError("native MCP enable must be a boolean")
+    for key in ("id", "name", "description", "url"):
+        if not isinstance(settings.get(key), str) or not settings[key].strip():
+            raise ValueError("native MCP settings are incomplete")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,23}", settings["id"]):
+        raise ValueError("native MCP ID must be a short provider-safe identifier")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib/mios"))
+    import mios_toml
+    settings["url"] = mios_toml.resolved_export("MIOS_OWUI_NATIVE_MCP_URL")
+    settings["model_id"] = mios_toml.resolved_export("MIOS_OWUI_MODEL_ID")
+    address = urllib.parse.urlsplit(settings["url"])
+    if (address.scheme != "http" or address.hostname not in ("localhost", "127.0.0.1", "::1")
+            or address.username or address.password or address.query or address.fragment
+            or address.path.rstrip("/") != "/mcp" or not address.port):
+        raise ValueError("native unauthenticated MCP must use its loopback HTTP endpoint")
+    if not settings["model_id"]:
+        raise ValueError("canonical Open WebUI model ID is missing")
+    return settings
+
+
+def api_request(base: str, path: str, token: str = "", payload: dict | None = None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(base.rstrip("/") + path, headers=headers,
+        data=json.dumps(payload).encode() if payload is not None else None)
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def plan_native_mcp(connections: list, model: dict, owner_id: str, settings: dict) -> dict:
+    """Merge one managed connection and model attachment, retaining policies and peers."""
+    if (not isinstance(connections, list) or not all(isinstance(item, dict) for item in connections)
+            or not isinstance(owner_id, str) or not owner_id
+            or model.get("id") != settings["model_id"] or not isinstance(model.get("name"), str)
+            or not model["name"]):
+        raise ValueError("invalid connection/model identity")
+    result = copy.deepcopy(connections)
+    matches = [index for index, item in enumerate(result)
+               if isinstance(item, dict) and (item.get("info") or {}).get("id") == settings["id"]]
+    if len(matches) > 1:
+        raise ValueError("duplicate native MCP connection IDs")
+    existing = result[matches[0]] if matches else {}
+    if existing and existing.get("type") != "mcp":
+        raise ValueError("native MCP ID belongs to a different connection type")
+    connection = copy.deepcopy(existing)
+    connection.update(url=settings["url"], path="", type="mcp", auth_type="none", key="", forward_cookies=False)
+    # Preserve explicit caller access policy; restrict a new connection to the authenticated operator.
+    config = connection.setdefault("config", {}) or {}
+    if not isinstance(config, dict):
+        raise ValueError("invalid native connection policy")
+    config["enable"] = True
+    if "access_grants" not in config:
+        config["access_grants"] = [{"principal_type": "user", "principal_id": owner_id, "permission": "read"}]
+    connection["config"] = config
+    info = connection.setdefault("info", {}) or {}
+    info.update(id=settings["id"], name=settings["name"], description=settings["description"])
+    connection["info"] = info
+    if matches:
+        result[matches[0]] = connection
+    else:
+        result.append(connection)
+    model_form = {key: copy.deepcopy(model[key]) for key in
+                  ("id", "name", "base_model_id", "meta", "params", "is_active") if key in model}
+    if not isinstance(model_form.get("meta"), dict) or not isinstance(model_form.get("params"), dict):
+        raise ValueError("canonical model settings are incomplete")
+    meta = model_form["meta"]
+    ids = meta.get("toolIds") or meta.get("tool_ids") or []
+    if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+        raise ValueError("invalid model tool IDs")
+    tool_id = "server:mcp:" + settings["id"]
+    meta["toolIds"] = list(dict.fromkeys([*ids, tool_id]))
+    return {"connection_id": settings["id"], "tool_id": tool_id,
+            "connection_before": copy.deepcopy(connections), "connection_after": result,
+            "model_before": copy.deepcopy(model), "model_after": model_form}
+
+
+def reconcile_native_mcp(base: str, token: str, owner_id: str, settings: dict, *, apply: bool) -> dict:
+    model_path = "/api/v1/models/model?id=" + urllib.parse.quote(settings["model_id"], safe="")
+    connections = api_request(base, "/api/v1/configs/tool_servers", token)["TOOL_SERVER_CONNECTIONS"] or []
+    model = api_request(base, model_path, token)
+    plan = plan_native_mcp(connections, model, owner_id, settings)
+    if not apply:
+        return plan
+    if plan["connection_after"] != connections:
+        # Do not overwrite a connection edit made after planning.
+        fresh = api_request(base, "/api/v1/configs/tool_servers", token)["TOOL_SERVER_CONNECTIONS"] or []
+        if fresh != connections:
+            raise ValueError("tool connections changed concurrently")
+        api_request(base, "/api/v1/configs/tool_servers", token,
+                    {"TOOL_SERVER_CONNECTIONS": plan["connection_after"]})
+    discovery_path = "/api/v1/tools/id/" + urllib.parse.quote(plan["tool_id"], safe="") + "/specs"
+    discovery = api_request(base, discovery_path, token)
+    if not isinstance(discovery.get("specs"), list) or not discovery["specs"]:
+        raise ValueError("Open WebUI could not discover native MCP tools")
+    if plan["model_after"]["meta"] != model["meta"]:
+        fresh_model = api_request(base, model_path, token)
+        if any(fresh_model.get(key) != model.get(key) for key in plan["model_after"]):
+            raise ValueError("model settings changed concurrently")
+        api_request(base, "/api/v1/models/model/update", token, plan["model_after"])
+    actual = api_request(base, "/api/v1/configs/tool_servers", token)["TOOL_SERVER_CONNECTIONS"]
+    if len(actual) != len(plan["connection_after"]):
+        raise ValueError("tool connection verification failed")
+    # The API may add optional null defaults; all original/requested fields must survive.
+    for expected, observed in zip(plan["connection_after"], actual):
+        if any(observed.get(key) != value for key, value in expected.items()):
+            raise ValueError("tool connection fields changed unexpectedly")
+    final_model = api_request(base, model_path, token)
+    if any(final_model.get(key) != value for key, value in plan["model_after"].items()):
+        raise ValueError("model verification failed")
+    return {"connection_id": settings["id"], "tool_id": plan["tool_id"],
+            "discovered_tools": len(discovery["specs"]), "verified": True}
+
+
+def configure_native_mcp(*, apply: bool = True) -> int:
+    try:
+        settings = native_mcp_settings()
+        if settings is None:
+            _log("native MCP connection is unmanaged")
+            return 0
+        import mios_credentials
+        import mios_toml
+        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+        data = mios_credentials.operator_load()[0]
+        password = mios_credentials.surface_password("owui", data)["value"]
+        if not password or password == mios_credentials.RANDOM_OPT_IN:
+            raise ValueError("existing Open WebUI credential unavailable")
+        session = api_request(base, "/api/v1/auths/signin", payload={
+            "email": data["identity"]["email"], "password": password})
+        if session.get("role") != "admin" or not session.get("token") or not session.get("id"):
+            raise ValueError("native connection requires the existing administrator")
+        result = reconcile_native_mcp(base, session["token"], session["id"], settings, apply=apply)
+        if apply:
+            _log("native MCP connection and canonical model attachment verified")
+        else:
+            # Plans include private existing settings: caller must redirect to a private file.
+            print(json.dumps(result, indent=2))
+        return 0
+    except Exception as error:
+        detail = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        _log(f"native MCP reconciliation failed ({detail}); no account credentials were changed")
+        return 1
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--native-mcp-plan"]:
+        return configure_native_mcp(apply=False)
+    if sys.argv[1:] == ["--native-mcp-only"]:
+        return configure_native_mcp()
+    if sys.argv[1:]:
+        _log("usage: mios-owui-install-tools [--native-mcp-plan|--native-mcp-only]")
+        return 2
+    result = install_local_tools()
+    return result if result else configure_native_mcp()
 
 
 if __name__ == "__main__":

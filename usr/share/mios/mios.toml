@@ -6652,6 +6652,14 @@ defer_builtin_tools = true       # builtin exceptions use always_loaded; false e
 defer_threshold = 400            # schema characters; 0 defers every tool except explicit always_loaded names
 always_loaded = []               # additional exact names or glob patterns; native names are appended
 
+[owui.native_mcp]
+# Reuse the installed native endpoint; host opt-in connects only the canonical model.
+enabled = false
+id = "mios_native"
+name = "MiOS Native Systems"
+description = "Native MiOS terminal, web tools, applications and system operations."
+url = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
+
 [owui.system_prompt]
 user_section_path = "~/.config/mios/system-prompt-user.md"
 

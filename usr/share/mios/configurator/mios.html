@@ -2962,6 +2962,11 @@
         <input type="number" id="f-owui-tools-threshold" data-key="owui.tool_search.defer_threshold" data-type="int" min="0" placeholder="400">
         <label for="f-owui-tools-always">Additional tools to keep directly available (names or patterns)</label>
         <input type="text" id="f-owui-tools-always" data-key="owui.tool_search.always_loaded" data-array="csv" placeholder="">
+        <label><input type="checkbox" data-key="owui.native_mcp.enabled" data-type="bool"> Connect native MiOS tools to Open WebUI</label>
+        <label>Native tool connection ID<input type="text" data-key="owui.native_mcp.id"></label>
+        <label>Native tool connection name<input type="text" data-key="owui.native_mcp.name"></label>
+        <label>Native tool connection description<input type="text" data-key="owui.native_mcp.description"></label>
+        <label>Native MCP loopback URL<input type="text" data-key="owui.native_mcp.url"></label>
         <label for="f-port-cockpit">cockpit (host web console)</label>
         <input type="text" id="f-port-cockpit" data-key="ports.cockpit" data-type="int" placeholder="8110">
         <label for="f-port-cockpit-link">cockpit_link (native web-console discovery listener)</label>
