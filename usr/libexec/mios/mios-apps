@@ -219,9 +219,9 @@ if [ "$_WIN_WANT" = "1" ] && [ -n "$_WIN_SCAN" ] && [ -d /mnt/c/Windows ]; then
             _wt="${_wt//$'\r'/}"
             _wc="${_wc//$'\r'/}"
             [ -n "$_wn" ] && [ -n "$_wt" ] || continue
-            case "$_wn" in
-                *podman-MiOS-DEV*) continue ;;
-            esac
+            if [ -n "${WSL_DISTRO_NAME:-}" ] && [[ "$_wn" == *"(${WSL_DISTRO_NAME})"* ]]; then
+                continue
+            fi
             case "$_wt" in
                 *Linux\ Apps*|*Linux\ apps*) continue ;;
             esac
@@ -247,8 +247,11 @@ PSEOF
     timeout 15 "$_PWSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$_PS_ENUM" 2>/dev/null \
         | tr -d '\r' | while IFS= read -r _name; do
             [ -n "$_name" ] || continue
+            if [ -n "${WSL_DISTRO_NAME:-}" ] && [[ "$_name" == *"(${WSL_DISTRO_NAME})"* ]]; then
+                continue
+            fi
             case "$_name" in
-                *podman-MiOS-DEV*|*Linux\ Apps*|*Linux\ apps*) continue ;;
+                *Linux\ Apps*|*Linux\ apps*) continue ;;
             esac
             emit windows-gui "$_name" "Windows app (Start Menu)" "mios-windows launch \"$_name\""
         done || true
