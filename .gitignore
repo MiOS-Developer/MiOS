@@ -1313,15 +1313,20 @@ usr/share/mios/virtio/*.iso
 # Reviewed host Open Terminal profile and native reproduction inputs; no credentials.
 !/etc/mios/mios.d/
 /etc/mios/mios.d/*
-!/etc/mios/mios.d/58-open-terminal.toml
 !/etc/systemd/system/
 /etc/systemd/system/*
-!/etc/systemd/system/mios-open-terminal.service
 !/tools/native/mios-open-terminal-shell.rs
-!/tools/native/mios-open-terminal-shell-config.rs
 !/usr/share/mios/open-terminal/requirements-pinned.txt
 !/usr/share/mios/open-terminal/requirements-artifacts.lock
 !/usr/share/mios/open-terminal/build-tools.json
 !/usr/share/mios/open-terminal/connection.template.json
 !/usr/share/doc/mios/open-terminal.md
 !/.devloop/handoff/mios-open-terminal-native.json
+
+# Portable Open Terminal image integration and retained host provenance.
+!/usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml
+!/usr/share/doc/mios/examples/open-terminal/mios-open-terminal.host.service
+!/usr/share/doc/mios/examples/open-terminal/mios-open-terminal-shell-config.host.rs
+!/tests/test_open_terminal_image.py
+!/usr/lib/systemd/system/mios-open-terminal.service
+!/.devloop/handoff/mios-open-terminal-image.json

@@ -1392,7 +1392,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -10591,6 +10591,7 @@ llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
 cpu_node           = 8510    # mios-cpu-node: the always-on / gaming-immune CPU llama-server lane (granite brain on -ngl 0). Rendered into mios-cpu-node.container's --port (was a DEAD key -> empty --port -> llama.cpp stoi crash-loop; SSOT-wired).
 agent_pipe         = 8700     # 'MiOS' standalone Agent Pipe (router + refine + critic; fronts hermes for every gateway)
+open_terminal      = 8330     # authenticated Open WebUI terminal backend, loopback only
 ttyd_bash          = 8310     # ttyd browser pty -- Linux bash session
 ttyd_powershell    = 8320     # ttyd browser pty -- Windows-side PowerShell session
 adguard_dns        = 53       # AdGuard Home DNS resolver (ad/tracker/malware sinkhole; tailnet-wide global nameserver)
@@ -10657,7 +10658,7 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell"]
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal"]
 doc     = "Remote desktop and browser-pty session surfaces."
 
 [ports.categories.forge]
@@ -10746,6 +10747,7 @@ cockpit_link       = "mios-cockpit-link.service"
 searxng            = "mios-searxng.service"
 hermes             = "mios-hermes.service"
 open_webui         = "mios-open-webui.service"
+open_terminal      = "mios-open-terminal.service"
 hermes_firstboot   = "mios-hermes-firstboot.service"
 code_server        = "mios-agents.service"   # the ONE IDE (code-server inside mios-agents); mios-code-server is retired
 ttyd_bash          = "mios-ttyd-bash.service"
@@ -10794,7 +10796,7 @@ non_addressable = [
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "redis", "registry", "registry_internal",
-  "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper",
+  "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
 ]
 
 # ----------------------------------------------------------------------------
@@ -25745,3 +25747,53 @@ ProtectSystem = "strict"
 ProtectHome = "yes"
 PrivateTmp = "yes"
 ReadWritePaths = "/etc/systemd/system"
+
+# Authenticated native terminal; credentials and connection are provisioned per host.
+[open_terminal]
+version = "0.17.21"
+
+# This reviewed closure contains CPython 3.13 x86_64 wheels. Other architectures
+# omit the optional backend until their own reviewed lock is supplied.
+[open_terminal.install]
+enable = true
+architecture = "x86_64"
+python = "/usr/bin/python3.13"
+artifact_lock = "/usr/share/mios/open-terminal/requirements-artifacts.lock"
+build_tools = "/usr/share/mios/open-terminal/build-tools.json"
+
+[open_terminal.shell]
+native_tui = "terminal-shell"
+interactive = true
+environment = ["MIOS_SESSION_BARE=1", "MIOS_TMUX_HELPER=1"]
+
+[units."mios-open-terminal.service".Unit]
+Description = "MiOS Open Terminal (operator shell)"
+After = "network.target"
+ConditionPathExists = "/etc/mios/open-terminal/api.key"
+ConditionPathIsExecutable = ["/usr/lib/mios/open-terminal/.venv/bin/open-terminal", "/usr/libexec/mios/mios-open-terminal-shell"]
+StartLimitIntervalSec = 300
+StartLimitBurst = 2
+
+[units."mios-open-terminal.service".Service]
+Type = "exec"
+User = "${MIOS_IDENTITY_USERNAME}"
+WorkingDirectory = "~"
+SetLoginEnvironment = "yes"
+UMask = "0077"
+LoadCredential = "api-key:/etc/mios/open-terminal/api.key"
+StateDirectory = "mios/open-terminal"
+StateDirectoryMode = "0700"
+Environment = ["SHELL=/usr/libexec/mios/mios-open-terminal-shell", "MIOS_SESSION_BARE=1", "PATH=/usr/libexec/mios:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin", "PYTHONUNBUFFERED=1", "OPEN_TERMINAL_API_KEY_FILE=%d/api-key", "OPEN_TERMINAL_ENABLE_TERMINAL=true", "OPEN_TERMINAL_ENABLE_NOTEBOOKS=false", "OPEN_TERMINAL_ENABLE_BROWSER=false", "OPEN_TERMINAL_ENABLE_DESKTOP=false", "OPEN_TERMINAL_MULTI_USER=false", "OPEN_TERMINAL_MAX_SESSIONS=2", "OPEN_TERMINAL_LOG_DIR=/var/lib/mios/open-terminal/logs", "OPEN_TERMINAL_MAX_LOG_SIZE=1048576", "OPEN_TERMINAL_LOG_RETENTION=3600", "OPEN_TERMINAL_LOG_FLUSH_INTERVAL=1", "OPEN_TERMINAL_LOG_FLUSH_BUFFER=65536", "OPEN_TERMINAL_SESSION_CWD_TTL=3600", "OPEN_TERMINAL_UVICORN_LOOP=asyncio", "OPEN_TERMINAL_UVICORN_TIMEOUT_KEEP_ALIVE=5", "OPEN_TERMINAL_SETUP_SCRIPT=", "OPEN_TERMINAL_ACP_AGENTS={}", "OPEN_TERMINAL_CODEX_COMMAND=/usr/bin/false", "OPEN_TERMINAL_CLAUDE_COMMAND=/usr/bin/false", "OPEN_TERMINAL_CURSOR_COMMAND=/usr/bin/false", "OPEN_TERMINAL_GROK_COMMAND=/usr/bin/false", "OPEN_TERMINAL_OPENCODE_COMMAND=/usr/bin/false", "OPEN_TERMINAL_CLINE_COMMAND=/usr/bin/false", "OPEN_TERMINAL_GEMINI_COMMAND=/usr/bin/false", "OPEN_TERMINAL_PI_COMMAND=/usr/bin/false", "OPEN_TERMINAL_HERMES_COMMAND=/usr/bin/false", "OPEN_TERMINAL_ANTIGRAVITY_COMMAND=/usr/bin/false", "OPEN_TERMINAL_COPILOT_COMMAND=/usr/bin/false", "OPEN_TERMINAL_GOOSE_COMMAND=/usr/bin/false", "OPEN_TERMINAL_QWEN_COMMAND=/usr/bin/false"]
+ExecStart = "/usr/lib/mios/open-terminal/.venv/bin/open-terminal run --isolated --host ${MIOS_NETWORK_LOOPBACK:-required} --port ${MIOS_PORTS_OPEN_TERMINAL:-required} --cors-allowed-origins http://127.0.0.1:${MIOS_PORTS_OPEN_WEBUI:-required},http://localhost:${MIOS_PORTS_OPEN_WEBUI:-required}"
+Restart = "no"
+TimeoutStopSec = 10
+KillMode = "control-group"
+MemoryAccounting = "yes"
+MemoryHigh = "256M"
+MemoryMax = "512M"
+CPUAccounting = "yes"
+CPUQuota = "100%"
+TasksMax = 64
+
+[units."mios-open-terminal.service".Install]
+WantedBy = "multi-user.target"
