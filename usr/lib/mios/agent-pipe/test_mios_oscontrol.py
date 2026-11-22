@@ -349,7 +349,8 @@ class ClientContracts(unittest.TestCase):
             host.write_text('[ports.categories.control]\nbase=9651\n')
             fragments = directory / "host.d"
             fragments.mkdir()
-            (fragments / "99-local.toml").write_text('[ports.categories.control]\nbase=9652\n')
+            (fragments / "99-local.toml").write_text('[ports.categories.control]\nbase=9652\n'
+                '[os_control]\nexecutor_transport="windows-interop"\nwindows_interop_user="fixture_actor"\n')
             user.write_text('[os_control]\nexecutor_endpoint="http://localhost:9662"\n')
             empty_fragments = str(directory / "absent")
             with patch.dict(os.environ, {"MIOS_RESOLVER_NATIVE": "0", "MIOS_VENDOR_TOML": str(vendor),
@@ -358,6 +359,8 @@ class ClientContracts(unittest.TestCase):
                     "MIOS_USER_TOML_D": empty_fragments}):
                 client.mios_toml.clear_cache()
                 self.assertEqual(client.executor_endpoint(), "http://localhost:9662")
+                self.assertEqual(client.executor_transport(), "windows-interop")
+                self.assertEqual(client.mios_toml.load_merged()["os_control"]["windows_interop_user"], "fixture_actor")
                 user.unlink()
                 client.mios_toml.clear_cache()
                 self.assertEqual(client.executor_endpoint(), "http://127.0.0.1:9652")
@@ -444,6 +447,88 @@ class ClientContracts(unittest.TestCase):
             with self.subTest(url=url), patch.object(client.subprocess, "run") as run, self.assertRaises(ValueError):
                 client.request_json(url)
             run.assert_not_called()
+
+    def test_interop_explicit_nonroot_actor_preserves_program_and_stdin(self):
+        import types
+        self.config.return_value["os_control"].update(
+            executor_transport="windows-interop", windows_interop_user="fixture_actor")
+        payload = {"app": "é🪷'; $(Get-Item env:PATH); `\n", "args": "a\\b"}
+        with patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991)) as lookup, \
+                patch.object(client.os, "geteuid", return_value=2000), \
+                patch.dict(os.environ, {"MIOS_WINDOWS_PWSH": "/mnt/c/Program Files/PowerShell/pwsh.exe"}), \
+                patch.object(client.subprocess, "run", return_value=self.interop_response({"launched": True})) as run, \
+                patch.object(client.urllib.request, "urlopen", side_effect=AssertionError("Linux HTTP used")):
+            self.assertEqual(client.request_json("http://localhost:9659/launch", "POST", payload,
+                timeout=17, required="launched"), {"launched": True})
+        lookup.assert_called_once_with("fixture_actor")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["sudo", "-n", "-u", "fixture_actor", "--",
+            "/mnt/c/Program Files/PowerShell/pwsh.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-WindowStyle", "Hidden", "-EncodedCommand", client._WINDOWS_HTTP_COMMAND])
+        request = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(json.loads(request["body"]), payload)
+        self.assertEqual(request["timeout_ms"], 17000)
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertFalse(run.call_args.kwargs["shell"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 17)
+
+    def test_interop_empty_or_same_actor_never_uses_sudo(self):
+        import types
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        for user in ("", "fixture_actor"):
+            self.config.return_value["os_control"]["windows_interop_user"] = user
+            with self.subTest(user=user), \
+                    patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991)) as lookup, \
+                    patch.object(client.os, "geteuid", return_value=1991), \
+                    patch.object(client.subprocess, "run", return_value=self.interop_response({"ok": True})) as run:
+                client.request_json("http://localhost/health", required="ok")
+            self.assertNotEqual(run.call_args.args[0][0], "sudo")
+            if user:
+                lookup.assert_called_once_with(user)
+            else:
+                lookup.assert_not_called()
+        # The optional Windows actor has no effect on the default HTTP path.
+        self.config.return_value["os_control"].update(executor_transport="http", windows_interop_user="root")
+        with patch("pwd.getpwnam", side_effect=AssertionError("actor lookup for HTTP")), \
+                patch.object(client.subprocess, "run", side_effect=AssertionError("interop for HTTP")), \
+                patch.object(client.urllib.request, "urlopen", return_value=self.response({"ok": True})):
+            self.assertEqual(client.request_json("http://localhost/health"), {"ok": True})
+
+    def test_interop_rejects_root_unknown_or_invalid_actor_before_process(self):
+        import types
+        self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
+        for user in ("root", "root_alias", "missing_account", "-u", "#0", "0", " account", "a b",
+                     "a\nsecret", "$(secret)", None, False, [], {}):
+            self.config.return_value["os_control"]["windows_interop_user"] = user
+            with self.subTest(user=user), \
+                    patch("pwd.getpwnam", side_effect=KeyError("private account lookup") if user == "missing_account"
+                          else None, return_value=types.SimpleNamespace(pw_uid=0)), \
+                    patch.object(client.subprocess, "run") as run, \
+                    patch.object(client.urllib.request, "urlopen") as http, self.assertRaises(ValueError) as error:
+                client.request_json("http://localhost/health")
+            run.assert_not_called()
+            http.assert_not_called()
+            self.assertNotIn("private account lookup", str(error.exception))
+            self.assertNotIn("secret", str(error.exception))
+
+    def test_interop_actor_failure_never_retries_or_weakens_verdict(self):
+        import types
+        self.config.return_value["os_control"].update(
+            executor_transport="windows-interop", windows_interop_user="fixture_actor")
+        for reply in (self.interop_response({"launched": True}, returncode=1),
+                      self.interop_response({"launched": True}, status=503),
+                      self.interop_response({"ok": True}),
+                      self.interop_response({"launched": True, "verified": False})):
+            with self.subTest(reply=reply), \
+                    patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991)), \
+                    patch.object(client.os, "geteuid", return_value=2000), \
+                    patch.object(client.subprocess, "run", return_value=reply) as run, \
+                    patch.object(client.urllib.request, "urlopen") as http, self.assertRaises(ValueError) as error:
+                client.request_json("http://localhost/launch", "POST", {"app": "fixture"}, required="launched")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][:5], ["sudo", "-n", "-u", "fixture_actor", "--"])
+            http.assert_not_called()
+            self.assertNotIn("private executor diagnostic", str(error.exception))
 
     def test_interop_failures_and_redirects_never_become_success_or_leak_bodies(self):
         self.config.return_value["os_control"]["executor_transport"] = "windows-interop"
