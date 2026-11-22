@@ -19,8 +19,8 @@ sys.modules[spec.name] = heal
 spec.loader.exec_module(heal)
 
 
-def state(active="failed", generation="100", invocation="old", job=""):
-    return dict(LoadState="loaded", ActiveState=active, SubState="failed" if active == "failed" else "running",
+def state(active="failed", generation="100", invocation="old", job="", transient="no"):
+    return dict(LoadState="loaded", Transient=transient, ActiveState=active, SubState="failed" if active == "failed" else "running",
                 StateChangeTimestampMonotonic=generation, InvocationID=invocation, Job=job)
 
 
@@ -75,6 +75,21 @@ class TestMiosSelfHealGuard(unittest.TestCase):
 
     def test_queued_systemd_job_is_not_replaced(self):
         self.states = [state(job="42 /org/freedesktop/systemd1/job/42")]
+        self.assertTrue(self.apply().get("skipped"))
+        self.assertEqual([], self.commands)
+
+    def test_failed_transient_diagnostic_is_not_replayed(self):
+        self.states = [state(transient="yes")]
+        result = self.healer.process_unit("mios-test.service")
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual([], self.commands)
+        self.harvester.harvest.assert_not_called()
+        self.assertEqual({}, self.breaker.attempts)
+
+    def test_unknown_persistence_fails_closed(self):
+        snapshot = state()
+        snapshot.pop("Transient")
+        self.states = [snapshot]
         self.assertTrue(self.apply().get("skipped"))
         self.assertEqual([], self.commands)
 
