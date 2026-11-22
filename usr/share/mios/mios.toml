@@ -12330,6 +12330,23 @@ quadlet_network_mode = "host"   # "host" (NAT default) | "bridge" (mirrored-safe
 # Only on WSL, and only those that exist: wsl-init writes the Quadlet drop-in.
 drive_mounts = ["/mnt/c", "/mnt/m"]
 
+[wsl2.dev_vm.heavy_resource_guard]
+# Startup margin is separate from the unchanged running protection floor.
+# Host setup must supply its existing Windows memory probe paths in an overlay.
+enabled = true
+windows_start_min_mib = 4096
+windows_run_min_mib = 2048
+wsl_start_min_mib = 4608
+wsl_run_min_mib = 1536
+vram_start_min_mib = 6144
+poll_interval_seconds = 10
+start_sample_interval_seconds = 2
+start_stable_samples = 3
+run_low_samples = 3
+probe_timeout_seconds = 20
+windows_probe_python = ""
+windows_probe_script = ""
+
 [desktop.start_menu]
 publish = ["forge", "cockpit", "code_server", "searxng", "hermes_dashboard", "guacamole_web"]
 

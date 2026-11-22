@@ -1330,3 +1330,7 @@ usr/share/mios/virtio/*.iso
 !/tests/test_open_terminal_image.py
 !/usr/lib/systemd/system/mios-open-terminal.service
 !/.devloop/handoff/mios-open-terminal-image.json
+
+# Existing host heavy guard promoted to layered SSOT, with offline tests.
+!/usr/libexec/mios/mios-heavy-resource-gate
+!/tests/test-heavy-resource-guard.py
