@@ -147,7 +147,7 @@ def _get_os_info() -> str:
     windows_host = ""
     if is_wsl:
         mw = None
-        for path in ("/usr/libexec/mios/mios-windows", "/usr/local/bin/mios-windows"):
+        for path in ("/usr/local/sbin/mios-windows", "/usr/libexec/mios/mios-windows", "/usr/local/bin/mios-windows"):
             if os.path.exists(path):
                 mw = path
                 break
@@ -162,7 +162,10 @@ def _get_os_info() -> str:
                 if res.returncode == 0 and res.stdout:
                     cap = res.stdout.replace("\r", "")
                     cap = next((ln.strip() for ln in reversed(cap.splitlines()) if ln.strip()), "")
-                    if cap and "windows" in cap.lower():
+                    low_cap = cap.lower()
+                    if (cap and "windows" in low_cap
+                            and not any(bad in low_cap for bad in (
+                                "permission denied", "bash:", "/mnt/", "traceback", "error:"))):
                         windows_host = cap
             except Exception:
                 pass

@@ -832,6 +832,126 @@ def test_custom_namespace_real_httpx_contract():
     asyncio.run(exercise())
 
 
+def test_client_tools_temporal_lead_usage_and_temperature() -> None:
+    import datetime as _dt
+    today = _dt.datetime.now().astimezone().strftime("%Y-%m-%d")
+    year = _dt.datetime.now().astimezone().strftime("%Y")
+
+    # 1. Temporal grounding is prepended at the top and resolves leftover tokens
+    injected = mios_vision._client_tools_inject_identity([
+        {"role": "system", "content": "Today: {{CURRENT_DATE}}"},
+        {"role": "user", "content": "what date is it?"},
+    ])
+    sys_msg = injected[0]["content"]
+    assert today in sys_msg[:220], sys_msg[:220]
+    assert year in sys_msg[:220], sys_msg[:220]
+    assert "{{CURRENT_DATE}}" not in sys_msg, sys_msg
+
+    # 2. Caller-owned tools never execute server-side even when sharing a catalog name
+    mios_vision.configure(verb_catalog={"open_app": {}}, resolve_verb_key=lambda name: name)
+    assert mios_vision._client_tools_is_mios("open_app", {"open_app"}) is False
+    assert mios_vision._client_tools_is_mios("open_app", set()) is True
+
+    # 3. Tool-calling default temperature + usage accumulation & SSE usage chunk
+    captured_reqs = []
+    async def _stub_backend(req):
+        captured_reqs.append(dict(req))
+        return {
+            "choices": [{"message": {"role": "assistant", "content": f"Today is {today}."}}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132},
+        }
+
+    orig_backend = mios_vision._client_tools_backend
+    mios_vision._client_tools_backend = _stub_backend
+    try:
+        usage_out = {}
+        body = {
+            "messages": [{"role": "user", "content": "check date"}],
+            "tools": [{"type": "function", "function": {"name": "system_status"}}],
+        }
+        msg = asyncio.run(mios_vision._client_tools_loop(body, {"system_status"}, "cid-u", usage_out=usage_out))
+        assert captured_reqs[-1].get("temperature") == 0.15, captured_reqs[-1]
+        assert usage_out == {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132}, usage_out
+
+        # Explicit caller temperature is preserved
+        body_explicit = {**body, "temperature": 0.6}
+        asyncio.run(mios_vision._client_tools_loop(body_explicit, {"system_status"}, "cid-t"))
+        assert captured_reqs[-1].get("temperature") == 0.6, captured_reqs[-1]
+    finally:
+        mios_vision._client_tools_backend = orig_backend
+
+    wrapped = mios_vision._client_tools_wrap(msg, "cid-u", "mios", usage=usage_out)
+    assert wrapped["usage"] == usage_out, wrapped
+
+    async def _collect():
+        return "".join([c.decode("utf-8") async for c in mios_vision._client_tools_sse(msg, "cid-u", "mios", usage=usage_out)])
+    blob = asyncio.run(_collect())
+    assert '"usage": {"prompt_tokens": 120' in blob, blob
+    assert '"choices": []' in blob, blob
+    assert blob.rstrip().endswith("[DONE]"), blob
+    print("ok: temporal grounding lead, caller ownership, low tool temp, and SSE usage chunk")
+
+
+def test_salvage_inline_tool_calls_and_stale_search_year() -> None:
+    import datetime as _dt
+    cur_year = _dt.datetime.now().astimezone().year
+    stale_year = cur_year - 2
+
+    tools = [
+        {"type": "function", "function": {
+            "name": "launch_app",
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string"},
+                "__labels__": {"type": "object"},
+            }},
+        }},
+        {"type": "function", "function": {
+            "name": "web_search",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        }},
+    ]
+
+    # 1. Salvage raw standalone JSON tool call & normalize dropped underscores on labels
+    raw_msg = {
+        "role": "assistant",
+        "content": '{"name": "launch_app", "arguments": {"labels": {"running": "Launching", "completed": "Launched"}, "name": "demo"}}',
+    }
+    salvaged = mios_vision._salvage_inline_tool_calls(raw_msg, tools, "cid-s")
+    assert salvaged["content"] == "", salvaged
+    assert len(salvaged["tool_calls"]) == 1, salvaged
+    assert salvaged["tool_calls"][0]["function"]["name"] == "launch_app"
+    parsed_args = json.loads(salvaged["tool_calls"][0]["function"]["arguments"])
+    assert "__labels__" in parsed_args and "labels" not in parsed_args, parsed_args
+    assert parsed_args["name"] == "demo"
+
+    # 2. Negative controls: unadvertised tool name or plain prose JSON is NOT salvaged
+    unadv = {"role": "assistant", "content": '{"name": "evil_tool", "arguments": {"x": 1}}'}
+    assert mios_vision._salvage_inline_tool_calls(unadv, tools, "cid-s") is unadv
+    prose = {"role": "assistant", "content": 'Sure, here is an example: {"name": "launch_app", "arguments": {"name": "demo"}}'}
+    assert mios_vision._salvage_inline_tool_calls(prose, tools, "cid-s") is prose
+
+    # 3. Stale year rewrite in web_search when user asked for latest/recent without mentioning that year
+    ws_msg = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {
+            "name": "web_search",
+            "arguments": json.dumps({"query": f"latest realistic graphics games {stale_year}"}),
+        }}],
+    }
+    rewritten = mios_vision._rewrite_stale_search_year(
+        ws_msg, [{"role": "user", "content": "search the web for latest game releases with realistic graphics"}])
+    rewritten_q = json.loads(rewritten["tool_calls"][0]["function"]["arguments"])["query"]
+    assert str(cur_year) in rewritten_q and str(stale_year) not in rewritten_q, rewritten_q
+
+    # 4. Negative control: explicit historical year in user prompt is preserved untouched
+    kept = mios_vision._rewrite_stale_search_year(
+        ws_msg, [{"role": "user", "content": f"search the web for latest reviews of {stale_year} games"}])
+    kept_q = json.loads(kept["tool_calls"][0]["function"]["arguments"])["query"]
+    assert str(stale_year) in kept_q, kept_q
+    print("ok: inline JSON tool-call salvage + stale web_search year rewrite (two-sided controls)")
+
+
 if __name__ == "__main__":
     test_vision_unavailable_no_fabrication()
     test_vision_backend_failed_classifier()
@@ -846,4 +966,6 @@ if __name__ == "__main__":
     test_client_tools_relays_tool_choice_none_and_pruning()
     test_namespace_tools_real_httpx_contract()
     test_custom_namespace_real_httpx_contract()
+    test_client_tools_temporal_lead_usage_and_temperature()
+    test_salvage_inline_tool_calls_and_stale_search_year()
     print("\nALL mios_vision tests passed")
