@@ -501,12 +501,16 @@ emit service-url "cockpit"   "Web system console"                               
 emit service-url "owui"      "MiOS Open WebUI (browser chat front)"                 "mios-open-url http://localhost:${_SVC_PORT_OWUI}"
 emit service-url "hermes"    "Hermes-Agent OpenAI gateway"                          "mios-open-url http://localhost:${_SVC_PORT_HERMES}/v1"
 emit service-url "prefilter" "MiOS-Prefilter (delegate-task forced) -> Hermes"      "mios-open-url http://localhost:${_SVC_PORT_PREFILTER}/v1"
-# [urls].searxng from install.env, projected from [ports].searxng; an
-# unresolved key is named and the row omitted, never guessed.
-if [ -n "${MIOS_URLS_SEARXNG:-}" ]; then
-    emit service-url "searxng"   "MiOS-Search (SearXNG)"                           "mios-open-url ${MIOS_URLS_SEARXNG}"
+# [urls].searxng from install.env, or derived from [ports].searxng when set;
+# if neither is resolved, name the missing key and omit rather than guessing.
+_SVC_URL_SEARXNG="${MIOS_URLS_SEARXNG:-}"
+if [ -z "$_SVC_URL_SEARXNG" ] && [ -n "${MIOS_PORTS_SEARXNG:-}" ]; then
+    _SVC_URL_SEARXNG="http://localhost:${MIOS_PORTS_SEARXNG}"
+fi
+if [ -n "$_SVC_URL_SEARXNG" ]; then
+    emit service-url "searxng"   "MiOS-Search (SearXNG)"                           "mios-open-url ${_SVC_URL_SEARXNG}"
 else
-    echo "mios-apps: MIOS_URLS_SEARXNG is unresolved -- install.env must carry [urls].searxng; searxng omitted" >&2
+    echo "mios-apps: MIOS_URLS_SEARXNG is unresolved -- install.env must carry [urls].searxng or [ports].searxng; searxng omitted" >&2
 fi
 emit service-url "forgejo"   "MiOS-Forge (local git host)"                          "mios-open-url http://localhost:${_SVC_PORT_FORGE}"
 fi

@@ -377,7 +377,13 @@ class Tools:
         result = _broker_send(cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
         out = (result.get("stdout") or "").strip()
         try:
-            return json.dumps(json.loads(out))
+            parsed = json.loads(out)
+            if isinstance(parsed, dict) and parsed.get("results"):
+                parsed["grounding_rule"] = (
+                    "Report ONLY titles, facts, dates, and URLs actually present in results[] above. "
+                    "Do NOT invent or pad extra items from training memory."
+                )
+            return json.dumps(parsed)
         except Exception:
             return json.dumps({
                 "success": False,
@@ -395,9 +401,10 @@ class Tools:
         shortcuts, MiOS shims, CLIs). Cached 5 minutes.
 
         :param filter: Case-insensitive substring filter on app names.
-            Supports comma-separated keywords (e.g. "steam,edge") to
-            check multiple apps in ONE small response. Always pass a
-            filter when checking specific apps instead of empty string.
+            Supports comma-separated keywords (e.g. "app1,app2") to check
+            multiple specific apps in ONE small response. Pass ONLY the
+            exact app name(s) you are checking for installation -- never
+            filter on an unrelated app from another part of the prompt.
         :return: JSON string with {success, output, stderr} where
             output is the formatted matching inventory lines.
         """
