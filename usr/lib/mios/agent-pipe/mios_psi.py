@@ -6,7 +6,9 @@
 
 Continuously samples /proc/pressure/cpu, /proc/pressure/memory, and /proc/pressure/io.
 Emits WARNING events when any resource's `some avg10 > 40.0`.
-Emits CRITICAL throttling events when any resource's `some avg10 > 70.0`.
+CPU stalls require corroborating host CPU use before becoming CRITICAL: quota-
+limited runnable tasks can stall while the host still has idle capacity.
+Memory and I/O CRITICAL thresholds apply independently of CPU use.
 Signals throttling state to inference workers and admission scheduler with safe
 hysteresis margins to prevent alarm flapping.
 """
@@ -18,6 +20,7 @@ import collections
 import dataclasses
 import functools
 import logging
+import math
 import os
 import sys
 import time
@@ -54,6 +57,7 @@ DEFAULT_PROC_DIR = "/proc/pressure"  # kernel ABI, not a tunable
 DEFAULT_SAMPLE_INTERVAL_S = float(psi_setting("sample_interval_ms")) / 1000.0
 DEFAULT_WARNING_THRESHOLD = float(psi_setting("warning_threshold"))
 DEFAULT_CRITICAL_THRESHOLD = float(psi_setting("critical_threshold"))
+DEFAULT_CPU_BUSY_THRESHOLD = float(psi_setting("cpu_busy_threshold_pct"))
 DEFAULT_HYSTERESIS_CLEAR_PCT = DEFAULT_WARNING_THRESHOLD - float(psi_setting("clear_margin_pct"))
 DEFAULT_HYSTERESIS_CRIT_CLEAR_PCT = DEFAULT_CRITICAL_THRESHOLD - float(psi_setting("clear_margin_pct"))
 
@@ -123,6 +127,8 @@ class PsiSample:
     available: bool = True
     highest_resource: Optional[str] = None
     highest_avg10: float = 0.0
+    cpu_busy_pct: Optional[float] = None
+    cpu_critical_eligible: bool = True
 
     @property
     def cpu(self) -> PsiResourcePressure:
@@ -144,6 +150,8 @@ class PsiSample:
             "throttled": self.throttled,
             "highest_resource": self.highest_resource,
             "highest_avg10": round(self.highest_avg10, 2),
+            "cpu_busy_pct": self.cpu_busy_pct,
+            "cpu_critical_eligible": self.cpu_critical_eligible,
             "triggers": [t.to_dict() for t in self.triggers],
             "resources": {k: v.to_dict() for k, v in self.resources.items()},
             "cpu": self.cpu.to_dict(),
@@ -291,6 +299,7 @@ class PsiSampler:
         hysteresis_crit_clear_pct: float = DEFAULT_HYSTERESIS_CRIT_CLEAR_PCT,
         mock_provider: Optional[Callable[[str], Optional[PsiResourcePressure]]] = None,
         enabled: Optional[bool] = None,
+        cpu_busy_threshold_pct: float = DEFAULT_CPU_BUSY_THRESHOLD,
     ) -> None:
         self.proc_dir = proc_dir
         self.sample_interval_s = max(0.01, float(sample_interval_s))
@@ -299,6 +308,13 @@ class PsiSampler:
         self.hysteresis_clear_pct = float(hysteresis_clear_pct)
         self.hysteresis_crit_clear_pct = float(hysteresis_crit_clear_pct)
         self.mock_provider = mock_provider
+        self.cpu_busy_threshold_pct = float(cpu_busy_threshold_pct)
+        if not math.isfinite(self.cpu_busy_threshold_pct) or not 0 < self.cpu_busy_threshold_pct <= 100:
+            raise ValueError("[psi].cpu_busy_threshold_pct must be finite and in (0, 100]")
+        # Keep a custom pressure fixture paired with its own proc/stat fixture.
+        self._cpu_stat_path = os.path.join(os.path.dirname(proc_dir.rstrip("/")), "stat")
+        self._cpu_times: Optional[Tuple[int, ...]] = None
+        self._cpu_busy_high = False
         
         env_enabled = psi_setting("enable").lower() not in ("false", "0", "no", "off")
         self.enabled = enabled if enabled is not None else env_enabled
@@ -363,15 +379,18 @@ class PsiSampler:
         if not self.is_critical():
             return None
         if self._last_sample and self._last_sample.triggers:
-            crit_triggers = [t for t in self._last_sample.triggers if t.level == "CRITICAL"]
+            triggers = [t for t in self._last_sample.triggers
+                        if t.resource != "cpu" or self._last_sample.cpu_critical_eligible]
+            crit_triggers = [t for t in triggers if t.level == "CRITICAL"]
             if crit_triggers:
                 t = crit_triggers[0]
                 return f"Linux PSI critical pressure stall detected on {t.resource} ({t.metric}={t.value:.1f}% > {t.threshold:.1f}%)"
-            t = self._last_sample.triggers[0]
-            return f"Linux PSI critical pressure stall detected on {t.resource} ({t.metric}={t.value:.1f}% > {t.threshold:.1f}%)"
-        if self._last_sample and self._last_sample.highest_resource:
-            return f"Linux PSI critical pressure stall detected on {self._last_sample.highest_resource} (some avg10={self._last_sample.highest_avg10:.1f}% > {self.critical_threshold:.1f}%)"
-        return "Linux PSI critical pressure stall detected"
+            if triggers:
+                t = max(triggers, key=lambda trigger: trigger.value)
+                return (f"Linux PSI critical pressure state held on {t.resource} "
+                        f"({t.metric}={t.value:.1f}%; hysteresis clears at "
+                        f"{self.hysteresis_crit_clear_pct:.1f}%)")
+        return "Linux PSI critical pressure state awaiting recovery sample"
 
     def get_metrics_dict(self) -> Dict[str, Any]:
         """Return dict representation of current PSI metrics."""
@@ -380,6 +399,7 @@ class PsiSampler:
         d["thresholds"] = {
             "warning": self.warning_threshold,
             "critical": self.critical_threshold,
+            "cpu_busy_threshold_pct": self.cpu_busy_threshold_pct,
             "hysteresis_clear": self.hysteresis_clear_pct,
             "hysteresis_crit_clear": self.hysteresis_crit_clear_pct,
             "sample_interval_s": self.sample_interval_s,
@@ -462,8 +482,19 @@ class PsiSampler:
         triggers: List[PsiTrigger] = []
 
         is_avail = self.available
+        cpu_busy_pct = self._read_cpu_busy_pct() if is_avail else None
+        if cpu_busy_pct is not None:
+            if cpu_busy_pct >= self.cpu_busy_threshold_pct:
+                self._cpu_busy_high = True
+            elif cpu_busy_pct <= max(0.0, self.cpu_busy_threshold_pct - (
+                self.critical_threshold - self.hysteresis_crit_clear_pct
+            )):
+                self._cpu_busy_high = False
+        # Warmup, read failures and invalid counters preserve the existing guard.
+        cpu_critical_eligible = cpu_busy_pct is None or self._cpu_busy_high
 
         max_avg10 = 0.0
+        critical_avg10 = 0.0
         worst_resource: Optional[str] = None
 
         for res_name in RESOURCES:
@@ -474,8 +505,11 @@ class PsiSampler:
             if val > max_avg10:
                 max_avg10 = val
                 worst_resource = res_name
+            critical_eligible = res_name != "cpu" or cpu_critical_eligible
+            if critical_eligible:
+                critical_avg10 = max(critical_avg10, val)
 
-            if val > self.critical_threshold:
+            if val > self.critical_threshold and critical_eligible:
                 triggers.append(PsiTrigger(
                     resource=res_name,
                     metric="some.avg10",
@@ -498,7 +532,7 @@ class PsiSampler:
             new_level = "NORMAL"
             self._consecutive_low_samples = 0
         elif curr == "NORMAL":
-            if max_avg10 > self.critical_threshold:
+            if critical_avg10 > self.critical_threshold:
                 new_level = "CRITICAL"
                 self._consecutive_low_samples = 0
             elif max_avg10 > self.warning_threshold:
@@ -507,7 +541,7 @@ class PsiSampler:
             else:
                 new_level = "NORMAL"
         elif curr == "WARNING":
-            if max_avg10 > self.critical_threshold:
+            if critical_avg10 > self.critical_threshold:
                 new_level = "CRITICAL"
                 self._consecutive_low_samples = 0
             elif max_avg10 <= self.hysteresis_clear_pct:
@@ -528,7 +562,7 @@ class PsiSampler:
                     self._consecutive_low_samples = 0
                 else:
                     new_level = "CRITICAL"
-            elif max_avg10 <= self.hysteresis_crit_clear_pct:
+            elif critical_avg10 <= self.hysteresis_crit_clear_pct:
                 self._consecutive_low_samples = 0
                 new_level = "WARNING"
             else:
@@ -548,6 +582,8 @@ class PsiSampler:
             available=is_avail,
             highest_resource=worst_resource,
             highest_avg10=max_avg10,
+            cpu_busy_pct=cpu_busy_pct,
+            cpu_critical_eligible=cpu_critical_eligible,
         )
 
         self._last_sample = sample
@@ -574,6 +610,33 @@ class PsiSampler:
 
         return sample
 
+    def _read_cpu_busy_pct(self) -> Optional[float]:
+        """Aggregate CPU use between samples, excluding idle and I/O wait.
+
+        Use only the first eight /proc/stat counters: guest counters are already
+        included in user/nice. A failed or reset sample cannot justify relaxing
+        admission. No sleep, process scan or cgroup-dependent denominator.
+        """
+        try:
+            with open(self._cpu_stat_path, encoding="ascii") as f:
+                fields = f.readline().split()
+            if len(fields) < 9 or fields[0] != "cpu":
+                raise ValueError("missing aggregate CPU counters")
+            current = tuple(int(value) for value in fields[1:9])
+            if any(value < 0 for value in current):
+                raise ValueError("negative CPU counter")
+        except (OSError, ValueError, UnicodeError):
+            self._cpu_times = None
+            return None
+        previous, self._cpu_times = self._cpu_times, current
+        if previous is None:
+            return None
+        delta = tuple(value - old for value, old in zip(current, previous))
+        total = sum(delta)
+        if total <= 0 or any(value < 0 for value in delta):
+            return None
+        return 100.0 * (total - delta[3] - delta[4]) / total
+
     def sample(self) -> PsiSample:
         """Alias to sample_once()."""
         return self.sample_once()
@@ -598,6 +661,8 @@ class PsiSampler:
             "timestamp": sample.timestamp,
             "triggers": [t.to_dict() for t in sample.triggers],
             "resources": {k: v.to_dict() for k, v in sample.resources.items()},
+            "cpu_busy_pct": sample.cpu_busy_pct,
+            "cpu_critical_eligible": sample.cpu_critical_eligible,
             "previous_level": prev_level,
             "state_changed": prev_level != sample.level,
             "throttling_changed": prev_throttled != sample.throttled,
@@ -686,6 +751,7 @@ class PsiSampler:
             "sample_interval_s": self.sample_interval_s,
             "warning_threshold": self.warning_threshold,
             "critical_threshold": self.critical_threshold,
+            "cpu_busy_threshold_pct": self.cpu_busy_threshold_pct,
             "current_level": self._current_level,
             "is_throttled": self._is_throttled,
             "sample_count": self._sample_count,
