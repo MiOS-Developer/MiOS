@@ -1,0 +1,19 @@
+# AI-hint: Reviewed host-only OWUI automatic-context patch; exact upstream hash is pinned in the receipt.
+# Preserve every existing native mount. Pin the existing image; no image pull or build is required.
+[containers.mios-open-webui.Container]
+Image = "ghcr.io/open-webui/open-webui@sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255"
+Volume = [
+  "/var/lib/mios/open-webui:/app/backend/data:Z",
+  "/usr/share/mios:/usr/share/mios:ro",
+  "/etc/mios:/etc/mios:ro",
+  "/var/lib/mios/hermes-tail:/var/lib/mios/hermes-tail:ro",
+  "/var/lib/mios/delegation-prefilter:/var/lib/mios/delegation-prefilter:ro",
+  "/var/lib/mios/agent-nudger:/var/lib/mios/agent-nudger:ro",
+  "/var/lib/mios/log-watcher:/var/lib/mios/log-watcher:ro",
+  "/var/lib/mios/cron-director:/var/lib/mios/cron-director:ro",
+  "/usr/local/sbin:/usr/local/sbin:ro",
+  "/usr/libexec/mios:/usr/libexec/mios:ro",
+  "/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro",
+  "/run/mios-launcher:/run/mios-launcher",
+  "/usr/lib/mios/open-webui/compat/middleware.py:/app/backend/open_webui/utils/middleware.py:ro"
+]

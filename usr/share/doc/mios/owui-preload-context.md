@@ -100,3 +100,57 @@ show an actual non-hidden `list_memories` call plus its matching output. Hidden
 manifest records or prose alone do not count. Delete only the owned test chat
 and preserve compute identities. The full knowledge and memory tool surfaces
 must remain available during that check.
+
+## Reviewed host trial stage
+
+The concrete host trial is staged, not activated, in
+`/var/tmp/mios-owui-preload-host-qeqliydp`; its manifest records every input and
+candidate hash. Review copies are under `.devloop/handoff/owui-preload-host/`.
+The three new targets are absent during dry-run:
+
+* `/etc/mios/mios.d/59-owui-preload-context.toml`
+* `/etc/containers/systemd/mios-open-webui.container.d/59-preload-context.conf`
+* `/usr/lib/mios/open-webui/compat/middleware.py`
+
+Native `mios-gen pod-quadlets` ran against private cloned tiers, with
+`MIOS_HOST_TOML_D` and `MIOS_POD_OUT` pointing into the private stage. Its only
+semantic changes are the appended read-only module mount and an immutable
+`Container.Image` pin. The existing Container.Image field is literal, so
+changing only `images.open_webui` would not pin this host container.
+The pin resolves locally to the same running image ID; no pull is necessary.
+All twelve existing mounts, GroupAdd 850, host network, user, environment and
+other fields are preserved. The drop-in adds one Volume entry without resetting
+the existing list. The TOML fragment carries the full preserved list plus that
+entry because native tier arrays replace rather than append.
+
+Podman's Quadlet dry-run used private copies of all effective roots/drop-ins.
+Both before and after emitted the correct OWUI unit and the same two unrelated
+pre-existing conversion errors: unsupported `PID` in `mios-enforcer.container`
+and unsupported `Runtime` in `mios-microvm-krun@.container`. The candidate adds
+no conversion error. Those unrelated units were not edited or deployed.
+
+`activate-owui-preload-host.py` defaults to a read-only live preflight, which
+passed. Explicit `--activate` requires the root's review/authorization. It
+checks current source hashes, running and local image IDs, exact middleware
+version, the loaded baseline command, absent targets, active compute services,
+and fresh Windows headroom of at least 2800 MiB. It privately backs up source
+files and saved configuration rows, atomically creates the three root-owned
+0644 files, and records partial progress. New nonsecret parent directories are
+0755 even under a private umask. It reloads systemd, rejects unrelated generated
+semantic changes, and restarts **only Open WebUI**, with a 180-second startup
+deadline. It verifies the effective module hash, thirteen mounts, unchanged
+existing mounts/image/resource limits, group 850, saved settings, visible model
+and all compute/terminal process identities. It runs no inference or helpers.
+
+Five bounded controller checks passed: readable files/traversable directories,
+refusal to overwrite a concurrent target, normalization of environment ordering,
+rejection of unrelated generated semantic changes and rejection of new generated
+paths. No activation has been performed by this source lane.
+
+Rollback uses `--rollback <private activation receipt>`. It first verifies the
+owned files and that the old image tag still resolves to the original image.
+It removes only the three recorded files, reloads and restarts only Open WebUI,
+then verifies the original module and twelve mounts. It removes only newly
+created empty directories and never restores the database or overwrites other
+configuration. Partial failures remain recorded for review rather than causing
+an automatic broad rollback.

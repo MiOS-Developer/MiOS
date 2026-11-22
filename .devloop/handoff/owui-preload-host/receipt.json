@@ -1,0 +1,134 @@
+{
+  "stage": "/var/tmp/mios-owui-preload-host-qeqliydp",
+  "source_inputs": {
+    "/usr/share/mios/mios.toml": "e83c894179ba3a7142aaf23f9fe24f0a5b3af4ea69ab80adcc64b5390ab07563",
+    "/etc/mios/mios.toml": "7816db88e1f36720894fc389603d493af51373cc39d8ebd2bddfe23bb44a6fba",
+    "/etc/mios/mios.d/50-mios-dev-heavy-gpu.toml": "c27da8688aca0a708f82860b1d59536ac162b1351635ade58f588e70e0ee1f89",
+    "/etc/mios/mios.d/50-mios-dev-light-threads.toml": "c7c5d4d319212b17c59925568c9fc5eb28ccd5a8392f8938db94488a9e27cc1e",
+    "/etc/mios/mios.d/52-openwebui-local-route.toml": "0906d48c79ef2bd89294ea1c02b5e5480c2012c0a94b3fbb21c88132afd702b7",
+    "/etc/mios/mios.d/54-psi-cpu-admission.toml": "0f6a1d9e935e11c35795e1fa95386d810aae00e76b4d8b884e1e6491dca4d146",
+    "/etc/mios/mios.d/55-oscontrol-windows-loopback.toml": "a24ab082cdd19a1adfd6084e2190b36440e180ff64a7dc6f9da7f3ce62120222",
+    "/etc/mios/mios.d/56-owui-tool-visibility.toml": "0d7e64fe66533773ee175b6622ead80a9d259bdf422b62b3c03c3c9139ee4a37",
+    "/etc/mios/mios.d/57-cpu-worker-tuning.toml": "145347842bf837f47dabdce7c507c9ca4f9b4ecac1b27f8a78b0c1f55ecda21c",
+    "/etc/mios/mios.d/58-open-terminal.toml": "8ad3360ed235fc73a773523f9d6b1de14926d3c029be4ec6b56b593379952da2",
+    "/etc/mios/mios.d/60-mios-tmux-native.toml": "4058bbc0bb868fec0d49cab4ce20db4f745fae41fae6786ad4e48562c2d9bddd",
+    "/etc/mios/mios.d/64-heavy-resource-guard.toml": "6c0fb0d2fa7a1396f5b5de12e21db3dd64dfa59cdf7f2b7a654024375103a5c7",
+    "/etc/mios/mios.d/66-owui-native-mcp.toml": "af04f357b092175b961b960d1278704c51ceac5ef1b8638074de12c6009dd854",
+    "/etc/containers/systemd/mios-llm-heavy.container": "b5ca0ec9706439bfed66e329faf908a4b3035d0271d1380af4ad38e569763fa8",
+    "/etc/containers/systemd/mios-open-webui.container": "f323f1ca2f3a37dfa39edf9e535bb4c0b2e56839a5793159da769c0f35af440e",
+    "/etc/containers/systemd/mios-cockpit-link.container.d/10-mios-dev-host-network.conf": "8137c023e49bf0865f7730bb3fe2aa1cde5259c0fc45663dae23cd378ca7b67f",
+    "/etc/containers/systemd/mios-code-server.container.d/10-mios-dev-host-network.conf": "8137c023e49bf0865f7730bb3fe2aa1cde5259c0fc45663dae23cd378ca7b67f",
+    "/etc/containers/systemd/mios-cpu-node.container.d/57-cpu-worker-tuning.conf": "184a6ceae56b06099a5950a4f0ca1bb229654d4f205fbe9f88a5d02c33c05ae1",
+    "/etc/containers/systemd/mios-forge.container.d/10-mios-dev-host-network.conf": "dd50597240280ef0364f0506a215677105e5f4e19571901205b55e3147f2a65f",
+    "/etc/containers/systemd/mios-forgejo-runner.container.d/10-mios-dev-host-network.conf": "8137c023e49bf0865f7730bb3fe2aa1cde5259c0fc45663dae23cd378ca7b67f",
+    "/etc/containers/systemd/mios-llm-heavy.container.d/20-mios-igpu.conf": "0d095c98c6fd7d9d09cc916136e5913c74db7bbda43b2cb0ed08c82446a7f932",
+    "/etc/containers/systemd/mios-llm-light.container.d/10-mios-dev-host-network.conf": "68e4a5445ab8e6f97888b0ef69483289c6f20f21db6053ac7a3e77fc20ad9bb5",
+    "/etc/containers/systemd/mios-llm-light.container.d/20-mios-igpu.conf": "0d095c98c6fd7d9d09cc916136e5913c74db7bbda43b2cb0ed08c82446a7f932",
+    "/etc/containers/systemd/mios-llm-light.container.d/30-mios-light-backend.conf": "b861ed250bb5005c08596feba100e6b979bf2ed2ac2043ff8686c06bafe23638",
+    "/etc/containers/systemd/mios-llm-worker@.container.d/20-mios-igpu.conf": "0d095c98c6fd7d9d09cc916136e5913c74db7bbda43b2cb0ed08c82446a7f932",
+    "/etc/containers/systemd/mios-open-webui.container.d/10-mios-dev-host-network.conf": "8137c023e49bf0865f7730bb3fe2aa1cde5259c0fc45663dae23cd378ca7b67f",
+    "/etc/containers/systemd/mios-open-webui.container.d/20-mios-igpu.conf": "0d095c98c6fd7d9d09cc916136e5913c74db7bbda43b2cb0ed08c82446a7f932",
+    "/usr/share/containers/systemd/mios-open-webui.container": "f323f1ca2f3a37dfa39edf9e535bb4c0b2e56839a5793159da769c0f35af440e",
+    "/usr/share/containers/systemd/mios-webtools-firecrawl-worker.container": "03209413b4a9e1f0b5ed9d0d4964c6b6bfa53e62cdeeb19f8eef4b3f13f177e4",
+    "/usr/share/containers/systemd/mios-webtools-redis.container": "636d31f7193989d5fd2955ae5225d680eb5d5840e634548941f0c93d1d05125e",
+    "/usr/share/containers/systemd/mios-pgvector.container": "a8765a8686612eb0fc52a0608952d3dafaea29f3768393c1640c3ad894baa8ec",
+    "/usr/share/containers/systemd/mios-k3s.container": "28387a4ab6f559b03d825018742f4fdfa6da3bf89ed6e4259639d7aa3d6436d0",
+    "/usr/share/containers/systemd/mios-ai.pod": "a497d5a040f759ee0497ce35afb6394dda5ae9471145a0f1f7291b0648148a86",
+    "/usr/share/containers/systemd/mios-llm-heavy.container": "c1404b69bbe80abede4dd3c3c755b1d7ff904ea1b524479b23d0c6e23620fb96",
+    "/usr/share/containers/systemd/mios-whisper.container": "8538a9b899851a34b1b8f4c55f5dba7642e0748464018d0c866773ee60609552",
+    "/usr/share/containers/systemd/mios-guacamole.container": "5ff79bd206b9d8d593b084c1134098067e071d7406025ce7ffc727430a377fb5",
+    "/usr/share/containers/systemd/mios-webtools.pod": "fb855e37a4e375dfed386b3d5bfdfb8c0c2b9f0a4c50d9c11fa7d1ab11612447",
+    "/usr/share/containers/systemd/mios-webtools-crawl4ai.container": "d4dfedb50cb4688bcf2e4bb37e760bc3dca3467341ca72423bdf2b2b7aa0f050",
+    "/usr/share/containers/systemd/mios-radosgw.container": "90b61974f58936c4f6c126300250a5384f56f32284e911095ded9c9ae8b39bf5",
+    "/usr/share/containers/systemd/mios-otelcol.container": "aff226bfff3f2b7f7968224fd35edfe9dfa0e6e8e27b47eaab211faa28b08e39",
+    "/usr/share/containers/systemd/mios-pxe-hub.container": "452eb2aafb814ec1851a58b3f374435cd011a9c128f7b33a565cdb6c7a8cf74f",
+    "/usr/share/containers/systemd/mios-adguard.container": "dcb7d79c449e4fbb27d04bff1ba3a1a747bc0b7994e9b7f0e55b4f82147315c9",
+    "/usr/share/containers/systemd/mios-guacd.container": "91b8027dfb2ed3779e2d75e2d456de5d774fd213b9162a823cd6a4c9320a2b7e",
+    "/usr/share/containers/systemd/mios-system.pod": "d93305d51abacc32653a0d4073f14622d251ce4d9eac7e479013489a1c3fce40",
+    "/usr/share/containers/systemd/mios-searxng.container": "3afb3200ff5b071fc9e5c19631f83f78abdabf9fe3312bcfdf3efcd0b7d87e35",
+    "/usr/share/containers/systemd/mios-llm-worker@.container": "3b84ae3c678456121cdeb31eba6a81f2e30beeac0ea6169497e2beb4c7d0727c",
+    "/usr/share/containers/systemd/mios-llm-light.container": "e1cf232f923b20737650b48dad996a589b0981ac7d2e77fe2b73506d70c5e37c",
+    "/usr/share/containers/systemd/mios-enforcer.container": "ee8e4bfd93697c91a735a0d70e749db8f9fc40c22ce4ab3367886ac1ac4b2f51",
+    "/usr/share/containers/systemd/mios-forge.container": "0064f55bdcefafe58135b1b8c707e2e2be56d577c28beb4f10101784434f9c7d",
+    "/usr/share/containers/systemd/mios-headscale.container": "ceaa5f77ce4de409f5ef97bb4436c34e34cf3a338bdc75ea8b301121bf313057",
+    "/usr/share/containers/systemd/mios-micro.image": "033e725b5d3239601acea73924af2094a2b415ac176980a470bb2f133b9408f5",
+    "/usr/share/containers/systemd/mios-ceph.container": "d491456619ca0cca9f054d9023db69d8d33b92502bb84b9e3eb7e9cedcf48b9d",
+    "/usr/share/containers/systemd/mios-webtools-firecrawl-api.container": "8689bef9c27ba3f66a6bdeccba846e1db51f975ceb84833e9b9a91f503042c0d",
+    "/usr/share/containers/systemd/mios-cpu-node.container": "2fe409f80587b9bf148d8b563f63310e79236978c8c07ac620b16dea70a7f0d6",
+    "/usr/share/containers/systemd/bootc-image-builder.image": "89f14757af371f03bc09d2b0f498c48b98053bc1b177476f7b68fef1c0ece4ff",
+    "/usr/share/containers/systemd/mios-llm-heavy.image": "ce71cc5454a65a871baf1e82df401c278d320697afa167538004528ffef6537d",
+    "/usr/share/containers/systemd/mios-piper.container": "02fb485bf959700fa7c9a1ccd11855c7d435afb1db4dd96173b06005b14de4c7",
+    "/usr/share/containers/systemd/mios-forgejo-runner.container": "f618c506fcacdde46ef5d99bfc441e45e24d0e7bc17614183527ca9e56712e12",
+    "/usr/share/containers/systemd/mios.network": "dc2db2d93551079c5b7c84faa2ac839e30fc15abd7413d607610b0e333833015",
+    "/usr/share/containers/systemd/users/mios-microvm-krun@.container": "b83bd6daf7c3b15a065592eb20c448c79b9c67d48b0f42137858b10ab3866069",
+    "/usr/share/containers/systemd/users/mios-sunshine.container": "a83b246e83fa4baee2aa6d33b5c8e87bc57953e0c3424a3273857c09be404c6e",
+    "/usr/share/containers/systemd/users/mios-coderun-sandbox@.container": "a19f13942470fd67a79f36f27d12cc3fef57c317d0448f593c5a8b8dbd6648da"
+  },
+  "before_module_sha256": "a830ddb27f42a96bcf5db08107e55897ea63545acd70eacccf1c34dfec9362cf",
+  "after_module_sha256": "a51ee23bc54960640753c6f605cb3853ef53faa2388b1cfe320a5a09a2bf12e7",
+  "image_id": "5a6f3dca7ea5ea24f30052fc9b4a31866cd984f774d6de67c27b6690a428afdf",
+  "image_digest": "sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255",
+  "image_pin": "ghcr.io/open-webui/open-webui@sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255",
+  "mount": "/usr/lib/mios/open-webui/compat/middleware.py:/app/backend/open_webui/utils/middleware.py:ro",
+  "native_delta": [
+    "Container.Image pin",
+    "Container.Volume append one"
+  ],
+  "quadlet_conversion": {
+    "before": {
+      "exit": 1,
+      "errors": [
+        "quadlet-generator: converting \"mios-enforcer.container\": unsupported key 'PID' in group 'Container' in /var/tmp/mios-owui-preload-host-qeqliydp/quadlet/usr/share/containers/systemd/mios-enforcer.container",
+        "quadlet-generator: converting \"mios-microvm-krun@.container\": unsupported key 'Runtime' in group 'Container' in /var/tmp/mios-owui-preload-host-qeqliydp/quadlet/usr/share/containers/systemd/users/mios-microvm-krun@.container",
+        "quadlet-generator: processing encountered some errors"
+      ]
+    },
+    "after": {
+      "exit": 1,
+      "errors": [
+        "quadlet-generator: converting \"mios-enforcer.container\": unsupported key 'PID' in group 'Container' in /var/tmp/mios-owui-preload-host-qeqliydp/quadlet/usr/share/containers/systemd/mios-enforcer.container",
+        "quadlet-generator: converting \"mios-microvm-krun@.container\": unsupported key 'Runtime' in group 'Container' in /var/tmp/mios-owui-preload-host-qeqliydp/quadlet/usr/share/containers/systemd/users/mios-microvm-krun@.container",
+        "quadlet-generator: processing encountered some errors"
+      ]
+    }
+  },
+  "existing_mounts_preserved": 12,
+  "group_add": "850",
+  "network": "host",
+  "generator_sha256": "938c972a7ddff3acb35e4fafd737cd434e4bfa67581cff855c141c047a60cd91",
+  "quadlet_generator_sha256": "f136f31997e1bf0e7c3727e14b9342b31b5633e73a4065781a0b7e7c3aff095a",
+  "artifacts": {
+    "/etc/mios/mios.d/59-owui-preload-context.toml": {
+      "source": "/var/tmp/mios-owui-preload-host-qeqliydp/artifacts/59-owui-preload-context.toml",
+      "mode": 420,
+      "sha256": "8421beee73d57f96bbcc761d1cabfe03f08d55f83299a08ea45392fb6f0f10f4"
+    },
+    "/etc/containers/systemd/mios-open-webui.container.d/59-preload-context.conf": {
+      "source": "/var/tmp/mios-owui-preload-host-qeqliydp/artifacts/59-preload-context.conf",
+      "mode": 420,
+      "sha256": "d22224851c2f4c300a3209cc0b0e3e8cafa97ac825e8cc88226cffb7350d43a9"
+    },
+    "/usr/lib/mios/open-webui/compat/middleware.py": {
+      "source": "/var/tmp/mios-owui-preload-host-qeqliydp/artifacts/middleware.py",
+      "mode": 420,
+      "sha256": "a51ee23bc54960640753c6f605cb3853ef53faa2388b1cfe320a5a09a2bf12e7"
+    }
+  },
+  "live_changed": false,
+  "daemon_reload": false,
+  "restart": false,
+  "inference": false,
+  "controller": {
+    "path": "/mnt/c/Users/user/Documents/mios-session-recovery/activate-owui-preload-host.py",
+    "sha256": "b6512929d329464609ceccc29460cf48a8619a2d185a456b08d0dd40a9ea33c1",
+    "dry_run_passed": true,
+    "activated": false
+  },
+  "controller_tests": {
+    "root_owned_readable_module_and_traversable_new_dirs": true,
+    "concurrent_target_not_overwritten": true,
+    "environment_order_only_normalized": true,
+    "unrelated_semantic_delta_rejected": true,
+    "unexpected_generated_path_rejected": true
+  }
+}
