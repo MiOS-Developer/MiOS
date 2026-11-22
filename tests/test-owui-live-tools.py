@@ -490,6 +490,58 @@ class WinScanAndBrokerTests(unittest.TestCase):
         prompt = (REPO / "usr/share/mios/open-webui/system-prompts/mios-agent.md").read_text(encoding="utf-8")
         self.assertIn("run_command", prompt)
         self.assertIn("verbatim", prompt.lower())
+        self.assertIn("fetch_page", prompt)
+        self.assertIn("knowledge_search", prompt)
+
+    def test_fetch_page_extract_and_crawl4ai_fallback_and_zero_hardcoded_ports(self):
+        tools = VERBS.Tools()
+        # Invalid URL rejected cleanly
+        bad = json.loads(asyncio.run(tools.fetch_page("not-a-url")))
+        self.assertFalse(bad["success"])
+
+        # Fast-path web_extract succeeds
+        rich = {"success": True, "title": "Demo Page", "published_date": "2026-11-20",
+                "article_text": "Detailed verified article content " * 20}
+        with mock.patch.object(
+            VERBS, "_broker_send",
+            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(rich), "stderr": ""},
+        ) as m_send:
+            out = json.loads(asyncio.run(tools.fetch_page("https://news.example/article")))
+        self.assertTrue(out["success"])
+        self.assertEqual(out["engine"], "web_extract")
+        self.assertEqual(out["title"], "Demo Page")
+        self.assertEqual(m_send.call_count, 1)
+
+        # Thin extract cascades to Crawl4AI (mios-crawl)
+        thin = {"success": True, "title": "", "content": "loading..."}
+        crawled = {"success": True, "engine": "chrome-cdp", "title": "JS Rendered",
+                   "markdown": "Full rendered article body " * 20}
+        with mock.patch.object(
+            VERBS, "_broker_send",
+            side_effect=[
+                {"success": True, "exit_code": 0, "stdout": json.dumps(thin), "stderr": ""},
+                {"success": True, "exit_code": 0, "stdout": json.dumps(crawled), "stderr": ""},
+            ],
+        ) as m_send2:
+            out2 = json.loads(asyncio.run(tools.fetch_page("https://spa.example/page")))
+        self.assertTrue(out2["success"])
+        self.assertEqual(out2["engine"], "chrome-cdp")
+        self.assertEqual(out2["title"], "JS Rendered")
+        self.assertEqual(m_send2.call_count, 2)
+
+        # Zero hardcoded stale container ports in mios-firecrawl and web_research.py
+        fc_src = (REPO / "usr/libexec/mios/mios-firecrawl").read_text(encoding="utf-8")
+        wr_src = (REPO / "usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py").read_text(encoding="utf-8")
+        self.assertNotIn("_is_port_open(3002)", fc_src)
+        self.assertNotIn("_is_port_open(11235)", fc_src)
+        self.assertNotIn("_is_port_open(3002)", wr_src)
+        self.assertNotIn("_is_port_open(11235)", wr_src)
+
+        # Bash syntax check on modified shell utilities
+        if os.name != "nt":
+            for rel in ("usr/libexec/mios/mios-winget", "usr/libexec/mios/mios-doctor"):
+                r = subprocess.run(["bash", "-n", str(REPO / rel)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
 
 
 if __name__ == "__main__":

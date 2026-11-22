@@ -159,21 +159,46 @@ def _admin_token() -> str:
                     return k
             except OSError:
                 pass
-    if not os.path.isfile(OWUI_DB):
-        return ""
+    if os.path.isfile(OWUI_DB):
+        try:
+            c = sqlite3.connect(f"file:{OWUI_DB}?mode=ro", uri=True, timeout=60.0)
+            cur = c.execute(
+                "SELECT a.key FROM api_key a "
+                "JOIN user u ON u.id = a.user_id "
+                "WHERE u.role = 'admin' "
+                "ORDER BY a.created_at DESC LIMIT 1;"
+            )
+            row = cur.fetchone()
+            c.close()
+            if row and row[0]:
+                return row[0]
+        except sqlite3.Error:
+            pass
     try:
-        c = sqlite3.connect(f"file:{OWUI_DB}?mode=ro", uri=True, timeout=60.0)
-        cur = c.execute(
-            "SELECT a.key FROM api_key a "
-            "JOIN user u ON u.id = a.user_id "
-            "WHERE u.role = 'admin' "
-            "ORDER BY a.created_at DESC LIMIT 1;"
-        )
-        row = cur.fetchone()
-        c.close()
-        return row[0] if row else ""
-    except sqlite3.Error:
-        return ""
+        _lib = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+        if _lib not in sys.path:
+            sys.path.insert(0, _lib)
+        import mios_credentials
+        data = mios_credentials.operator_load()[0]
+        pw = mios_credentials.surface_password("owui", data)["value"]
+        if pw and pw != mios_credentials.RANDOM_OPT_IN:
+            req = urllib.request.Request(
+                f"{OWUI_URL.rstrip('/')}/api/v1/auths/signin",
+                data=json.dumps({
+                    "email": data["identity"]["email"],
+                    "password": pw,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as r:
+                tok = (json.loads(r.read().decode("utf-8", "replace")) or {}).get("token")
+                if isinstance(tok, str) and tok:
+                    return tok
+    except Exception:
+        pass
+    return ""
 
 
 def _list_collections(token: str = "") -> list[dict]:
