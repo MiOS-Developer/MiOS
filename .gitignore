@@ -1298,3 +1298,9 @@ usr/share/mios/virtio/*.iso
 
 # Native Open WebUI MCP connection reconciliation tests.
 !/tests/test-owui-native-mcp.py
+
+# Pinned, source-only Open WebUI automatic-context compatibility patch.
+!/usr/share/mios/open-webui/patches/preload-context.patch
+!/usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py
+!/usr/share/doc/mios/owui-preload-context.md
+!/.devloop/handoff/mios-owui-preload-context.json

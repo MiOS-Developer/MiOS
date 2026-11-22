@@ -1,0 +1,29 @@
+{
+  "private_stage": "/var/tmp/mios-owui-preload-context-e8y9gnt4",
+  "target": "open_webui/utils/middleware.py",
+  "before_sha256": "a830ddb27f42a96bcf5db08107e55897ea63545acd70eacccf1c34dfec9362cf",
+  "after_sha256": "a51ee23bc54960640753c6f605cb3853ef53faa2388b1cfe320a5a09a2bf12e7",
+  "patch_sha256": "8534877ea6bb656bcf9a1797fc5d489ece67fc95ea84532457b6e615325fec76",
+  "gateway_fixture_sha256": "5f49a2a6055f83eba8ad4fc990f08b078cdc9a6f20e4b23530addeabd9c31fe2",
+  "misc_fixture_sha256": "4712f392e7f4c340bc4d7bf6e355dd28e3c5cb552cf152791479c6ea347754a9",
+  "live_mutation": false,
+  "inference": false,
+  "restart": false,
+  "tests": {
+    "after": {
+      "exit_code": 0,
+      "summary": "OK"
+    },
+    "before": {
+      "exit_code": 1,
+      "summary": "FAILED (failures=4, errors=3)"
+    }
+  },
+  "test_count": 12,
+  "max_child_rss_kib": 40828,
+  "address_space_limit_bytes": 268435456,
+  "patch_applies_exactly": true,
+  "base_commit": "4ea4fe1ee0db5b886270f51c4c7eddfbd2d48bc9",
+  "source_only": true,
+  "semantic_inference_verified": false
+}
