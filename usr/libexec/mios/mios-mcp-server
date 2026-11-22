@@ -1123,6 +1123,14 @@ class _TmuxBridge:
             args.update(slot=slot, isolated=not bool(self.visible))
         if upstream == "execute-command":
             args.setdefault("timeoutSeconds", self.config["timeout_s"])
+            command = args.get("command")
+            if isinstance(command, str) and command.strip():
+                # The pinned upstream trims the command and appends "; }" to
+                # its receipt wrapper. Keep heredoc delimiters and comments
+                # on their own line; a bare final newline would be stripped.
+                # A subshell returns the original status without exiting the
+                # helper shell, masking failures, or altering caller text.
+                args["command"] = command + "\n(exit $?)"
         elif upstream in {"watch-pane", "start-and-watch", "run-in-repl"}:
             args.setdefault("timeout", self.config["timeout_s"])
         return upstream, args, slot
@@ -1580,7 +1588,21 @@ def _agent_relay_directory():
     relative = Path(cfg["state_directory"])
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("[mcp.agents].state_directory must stay beneath caller state")
-    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / relative
+    primary = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / relative
+    # Hardened service units (ProtectHome=read-only + ReadWritePaths=/var/lib/mios/mcp)
+    # cannot create state under ~/.local/state. Probe writability and fall back cleanly
+    # to the MCP service state directory when primary is on a read-only mount.
+    try:
+        primary.mkdir(parents=True, exist_ok=True)
+        return primary
+    except OSError:
+        mcp_state_root = Path(os.environ.get("MIOS_MCP_STATE_DIR") or "/var/lib/mios/mcp")
+        fallback = mcp_state_root / relative
+        try:
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
+        except OSError:
+            return primary
 
 
 def _translation_tools():
