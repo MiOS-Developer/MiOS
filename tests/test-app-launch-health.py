@@ -115,7 +115,7 @@ subprocess.run(['gdbus','call','--session','--dest','org.freedesktop.portal.Docu
 class BrokerEnvironmentTests(unittest.TestCase):
     def setUp(self):
         import importlib.machinery,importlib.util,socket
-        path=ROOT/"usr/libexec/mios/mios-launcher-daemon"
+        path=Path(os.environ.get('MIOS_BROKER_TEST_ROOT',str(ROOT)))/"usr/libexec/mios/mios-launcher-daemon"
         loader=importlib.machinery.SourceFileLoader("mios_launcher_fixture",str(path))
         spec=importlib.util.spec_from_loader(loader.name,loader)
         self.module=importlib.util.module_from_spec(spec);loader.exec_module(self.module)
@@ -212,6 +212,57 @@ class BrokerEnvironmentTests(unittest.TestCase):
             thread.join(timeout=2);client.close()
         record=json.loads(response);self.assertEqual(record["exit_code"],1)
         self.assertIn("stale context",record["stderr"]);self.assertEqual(record["stdout"],"")
+
+    def capture_with_validated_environment(self,prefix,command):
+        """Real private sockets and Bash; only user-manager/config reads are mocked."""
+        import socket,threading,pwd
+        from unittest import mock
+        from types import SimpleNamespace
+        sys.path.insert(0,str(ROOT/'usr/lib/mios'))
+        import mios_toml
+        startup=Path(self.temp.name)/'unexpected-startup.sh'
+        startup.write_text('printf UNEXPECTED_STARTUP; exit 97\n')
+        private_home=str(Path(self.temp.name)/'operator-home')
+        environment={**self.base,'PATH':os.defpath,'BASH_ENV':str(startup),
+                     'WSL_INTEROP':'/private/fixture-interop'}
+        real_run=subprocess.run
+        def run(argv,*args,**kwargs):
+            if argv==['systemctl','--user','show-environment']:
+                return SimpleNamespace(returncode=0,stdout=self.manager)
+            return real_run(argv,*args,**kwargs)
+        server,client=socket.socketpair();client.settimeout(12)
+        with mock.patch.dict(os.environ,environment,clear=True), \
+             mock.patch.object(pwd,'getpwuid',return_value=SimpleNamespace(pw_dir=private_home)), \
+             mock.patch.object(mios_toml,'load_merged',return_value={'desktop':{'launch':{'probe_timeout_ms':200}}}), \
+             mock.patch.object(self.module.subprocess,'run',side_effect=run):
+            thread=threading.Thread(target=self.module.handle,args=(server,),daemon=True);thread.start()
+            client.sendall((prefix+command+'\n').encode());response=bytearray()
+            while True:
+                chunk=client.recv(4096)
+                if not chunk:break
+                response.extend(chunk)
+            thread.join(timeout=2);client.close()
+        self.assertFalse(thread.is_alive())
+        return response.decode(),private_home
+
+    def test_json_capture_uses_validated_environment_without_startup_scripts(self):
+        text,home=self.capture_with_validated_environment('CAPTURE_JSON: ',
+            'printf "%s|%s|%s" "$HYPRLAND_INSTANCE_SIGNATURE" "$WSL_INTEROP" "$HOME"')
+        record=json.loads(text)
+        self.assertEqual(record['exit_code'],0,record['stderr'])
+        self.assertEqual(record['stdout'],self.signature+'|/private/fixture-interop|'+home)
+        self.assertEqual(record['operator_context']['session_id'],self.signature)
+
+    def test_legacy_capture_also_preserves_validated_environment(self):
+        text,_=self.capture_with_validated_environment('CAPTURE: ',
+            'printf "%s" "$HYPRLAND_INSTANCE_SIGNATURE"')
+        self.assertEqual(text,self.signature)
+
+    def test_json_capture_retains_real_command_exit_status(self):
+        text,_=self.capture_with_validated_environment('CAPTURE_JSON: ','printf fixture; exit 7')
+        record=json.loads(text)
+        self.assertEqual(record['stdout'],'fixture')
+        self.assertEqual(record['exit_code'],7)
 
 
 class DesktopDispatchTests(unittest.TestCase):
