@@ -152,6 +152,10 @@ def _operator_environment(*, allow_headless=False):
     account = pwd.getpwuid(uid)
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
     env = dict(os.environ)
+    # Commands inherit this validated service/operator environment. Replaying a
+    # login profile costs seconds and can replace the just-validated GUI state.
+    # Noninteractive Bash also reads BASH_ENV unless it is explicitly removed.
+    env.pop("BASH_ENV", None)
     env.update(HOME=account.pw_dir, XDG_CONFIG_HOME=account.pw_dir + "/.config",
                XDG_DATA_HOME=account.pw_dir + "/.local/share", XDG_RUNTIME_DIR=runtime,
                DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus")
@@ -202,7 +206,7 @@ def handle(conn: socket.socket) -> None:
             payload = {"stdout": "", "stderr": "", "exit_code": -1, "operator_context": _execution_context(env)}
             try:
                 result = subprocess.run(
-                    ["bash", "-lc", cmd],
+                    ["bash", "--noprofile", "--norc", "-c", cmd],
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=CAPTURE_TIMEOUT_S,
@@ -225,7 +229,7 @@ def handle(conn: socket.socket) -> None:
             env.setdefault("GDK_BACKEND", "wayland")
             try:
                 result = subprocess.run(
-                    ["bash", "-lc", cmd],
+                    ["bash", "--noprofile", "--norc", "-c", cmd],
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=CAPTURE_TIMEOUT_S,
@@ -260,7 +264,7 @@ def handle(conn: socket.socket) -> None:
             log_path = "(none)"
         try:
             proc = subprocess.Popen(
-                ["bash", "-lc", line],
+                ["bash", "--noprofile", "--norc", "-c", line],
                 stdin=subprocess.DEVNULL,
                 stdout=(log_fp or subprocess.DEVNULL),
                 stderr=subprocess.STDOUT,
@@ -282,6 +286,13 @@ def handle(conn: socket.socket) -> None:
 
 
 def main() -> int:
+    sock_dir = os.path.dirname(SOCK_PATH)
+    if sock_dir and not os.path.isdir(sock_dir):
+        try:
+            os.makedirs(sock_dir, mode=0o770, exist_ok=True)
+        except OSError as e:
+            log.error("socket directory %s does not exist and could not be created: %s", sock_dir, e)
+            return 1
     try:
         os.unlink(SOCK_PATH)
     except FileNotFoundError:

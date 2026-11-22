@@ -355,8 +355,16 @@ if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 
     for _wt in "$_ORIG_NAME" "$NAME"; do
         [ -z "$_wt" ] && continue
         echo "Mios-launch: Windows precedence -> mios-windows launch '$_wt'" >&2
-        if mios-windows launch "$_wt" "$@"; then
+        if _windows_output="$(mios-windows launch "$_wt" "$@")"; then
+            printf '%s\n' "$_windows_output"
             exit 0
+        else
+            _windows_rc=$?
+            if [ "$_windows_rc" -eq 69 ]; then
+                [ -n "$_windows_output" ] && printf '%s\n' "$_windows_output"
+                echo "Mios-launch: selected Windows target failed; refusing alternate application resolution" >&2
+                exit "$_windows_rc"
+            fi
         fi
         [ "$NAME" = "$_ORIG_NAME" ] && break
     done
