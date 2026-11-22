@@ -822,6 +822,29 @@ def _current_turn_tool_evidence(messages: list) -> tuple[bool, bool, str]:
     return True, has_web, corpus
 
 
+_BOLD_SPAN_RE = re.compile(r"\*\*([^*\n]{2,120})\*\*")
+
+
+def _has_ungrounded_bold_subject(chunk: str, norm_corpus: str) -> bool:
+    """In a web-grounded list item or table row, catch a bold subject (e.g.
+    `**Fabricated Title** — cited from https://real-url`) whose own content
+    tokens do not appear in the fetched corpus, even when the rest of the row
+    quotes a real URL or article title."""
+    from mios_pipe.routing.native_loop import _norm
+    m = _BOLD_SPAN_RE.search(chunk or "")
+    if not m:
+        return False
+    subject = m.group(1).strip().rstrip(":：")
+    if not subject:
+        return False
+    # Ignore pure numbers/dates/short labels
+    tokens = [t for t in _norm(subject).split() if len(t) >= 3 and not t.isdigit()]
+    if not tokens:
+        return False
+    hits = sum(1 for t in tokens if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", norm_corpus))
+    return (hits / len(tokens)) < 0.5
+
+
 def _verity_ground_web_text(answer: str, corpus: str,
                             *, min_entities: int, ground_min: float) -> tuple[str, bool]:
     """Structural, Unicode-aware per-section & per-list-item entity grounding
@@ -831,8 +854,10 @@ def _verity_ground_web_text(answer: str, corpus: str,
     if not nc.strip() or not (answer or "").strip():
         return answer, False
 
-    def _is_grounded(chunk: str) -> bool:
+    def _is_grounded(chunk: str, *, check_bold: bool = False) -> bool:
         if _has_ungrounded_version(chunk, nc):
+            return False
+        if check_bold and _has_ungrounded_bold_subject(chunk, nc):
             return False
         ents = _entity_tokens(chunk)
         if len(ents) < min_entities:
@@ -869,7 +894,7 @@ def _verity_ground_web_text(answer: str, corpus: str,
                         tbl_hdr.append(ln)
                     else:
                         tbl_data_seen += 1
-                        if _is_grounded(ln):
+                        if _is_grounded(ln, check_bold=True):
                             if tbl_hdr:
                                 kept_lines.extend(tbl_hdr)
                                 tbl_hdr.clear()
@@ -898,7 +923,7 @@ def _verity_ground_web_text(answer: str, corpus: str,
                     return
                 items_seen += 1
                 item_text = "\n".join(cur_item)
-                if _is_grounded(item_text):
+                if _is_grounded(item_text, check_bold=True):
                     kept_lines.append(item_text)
                     items_kept += 1
                 else:

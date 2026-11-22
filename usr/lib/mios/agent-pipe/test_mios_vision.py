@@ -981,13 +981,15 @@ def test_client_tools_verity_grounding_and_audio_routes() -> None:
     tbl_draft = (
         "| Game | Release |\n"
         "| --- | --- |\n"
-        "| Crimson Desert | March 2026 |\n"
+        "| **Crimson Desert** | March 2026 — https://news.example/crimson-desert |\n"
+        "| **Resident Evil Village** – listed in Crimson Desert Launches With Stunning Visuals in 2026 | https://news.example/crimson-desert |\n"
         "| Starfield The Lost Coast | Early 2026 |\n"
     )
     tbl_clean, tbl_stripped = mios_vision._verity_ground_web_text(
         tbl_draft, corpus, min_entities=3, ground_min=0.34)
     assert tbl_stripped is True, tbl_clean
     assert "Crimson Desert" in tbl_clean and "The Lost Coast" not in tbl_clean, tbl_clean
+    assert "Resident Evil Village" not in tbl_clean, tbl_clean
 
     ver_draft = "BeamNG.drive latest version is v1.38.0 on Steam."
     ver_clean, ver_stripped = mios_vision._verity_ground_web_text(

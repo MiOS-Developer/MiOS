@@ -504,6 +504,16 @@ emit service-url "prefilter" "MiOS-Prefilter (delegate-task forced) -> Hermes"  
 # [urls].searxng from install.env, or derived from [ports].searxng when set;
 # if neither is resolved, name the missing key and omit rather than guessing.
 _SVC_URL_SEARXNG="${MIOS_URLS_SEARXNG:-}"
+if [ -z "$_SVC_URL_SEARXNG" ] && [ -z "${MIOS_PORTS_SEARXNG:-}" ] && [ -r /etc/mios/install.env ]; then
+    _mios_searx_port="$(grep -E '^MIOS_PORTS_SEARXNG=' /etc/mios/install.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\"'\''[:space:]')"
+    _mios_searx_url="$(grep -E '^MIOS_URLS_SEARXNG=' /etc/mios/install.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\"'\''[:space:]')"
+    [ -n "$_mios_searx_url" ] && _SVC_URL_SEARXNG="$_mios_searx_url"
+    [ -z "$_SVC_URL_SEARXNG" ] && [ -n "$_mios_searx_port" ] && MIOS_PORTS_SEARXNG="$_mios_searx_port"
+fi
+if [ -z "$_SVC_URL_SEARXNG" ] && [ -z "${MIOS_PORTS_SEARXNG:-}" ] && command -v python3 >/dev/null 2>&1; then
+    _mios_searx_port="$(python3 -c 'import sys; sys.path.insert(0,"/usr/lib/mios"); import mios_toml; p=mios_toml.section(mios_toml.load_merged(),"ports").get("searxng"); print(p if isinstance(p,int) and p>0 else "")' 2>/dev/null || true)"
+    [ -n "$_mios_searx_port" ] && MIOS_PORTS_SEARXNG="$_mios_searx_port"
+fi
 if [ -z "$_SVC_URL_SEARXNG" ] && [ -n "${MIOS_PORTS_SEARXNG:-}" ]; then
     _SVC_URL_SEARXNG="http://localhost:${MIOS_PORTS_SEARXNG}"
 fi
