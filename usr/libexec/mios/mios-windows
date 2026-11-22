@@ -92,6 +92,56 @@ if(\$h){ \$h.FullName }
     return 1
 }
 
+_win_cache_resolve() {  # <name> -> "<display-name>|<target>" from fresh windows-native.cache
+    local name="$1" cache="/var/lib/mios/agent-env/windows-native.cache"
+    [ -n "$name" ] && [ -r "$cache" ] || return 1
+    python3 - "$name" "$cache" <<'PYEOF' 2>/dev/null
+import os, re, sys, time
+query = sys.argv[1].strip()
+cache = sys.argv[2]
+try:
+    if time.time() - os.path.getmtime(cache) >= 600:
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+nq = norm(query)
+ql = query.lower()
+if len(nq) < 2:
+    sys.exit(1)
+distro = (os.environ.get("WSL_DISTRO_NAME") or "").strip()
+cat_rank = {"windows-app": 0, "windows-gui": 1, "windows-game": 2}
+best = None
+with open(cache, encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        parts = [p.strip() for p in raw.strip().split("|")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            continue
+        disp, tgt = parts[0], parts[1]
+        cat = parts[2] if len(parts) > 2 else "windows-gui"
+        if distro and f"({distro})" in disp:
+            continue
+        nd = norm(disp)
+        dl = disp.lower()
+        if nd == nq or dl == ql:
+            tier = 0
+        elif nd.startswith(nq) or dl.startswith(ql):
+            tier = 1
+        elif re.search(rf"\b{re.escape(ql)}", dl):
+            tier = 2
+        elif nq in nd or ql in dl:
+            tier = 3
+        else:
+            continue
+        score = (tier, cat_rank.get(cat, 9), len(disp))
+        if best is None or score < best[0]:
+            best = (score, disp, tgt)
+if best is None:
+    sys.exit(1)
+print(f"{best[1]}|{best[2]}")
+PYEOF
+}
+
 _startapps_resolve() {  # <name> -> shell:appsFolder\<AppID>, or empty
     local name="${1//\'/}" out
     [ -n "$name" ] || return 1
@@ -126,10 +176,21 @@ _mios_executor_endpoint() {
 _mios_launch_via_executor() {  # <app-name-or-windows-path> [args...]
     # EX_UNAVAILABLE distinguishes a selected target's unconfirmed dispatch
     # from an unresolved name. Callers must not try a different application.
-    _xe="$(_mios_executor_endpoint)" || exit 69
+    if ! _xe="$(_mios_executor_endpoint)"; then
+        printf '%s\n' '{"status":"unknown","dispatched":null,"confirmed":false,"error":{"kind":"endpoint_configuration"}}'
+        exit 69
+    fi
     _app="$1"
     shift
     _args="$*"
+    case "$_app" in
+        /mnt/[a-zA-Z]/*)
+            if ! _app="$(wslpath -w "$_app")"; then
+                printf '%s\n' '{"status":"unknown","dispatched":null,"confirmed":false,"error":{"kind":"path_conversion"}}'
+                exit 69
+            fi
+            ;;
+    esac
     _hint="${MIOS_LAUNCH_TITLE_HINT:-}"
     if [ -z "$_hint" ]; then
         case "$_app" in
@@ -158,20 +219,24 @@ _mios_launch_via_executor() {  # <app-name-or-windows-path> [args...]
     fi
     _resp="$(PYTHONPATH="$_mios_client_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$_app" "$_xe" "$_args" "$_hint" <<'PYEOF'
 import sys, json
-from mios_oscontrol_client import request_json
+from mios_oscontrol_client import request_json, request_launch
 try:
     request_json(sys.argv[2] + "/health", timeout=3, required="ok")
     payload = {"app": sys.argv[1], "args": sys.argv[3], "center": True, "verify": sys.argv[4]}
-    result = request_json(sys.argv[2] + "/launch", method="POST", data=payload,
-                          timeout=45, required="launched")
+    result = request_launch(sys.argv[2] + "/launch", data=payload, timeout=45)
     print(json.dumps(result))
+    sys.exit(0 if result["confirmed"] else 1 if result["status"] == "unresolved" else 69)
 except Exception as error:
-    print(f"mios-windows: executor launch unconfirmed ({type(error).__name__})", file=sys.stderr)
-    sys.exit(1)
+    print(json.dumps({"status": "unknown", "dispatched": None, "confirmed": False,
+                      "error": {"kind": type(error).__name__}}))
+    print(f"mios-windows: executor launch outcome unknown ({type(error).__name__})", file=sys.stderr)
+    sys.exit(69)
 PYEOF
-    )" || exit 69
+    )" && _launch_rc=0 || _launch_rc=$?
+    # EX_UNAVAILABLE can carry dispatch evidence. Never discard it or try a
+    # second target after the broker may have acted.
     printf '%s\n' "$_resp"
-    return 0
+    exit "$_launch_rc"
 }
 
 _mios_arm_autocenter() {
@@ -449,6 +514,20 @@ PSEOF
         esac
         if [ -e "$app" ]; then
             target="$app"
+        elif _cr="$(_win_cache_resolve "$app")" && [ -n "$_cr" ]; then
+            _c_name="${_cr%%|*}"
+            _c_target="${_cr#*|}"
+            echo "Mios-windows launch: '$app' -> $_c_name ($_c_target)" >&2
+            if [ -z "${MIOS_LAUNCH_TITLE_HINT:-}" ]; then
+                if [[ "${_c_name,,}" == *"${app,,}"* ]]; then
+                    MIOS_LAUNCH_TITLE_HINT="$app"
+                else
+                    MIOS_LAUNCH_TITLE_HINT="$_c_name"
+                fi
+            fi
+            export MIOS_LAUNCH_TITLE_HINT
+            if _mios_launch_via_executor "$_c_target" "$@"; then exit 0; fi
+            exit 69
         elif _saf="$(_startapps_resolve "$app")" && [ -n "$_saf" ]; then
             echo "Mios-windows launch: '$app' -> $_saf" >&2
             MIOS_LAUNCH_TITLE_HINT="${MIOS_LAUNCH_TITLE_HINT:-$app}"
@@ -471,12 +550,22 @@ PSEOF
                 _resolved="$(mios-find "$app" 2>/dev/null | head -1)"
                 if [ -n "$_resolved" ]; then
                     echo "Mios-windows launch: '$app' resolved via mios-find -> $_resolved" >&2
-                    _tgt="$(printf '%s' "$_resolved" | sed -n "s/[^']*'\([^']*\)'.*/\1/p" | head -1)"
+                    _tgt="$(python3 - "$_resolved" <<'PYEOF' 2>/dev/null || true
+import shlex, sys
+try:
+    toks = shlex.split(sys.argv[1])
+except ValueError:
+    toks = []
+if len(toks) >= 3 and toks[0].lower() == "mios-windows" and toks[1] == "launch":
+    print(toks[2])
+PYEOF
+)"
                     if [ -n "$_tgt" ] && [ "$_tgt" != "$app" ]; then
                         MIOS_LAUNCH_TITLE_HINT="${MIOS_LAUNCH_TITLE_HINT:-$app}" \
                             exec "$0" launch "$_tgt"
                     fi
-                    exec sh -c "$_resolved"
+                    MIOS_LAUNCH_TITLE_HINT="${MIOS_LAUNCH_TITLE_HINT:-$app}" \
+                        exec sh -c "$_resolved"
                 fi
             fi
             echo "Mios-windows launch: unknown app '$app'" >&2
@@ -821,6 +910,10 @@ PYEOF
             echo "Mios-windows ps: missing <command>" >&2
             exit 64
         fi
+        if _have_win_exe "$PWSH"; then
+            _run_win_exe "$PWSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$*"
+            exit $?
+        fi
         _my_uid="$(id -u)"
         _op_uid="$(id -u mios 2>/dev/null || echo 1000)"
         if [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
@@ -846,17 +939,17 @@ sys.stdout.buffer.write(buf)
 PYEOF
             exit 0
         fi
-        if ! _have_win_exe "$PWSH"; then
-            echo "Mios-windows ps: PowerShell not at $PWSH" >&2
-            exit 1
-        fi
-        _run_win_exe "$PWSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$*"
-        exit $?
+        echo "Mios-windows ps: PowerShell not reachable at $PWSH" >&2
+        exit 1
         ;;
     cmd)
         if [ "$#" -lt 1 ]; then
             echo "Mios-windows cmd: missing <command>" >&2
             exit 64
+        fi
+        if _have_win_exe "$CMD"; then
+            _run_win_exe "$CMD" /c "$*"
+            exit $?
         fi
         _my_uid="$(id -u)"
         _op_uid="$(id -u mios 2>/dev/null || echo 1000)"
@@ -879,12 +972,8 @@ sys.stdout.buffer.write(buf)
 PYEOF
             exit 0
         fi
-        if ! _have_win_exe "$CMD"; then
-            echo "Mios-windows cmd: cmd.exe not at $CMD" >&2
-            exit 1
-        fi
-        _run_win_exe "$CMD" /c "$*"
-        exit $?
+        echo "Mios-windows cmd: cmd.exe not reachable at $CMD" >&2
+        exit 1
         ;;
     ssh-ps)
         do_ssh_ps "$@"
