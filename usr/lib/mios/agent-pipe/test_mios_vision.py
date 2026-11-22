@@ -977,6 +977,48 @@ def test_client_tools_verity_grounding_and_audio_routes() -> None:
     assert "Cyber Maneuver" not in cleaned, cleaned
     assert "Galaxy of Realism" not in cleaned, cleaned
 
+    # 1b. Markdown table rows and ungrounded version numbers (e.g. v1.38.0) are caught
+    tbl_draft = (
+        "| Game | Release |\n"
+        "| --- | --- |\n"
+        "| Crimson Desert | March 2026 |\n"
+        "| Starfield The Lost Coast | Early 2026 |\n"
+    )
+    tbl_clean, tbl_stripped = mios_vision._verity_ground_web_text(
+        tbl_draft, corpus, min_entities=3, ground_min=0.34)
+    assert tbl_stripped is True, tbl_clean
+    assert "Crimson Desert" in tbl_clean and "The Lost Coast" not in tbl_clean, tbl_clean
+
+    ver_draft = "BeamNG.drive latest version is v1.38.0 on Steam."
+    ver_clean, ver_stripped = mios_vision._verity_ground_web_text(
+        ver_draft, "BeamNG.drive on Steam store page", min_entities=3, ground_min=0.34)
+    assert ver_stripped is True and "v1.38.0" not in ver_clean, (ver_clean, ver_stripped)
+
+    # 1c. Missing required web_search / open_url detection (two-sided controls)
+    ws_tools = [
+        {"type": "function", "function": {"name": "web_search"}},
+        {"type": "function", "function": {"name": "open_url"}},
+    ]
+    miss_ws, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "Search the web for latest 2026 realistic games"}], ws_tools)
+    assert miss_ws == "web_search", miss_ws
+    # Once web_search has already run this turn, do NOT re-nudge
+    miss_ws_done, _ = mios_vision._missing_required_client_tool([
+        {"role": "user", "content": "Search the web for latest 2026 realistic games"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "1", "content": corpus},
+    ], ws_tools)
+    assert miss_ws_done is None, miss_ws_done
+
+    miss_url, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "Open https://www.beamng.com in my browser"}], ws_tools)
+    assert miss_url == "open_url", miss_url
+    # Negative control: plain non-web chat without URL triggers nothing
+    miss_none, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "What is 2 + 2?"}], ws_tools)
+    assert miss_none is None, miss_none
+
     # 2. All-fabricated web draft triggers bounded grounded recovery pass
     recovery_calls = []
     async def _stub_recovery(req):

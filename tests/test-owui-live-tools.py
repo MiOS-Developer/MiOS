@@ -512,10 +512,18 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertEqual(out["title"], "Demo Page")
         self.assertEqual(m_send.call_count, 1)
 
-        # Thin extract cascades to Crawl4AI (mios-crawl)
+        # Thin extract cascades to Crawl4AI (mios-crawl) and strips navbar markdown chrome
         thin = {"success": True, "title": "", "content": "loading..."}
+        nav_chrome = "\n".join([
+            "* [Login](https://spa.example/login)",
+            "* [English](https://spa.example/en)",
+            "* [Español](https://spa.example/es)",
+            "Store",
+            "Community",
+            "Full rendered article body with release v0.35 details. " * 15,
+        ])
         crawled = {"success": True, "engine": "chrome-cdp", "title": "JS Rendered",
-                   "markdown": "Full rendered article body " * 20}
+                   "markdown": nav_chrome}
         with mock.patch.object(
             VERBS, "_broker_send",
             side_effect=[
@@ -527,6 +535,8 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertTrue(out2["success"])
         self.assertEqual(out2["engine"], "chrome-cdp")
         self.assertEqual(out2["title"], "JS Rendered")
+        self.assertNotIn("Login", out2["content"])
+        self.assertIn("v0.35", out2["content"])
         self.assertEqual(m_send2.call_count, 2)
 
         # Zero hardcoded stale container ports in mios-firecrawl and web_research.py

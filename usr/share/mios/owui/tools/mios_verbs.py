@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import socket
 from typing import Literal, Optional
@@ -214,6 +215,44 @@ def _format_launch_result(result: dict) -> dict:
             "Do NOT call launch_app or open_app again; report this dispatched status honestly."
         )
     return payload
+
+
+_MD_IMG_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_EMPTY_LINK_RE = re.compile(r"\[\s*\]\([^)]*\)")
+_NAV_BULLET_RE = re.compile(r"(?m)^\s*[\*\-+]\s*\[[^\]]*\]\([^)]*\)\s*$")
+_INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?|ftp|mailto|javascript)[^)]*\)")
+_DATA_URI_RE = re.compile(r"\(data:[^)]*\)")
+_EMPTY_BULLET_RE = re.compile(r"(?m)^\s*[\*\-+]\s*[)\]\s]*$")
+_MULTI_BLANK_RE = re.compile(r"\n{3,}")
+
+
+def _clean_page_text(text: str) -> str:
+    """Strip structural site/navbar markdown chrome (language bars, link-only nav
+    menus, embedded images) so the char budget holds actual page content."""
+    if not text:
+        return ""
+    s = _MD_IMG_RE.sub("", text)
+    s = _EMPTY_LINK_RE.sub("", s)
+    s = _NAV_BULLET_RE.sub("", s)
+    s = _INLINE_LINK_RE.sub(r"\1", s)
+    s = _DATA_URI_RE.sub("", s)
+    s = _EMPTY_BULLET_RE.sub("", s)
+    # Drop short link-menu chrome lines (single bare menu words before real paragraphs)
+    lines = [ln.rstrip() for ln in s.splitlines()]
+    kept: list[str] = []
+    seen_substantive = False
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped:
+            if seen_substantive:
+                kept.append("")
+            continue
+        if not seen_substantive and len(stripped) < 28 and not any(ch in stripped for ch in ".!?:0123456789"):
+            continue
+        seen_substantive = True
+        kept.append(ln)
+    cleaned = _MULTI_BLANK_RE.sub("\n\n", "\n".join(kept)).strip()
+    return cleaned or s.strip()
 
 
 class Tools:
@@ -428,7 +467,8 @@ class Tools:
                 "stderr": "fetch_page requires an absolute http:// or https:// URL (call web_search first to find URLs).",
             })
         cap = max(500, min(12000, int(max_chars or 4000)))
-        ext_cmd = f"mios-web-extract -n {cap} {shlex.quote(clean_url)}"
+        raw_cap = max(cap * 4, 16000)
+        ext_cmd = f"mios-web-extract -n {raw_cap} {shlex.quote(clean_url)}"
         ext_res = _broker_send(ext_cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
         title = ""
         published_date = ""
@@ -439,19 +479,21 @@ class Tools:
             if isinstance(ext_json, dict) and ext_json.get("success"):
                 title = str(ext_json.get("title") or "").strip()
                 published_date = str(ext_json.get("published_date") or "").strip()
-                content = str(ext_json.get("article_text") or ext_json.get("content") or "").strip()
+                content = _clean_page_text(
+                    str(ext_json.get("article_text") or ext_json.get("content") or "").strip()
+                )
         except (json.JSONDecodeError, ValueError):
             pass
 
         if len(content) < 250:
             crawl_cmd = (
-                f"mios-crawl --json --max-chars {cap} --timeout 25 {shlex.quote(clean_url)}"
+                f"mios-crawl --json --max-chars {raw_cap} --timeout 25 {shlex.quote(clean_url)}"
             )
             crawl_res = _broker_send(crawl_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
             try:
                 crawl_json = json.loads((crawl_res.get("stdout") or "").strip())
                 if isinstance(crawl_json, dict) and crawl_json.get("success"):
-                    c_md = str(crawl_json.get("markdown") or "").strip()
+                    c_md = _clean_page_text(str(crawl_json.get("markdown") or "").strip())
                     if len(c_md) > len(content):
                         content = c_md
                         title = str(crawl_json.get("title") or title).strip()
