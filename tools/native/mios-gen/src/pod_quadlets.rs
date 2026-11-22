@@ -984,6 +984,101 @@ pub fn apply_engine_overlays(
     Ok(())
 }
 
+fn canonical_host_group_gid(root: &Path, group: &str) -> Result<String, String> {
+    if group.is_empty()
+        || !group
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!("invalid host group reference: {group:?}"));
+    }
+    // Numeric identities come from the target image's canonical sysusers files,
+    // never the build host's NSS database or a second numeric constant in TOML.
+    let dir = root.join("usr/lib/sysusers.d");
+    let mut files = fs::read_dir(&dir)
+        .map_err(|e| {
+            format!(
+                "cannot resolve host group {group} from {}: {e}",
+                dir.display()
+            )
+        })?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot enumerate {}: {e}", dir.display()))?;
+    files.sort();
+    let mut found = None;
+    for path in files {
+        if path.extension().and_then(|x| x.to_str()) != Some("conf") || !path.is_file() {
+            continue;
+        }
+        let content = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for line in content.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if fields.first() != Some(&"g") || fields.get(1) != Some(&group) {
+                continue;
+            }
+            let gid = fields
+                .get(2)
+                .and_then(|v| v.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    format!(
+                        "host group {group} requires an explicit numeric sysusers GID in {}",
+                        path.display()
+                    )
+                })?;
+            if found.is_some_and(|previous| previous != gid) {
+                return Err(format!(
+                    "conflicting canonical sysusers GIDs for host group {group}"
+                ));
+            }
+            found = Some(gid);
+        }
+    }
+    found
+        .map(|gid| gid.to_string())
+        .ok_or_else(|| format!("host group {group} is absent from {}", dir.display()))
+}
+
+/// `GroupAdd = "host:NAME"` is a source-only reference to a host broker group.
+/// Ordinary container group names, numeric IDs and `keep-groups` retain their
+/// Quadlet meaning. Resolve every host reference before writing any unit file.
+fn apply_host_group_add(
+    containers: &mut toml::map::Map<String, toml::Value>,
+    root: &Path,
+) -> Result<(), String> {
+    for (name, spec) in containers.iter_mut() {
+        let Some(value) = spec
+            .get_mut("Container")
+            .and_then(|v| v.get_mut("GroupAdd"))
+        else {
+            continue;
+        };
+        let resolve = |item: &mut toml::Value| -> Result<(), String> {
+            if let Some(group) = item.as_str().and_then(|s| s.strip_prefix("host:")) {
+                let gid = canonical_host_group_gid(root, group)
+                    .map_err(|e| format!("[containers.{name}.Container].GroupAdd: {e}"))?;
+                *item = toml::Value::String(gid);
+            }
+            Ok(())
+        };
+        if let toml::Value::Array(items) = value {
+            let has_host = items
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| s.starts_with("host:")));
+            if has_host && items.iter().any(|v| v.as_str() == Some("keep-groups")) {
+                return Err(format!("[containers.{name}.Container].GroupAdd cannot combine host groups with keep-groups"));
+            }
+            for item in items {
+                resolve(item)?;
+            }
+        } else {
+            resolve(value)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn apply_bound_image_store(
     containers: &mut toml::map::Map<String, toml::Value>,
     bake: &toml::Value,
@@ -1189,6 +1284,7 @@ pub fn run_pod_quadlets(
     ] {
         apply_engine_overlays(specs, &doc, kind)?;
     }
+    apply_host_group_add(&mut containers, root)?;
 
     for name in enabled_map.keys() {
         if !containers.contains_key(name) {
@@ -1468,6 +1564,74 @@ pub fn run_pod_quadlets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_group_add_projects_the_canonical_gid_and_preserves_other_groups() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("usr/lib/sysusers.d");
+        fs::create_dir_all(&dir).unwrap();
+        let source =
+            "[containers.web.Container]\nUser = '817'\nGroupAdd = ['44', 'host:mios-ai']\n";
+        for gid in [912, 913] {
+            fs::write(dir.join("50-service.conf"), format!("g mios-ai {gid}\n")).unwrap();
+            let mut doc: toml::Value = source.parse().unwrap();
+            apply_host_group_add(doc["containers"].as_table_mut().unwrap(), root.path()).unwrap();
+            let rendered = render_nested_quadlet(
+                "web",
+                &doc["containers"]["web"],
+                "container",
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            assert!(rendered.contains("GroupAdd=44\n"));
+            assert!(rendered.contains(&format!("GroupAdd={gid}\n")));
+            assert!(!rendered.contains("host:mios-ai"));
+        }
+    }
+
+    #[test]
+    fn host_group_add_fails_closed_on_missing_dynamic_or_conflicting_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("usr/lib/sysusers.d");
+        fs::create_dir_all(&dir).unwrap();
+        for content in [
+            "g another 912\n",
+            "g mios-ai -\n",
+            "g mios-ai 912\ng mios-ai 913\n",
+        ] {
+            fs::write(dir.join("50-service.conf"), content).unwrap();
+            let mut doc: toml::Value = "[containers.web.Container]\nGroupAdd = 'host:mios-ai'\n"
+                .parse()
+                .unwrap();
+            assert!(
+                apply_host_group_add(doc["containers"].as_table_mut().unwrap(), root.path())
+                    .is_err()
+            );
+        }
+        assert!(canonical_host_group_gid(root.path(), "../mios-ai").is_err());
+    }
+
+    #[test]
+    fn host_group_add_keeps_container_groups_and_refuses_keep_groups_mix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut doc: toml::Value = "[containers.web.Container]\nGroupAdd = ['44', 'video']\n[containers.desktop.Container]\nGroupAdd = 'keep-groups'\n".parse().unwrap();
+        let original = doc.clone();
+        // No canonical directory is necessary when there is no host reference.
+        apply_host_group_add(doc["containers"].as_table_mut().unwrap(), root.path()).unwrap();
+        assert_eq!(doc, original);
+        doc["containers"]["web"]["Container"]["GroupAdd"] = toml::Value::Array(vec![
+            toml::Value::String("keep-groups".into()),
+            toml::Value::String("host:mios-ai".into()),
+        ]);
+        assert!(
+            apply_host_group_add(doc["containers"].as_table_mut().unwrap(), root.path()).is_err()
+        );
+    }
 
     #[test]
     fn light_thread_budget_rejects_automatic_and_invalid_values() {
