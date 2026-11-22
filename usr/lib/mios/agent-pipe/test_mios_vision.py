@@ -952,6 +952,92 @@ def test_salvage_inline_tool_calls_and_stale_search_year() -> None:
     print("ok: inline JSON tool-call salvage + stale web_search year rewrite (two-sided controls)")
 
 
+def test_client_tools_verity_grounding_and_audio_routes() -> None:
+    import os as _os
+    from mios_pipe.routing import audio as _audio
+
+    # 1. Per-list-item Verity grounding drops fabricated entries while keeping grounded ones
+    corpus = json.dumps({
+        "results": [
+            {"title": "Crimson Desert Launches With Stunning Visuals in 2026",
+             "url": "https://news.example/crimson-desert",
+             "content": "Pearl Abyss released Crimson Desert in March 2026 with photorealistic foliage."},
+        ]
+    })
+    draft = (
+        "Here are realistic graphics releases:\n"
+        "1. **Crimson Desert** (2026) — photorealistic visuals by Pearl Abyss.\n"
+        "2. **Cyber Maneuver 2026** — futuristic shooter from Orbital Labs.\n"
+        "3. **Star Wars Galaxy of Realism** — new 2026 LucasArts engine showcase."
+    )
+    cleaned, stripped = mios_vision._verity_ground_web_text(
+        draft, corpus, min_entities=3, ground_min=0.34)
+    assert stripped is True, cleaned
+    assert "Crimson Desert" in cleaned, cleaned
+    assert "Cyber Maneuver" not in cleaned, cleaned
+    assert "Galaxy of Realism" not in cleaned, cleaned
+
+    # 2. All-fabricated web draft triggers bounded grounded recovery pass
+    recovery_calls = []
+    async def _stub_recovery(req):
+        recovery_calls.append(req)
+        return {
+            "choices": [{"message": {
+                "role": "assistant",
+                "content": "Retrieved source: Crimson Desert (https://news.example/crimson-desert).",
+            }}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 15, "total_tokens": 65},
+        }
+    orig_backend = mios_vision._client_tools_backend
+    mios_vision._client_tools_backend = _stub_recovery
+    try:
+        msgs = [
+            {"role": "user", "content": "search the web for latest realistic graphics games"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "t1", "name": "web_search", "content": corpus},
+        ]
+        all_fake = {"role": "assistant", "content": (
+            "1. Cyber Maneuver 2026 by Orbital Labs\n"
+            "2. Star Wars Galaxy of Realism by LucasArts"
+        )}
+        usage = {}
+        out = asyncio.run(mios_vision._apply_client_tools_verity(
+            all_fake, msgs, {"model": "m", "tools": [{"type": "function"}]}, usage_out=usage))
+        assert len(recovery_calls) == 1, recovery_calls
+        assert "tools" not in recovery_calls[0], recovery_calls[0]
+        assert recovery_calls[0].get("temperature") == 0.0, recovery_calls[0]
+        assert "Crimson Desert" in out["content"], out
+        assert "Cyber Maneuver" not in out["content"], out
+        assert usage.get("total_tokens") == 65, usage
+
+        # Negative control: MIOS_VERITY_ANTIFAB_ENABLE=false degrades open untouched
+        _os.environ["MIOS_VERITY_ANTIFAB_ENABLE"] = "false"
+        try:
+            untouched = asyncio.run(mios_vision._apply_client_tools_verity(
+                all_fake, msgs, {"model": "m"}))
+            assert untouched is all_fake
+        finally:
+            _os.environ.pop("MIOS_VERITY_ANTIFAB_ENABLE", None)
+    finally:
+        mios_vision._client_tools_backend = orig_backend
+
+    # 3. Audio router resolves SSOT ports dynamically without hardcoded port numbers
+    old_p = _os.environ.get("MIOS_PORTS_PIPER")
+    old_w = _os.environ.get("MIOS_PORTS_WHISPER")
+    try:
+        _os.environ["MIOS_PORTS_PIPER"] = "9179"
+        _os.environ["MIOS_PORTS_WHISPER"] = "9178"
+        assert _audio._resolve_audio_base("MIOS_PIPER_URL", "MIOS_PORTS_PIPER", "piper").endswith(":9179")
+        assert _audio._resolve_audio_base("MIOS_WHISPER_URL", "MIOS_PORTS_WHISPER", "whisper").endswith(":9178")
+    finally:
+        if old_p is None: _os.environ.pop("MIOS_PORTS_PIPER", None)
+        else: _os.environ["MIOS_PORTS_PIPER"] = old_p
+        if old_w is None: _os.environ.pop("MIOS_PORTS_WHISPER", None)
+        else: _os.environ["MIOS_PORTS_WHISPER"] = old_w
+    print("ok: client-tools Verity per-item grounding, bounded recovery, and SSOT audio routing")
+
+
 if __name__ == "__main__":
     test_vision_unavailable_no_fabrication()
     test_vision_backend_failed_classifier()
@@ -968,4 +1054,5 @@ if __name__ == "__main__":
     test_custom_namespace_real_httpx_contract()
     test_client_tools_temporal_lead_usage_and_temperature()
     test_salvage_inline_tool_calls_and_stale_search_year()
+    test_client_tools_verity_grounding_and_audio_routes()
     print("\nALL mios_vision tests passed")

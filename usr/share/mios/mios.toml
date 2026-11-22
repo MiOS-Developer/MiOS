@@ -7823,7 +7823,7 @@ windows     = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -No
 description = "What's using disk space: filesystem fill (df) plus the largest top-level directories under / (du), ranked. Use for 'what's taking up space / disk full / largest folders'."
 args        = []
 permission  = "read"
-linux       = "df -h -x tmpfs -x devtmpfs -x overlay; echo '== largest dirs under / =='; du -h -x --max-depth=1 / 2>/dev/null | sort -rh | head -20"
+linux       = "df -h -x tmpfs -x devtmpfs -x overlay; echo '== largest dirs under / (excluding container stores) =='; timeout 6 du -h -x --max-depth=1 --exclude=/var/lib/containers --exclude=/usr/lib/containers / 2>/dev/null | sort -rh | head -20"
 windows     = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command 'Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | ConvertTo-Json'"
 
 [recipes.service-status]

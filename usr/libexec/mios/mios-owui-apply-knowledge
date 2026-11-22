@@ -66,7 +66,11 @@ KNOWLEDGE_TABLES_ALLOWLIST = frozenset({
 })
 
 DB = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
-MODEL_ID = os.environ.get("MIOS_OWUI_MODEL_ID", "MiOS AI")
+def model_targets() -> list[str]:
+    """Attach to the canonical workspace and its existing legacy gateway row."""
+    import mios_toml
+    model_id = os.environ.get("MIOS_OWUI_MODEL_ID") or mios_toml.resolved_export("MIOS_OWUI_MODEL_ID")
+    return list(dict.fromkeys([model_id, mios_toml.resolved_export("MIOS_AI_AGENT_MODEL")]))
 
 KNOWLEDGE_NAME = "MiOS Documentation"
 KNOWLEDGE_DESCRIPTION = (
@@ -303,10 +307,11 @@ def main() -> int:
             (json.dumps(kn_data), now, KNOWLEDGE_ID),
         )
 
-        mrow = conn.execute(
-            "SELECT meta FROM model WHERE id = ?", (MODEL_ID,)
-        ).fetchone()
-        if mrow:
+        for target in model_targets():
+            mrow = conn.execute("SELECT meta FROM model WHERE id = ?", (target,)).fetchone()
+            if not mrow:
+                _log(f"model {target!r} absent; knowledge collection still created")
+                continue
             meta = json.loads(mrow[0]) if mrow[0] else {}
             kl = meta.get("knowledge") or []
             kl = [e for e in kl if (e.get("id") if isinstance(e, dict) else None) != KNOWLEDGE_ID]
@@ -317,16 +322,9 @@ def main() -> int:
                 "description": KNOWLEDGE_DESCRIPTION,
             })
             meta["knowledge"] = kl
-            conn.execute(
-                "UPDATE model SET meta = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(meta), now, MODEL_ID),
-            )
-            _log(f"attached knowledge {KNOWLEDGE_ID!r} to model {MODEL_ID!r}")
-        else:
-            _log(
-                f"model {MODEL_ID!r} not present yet -- run mios-owui-apply-system-prompt first; "
-                "knowledge collection still created"
-            )
+            conn.execute("UPDATE model SET meta = ?, updated_at = ? WHERE id = ?",
+                         (json.dumps(meta), now, target))
+            _log(f"attached knowledge {KNOWLEDGE_ID!r} to model {target!r}")
 
         conn.commit()
 
@@ -347,40 +345,143 @@ def main() -> int:
         conn.close()
 
 
+def _resolve_owui_base() -> str:
+    env_url = (os.environ.get("MIOS_OWUI_URL") or "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    try:
+        import mios_toml
+        return mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI").rstrip("/")
+    except Exception:
+        return "http://localhost:8200"
+
+
+def _resolve_owui_token(base: str) -> str:
+    env_key = os.environ.get("MIOS_OWUI_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    for kf in ("/etc/mios/owui-admin.key", os.environ.get("MIOS_OWUI_API_KEY_FILE", "")):
+        if kf and os.path.isfile(kf):
+            try:
+                tok = open(kf, encoding="utf-8").read().strip()
+                if tok:
+                    return tok
+            except OSError:
+                pass
+    try:
+        wc = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+        row = wc.execute(
+            "SELECT a.key FROM api_key a "
+            "JOIN user u ON u.id = a.user_id "
+            "WHERE u.role = 'admin' "
+            "ORDER BY a.created_at DESC LIMIT 1;"
+        ).fetchone()
+        wc.close()
+        if row and row[0]:
+            return row[0]
+    except sqlite3.Error:
+        pass
+    try:
+        import urllib.request as _ur
+        import mios_credentials
+        data = mios_credentials.operator_load()[0]
+        pw = mios_credentials.surface_password("owui", data)["value"]
+        if pw and pw != mios_credentials.RANDOM_OPT_IN:
+            req = _ur.Request(
+                f"{base}/api/v1/auths/signin",
+                data=json.dumps({
+                    "email": data["identity"]["email"],
+                    "password": pw,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _ur.urlopen(req, timeout=15) as r:
+                tok = (json.loads(r.read().decode("utf-8", "replace")) or {}).get("token")
+                if isinstance(tok, str) and tok:
+                    return tok
+    except Exception:
+        pass
+    return ""
+
+
+def _ensure_serialized_embeddings(base: str, token: str) -> None:
+    """Prevent Open WebUI from flooding single-concurrency local llama-swap
+    embeddings with unbounded concurrent requests (HTTP 429)."""
+    import urllib.request as _ur
+    try:
+        req = _ur.Request(
+            f"{base}/api/v1/retrieval/embedding",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with _ur.urlopen(req, timeout=10) as r:
+            cfg = json.loads(r.read().decode("utf-8", "replace"))
+        if not isinstance(cfg, dict):
+            return
+        if (cfg.get("RAG_EMBEDDING_CONCURRENT_REQUESTS") == 1
+                and cfg.get("ENABLE_ASYNC_EMBEDDING") is False):
+            return
+        payload = {
+            "RAG_EMBEDDING_ENGINE": cfg.get("RAG_EMBEDDING_ENGINE", "openai"),
+            "RAG_EMBEDDING_MODEL": cfg.get("RAG_EMBEDDING_MODEL", ""),
+            "RAG_EMBEDDING_BATCH_SIZE": max(1, int(cfg.get("RAG_EMBEDDING_BATCH_SIZE") or 1)),
+            "ENABLE_ASYNC_EMBEDDING": False,
+            "RAG_EMBEDDING_CONCURRENT_REQUESTS": 1,
+            "openai_config": cfg.get("openai_config"),
+            "ollama_config": cfg.get("ollama_config"),
+            "azure_openai_config": cfg.get("azure_openai_config"),
+        }
+        upd = _ur.Request(
+            f"{base}/api/v1/retrieval/embedding/update",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with _ur.urlopen(upd, timeout=15) as r:
+            if r.status == 200:
+                _log("vector-heal: serialized OWUI embedding concurrency (concurrent=1, async=false)")
+    except Exception as e:
+        _log(f"vector-heal: embedding concurrency check skipped ({e})")
+
+
 def _heal_missing_vectors(knowledge_id: str) -> None:
-    """If chroma has zero embeddings but the collection has file
-    rows with content, force-add each file via OWUI's API so the
-    chunk + embed pipeline runs. Idempotent: when vectors exist,
-    the count check skips the heal call."""
+    """If chroma has zero embeddings for `knowledge_id` while the collection has
+    registered file rows, serialize embedding concurrency and force-add/update
+    each file via OWUI's API so the chunk + embed pipeline populates Chroma.
+    Idempotent: skips when collection vectors already exist."""
     import sqlite3 as _sql
     import urllib.error as _ue
     import urllib.request as _ur
 
     chroma_path = "/var/lib/mios/open-webui/vector_db/chroma.sqlite3"
-    if not os.path.isfile(chroma_path):
-        return
-    try:
-        cc = _sql.connect(f"file:{chroma_path}?mode=ro", uri=True)
-        n_emb = cc.execute(
-            "SELECT COUNT(*) FROM embeddings").fetchone()[0]
-        cc.close()
-    except _sql.Error:
-        n_emb = 0
+    n_emb = 0
+    if os.path.isfile(chroma_path):
+        try:
+            cc = _sql.connect(f"file:{chroma_path}?mode=ro", uri=True)
+            row = cc.execute(
+                "SELECT COUNT(*) FROM embeddings e "
+                "JOIN segments s ON e.segment_id = s.id "
+                "JOIN collections c ON s.collection = c.id "
+                "WHERE c.name = ?",
+                (knowledge_id,),
+            ).fetchone()
+            n_emb = int(row[0]) if row else 0
+            cc.close()
+        except _sql.Error:
+            n_emb = 0
     if n_emb > 0:
-        return  # vectors present, nothing to heal
+        return  # vectors present for this knowledge collection, nothing to heal
 
-    wc = _sql.connect(
-        "file:/var/lib/mios/open-webui/webui.db?mode=ro", uri=True)
-    row = wc.execute(
-        "SELECT a.key FROM api_key a "
-        "JOIN user u ON u.id = a.user_id "
-        "WHERE u.role = 'admin' "
-        "ORDER BY a.created_at DESC LIMIT 1;"
-    ).fetchone()
-    token = row[0] if row else ""
+    base = _resolve_owui_base()
+    token = _resolve_owui_token(base)
     if not token:
+        _log("vector-heal: no OWUI admin token available; skipping")
         return
 
+    wc = _sql.connect(f"file:{DB}?mode=ro", uri=True)
     kdata_row = wc.execute(
         "SELECT data FROM knowledge WHERE id = ?",
         (knowledge_id,)).fetchone()
@@ -395,27 +496,35 @@ def _heal_missing_vectors(knowledge_id: str) -> None:
     if not file_ids:
         return
 
-    _log(f"vector-heal: chroma empty + {len(file_ids)} files registered;"
-         " triggering /file/add on each (rebuilds chunks + embeddings)")
+    _ensure_serialized_embeddings(base, token)
+    _log(f"vector-heal: collection {knowledge_id} has 0 chroma vectors + {len(file_ids)} files;"
+         " triggering /file/add (and /file/update fallback) to build chunks + embeddings")
     ok = 0
     for fid in file_ids:
         body = json.dumps({"file_id": fid}).encode("utf-8")
-        req = _ur.Request(
-            f"{(os.environ.get('MIOS_OWUI_URL') or 'http://localhost:8200').rstrip('/')}/api/v1/knowledge/{knowledge_id}/file/add",
-            data=body,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with _ur.urlopen(req, timeout=60) as r:
-                if r.status == 200:
-                    ok += 1
-        except (_ue.HTTPError, Exception):
-            pass
-    _log(f"vector-heal: re-added {ok}/{len(file_ids)} files")
+        added = False
+        for suffix in ("file/add", "file/update"):
+            req = _ur.Request(
+                f"{base}/api/v1/knowledge/{knowledge_id}/{suffix}",
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with _ur.urlopen(req, timeout=120) as r:
+                    if r.status == 200:
+                        added = True
+                        break
+            except _ue.HTTPError:
+                continue
+            except Exception:
+                break
+        if added:
+            ok += 1
+    _log(f"vector-heal: indexed {ok}/{len(file_ids)} files into collection {knowledge_id}")
 
 
 if __name__ == "__main__":
