@@ -27,9 +27,12 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 _LEVELS = ("emerg", "alert", "crit", "err", "warning", "notice", "info", "debug")
 _SINCE_UNIT = {"s": "sec", "m": "min", "h": "hour", "d": "day"}
+# Preserve the existing command budget for direct and legacy inspection paths.
+_COMMAND_TIMEOUT_S = 30
 
 
 def _journal_since(s: str) -> str:
@@ -49,7 +52,7 @@ def _run(cmd: str) -> int:
     """Run a fully-built shell pipeline (every literal is constructed HERE,
     from validated/typed args -- no caller string reaches a shell unquoted)."""
     try:
-        return subprocess.run(["bash", "-lc", cmd], text=True, timeout=30).returncode
+        return subprocess.run(["bash", "-lc", cmd], text=True, timeout=_COMMAND_TIMEOUT_S).returncode
     except (subprocess.TimeoutExpired, OSError) as e:
         sys.stderr.write(f"mios-sysview: {e}\n")
         return 1
@@ -67,10 +70,37 @@ def cmd_logs(a) -> int:
 
 def cmd_proc(a) -> int:
     sort = {"cpu": "-pcpu", "pid": "-pid"}.get(a.sort.lower(), "-rss")
-    base = f"ps -eo pid,user,rss,pcpu,comm,args --sort={sort} --no-headers"
-    if a.filter.strip():
-        base += f" | grep -i -- {shlex.quote(a.filter.strip())}"
-    return _run(f"{base} | head -{max(1, a.limit)}")
+    # This operation needs no login shell. Inherit the already-resolved caller
+    # environment; shell startup hooks must not delay a process snapshot.
+    deadline = time.monotonic() + _COMMAND_TIMEOUT_S
+    try:
+        process = subprocess.run(
+            ["ps", "-eo", "pid,user,rss,pcpu,comm,args", f"--sort={sort}", "--no-headers"],
+            capture_output=True, text=True, timeout=_COMMAND_TIMEOUT_S,
+        )
+        if process.returncode:
+            sys.stderr.write(process.stderr or "mios-sysview: ps failed\n")
+            return process.returncode
+        output = process.stdout
+        if a.filter.strip():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("process filter", _COMMAND_TIMEOUT_S)
+            # Keep grep's case-insensitive basic-regex contract without a shell.
+            # '--' prevents a filter beginning with '-' from becoming an option.
+            filtered = subprocess.run(
+                ["grep", "-i", "--", a.filter.strip()], input=output,
+                capture_output=True, text=True, timeout=remaining,
+            )
+            if filtered.returncode not in (0, 1):
+                sys.stderr.write(filtered.stderr or "mios-sysview: process filter failed\n")
+                return filtered.returncode
+            output = filtered.stdout
+        sys.stdout.write("".join(output.splitlines(keepends=True)[:max(1, a.limit)]))
+        return 0
+    except (subprocess.TimeoutExpired, OSError) as error:
+        sys.stderr.write(f"mios-sysview: process snapshot failed ({type(error).__name__})\n")
+        return 1
 
 
 _PODMAN_SNAPSHOT = os.environ.get(
