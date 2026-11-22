@@ -1137,11 +1137,18 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                             "client-tools: model skipped required tool %r -> forcing single tool call",
                             missing_tool,
                         )
+                        narrow_tools = [
+                            t for t in tools
+                            if isinstance(t, dict)
+                            and ((t.get("function") or {}).get("name") or t.get("name")) == missing_tool
+                        ] or tools
                         for _choice in (
                             {"type": "function", "function": {"name": missing_tool}},
                             "required",
                         ):
                             nudge_req = dict(base_req)
+                            nudge_req["tools"] = narrow_tools
+                            nudge_req["max_tokens"] = min(int(nudge_req.get("max_tokens") or 256), 256)
                             nudge_req["messages"] = list(messages) + [
                                 {"role": "system", "content": nudge_text},
                             ]
@@ -1150,7 +1157,7 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                                 nudge_resp = await _client_tools_backend(nudge_req)
                                 _accumulate_usage(usage_out, nudge_resp)
                                 nudge_msg = ((nudge_resp.get("choices") or [{}])[0] or {}).get("message") or {}
-                                nudge_msg = _salvage_inline_tool_calls(nudge_msg, tools, chat_id)
+                                nudge_msg = _salvage_inline_tool_calls(nudge_msg, narrow_tools, chat_id)
                                 nudge_msg = _rewrite_stale_search_year(nudge_msg, messages)
                                 if nudge_msg.get("tool_calls"):
                                     return nudge_msg
