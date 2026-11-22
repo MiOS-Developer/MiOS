@@ -123,6 +123,36 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload(bad)["exitCode"], 23)
         self.assertIn("DEVLOOP-PLANTED-EXIT", payload(bad)["output"])
 
+    async def test_heredoc_receipt_with_and_without_final_newline(self):
+        for ending in ("", "\n"):
+            with self.subTest(final_newline=bool(ending)):
+                command = ("printf 'BEFORE-HEREDOC\\n'\ncat <<'MIOS_TEST_EOF'\n"
+                           "HEREDOC-COMPLETE\nMIOS_TEST_EOF" + ending)
+                result = await self.execute(command, timeoutSeconds=2)
+                self.assertFalse(result.is_error, result)
+                self.assertFalse(payload(result)["timedOut"])
+                self.assertEqual(payload(result)["exitCode"], 0)
+                self.assertEqual(payload(result)["output"], "BEFORE-HEREDOC\nHEREDOC-COMPLETE")
+
+    async def test_heredoc_preserves_nonzero_exit_receipt(self):
+        result = await self.execute("sh <<'MIOS_TEST_EOF'\n"
+                                    "printf 'HEREDOC-FAILED\\n'\nexit 7\nMIOS_TEST_EOF",
+                                    timeoutSeconds=2)
+        self.assertTrue(result.is_error, result)
+        self.assertFalse(payload(result)["timedOut"])
+        self.assertEqual(payload(result)["exitCode"], 7)
+        self.assertEqual(payload(result)["output"], "HEREDOC-FAILED")
+        state = await self.bridge.call("mios_tmux_pane_state", {})
+        self.assertFalse(state.is_error, state)
+        self.assertTrue(payload(state)["isAlive"])
+
+    async def test_trailing_comment_does_not_swallow_exit_receipt(self):
+        result = await self.execute("printf COMMENT-COMPLETE # final comment", timeoutSeconds=2)
+        self.assertFalse(result.is_error, result)
+        self.assertFalse(payload(result)["timedOut"])
+        self.assertEqual(payload(result)["exitCode"], 0)
+        self.assertEqual(payload(result)["output"], "COMMENT-COMPLETE")
+
     async def test_private_client_socket_and_teardown(self):
         other = relay._TmuxBridge(CONFIG)
         try:
