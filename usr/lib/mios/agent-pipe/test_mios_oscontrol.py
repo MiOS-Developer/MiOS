@@ -644,6 +644,62 @@ class ClientContracts(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.interop_prefix(value, caller_x=False)
 
+    def test_launch_contract_preserves_three_distinct_receipt_outcomes(self):
+        for fired, launched, status in ((True, True, 'confirmed'),
+                (True, False, 'dispatched_unconfirmed'), (False, False, 'not_dispatched')):
+            body={'fired':fired,'launched':launched,'verdict':{'launched':launched},
+                  'execution_target':{'id':'fixture-session'}}
+            with self.subTest(status=status), patch.object(client,'_request_json',return_value=body) as request:
+                result=client.request_launch('http://localhost/launch',{'app':'Fixture'})
+            self.assertEqual(result['status'],status)
+            self.assertIs(result['dispatched'],fired)
+            self.assertIs(result['confirmed'],launched)
+            self.assertEqual(result['execution_target'],body['execution_target'])
+            self.assertNotIn('status',body,'normalization must not mutate the remote receipt')
+            request.assert_called_once_with('http://localhost/launch','POST',{'app':'Fixture'},45)
+
+    def test_launch_contract_rejects_missing_forged_or_contradictory_receipts(self):
+        bodies=[None, [], {}, {'fired':True}, {'fired':'true','launched':False},
+            {'fired':1,'launched':True}, {'fired':False,'launched':True},
+            {'fired':True,'launched':'false'}, {'fired':True,'launched':True,'verified':False},
+            {'fired':True,'launched':True,'verdict':{'launched':False}},
+            {'fired':True,'launched':False,'verdict':{'launched':True}},
+            {'fired':True,'launched':False,'fire_error':'failed'},
+            {'fired':True,'launched':True,'error':'failed'}]
+        for body in bodies:
+            with self.subTest(body=body), patch.object(client,'_request_json',return_value=body), self.assertRaises(ValueError):
+                client.request_launch('http://localhost/launch',{'app':'Fixture'})
+
+    def test_partial_launch_does_not_relax_generic_verdict_contract(self):
+        body={'fired':True,'launched':False,'verdict':{'launched':False}}
+        with patch.object(client,'_request_json',return_value=body):
+            self.assertEqual(client.request_launch('http://localhost/launch',{})['status'],'dispatched_unconfirmed')
+            with self.assertRaises(ValueError):
+                client.request_json('http://localhost/launch',required='launched')
+
+    def test_only_typed_not_fired_miss_is_eligible_for_resolution_fallback(self):
+        for target, code in (('',None), ('not-installed',2)):
+            body={'fired':False,'launched':False,'failure_kind':'unresolved',
+                  'target':target,'native_error_code':code,
+                  'resolution':'unresolved_name' if target else 'empty'}
+            with patch.object(client,'_request_json',return_value=body):
+                self.assertEqual(client.request_launch('http://localhost/launch',{})['status'],'unresolved')
+        for body in ({'fired':True,'launched':False,'failure_kind':'unresolved'},
+                     {'fired':False,'launched':False,'target':'Fixture','failure_kind':'unresolved','native_error_code':5},
+                     {'fired':False,'launched':False,'target':'Fixture','failure_kind':'unresolved','native_error_code':True},
+                     {'fired':False,'launched':False,'target':'Fixture.lnk','failure_kind':'unresolved','native_error_code':2,'resolution':'start_menu'}):
+            with self.subTest(body=body), patch.object(client,'_request_json',return_value=body), self.assertRaises(ValueError):
+                client.request_launch('http://localhost/launch',{})
+
+    def test_launch_partial_receipt_uses_the_configured_interop_transport(self):
+        self.config.return_value['os_control']['executor_transport']='windows-interop'
+        body={'fired':True,'launched':False}
+        with patch.object(client.subprocess,'run',return_value=self.interop_response(body)) as run, \
+                patch.object(client.urllib.request,'urlopen') as http:
+            result=client.request_launch('http://localhost/launch',{'app':'Fixture'})
+        self.assertEqual(result['status'],'dispatched_unconfirmed')
+        run.assert_called_once();http.assert_not_called()
+
     def run_pc(self, command, body):
         def response(request, **kwargs):
             return self.response({"ok": True} if request.full_url.endswith("/health") else body)
@@ -701,6 +757,8 @@ urllib.request.urlopen = open_response
                 ({"fired": False, "launched": False, "failure_kind": "unresolved",
                   "target": "https://example.invalid", "resolution": "unresolved_name",
                   "native_error_code": 2}, 1, "unresolved"),
+                ({"fired": False, "launched": False, "target": "Missing", "failure_kind": "unresolved",
+                  "native_error_code": 2, "resolution": "unresolved_name"}, 1, "unresolved"),
                 ({"received": True}, 69, "unknown"),
                 ({"launched": "false"}, 69, "unknown"),
             ):
@@ -712,6 +770,8 @@ urllib.request.urlopen = open_response
                     receipt = json.loads(result.stdout.strip().splitlines()[-1])
                     self.assertEqual(receipt.get("status"), expected_status)
                     self.assertEqual(receipt.get("confirmed") is True, expected_rc == 0)
+                    if expected_status == "dispatched_unconfirmed":
+                        self.assertTrue(receipt.get("dispatched"))
             environment["MIOS_TEST_RESPONSE"] = '{"launched":true}'
             environment["MIOS_TEST_HTTP_STATUS"] = "500"
             result = subprocess.run(["bash", script, "launch", "https://example.invalid"],

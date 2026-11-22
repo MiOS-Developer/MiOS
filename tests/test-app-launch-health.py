@@ -748,6 +748,11 @@ def request_json(url,**kwargs):
     with open(os.environ['CALLS'],'a') as out:out.write(json.dumps({'url':url,**kwargs})+'\\n')
     if url.endswith('/'+os.environ.get('FAIL_AT','')):raise urllib.error.URLError('private transport fixture')
     return {'ok':True,'launched':True}
+def request_launch(url,**kwargs):
+    request_json(url,**kwargs)
+    confirmed=os.environ.get('PARTIAL')!='1'
+    return {'fired':True,'launched':confirmed,'dispatched':True,'confirmed':confirmed,
+            'status':'confirmed' if confirmed else 'dispatched_unconfirmed'}
 ''')
 
     def call_log(self):
@@ -761,19 +766,26 @@ def request_json(url,**kwargs):
     def test_selected_steam_transport_failure_cannot_retry_alias_or_unrelated_game(self):
         result = self.run_launcher(69)
         self.assertEqual(result.returncode,69,result.stderr)
-        self.assertEqual(self.call_log(),[['launch','Steam']])
+        self.assertEqual(self.call_log(),[['launch','steam']])
         self.assertIn('refusing alternate application',result.stderr)
         self.assertNotIn('228980',result.stdout+result.stderr)
 
     def test_successful_exact_target_does_not_fall_through(self):
         result = self.run_launcher(0)
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(self.call_log(),[['launch','Steam']])
+        self.assertEqual(self.call_log(),[['launch','steam']])
 
-    def test_unresolved_name_remains_eligible_for_matching_game_discovery(self):
-        result = self.run_launcher(1,'Common Redistributables','Common Redistributables')
+    def test_unresolved_name_remains_eligible_for_exact_game_discovery(self):
+        result = self.run_launcher(1,'Steamworks Common Redistributables','Steamworks Common Redistributables')
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(self.call_log(),[['launch','Common Redistributables'],['launch','steam://rungameid/228980']])
+        self.assertEqual(self.call_log(),[['launch','Steamworks Common Redistributables'],['launch','steam://rungameid/228980']])
+
+    def test_unresolved_steam_cannot_select_steamworks_by_substring(self):
+        result=self.run_launcher(1)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout,'NO_MATCH\n')
+        self.assertEqual(self.call_log(),[['launch','steam']])
+        self.assertNotIn('228980',result.stderr)
 
     def test_endpoint_health_and_dispatch_failures_have_terminal_status(self):
         for phase in ('endpoint','health','launch'):
@@ -790,9 +802,52 @@ def request_json(url,**kwargs):
         result = subprocess.run(['/bin/bash',str(self.executor),'Steam','--fixture'],
             env=self.env,capture_output=True,text=True,timeout=5)
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn('DISPATCH_RETURNED_SUCCESS',result.stdout)
+        self.assertEqual(json.loads(result.stdout)['status'],'confirmed')
+        self.assertNotIn('DISPATCH_RETURNED_SUCCESS',result.stdout)
         self.assertEqual(self.call_log()[1]['data']['app'],'Steam')
         self.assertEqual(self.call_log()[1]['data']['args'],'--fixture')
+
+    def test_unconfirmed_dispatch_keeps_receipt_and_terminal_exit(self):
+        result = subprocess.run(['/bin/bash',str(self.executor),'Steam'],
+            env={**self.env,'PARTIAL':'1'},capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,69,result.stderr)
+        receipt=json.loads(result.stdout)
+        self.assertTrue(receipt['dispatched'])
+        self.assertFalse(receipt['confirmed'])
+        self.assertEqual(receipt['status'],'dispatched_unconfirmed')
+        self.assertEqual(len(self.call_log()),2)
+
+    def test_transport_failure_keeps_unknown_distinct_from_not_dispatched(self):
+        result = subprocess.run(['/bin/bash',str(self.executor),'Steam'],
+            env={**self.env,'FAIL_AT':'launch'},capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,69,result.stderr)
+        receipt=json.loads(result.stdout)
+        self.assertIsNone(receipt['dispatched'])
+        self.assertEqual(receipt['status'],'unknown')
+        self.assertNotIn('private transport fixture',result.stdout+result.stderr)
+
+    def test_bare_name_goes_to_broker_before_any_local_resolution(self):
+        start=self.windows.index('    launch)\n')+len('    launch)\n')
+        end=self.windows.index('        _build_uri_center_ps()',start)
+        script='set -euo pipefail\n_mios_launch_via_executor() { printf "%s\\n" "$1"; exit 69; }\n'
+        script+=self.windows[start:end]+'\nprintf "LOCAL_RESOLUTION_REACHED\\n"\n'
+        result=subprocess.run(['/bin/bash','-c',script,'fixture','Steam'],
+            env=self.env,capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,69,result.stderr)
+        self.assertEqual(result.stdout,'Steam\n')
+
+    def test_configured_native_alias_runs_before_windows_precedence(self):
+        start=self.launch.index('# An explicit native alias is authoritative')
+        end=self.launch.index('\nif command -v mios-everything',start)
+        script='set -euo pipefail\nNAME=mios-portal; _ORIG_NAME=browser\n'+self.launch[start:end]
+        script+='\nprintf "FALLBACK_REACHED\\n"\n'
+        stub=self.bin/'mios-portal'
+        stub.write_text('#!/bin/bash\nprintf "NATIVE_PORTAL\\n"\n');stub.chmod(0o755)
+        result=subprocess.run(['/bin/bash','-c',script],env=self.env,
+            capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout,'NATIVE_PORTAL\n')
+        self.assertEqual(self.call_log(),[])
 
     def test_resolved_but_missing_executable_is_terminal(self):
         import shlex
