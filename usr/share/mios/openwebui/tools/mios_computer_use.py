@@ -70,6 +70,7 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                           "(mios-launcher.service down? container missing the mount?)"}
     payload = (f"CAPTURE_JSON: {line}").encode("utf-8") + b"\n" if capture \
         else line.encode("utf-8") + b"\n"
+    timed_out = False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
@@ -83,7 +84,7 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                     break
                 chunks.append(buf)
         except socket.timeout:
-            pass
+            timed_out = True
         finally:
             s.close()
     except OSError as e:
@@ -91,11 +92,21 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                 "stdout": "", "stderr": f"broker connect: {e}"}
     raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
     if capture:
+        if timed_out and not raw:
+            return {"success": False, "exit_code": -1,
+                    "stdout": "", "stderr": f"broker timed out after {timeout}s"}
+        if not raw:
+            return {"success": False, "exit_code": -1,
+                    "stdout": "", "stderr": "broker returned empty reply"}
         try:
-            j = json.loads(raw) if raw else {}
+            j = json.loads(raw)
         except (json.JSONDecodeError, ValueError):
-            j = {}
-        if not j:
+            j = None
+        if not isinstance(j, dict) or not j:
+            if timed_out:
+                return {"success": False, "exit_code": -1,
+                        "stdout": raw[:12000],
+                        "stderr": f"broker timed out after {timeout}s with incomplete reply"}
             if raw.startswith("ERROR:"):
                 return {"success": False, "exit_code": -1, "stdout": "", "stderr": raw}
             return {"success": True, "exit_code": 0, "stdout": raw[:12000], "stderr": ""}
@@ -105,6 +116,9 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                 "stderr": (j.get("stderr") or "")[:4000]}
     if raw.startswith("OK"):
         return {"success": True, "exit_code": 0, "stdout": "", "stderr": ""}
+    if timed_out and not raw:
+        return {"success": False, "exit_code": -1,
+                "stdout": "", "stderr": f"broker timed out after {timeout}s"}
     return {"success": False, "exit_code": -1,
             "stdout": "", "stderr": raw or "broker returned no reply"}
 

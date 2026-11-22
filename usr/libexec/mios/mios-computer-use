@@ -996,6 +996,15 @@ def _invocation_window_list(as_json, local_only=False):
         if not current:
             matches = [row for row in rows if row.get("scope") == "operator"]
         if len(matches) != 1:
+            if (
+                not local_only
+                and not requested
+                and not current
+                and not rows
+                and _is_wsl()
+                and shutil.which("mios-pc-control")
+            ):
+                return _delegate_pc_control("window-list", [], as_json)
             raise RuntimeError("No unique operator desktop session is ready")
         selected = matches[0]
     result = {"windows": selected["windows"], "local": selected.get("scope") != "registered",
@@ -1822,6 +1831,9 @@ def main() -> int:
         if _endpoint_up(ep):
             return _route_remote(ep, sub, args, as_json)
         _die(f"computer-use executor {ep} configured but unreachable (no blind local fallback)")
+
+    if _is_wsl() and "--local-session" not in args and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return _delegate_pc_control(sub, args, as_json)
 
     if _have_wayland():
         if sub == "screenshot":
