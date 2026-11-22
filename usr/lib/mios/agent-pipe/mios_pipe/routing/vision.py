@@ -650,12 +650,122 @@ _WEB_EVIDENCE_TOOL_NAMES = frozenset({
     "mios_native_fetch_url_markdown", "mios_native_fetch_url_text",
 })
 _LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
+_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|[\s:\-|]+\|\s*$")
+_VERSION_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:v\d+\.\d+(?:\.\d+)*|\d+\.\d+\.\d+)(?![A-Za-z0-9_.])", re.I)
+_HTTP_URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.I)
+_EXPLICIT_WEB_SEARCH_RE = re.compile(
+    r"\b(?:search\s+the\s+web|web\s+search|look\s+up\b.{0,40}\b(?:web|online|internet)|from\s+the\s+web|search\s+online)\b",
+    re.I,
+)
+_EXPLICIT_OPEN_URL_RE = re.compile(
+    r"\b(?:open|browse|visit|navigate\s+to|load|launch)\b.{0,60}https?://",
+    re.I,
+)
 _SYNTHESIS_GROUNDING_ANCHOR = (
     "[Tool synthesis rule: Base your final reply strictly on the actual tool outputs "
     "returned in this turn. Include requested tool results (folder/file names, apps, "
     "PIDs, titles, versions, URLs) completely and verbatim; never invent titles, dates, "
     "versions, or facts absent from the returned tool evidence.]"
 )
+
+
+def _last_user_text_and_tail(messages: list) -> tuple[str, list]:
+    if not isinstance(messages, list):
+        return "", []
+    last_idx = -1
+    last_text = ""
+    for idx, m in enumerate(messages):
+        if isinstance(m, dict) and m.get("role") == "user":
+            last_idx = idx
+            c = m.get("content")
+            if isinstance(c, str):
+                last_text = c
+            elif isinstance(c, list):
+                last_text = " ".join(
+                    str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+    if last_idx < 0:
+        return "", []
+    return last_text, messages[last_idx + 1:]
+
+
+def _turn_called_tool_names(messages: list) -> set[str]:
+    _, tail = _last_user_text_and_tail(messages)
+    called: set[str] = set()
+    for m in tail:
+        if not isinstance(m, dict):
+            continue
+        if m.get("role") == "assistant":
+            for tc in (m.get("tool_calls") or []):
+                if isinstance(tc, dict):
+                    fn = str((tc.get("function") or {}).get("name") or "").strip().lower()
+                    if fn:
+                        called.add(fn)
+        elif m.get("role") == "tool":
+            nm = str(m.get("name") or "").strip().lower()
+            if nm:
+                called.add(nm)
+    return called
+
+
+def _missing_required_client_tool(messages: list, tools: list) -> tuple[Optional[str], str]:
+    """Detect when a user explicitly requested an advertised web_search or
+    open_url action that has NOT been executed yet in this turn, so the model
+    cannot skip the tool and fabricate results or fake browser-open claims."""
+    if not tools:
+        return None, ""
+    tool_names = {
+        str(((t.get("function") or {}).get("name") or t.get("name") or "")).strip()
+        for t in tools if isinstance(t, dict)
+    }
+    user_text, _ = _last_user_text_and_tail(messages)
+    if not user_text.strip():
+        return None, ""
+    called = _turn_called_tool_names(messages)
+
+    if "web_search" in tool_names and not called.intersection({
+        "web_search", "fetch_page", "mios_native_web_search", "mios_native_fetch_page"
+    }):
+        routed_domain = None
+        try:
+            from mios_pipe.routing import chat as _chat_mod
+            rd_var = getattr(_chat_mod, "_routed_domain_var", None)
+            if rd_var is not None and hasattr(rd_var, "get"):
+                routed_domain = rd_var.get(None)
+        except Exception:  # noqa: BLE001
+            routed_domain = None
+        if _EXPLICIT_WEB_SEARCH_RE.search(user_text) or routed_domain == "web":
+            return (
+                "web_search",
+                "The user explicitly requested live web information that has NOT been searched yet. "
+                "Call `web_search` right now with a concise query using the live current year; "
+                "do NOT answer from memory or claim search was unnecessary.",
+            )
+
+    if "open_url" in tool_names and not called.intersection({"open_url", "mios_native_open_url"}):
+        if _EXPLICIT_OPEN_URL_RE.search(user_text):
+            m_url = _HTTP_URL_RE.search(user_text)
+            url_str = m_url.group(0).rstrip(".,;:") if m_url else ""
+            if url_str:
+                return (
+                    "open_url",
+                    f"The user asked to open {url_str} in their browser, and `open_url` has NOT "
+                    f"been called yet. Call `open_url(url={url_str!r})` now — NEVER claim a URL "
+                    "was opened without calling `open_url`.",
+                )
+    return None, ""
+
+
+def _has_ungrounded_version(chunk: str, norm_corpus: str) -> bool:
+    """True when `chunk` asserts a concrete version literal (e.g. v1.38.0 or
+    1.38.0) that is completely absent from the fetched tool corpus."""
+    for m in _VERSION_TOKEN_RE.finditer(chunk or ""):
+        tok = m.group(0).lower().lstrip("v")
+        # Require the dotted numeric sequence (normalized to spaces by _norm) to exist in corpus
+        norm_tok = re.sub(r"\W+", " ", tok).strip()
+        if norm_tok and norm_tok not in norm_corpus:
+            return True
+    return False
 
 
 def _current_turn_tool_evidence(messages: list) -> tuple[bool, bool, str]:
@@ -722,6 +832,8 @@ def _verity_ground_web_text(answer: str, corpus: str,
         return answer, False
 
     def _is_grounded(chunk: str) -> bool:
+        if _has_ungrounded_version(chunk, nc):
+            return False
         ents = _entity_tokens(chunk)
         if len(ents) < min_entities:
             return True
@@ -739,8 +851,42 @@ def _verity_ground_web_text(answer: str, corpus: str,
         if not sec or not sec.strip():
             continue
         lines = sec.splitlines()
+        has_table = sum(1 for ln in lines if _TABLE_ROW_RE.match(ln)) >= 3 and any(_TABLE_SEP_RE.match(ln) for ln in lines)
         has_list = any(_LIST_ITEM_RE.match(ln) for ln in lines)
-        if has_list:
+        if has_table:
+            kept_lines: list[str] = []
+            tbl_hdr: list[str] = []
+            tbl_data_seen = 0
+            tbl_data_kept = 0
+            in_tbl_body = False
+            for ln in lines:
+                if _TABLE_SEP_RE.match(ln):
+                    in_tbl_body = True
+                    tbl_hdr.append(ln)
+                    continue
+                if _TABLE_ROW_RE.match(ln):
+                    if not in_tbl_body:
+                        tbl_hdr.append(ln)
+                    else:
+                        tbl_data_seen += 1
+                        if _is_grounded(ln):
+                            if tbl_hdr:
+                                kept_lines.extend(tbl_hdr)
+                                tbl_hdr.clear()
+                            kept_lines.append(ln)
+                            tbl_data_kept += 1
+                        else:
+                            stripped_any = True
+                else:
+                    in_tbl_body = False
+                    tbl_hdr.clear()
+                    kept_lines.append(ln)
+            if tbl_data_seen > 0 and tbl_data_kept == 0:
+                continue
+            block = "\n".join(kept_lines).strip()
+            if block:
+                kept_sections.append(block)
+        elif has_list:
             kept_lines: list[str] = []
             items_seen = 0
             items_kept = 0
@@ -958,6 +1104,34 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
         tcs = msg.get("tool_calls") or []
         if not tcs:
             if str(msg.get("content") or "").strip():
+                if tools and str(base_req.get("tool_choice") or "").strip().lower() != "none":
+                    missing_tool, nudge_text = _missing_required_client_tool(messages, tools)
+                    if missing_tool and f"__nudge:{missing_tool}" not in _seen:
+                        _seen.add(f"__nudge:{missing_tool}")
+                        log.warning(
+                            "client-tools: model skipped required tool %r -> forcing single tool call",
+                            missing_tool,
+                        )
+                        for _choice in (
+                            {"type": "function", "function": {"name": missing_tool}},
+                            "required",
+                        ):
+                            nudge_req = dict(base_req)
+                            nudge_req["messages"] = list(messages) + [
+                                {"role": "system", "content": nudge_text},
+                            ]
+                            nudge_req["tool_choice"] = _choice
+                            try:
+                                nudge_resp = await _client_tools_backend(nudge_req)
+                                _accumulate_usage(usage_out, nudge_resp)
+                                nudge_msg = ((nudge_resp.get("choices") or [{}])[0] or {}).get("message") or {}
+                                nudge_msg = _salvage_inline_tool_calls(nudge_msg, tools, chat_id)
+                                nudge_msg = _rewrite_stale_search_year(nudge_msg, messages)
+                                if nudge_msg.get("tool_calls"):
+                                    return nudge_msg
+                            except Exception as exc:  # noqa: BLE001 -- try next choice / degrade-open
+                                log.warning("client-tools missing-tool nudge (%s, %r) failed: %s",
+                                            missing_tool, _choice, type(exc).__name__)
                 return await _apply_client_tools_verity(msg, messages, base_req, usage_out=usage_out)
             break
         # Catalog membership alone is not authorization: an unadvertised alias
