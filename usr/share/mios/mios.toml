@@ -6643,6 +6643,15 @@ cmd        = "mios-docgen convert {in_path} {out_path}"
 model_id = "mios-ai"
 display_name = "${MIOS_AI_AGENT_MODEL}"
 
+[owui.tool_search]
+# Explicit host opt-in: the helper owns only these tool-search settings.
+managed = false
+enabled = true
+native_tools_direct = true       # derive always-loaded names from installed mios_verbs specs
+defer_builtin_tools = true       # builtin exceptions use always_loaded; false exposes all enabled builtins
+defer_threshold = 400            # schema characters; 0 defers every tool except explicit always_loaded names
+always_loaded = []               # additional exact names or glob patterns; native names are appended
+
 [owui.system_prompt]
 user_section_path = "~/.config/mios/system-prompt-user.md"
 

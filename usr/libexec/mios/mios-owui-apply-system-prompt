@@ -7,9 +7,12 @@ The workspace ID comes from [owui].model_id; its display name and the gateway's
 model ID may contain spaces. Legacy IDs and prompts remain intact. When creating
 an API-valid wrapper, copy existing parameters and metadata rather than discarding
 operator configuration. Existing non-MiOS-managed prompts are kept.
+The explicit --tool-visibility-only mode manages only the opt-in tool search
+settings from [owui.tool_search], without changing models or executing tools.
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import contextlib
 import json
@@ -121,6 +124,95 @@ def hide_legacy_model(model_id, backend_id):
         return True
 
 
+def policy_from_config(config):
+    policy = config.get("owui", {}).get("tool_search", {})
+    if not isinstance(policy, dict) or type(policy.get("managed", False)) is not bool:
+        raise ValueError("invalid tool visibility policy")
+    if not policy.get("managed", False):
+        return None
+    result = {key: policy.get(key, default) for key, default in (
+        ("enabled", True), ("native_tools_direct", True), ("defer_builtin_tools", True))}
+    if any(type(value) is not bool for value in result.values()):
+        raise ValueError("tool visibility switches must be booleans")
+    threshold = policy.get("defer_threshold", 400)
+    if type(threshold) is not int or threshold < 0:
+        raise ValueError("tool deferral threshold must be a nonnegative integer")
+    result["defer_threshold"] = threshold
+    patterns = policy.get("always_loaded", [])
+    if not isinstance(patterns, list) or any(not isinstance(value, str) or not value.strip() for value in patterns):
+        raise ValueError("always_loaded must contain nonempty tool-name patterns")
+    result["always_loaded"] = list(dict.fromkeys(value.strip() for value in patterns))
+    return result
+
+
+def desired_settings(policy, native_tool=None):
+    patterns = list(policy["always_loaded"])
+    if policy["native_tools_direct"]:
+        specs = native_tool.get("specs") if isinstance(native_tool, dict) else None
+        if not isinstance(specs, list) or not specs:
+            raise ValueError("installed native tool definitions unavailable")
+        for spec in specs:
+            name = spec.get("name") if isinstance(spec, dict) else None
+            if not isinstance(name, str) or not name or name != name.strip():
+                raise ValueError("invalid installed native tool name")
+            patterns.append(name)
+    return {
+        "chat.tool_search.enable": policy["enabled"],
+        "chat.tool_search.defer_builtin_tools": policy["defer_builtin_tools"],
+        "chat.tool_search.defer_threshold": policy["defer_threshold"],
+        "chat.tool_search.always_loaded": list(dict.fromkeys(patterns)),
+    }
+
+
+def apply_policy(base, token, policy, *, dry_run=False):
+    before = request(base, "/api/v1/configs/namespace/chat", token)
+    if not isinstance(before, dict) or any(not isinstance(key, str) or not key.startswith("chat.") for key in before):
+        raise ValueError("unsupported chat configuration response")
+    native = request(base, "/api/v1/tools/id/mios_verbs", token) if policy["native_tools_direct"] else None
+    wanted = desired_settings(policy, native)
+    patch = {key: value for key, value in wanted.items() if key not in before or before[key] != value}
+    if patch and not dry_run:
+        # The import API upserts only supplied keys. Do not copy the namespace
+        # or response back: it also contains unrelated operator settings.
+        request(base, "/api/v1/configs/import", token, {"config": patch})
+        after = request(base, "/api/v1/configs/namespace/chat", token)
+        if after != {**before, **patch}:
+            raise ValueError("tool visibility update verification failed")
+    return {"dry_run": dry_run, "changes": patch}
+
+
+def tool_visibility_main(argv=None):
+    parser = argparse.ArgumentParser(description="Apply the explicit native tool visibility policy")
+    parser.add_argument("--dry-run", action="store_true", help="read and report the exact config delta without applying it")
+    args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib/mios"))
+    try:
+        import mios_toml
+        policy = policy_from_config(mios_toml.load_merged())
+        if policy is None:
+            print("[mios-owui-apply-system-prompt:tool-visibility] policy unmanaged; existing settings preserved")
+            return 0
+        import mios_credentials
+        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+        data = mios_credentials.operator_load()[0]
+        password = mios_credentials.surface_password("owui", data)["value"]
+        if not password or password == mios_credentials.RANDOM_OPT_IN:
+            raise ValueError("existing Open WebUI credential unavailable")
+        session = request(base, "/api/v1/auths/signin", payload={"email": data["identity"]["email"], "password": password})
+        token = session.get("token") if isinstance(session, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ValueError("authentication returned no session")
+        print(json.dumps(apply_policy(base, token, policy, dry_run=args.dry_run)))
+        return 0
+    except Exception as error:
+        # Response bodies, URLs and dependency errors can contain secrets.
+        detail = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        print(f"[mios-owui-apply-system-prompt:tool-visibility] configuration failed ({detail})", file=sys.stderr)
+        return 1
+
+
 def main():
     source = _resolve_source()
     if source is None:
@@ -205,4 +297,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(tool_visibility_main(sys.argv[2:]) if sys.argv[1:2] == ["--tool-visibility-only"] else main())

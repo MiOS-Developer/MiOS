@@ -886,6 +886,11 @@ if [[ -x /usr/libexec/mios/mios-owui-install-computer-use ]]; then
         | while IFS= read -r _line; do _log "$_line"; done
 fi
 
+if [[ -x /usr/libexec/mios/mios-owui-apply-system-prompt ]]; then
+    /usr/libexec/mios/mios-owui-apply-system-prompt --tool-visibility-only 2>&1 | sed 's/^/  /' \
+        | while IFS= read -r _line; do _log "$_line"; done
+fi
+
 if command -v curl >/dev/null 2>&1; then
     _log "pre-warming model weights (load-only, NO prompts)..."
     _LLM_LIGHT_PORT="${MIOS_PORTS_LLM_LIGHT:-8500}"
