@@ -546,6 +546,33 @@ _REFINE_SYSTEM_LITE = (
     "not use. JSON keys + verb/tool names stay as-is (identifiers).\n"
 )
 
+def _ground_system_read_plan(parsed: dict) -> None:
+    """Reconcile an executor's planned system reads with its source classification.
+
+    The SSOT system domain plus read permission identifies machine observations;
+    other read tools (web, memory, app inventory) do not imply system telemetry.
+    Hints express a plan, not completed evidence. Keep mixed web/news requests
+    mixed and leave scope selection to the classifier's more specific metadata.
+    """
+    if parsed.get("intent") not in ("agent", "dispatch"):
+        return
+    system_verbs = set((_ROUTING_DOMAINS.get("system") or {}).get("verbs") or [])
+    if not system_verbs:
+        return
+    hints = parsed.get("hint_tools")
+    planned = list(hints) if isinstance(hints, list) else []
+    planned.append(parsed.get("tool"))
+    for name in planned:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        canonical = _resolve_verb_key(name.strip()) if _resolve_verb_key else name.strip()
+        cfg = _VERB_CATALOG.get(canonical) or {}
+        if canonical in system_verbs and str(cfg.get("permission", "")).lower() == "read":
+            parsed["local_state"] = True
+            parsed["domain_type"] = "both" if parsed.get("web") or parsed.get("news") else "internal"
+            return
+
+
 def _primary_verb_param(tool: str) -> str:
     """Derive primary argument name dynamically from SSOT verb catalog schema."""
     canonical = _resolve_verb_key(tool) if _resolve_verb_key else tool
@@ -1022,6 +1049,7 @@ async def _refine_intent(user_text: str,
             parsed.pop("hint_tools", None)
             parsed["web"] = False
             parsed["news"] = False
+    _ground_system_read_plan(parsed)
     _db_fire(_db_post(_db_create("event", {
         "source": "mios-agent-pipe",
         "kind": "refine",

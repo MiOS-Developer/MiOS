@@ -222,6 +222,82 @@ def t_refine_envelope():
     p = _run("hello", "")
     check("refine.empty_content_none", p is None, repr(p))
 
+def t_local_read_plan_consistency():
+    """A system-read plan requires grounding; words alone never authorize inspection."""
+    _configure()
+    catalog = {
+        "system_status": {"permission": "read"},
+        "process_list": {"permission": "read"},
+        "service_restart": {"permission": "write"},
+        "untyped_status": {},
+        "web_search": {"permission": "read"},
+        "recall": {"permission": "read"},
+        "mios_apps": {"permission": "read"},
+    }
+    domains = {
+        "system": {"verbs": ["system_status", "process_list", "service_restart",
+                              "untyped_status", "unregistered_status"]},
+        "web": {"verbs": ["web_search"]},
+        "memory": {"verbs": ["recall"]},
+        "apps_windows": {"verbs": ["mios_apps"]},
+    }
+    mr.configure(verb_catalog=catalog, routing_domains=domains,
+                 resolve_verb_key=lambda name: "system_status" if name == "health_alias" else name)
+    async def backend(endpoint, model, **kwargs):
+        return endpoint, model
+    original_backend = mr._pick_inference_backend
+    original_static, original_dynamic = mr._env_grounding_static, mr._env_grounding_dynamic
+    mr._pick_inference_backend = backend
+    mr._env_grounding_static = mr._env_grounding_dynamic = lambda: ""
+    try:
+        captured = {"intent": "agent", "refined_text": "report current CPU and RAM usage",
+                    "local_state": False, "web": False, "news": False,
+                    "domain_type": "external", "state_scope": "both",
+                    "hint_tools": ["system_status"], "tool": "system_status",
+                    "args": {"metric": ["cpu", "memory"]},
+                    "reply": "CPU usage: 12%, RAM usage: 34% (values will be fetched)."}
+        parsed = _run("Show current CPU and RAM usage.", json.dumps(captured))
+        check("local-plan.captured_system_read_grounded",
+              parsed["local_state"] is True and parsed["domain_type"] == "internal", repr(parsed))
+        check("local-plan.preserves_plan_and_scope",
+              parsed["hint_tools"] == ["system_status"] and parsed["args"] == captured["args"]
+              and parsed["state_scope"] == "both", repr(parsed))
+        cases = [
+            ("canonical_alias", {"hint_tools": [], "tool": "health_alias"}, True, "internal"),
+            ("other_registered_system_read", {"hint_tools": ["process_list"], "tool": None}, True, "internal"),
+            ("mixed_web_retained", {"web": True}, True, "both"),
+            ("mixed_news_retained", {"news": True}, True, "both"),
+            ("unknown_verb", {"hint_tools": ["unregistered_status"], "tool": None}, False, "external"),
+            ("web_only", {"hint_tools": ["web_search"], "tool": "web_search", "web": True}, False, "external"),
+            ("memory_not_telemetry", {"hint_tools": ["recall"], "tool": "recall"}, False, "external"),
+            ("inventory_not_telemetry", {"hint_tools": ["mios_apps"], "tool": "mios_apps"}, False, "external"),
+            ("write_not_observation", {"hint_tools": ["service_restart"], "tool": "service_restart"}, False, "external"),
+            ("missing_read_permission", {"hint_tools": ["untyped_status"], "tool": None}, False, "external"),
+            ("benign_chat_not_promoted", {"intent": "chat"}, False, "external"),
+            ("no_planned_tools", {"hint_tools": [], "tool": None}, False, "external"),
+        ]
+        for label, changes, local, domain in cases:
+            body = {**captured, **changes}
+            parsed = _run("Explain this request.", json.dumps(body))
+            check("local-plan." + label,
+                  parsed["local_state"] is local and parsed["domain_type"] == domain
+                  and parsed["web"] is body["web"] and parsed["news"] is body["news"], repr(parsed))
+        parsed = _run("Do not inspect this computer; just say hello.", json.dumps(
+            {"intent": "chat", "refined_text": "Say hello only", "reply": "Hello!",
+             "local_state": False, "web": False, "news": False, "hint_tools": []}))
+        check("local-plan.explicit_no_inspection_chat_stays_chat",
+              parsed["intent"] == "chat" and parsed["local_state"] is False
+              and parsed["domain_type"] is None, repr(parsed))
+        mr.configure(routing_domains={})
+        parsed = _run("Read status.", json.dumps(captured))
+        check("local-plan.no_domain_metadata_no_inference",
+              parsed["local_state"] is False and parsed["domain_type"] == "external", repr(parsed))
+    finally:
+        mr._pick_inference_backend = original_backend
+        mr._env_grounding_static, mr._env_grounding_dynamic = original_static, original_dynamic
+        _configure()
+
+
 def t_cutoffs_ssot():
     mr.configure(promote_chars=5, chat_chars=7, dispatch_chars=11)
     check("cutoffs.char_globals",
@@ -618,6 +694,7 @@ def main():
     _configure()
     t_salvage_corpus()
     t_refine_envelope()
+    t_local_read_plan_consistency()
     t_cutoffs_ssot()
     t_critic_refine()
     t_deterministic_before_inference()
