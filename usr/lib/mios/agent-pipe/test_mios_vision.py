@@ -221,6 +221,163 @@ def test_server_injected_execution_and_mixed_batch_ownership() -> None:
     print("ok: injected host alias executes, both mixed-batch orders return intact without partial execution")
 
 
+def test_client_tool_backend_recovers_without_losing_contract() -> None:
+    import copy
+    import httpx
+    from mios_pipe.routing import vision, lanes_resolver
+    from mios_lanes import Lane, LaneResolver
+
+    async def exercise():
+        for failure in ("timeout", "http", "malformed"):
+            ready = {"preferred": False, "floor": True}
+            probes, posts = [], []
+            lanes = {name: Lane(name, f"http://{name}.invalid/v1", name) for name in ready}
+            async def probe(url):
+                name = url.split("//")[1].split(".")[0]
+                probes.append(name)
+                return ready[name]
+            resolver = LaneResolver(lanes, {"tool": ["preferred", "floor"]}, probe)
+            async def pick():
+                return (await resolver.pick("tool")).as_tuple()
+            handback = {"role": "assistant", "content": None, "tool_calls": [{"id": "owned-call",
+                "type": "function", "function": {"name": "open_app", "arguments": '{"name":"fixture"}'}}]}
+            async def handler(request):
+                payload = json.loads(request.content)
+                posts.append((request.url.host, payload))
+                if request.url.host == "floor.invalid":
+                    ready["preferred"] = True  # ready now, despite the cached failed probe
+                    if failure == "timeout":
+                        raise httpx.ReadTimeout("fixture timeout", request=request)
+                    return httpx.Response(502, json={"error": "fixture"}) if failure == "http" else \
+                        httpx.Response(200, json={})
+                return httpx.Response(200, json={"choices": [{"message": handback}]})
+            tool = {"type": "function", "function": {"name": "open_app", "parameters": {
+                "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}
+            body = {"messages": [{"role": "user", "content": "perform the fixture request"}],
+                    "tools": [tool], "tool_choice": {"type": "function", "function": {"name": "open_app"}},
+                    "parallel_tool_calls": True}
+            before = copy.deepcopy(body)
+            dispatch = mock.AsyncMock()
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                with mock.patch.multiple(vision, _get_client=mock.AsyncMock(return_value=client),
+                        _pick_tool_backend=pick, _agent_contract=lambda: "", _VERB_CATALOG={"open_app": {}},
+                        _resolve_verb_key=lambda name: name, dispatch_mios_verb=dispatch,
+                        _prune_request_to_context_budget=lambda request, **_: request), \
+                        mock.patch.object(lanes_resolver, "_lane_resolver", return_value=resolver):
+                    response = await vision._client_tools_complete(body, False, "recovery", "public")
+            assert response.status_code == 200, response.body
+            assert json.loads(response.body)["choices"][0]["message"] == handback
+            assert [host for host, _ in posts] == ["floor.invalid", "preferred.invalid"]
+            first, second = [payload for _, payload in posts]
+            assert {k: v for k, v in first.items() if k != "model"} == \
+                {k: v for k, v in second.items() if k != "model"}
+            assert second["tools"] == body["tools"] and second["tool_choice"] == body["tool_choice"]
+            assert second["parallel_tool_calls"] is True
+            assert probes == ["preferred", "floor", "preferred"], probes
+            assert body == before
+            dispatch.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: timeout/HTTP/malformed primary recovers on fresh native alternate with tool contract and caller ownership intact")
+
+
+def test_client_tool_backend_failure_never_becomes_plain_synthesis() -> None:
+    import httpx
+    from mios_pipe.routing import vision, lanes_resolver
+
+    async def exercise():
+        body = {"messages": [{"role": "user", "content": "hey there"}],
+                "tools": [{"type": "function", "function": {"name": "caller_tool"}}]}
+        for streaming in (False, True):
+            posts = []
+            async def handler(request):
+                payload = json.loads(request.content)
+                posts.append(payload)
+                if not payload.get("tools"):
+                    return httpx.Response(200, json={"choices": [{"message": {
+                        "role": "assistant", "content": '{"success":true,"window":1234567890}'}}]})
+                return httpx.Response(502, json={"error": "offline fixture"})
+            relay, dispatch = mock.AsyncMock(), mock.AsyncMock()
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                with mock.patch.multiple(vision, _get_client=mock.AsyncMock(return_value=client),
+                        _pick_tool_backend=mock.AsyncMock(return_value=("http://first.invalid/v1", "first")),
+                        _agent_contract=lambda: "", _VERB_CATALOG={},
+                        _select_child_tools=mock.AsyncMock(return_value=[]),
+                        _prune_request_to_context_budget=lambda request, **_: request,
+                        _client_tools_relay=relay, dispatch_mios_verb=dispatch), \
+                        mock.patch.object(lanes_resolver, "_pick_tool_backend_alternative",
+                            mock.AsyncMock(return_value=("http://second.invalid/v1", "second"))):
+                    response = await vision._client_tools_complete(body, streaming, "offline", "public")
+            assert response.status_code == 502, response.body
+            assert json.loads(response.body)["error"]["code"] == "inference_unavailable"
+            assert len(posts) == 2 and all(request["tools"] == body["tools"] for request in posts)
+            relay.assert_not_awaited()
+            dispatch.assert_not_awaited()
+        # A valid but empty completion also cannot justify removing tools.
+        backend = mock.AsyncMock(return_value={"choices": [{"message": {"role": "assistant", "content": ""}}]})
+        with mock.patch.multiple(vision, _client_tools_backend=backend, _agent_contract=lambda: "",
+                _VERB_CATALOG={}, _select_child_tools=mock.AsyncMock(return_value=[])):
+            response = await vision._client_tools_complete(body, False, "empty", "public")
+        assert response.status_code == 502 and backend.await_count == 1
+        # A clamp must fail closed rather than silently erase the entire contract.
+        post = mock.AsyncMock()
+        with mock.patch.multiple(vision, _get_client=post,
+                _prune_request_to_context_budget=lambda request, **_: {"messages": request["messages"]}):
+            try:
+                await vision._client_tools_backend(body)
+                assert False, "stripped tool request accepted"
+            except vision._ClientToolsBackendError:
+                pass
+        post.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: all failed/empty/clamped requests return explicit error without tool-free synthesis or original-request replay")
+
+
+def test_server_result_synthesis_keeps_evidence_and_never_repeats_actions() -> None:
+    import copy
+    from mios_pipe.routing import vision
+
+    async def exercise():
+        server_tool = {"type": "function", "function": {"name": "open_app"}}
+        def call(name, ident):
+            return {"id": ident, "type": "function", "function": {
+                "name": "open_app", "arguments": json.dumps({"name": name})}}
+        first, duplicate, second = call("first", "one"), call("first", "duplicate"), call("second", "two")
+        body = {"messages": [{"role": "user", "content": "fixture actions"}],
+                "tools": [{"type": "function", "function": {"name": "caller_tool"}}]}
+        for empty_synthesis in (False, True):
+            captured = []
+            async def backend(request):
+                captured.append(copy.deepcopy(request))
+                if len(captured) <= 2:
+                    return {"choices": [{"message": {"role": "assistant", "content": "planning",
+                        "tool_calls": [first] if len(captured) == 1 else [duplicate, second]}}]}
+                return {"choices": [{"message": {"role": "assistant",
+                    "content": "" if empty_synthesis else "Actual fixture results summarized"}}]}
+            dispatch = mock.AsyncMock(return_value={"success": True, "output": "actual fixture receipt"})
+            with mock.patch.multiple(vision, _client_tools_backend=backend, _agent_contract=lambda: "",
+                    _VERB_CATALOG={"open_app": {}}, _resolve_verb_key=lambda name: name,
+                    _verb_to_openai_tool=lambda *_: server_tool,
+                    _select_child_tools=mock.AsyncMock(return_value=[server_tool]),
+                    _tool_call_sig=lambda item: json.dumps(item["function"], sort_keys=True),
+                    dispatch_mios_verb=dispatch):
+                try:
+                    result = await vision._client_tools_loop(body, {"caller_tool"}, "fixture", max_iters=2)
+                    assert not empty_synthesis and not result.get("tool_calls")
+                    assert result["content"] == "Actual fixture results summarized"
+                except vision._ClientToolsBackendError:
+                    assert empty_synthesis
+            assert len(captured) == 3  # no generic user-only fourth request
+            assert "tools" not in captured[-1] and "parallel_tool_calls" not in captured[-1]
+            results = [m for m in captured[-1]["messages"] if m.get("role") == "tool"]
+            assert [m["tool_call_id"] for m in results] == ["one", "duplicate", "two"]
+            assert json.loads(results[1]["content"])["success"] is False
+            assert [entry.args for entry in dispatch.await_args_list] == [
+                ("open_app", {"name": "first"}), ("open_app", {"name": "second"})]
+            assert all(m["content"] for m in results)
+    asyncio.run(exercise())
+    print("ok: server-only synthesis retains actual results, never returns executed calls, and skips duplicates within a new batch")
+
+
 def test_unadvertised_host_alias_cannot_escape_caller_ownership() -> None:
     from mios_pipe.routing import vision
     async def exercise():
@@ -1353,6 +1510,9 @@ if __name__ == "__main__":
     test_client_tools_is_mios_gate()
     test_client_owned_host_verbs_roundtrip_json_and_sse()
     test_server_injected_execution_and_mixed_batch_ownership()
+    test_client_tool_backend_recovers_without_losing_contract()
+    test_client_tool_backend_failure_never_becomes_plain_synthesis()
+    test_server_result_synthesis_keeps_evidence_and_never_repeats_actions()
     test_unadvertised_host_alias_cannot_escape_caller_ownership()
     test_client_tools_sse_relays_tool_calls()
     test_has_client_tools_tool_choice_none()

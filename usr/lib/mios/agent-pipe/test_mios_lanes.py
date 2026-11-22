@@ -145,11 +145,39 @@ async def t_mark_down():
     r.mark_down("heavy")
     _check("mark_down forces failover", (await r.pick("tool")).id == "light")
 
+async def t_ready_alternative_after_post_failure():
+    clock = _Clock()
+    up = {"8520": False, "8500": True}
+    resolver, calls = _resolver(up, clock)
+    primary = await resolver.pick("tool")
+    up["8520"] = True
+    alternate = await resolver.pick_alternative("tool", [primary.as_tuple()])
+    _check("fresh alternate sees recovered lane inside negative cooldown", alternate.id == "heavy")
+    _check("fresh alternate probes once and never retries failed floor", calls["n"] == 3)
+    _check("failed POST marks floor down", resolver.snapshot()["health"]["light"][1] is False)
+    _check("all destinations attempted returns no floor", await resolver.pick_alternative(
+        "tool", [lane.as_tuple() for lane in _lanes().values()]) is None)
+    light_only, _ = _resolver(up, clock, heavy_engine="light")
+    _check("alternate cannot escape configured light-only chain", await light_only.pick_alternative(
+        "tool", [_lanes()["light"].as_tuple()]) is None)
+    down, _ = _resolver({"8520": False, "8500": False}, clock)
+    _check("unready alternative returns None instead of a failed floor", await down.pick_alternative(
+        "tool", [_lanes()["light"].as_tuple()]) is None)
+    probes = []
+    async def probe(url):
+        probes.append(url)
+        return False
+    lanes = {"a": Lane("a", "http://fixture.invalid/v1", "fixture"),
+             "alias": Lane("alias", "http://fixture.invalid/v1/", "fixture")}
+    aliases = LaneResolver(lanes, {"tool": ["a", "alias"]}, probe)
+    await aliases.pick_alternative("tool", [])
+    _check("alternate probes destination aliases only once", len(probes) == 1)
+
 async def main():
     print("test_mios_lanes (WS-1 lane resolver)")
     for fn in (t_build_chain, t_pick_prefers_heavy, t_heavy_model_identity, t_failover_to_light,
                t_cooldown_skips_reprobe, t_ttl_caches, t_recovery_after_cooldown,
-               t_terminal_floor, t_mark_down):
+               t_terminal_floor, t_mark_down, t_ready_alternative_after_post_failure):
         await fn()
     fails = [n for (n, ok, _d) in _RESULTS if not ok]
     print("\n%d checks, %d passed, %d failed" % (len(_RESULTS), len(_RESULTS) - len(fails), len(fails)))
