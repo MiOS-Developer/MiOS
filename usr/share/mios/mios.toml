@@ -10779,6 +10779,7 @@ runner_disk_budget_gb = 40
 # Read-only bootc image store for logically bound Quadlets only.
 additional_image_store = "/usr/lib/bootc/storage"
 core = [
+  "docker.io/library/registry:3.1.2", # Stable registry, baked for the host unit as well.
   "localhost/mios-sys",
   "localhost/mios-cuda",
   "localhost/mios-piper:latest",
@@ -23203,7 +23204,7 @@ ProtectSystem = 'full'
 ProtectHome = 'read-only'
 PrivateTmp = 'yes'
 ExecStartPre = '-/usr/bin/podman rm -f mios-registry'
-ExecStart = "/usr/bin/podman run --name mios-registry --rm \\\n    --env REGISTRY_HTTP_ADDR=0.0.0.0:${MIOS_PORTS_REGISTRY} -p ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY} \\\n    -v /var/lib/mios/registry:/var/lib/registry:Z \\\n    docker.io/library/registry:2"
+ExecStart = "/usr/bin/podman run --name mios-registry --rm \\\n    --env OTEL_TRACES_EXPORTER=none --env REGISTRY_HTTP_ADDR=0.0.0.0:${MIOS_PORTS_REGISTRY} -p ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY} \\\n    -v /var/lib/mios/registry:/var/lib/registry:Z \\\n    docker.io/library/registry:3.1.2"
 ExecStop = '/usr/bin/podman stop -t 10 mios-registry'
 
 [units."mios-registry.service".Install]

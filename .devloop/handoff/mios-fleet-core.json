@@ -106,6 +106,39 @@
       "includes": "actual native six-tier resolver, stacked port expansion, gateway model routing, bad resolver/credential/endpoint failure controls",
       "log": "/home/user/.cache/mios-fleet-core-handoff/windows-login-and-ask-tests.log",
       "live_installation": "pending"
+    },
+    "registry": {
+      "image": "docker.io/library/registry:3.1.2",
+      "id": "39a2a88344598be51c03d6829b40dd29fcda04ce1e01ef1f7596b5af744276ce",
+      "digests": [
+        "docker.io/library/registry@sha256:52b489ad8e6f40d1a676702e3ce398ec796ce38f08fbb786e1f324baa12d84b8",
+        "docker.io/library/registry@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+      ],
+      "version": "registry github.com/distribution/distribution/v3 3.1.2",
+      "network": "none",
+      "loopback_port": 15000,
+      "api_v2_probe": true,
+      "live_registry_changed": false,
+      "sources": [
+        "https://github.com/distribution/distribution/releases/tag/v3.1.2",
+        "https://github.com/docker-library/official-images/blob/master/library/registry",
+        "https://distribution.github.io/distribution/about/deploying/"
+      ],
+      "migration_acceptance": "Fresh isolated filesystem/API fixture passed; existing registry data migration remains an installation check."
+    },
+    "builder_memory": {
+      "temporary_swap": "/var/tmp/mios-fleet-build-memory/swap",
+      "bytes": 8589934592,
+      "mode": "0600 root",
+      "persistent_system_config_changed": false,
+      "cleanup": "After builds, verify sufficient memory before swapoff; remove only the owned directory after it is inactive."
+    },
+    "fleet_targets": {
+      "b550": "100.64.0.126 Fedora45; TPM2+recovery LUKS tokens verified; console held private",
+      "ps5": "100.64.0.114 Fedora44 custom kernel; user confirmed Realtek adapter remains and reiterated installation scope",
+      "x570": "Local Windows11 ASRock X570 Phantom Gaming-ITX/TB3,100.64.0.129",
+      "dev": "podman-MiOS-DEV WSL2 on X570",
+      "hosted_node": "active native mios-node.service within MiOS-DEV"
     }
   },
   "followup_changes": [
