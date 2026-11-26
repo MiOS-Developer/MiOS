@@ -1769,9 +1769,17 @@ async fn main() {
                     mios_build::images::execute_images(&commands, |command| {
                         println!("[miosd] {} from {}", command.target, command.root.display());
                         let mut engine = std::process::Command::new(&command.engine);
-                        let signing_file = std::env::var_os(mios_build::images::RPM_SIGNING_FILE_ENV);
-                        let args = mios_build::images::execution_args(command, signing_file.as_deref().map(std::path::Path::new))?;
+                        // Only a validated private file path reaches the engine; the
+                        // planned argv carries the marker, never the key or its path.
+                        let signing_file =
+                            std::env::var_os(mios_build::images::RPM_SIGNING_FILE_ENV);
+                        let args = mios_build::images::execution_args(
+                            command,
+                            signing_file.as_deref().map(std::path::Path::new),
+                        )?;
                         engine.current_dir(&command.root).args(&args);
+                        // The engine needs the path, not the selector variable.
+                        engine.env_remove(mios_build::images::RPM_SIGNING_FILE_ENV);
                         if let Some(variable) = &command.credential_env {
                             // The build secret's value: only the engine's environment carries it.
                             engine.env(variable, operator_image_hash(&command.root)?);
