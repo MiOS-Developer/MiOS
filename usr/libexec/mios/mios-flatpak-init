@@ -103,22 +103,32 @@ FP_EXPORTS=/var/lib/flatpak/exports/share/applications
 SYS_APPS=/usr/share/applications
 if [ -d "$FP_EXPORTS" ] && [ -d "$SYS_APPS" ]; then
     bridged=0
+    retired=0
     for desktop in "$FP_EXPORTS"/*.desktop; do
         [ -f "$desktop" ] || continue
         base=$(basename "$desktop" .desktop)
         case "$base" in *-url-handler) continue ;; esac
-        link="$SYS_APPS/${base}_flatpak.desktop"
+        # Old aliases have a different desktop ID and duplicate the canonical
+        # Flatpak export in launchers that already honor XDG_DATA_DIRS.
+        legacy="$SYS_APPS/${base}_flatpak.desktop"
+        if [ -L "$legacy" ] && [ "$(readlink "$legacy")" = "$desktop" ]; then
+            rm -- "$legacy"
+            retired=$((retired + 1))
+        fi
+        # WSLg still needs the system-directory bridge. Reuse the canonical ID
+        # so desktop databases deduplicate it against the export directory.
+        link="$SYS_APPS/${base}.desktop"
         if [ -L "$link" ] && [ "$(readlink "$link")" = "$desktop" ]; then
             continue
         fi
-        if [ -e "$link" ] && [ ! -L "$link" ]; then
+        if [ -e "$link" ] || [ -L "$link" ]; then
             _log "skip $base (host .desktop owns the name)"
             continue
         fi
-        ln -sf "$desktop" "$link"
+        ln -s "$desktop" "$link"
         bridged=$((bridged + 1))
     done
-    _log "WSLg bridge: $bridged flatpak .desktop file(s) symlinked into $SYS_APPS"
+    _log "WSLg bridge: $bridged canonical flatpak ID(s), $retired obsolete alias(es) removed"
     command -v update-desktop-database >/dev/null 2>&1 && \
         update-desktop-database "$SYS_APPS" 2>/dev/null || true
 fi

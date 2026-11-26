@@ -2932,7 +2932,8 @@ def main() -> int:
         sdk_major = 0
     if sdk_major < 2:
         sdk_python = os.environ.get("MIOS_MCP_PYTHON") or (mios_toml.load_merged().get("mcp") or {}).get("python") or "/usr/lib/mios/agents/.venv/bin/python3"
-        if os.path.isfile(sdk_python) and os.path.realpath(sdk_python) != os.path.realpath(sys.executable):
+        # A venv entrypoint may symlink to the same ELF while loading a different SDK.
+        if os.path.isfile(sdk_python) and os.path.abspath(sdk_python) != os.path.abspath(sys.executable):
             os.execv(sdk_python, [sdk_python, os.path.abspath(__file__), *sys.argv[1:]])
     if sdk_major < 2:
         raise SystemExit("mios-mcp-server requires the FOSS MCP Python SDK 2.x in the agent venv")

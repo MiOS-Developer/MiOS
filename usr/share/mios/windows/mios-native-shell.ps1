@@ -45,5 +45,10 @@ function global:btop {
 }
 function global:tmux {
     # Rust resolves the backend and binding from SSOT, then verifies the socket.
+    if (-not $args.Count) {
+        $client = Start-Process -FilePath (Join-Path (Split-Path $global:MiosNativeEntry) 'mios-launch.exe') -ArgumentList '--tmux' -NoNewWindow -Wait -PassThru
+        $global:LASTEXITCODE = $client.ExitCode
+        return
+    }
     & (Join-Path (Split-Path $global:MiosNativeEntry) 'mios-launch.exe') --tmux @args
 }
