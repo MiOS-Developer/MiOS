@@ -532,6 +532,17 @@ enum Commands {
         /// Print the discovered nodes and sessions as JSON instead of opening the selector
         #[arg(long)]
         list: bool,
+        /// Limit JSON inventory to this node; used by bounded mesh discovery
+        #[arg(long, requires = "list")]
+        local: bool,
+        /// Internal private native-tmux selector result channel
+        #[arg(long, hide = true, conflicts_with_all = ["list", "local", "attach_socket", "attach_session"])]
+        selection_output: Option<std::path::PathBuf>,
+        /// Attach one previously discovered native desktop socket
+        #[arg(long, requires = "attach_session", conflicts_with_all = ["list", "local", "selection_output"])]
+        attach_socket: Option<std::path::PathBuf>,
+        #[arg(long, requires = "attach_socket")]
+        attach_session: Option<String>,
     },
     /// Real remote user authentication in an isolated terminal portal
     #[cfg(target_os = "linux")]
@@ -1942,8 +1953,25 @@ async fn main() {
             }
         }
         #[cfg(target_os = "linux")]
-        Commands::Sessions { root, list } => {
-            if let Err(error) = sessions::run(std::path::Path::new(root), *list) {
+        Commands::Sessions {
+            root,
+            list,
+            local,
+            selection_output,
+            attach_socket,
+            attach_session,
+        } => {
+            let result = if let (Some(socket), Some(session)) = (attach_socket, attach_session) {
+                desktop::attach_existing(std::path::Path::new(root), socket, session)
+            } else {
+                sessions::run(
+                    std::path::Path::new(root),
+                    *list,
+                    *local,
+                    selection_output.as_deref(),
+                )
+            };
+            if let Err(error) = result {
                 eprintln!("[miosd] sessions: {error}");
                 std::process::exit(1);
             }

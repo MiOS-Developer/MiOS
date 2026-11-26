@@ -1150,6 +1150,9 @@ fn open(root: &Path, client: Option<&str>) -> Result<(), String> {
     // The external-SSH shim delegates this gate to the trusted native reader;
     // a user-layer flag or loader pointer cannot bypass an enabled greeter.
     if !remote_enabled()? {
+        if at(&trusted_document()?, "terminal.sessions.selector")?.as_bool() == Some(true) {
+            return crate::sessions::run(root, false, false, None);
+        }
         return crate::desktop::open(root, false);
     }
     let p = policy()?;
@@ -1179,6 +1182,11 @@ fn open(root: &Path, client: Option<&str>) -> Result<(), String> {
         spawn_entry(&p, &socket, &source, &client)?;
         return Ok(());
     }
+    // Reject non-interactive callers before allocating a portal or tmux server.
+    let client = tty(0)?
+        .to_str()
+        .ok_or("client PTY must be UTF-8")?
+        .to_owned();
     let parent = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
     let m = fs::symlink_metadata(&parent)
         .map_err(|_| "the SSH user's runtime directory is unavailable")?;
@@ -1192,10 +1200,6 @@ fn open(root: &Path, client: Option<&str>) -> Result<(), String> {
         .map_err(|_| "cannot reserve remote portal")?;
     let portal = prepare_portal(&p, &namespace)?;
     let result = (|| {
-        let client = tty(0)?
-            .to_str()
-            .ok_or("client PTY must be UTF-8")?
-            .to_owned();
         spawn_entry(&p, &portal.socket, &portal.anchor, &client)?;
         let status = clean_command(&p.tmux)
             .arg("-S")
