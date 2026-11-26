@@ -378,6 +378,22 @@ fn add_boundary(bundle: &Path, commit: &str, gd: &Path) -> Result<()> {
     fs::write(p, lines.into_iter().collect::<Vec<_>>().join("\n") + "\n")?;
     Ok(())
 }
+/// True when every parent of `commit` is present, so no shallow boundary is
+/// needed to keep the repository connected. A root commit has no parents.
+fn parents_present(gd: &Path, wt: &Path, commit: &str) -> Result<bool> {
+    let raw = git(gd, wt, &["cat-file", "commit", commit])?;
+    for line in raw.lines().take_while(|l| !l.is_empty()) {
+        if let Some(parent) = line.strip_prefix("parent ") {
+            if !oid(parent) {
+                return Err("malformed release commit parent".into());
+            }
+            if git(gd, wt, &["cat-file", "-e", &format!("{parent}^{{commit}}")]).is_err() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
 fn source_repository(bundle: &Path, commit: &str, dst: &Path) -> Result<Vec<String>> {
     if !oid(commit) {
         return Err("release_commit must be exact Git OID".into());
@@ -1189,6 +1205,12 @@ pub fn apply(artifact: &Path, root: &Path, saved: &Value, transaction: &Path) ->
             copy_tree(&source_git, &staged)?;
         } else {
             copy_tree(&root.join(".git"), &staged)?;
+            let shallow = staged.join("shallow");
+            let shallow_before = match fs::read(&shallow) {
+                Ok(v) => Some(v),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
             add_boundary(
                 &artifact.join("source.bundle"),
                 s(&manifest, "release_commit")?,
@@ -1209,6 +1231,16 @@ pub fn apply(artifact: &Path, root: &Path, saved: &Value, transaction: &Path) ->
                     "HEAD",
                 ],
             )?;
+            // The release boundary is only needed when the host history lacks
+            // the release commit's parents; otherwise keep the host's own
+            // shallow state so its existing history stays connected.
+            if parents_present(&staged, &root, s(&manifest, "release_commit")?)? {
+                match shallow_before {
+                    Some(v) => fs::write(&shallow, v)?,
+                    None if fs::symlink_metadata(&shallow).is_ok() => fs::remove_file(&shallow)?,
+                    None => {}
+                }
+            }
             git(
                 &staged,
                 &root,
