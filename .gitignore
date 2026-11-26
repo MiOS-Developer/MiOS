@@ -1270,3 +1270,9 @@ usr/share/mios/virtio/*.iso
 
 !/usr/lib/systemd/system/uupd.service.d/
 !/usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf
+# Runtime repair regressions scaffolded from the canonical python-test template.
+!/usr/lib/mios/agent-pipe/test_mios_socket_activation.py
+!/usr/lib/mios/agent-pipe/test_mios_luks_enrollment.py
+!/usr/lib/mios/agent-pipe/test_mios_coderun_lifecycle.py
+!/usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py
+!/usr/share/doc/mios/fleet-runtime-repairs.md

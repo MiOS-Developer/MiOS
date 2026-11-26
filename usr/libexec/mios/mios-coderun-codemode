@@ -57,27 +57,22 @@ import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 def _toml_code_mode() -> dict:
     """Layered [code_mode] table (vendor <- /etc <- ~/.config, MIOS_TOML
     overriding the vendor layer) via the shared resolver. Best-effort."""
-    layers = [os.environ.get("MIOS_TOML", "/usr/share/mios/mios.toml"),
-              "/etc/mios/mios.toml",
-              os.path.expanduser("~/.config/mios/mios.toml")]
-    return dict(mios_toml.section(mios_toml.load_merged(layers), "code_mode"))
+    return dict(mios_toml.section(mios_toml.load_merged(), "code_mode"))
 
 
 def _resolve_workspace_root(cfg: dict) -> str:
     """Workspace root: env -> [code_mode].workspace_root -> [paths]
     coderun_workspace_root -> default. Same SSOT order as mios-coderun-session."""
-    env = os.environ.get("MIOS_CODEMODE_WORKSPACE_ROOT")
-    if env:
-        return env
-    v = cfg.get("workspace_root")
-    if v:
-        return str(v)
-    r = mios_toml.get("paths", "coderun_workspace_root", None,
-                      data=mios_toml.load_merged(["/usr/share/mios/mios.toml",
-                                                  "/etc/mios/mios.toml"]))
-    if r:
-        return str(r)
-    return "/var/home/mios/coderuns"
+    value = (os.environ.get("MIOS_CODEMODE_WORKSPACE_ROOT")
+             or os.environ.get("MIOS_CODERUN_WORKSPACE_ROOT")
+             or cfg.get("workspace_root")
+             or mios_toml.get("paths", "coderun_workspace_root", None,
+                              data=mios_toml.load_merged())
+             or "~/coderuns")
+    path = os.path.expanduser(str(value))
+    if not os.path.isabs(path) or any(c in path for c in ("\n", "\r", ":")):
+        raise ValueError("workspace path must be absolute or start with ~/")
+    return path
 
 
 def _fail(reason: str, code: int = 1) -> int:
@@ -124,7 +119,10 @@ def main() -> int:
     sid = cm.session_id(args.session or os.environ.get("MIOS_CONVERSATION_ID"))
     container = f"mios-coderun-sandbox-{sid}"
 
-    ws_root = _resolve_workspace_root(cfg)
+    try:
+        ws_root = _resolve_workspace_root(cfg)
+    except ValueError as exc:
+        return _fail(str(exc), 2)
     workdir = os.path.join(ws_root, sid)
     try:
         os.makedirs(workdir, exist_ok=True)
@@ -144,7 +142,8 @@ def main() -> int:
     if shutil.which(session_bin):
         try:
             subprocess.run([session_bin, "start", sid],
-                           capture_output=True, text=True, timeout=40)
+                           capture_output=True, text=True, timeout=40,
+                           env=dict(os.environ, MIOS_CODERUN_WORKSPACE_ROOT=ws_root))
         except Exception:  # noqa: BLE001 -- exec below will report if not up
             pass
 

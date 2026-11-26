@@ -50,6 +50,23 @@ if command -v checkmodule &>/dev/null && command -v semodule_package &>/dev/null
     unset MIOS_POLICIES 2>/dev/null || true
     declare -A MIOS_POLICIES=()
 
+    # The sandbox may connect only to explicitly labelled broker endpoints.
+    MIOS_POLICIES[coderun_broker]='
+module mios_coderun_broker 1.0;
+require {
+    type container_t;
+    type unconfined_t;
+    attribute file_type;
+    class unix_stream_socket { create bind listen accept read write getattr getopt setopt shutdown ioctl connectto };
+}
+# Only the explicitly labelled broker endpoint is reachable from a sandbox.
+# Its inode remains container_file_t with the instance private MCS label.
+type mios_coderun_broker_socket_t;
+typeattribute mios_coderun_broker_socket_t file_type;
+allow unconfined_t mios_coderun_broker_socket_t:unix_stream_socket { create bind listen accept read write getattr getopt setopt shutdown ioctl };
+allow container_t mios_coderun_broker_socket_t:unix_stream_socket connectto;
+'
+
     MIOS_POLICIES[bootupd]='
 module mios_bootupd 1.0;
 require { type boot_t; type bootupd_t; class file { read getattr open }; }
@@ -176,7 +193,7 @@ allow systemd_socket_proxyd_t websm_port_t:tcp_socket name_connect;'
             mios_ok "Mios_${name}: staged"
             SELINUX_OK=$((SELINUX_OK + 1))
         else
-            [[ "$name" != cockpit_proxy ]] || { mios_err "Cockpit proxy policy failed: $err_out"; exit 1; }
+            [[ "$name" != cockpit_proxy && "$name" != coderun_broker ]] || { mios_err "Cockpit proxy policy failed: $err_out"; exit 1; }
             mios_skip "mios_${name}: skipped ($err_out)"
             SELINUX_FAIL=$((SELINUX_FAIL + 1))
         fi
