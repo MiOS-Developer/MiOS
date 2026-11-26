@@ -1,7 +1,7 @@
 #!/bin/bash
 # AI-hint: Syncs Quadlet configs with live CDI specs in /run/cdi/, mapping the GPU vendors declared in mios.toml [gpu.cdi] onto the background AI service Quadlets (mios-llm-light, the vLLM/SGLang heavy lane) per detected hardware; no vendor literal.
 # AI-related: /usr/libexec/mios/mios-gpu-passthrough, /usr/libexec/mios/mios-toml-get, /usr/share/mios/mios.toml, /etc/mios/gpu-passthrough.conf, /etc/mios/gpu-passthrough.conf., mios-cdi-detect, mios-daemon, mios-igpu, mios-open-webui, mios-mycustom, mios-doctor, mios-system-status
-# AI-functions: log, read_gpu_matrix, build_dropin
+# AI-functions: log, read_gpu_matrix, build_dropin, reconcile_sunshine
 
 set -uo pipefail
 
@@ -71,6 +71,149 @@ for vendor in sorted(cdi):
     print("\t".join((vendor, device, " ".join(specs))))
 ' "$cdi_json" "$vendors_json" 2>/dev/null
 }
+
+
+# Sunshine is user-scoped. Append CDI instead of resetting its ordinary DRM and
+# input devices. A bare-metal NVIDIA refresh runs after mios-cdi-detect, so its
+# ExecStartPost invokes only this branch, without reconciling any AI lane.
+reconcile_sunshine() {
+    local sunshine_json cdi_json vendors_json rc uid user managers
+    sunshine_json="$("$_MIOS_TOML_GET" --section services.sunshine)" || return 2
+    cdi_json="$("$_MIOS_TOML_GET" --section gpu.cdi)" || return 2
+    vendors_json="$("$_MIOS_TOML_GET" --section gpu.vendors)" || return 2
+    python3 - "$sunshine_json" "$cdi_json" "$vendors_json" "$CDI_DIR" \
+        "${MIOS_USER_QUADLET_DIR:-${SD_DIR}/users}" <<'PY_SUNSHINE'
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+
+HEADER = "# Managed by mios-gpu-passthrough: Sunshine CDI; preserve base AddDevice entries.\n"
+
+def project():
+    sunshine, matrix, vendors = (json.loads(value) for value in sys.argv[1:4])
+    if not all(isinstance(value, dict) for value in (sunshine, matrix, vendors)):
+        raise ValueError("SSOT sections must be objects")
+    wanted = sunshine.get("cdi_vendors")
+    if not isinstance(wanted, list) or not all(isinstance(x, str) for x in wanted):
+        raise ValueError("services.sunshine.cdi_vendors must be a list")
+    cdi_dir, output_dir = map(Path, sys.argv[4:6])
+    selected = []
+    for vendor in wanted:
+        if vendors.get(vendor, True) in (False, 0, "false", "0", "no", "off"):
+            continue
+        entry = matrix.get(vendor)
+        if not isinstance(entry, dict):
+            raise ValueError(f"missing gpu.cdi.{vendor}")
+        device, specs = entry.get("device"), entry.get("specs")
+        if not isinstance(device, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+=[\w.-]+", device):
+            raise ValueError(f"invalid CDI device for {vendor}")
+        if not isinstance(specs, list) or not specs:
+            raise ValueError(f"missing CDI spec names for {vendor}")
+        kind, name = device.split("=", 1)
+        for filename in specs:
+            if not isinstance(filename, str) or not re.fullmatch(r"[\w.-]+\.(?:yaml|json)", filename):
+                raise ValueError(f"invalid CDI filename for {vendor}")
+            source = cdi_dir / filename
+            if not source.exists() and not source.is_symlink():
+                continue
+            try:
+                metadata = source.lstat()
+                if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                        or metadata.st_mode & 0o022 or metadata.st_size > 1024 * 1024):
+                    raise ValueError("CDI spec is not a protected regular file")
+                raw = source.read_text()
+                try:
+                    spec = json.loads(raw)
+                except ValueError:
+                    import yaml
+                    try:
+                        spec = yaml.safe_load(raw)
+                    except yaml.YAMLError as error:
+                        raise ValueError("invalid CDI YAML") from error
+                if not isinstance(spec, dict) or spec.get("kind") != kind:
+                    raise ValueError("CDI kind does not match selection")
+                matches = [item for item in spec.get("devices", [])
+                           if isinstance(item, dict) and item.get("name") == name]
+                if len(matches) != 1:
+                    raise ValueError("selected CDI device is absent or ambiguous")
+                edits = [spec.get("containerEdits", {}), matches[0].get("containerEdits", {})]
+                if not all(isinstance(edit, dict) for edit in edits):
+                    raise ValueError("invalid CDI edits")
+                nodes = [node for edit in edits for node in edit.get("deviceNodes", [])]
+                if not nodes:
+                    raise ValueError("selected CDI device has no host device nodes")
+                for node in nodes:
+                    host = node.get("hostPath", node.get("path", "")) if isinstance(node, dict) else ""
+                    if not isinstance(host, str) or not host.startswith("/") or not stat.S_ISCHR(os.stat(host).st_mode):
+                        raise ValueError("CDI host node is absent or not a character device")
+                for edit in edits:
+                    for mount in edit.get("mounts", []):
+                        host = mount.get("hostPath", "") if isinstance(mount, dict) else ""
+                        if not isinstance(host, str) or not host.startswith("/") or not os.path.exists(host):
+                            raise ValueError("CDI driver mount is absent")
+                    for hook in edit.get("hooks", []):
+                        host = hook.get("path", "") if isinstance(hook, dict) else ""
+                        if not isinstance(host, str) or not host.startswith("/") or not os.path.isfile(host) or not os.access(host, os.X_OK):
+                            raise ValueError("CDI runtime hook is absent")
+                selected.append(device)
+                break
+            except (OSError, ValueError, TypeError, ImportError) as error:
+                print(f"[gpu-passthrough] Sunshine: ignoring {filename}: {error}", file=sys.stderr)
+    output = output_dir / "mios-sunshine.container.d/20-mios-cdi.conf"
+    content = HEADER + "[Container]\n" + "".join(f"AddDevice={device}\n" for device in sorted(set(selected)))
+    if output.exists() or output.is_symlink():
+        metadata = output.lstat()
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                or not output.read_text().startswith(HEADER)):
+            raise ValueError("Sunshine CDI drop-in is not managed by this helper; preserving it")
+        if output.read_text() == content:
+            return 0
+    output.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".20-mios-cdi.", dir=output.parent)
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchmod(stream.fileno(), 0o644)
+        os.replace(temporary, output)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    print(f"[gpu-passthrough] Sunshine: {len(selected)} CDI selection(s); ordinary devices preserved", file=sys.stderr)
+    return 10
+
+try:
+    sys.exit(project())
+except (OSError, ValueError, TypeError) as error:
+    print(f"[gpu-passthrough] Sunshine: {error}", file=sys.stderr)
+    sys.exit(2)
+PY_SUNSHINE
+    rc=$?
+    [[ "$rc" == 0 || "$rc" == 10 ]] || return "$rc"
+    # Newly started managers read the shared user Quadlet tree automatically.
+    # Existing managers need regeneration only; never restart their desktops.
+    # Retry regeneration even when bytes match after a prior reload failure.
+    managers="$(systemctl list-units 'user@*.service' --state=running --plain --no-legend --no-pager)" || return 2
+    while read -r uid; do
+        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        user="$(getent passwd "$uid" | cut -d: -f1)"
+        [[ -n "$user" ]] || { log "cannot resolve active user manager $uid"; return 2; }
+        runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
+            systemctl --user daemon-reload || return 2
+    done < <(printf '%s\n' "$managers" | sed -n 's/^user@\([0-9][0-9]*\)\.service .*/\1/p')
+}
+
+case "${1:-}" in
+    --sunshine-only) reconcile_sunshine; exit $? ;;
+    "") ;;
+    *) log "unknown option: $1"; exit 2 ;;
+esac
 
 GPU_VENDORS=()
 GPU_DEVICES=()
@@ -180,4 +323,5 @@ else
     log "No Quadlets needed reconciliation"
 fi
 
+reconcile_sunshine || exit $?
 exit 0

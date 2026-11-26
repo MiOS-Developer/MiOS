@@ -1005,6 +1005,10 @@ StandardError = "journal"
 WantedBy = "multi-user.target"
 
 
+[units."nvidia-cdi-refresh.service.d/50-mios-sunshine.conf".Service]
+comment = "# AI-hint: Reconcile user Sunshine CDI after the official NVIDIA refresh; preserve ordinary devices and running sessions."
+ExecStartPost = "/usr/libexec/mios/mios-gpu-passthrough --sunshine-only"
+
 [units."mios-gpu-nvidia.service.d/10-cycle-fix.conf".Unit]
 comment = "# AI-hint: Overrides the mios-gpu-nvidia.service unit to ensure it runs during the early sysinit.target phase, bypassing standard dependency delays to ensure GPU drivers are initialized early in the boot sequence.\n# AI-related: mios-gpu-nvidia, mios-gpu-nvidia.service, sysinit.target"
 DefaultDependencies = "no"
@@ -16696,6 +16700,9 @@ RestartSec = "5s"
 TimeoutStartSec = "300s"
 
 [services.sunshine]
+# Optional CDI supplements the ordinary DRM/input devices; selected only when
+# the live specification and its host device nodes are valid.
+cdi_vendors = ["nvidia"]
 # Portal capture needs the PipeWire client runtime omitted by the upstream image.
 base = "docker.io/lizardbyte/sunshine:latest-ubuntu-26.10"
 image = "localhost/mios-sunshine:latest"
