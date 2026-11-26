@@ -1252,3 +1252,6 @@ usr/share/mios/virtio/*.iso
 !/tools/native/mios-inputd/src/mios-controller-acceptance-verified-target.json
 !/.devloop/handoff/mios-blade-lane-archive.bundle
 !/.devloop/handoff/mios-blade-lane-archive.json
+
+# Per-user CMD startup delegates to the canonical native SSOT terminal route.
+!/usr/share/mios/windows/mios-native-cmd.ps1
