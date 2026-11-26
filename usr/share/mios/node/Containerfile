@@ -1,0 +1,9 @@
+# AI-hint: The edge-node OCI payload uses the same native binary and SSOT as the complete OS.
+# AI-related: src/mios-rs/mios-node, usr/libexec/mios/57-mios-sys-build.sh
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY --from=mios /usr/bin/mios-node /usr/bin/mios-node
+RUN /usr/bin/mios-node --version
+ENTRYPOINT ["/usr/bin/mios-node"]
+CMD ["run"]
+LABEL org.opencontainers.image.title="MiOS edge node"

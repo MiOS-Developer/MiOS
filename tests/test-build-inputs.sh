@@ -128,3 +128,24 @@ result = subprocess.run(["bash", "-eu", "-c", broken + probe],
 assert result.returncode != 0, "legacy identity names unexpectedly satisfied the canonical default contract"
 print("PASS image defaults consume actual canonical resolver exports and preserve explicit identity; old-name control fails")
 PY
+
+# The native node is built locally; a remote/unresolved output must never turn
+# into another deferred registry pull or an option passed to Podman.
+source <(sed -n '/^_node_inputs() {/,/^}/p' "$ROOT/usr/libexec/mios/57-mios-sys-build.sh")
+cat > "$TMP/node-toml-get" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == services.node && "$2" == image ]] || exit 2
+printf '%s\n' "$MIOS_TEST_NODE_IMAGE"
+SH
+chmod +x "$TMP/node-toml-get"
+export MIOS_TOML_GET="$TMP/node-toml-get"
+export MIOS_TEST_NODE_IMAGE=localhost/mios-node:fixture
+_node_inputs
+[[ "$_node_image" == localhost/mios-node:fixture ]]
+for invalid in '' 'ghcr.io/private/node:latest' 'localhost/--node bad' 'localhost/' '--build-arg'; do
+    export MIOS_TEST_NODE_IMAGE="$invalid"
+    if _node_inputs > "$TMP/node-invalid.log" 2>&1; then
+        echo 'FAIL unresolved or nonlocal node build target accepted' >&2; exit 1
+    fi
+done
+echo 'PASS edge node build uses a validated local SSOT target'

@@ -45,5 +45,43 @@
     "test-ai.log": "c20638d7f60703af2211b99212b8ba148abb0091f223def6a851fa091b4b6a5c",
     "firstboot-tests.log": "f650c4b816d049ecce1fcc6ad1ae0eb677597544803ec6947689b03ebe151108",
     "build-input-tests.log": "0be2f7b6a57577db591a97f7e506c2840af427ae4b7be67a1c6aba0705420e3b"
-  }
+  },
+  "followup_checks": {
+    "combined_native": {
+      "passed": 324,
+      "ignored": 1,
+      "log": "/home/user/.cache/mios-fleet-core-handoff/combined-native-tests.log"
+    },
+    "edge_node": {
+      "passed": 111,
+      "runtime_network_namespace": "/home/user/.cache/mios-fleet-core-handoff/node-runtime-proof.json",
+      "image_bake": "pending full image build"
+    },
+    "agent_share": {
+      "root_suite": {
+        "run": 70,
+        "skipped": 1
+      },
+      "unprivileged_share_and_projection": {
+        "run": 9,
+        "skipped": 1
+      },
+      "dynamic_user_credential_http_proof": "/home/user/.cache/mios-fleet-core-handoff/share-systemd-proof.json",
+      "note": "Root suite skips unreadable private source tree HTTP fixture; separate DynamicUser proof executes the actual server from a public source-only fixture."
+    },
+    "windows_ssh_config": {
+      "render": "PowerShell",
+      "parser": "OpenSSH sshd -T",
+      "standard_account": ".ssh/authorized_keys",
+      "administrator_group": "protected administrator key file",
+      "password_auth": "disabled",
+      "live_install": "pending release"
+    }
+  },
+  "followup_changes": [
+    "Build edge node OCI from the same native binary as the OS; stable per-host SSOT node identity; explicit container alternative avoids native unit collision.",
+    "Project only nonsecret share settings as a root-owned credential for DynamicUser; all protected host layers remain mandatory.",
+    "Windows SSH admin keys scoped to administrators; standard accounts retain per-profile keys."
+  ],
+  "appearance_reference": "PS5 current live shader is the visual reference; full candidate rendering and dragging acceptance remain pending."
 }
