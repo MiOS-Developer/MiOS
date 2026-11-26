@@ -8,6 +8,7 @@ import configparser
 import glob
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -188,10 +189,34 @@ def apply_gtk(colors: Dict[str, str], dry_run: bool = False,
     return written
 
 
+def render_qt_font(font: Dict[str, Any], fixed: bool = False) -> str:
+    """QFont's ten-field legacy format is decoded correctly by Qt5 and Qt6."""
+    family, size = font["family"], font["size"]
+    if not isinstance(family, str) or not family.strip() or any(c in family for c in ",\r\n\0"):
+        raise ValueError("[theme.font].family must be one non-empty font family")
+    if isinstance(size, bool) or not isinstance(size, (int, float)) or not math.isfinite(size) or size <= 0:
+        raise ValueError("[theme.font].size must be a positive finite number")
+    # QFont::fromString in Qt6 converts this legacy weight scale to OpenType.
+    weights = {"thin": 0, "extralight": 12, "light": 25, "normal": 50,
+               "regular": 50, "medium": 57, "demibold": 63, "semibold": 63,
+               "bold": 75, "extrabold": 81, "black": 87}
+    numeric = dict(zip(("100", "200", "300", "400", "500", "600", "700", "800", "900"),
+                       (0, 12, 25, 50, 57, 63, 75, 81, 87)))
+    weight = str(font["weight"]).lower().replace("-", "").replace(" ", "")
+    if weight not in weights and weight not in numeric:
+        raise ValueError("[theme.font].weight is not a supported font weight")
+    value = weights.get(weight, numeric.get(weight))
+    return f"{family},{size:g},-1,5,{value},0,0,0,{int(fixed)},0"
+
+
 def apply_qt(colors: Dict[str, str], dry_run: bool = False,
              roots: Optional[List[str]] = None) -> List[str]:
     """Activate the SSOT stylesheet and palette in both Qt configuration plugins."""
-    qss = render_qt_qss(colors, radius=mios_toml.load_merged()["desktop"]["hyprland"]["config"]["decoration"]["rounding"])
+    data = mios_toml.load_merged()
+    qss = render_qt_qss(colors, radius=data["desktop"]["hyprland"]["config"]["decoration"]["rounding"])
+    fonts = {"general": render_qt_font(data["theme"]["font"]),
+             "fixed": render_qt_font(data["theme"]["font"], fixed=True)}
+    icon_theme = data["appearance"]["icon_theme"]
     written = []
     for root in roots or config_dirs():
         for toolkit in ("qt6ct", "qt5ct"):
@@ -217,12 +242,15 @@ def apply_qt(colors: Dict[str, str], dry_run: bool = False,
             mios_toml.write_atomic(palette_path, buffer.getvalue())
             settings = configparser.ConfigParser(interpolation=None)
             settings.read(settings_path)
-            for section in ("Appearance", "Interface"):
+            for section in ("Appearance", "Interface", "Fonts"):
                 if not settings.has_section(section):
                     settings.add_section(section)
             settings["Appearance"].update({"style": "Fusion", "custom_palette": "true",
-                                          "color_scheme_path": palette_path})
+                                          "color_scheme_path": palette_path, "icon_theme": icon_theme})
             settings["Interface"]["stylesheets"] = path
+            for role, font in fonts.items():
+                # QSettings treats bare comma-separated values as a list; quote the QFont string.
+                settings["Fonts"][role] = json.dumps(font, ensure_ascii=False)
             buffer = io.StringIO()
             settings.write(buffer)
             mios_toml.write_atomic(settings_path, buffer.getvalue())

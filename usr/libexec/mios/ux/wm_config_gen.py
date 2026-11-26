@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,12 @@ class WmConfigGenEngine:
         layer_alpha = mios_toml.section(self.data, "desktop.hyprland").get("shell_layer_alpha")
         if isinstance(layer_alpha, bool) or not isinstance(layer_alpha, (int, float)) or not 0 <= layer_alpha <= 1:
             raise ValueError("[desktop.hyprland].shell_layer_alpha must be a number between 0 and 1")
+        environment = dict(mios_toml.section(self.data, "desktop.hyprland.environment"))
+        environment.setdefault("GTK_THEME", mios_toml.section(self.data, "appearance")["gtk_theme"])
+        for key, value in environment.items():
+            if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or not isinstance(value, str) or any(c in value for c in "\r\n\0"):
+                raise ValueError("[desktop.hyprland.environment] requires safe environment names and single-line strings")
+        env_lines = "\n".join(f"env = {key},{value}" for key, value in sorted(environment.items()))
         return f"""# AI-hint: Hyprland config the image ships, rendered by wm_config_gen.py; gaps and border from mios.toml [theme.edge].wm_*
 monitor=,preferred,auto,1
 
@@ -103,12 +110,7 @@ render {{
     direct_scanout = 1
 }}
 
-env = GTK_THEME,Adwaita:dark
-env = QT_QPA_PLATFORM,wayland;xcb
-env = QT_QPA_PLATFORMTHEME,qt6ct
-env = XDG_CURRENT_DESKTOP,Hyprland
-env = XDG_SESSION_TYPE,wayland
-env = XDG_SESSION_DESKTOP,Hyprland
+{env_lines}
 
 decoration {{
     rounding = 12
