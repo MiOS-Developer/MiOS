@@ -38,7 +38,10 @@ The sanitized seed contains only HEAD, refs/heads/main, shallow, and its pack/id
 pair. The revision receipt binds commit, tree and pack hashes. If source.bundle
 is absent, seal validates this seed and derives the bundle and shallow sidecar.
 A shallow bundle alone is insufficient: the importer installs the verified
-boundary before fetching, and runs Git fsck against the resulting tree.
+boundary before fetching, and runs Git fsck against the resulting tree. For an
+existing root repository whose history already holds the release commit's
+parents, the boundary is withdrawn again after the fetch, so the host's own
+shallow state and connected history are unchanged.
 
 The pipeline must verify the image's provenance/signature and supply its exact
 OCI digest. The sealer binds the staged files to that declared digest; it is
@@ -120,7 +123,9 @@ where a file does not exist. Do not copy transaction history databases.
 Their hashes are part of the native inventory and bind group/reason state.
 Store the matched native inventory as SNAPSHOT/inventory.json. The planner
 requires a standalone rootfs/usr/lib/sysimage/rpm/rpmdb.sqlite, rejects a
-live WAL copy, and independently queries the copied database before solving.
+live WAL copy (a WAL file that still holds frames; the empty WAL left by any
+rpm query is accepted), and independently queries the copied database before
+solving. RPM versions containing ~ or ^ are valid package identities.
 Do not copy host credentials or repository authentication into a release.
 
 Supply reviewed public .repo files and optional sibling public signing keys.
@@ -136,7 +141,10 @@ fingerprint/hash, and imports keys only into the private copied RPM database.
 Automatic repository key fetching is disabled; existing target keys remain
 trusted through the copied database. Target trust changes remain a separate
 reviewed deployment step. Downloaded RPMs must contain a verified signature,
-not merely valid payload digests.
+not merely valid payload digests; both the RPM 4 and the RPM 6 rpmkeys report
+formats are recognised. Every incoming package of the stored transaction must
+name its downloaded RPM inside the workspace, and the private copies of the
+repository inputs, RPM database and DNF state are re-hashed after copying.
 
 The completed image's exact RPM NEVRAs must remain obtainable, including
 custom MiOS RPM build outputs. An installed rootfs cannot substitute for those
@@ -157,7 +165,8 @@ digest and source revision. Preparation regenerates command arguments and
 rejects modifications, including a substituted live installroot. All caches,
 logs, repository copies, downloaded packages and offline state remain under
 the private workspace. Plugin loading is disabled, package GPG and TLS
-verification stay enabled, and downloads are serialized.
+verification stay enabled, skip_unavailable, skip_broken and every
+repository's skip_if_unavailable are forced off, and downloads are serialized.
 
 For the same Fedora release, the solver requests exact package NEVRAs using
 dnf5 install --store=PATH. DNF supports explicitly specified versions and
@@ -191,7 +200,11 @@ in the bound inventory but are preserved separately through the pinned-key
 workflow, never requested from package repositories or removed.
 
 Both phases exclude installed/image kernel, linux-ps5, firmware and ps5-*
-packages, plus explicitly inventoried hardware_package_owners. Additional
+packages, plus the inventoried hardware_package_owners: every package that owns
+a non-directory file under /boot, /usr/lib/modules, /usr/lib/firmware or
+/usr/local on that host (for example shim, grub2, microcode and kmod packages).
+The payload plan leaves those packages at the host version as well: their image
+files are listed as hardware_preserved and are never applied. Additional
 host packages remain installed. Solver conflicts require reviewed resolution;
 the helper never adds --allowerasing or weakens signature checks. The download
 can be repeated with a new workspace after resolving missing packages or
@@ -233,7 +246,9 @@ blocks application even if its metadata was reviewed. The updater stages a
 copy of the existing metadata, imports release objects, updates only main and
 the committed index, and retains other refs, remotes, configuration and hooks.
 A backup ref retains the previous main tip. Hooks and replacement objects are
-disabled during the updater's Git operations. Existing history is also retained
+disabled during the updater's Git operations, and so is automatic maintenance
+(maintenance.auto=false, gc.auto=0, fetch --no-auto-gc): no detached repack or
+gc runs against the staged or swapped metadata. Existing history is also retained
 in the metadata rollback copy. The helper never uses git add or git checkout on
 the live root; preserved /etc and user data never enter the index. Their
 intentional differences from tracked templates remain unstaged.
@@ -252,7 +267,9 @@ installation window:
 Apply takes an exclusive host update lock, revalidates the complete artifact
 and live plan, checks backup space, journals intent before each atomic leaf
 replacement, and preserves every overwritten file. It refuses directory
-replacement and symlink ancestor traversal. It does not delete obsolete files,
+replacement and symlink ancestor traversal. On a live root the artifact must
+sit under a preserved prefix such as /var, never under a managed path or /.git.
+It does not delete obsolete files,
 reload systemd, restart apps/services, enroll encryption keys or change boot
 configuration. Keep the owned payload quiescent during this multi-file
 transaction; it is reversible, not an atomic bootc deployment.
