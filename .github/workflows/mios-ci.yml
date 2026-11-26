@@ -335,6 +335,7 @@ jobs:
         # shared runner IP's 60 requests/hour run out mid-build.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIOS_RPM_SIGNING_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           # Build arguments come from /etc/mios/install.env when a self-hosted
@@ -358,8 +359,9 @@ jobs:
           # honours it for layer timestamps unaided. Passing --timestamp as well
           # sets the same thing twice, and podman refuses the pair outright,
           # exiting 125 before the Containerfile is read.
-          sudo --preserve-env=GITHUB_TOKEN TMPDIR=/mnt/tmp SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" podman build \
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY TMPDIR=/mnt/tmp SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" podman build \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
+              --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               "${BUILD_ARGS[@]}" \
               --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
               --device /dev/fuse \
@@ -539,12 +541,14 @@ jobs:
         # shared runner IP's 60 requests/hour run out mid-build.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIOS_RPM_SIGNING_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
           [[ -n "$BASE_IMAGE" ]] || { echo "::error::SSOT image.base is empty" >&2; exit 1; }
-          sudo --preserve-env=GITHUB_TOKEN TMPDIR=/mnt/tmp podman build --device /dev/fuse --cap-add all \
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY TMPDIR=/mnt/tmp podman build --device /dev/fuse --cap-add all \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
+              --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
               --build-arg "BASE_IMAGE=$BASE_IMAGE" \
               --build-arg MIOS_BAKE_BOUND_IMAGES=0 -t mios:smoke -f Containerfile .
@@ -638,13 +642,15 @@ jobs:
         # shared runner IP's 60 requests/hour run out mid-build.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIOS_RPM_SIGNING_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
           LOCAL_TAG="$(./usr/libexec/mios/mios-toml-get --vendor image local_tag)"
           [[ -n "$BASE_IMAGE" && -n "$LOCAL_TAG" ]] || { echo "::error::SSOT image.base or image.local_tag is empty" >&2; exit 1; }
-          sudo --preserve-env=GITHUB_TOKEN TMPDIR=/mnt/tmp podman build --device /dev/fuse --cap-add all \
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY TMPDIR=/mnt/tmp podman build --device /dev/fuse --cap-add all \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
+              --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
               --build-arg "BASE_IMAGE=$BASE_IMAGE" \
               --build-arg MIOS_BAKE_BOUND_IMAGES=0 -t "$LOCAL_TAG" -f Containerfile .

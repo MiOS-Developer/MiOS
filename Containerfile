@@ -100,6 +100,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/dnf,sharing=locked \
     --mount=type=secret,id=mios_user_password_hash,required=false \
     --mount=type=secret,id=mios_github_token,required=false \
+    --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \
     set +x; set -e; \
     if [ -f /run/secrets/mios_user_password_hash ]; then \
         MIOS_USER_PASSWORD_HASH="$(cat /run/secrets/mios_user_password_hash)"; \

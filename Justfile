@@ -202,6 +202,7 @@ build: preflight flight-status
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
+        --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -232,6 +233,7 @@ build-logged: artifact
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
+        --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -259,6 +261,7 @@ build-verbose: artifact
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
+        --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
