@@ -412,7 +412,7 @@ mod pipe_boundaries {
         );
         assert!(
             stdout.contains(
-                "usr/share/mios/pipe-boundaries.manifest.json matches the tree (109 modules)."
+                "usr/share/mios/pipe-boundaries.manifest.json matches the tree (112 modules)."
             ),
             "Expected success message not found in stdout: {}",
             stdout
