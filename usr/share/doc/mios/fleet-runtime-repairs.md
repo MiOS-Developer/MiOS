@@ -63,3 +63,30 @@ The earlier Blade installation has actual drag, full-optics, socket HTTP, Firecr
 The integration owner must build the complete image and retain source/artifact digests. After the operator returns the Blade console, verify new plugins in an isolated compositor first: drag geometry, committed optics, chrome, dock, app menu and animations. Then perform the coordinated reversible live reload and capture evidence. No console capture or interaction occurred during disk enrollment.
 
 The full Firecrawl image must pass its final-stage FFI gate and actual health/scrape fixture after deployment. Verify image-owned coderun start/execute/stop for service account and operator, including UID mapping and negative isolation probes. This lane did not rebuild wallpaper Rust or the full OS image. LUKS console enrollment and fleet deployment completion remain with the integration owner.
+
+### Hardware-aware Sunshine follow-up
+
+The shared user unit retains /dev/dri and /dev/uinput. The existing
+mios-gpu-passthrough helper supplements them from
+services.sunshine.cdi_vendors only when the selected live CDI specification
+contains the requested device and valid character nodes, driver mounts and
+hooks. It preserves foreign drop-ins and clears only its managed stale CDI.
+The official NVIDIA refresh invokes the Sunshine-only reconciliation after
+generating its specification. Active user managers reload definitions; no
+desktop or container is restarted.
+
+Validation: 13 isolated regression methods, Bash syntax, ShellCheck error
+checks, and real Podman Quadlet generator device merging for both generic and
+NVIDIA cases. These are source/projection checks; cross-host NVENC/VAAPI encode
+acceptance and the complete image build remain pending.
+
+Deployment review: PS5 is mutable Fedora 44 with custom linux-ps5-7.3.3-1,
+ext4 root and no bootc. Preserve its boot files, kernel/modules, PS5 firmware,
+ps5-* units/helpers, all host/user configuration and /var/home data.
+mios-deploy only performs bootc operations; the atomic-switch automation is a
+stub. automation/install-fhs.sh copies the source FHS overlay without an
+owned-file transaction or userspace dependency reconciliation. Neither is an
+approved complete-image upgrade path for that existing host. A safe mutable
+release application must stage the image, check Fedora userspace ABI/package
+compatibility, produce an explicit owned-file/package plan and backups, and
+apply the host-specific SSOT projection without replacing PS5 hardware state.
