@@ -899,3 +899,34 @@ fn rpm_prepare_refuses_command_tamper_and_missing_repositories() {
     );
     assert!(!f.base.join("rpm-work").exists());
 }
+#[test]
+fn incoming_packages_without_downloaded_path_are_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().canonicalize().unwrap();
+    write(
+        &workspace,
+        "transaction/packages/bash-5.3-1.fc45.x86_64.rpm",
+        "fixture",
+    );
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "other.rpm", "fixture");
+    let transaction = workspace.join("transaction/transaction.json");
+    let ok = json!({"version":"1.0","rpms":[
+        {"nevra":"bash-5.2-1.fc44.x86_64","action":"Replaced"},
+        {"nevra":"bash-5.3-1.fc45.x86_64","action":"Upgrade","package_path":"packages/bash-5.3-1.fc45.x86_64.rpm"}]});
+    assert_eq!(
+        rpm::stored_package_paths(&ok, &transaction, &workspace)
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut missing = ok.clone();
+    missing["rpms"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("package_path");
+    assert!(rpm::stored_package_paths(&missing, &transaction, &workspace).is_err());
+    let mut escape = ok;
+    escape["rpms"][1]["package_path"] = json!(outside.path().join("other.rpm"));
+    assert!(rpm::stored_package_paths(&escape, &transaction, &workspace).is_err());
+}
