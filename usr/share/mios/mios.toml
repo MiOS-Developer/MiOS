@@ -1849,7 +1849,7 @@ StartLimitBurst = "5"
 Type = "simple"
 EnvironmentFile = "-/etc/mios/install.env"
 comment = "# Ensure postgres container is ready before launching the daemon"
-ExecStartPre = "/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p ${MIOS_PORTS_PGVECTOR:-8600} -U mios -d mios"
+ExecStartPre = "/usr/bin/mios-pg-query -c 'SELECT 1'"
 ExecStart = "/usr/libexec/mios/mios-account-sync --daemon"
 Restart = "always"
 RestartSec = "10s"
@@ -3267,6 +3267,12 @@ exempt_patterns = [
     ":8283"
 ]
 
+
+[security.fapolicyd_trust]
+# Rebuilt after the final payload; writable trees, symlinks and ordinary data are excluded.
+roots = ["/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec"]
+manifest_path = "/etc/fapolicyd/trust.d/mios-native"
+max_path_bytes = 400
 
 [security.fapolicyd_observe]
 enable = false
@@ -11879,7 +11885,7 @@ core = [
   "docker.io/guacamole/guacamole:latest",
   "docker.io/guacamole/guacd:latest",
   "docker.io/jaegertracing/all-in-one:latest",
-  "docker.io/lizardbyte/sunshine:latest-ubuntu-26.10",
+  "localhost/mios-sunshine:latest",
   "docker.io/lmsysorg/sglang:latest",
   "docker.io/pgvector/pgvector:pg18",
   "docker.io/rancher/k3s:latest",
@@ -11913,7 +11919,7 @@ firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-node", "mio
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper"]
+sys = ["sys", "piper", "sunshine"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -16633,6 +16639,12 @@ Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "300s"
 
+[services.sunshine]
+# Portal capture needs the PipeWire client runtime omitted by the upstream image.
+base = "docker.io/lizardbyte/sunshine:latest-ubuntu-26.10"
+image = "localhost/mios-sunshine:latest"
+runtime_packages = "pipewire curl libpipewire-0.3-common libpipewire-0.3-modules libavahi-client3 qt6-wayland"
+
 [containers.mios-sunshine.Unit]
 # A USER-scope unit (see [quadlets.scope]): it streams the logged-in user's own
 # desktop, so it runs rootless under that user's systemd, not as root (Law 6).
@@ -16648,27 +16660,27 @@ PartOf = "graphical-session.target"
 AddCapability = ["CAP_SYS_NICE"]
 AddDevice = [
   "/dev/dri",
-  "/dev/uinput",
-  "nvidia.com/gpu=all"
+  "/dev/uinput"
 ]
 ContainerName = "mios-sunshine"
 Environment = [
   "XDG_RUNTIME_DIR=%t",
-  "WAYLAND_DISPLAY=wayland-0",
+  "WAYLAND_DISPLAY",
   "PULSE_SERVER=unix:%t/pulse/native",
   "DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus",
-  "HOME=%h"
+  "HOME=%h",
+  "LANG=C.UTF-8",
+  "XDG_CACHE_HOME=%h/.config/sunshine/cache"
 ]
-EnvironmentFile = "/etc/mios/install.env"
 Exec = "capture=portal"
 Group = "%G"
 GroupAdd = "keep-groups"
-HealthCmd = "curl -fsS http://localhost:47990/ || exit 1"
+HealthCmd = "curl -kfsS --max-time 5 https://localhost:47990/api/configLocale >/dev/null"
 HealthInterval = "30s"
 HealthRetries = 3
 HealthStartPeriod = "20s"
 HealthTimeout = "10s"
-Image = "docker.io/lizardbyte/sunshine:latest-ubuntu-26.10"
+Image = "${MIOS_SERVICES_SUNSHINE_IMAGE}"
 Label = [
   "org.opencontainers.image.title=mios-sunshine",
   'org.opencontainers.image.description="Low-latency Sunshine/Moonlight streaming server with multi-vendor hardware encoding and portal/PipeWire capture"'
@@ -16687,7 +16699,7 @@ WantedBy = "graphical-session.target"
 
 [containers.mios-sunshine.Service]
 Delegate = "yes"
-ExecStartPre = "/usr/bin/mkdir -p %h/.config/sunshine"
+ExecStartPre = "/usr/bin/mkdir -p %h/.config/sunshine/cache"
 Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "120s"

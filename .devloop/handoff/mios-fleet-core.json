@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "purpose": "MiOS fleet release core source consolidation",
+  "status": "source integration; complete image and fleet deployment pending",
+  "base_revision": "5728d29a46a32030ca3ee12547703cd5593f7c22",
+  "sources": [
+    "verified B550 repairs",
+    "canonical origin/main",
+    "read-only local firstboot/self-heal source"
+  ],
+  "changes": [
+    "Native executable trust manifest after image payload installation",
+    "Object-side fapolicyd rule syntax",
+    "Do not replay stale or transient failed units; bounded successful starts",
+    "Stable firstboot UID/SID reuse and restart only newly provisioned components",
+    "Honor FreeIPA enrollment opt-in",
+    "Use configured database client for account-sync readiness",
+    "Build complete Sunshine portal runtime from SSOT and portable DRM user session defaults"
+  ],
+  "validation": {
+    "ai_tests": 84,
+    "firstboot_tests": 9,
+    "native_trust_tests": 1,
+    "build_inputs": "font payload and negative controls; Sunshine package argument positive/negative checks passed",
+    "syntax": "bash, TOML, diff checks passed"
+  },
+  "limitations": [
+    "Final native rebuild required after manifest-directory guard hardening and terminal integration",
+    "SSOT projections must be regenerated after all lanes merge",
+    "Canonical Sunshine wrapper and full image still need fresh build verification",
+    "NVIDIA CDI requires hardware projection; generic default supports DRM without requesting absent NVIDIA devices",
+    "B550 LUKS enrollment awaits local operator; no secret console capture",
+    "PS5 has custom kernel and known-problem Realtek USB2 BOT storage; preserve kernel and assess deployment constraint"
+  ],
+  "primary_references": [
+    "https://github.com/linux-application-whitelisting/fapolicyd/blob/main/doc/fapolicyd.rules.5"
+  ],
+  "checks": {
+    "native-tests.log": "a58ff90c41c61a4271362e9ddab6627a920ebc5add53847f8b466460ac47e8e8",
+    "test-ai.log": "c20638d7f60703af2211b99212b8ba148abb0091f223def6a851fa091b4b6a5c",
+    "firstboot-tests.log": "f650c4b816d049ecce1fcc6ad1ae0eb677597544803ec6947689b03ebe151108",
+    "build-input-tests.log": "0be2f7b6a57577db591a97f7e506c2840af427ae4b7be67a1c6aba0705420e3b"
+  }
+}
