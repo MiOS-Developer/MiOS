@@ -275,6 +275,84 @@ fn matches(entry: &Entry, actual: &(String, String, bool), digest: &str) -> bool
             actual.0 == "file" && actual.2 == (entry.mode == "100755")
         }
 }
+
+fn source_matches(
+    repo: &Path,
+    entry: &Entry,
+    actual: &(String, String, bool),
+    digest: &str,
+) -> Result<bool, String> {
+    if matches(entry, actual, digest) {
+        return Ok(true);
+    }
+    if actual.0 != "file" || entry.mode == "120000" || actual.2 != (entry.mode == "100755") {
+        return Ok(false);
+    }
+    // Honor committed text attributes, but never execute a clean/smudge filter.
+    let attrs = output(git(repo).args([
+        "check-attr",
+        "--cached",
+        "-z",
+        "text",
+        "eol",
+        "--",
+        &entry.path,
+    ]))?;
+    let fields: Vec<_> = attrs.split(|b| *b == 0).filter(|x| !x.is_empty()).collect();
+    let mut text_attr = b"unspecified".as_slice();
+    let mut eol_attr = b"unspecified".as_slice();
+    for row in fields.chunks_exact(3) {
+        if row[1] == b"text" {
+            text_attr = row[2];
+        }
+        if row[1] == b"eol" {
+            eol_attr = row[2];
+        }
+    }
+    if text_attr == b"unset"
+        || !(text_attr == b"set"
+            || text_attr == b"auto"
+            || eol_attr == b"crlf"
+            || eol_attr == b"lf")
+    {
+        return Ok(false);
+    }
+    let data = fs::read(repo.join(&entry.path)).map_err(|e| e.to_string())?;
+    if text_attr == b"auto" && data.contains(&0) {
+        return Ok(false);
+    }
+    let normalized: Vec<u8> = data
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            if *b == b'\r' && data.get(i + 1) == Some(&b'\n') {
+                None
+            } else {
+                Some(*b)
+            }
+        })
+        .collect();
+    Ok(hash(&normalized) == digest)
+}
+fn root_git_marker(metadata_path: &Path) -> Result<Vec<u8>, String> {
+    let text = metadata_path
+        .to_str()
+        .ok_or("root Git path must be UTF-8")?;
+    if !text.starts_with("/var/")
+        || text.contains(['\n', '\r', '\0', '\\'])
+        || metadata_path
+            .components()
+            .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+        || text
+            .split('/')
+            .skip(1)
+            .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Err("root Git metadata must be a normalized absolute path under /var".into());
+    }
+    Ok(format!("gitdir: {text}\n").into_bytes())
+}
+
 fn difference(entry: &Entry, actual: &(String, String, bool)) -> Value {
     json!({"path":entry.path,"source_oid":entry.oid,"installed_sha256":actual.1,
         "installed_kind":actual.0,"executable":actual.2})
@@ -285,8 +363,29 @@ fn difference(entry: &Entry, actual: &(String, String, bool)) -> Value {
 /// objects, so .dockerignore never determines the completeness of the release seed.
 #[cfg(unix)]
 pub fn stage(source: &Path, root: &Path, projection: Option<&Path>) -> Result<Value, String> {
+    let merged = mios_resolver::resolve_vendor_projection(root).map_err(|e| e.to_string())?;
+    let raw = merged
+        .get("paths")
+        .and_then(|p| p.get("var_root_git_dir"))
+        .and_then(toml::Value::as_str)
+        .ok_or("missing paths.var_root_git_dir in image vendor SSOT")?;
+    let exports = mios_resolver::emit::build_exports_map(&merged, 0);
+    let resolved = mios_resolver::expand::expand(raw, &exports);
+    if !resolved.unresolved.is_empty() {
+        return Err("unresolved paths.var_root_git_dir".into());
+    }
+    stage_at(source, root, projection, Path::new(&resolved.text))
+}
+#[cfg(unix)]
+fn stage_at(
+    source: &Path,
+    root: &Path,
+    projection: Option<&Path>,
+    metadata_path: &Path,
+) -> Result<Value, String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
+    let marker = root_git_marker(metadata_path)?;
     let source = source.canonicalize().map_err(|e| e.to_string())?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     if root == source || root.starts_with(&source) {
@@ -316,7 +415,7 @@ pub fn stage(source: &Path, root: &Path, projection: Option<&Path>) -> Result<Va
         }
         let digest = hash(&data);
         match artifact(&source, entry)? {
-            Some(actual) if !matches(entry, &actual, &digest) => {
+            Some(actual) if !source_matches(&source, entry, &actual, &digest)? => {
                 return Err(format!("modified tracked source file: {}", entry.path))
             }
             None => missing_context.push(entry.path.clone()),
@@ -366,6 +465,7 @@ pub fn stage(source: &Path, root: &Path, projection: Option<&Path>) -> Result<Va
             "pack-objects",
             "--threads=1",
             "--compression=6",
+            "--window-memory=128m",
             "--no-write-bitmap-index",
         ])
         .arg(seed.join("objects/pack/pack"))
@@ -446,10 +546,24 @@ pub fn stage(source: &Path, root: &Path, projection: Option<&Path>) -> Result<Va
         )
         .map_err(|e| e.to_string())?;
     }
+    let gitfile_installed = if fs::symlink_metadata(root.join(".git")).is_ok() {
+        false
+    } else {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(".git"))
+            .map_err(|e| e.to_string())?;
+        file.write_all(&marker).map_err(|e| e.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(|e| e.to_string())?;
+        true
+    };
     let receipt = json!({"schema":1,"commit":commit,"tree":tree,"pack_sha256":pack_sha256,
         "preserved_prefixes":PRESERVED_PREFIXES,"tracked_paths":entries.len(),
         "missing_context_paths":missing_context,"copied_paths":copied_paths,
-        "artifact_differences":artifacts,"projection_differences":projections});
+        "artifact_differences":artifacts,"projection_differences":projections,
+        "root_git":{"metadata_path":metadata_path,"gitfile_sha256":hash(&marker),"gitfile_installed":gitfile_installed}});
     fs::write(
         temp.path().join("revision.json"),
         serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
@@ -478,6 +592,14 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use tempfile::TempDir;
+    fn stage(source: &Path, root: &Path, projection: Option<&Path>) -> Result<Value, String> {
+        stage_at(
+            source,
+            root,
+            projection,
+            Path::new("/var/lib/mios/root-git"),
+        )
+    }
     fn g(path: &Path, args: &[&str]) -> String {
         text(git(path).args(args)).unwrap()
     }
@@ -798,5 +920,102 @@ mod tests {
             .unwrap_err()
             .contains("LFS payload"));
         assert_eq!(fs::read_dir(image.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn normalizes_only_declared_text_and_creates_owned_git_pointer() {
+        let (source, image) = fixture();
+        put(source.path(), ".gitattributes", b"*.ps1 text eol=crlf\n");
+        put(source.path(), "script.ps1", b"first\nsecond\n");
+        g(source.path(), &["add", "-A"]);
+        g(
+            source.path(),
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-m",
+                "text",
+            ],
+        );
+        put(source.path(), "script.ps1", b"first\r\nsecond\r\n");
+        let receipt = stage(source.path(), image.path(), None).unwrap();
+        assert_eq!(
+            fs::read(image.path().join("script.ps1")).unwrap(),
+            b"first\nsecond\n"
+        );
+        let marker = b"gitdir: /var/lib/mios/root-git\n";
+        assert_eq!(fs::read(image.path().join(".git")).unwrap(), marker);
+        assert_eq!(receipt["root_git"]["gitfile_sha256"], hash(marker));
+        assert_eq!(receipt["root_git"]["gitfile_installed"], true);
+        assert!(!image.path().join("var").exists());
+        let (source, image) = fixture();
+        put(source.path(), "MiOS.md", b"root docs\r\n");
+        assert!(stage(source.path(), image.path(), None)
+            .unwrap_err()
+            .contains("modified tracked"));
+    }
+    #[test]
+    fn preserves_existing_git_entry_and_resolves_vendor_owned_mutable_path() {
+        for entry_type in ["directory", "file", "symlink"] {
+            let (source, image) = fixture();
+            match entry_type {
+                "directory" => {
+                    fs::create_dir(image.path().join(".git")).unwrap();
+                    put(image.path(), ".git/config", b"existing");
+                }
+                "file" => put(
+                    image.path(),
+                    ".git",
+                    b"gitdir: /existing/operator/repository\n",
+                ),
+                _ => symlink("/existing/operator/repository", image.path().join(".git")).unwrap(),
+            }
+            let before = fs::symlink_metadata(image.path().join(".git"))
+                .unwrap()
+                .file_type();
+            let receipt = stage(source.path(), image.path(), None).unwrap();
+            assert_eq!(receipt["root_git"]["gitfile_installed"], false);
+            assert_eq!(
+                fs::symlink_metadata(image.path().join(".git"))
+                    .unwrap()
+                    .file_type(),
+                before
+            );
+            if entry_type == "directory" {
+                assert_eq!(
+                    fs::read(image.path().join(".git/config")).unwrap(),
+                    b"existing"
+                );
+            }
+            if entry_type == "file" {
+                assert_eq!(
+                    fs::read(image.path().join(".git")).unwrap(),
+                    b"gitdir: /existing/operator/repository\n"
+                );
+            }
+        }
+        let (source, image) = fixture();
+        put(
+            image.path(),
+            "usr/share/mios/mios.toml",
+            b"[paths]\nvar_dir='/var/lib/fixture'\nvar_root_git_dir='${MIOS_VAR_DIR}/source'\n",
+        );
+        let receipt = super::stage(source.path(), image.path(), None).unwrap();
+        assert_eq!(
+            receipt["root_git"]["metadata_path"],
+            "/var/lib/fixture/source"
+        );
+        for path in [
+            "/etc/git",
+            "/var/../outside",
+            "/var//git",
+            "/var/git\ninjected",
+            "relative",
+        ] {
+            assert!(root_git_marker(Path::new(path)).is_err());
+        }
     }
 }
