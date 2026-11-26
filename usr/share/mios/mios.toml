@@ -353,19 +353,16 @@ WantedBy = "multi-user.target"
 comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_tailscale_sync.py, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
 Description = "'MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)"
 Documentation = "file:///usr/libexec/mios/mios-tailscale-sync"
-After = "local-fs.target systemd-tmpfiles-setup.service"
+After = "local-fs.target systemd-tmpfiles-setup.service mios-agent-share-config.service"
+Requires = "mios-agent-share-config.service"
 
 [units."mios-agent-share.service".Service]
 Type = "simple"
 comment1 = "# A throwaway uid in no group: it reads only what the share makes world-readable, so a\n# link to (or a copy of) a root- or group-only file is never served. tailscaled (root,\n# follows symlinks) never opens the directory: its route proxies to this loopback listener."
 DynamicUser = "yes"
-Environment = [
-  "MIOS_NETWORK_LOOPBACK=${MIOS_NETWORK_LOOPBACK}",
-  "MIOS_PORTS_AGENT_SHARE=${MIOS_PORTS_AGENT_SHARE}",
-]
-EnvironmentFile = "-/etc/mios/install.env"
-comment2 = "# No --root/--prefix: the server reads [paths].srv_agent_share_dir and\n# [tailscale.serve.routes.agent_share].path from the vendor + host tiers itself,\n# so the unit restates neither value."
-ExecStart = "/usr/libexec/mios/mios-tailscale-sync --share-serve --bind ${MIOS_NETWORK_LOOPBACK} --port ${MIOS_PORTS_AGENT_SHARE}"
+comment2 = "# A root preparation unit reads all vendor/host layers and publishes only root, prefix, loopback and port.\n# systemd transports that allowlist to the DynamicUser via a read-only credential."
+LoadCredential = "share.json:%t/mios-agent-share-config/config.json"
+ExecStart = "/usr/libexec/mios/mios-tailscale-sync --share-serve --share-config %d/share.json"
 Restart = "on-failure"
 RestartSec = "30s"
 MemoryMax = "128M"
@@ -1946,15 +1943,16 @@ StandardError = "journal+console"
 WantedBy = "multi-user.target"
 
 [units."mios-node.service".Unit]
-comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/containers/systemd/mios-node.container, automation/55-native-build.sh"
+comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/containers/systemd/mios-node-container.container, automation/55-native-build.sh"
 Description = "MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon"
 Documentation = "man:mios-node(1) file:///usr/share/mios/docs/mios_engineering_master_docs.md"
 After = "network-online.target mios-pgvector.service"
 Wants = "network-online.target"
+Conflicts = "mios-node-container.service"
 
 [units."mios-node.service".Service]
 Type = "simple"
-ExecStart = "/usr/bin/mios-node run --node-id 101 --port ${MIOS_PORTS_NODE}"
+ExecStart = "/usr/bin/mios-node run"
 Restart = "always"
 RestartSec = "5s"
 Environment = ["MIOS_PORTS_NODE=${MIOS_PORTS_NODE}", "MIOS_AI_ENDPOINT=http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}/v1", "MIOS_LOG_LEVEL=info"]
@@ -11946,7 +11944,7 @@ core = [
   "ghcr.io/mostlygeek/llama-swap:cpu",
   "ghcr.io/mostlygeek/llama-swap:cuda",
   "ghcr.io/mostlygeek/llama-swap:vulkan",
-  "ghcr.io/mios-dev/mios-node:latest",
+  "localhost/mios-node:latest",
   "ghcr.io/mios-dev/mios-micro:latest",
   "ghcr.io/open-webui/open-webui:main",
   "quay.io/centos-bootc/bootc-image-builder:latest",
@@ -11955,21 +11953,20 @@ core = [
   "quay.io/poseidon/matchbox:latest"
 ]
 groups = ["sys", "cuda", "heavy", "extra"]
-firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-node", "mios-micro"]
+firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro"]
 
 [build.bake.firstboot_justifications]
 "sglang" = "Heavy GPU inference image (~20GB)"
 "vllm" = "Heavy GPU inference image (~27GB)"
 "crawl4ai" = "Webtools heavy crawl runtime deferred from Day-0 bake"
 "firecrawl" = "Webtools heavy crawl runtime deferred from Day-0 bake"
-"mios-node" = "Edge micro-node image deferred to firstboot"
 "mios-micro" = "Resident miniature model OCI artifact deferred to firstboot"
 
 [build.bake.group_members]
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper", "sunshine"]
+sys = ["sys", "piper", "sunshine", "mios-node"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -16205,29 +16202,31 @@ ConditionPathExists = [
 Description = "'MiOS' swarm worker %i (single-model llama-server, FOSS)"
 Wants = "network-online.target"
 
-[containers.mios-node.Container]
+[containers.mios-node-container.Container]
 ContainerName = "mios-node"
 Environment = [
-  "MIOS_NODE_ID=101",
-  "MIOS_PORT=${MIOS_PORTS_NODE:-8650}",
+  "MIOS_NODE_ID=${MIOS_NODE_ID}",
+  "MIOS_PORTS_NODE=${MIOS_PORTS_NODE}",
   "MIOS_AI_ENDPOINT=http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE:-8700}/v1"
 ]
 Group = "${MIOS_NODE_GID:-830}"
-Image = "ghcr.io/mios-dev/mios-node:latest"
+Image = "${MIOS_SERVICES_NODE_IMAGE}"
 Label = "org.opencontainers.image.title=mios-node"
 Pod = "mios-ai.pod"
 PublishPort = ["${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/udp", "${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/tcp"]
 User = "${MIOS_NODE_UID:-830}"
-Volume = "/var/lib/mios:/var/lib/mios:Z"
+Volume = ["/var/lib/mios:/var/lib/mios:Z", "/etc/machine-id:/etc/machine-id:ro"]
 
-[containers.mios-node.Install]
-WantedBy = "multi-user.target default.target"
+# Explicit alternative to the native service; it does not start a second daemon.
+[containers.mios-node-container.Install]
+WantedBy = ""
 
-[containers.mios-node.Service]
+[containers.mios-node-container.Service]
 Delegate = "yes"
 Restart = "always"
 
-[containers.mios-node.Unit]
+[containers.mios-node-container.Unit]
+Conflicts = "mios-node.service"
 After = "network-online.target"
 Description = "'MiOS' Distributed Edge Micro-Node Quadlet Service"
 Wants = "network-online.target"
@@ -17019,7 +17018,7 @@ mios-forgejo-runner            = ["service-plane"]
 mios-headscale                = ["service-plane"]
 mios-guacamole                 = ["service-plane"]
 mios-guacd                     = ["service-plane"]
-mios-node                      = ["service-plane"]
+mios-node-container            = ["service-plane"]
 mios-k3s           = ["controller", "service-plane"]
 mios-llm-light                 = ["service-plane"]
 llama-rpc-server               = ["service-plane"]   # distributed compute worker
@@ -22016,3 +22015,25 @@ neighborly = 2
 sunny = 10
 refined = 9
 protective = 12
+
+# Every host derives a distinct stable wire identity unless the operator selects one.
+[node]
+id = "machine"
+
+[services.node]
+image = "localhost/mios-node:latest"
+
+[units."mios-agent-share-config.service".Unit]
+Description = "'MiOS' nonsecret agent-share SSOT projection"
+Before = "mios-agent-share.service"
+
+[units."mios-agent-share-config.service".Service]
+Type = "oneshot"
+RuntimeDirectory = "mios-agent-share-config"
+RuntimeDirectoryMode = "0700"
+RuntimeDirectoryPreserve = "yes"
+ExecStart = "/usr/libexec/mios/mios-tailscale-sync --share-project %t/mios-agent-share-config/config.json"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"

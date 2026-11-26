@@ -13,23 +13,23 @@ PartOf=graphical-session.target
 AddCapability=CAP_SYS_NICE
 AddDevice=/dev/dri
 AddDevice=/dev/uinput
-AddDevice=nvidia.com/gpu=all
 ContainerName=mios-sunshine
 Environment=XDG_RUNTIME_DIR=%t
-Environment=WAYLAND_DISPLAY=wayland-0
+Environment=WAYLAND_DISPLAY
 Environment=PULSE_SERVER=unix:%t/pulse/native
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 Environment=HOME=%h
-EnvironmentFile=/etc/mios/install.env
+Environment=LANG=C.UTF-8
+Environment=XDG_CACHE_HOME=%h/.config/sunshine/cache
 Exec=capture=portal
 Group=%G
 GroupAdd=keep-groups
-HealthCmd=curl -fsS http://localhost:47990/ || exit 1
+HealthCmd=curl -kfsS --max-time 5 https://localhost:47990/api/configLocale >/dev/null
 HealthInterval=30s
 HealthRetries=3
 HealthStartPeriod=20s
 HealthTimeout=10s
-Image=docker.io/lizardbyte/sunshine:latest-ubuntu-26.10
+Image=localhost/mios-sunshine:latest
 Label=org.opencontainers.image.title=mios-sunshine
 Label=org.opencontainers.image.description="Low-latency Sunshine/Moonlight streaming server with multi-vendor hardware encoding and portal/PipeWire capture"
 Network=host
@@ -44,7 +44,7 @@ WantedBy=graphical-session.target
 
 [Service]
 Delegate=yes
-ExecStartPre=/usr/bin/mkdir -p %h/.config/sunshine
+ExecStartPre=/usr/bin/mkdir -p %h/.config/sunshine/cache
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=120s

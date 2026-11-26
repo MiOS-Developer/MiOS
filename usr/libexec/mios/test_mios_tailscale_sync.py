@@ -1185,9 +1185,9 @@ class TestAgentShare(unittest.TestCase):
             self.assertNotIn("dir", r, f"route {name} is a directory handler (root tailscaled follows links)")
         self.assertIn("\nDynamicUser=yes\n", unit)
         self.assertNotRegex(unit, r"(?m)^User=", "the share server was pinned to an account")
-        self.assertIn(f"Environment=MIOS_PORTS_AGENT_SHARE={ssot['ports']['agent_share']}\n", unit)
-        self.assertRegex(unit, r"(?m)^ExecStart=/usr/libexec/mios/mios-tailscale-sync --share-serve "
-                               r"--bind \$\{MIOS_NETWORK_LOOPBACK\} --port \$\{MIOS_PORTS_AGENT_SHARE\}$")
+        self.assertIn("LoadCredential=share.json:%t/mios-agent-share-config/config.json", unit)
+        self.assertIn("Requires=mios-agent-share-config.service", unit)
+        self.assertIn("ExecStart=/usr/libexec/mios/mios-tailscale-sync --share-serve --share-config %d/share.json", unit)
         share = ssot["paths"]["srv_agent_share_dir"]
         # Law 7/8: the unit restates neither the share dir nor the route path; the server
         # reads both from the vendor + host tiers.
@@ -1354,6 +1354,67 @@ class TestPortalProbeCoverage(unittest.TestCase):
         no_ws = [p for p in self.probes if not p.startswith("ws:")]
         self.assertIn("websocket /v1/events/ws", uncovered_routes(self.routes, no_ws, self.gated, self.open))
 
+
+
+class TestShareProjection(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_sync(_SCRIPT)
+        self.temp = tempfile.TemporaryDirectory(prefix="mios-share-projection-")
+        self.addCleanup(self.temp.cleanup)
+        self.path = os.path.join(self.temp.name, "config.json")
+        self.config = {"root": "/srv/fixture", "prefix": "/fixture/", "bind": "127.0.0.1", "port": 19876}
+
+    def test_private_host_layers_project_only_the_allowlist(self):
+        import unittest.mock as mock
+        base = {"paths": {"srv_agent_share_dir": "/srv/fixture"}, "network": {"loopback": "127.0.0.1"},
+                "ports": {"agent_share": 19876}, "tailscale": {"serve": {"routes": {"agent_share": {"path": "/fixture/"}}}},
+                "auth": {"password": "synthetic-must-not-be-exported"}}
+        with mock.patch.object(self.mod.mios_toml, "base_view", return_value=base):
+            with mock.patch.object(self.mod.mios_toml, "derive_ports", side_effect=lambda value: value):
+                self.mod._write_share_projection(self.path)
+        self.assertEqual(self.mod._read_share_projection(self.path), self.config)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        with open(self.path) as stream:
+            self.assertNotIn("synthetic", stream.read())
+
+    def test_unreadable_host_layer_does_not_publish_or_skip(self):
+        import unittest.mock as mock
+        with mock.patch.object(self.mod.mios_toml, "base_view", side_effect=PermissionError("restricted host layer")):
+            with self.assertRaises(PermissionError):
+                self.mod._write_share_projection(self.path)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_projection_does_not_follow_destination_link(self):
+        import unittest.mock as mock
+        victim = os.path.join(self.temp.name, "victim")
+        with open(victim, "w") as stream:
+            stream.write("keep")
+        os.symlink(victim, self.path)
+        with mock.patch.object(self.mod, "_share_projection", return_value=self.config):
+            self.mod._write_share_projection(self.path)
+        with open(victim) as stream:
+            self.assertEqual(stream.read(), "keep")
+        self.assertFalse(os.path.islink(self.path))
+        self.assertEqual(self.mod._read_share_projection(self.path), self.config)
+
+    def test_public_directory_and_invalid_config_are_rejected(self):
+        import unittest.mock as mock
+        os.chmod(self.temp.name, 0o755)
+        with mock.patch.object(self.mod, "_share_projection", return_value=self.config):
+            with self.assertRaises(ValueError):
+                self.mod._write_share_projection(self.path)
+        for patch in ({"bind": "0.0.0.0"}, {"port": 0}, {"port": True},
+                      {"root": "relative"}, {"prefix": "relative"}, {"password": "secret"}):
+            with self.assertRaises(ValueError):
+                self.mod._validate_share_config(dict(self.config, **patch))
+        os.chmod(self.temp.name, 0o700)
+        os.symlink("/dev/null", self.path)
+        with self.assertRaises(OSError):
+            self.mod._read_share_projection(self.path)
+        os.unlink(self.path)
+        os.mkfifo(self.path)
+        with self.assertRaises(ValueError):
+            self.mod._read_share_projection(self.path)
 
 if __name__ == "__main__":
     unittest.main()

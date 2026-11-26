@@ -1,0 +1,14 @@
+[Unit]
+Description='MiOS' nonsecret agent-share SSOT projection
+Before=mios-agent-share.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=mios-agent-share-config
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/libexec/mios/mios-tailscale-sync --share-project %t/mios-agent-share-config/config.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

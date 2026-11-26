@@ -51,6 +51,13 @@ _sunshine_inputs() {
     done
 }
 _sunshine_inputs
+_node_inputs() {
+    _node_image="$("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" services.node image)"
+    [[ "$_node_image" =~ ^localhost/[a-z0-9][a-z0-9._/-]*(:[a-zA-Z0-9._-]+)?$ ]] || {
+        log "ERROR: node image must resolve to a local build target"; return 1;
+    }
+}
+_node_inputs
 
 install -d -m 0700 "$SCRATCH"
 install -d -m 0700 "$SCRATCH/tmp" "$SCRATCH/run"
@@ -163,13 +170,19 @@ build_image_with_retry "$_sunshine_image" "/usr/share/mios/sunshine" \
   --build-arg "BASE_IMAGE=$_sunshine_base" \
   --build-arg "MIOS_SERVICES_SUNSHINE_PACKAGES=$_sunshine_packages"
 
+# Ship the same source-built edge runtime instead of depending on an unpublished registry tag.
+build_image_with_retry "$_node_image" "/usr/share/mios/node" \
+  --build-arg "BASE_IMAGE=$SERVICE_BASE" --build-context mios=/
+
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
 _base_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-base:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _sys_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-sys --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-cuda --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_sunshine_image" --format '{{.Digest}}')"
+_node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_node_image" --format '{{.Digest}}')"
 install -d -m 0755 "$SBOM_DIR"
+printf '%s\t%s\t%s\n' "$_node_image" "${_node_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "$_sunshine_image" "${_sunshine_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-base:latest" "${_base_digest:-local}" "base" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-sys:latest" "${_sys_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
@@ -178,7 +191,7 @@ printf '%s\t%s\t%s\n' "localhost/mios-piper:latest" "${_piper_digest:-local}" "s
 
 log "Pruning build-stage images from ${STORE}"
 while read -r _img; do
-    [[ "$_img" == "$_sunshine_image" ]] && continue
+    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_node_image" ]] && continue
     case "$_img" in
         localhost/mios-base:latest|localhost/mios-base|localhost/mios-sys:latest|localhost/mios-sys|localhost/mios-cuda:latest|localhost/mios-cuda|localhost/mios-piper:latest|localhost/mios-piper|"<none>:<none>") continue ;;
     esac

@@ -3,6 +3,7 @@
 //! MiOS ("My OS" / "MyOS") Edge Micro-Node CLI & Daemon
 
 use anyhow::Result;
+mod identity;
 use clap::{Parser, Subcommand};
 use mios_node::executor::ExecutionEngine;
 use mios_node::node::MiOSNode;
@@ -31,8 +32,8 @@ struct Cli {
 enum Commands {
     /// Start the MiOS micro-node network daemon
     Run {
-        #[arg(short, long, default_value_t = 101)]
-        node_id: u32,
+        #[arg(short, long)]
+        node_id: Option<u32>,
 
         /// UDP port; defaults to MIOS_PORTS_NODE ([ports].node, resolved at run time).
         #[arg(short, long)]
@@ -86,6 +87,17 @@ async fn main() -> Result<()> {
             port,
             db_path,
         }) => {
+            let configured = if node_id.is_some() {
+                String::new()
+            } else {
+                mios_node::ssot::require("MIOS_NODE_ID")?
+            };
+            let machine_id = if node_id.is_none() && configured == "machine" {
+                fs::read_to_string("/etc/machine-id")?
+            } else {
+                String::new()
+            };
+            let node_id = identity::resolve(node_id, &configured, &machine_id)?;
             let port = match port {
                 Some(p) => p,
                 None => mios_node::ssot::require_port("MIOS_PORTS_NODE")?,
