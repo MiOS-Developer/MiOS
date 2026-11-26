@@ -40,6 +40,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | edge | tailnet_https (pinned) | 443 |
 | forge | forge_http | 8400 |
 | forge | forge_ssh | 8410 |
+| forge | registry (pinned) | 5000 |
 | inference | llm_light | 8500 |
 | inference | cpu_node | 8510 |
 | inference | llm_heavy | 8520 |

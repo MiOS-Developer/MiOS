@@ -1066,7 +1066,8 @@
       "configure_kwargs": [],
       "public_symbols": [
         "evaluate_output_quality",
-        "get_gpu_arbiter_state"
+        "get_gpu_arbiter_state",
+        "is_cpu_node_endpoint"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py": {

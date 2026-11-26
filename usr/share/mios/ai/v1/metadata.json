@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4385,
-  "total_metadata_entries": 3514,
-  "total_hints": 3508,
-  "total_functions_indexed": 2299,
-  "total_related_links": 7155,
+  "total_files_scanned": 4406,
+  "total_metadata_entries": 3530,
+  "total_hints": 3524,
+  "total_functions_indexed": 2311,
+  "total_related_links": 7184,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -3594,8 +3594,12 @@
     },
     {
       "path": "etc/fapolicyd/fapolicyd.rules",
-      "hint": "Defines the fapolicyd security policy to enforce a \"deny-by-default\" execution model, allowing only RPM-signed binaries (trust=1) and specific trusted binaries for root to prevent execution of unauthorized scripts in volatile paths.",
-      "related": [],
+      "hint": "Require trusted executable objects for root and ordinary users; native artifacts enter the hash trust database after the final image payload is installed.",
+      "related": [
+        "Containerfile",
+        "src/mios-rs/miosd/src/main.rs",
+        "usr/share/mios/mios.toml [security.fapolicyd_trust]"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -5279,6 +5283,18 @@
         "src/mios-rs/mios-node/src/node.rs",
         "src/mios-rs/mios-node/src/lib.rs",
         "tests/test-node-mesh.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-node/src/identity.rs",
+      "hint": "Resolve a stable per-host edge identity from SSOT or an explicit CLI value.",
+      "related": [
+        "src/mios-rs/mios-node/src/main.rs",
+        "usr/share/mios/mios.toml [node]"
       ],
       "functions": [],
       "doc": null,
@@ -8159,11 +8175,12 @@
     },
     {
       "path": "tests/test-flatpak-run-env-strip.py",
-      "hint": "Regression test verifying that mios-flatpak-run strips MIOS_* variables in linear time.",
+      "hint": "Exercise the real native login/app environment boundary with 7,000 generated configuration exports, custom runtime values and negative controls.",
       "related": [
+        "tools/native/mios-resolver/src/emit.rs",
+        "tools/native/mios-gen/src/main.rs",
         "usr/libexec/mios/mios-flatpak-run",
-        "usr/lib/mios/userenv.sh",
-        "usr/share/mios/mios.toml"
+        "usr/lib/mios/userenv.sh"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -8617,7 +8634,7 @@
       "hint": "\"ALL windows are glass\" (operator 2026-10-16): every window -- Flatpak, RPM, VM viewers, dialogs, modals,",
       "related": [
         "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
-        "usr/share/mios/hyprland/patches/hyprbars-overlay.patch"
+        "usr/share/mios/hyprland/patches/hyprbars-mios-overlay-tab.patch"
       ],
       "functions": [],
       "doc": null,
@@ -10817,7 +10834,7 @@
     },
     {
       "path": "tests/test-session-selector-controller.py",
-      "hint": "Real-binary test of M1 (C-33): in the miosd session selector the controller's West button (Tab, nav grammar) opens a new session like `n`; the TUI runs in a private tmux server with an isolated filesystem and fake mios-terminal and tailscale, so nothing reaches the operator's tmux-os. Negative control (MIOSD_OLD, a pre-C-33 miosd) ignores Tab; `n` proves the harness on it.",
+      "hint": "Real native selector tests on private tmux servers: controller navigation and global targets use the portal selection receipt in a device-free chroot; execution cases run the actual source terminal wrapper and native executor with isolated profiles and witnessed clients. Optional MIOSD_OLD exercises the earlier controller behavior.",
       "related": [
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]",
@@ -13718,6 +13735,20 @@
         "step_scale",
         "user_tier_with_scale",
         "nested_target"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/source_stage.rs",
+      "hint": "Stage missing root-overlay source and a self-contained exact-release Git seed.",
+      "related": [
+        "Containerfile",
+        "tools/native/mios-gen/src/main.rs"
+      ],
+      "functions": [
+        "stage"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -18810,6 +18841,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/audio.py",
+      "hint": "OpenAI-compatible local audio bridge (/v1/audio/speech -> local Piper TTS, /v1/audio/transcriptions -> local Whisper STT) resolving endpoints strictly from SSOT mios.toml [ports]/[network].",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/ch79-streaming-tts-piper.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py",
       "hint": "The agent-pipe CHAT-COMPLETIONS router-brain, extracted VERBATIM from AI-related: ./server.py, ./mios_vision.py, ./mios_oscontrol.py, ./mios_...",
       "related": [],
@@ -19076,6 +19116,15 @@
         "main"
       ],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -20347,6 +20396,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_coderun_lifecycle.py",
+      "hint": "Isolated coderun lifecycle checks for per-user paths, generated Quadlets, snapshots and broker socket contexts.",
+      "related": [
+        "/usr/libexec/mios/mios-coderun-session",
+        "/usr/libexec/mios/mios-coderun-broker",
+        "/usr/libexec/mios/mios-coderun-codemode"
+      ],
+      "functions": [
+        "TestCoderunLifecycle",
+        "TestBrokerContext"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_cold_evict.py",
       "hint": "Standalone assert-script unit test for mios_cold_evict (CONV-09).",
       "related": [
@@ -20537,6 +20602,24 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py",
+      "hint": "Regression checks for fleet image runtime ownership, service recipes and the bounded Firecrawl ELF repair.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/share/mios/webtools/firecrawl.Containerfile",
+        "/usr/libexec/mios/mios-os-recipe"
+      ],
+      "functions": [
+        "TestRuntimeSsot",
+        "TestServiceStatus",
+        "TestFirecrawlRepair",
+        "TestCodemodePaths"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_gateway_queue.py",
       "hint": "Standalone assert-script unit test for mios_gateway_queue (CONV-03).",
       "related": [
@@ -20704,6 +20787,19 @@
         "mios_config.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_luks_enrollment.py",
+      "hint": "Isolated enrollment tests; subprocess calls are mocked and no block device is written.",
+      "related": [
+        "/usr/libexec/mios/mios-luks-enroll"
+      ],
+      "functions": [
+        "EnrollmentTests"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
@@ -21218,6 +21314,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_socket_activation.py",
+      "hint": "Isolated socket-activation regression checks against the source server; TCP and UNIX peer credentials.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/server.py"
+      ],
+      "functions": [
+        "functions",
+        "worker",
+        "SocketActivation"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_sse.py",
       "hint": "Standalone assert-script unit test for mios_sse (refactor WS R2 leaf extraction). Pure stdlib, no server.py/DB/pytest/FastAPI.",
       "related": [],
@@ -21243,6 +21354,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_sunshine_cdi.py",
+      "hint": "Isolated controls for user Sunshine CDI projection across GPU vendors.",
+      "related": [
+        "usr/libexec/mios/mios-gpu-passthrough",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_surface.py",
@@ -22396,6 +22519,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/authselect-apply-changes.service.d/50-mios-managed-profile.conf",
+      "hint": "Upgrade only profiles actually managed by authselect; preserve custom PAM.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/cloud-final.service.d/10-mios-wsl2.conf",
       "hint": "Suppresses the cloud-init final stage error in WSL2 environments by masking the cloud-final.service when the system is not running in a standard cloud/hypervisor environment.",
       "related": [],
@@ -22494,6 +22626,15 @@
     {
       "path": "usr/lib/systemd/system/dbus-broker.service.d/10-mios-no-audit.conf",
       "hint": "Overrides dbus-broker's ExecStart to remove the --audit flag, ensuring the D-Bus broker starts successfully on kernels without libaudit support (like WSL2) while maintaining core functionality across all deployment types.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/flatpak-system-update.service.d/50-mios-session-bus.conf",
+      "hint": "Give system Flatpak maintenance a private session bus.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -22649,8 +22790,7 @@
       "hint": "Systemd unit that executes /usr/libexec/mios/mios-account-sync in daemon mode to keep local Linux accounts synchronized with PostgreSQL accounts and aliases.",
       "related": [
         "/usr/libexec/mios/mios-account-sync",
-        "mios-pgvector.service",
-        "multi-user.target"
+        "mios-pgvector.service"
       ],
       "functions": [],
       "doc": null,
@@ -22690,10 +22830,18 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-agent-pipe.service",
-      "hint": "Systemd unit defining the agent-pipe FastAPI service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key...",
-      "related": [],
+      "hint": "Systemd unit defining the agent-pipe FastAPI service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in server.py via _LIGHT_BASE.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/server.py",
+        "/etc/mios/install.env",
+        "/etc/mios/agent-pipe.env",
+        "mios-pgvector",
+        "mios-passport-provision",
+        "mios-ai",
+        "mios-hermes"
+      ],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -23359,7 +23507,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-git-root-init.service",
-      "hint": "Systemd unit that executes /usr/libexec/mios/git-root-init.sh to initialize the root filesystem as a git working tree from a local Forgejo repository during first boot if /.git is missing.",
+      "hint": "Activate the verified local image Git seed and preserve root worktrees while wiring the configured local Forge remote.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -23764,7 +23912,7 @@
       "path": "usr/lib/systemd/system/mios-node.service",
       "hint": "Systemd service unit executing the mios-node distributed edge micro-node daemon.",
       "related": [
-        "usr/share/containers/systemd/mios-node.container",
+        "usr/share/containers/systemd/mios-node-container.container",
         "automation/55-native-build.sh"
       ],
       "functions": [],
@@ -24494,6 +24642,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/nvidia-cdi-refresh.service.d/50-mios-sunshine.conf",
+      "hint": "Reconcile user Sunshine CDI after the official NVIDIA refresh; preserve ordinary devices and running sessions.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/podman.socket.d/10-mios-operator-access.conf",
       "hint": "Configures the podman.socket permissions to 0660 for the mios group, granting the system operator rootful container management access while restricting the mios-ai agent to read-only status.",
       "related": [],
@@ -24795,6 +24952,15 @@
         "usr/libexec/mios/kernel/oomd_psi.py",
         "tests/test-systemd-oomd-psi.sh"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf",
+      "hint": "Give updater subprocesses a private session bus.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -28516,7 +28682,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-flatpak-run",
-      "hint": "Runs a Flatpak app without the session's MIOS_* exports and with safe standard streams.",
+      "hint": "Runs a Flatpak app with the shared SSOT runtime environment and with safe standard streams.",
       "related": [
         "/usr/lib/mios/userenv.sh",
         "/usr/share/applications/mios-zen.desktop",
@@ -28613,7 +28779,8 @@
       "functions": [
         "log",
         "read_gpu_matrix",
-        "build_dropin"
+        "build_dropin",
+        "reconcile_sunshine"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -29153,8 +29320,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-luks-enroll",
-      "hint": "Enrolls LUKS keys using systemd-cryptenroll or clevis based on mios.toml [security.disk_encryption] SSOT.",
-      "related": [],
+      "hint": "Idempotent layered-SSOT LUKS2 enrollment; secrets stay on the operator terminal.",
+      "related": [
+        "usr/lib/mios/mios_toml.py",
+        "usr/lib/systemd/system/mios-luks-enroll.service"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -34020,8 +34190,8 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/containers/systemd/mios-node.container",
-      "hint": "MiOS mios-node container. (WS-7 pods-as-SSOT).",
+      "path": "usr/share/containers/systemd/mios-node-container.container",
+      "hint": "MiOS mios-node-container container. (WS-7 pods-as-SSOT).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -35571,6 +35741,19 @@
         "mios-agent-pipe",
         "mios-agent-pipe.service",
         "mios-llm-light"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/fleet-runtime-repairs.md",
+      "hint": "Source integration receipt for verified Blade runtime repairs and the fleet image build, with explicit deployment limits.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/webtools/firecrawl.Containerfile"
       ],
       "functions": [],
       "doc": null,
@@ -41215,20 +41398,15 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/open-webui/system-prompts/mios-agent.md",
-      "hint": "Defines the Open WebUI system prompt for the MiOS-Agent model, acting as a lightweight entry point (the OWUI-facing cover sheet) that directs the model to its authoritative rules and capability surface defined in the Hermes-native SOUL.md. This prompt is intentionally short by operator directive; everything substantive lives in SOUL.md and the live tool/skill registry.",
+      "path": "usr/share/mios/node/Containerfile",
+      "hint": "The edge-node OCI payload uses the same native binary and SSOT as the complete OS.",
       "related": [
-        "/usr/share/mios/ai/hermes-soul.md",
-        "/var/lib/mios/hermes/SOUL.md",
-        "mios-open-webui-firstboot",
-        "mios-environment",
-        "mios-launch",
-        "mios-apps",
-        "mios-env-probe"
+        "src/mios-rs/mios-node",
+        "usr/libexec/mios/57-mios-sys-build.sh"
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "xml",
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -42230,6 +42408,18 @@
         "src/mios-rs/miosd/src/shaderglass/release.rs",
         "usr/share/mios/shaderglass/patches/winecap-mios-portal.patch",
         "usr/share/mios/mios.toml ([desktop.shaderglass.winecap.builder])"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/sunshine/Containerfile",
+      "hint": "Complete Sunshine portal/PipeWire client runtime from SSOT build inputs.",
+      "related": [
+        "usr/share/mios/mios.toml [services.sunshine]",
+        "usr/libexec/mios/57-mios-sys-build.sh"
       ],
       "functions": [],
       "doc": null,
@@ -43326,6 +43516,19 @@
         "usr/libexec/mios/mios-mcp-server",
         "build-mios.ps1",
         "usr/share/doc/mios/guides/mobile-keybindings.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/windows/mios-native-cmd.ps1",
+      "hint": "Per-user interactive CMD startup reuses the native SSOT terminal route.",
+      "related": [
+        "mios-native-client-setup.ps1",
+        "mios-launch",
+        "terminal.sessions.selector."
       ],
       "functions": [],
       "doc": null,

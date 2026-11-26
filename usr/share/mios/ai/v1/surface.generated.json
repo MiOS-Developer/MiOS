@@ -1246,6 +1246,7 @@
     "_strip_think_tags",
     "_strip_ungrounded_figures",
     "_substitute_ek_refs",
+    "_systemd_listen_sockets",
     "_tail_latest_status",
     "_template_to_cmd",
     "_temporal_grounding",
@@ -1481,6 +1482,6 @@
   ],
   "counts": {
     "routes": 112,
-    "provided": 1364
+    "provided": 1365
   }
 }
