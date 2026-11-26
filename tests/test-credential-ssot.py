@@ -1062,6 +1062,115 @@ class TestSshKeys(unittest.TestCase):
         self.assertIn("ssh", mc.enabled_surfaces({"security": {"credential_apply": {"surfaces": ["shadow", "ssh"]}}}))
 
 
+class TestProtectedWslCredentials(unittest.TestCase):
+    def test_untrusted_or_non_wsl_default_cannot_authorize_an_account(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(prefix="mios-wsl-account-") as home:
+            path = os.path.join(home, "wsl.conf")
+            with open(path, "w") as stream: stream.write("[user]\ndefault=fixture\n")
+            lookup = lambda name: SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_dir=home, pw_shell="/bin/bash")
+            with mock.patch.object(mc, "_is_wsl", return_value=False):
+                self.assertIsNone(mc._wsl_default_user(path, getpw=lookup))
+            os.chmod(path, 0o666)
+            with mock.patch.object(mc, "_is_wsl", return_value=True):
+                self.assertIsNone(mc._wsl_default_user(path, getpw=lookup))
+                link = os.path.join(home, "link")
+                os.symlink(path, link)
+                self.assertIsNone(mc._wsl_default_user(link, getpw=lookup))
+                before = len(os.listdir("/proc/self/fd"))
+                for _ in range(50): self.assertIsNone(mc._wsl_default_user(home, getpw=lookup))
+                self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_shadow_alias_requires_operator_credential_and_skips_matching_login(self):
+        from types import SimpleNamespace
+        with mock.patch.object(mc,"_shadow_targets",return_value=["operator","desktop"]) as targets, \
+             mock.patch.object(mc,"_shadow_accepts",side_effect=lambda name,secret:name == "operator"), \
+             mock.patch.object(mc,"_run",return_value=SimpleNamespace(returncode=0,stdout="$6$fixture-hash")) as run:
+            ctx={"operator_set":False,"fp_same":False,"check":False}
+            self.assertTrue(mc._apply_shadow({},"operator","fixture-secret",ctx).startswith("skipped"))
+            targets.assert_not_called();run.assert_not_called()
+            ctx={"operator_set":True,"fp_same":False,"check":True}
+            self.assertEqual(mc._apply_shadow({},"operator","fixture-secret",ctx),"drift")
+            run.assert_not_called()
+            ctx["check"]=False
+            self.assertEqual(mc._apply_shadow({},"operator","fixture-secret",ctx),"changed")
+            self.assertEqual(run.call_count,2)
+            self.assertEqual(run.call_args.args[0],["chpasswd","-e"])
+            self.assertTrue(run.call_args.kwargs["stdin"].startswith("desktop:"))
+            self.assertNotIn("fixture-secret",repr([call.args for call in run.call_args_list]))
+
+    def test_alias_projection_preserves_per_account_scope_and_stops_on_failure(self):
+        import pwd, mios_toml
+        from types import SimpleNamespace
+        with mock.patch.object(mc,"_ssh_keys",return_value=["fixture-public"]), \
+             mock.patch.object(mios_toml,"operator_account",return_value=("operator","/fixture/operator",1001)), \
+             mock.patch.object(pwd,"getpwnam",return_value=SimpleNamespace(pw_gid=1001)), \
+             mock.patch.object(mc,"_wsl_default_user",return_value=("desktop","/fixture/desktop",1002,1002)), \
+             mock.patch.object(mc,"_apply_ssh_account",return_value=mc._SSH_UNCHANGED) as apply:
+            self.assertEqual(mc._apply_ssh_keys({},set()),"unchanged")
+            self.assertEqual([c.args[:3] for c in apply.call_args_list],[("/fixture/operator",1001,1001),("/fixture/desktop",1002,1002)])
+            apply.reset_mock();apply.return_value=99
+            self.assertTrue(mc._apply_ssh_keys({},set()).startswith("failed"))
+            self.assertEqual(apply.call_count,1)
+
+    @unittest.skipUnless(os.geteuid() == 0, "protected config fixture needs root ownership")
+    def test_only_protected_interactive_default_is_projected(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(prefix="mios-wsl-protected-") as home:
+            path = os.path.join(home, "wsl.conf")
+            with open(path, "w") as stream: stream.write("[user]\ndefault=fixture\n")
+            os.chmod(path, 0o644)
+            pw = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_dir=home, pw_shell="/bin/bash")
+            with mock.patch.object(mc, "_is_wsl", return_value=True):
+                self.assertEqual(mc._wsl_default_user(path, getpw=lambda _:pw), ("fixture",home,1001,1001))
+                for uid, shell in [(0,"/bin/bash"),(991,"/bin/bash"),(1001,"/usr/sbin/nologin")]:
+                    pw.pw_uid, pw.pw_shell = uid, shell
+                    self.assertIsNone(mc._wsl_default_user(path,getpw=lambda _:pw))
+                pw.pw_uid, pw.pw_shell = 1001, "/bin/bash"
+                os.link(path, path + ".hardlink")
+                self.assertIsNone(mc._wsl_default_user(path,getpw=lambda _:pw))
+                os.unlink(path + ".hardlink")
+                os.chown(path, 65534, 65534)
+                self.assertIsNone(mc._wsl_default_user(path,getpw=lambda _:pw))
+
+    @unittest.skipUnless(os.geteuid() == 0, "ownership repair runs as root")
+    def test_ssh_metadata_repair_never_changes_the_home_or_unmanaged_keys(self):
+        with tempfile.TemporaryDirectory(prefix="mios-ssh-repair-", dir="/tmp") as home:
+            uid = gid = 65534
+            os.chown(home, uid, gid)
+            ssh = os.path.join(home, ".ssh"); os.mkdir(ssh, 0o755)
+            path = os.path.join(ssh, "authorized_keys")
+            with open(path, "w") as stream: stream.write("# operator-owned note\n")
+            os.chmod(path, 0o644)
+            before_home = os.stat(home)
+            self.assertEqual(mc._apply_ssh_account(home,uid,gid,[],check=True),mc._SSH_DRIFT)
+            self.assertEqual(os.stat(ssh).st_uid, 0)
+            self.assertEqual(mc._apply_ssh_account(home,uid,gid,[]),mc._SSH_CHANGED)
+            self.assertEqual((os.stat(ssh).st_uid,stat.S_IMODE(os.stat(ssh).st_mode)),(uid,0o700))
+            self.assertEqual((os.stat(path).st_uid,stat.S_IMODE(os.stat(path).st_mode)),(uid,0o600))
+            with open(path) as stream:self.assertEqual(stream.read(),"# operator-owned note\n")
+            self.assertEqual((os.stat(home).st_uid,os.stat(home).st_mode),(before_home.st_uid,before_home.st_mode))
+            self.assertEqual(mc._apply_ssh_account(home,uid,gid,[]),mc._SSH_UNCHANGED)
+
+    @unittest.skipUnless(os.geteuid() == 0, "negative ownership controls run as root")
+    def test_home_mismatch_hardlinks_and_fifos_are_refused_without_mutation(self):
+        with tempfile.TemporaryDirectory(prefix="mios-ssh-negative-",dir="/tmp") as home:
+            uid = gid = 65534
+            self.assertEqual(mc._apply_ssh_account(home,uid,gid,["fixture"]),99)
+            self.assertEqual(os.stat(home).st_uid,0)
+            os.chown(home,uid,gid)
+            ssh=os.path.join(home,".ssh");os.mkdir(ssh,0o755)
+            path=os.path.join(ssh,"authorized_keys")
+            with open(path,"w") as stream:stream.write("untouched")
+            os.link(path,path+".hardlink")
+            self.assertEqual(mc._apply_ssh_account(home,uid,gid,[]),99)
+            self.assertEqual(os.stat(ssh).st_uid,0)
+            os.unlink(path);os.mkfifo(path)
+            before=len(os.listdir("/proc/self/fd"))
+            for _ in range(5):self.assertEqual(mc._apply_ssh_account(home,uid,gid,[]),99)
+            self.assertEqual(len(os.listdir("/proc/self/fd")),before)
+
+
 class TestSshCa(unittest.TestCase):
     """`mios-credential apply ssh_ca`: [ssh.ca].ca_file (sshd's TrustedUserCAKeys) holds exactly
     the vendor/host [ssh.ca].public_key while [ssh.ca].enabled, and is removed otherwise. The

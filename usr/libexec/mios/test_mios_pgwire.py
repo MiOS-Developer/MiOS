@@ -96,6 +96,24 @@ def t_no_interpolation_property():
           evil.encode() in m)
     check("safety: Bind has no SQL keywords of its own", b"DELETE" not in m)
 
+def t_bounded_timeout_and_auth_rejection():
+    from unittest import mock
+    import contextlib, io
+    sock = mock.Mock()
+    with mock.patch.dict(os.environ,{"MIOS_PG_QUERY_TIMEOUT_S":"600"}), \
+         mock.patch.object(pg.socket,"create_connection",return_value=sock) as connect, \
+         mock.patch.object(pg,"_read_msg",return_value=(b"R",struct.pack("!I",5))), \
+         contextlib.redirect_stderr(io.StringIO()):
+        check("auth rejection returns no connection",pg._connect() is None)
+        check("timeout override reaches socket",connect.call_args.kwargs["timeout"] == 600)
+        check("auth rejection closes connection",sock.close.call_count == 1)
+    for value in ("0","-1","nan","inf","3601"):
+        with mock.patch.dict(os.environ,{"MIOS_PG_QUERY_TIMEOUT_S":value}),mock.patch.object(pg.socket,"create_connection") as connect:
+            try:
+                pg._connect();check("invalid timeout refused " + value,False)
+            except ValueError:
+                check("invalid timeout refused " + value,not connect.called)
+
 def main():
     t_sync_execute()
     t_parse()
@@ -103,6 +121,7 @@ def main():
     t_encode_param()
     t_parse_envelope()
     t_no_interpolation_property()
+    t_bounded_timeout_and_auth_rejection()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

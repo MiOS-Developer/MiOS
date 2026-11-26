@@ -79,6 +79,72 @@ seed_code_server_extensions() {
     fi
 }
 
+repair_code_server_last_opened() {
+    local changed
+    changed="$(python3 - "$AGENTS_HOME" <<'PYMIGRATE'
+import json, os, stat, sys, uuid
+home = sys.argv[1]
+fds = []
+try:
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fds.append(fd)
+    owner = os.fstat(fd)
+    if owner.st_uid == 0 or owner.st_mode & 0o022:
+        raise ValueError("unsafe code-server home owner/mode")
+    if os.geteuid() == 0:
+        os.setgroups([])
+        os.setgid(owner.st_gid)
+        os.setuid(owner.st_uid)
+    if os.geteuid() != owner.st_uid:
+        raise ValueError("code-server owner differs from caller")
+    for part in (".local", "share", "code-server"):
+        fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        fds.append(fd)
+    key = "coder.json"
+    state_fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    fds.append(state_fd)
+    st = os.fstat(state_fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != owner.st_uid or st.st_size > 1048576:
+        raise ValueError("unsafe code-server state file")
+    with os.fdopen(state_fd, "rb", closefd=False) as stream:
+        raw = stream.read(1048577)
+    if len(raw) > 1048576:
+        raise ValueError("code-server state exceeds limit")
+    data = json.loads(raw)
+    query = data.get("query") if isinstance(data, dict) else None
+    if isinstance(query, dict) and query.get("folder") == "/home/coder":
+        query["folder"] = "/mnt/mios-root"
+        temporary = ".coder.json." + uuid.uuid4().hex
+        created = False
+        try:
+            output = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(st.st_mode) & 0o777, dir_fd=fd)
+            created = True
+            with os.fdopen(output, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, key, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            if created:
+                try: os.unlink(temporary, dir_fd=fd)
+                except FileNotFoundError: pass
+        print("changed")
+except FileNotFoundError:
+    pass
+except (OSError, ValueError):
+    print("Code-server state migration refused unsafe or invalid input", file=sys.stderr)
+    sys.exit(1)
+finally:
+    for descriptor in reversed(fds):
+        os.close(descriptor)
+PYMIGRATE
+)" || { log "Code-server last-folder migration refused"; return 1; }
+    if [[ "$changed" == changed ]]; then
+        log "Migrated stale code-server folder to the MiOS root"
+    fi
+}
+
 # The same layered-loader reads and build-context as miosd run_build_if_missing; an unpinned tag fails.
 resolve_build_args() {
     local img tag sb pm
@@ -96,6 +162,7 @@ resolve_build_args() {
 
 seed_code_server_settings
 seed_code_server_extensions
+repair_code_server_last_opened
 
 if command -v miosd >/dev/null 2>&1; then
     miosd build-if-missing agents

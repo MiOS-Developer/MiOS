@@ -941,6 +941,54 @@ class TestPgVectorOptimize(unittest.TestCase):
             self.assertEqual(r["status"], "dry_run")
 
 
+
+class TestPgVectorOptimizerTransport(unittest.TestCase):
+    def test_ssot_host_listener_and_identity_reach_shared_transport_as_data(self):
+        from types import SimpleNamespace
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(pgvector_optimize,"_SSOT",{"pgvector":{"host":"127.0.0.7","db":"fixture-db","user":"fixture-role","pass":"fixture-secret"}}), \
+             patch.object(pgvector_optimize,"_PORTS",{"pgvector":32109,"pgvector_internal":5432}), \
+             patch.object(pgvector_optimize.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="row\t1\n",stderr="")) as run:
+            opt=pgvector_optimize.PgVectorOptimizer()
+            self.assertEqual(opt._run_psql_query("SELECT 1"),"row\t1")
+            argv=run.call_args.args[0];kw=run.call_args.kwargs
+            self.assertTrue(argv[-1].endswith("/mios-pg-query"))
+            self.assertNotIn("fixture-secret"," ".join(argv));self.assertNotIn("SELECT 1",argv)
+            self.assertEqual(kw["input"],"SELECT 1")
+            self.assertEqual(kw["env"]["MIOS_PG_PORT"],"32109")
+            self.assertEqual(kw["env"]["MIOS_PGVECTOR_USER"],"fixture-role")
+            self.assertEqual(kw["env"]["MIOS_PGVECTOR_DB"],"fixture-db")
+            self.assertEqual(kw["env"]["PGPASSWORD"],"fixture-secret")
+            self.assertEqual(kw["timeout"],60)
+            opt._execute_sql("VACUUM fixture")
+            self.assertEqual(run.call_args.kwargs["env"]["MIOS_PG_QUERY_TIMEOUT_S"],"600")
+
+    def test_invalid_layered_ssot_never_falls_back_to_vendor_identity(self):
+        with patch("mios_toml.load_merged",side_effect=ValueError("fixture-secret")):
+            with self.assertRaisesRegex(RuntimeError,"layered SSOT") as caught:
+                pgvector_optimize._ssot_root()
+            self.assertNotIn("fixture-secret",str(caught.exception))
+
+    def test_explicit_arguments_then_canonical_environment_override_ssot(self):
+        with patch.dict(os.environ,{"MIOS_PGVECTOR_DB":"env-db","MIOS_PGVECTOR_HOST":"127.0.0.8","MIOS_PGVECTOR_USER":"env-user","MIOS_PORTS_PGVECTOR":"32110","MIOS_PG_PORT":"5432"},clear=True):
+            opt=pgvector_optimize.PgVectorOptimizer()
+            self.assertEqual((opt.db,opt.host,opt.user,opt.port),("env-db","127.0.0.8","env-user",32110))
+            opt=pgvector_optimize.PgVectorOptimizer(db="explicit-db",host="127.0.0.9",user="explicit-user",port=32111)
+            self.assertEqual((opt.db,opt.host,opt.user,opt.port),("explicit-db","127.0.0.9","explicit-user",32111))
+
+    def test_transport_auth_failure_or_timeout_never_becomes_empty_success(self):
+        from types import SimpleNamespace
+        import subprocess
+        opt=pgvector_optimize.PgVectorOptimizer(db="fixture",host="127.0.0.1",port=32109,user="fixture")
+        with patch.object(pgvector_optimize.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout="",stderr="unsupported authentication fixture-secret")) as run:
+            with self.assertRaisesRegex(RuntimeError,"transport failed") as caught:opt._run_psql_query("SELECT 1")
+            self.assertNotIn("fixture-secret",str(caught.exception));self.assertEqual(run.call_count,1)
+        with patch.object(pgvector_optimize.subprocess,"run",side_effect=subprocess.TimeoutExpired("fixture",60)):
+            with self.assertRaisesRegex(RuntimeError,"timed out"):opt._run_psql_query("SELECT 1")
+        with patch.dict(os.environ,{},clear=True),patch.object(pgvector_optimize,"_PORTS",{}):
+            with self.assertRaisesRegex(RuntimeError,"host listener"):
+                pgvector_optimize.PgVectorOptimizer(db="fixture",host="127.0.0.1",user="fixture")
+
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
