@@ -1079,3 +1079,61 @@ fn tilde_caret_versions_and_checkpointed_wal_are_accepted() {
         2,
     );
 }
+#[test]
+fn hardware_owner_packages_and_payload_stay_host_owned() {
+    let f = Fixture::new();
+    let rootfs = f.artifact.join("rootfs");
+    write(&rootfs, "usr/share/grub/unicode.pf2", "image font\n");
+    let font = m::sha(&rootfs.join("usr/share/grub/unicode.pf2")).unwrap();
+    write(
+        &rootfs,
+        ".fixture-owners",
+        &format!("/usr/share/grub/unicode.pf2\tgrub2-common\t{font}\t\t33188\t8\t\n"),
+    );
+    let packages = "bash\tx86_64\t0:5.3-1.fc45\nfedora-release-common\tnoarch\t0:45-1\n";
+    write(
+        &rootfs,
+        ".fixture-packages",
+        &format!("{packages}grub2-common\tnoarch\t1:2.12-90.fc45\n"),
+    );
+    f.call(
+        &[
+            "seal",
+            "--artifact",
+            f.artifact.to_str().unwrap(),
+            "--commit",
+            &f.commit,
+            "--image-digest",
+            &format!("sha256:{}", "a".repeat(64)),
+        ],
+        0,
+    );
+    let manifest = m::doc(&f.artifact.join("release.json")).unwrap();
+    assert_eq!(
+        manifest["files"]["usr/share/grub/unicode.pf2"]["owner"],
+        "rpm:grub2-common"
+    );
+    write(&f.root, "usr/share/grub/unicode.pf2", "host font\n");
+    write(
+        &f.root,
+        ".fixture-owners",
+        "/boot\tfilesystem\t\t\t16877\t0\t\n/boot/grub2/grubenv\tgrub2-common\t\t\t33188\t8\t\n",
+    );
+    write(
+        &f.root,
+        ".fixture-packages",
+        &format!("{packages}grub2-common\tnoarch\t1:2.12-83.fc45\n"),
+    );
+    assert_eq!(f.inv()["hardware_package_owners"], json!(["grub2-common"]));
+    let plan = f.plan(None);
+    assert_eq!(plan["ready"], true);
+    assert_eq!(
+        plan["hardware_preserved"],
+        json!(["usr/share/grub/unicode.pf2"])
+    );
+    f.apply(0);
+    assert_eq!(
+        fs::read_to_string(f.root.join("usr/share/grub/unicode.pf2")).unwrap(),
+        "host font\n"
+    );
+}
