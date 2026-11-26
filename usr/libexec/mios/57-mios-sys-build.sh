@@ -59,6 +59,21 @@ _node_inputs() {
 }
 _node_inputs
 
+_forge_inputs() {
+    local getter="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
+    _forge_base="$("$getter" services.forge base_image)"
+    _forge_image="$("$getter" services.forge image)"
+    _forge_source="$("$getter" services.forge source_url)"
+    _forge_builder="$("$getter" services.forge builder_image)"
+    _forge_jobs="$("$getter" services.forge build_jobs)"
+    _forge_memory="$("$getter" services.forge build_memory)"
+    _forge_go_memory="$("$getter" services.forge go_memory_limit)"
+    [[ "$_forge_image" =~ ^localhost/[a-z0-9][a-z0-9._/-]*(:[a-zA-Z0-9._-]+)?$ && "$_forge_source" == https://* && "$_forge_jobs" =~ ^[1-9][0-9]*$ && "$_forge_memory" =~ ^[1-9][0-9]*[mg]$ && "$_forge_go_memory" =~ ^[1-9][0-9]*[MG]iB$ && -n "$_forge_base" && -n "$_forge_builder" ]] || {
+        log "ERROR: Forgejo build inputs are incomplete or invalid"; return 1;
+    }
+}
+_forge_inputs
+
 install -d -m 0700 "$SCRATCH"
 install -d -m 0700 "$SCRATCH/tmp" "$SCRATCH/run"
 CONF="$SCRATCH/storage.conf"
@@ -174,6 +189,30 @@ build_image_with_retry "$_sunshine_image" "/usr/share/mios/sunshine" \
 build_image_with_retry "$_node_image" "/usr/share/mios/node" \
   --build-arg "BASE_IMAGE=$SERVICE_BASE" --build-context mios=/
 
+# Resolve latest stable once; released assets must match the source release.
+# Immutable digests/revision are build provenance, not permanent version pins.
+_forge_ref="$(/usr/bin/mios-bake-plan latest-git "$_forge_source")"
+[[ "$_forge_ref" =~ ^v?[0-9]+(\.[0-9]+)*$ ]] || { log "ERROR: Forgejo source has no stable release"; exit 1; }
+_forge_version="${_forge_ref#v}"
+_forge_base="$(/usr/bin/mios-bake-plan latest-image "$_forge_base")"
+_forge_builder="$(/usr/bin/mios-bake-plan latest-image "$_forge_builder")"
+_forge_base_version="$(skopeo inspect --format '{{ index .Labels "org.opencontainers.image.version" }}' "docker://${_forge_base}")"
+[[ "$_forge_base_version" == "$_forge_version" ]] || { log "ERROR: Forgejo source and official image release differ"; exit 1; }
+_forge_base_digest="$(skopeo inspect --format '{{.Digest}}' "docker://${_forge_base}")"
+_forge_builder_digest="$(skopeo inspect --format '{{.Digest}}' "docker://${_forge_builder}")"
+_forge_refs="$(git ls-remote --tags "$_forge_source" "refs/tags/${_forge_ref}" "refs/tags/${_forge_ref}^{}")"
+_forge_commit="$(printf '%s\n' "$_forge_refs" | awk -v tag="refs/tags/${_forge_ref}" '$2==tag {direct=$1} $2==tag "^{}" {peeled=$1} END {print peeled ? peeled : direct}')"
+[[ "$_forge_commit" =~ ^[0-9a-f]{40}$ && "$_forge_base_digest" =~ ^sha256:[0-9a-f]{64}$ && "$_forge_builder_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { log "ERROR: Forgejo source/image provenance is incomplete"; exit 1; }
+_forge_patch_sha="$(sha256sum /usr/share/mios/forge/password-stdin.patch | cut -d ' ' -f 1)"
+build_image_with_retry "$_forge_image" "/usr/share/mios/forge" \
+  --cpu-period=100000 --cpu-quota="$((_forge_jobs * 100000))" --memory="$_forge_memory" --memory-swap="$_forge_memory" --jobs=1 \
+  --build-arg "BASE_IMAGE=${_forge_base}@${_forge_base_digest}" \
+  --build-arg "BUILDER_IMAGE=${_forge_builder}@${_forge_builder_digest}" \
+  --build-arg "SOURCE_URL=$_forge_source" --build-arg "SOURCE_REF=$_forge_ref" \
+  --build-arg "SOURCE_COMMIT=$_forge_commit" --build-arg "RELEASE_VERSION=$_forge_version" \
+  --build-arg "PATCH_SHA256=$_forge_patch_sha" --build-arg "BUILD_JOBS=$_forge_jobs" \
+  --build-arg "GO_MEMORY_LIMIT=$_forge_go_memory"
+
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
 _base_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-base:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _sys_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-sys --format '{{.Digest}}' 2>/dev/null || echo "Local")"
@@ -181,7 +220,14 @@ _cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image ins
 _piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_sunshine_image" --format '{{.Digest}}')"
 _node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_node_image" --format '{{.Digest}}')"
+_forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_forge_image" --format '{{.Digest}}')"
 install -d -m 0755 "$SBOM_DIR"
+printf '%s\t%s\t%s\n' "$_forge_image" "${_forge_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
+python3 - "$SBOM_DIR/forge-build.json" "$_forge_ref" "$_forge_commit" "$_forge_base" "$_forge_base_digest" "$_forge_builder" "$_forge_builder_digest" "$_forge_patch_sha" "$_forge_digest" <<'PYFORGE'
+import json, sys
+keys=("source_ref","source_commit","base_image","base_digest","builder_image","builder_digest","patch_sha256","image_digest")
+with open(sys.argv[1],"w",encoding="utf-8") as stream:json.dump(dict(zip(keys,sys.argv[2:])),stream,indent=2)
+PYFORGE
 printf '%s\t%s\t%s\n' "$_node_image" "${_node_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "$_sunshine_image" "${_sunshine_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-base:latest" "${_base_digest:-local}" "base" >> "$SBOM_DIR/bound-images.tsv"
@@ -191,7 +237,7 @@ printf '%s\t%s\t%s\n' "localhost/mios-piper:latest" "${_piper_digest:-local}" "s
 
 log "Pruning build-stage images from ${STORE}"
 while read -r _img; do
-    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_node_image" ]] && continue
+    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_node_image" || "$_img" == "$_forge_image" ]] && continue
     case "$_img" in
         localhost/mios-base:latest|localhost/mios-base|localhost/mios-sys:latest|localhost/mios-sys|localhost/mios-cuda:latest|localhost/mios-cuda|localhost/mios-piper:latest|localhost/mios-piper|"<none>:<none>") continue ;;
     esac

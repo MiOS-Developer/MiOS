@@ -1,159 +1,114 @@
 #!/usr/bin/env bash
-# AI-hint: bash First-boot admin-bootstrap for the mios-forge Quadlet (Forgejo): creates the admin, has mios-credential apply set its SSOT password (never generated or literal), wires / to the repo, mints the runner token.
+# AI-hint: Bootstrap the configured Forgejo operator/repository through stdin-only credentials, preserve runner registration, and queue local image Git activation.
+# AI-related: usr/lib/mios/mios_credentials.py, git-root-init.sh, mios-forgejo-runner-firstboot.sh
 # AI-doc: usr/share/doc/mios/manual/mios.md
-
 set -euo pipefail
 
 SENTINEL=/var/lib/mios/forge/.firstboot-done
 CRED=/usr/libexec/mios/mios-credential
+RUNNER_TOKEN_FILE=/etc/mios/forge/runner-token
+_log() { logger -t mios-forge-firstboot "$*" 2>/dev/null || true; printf '[forge-firstboot] %s\n' "$*" >&2; }
+_get() { "$CRED" get "$1"; }
 
-_log() {
-    logger -t mios-forge-firstboot "$*" 2>/dev/null || true
-    echo "[forge-firstboot] $*" >&2
-}
-
-if [[ -f "$SENTINEL" ]]; then
-    _log "sentinel present, nothing to do"
+if [[ -f "$SENTINEL" && ! -L "$SENTINEL" ]]; then
+    _log "firstboot already completed"
     exit 0
 fi
-
-mkdir -p /srv/mios/forge 2>/dev/null || true
-chown -R 1000:1000 /srv/mios/forge 2>/dev/null || true
-
-# Every SSOT value comes from the SAME operator view `mios-credential apply` uses (vendor +
-# host; only the credential and enable toggles follow the operator's tier), so this script
-# and the reconciler it calls agree; install.env is never read for any of it.
-_get() { "$CRED" get "$1"; }
 admin_user="$(_get services.forge.admin_user)"
-if [[ -z "$admin_user" ]]; then
-    admin_user="$("$CRED" identity username --operator)"
-fi
-admin_email="$("$CRED" identity email --operator)"
+[[ -n "$admin_user" ]] || admin_user="$("$CRED" identity username --operator)"
 http_port="$(_get ports.forge_http)"
 loopback="$(_get network.loopback)"
 initial_repo="$(_get services.forge.initial_repo)"
-ready_timeout="$(_get services.forge.ready_timeout_s)"
 forge_unit="$(_get units.forge)"
+runner_unit="$(_get units.forge_runner)"
 forge_home="$(_get services.forge.home)"
 forge_ini="$(_get services.forge.app_ini)"
 forge_ctr="${forge_unit%.service}"
-if [[ -z "$admin_user" || -z "$admin_email" || -z "$http_port" || -z "$loopback" || -z "$initial_repo" \
-      || -z "$forge_ctr" || -z "$forge_home" || -z "$forge_ini" || ! "$ready_timeout" =~ ^[0-9]+$ ]]; then
-    _log "DEGRADED: [identity] username/email, [ports].forge_http, [network].loopback, [units].forge or [services.forge] initial_repo/ready_timeout_s/home/app_ini missing from SSOT; exiting for systemd retry"
+runner_instance_url="$(_get services.forge.runner_instance_url)"
+if [[ -z "$admin_user" || -z "$initial_repo" || -z "$forge_home" || -z "$forge_ini" || -z "$runner_unit" ]]; then
+    _log "DEGRADED: Forgejo SSOT identity or runner configuration is incomplete"
     exit 1
 fi
-_forgejo() { podman exec -e "HOME=${forge_home}" "$forge_ctr" forgejo --config "$forge_ini" "$@"; }
+# Every credential is consumed by the canonical reconciler. It creates only an
+# absent configured account, verifies the actual login and intended repository,
+# and never authorizes a CLI token or adopts an unrelated existing account.
+if ! "$CRED" apply --wait --bootstrap forge; then
+    _log "DEGRADED: configured Forgejo operator/repository could not be verified"
+    exit 1
+fi
 
-_is_forge_up() {  # Forgejo opens its port once migrations are done; a loopback connect, no fetch
-    (exec 3<>"/dev/tcp/${loopback}/${http_port}") 2>/dev/null
+# The canonical forge and runner share the webtools pod and therefore loopback.
+# A deliberately different runner topology supplies its own SSOT URL.
+runner_instance_url="$(python3 - "$loopback" "$http_port" "$runner_instance_url" <<'PYURL'
+import ipaddress, sys, urllib.parse
+host, port, explicit = sys.argv[1:]
+address = ipaddress.ip_address(host)
+if not address.is_loopback or not port.isdigit() or not 0 < int(port) < 65536:
+    raise SystemExit("invalid Forgejo loopback endpoint")
+base = "http://" + ("[" + host + "]" if address.version == 6 else host) + ":" + port + "/"
+url = explicit or base
+parsed = urllib.parse.urlsplit(url)
+if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or any(ord(c) < 32 for c in url):
+    raise SystemExit("invalid configured Forgejo runner endpoint")
+print(url)
+PYURL
+)"
+
+_runner_config_valid() {
+    python3 - "$RUNNER_TOKEN_FILE" "$runner_instance_url" <<'PYRUNNER'
+import os, re, stat, sys
+path, expected = sys.argv[1:]
+try:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(descriptor)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != 0 or st.st_mode & 0o077 or st.st_size > 16384:
+            raise ValueError("unsafe runner configuration")
+        with os.fdopen(descriptor, "r", encoding="utf-8", closefd=False) as stream: lines = stream.read(16385).splitlines()
+    finally:
+        os.close(descriptor)
+    rows = [line.split("=", 1) for line in lines if line and not line.startswith("#")]
+    if any(len(row) != 2 for row in rows) or len({row[0] for row in rows}) != len(rows):
+        raise ValueError("ambiguous runner configuration")
+    values = dict(rows)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,4096}", values.get("FORGEJO_RUNNER_REGISTRATION_TOKEN", "")) or values.get("FORGEJO_INSTANCE_URL") != expected:
+        raise ValueError("runner configuration differs from expected topology")
+except (OSError, ValueError, UnicodeError):
+    raise SystemExit(1)
+PYRUNNER
 }
 
-deadline=$(( $(date +%s) + ready_timeout ))
-until _is_forge_up; do
-    if (( $(date +%s) >= deadline )); then
-        _log "DEGRADED: Forgejo did not become ready on :${http_port}; exiting with error for systemd retry"
-        exit 1
-    fi
-    sleep 2
-done
-_log "Forgejo is up on :${http_port}"
-
-# Create the account with a throwaway random password whose output is discarded (the CLI
-# prints it); mios-credential apply then sets the SSOT value through the admin API, with
-# the password in an HTTP body -- never on a command line, in a log or in a file.
-user_exists=false
-if user_list="$(_forgejo admin user list 2>/dev/null)"; then
-    if printf '%s\n' "$user_list" | awk -v u="$admin_user" 'NR>1 && $2 == u {found=1} END {exit !found}'; then
-        user_exists=true
-        _log "admin user '${admin_user}' already exists"
-    fi
-fi
-if [[ "$user_exists" == false ]]; then
-    create_err=""
-    if create_err="$(_forgejo admin user create \
-            --admin --must-change-password=false \
-            --username "$admin_user" --email "$admin_email" \
-            --random-password 2>&1 >/dev/null)"; then
-        _log "admin user '${admin_user}' (${admin_email}) created"
-    else
-        _log "DEGRADED: failed to create admin user '${admin_user}': ${create_err:-unknown error}"
-        exit 1
-    fi
-fi
-if ! "$CRED" apply --wait --bootstrap forge; then
-    _log "DEGRADED: could not apply the SSOT credential to the Forgejo admin; exiting for systemd retry"
-    exit 1
-fi
-
-# The origin carries no userinfo: a push authenticates through the git credential flow.
-_forge_remote_url="http://${loopback}:${http_port}/${admin_user}/${initial_repo}.git"
-if command -v git >/dev/null 2>&1; then
-    git config --global --add safe.directory / 2>/dev/null || true
-    if [[ ! -d /.git ]]; then
-        if git -C / init -q -b main 2>/dev/null; then
-            _log "initialised git working tree at / (whitelist /.gitignore -> only MiOS paths tracked)"
-        else
-            _log "WARN: 'git -C / init' failed -- self-host push loop not wired"
-        fi
-    fi
-    if [[ -d /.git ]]; then
-        _cur_origin=$(git -C / remote get-url origin 2>/dev/null || true)
-        if [[ -n "$_cur_origin" && "$_cur_origin" != *":${http_port}/"* ]]; then
-            git -C / remote rename origin local-bare 2>/dev/null || true
-        fi
-        if git -C / remote get-url origin >/dev/null 2>&1; then
-            git -C / remote set-url origin "$_forge_remote_url" 2>/dev/null || _log "WARN: 'git -C / remote set-url' failed (read-only / -- self-host push loop unavailable on this deployment; non-fatal)"
-        else
-            git -C / remote add origin "$_forge_remote_url" 2>/dev/null || true
-        fi
-        _log "root '/' origin -> Forgejo (${admin_user}/${initial_repo}); a push triggers the Runner"
-    fi
+if [[ -e "$RUNNER_TOKEN_FILE" || -L "$RUNNER_TOKEN_FILE" ]]; then
+    _runner_config_valid || { _log "DEGRADED: existing runner configuration is unsafe or conflicts with SSOT; preserved"; exit 1; }
+    _log "preserved existing runner registration configuration"
 else
-    _log "WARN: git not found in image -- cannot wire root '/' to forge"
-fi
-
-RUNNER_TOKEN_FILE=/etc/mios/forge/runner-token
-install -d -m 0750 -o root -g mios-forge /etc/mios/forge
-
-runner_token=""
-if runner_token=$(_forgejo actions generate-runner-token 2>/dev/null \
-        | grep -oE '[A-Za-z0-9_-]{20,}' | head -n 1); then
-    [[ -n "$runner_token" ]] && _log "minted runner token via forgejo CLI"
-fi
-
-forge_net=$(podman inspect "$forge_ctr" \
-    --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null \
-    | awk '{print $1}')
-if [[ "$forge_net" == "host" ]]; then
-    runner_instance_url="http://${loopback}:${http_port}/"
-else
-    runner_instance_url="http://${forge_ctr}:${http_port}/"
-fi
-_log "runner instance URL: ${runner_instance_url} (forge network: ${forge_net:-unknown})"
-
-if [[ -n "$runner_token" ]]; then
-    umask 077
+    [[ ! -L /etc/mios/forge ]] || { _log "DEGRADED: runner directory is a symlink"; exit 1; }
+    install -d -m 0750 -o root -g mios-forge /etc/mios/forge
+    runner_token="$(podman exec -e "HOME=${forge_home}" -- "$forge_ctr" forgejo --config "$forge_ini" actions generate-runner-token 2>/dev/null)" || {
+        _log "DEGRADED: runner registration token creation failed"; exit 1;
+    }
+    [[ "$runner_token" =~ ^[A-Za-z0-9_-]{20,4096}$ ]] || { _log "DEGRADED: invalid runner registration response"; exit 1; }
+    temporary="$(umask 077; mktemp "${RUNNER_TOKEN_FILE}.XXXXXX")"
+    trap '[[ -z "${temporary:-}" ]] || rm -f -- "$temporary"' EXIT
     {
-        echo "# /etc/mios/forge/runner-token"
-        echo "# EnvironmentFile= consumed by mios-forgejo-runner.container Quadlet"
-        echo "FORGEJO_RUNNER_REGISTRATION_TOKEN=${runner_token}"
-        echo "FORGEJO_INSTANCE_URL=${runner_instance_url}"
-    } > "$RUNNER_TOKEN_FILE"
-    chmod 0600 "$RUNNER_TOKEN_FILE"
-    chown root:root "$RUNNER_TOKEN_FILE"
-    _log "wrote runner token to ${RUNNER_TOKEN_FILE} (mode 0600, root-only)"
-    systemctl start --no-block mios-forgejo-runner.service 2>/dev/null || \
-        _log "(mios-forgejo-runner.service not yet available; will start on next boot)"
-    install -d -m 0755 -o root -g root "$(dirname "$SENTINEL")"
-    date -u +%FT%TZ > "$SENTINEL"
-    chmod 0644 "$SENTINEL"
-    _log "firstboot complete; sentinel at $SENTINEL"
-else
-    _log "DEGRADED: could not mint runner token from the forgejo CLI (runner registration skipped; retrying)"
-    exit 1
+        printf 'FORGEJO_RUNNER_REGISTRATION_TOKEN=%s\n' "$runner_token"
+        printf 'FORGEJO_INSTANCE_URL=%s\n' "$runner_instance_url"
+    } > "$temporary"
+    unset runner_token
+    chmod 0600 "$temporary"
+    chown root:root "$temporary"
+    mv -T -- "$temporary" "$RUNNER_TOKEN_FILE"
+    temporary=""
+    trap - EXIT
+    _runner_config_valid || { _log "DEGRADED: new runner configuration verification failed"; exit 1; }
 fi
 
-_log "Forgejo URL:  http://${loopback}:${http_port}/  (admin '${admin_user}', password = the operator credential set in mios.html)"
-_log "Initial repo: http://${loopback}:${http_port}/${admin_user}/${initial_repo}"
-
-exit 0
+# A queued unit runs after this oneshot. Do not widen this service's strict
+# filesystem sandbox to initialize root Git metadata or wait in an ordering cycle.
+systemctl start --no-block "$runner_unit"
+systemctl start --no-block mios-git-root-init.service
+install -d -m 0755 -o root -g root "$(dirname "$SENTINEL")"
+[[ ! -L "$SENTINEL" ]] || { _log "DEGRADED: firstboot sentinel is a symlink"; exit 1; }
+date -u +%FT%TZ > "$SENTINEL"
+chmod 0644 "$SENTINEL"
+_log "configured admin and repository verified; runner and local source activation queued"
