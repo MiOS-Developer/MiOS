@@ -432,11 +432,11 @@ build_mios_image() {
             just build || { log_error "Build failed"; return 1; }
         else
             podman build --no-cache \
-                --timestamp "$SOURCE_DATE_EPOCH" \
                 --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
                 --build-arg BASE_IMAGE="$MIOS_BASE_IMAGE" \
                 --build-arg MIOS_IDENTITY_USERNAME="$MIOS_USERNAME" \
-                --build-arg MIOS_USER_PASSWORD_HASH="$MIOS_USER_PASSWORD_HASH" \
+                --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH \
+                --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
                 --build-arg MIOS_IDENTITY_HOSTNAME="$MIOS_IDENTITY_HOSTNAME" \
                 --build-arg MIOS_DESKTOP_FLATPAKS="$MIOS_DESKTOP_FLATPAKS" \
                 -t localhost/mios:latest . \

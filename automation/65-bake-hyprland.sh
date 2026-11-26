@@ -7,6 +7,8 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/packages.sh"
+_rpm_source_root="$(cd "${SCRIPT_DIR}/.." && pwd)"
+_rpm_artifacts() { /usr/libexec/mios/mios-gen rpm-artifacts --root / --source-root "$_rpm_source_root" "$@"; }
 
 mios_log "Installing Hyprland compositor & tools"
 # Select the compositor before installation using the same ABI hold as its native rebuild/plugins.
@@ -19,12 +21,15 @@ _hl_rpms="$(mktemp -d)"
 _hl_before="$(mktemp)"
 rpm -qa --qf '%{NAME}\n' | sort -u > "$_hl_before"
 /usr/libexec/mios/mios-gen build-hyprland --root / --out "$_hl_rpms"
-dnf -y install "$_hl_rpms"/hyprland-[0-9]*.rpm
+_hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
+_rpm_artifacts sign --rpm "${_hl_binary_rpms[@]}"
+dnf -y install "${_hl_binary_rpms[@]}"
 mapfile -t _hl_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_hl_before" - | grep -vx 'hyprland')
 if ((${#_hl_added[@]})); then dnf -y remove --noautoremove "${_hl_added[@]}"; fi
 rm -f -- "$_hl_before"
 _hl_sources=("$_hl_rpms"/source/*.src.rpm)
 [[ ${#_hl_sources[@]} -eq 1 && -f "${_hl_sources[0]}" ]] || { mios_err "Matching compositor SDK source is missing or ambiguous"; exit 1; }
+_rpm_artifacts retain --producer hyprland --rpm "${_hl_binary_rpms[@]}" --source-rpm "${_hl_sources[@]}"
 install_packages_strict "console-pointer"
 # ShaderGlass overlay pane ([desktop.shaderglass]): Wine + DXVK only. The GPL-3 release itself is fetched and
 # verified on the host by `miosd shaderglass install`, never baked into the image.
@@ -61,6 +66,7 @@ _tg_rpms=("$_tg_out"/*.rpm)
 _tg_srpms=("$_tg_out"/source/*.src.rpm)
 [[ ${#_tg_rpms[@]} -eq 1 && -f "${_tg_rpms[0]}" && ${#_tg_srpms[@]} -eq 1 && -f "${_tg_srpms[0]}" ]] \
     || { mios_err "The patched greeter must have one binary RPM and its matching source RPM"; exit 1; }
+_rpm_artifacts sign --rpm "${_tg_rpms[@]}"
 if ! _tg_provider="$(rpm -q --whatprovides /usr/bin/tuigreet --qf '%{NAME}\n')"; then
     [[ ! -e /usr/bin/tuigreet && ! -L /usr/bin/tuigreet ]] \
         || { mios_err "Refusing to replace an unowned greeter executable"; exit 1; }
@@ -73,6 +79,8 @@ else
     dnf -y swap "$_tg_provider" "${_tg_rpms[0]}"
 fi
 rpm -q --quiet -- "$_tg_package"
+_rpm_artifacts retain --producer tuigreet --rpm "${_tg_rpms[@]}" --source-rpm "${_tg_srpms[@]}"
+_rpm_artifacts seal
 install -D -m 0644 "${_tg_srpms[0]}" "$_tg_sources/$(basename "${_tg_srpms[0]}")"
 install -D -m 0644 "$_tg_out/build.json" "$_tg_sources/build.json"
 install -D -m 0644 "$_tg_out/source/vendor-inventory.json" "$_tg_sources/vendor-inventory.json"

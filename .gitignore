@@ -1288,3 +1288,9 @@ usr/share/mios/virtio/*.iso
 !/usr/share/mios/forge/.gitignore
 !/usr/share/mios/forge/Containerfile
 !/usr/share/mios/forge/password-stdin.patch
+
+# Scoped local fleet public RPM authority and native artifact producer.
+!/tools/native/mios-gen/src/rpm_artifacts.rs
+!/usr/share/mios/pki/
+!/usr/share/mios/pki/.gitignore
+!/usr/share/mios/pki/mios-local-fleet-rpm.asc

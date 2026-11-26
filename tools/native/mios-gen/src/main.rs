@@ -25,6 +25,7 @@ mod greeter;
 mod grub;
 mod hypr3d_spawn;
 mod hyprland_build;
+mod rpm_artifacts;
 mod tuigreet_build;
 use render::desktop_boot;
 mod device_forwarding;
@@ -456,6 +457,23 @@ enum Commands {
         /// Only check that every patch applies to the pristine release.
         #[arg(long)]
         check: bool,
+    },
+
+    /// Sign, retain and seal exact custom package outputs for verified mutable updates.
+    #[command(name = "rpm-artifacts")]
+    RpmArtifacts {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        source_root: PathBuf,
+        #[arg(value_parser = ["sign", "retain", "seal"])]
+        action: String,
+        #[arg(long)]
+        producer: Option<String>,
+        #[arg(long = "rpm", num_args = 1..)]
+        rpms: Vec<PathBuf>,
+        #[arg(long = "source-rpm", num_args = 1..)]
+        sources: Vec<PathBuf>,
     },
 
     /// Build the pinned GNU/NSS greeter as an owned RPM and matching source RPM.
@@ -2174,6 +2192,13 @@ fn main() -> ExitCode {
                     })
                     .map_err(|e| (e, 1)),
             )
+        }
+        Commands::RpmArtifacts { root, source_root, action, producer, rpms, sources } => {
+            let r = resolve_root(root);
+            ("rpm-artifacts", "usr/share/mios/artifacts/rpm",
+                rpm_artifacts::run(&r, &source_root, &action, producer.as_deref(), &rpms, &sources)
+                    .map(|message| println!("{message}"))
+                    .map_err(|error| (error, 1)))
         }
         Commands::BuildTuigreet {
             root,
