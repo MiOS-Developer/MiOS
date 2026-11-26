@@ -2193,12 +2193,29 @@ fn main() -> ExitCode {
                     .map_err(|e| (e, 1)),
             )
         }
-        Commands::RpmArtifacts { root, source_root, action, producer, rpms, sources } => {
+        Commands::RpmArtifacts {
+            root,
+            source_root,
+            action,
+            producer,
+            rpms,
+            sources,
+        } => {
             let r = resolve_root(root);
-            ("rpm-artifacts", "usr/share/mios/artifacts/rpm",
-                rpm_artifacts::run(&r, &source_root, &action, producer.as_deref(), &rpms, &sources)
-                    .map(|message| println!("{message}"))
-                    .map_err(|error| (error, 1)))
+            (
+                "rpm-artifacts",
+                "usr/share/mios/artifacts/rpm",
+                rpm_artifacts::run(
+                    &r,
+                    &source_root,
+                    &action,
+                    producer.as_deref(),
+                    &rpms,
+                    &sources,
+                )
+                .map(|message| print!("{message}"))
+                .map_err(|error| (error, 1)),
+            )
         }
         Commands::BuildTuigreet {
             root,

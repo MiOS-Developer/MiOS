@@ -1,14 +1,24 @@
 // AI-hint: Sign, retain and seal exact custom RPMs for verified mutable fleet transactions.
 // AI-related: automation/65-bake-hyprland.sh, tools/native/mios-install, usr/share/mios/mios.toml
-// AI-functions: run, policy, checked_signature, validate_manifest
+// AI-functions: run, policy, checked_signature, validate_manifest, copy_unique, mkdir
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use toml::Value;
+
+/// Upper bounds for every input this producer opens. RPMs stream through a
+/// fixed buffer; only keys, receipts and manifests are read whole.
+const MAX_RPM: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_KEY: u64 = 256 * 1024;
+const MAX_MANIFEST: u64 = 32 * 1024 * 1024;
+const MAX_RECEIPT: u64 = 16 * 1024;
+const BUFFER: usize = 64 * 1024;
+/// Characters a retained artifact basename may use (RPM NEVRA filenames).
+const NAME_BYTES: &[u8] = b"+._~^-";
 
 #[derive(Clone)]
 struct Policy {
@@ -18,13 +28,15 @@ struct Policy {
     secret: PathBuf,
     packages: BTreeSet<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FileRecord {
     file: String,
     sha256: String,
     bytes: u64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Package {
     name: String,
     arch: String,
@@ -38,6 +50,7 @@ struct Package {
     sources: Vec<FileRecord>,
 }
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     schema: u32,
     release_commit: String,
@@ -46,6 +59,7 @@ struct Manifest {
     packages: Vec<Package>,
 }
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SignReceipt {
     schema: u32,
     fingerprint: String,
@@ -54,7 +68,7 @@ struct SignReceipt {
 }
 
 fn run_output(mut command: Command) -> Result<Output, String> {
-    command.stdin(Stdio::null());
+    command.stdin(Stdio::null()).stderr(Stdio::inherit());
     let name = command.get_program().to_string_lossy().into_owned();
     let output = command.output().map_err(|e| format!("{name}: {e}"))?;
     if !output.status.success() {
@@ -140,56 +154,150 @@ fn policy(root: &Path, data: &Value) -> Result<Policy, String> {
         packages,
     })
 }
-fn regular(path: &Path, maximum: u64) -> Result<fs::Metadata, String> {
-    let m = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+
+#[cfg(unix)]
+fn account() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// Open an input without following a final symlink and validate the opened
+/// handle itself, so the checked file is the file that is read.
+fn open_regular(path: &Path, maximum: u64) -> Result<(fs::File, fs::Metadata), String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = options
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let m = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if !m.file_type().is_file() || m.len() > maximum {
-        return Err("artifact input is not a bounded regular file".into());
+        return Err(format!(
+            "{}: artifact input is not a bounded regular file",
+            path.display()
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if m.nlink() != 1 || m.mode() & 0o022 != 0 {
-            return Err("artifact input is linked or writable by another account".into());
+            return Err(format!(
+                "{}: artifact input is linked or writable by another account",
+                path.display()
+            ));
         }
     }
-    Ok(m)
+    Ok((file, m))
 }
-fn sha(path: &Path) -> Result<String, String> {
-    regular(path, 2 * 1024 * 1024 * 1024)?;
-    let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut h = Sha256::new();
-    let mut buf = [0; 65536];
+fn regular(path: &Path, maximum: u64) -> Result<fs::Metadata, String> {
+    open_regular(path, maximum).map(|(_, m)| m)
+}
+/// Hash a reader through a fixed buffer, optionally teeing every byte into `sink`.
+fn digest_reader(
+    mut reader: impl Read,
+    mut sink: Option<&mut dyn Write>,
+) -> Result<(String, u64), String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; BUFFER];
+    let mut total = 0u64;
     loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
-        h.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", h.finalize()))
-}
-fn mkdir(path: &Path) -> Result<(), String> {
-    if fs::symlink_metadata(path).is_ok() {
-        let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if !m.file_type().is_dir() {
-            return Err("artifact directory is linked or not a directory".into());
+        hasher.update(&buffer[..n]);
+        if let Some(sink) = sink.as_mut() {
+            sink.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
         }
-        return Ok(());
+        total += n as u64;
     }
-    if let Some(parent) = path.parent() {
-        mkdir(parent)?;
-    }
-    fs::create_dir(path).map_err(|e| e.to_string())
+    Ok((format!("{:x}", hasher.finalize()), total))
 }
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("artifact has no parent")?;
-    mkdir(parent)?;
-    if fs::symlink_metadata(path).is_ok() {
-        regular(path, 32 * 1024 * 1024)?;
+fn sha_len(path: &Path, maximum: u64) -> Result<(String, u64), String> {
+    let (file, m) = open_regular(path, maximum)?;
+    let (digest, total) = digest_reader(file.take(maximum + 1), None)?;
+    if total != m.len() {
+        return Err(format!("{}: artifact changed while read", path.display()));
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    use std::io::Write;
-    temporary.write_all(bytes).map_err(|e| e.to_string())?;
+    Ok((digest, total))
+}
+fn sha(path: &Path) -> Result<String, String> {
+    sha_len(path, MAX_RPM).map(|(digest, _)| digest)
+}
+fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, String> {
+    let (file, m) = open_regular(path, maximum)?;
+    let mut data = Vec::new();
+    file.take(maximum + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 != m.len() {
+        return Err(format!("{}: artifact changed while read", path.display()));
+    }
+    Ok(data)
+}
+
+/// One artifact directory component: a real directory owned by root or this
+/// account that no other account can rewrite (a root-owned sticky directory,
+/// such as /tmp, is the only shared-writable ancestor accepted).
+fn protected_dir(path: &Path) -> Result<(), String> {
+    let m = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !m.file_type().is_dir() {
+        return Err(format!(
+            "{}: artifact directory is linked or not a directory",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let shared = m.mode() & 0o022 != 0;
+        let sticky_root = m.mode() & 0o1000 != 0 && m.uid() == 0;
+        if (m.uid() != 0 && m.uid() != account()) || (shared && !sticky_root) {
+            return Err(format!(
+                "{}: artifact directory is changeable by another account",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+/// Create an absolute, normalized directory and check every component from the
+/// filesystem root down; new components are created 0755.
+fn mkdir(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("artifact directories must be absolute".into());
+    }
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                current.push(component)
+            }
+            _ => return Err("artifact directories must be normalized".into()),
+        }
+        if fs::symlink_metadata(&current).is_err() {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o755);
+            }
+            builder
+                .create(&current)
+                .map_err(|e| format!("{}: {e}", current.display()))?;
+        }
+        protected_dir(&current)?;
+    }
+    Ok(())
+}
+/// Make a completed temporary file world-readable, durable and visible under
+/// `path`. A unique publication never replaces an existing entry.
+fn publish(temporary: tempfile::NamedTempFile, path: &Path, unique: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -199,8 +307,26 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-    temporary.persist(path).map_err(|e| e.to_string())?;
+    if unique {
+        temporary
+            .persist_noclobber(path)
+            .map_err(|e| format!("{}: {}", path.display(), e.error))?;
+    } else {
+        temporary
+            .persist(path)
+            .map_err(|e| format!("{}: {}", path.display(), e.error))?;
+    }
     Ok(())
+}
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("artifact has no parent")?;
+    mkdir(parent)?;
+    if fs::symlink_metadata(path).is_ok() {
+        regular(path, MAX_MANIFEST)?;
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    temporary.write_all(bytes).map_err(|e| e.to_string())?;
+    publish(temporary, path, false)
 }
 fn json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write(
@@ -208,23 +334,57 @@ fn json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         &serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?,
     )
 }
-fn copy_unique(source: &Path, destination: &Path) -> Result<FileRecord, String> {
-    let digest = sha(source)?;
-    let bytes = regular(source, 2 * 1024 * 1024 * 1024)?.len();
-    if fs::symlink_metadata(destination).is_ok() {
-        if sha(destination)? != digest {
-            return Err("existing retained artifact has different bytes; preserved".into());
+/// Stream `source` into `destination` once. An existing destination must hold
+/// the same bytes and is never rewritten. With `expected`, the streamed digest
+/// must equal the digest verified earlier, so a file swapped after verification
+/// is refused before anything is published.
+fn copy_unique(
+    source: &Path,
+    destination: &Path,
+    expected: Option<&str>,
+) -> Result<FileRecord, String> {
+    let name = destination
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("artifact basename")?
+        .to_owned();
+    let parent = destination.parent().ok_or("artifact has no parent")?;
+    mkdir(parent)?;
+    let (file, m) = open_regular(source, MAX_RPM)?;
+    let check = |digest: &str, bytes: u64| -> Result<(), String> {
+        if bytes != m.len() {
+            return Err(format!(
+                "{}: artifact changed while copied",
+                source.display()
+            ));
         }
+        if expected.is_some_and(|e| e != digest) {
+            return Err(format!(
+                "{}: artifact bytes differ from the verified package",
+                source.display()
+            ));
+        }
+        Ok(())
+    };
+    let (digest, bytes) = if fs::symlink_metadata(destination).is_ok() {
+        let (digest, bytes) = digest_reader(file.take(MAX_RPM + 1), None)?;
+        check(&digest, bytes)?;
+        if sha(destination)? != digest {
+            return Err(format!(
+                "{}: existing retained artifact has different bytes; preserved",
+                destination.display()
+            ));
+        }
+        (digest, bytes)
     } else {
-        let data = fs::read(source).map_err(|e| e.to_string())?;
-        write(destination, &data)?;
-    }
+        let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let (digest, bytes) = digest_reader(file.take(MAX_RPM + 1), Some(temporary.as_file_mut()))?;
+        check(&digest, bytes)?;
+        publish(temporary, destination, true)?;
+        (digest, bytes)
+    };
     Ok(FileRecord {
-        file: destination
-            .file_name()
-            .ok_or("artifact basename")?
-            .to_string_lossy()
-            .into_owned(),
+        file: name,
         sha256: digest,
         bytes,
     })
@@ -256,77 +416,105 @@ fn primary_fingerprints(output: &str) -> Result<Vec<String>, String> {
     }
     Ok(result)
 }
+fn secret_primaries(output: &str) -> Vec<String> {
+    let mut primary = Vec::new();
+    let mut pending = false;
+    for line in output.lines() {
+        let f = line.split(':').collect::<Vec<_>>();
+        match f.first().copied() {
+            Some("sec") => pending = true,
+            Some("fpr") if pending => {
+                primary.push(f.get(9).copied().unwrap_or("").to_string());
+                pending = false;
+            }
+            _ => {}
+        }
+    }
+    primary
+}
+/// Signing and verification state lives in memory-backed /dev/shm when the
+/// builder has it, so imported key material never reaches a layer's disk.
+fn state_directory() -> Result<tempfile::TempDir, String> {
+    let builder = || {
+        let mut b = tempfile::Builder::new();
+        b.prefix("mios-rpm-signing-");
+        b
+    };
+    let shm = Path::new("/dev/shm");
+    if fs::symlink_metadata(shm).is_ok_and(|m| m.file_type().is_dir()) {
+        if let Ok(dir) = builder().tempdir_in(shm) {
+            return Ok(dir);
+        }
+    }
+    builder().tempdir().map_err(|e| e.to_string())
+}
 struct Keys {
-    temp: tempfile::TempDir,
     home: PathBuf,
     db: PathBuf,
+    public: PathBuf,
     fingerprint: String,
+    temp: tempfile::TempDir,
 }
 impl Keys {
     fn new(p: &Policy, private: bool) -> Result<Self, String> {
-        regular(&p.public_key, 256 * 1024)?;
-        let temp = tempfile::Builder::new()
-            .prefix("mios-rpm-signing-")
-            .tempdir()
-            .map_err(|e| e.to_string())?;
-        let home = temp.path().join("gnupg");
-        fs::create_dir(&home).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&home, fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-        }
-        let db = temp.path().join("rpmdb");
-        fs::create_dir(&db).map_err(|e| e.to_string())?;
-        let keys = Self {
-            temp,
-            home,
-            db,
-            fingerprint: p.fingerprint.clone(),
-        };
-        let public = fs::read_to_string(&p.public_key).map_err(|e| e.to_string())?;
-        if public.contains("PRIVATE KEY") || public.contains("SECRET KEY") {
+        let public = read_bounded(&p.public_key, MAX_KEY)?;
+        let armored = String::from_utf8_lossy(&public);
+        if armored.contains("PRIVATE KEY") || armored.contains("SECRET KEY") {
             return Err("release key is not public-only".into());
         }
+        let temp = state_directory()?;
+        let home = temp.path().join("gnupg");
+        let db = temp.path().join("rpmdb");
+        for directory in [&home, &db] {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(directory).map_err(|e| e.to_string())?;
+        }
+        // Every tool reads this private copy: the bytes checked are the bytes used.
+        let copy = temp.path().join("release.asc");
+        fs::write(&copy, public).map_err(|e| e.to_string())?;
+        let keys = Self {
+            home,
+            db,
+            public: copy,
+            fingerprint: p.fingerprint.clone(),
+            temp,
+        };
         let mut c = keys.gpg();
-        c.args(["--with-colons", "--show-keys"]).arg(&p.public_key);
+        c.args(["--with-colons", "--show-keys"]).arg(&keys.public);
         if primary_fingerprints(&text(c)?)? != [p.fingerprint.clone()] {
             return Err("release public key fingerprint mismatch".into());
         }
-        let mut c = command("rpm", &["--dbpath"]);
-        c.arg(&keys.db).arg("--initdb");
+        let mut c = keys.rpmkeys("rpm");
+        c.arg("--initdb");
         run_output(c)?;
-        let mut c = command("rpmkeys", &["--dbpath"]);
-        c.arg(&keys.db).arg("--import").arg(&p.public_key);
+        let mut c = keys.rpmkeys("rpmkeys");
+        c.arg("--import").arg(&keys.public);
         run_output(c)?;
         if private {
-            let m = regular(&p.secret, 256 * 1024)?;
+            let m = regular(&p.secret, MAX_KEY)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
                 if m.mode() & 0o077 != 0 {
                     return Err("signing build secret must be private".into());
                 }
+                if m.uid() != 0 && m.uid() != account() {
+                    return Err("signing build secret must belong to the build account".into());
+                }
             }
+            #[cfg(not(unix))]
+            let _ = m;
             let mut c = keys.gpg();
             c.arg("--import").arg(&p.secret);
             run_output(c)?;
             let mut c = keys.gpg();
             c.args(["--with-colons", "--list-secret-keys"]);
-            let listing = text(c)?;
-            let mut primary = Vec::new();
-            let mut pending = false;
-            for line in listing.lines() {
-                let f = line.split(':').collect::<Vec<_>>();
-                if f[0] == "sec" {
-                    pending = true;
-                } else if f[0] == "fpr" && pending {
-                    primary.push(f.get(9).unwrap_or(&"").to_string());
-                    pending = false;
-                }
-            }
-            if primary != [p.fingerprint.clone()] {
+            if secret_primaries(&text(c)?) != [p.fingerprint.clone()] {
                 return Err("build secret does not contain only the reviewed release key".into());
             }
         }
@@ -335,14 +523,25 @@ impl Keys {
     fn gpg(&self) -> Command {
         let mut c = command("gpg", &["--homedir"]);
         c.arg(&self.home)
-            .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"]);
+            .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"])
+            .env("GNUPGHOME", &self.home)
+            .env_remove("GPG_AGENT_INFO");
+        c
+    }
+    /// rpm/rpmkeys bound to the private database and its own keyring, so no
+    /// host keystore is read or written.
+    fn rpmkeys(&self, program: &str) -> Command {
+        let mut c = command(program, &["--dbpath"]);
+        c.arg(&self.db)
+            .args(["--define", "_keyring rpmdb", "--define"])
+            .arg(format!("_keyringpath {}/pubkeys/", self.db.display()));
         c
     }
     fn verify(&self, rpm: &Path) -> Result<(), String> {
-        let mut c = command("rpmkeys", &["--dbpath"]);
-        c.arg(&self.db).args(["--checksig", "--verbose"]).arg(rpm);
+        let mut c = self.rpmkeys("rpmkeys");
+        c.args(["--checksig", "--verbose"]).arg(rpm);
         let out = text(c)?;
-        checked_signature(&out)
+        checked_signature(&out, &self.fingerprint)
     }
     fn sign(&self, rpm: &Path) -> Result<(), String> {
         let mut c = command("rpmsign", &["--define", "_openpgp_sign gpg", "--define"]);
@@ -357,7 +556,10 @@ impl Keys {
         run_output(c)?;
         self.verify(rpm)
     }
+    /// Write `<path>.asc` and prove it verifies as a SHA-256 signature by the
+    /// release primary before it is published.
     fn detach(&self, path: &Path) -> Result<(), String> {
+        let signature = PathBuf::from(format!("{}.asc", path.display()));
         let mut c = self.gpg();
         c.args([
             "--yes",
@@ -366,82 +568,145 @@ impl Keys {
             "SHA256",
             "--local-user",
         ])
-        .arg(&self.fingerprint)
+        .arg(format!("{}!", self.fingerprint))
         .arg("--output")
-        .arg(format!("{}.asc", path.display()))
+        .arg(&signature)
         .arg("--detach-sign")
         .arg(path);
         run_output(c)?;
+        let mut c = self.gpg();
+        c.args(["--status-fd", "1", "--verify"])
+            .arg(signature)
+            .arg(path);
+        let status = text(c)?;
+        let valid = status.lines().any(|line| {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            // [GNUPG:] VALIDSIG <fpr> <date> <ts> <exp> <ver> <rsv> <pkalgo> <hashalgo> <class> <primary>
+            f.len() >= 12
+                && f[0] == "[GNUPG:]"
+                && f[1] == "VALIDSIG"
+                && f[9] == "8"
+                && f[11] == self.fingerprint
+        });
+        if !valid {
+            return Err(format!(
+                "{}: detached signature is not a SHA-256 signature by the release key",
+                path.display()
+            ));
+        }
         Ok(())
     }
 }
 impl Drop for Keys {
     fn drop(&mut self) {
+        // Stop every daemon the private home started before the directory goes.
         let _ = Command::new("gpgconf")
             .arg("--homedir")
             .arg(&self.home)
-            .args(["--kill", "gpg-agent"])
+            .args(["--kill", "all"])
+            .env("GNUPGHOME", &self.home)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let _ = &self.temp;
+        let _ = self.temp.path();
     }
 }
-fn checked_signature(out: &str) -> Result<(), String> {
-    if out.lines().any(|l| {
-        ["NOKEY", "NOT OK", "BAD", "NOTTRUSTED"]
-            .iter()
-            .any(|s| l.contains(s))
-    }) || !out
+/// `rpmkeys --checksig --verbose` output against the private keyring that holds
+/// only the release key. Every reported line must be OK, both SHA-256 digests
+/// must be present, and an RSA/SHA-256 OpenPGP signature must name the release
+/// key: RPM 6 prints its full fingerprint, RPM 4 its key ID.
+fn checked_signature(out: &str, fingerprint: &str) -> Result<(), String> {
+    let refuse = || -> Result<(), String> {
+        Err("RPM does not have a verified signature from the scoped release key".into())
+    };
+    let fingerprint = fingerprint.to_ascii_lowercase();
+    if fingerprint.len() != 40 {
+        return refuse();
+    }
+    let long_id = &fingerprint[24..];
+    let short_id = &fingerprint[32..];
+    let results = out
         .lines()
-        .any(|l| l.contains("Signature") && l.trim_end().ends_with(": OK"))
-    {
-        return Err("RPM does not have a verified signature from the scoped release key".into());
+        .filter(|line| line.starts_with(char::is_whitespace))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    if results.is_empty() || results.iter().any(|line| !line.ends_with(": OK")) {
+        return refuse();
+    }
+    let digests = ["Header SHA256 digest: OK", "Payload SHA256 digest: OK"]
+        .iter()
+        .all(|d| results.contains(d));
+    let signed = results.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("signature")
+            && lower.contains("rsa/sha256")
+            && (lower.contains(&format!("key fingerprint: {fingerprint}:"))
+                || lower.contains(&format!("key id {long_id}:"))
+                || lower.contains(&format!("key id {short_id}:")))
+    });
+    if !digests || !signed {
+        return refuse();
     }
     Ok(())
 }
-fn package(rpm: &Path, p: &Policy) -> Result<Package, String> {
-    regular(rpm, 2 * 1024 * 1024 * 1024)?;
+/// Query one RPM file's identity; `binary` selects binary versus source package.
+fn query(rpm: &Path, binary: bool) -> Result<(String, String, String), String> {
     let mut c = command(
         "rpm",
         &[
             "-qp",
             "--qf",
-            "%{NAME}\t%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n",
+            "%{NAME}\t%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{SOURCERPM}\n",
         ],
     );
     c.arg(rpm);
     let value = text(c)?;
     let parts = value.split('\t').collect::<Vec<_>>();
-    if parts.len() != 3
-        || !p.packages.contains(parts[0])
-        || parts[1] == "src"
+    if parts.len() != 4
         || parts
             .iter()
             .any(|x| x.is_empty() || x.chars().any(char::is_control))
     {
-        return Err("RPM is outside the exact custom package scope".into());
+        return Err(format!("{}: unreadable RPM identity", rpm.display()));
+    }
+    // A source package has no SOURCERPM; every binary package names one.
+    let is_source = parts[3] == "(none)";
+    if binary == is_source || (binary && !parts[3].ends_with(".src.rpm")) {
+        return Err(format!(
+            "{}: expected a {} RPM",
+            rpm.display(),
+            if binary { "binary" } else { "source" }
+        ));
+    }
+    Ok((parts[0].into(), parts[1].into(), parts[2].into()))
+}
+fn package(rpm: &Path, p: &Policy) -> Result<Package, String> {
+    let (digest, bytes) = sha_len(rpm, MAX_RPM)?;
+    let (name, arch, evr) = query(rpm, true)?;
+    if !p.packages.contains(&name) || arch == "src" || !safe_token(&arch) {
+        return Err(format!(
+            "{}: RPM is outside the exact custom package scope",
+            rpm.display()
+        ));
     }
     let filename = rpm
         .file_name()
         .ok_or("missing RPM basename")?
         .to_str()
         .ok_or("invalid RPM basename")?;
-    if !filename.ends_with(".rpm")
-        || !filename
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"+._~-".contains(&b))
-    {
+    if !artifact_name(filename, ".rpm") || filename.ends_with(".src.rpm") {
         return Err("invalid RPM basename".into());
     }
     Ok(Package {
-        name: parts[0].into(),
-        arch: parts[1].into(),
-        evr: parts[2].into(),
-        nevra: format!("{}-{}.{}", parts[0], parts[2], parts[1]),
+        nevra: format!("{name}-{evr}.{arch}"),
+        name,
+        arch,
+        evr,
         file: format!("packages/{filename}"),
-        sha256: sha(rpm)?,
-        bytes: fs::metadata(rpm).map_err(|e| e.to_string())?.len(),
+        sha256: digest,
+        bytes,
         unsigned_sha256: String::new(),
         producer: String::new(),
         sources: Vec::new(),
@@ -474,30 +739,107 @@ fn commit(source: &Path) -> Result<String, String> {
     }
     Ok(sha)
 }
+fn sha256_text(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+fn safe_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || NAME_BYTES.contains(&b))
+}
+/// A single-component artifact basename: no separators, no leading dot.
+fn artifact_name(name: &str, suffix: &str) -> bool {
+    name.len() > suffix.len()
+        && name.ends_with(suffix)
+        && !name.starts_with('.')
+        && safe_token(name)
+}
+/// `directory/<basename>` exactly; anything else (traversal, nesting, absolute
+/// paths, foreign suffixes) is not a retained artifact path.
+fn artifact_path(file: &str, directory: &str, suffix: &str) -> bool {
+    file.strip_prefix(directory)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|name| artifact_name(name, suffix))
+}
+fn validate_record(record: &FileRecord, directory: &str, suffix: &str) -> bool {
+    artifact_path(&record.file, directory, suffix)
+        && sha256_text(&record.sha256)
+        && record.bytes > 0
+        && record.bytes <= MAX_RPM
+}
 fn validate_manifest(m: &Manifest, p: &Policy, revision: &str) -> Result<(), String> {
     if m.schema != 1
         || m.release_commit != revision
         || m.signing_fingerprint != p.fingerprint
-        || m.public_key_sha256 != sha(&p.public_key)?
+        || !sha256_text(&m.public_key_sha256)
+        || m.public_key_sha256 != sha_len(&p.public_key, MAX_KEY)?.0
     {
         return Err("retained artifact provenance conflicts with this source/release key".into());
     }
-    let mut names = BTreeSet::new();
+    let mut identities = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    let mut source_digests = BTreeMap::new();
     for pkg in &m.packages {
+        let record = FileRecord {
+            file: pkg.file.clone(),
+            sha256: pkg.sha256.clone(),
+            bytes: pkg.bytes,
+        };
         if !p.packages.contains(&pkg.name)
-            || !names.insert((&pkg.name, &pkg.arch))
-            || Path::new(&pkg.file)
-                .components()
-                .any(|x| !matches!(x, Component::Normal(_)))
-            || !pkg.file.starts_with("packages/")
+            || !identities.insert((&pkg.name, &pkg.arch))
+            || !files.insert(&pkg.file)
+            || !validate_record(&record, "packages", ".rpm")
+            || pkg.file.ends_with(".src.rpm")
+            || !sha256_text(&pkg.unsigned_sha256)
+            || pkg.unsigned_sha256 == pkg.sha256
+            || !safe_token(&pkg.arch)
+            || pkg.arch == "src"
+            || pkg.evr.is_empty()
+            || pkg.evr.chars().any(char::is_control)
+            || pkg.nevra != format!("{}-{}.{}", pkg.name, pkg.evr, pkg.arch)
+            || pkg.producer.is_empty()
+            || !pkg
+                .producer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || pkg.sources.is_empty()
         {
             return Err("invalid or duplicate retained custom package".into());
+        }
+        let mut own = BTreeSet::new();
+        for source in &pkg.sources {
+            if !validate_record(source, "sources", ".src.rpm") || !own.insert(&source.file) {
+                return Err("invalid retained source RPM record".into());
+            }
+            let known = source_digests
+                .entry(&source.file)
+                .or_insert((&source.sha256, source.bytes));
+            if *known != (&source.sha256, source.bytes) {
+                return Err("conflicting retained source RPM records".into());
+            }
         }
     }
     Ok(())
 }
 fn receipt_path(rpm: &Path) -> PathBuf {
     PathBuf::from(format!("{}.mios-signature.json", rpm.display()))
+}
+fn unique_inputs(paths: &[PathBuf], what: &str) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for path in paths {
+        let key = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = path.file_name().map(|n| n.to_os_string());
+        if !seen.insert(key) || !seen.insert(PathBuf::from(name.unwrap_or_default())) {
+            return Err(format!("duplicate {what} input {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 pub fn run(
@@ -516,18 +858,28 @@ pub fn run(
         if rpms.is_empty() {
             return Err("at least one exact custom RPM is required".into());
         }
-        let keys = Keys::new(&p, true)?;
+        unique_inputs(rpms, "RPM")?;
+        let mut checked = Vec::new();
         for rpm in rpms {
-            let _ = package(rpm, &p)?;
-            let before = sha(rpm)?;
+            checked.push(package(rpm, &p)?);
+        }
+        let keys = Keys::new(&p, true)?;
+        for (rpm, unsigned) in rpms.iter().zip(&checked) {
             keys.sign(rpm)?;
+            let signed = sha(rpm)?;
+            if signed == unsigned.sha256 || sha(rpm)? != signed {
+                return Err(format!(
+                    "{}: signing did not produce one new signed artifact",
+                    rpm.display()
+                ));
+            }
             json(
                 &receipt_path(rpm),
                 &SignReceipt {
                     schema: 1,
                     fingerprint: p.fingerprint.clone(),
-                    unsigned_sha256: before,
-                    signed_sha256: sha(rpm)?,
+                    unsigned_sha256: unsigned.sha256.clone(),
+                    signed_sha256: signed,
                 },
             )?;
         }
@@ -537,16 +889,14 @@ pub fn run(
         ));
     }
     let path = p.directory.join("manifest.json");
-    let mut manifest = if path.exists() {
-        regular(&path, 32 * 1024 * 1024)?;
-        serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?
+    let manifest = if fs::symlink_metadata(&path).is_ok() {
+        serde_json::from_slice(&read_bounded(&path, MAX_MANIFEST)?).map_err(|e| e.to_string())?
     } else {
         Manifest {
             schema: 1,
             release_commit: revision.clone(),
             signing_fingerprint: p.fingerprint.clone(),
-            public_key_sha256: sha(&p.public_key)?,
+            public_key_sha256: sha_len(&p.public_key, MAX_KEY)?.0,
             packages: Vec::new(),
         }
     };
@@ -558,8 +908,9 @@ pub fn run(
         if rpms.is_empty() || sources.is_empty() {
             return Err("retention requires exact binary and source RPMs".into());
         }
-        let keys = Keys::new(&p, false)?;
-        mkdir(&p.directory)?;
+        unique_inputs(rpms, "RPM")?;
+        unique_inputs(sources, "source RPM")?;
+        // Verify every input before the first retained byte is written.
         let mut source_records = Vec::new();
         for source in sources {
             let name = source
@@ -567,60 +918,80 @@ pub fn run(
                 .ok_or("missing source RPM basename")?
                 .to_str()
                 .ok_or("invalid source RPM basename")?;
-            if !name.ends_with(".src.rpm")
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+._~-".contains(&b))
-            {
+            if !artifact_name(name, ".src.rpm") {
                 return Err("invalid source RPM name".into());
             }
-            let mut record = copy_unique(source, &p.directory.join("sources").join(name))?;
-            record.file = format!("sources/{name}");
-            source_records.push(record);
+            query(source, false)?;
+            let (digest, bytes) = sha_len(source, MAX_RPM)?;
+            source_records.push((
+                source,
+                FileRecord {
+                    file: format!("sources/{name}"),
+                    sha256: digest,
+                    bytes,
+                },
+            ));
         }
+        let keys = Keys::new(&p, false)?;
+        let mut accepted = Vec::new();
         for rpm in rpms {
             let mut pkg = package(rpm, &p)?;
             keys.verify(rpm)?;
             installed(&root, &pkg)?;
-            let receipt = receipt_path(rpm);
-            regular(&receipt, 16384)?;
             let receipt: SignReceipt =
-                serde_json::from_slice(&fs::read(receipt).map_err(|e| e.to_string())?)
+                serde_json::from_slice(&read_bounded(&receipt_path(rpm), MAX_RECEIPT)?)
                     .map_err(|e| e.to_string())?;
             if receipt.schema != 1
                 || receipt.fingerprint != p.fingerprint
                 || receipt.signed_sha256 != pkg.sha256
-                || receipt.unsigned_sha256.len() != 64
+                || !sha256_text(&receipt.unsigned_sha256)
+                || receipt.unsigned_sha256 == receipt.signed_sha256
             {
                 return Err("RPM signing receipt does not match retained bytes".into());
             }
             pkg.unsigned_sha256 = receipt.unsigned_sha256;
             pkg.producer = producer.into();
-            pkg.sources = source_records.clone();
-            copy_unique(rpm, &p.directory.join(&pkg.file))?;
+            pkg.sources = source_records.iter().map(|(_, r)| r.clone()).collect();
             if let Some(old) = manifest
                 .packages
                 .iter()
                 .find(|old| old.name == pkg.name && old.arch == pkg.arch)
             {
-                if serde_json::to_value(old).map_err(|e| e.to_string())?
-                    != serde_json::to_value(&pkg).map_err(|e| e.to_string())?
-                {
+                if *old != pkg {
                     return Err(
                         "conflicting retained package; previous provenance preserved".into(),
                     );
                 }
-            } else {
-                manifest.packages.push(pkg);
+            }
+            accepted.push((rpm, pkg));
+        }
+        let mut candidate = manifest.packages.clone();
+        for (_, pkg) in &accepted {
+            if !candidate.contains(pkg) {
+                candidate.push(pkg.clone());
             }
         }
-        manifest
-            .packages
-            .sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
-        json(&path, &manifest)?;
+        candidate.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
+        let next = Manifest {
+            packages: candidate,
+            ..manifest
+        };
+        validate_manifest(&next, &p, &revision)?;
+        mkdir(&p.directory)?;
+        for (source, record) in &source_records {
+            copy_unique(
+                source,
+                &p.directory.join(&record.file),
+                Some(record.sha256.as_str()),
+            )?;
+        }
+        for (rpm, pkg) in &accepted {
+            copy_unique(rpm, &p.directory.join(&pkg.file), Some(pkg.sha256.as_str()))?;
+        }
+        json(&path, &next)?;
         return Ok(format!(
             "retained {} exact installed custom RPM(s)\n",
-            manifest.packages.len()
+            next.packages.len()
         ));
     }
     if action != "seal" {
@@ -637,22 +1008,28 @@ pub fn run(
     let keys = Keys::new(&p, true)?;
     for pkg in &manifest.packages {
         let file = p.directory.join(&pkg.file);
-        if sha(&file)? != pkg.sha256 {
+        if sha_len(&file, MAX_RPM)? != (pkg.sha256.clone(), pkg.bytes) {
             return Err("retained RPM bytes changed".into());
         }
         keys.verify(&file)?;
-        installed(&root, &pkg)?;
+        installed(&root, pkg)?;
         for source in &pkg.sources {
-            if sha(&p.directory.join(&source.file))? != source.sha256 {
+            if sha_len(&p.directory.join(&source.file), MAX_RPM)?
+                != (source.sha256.clone(), source.bytes)
+            {
                 return Err("source provenance bytes changed".into());
             }
         }
     }
     let public = p.directory.join("mios-release.asc");
-    copy_unique(&p.public_key, &public)?;
+    copy_unique(
+        &p.public_key,
+        &public,
+        Some(manifest.public_key_sha256.as_str()),
+    )?;
     json(
         &p.directory.join("trusted-keys.json"),
-        &serde_json::json!({"schema":1,"keys":[{"file":"mios-release.asc","sha256":sha(&public)?,"fingerprint":p.fingerprint}]}),
+        &serde_json::json!({"schema":1,"keys":[{"file":"mios-release.asc","sha256":sha_len(&public, MAX_KEY)?.0,"fingerprint":p.fingerprint}]}),
     )?;
     let mut c = command(
         "createrepo_c",
@@ -663,7 +1040,11 @@ pub fn run(
     keys.detach(&p.directory.join("packages/repodata/repomd.xml"))?;
     keys.detach(&path)?;
     let installed_dir = p.directory.strip_prefix(&root).map_err(|e| e.to_string())?;
-    let repo=format!("[mios-local-fleet-custom]\nname=MiOS local fleet exact custom RPMs\nbaseurl=file:///{}/packages\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=file:///{}/mios-release.asc\nincludepkgs={}\n",installed_dir.display(),installed_dir.display(),p.packages.iter().cloned().collect::<Vec<_>>().join(" "));
+    let repo = format!(
+        "[mios-local-fleet-custom]\nname=MiOS local fleet exact custom RPMs\nbaseurl=file:///{dir}/packages\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=file:///{dir}/mios-release.asc\nincludepkgs={pkgs}\n",
+        dir = installed_dir.display(),
+        pkgs = p.packages.iter().cloned().collect::<Vec<_>>().join(" ")
+    );
     write(&p.directory.join("mios-custom.repo"), repo.as_bytes())?;
     Ok(format!(
         "sealed {} signed custom RPM(s), source {}, key {}\n",
@@ -676,20 +1057,41 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FPR: &str = "F107B048D5ACE8EFBB62D751EA55C2EF48D9DE82";
+    /// Verbatim RPM 6.1 (Fedora 45) `rpmkeys --checksig --verbose` outputs.
+    const RPM6_OK: &str = "/w/hyprland-0.0.1-1.fixture.noarch.rpm:\n    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: f107b048d5ace8efbb62d751ea55c2ef48d9de82: OK\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n";
+    const RPM6_NOKEY: &str = "/w/x.rpm:\n    Header OpenPGP DSA signature: NOTFOUND\n    Header OpenPGP V4 RSA/SHA256 signature, key ID ea55c2ef48d9de82: NOKEY\n    Header OpenPGP signature: NOTFOUND\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n    Legacy OpenPGP DSA signature: NOTFOUND\n    Legacy OpenPGP RSA signature: NOTFOUND\n";
+    const RPM6_UNSIGNED: &str = "/w/x.rpm:\n    Header OpenPGP DSA signature: NOTFOUND\n    Header OpenPGP RSA signature: NOTFOUND\n    Header OpenPGP signature: NOTFOUND\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n    Legacy OpenPGP DSA signature: NOTFOUND\n    Legacy OpenPGP RSA signature: NOTFOUND\n";
+
     #[test]
     fn unsigned_and_unknown_key_are_not_signatures() {
+        assert!(checked_signature(RPM6_OK, FPR).is_ok());
         for value in [
-            "digests OK",
-            "Header SHA256 digest: OK",
-            "Header V4 RSA/SHA256 Signature, key ID abcd: NOKEY",
-            "Header V4 RSA/SHA256 Signature, key ID abcd: BAD",
+            RPM6_NOKEY,
+            RPM6_UNSIGNED,
+            "",
+            "x.rpm:\n    digests OK\n",
+            "x.rpm:\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n",
+            "x.rpm:\n    Header V4 RSA/SHA256 Signature, key ID abcd: BAD\n",
         ] {
-            assert!(checked_signature(value).is_err());
+            assert!(checked_signature(value, FPR).is_err(), "{value}");
         }
-        assert!(checked_signature(
-            "Header V4 RSA/SHA256 Signature, key ID abcd: OK\nHeader SHA256 digest: OK"
-        )
-        .is_ok());
+        // A good signature by another key, or a weaker digest, is not the release key's.
+        let other = RPM6_OK.replace("f107b048", "0107b048");
+        assert!(checked_signature(&other, FPR).is_err());
+        let sha1 = RPM6_OK.replace("RSA/SHA256", "RSA/SHA1");
+        assert!(checked_signature(&sha1, FPR).is_err());
+        // The payload digest is required too.
+        let partial = RPM6_OK.replace("    Payload SHA256 digest: OK\n", "");
+        assert!(checked_signature(&partial, FPR).is_err());
+        // The path line is not a result line, even when it carries signature text.
+        let path = "/w/Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: f107b048d5ace8efbb62d751ea55c2ef48d9de82: OK\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n";
+        assert!(checked_signature(path, FPR).is_err());
+        // RPM 4 reports the key ID instead of the fingerprint.
+        let rpm4 = "x.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 48d9de82: OK\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n";
+        assert!(checked_signature(rpm4, FPR).is_ok());
+        assert!(checked_signature(RPM6_OK, "short").is_err());
     }
     #[test]
     fn only_one_public_primary_identity_is_accepted() {
@@ -701,7 +1103,12 @@ mod tests {
             vec!["ABCD"]
         );
         assert!(primary_fingerprints("sec:::::::::\nfpr:::::::::ABCD:").is_err());
+        assert!(primary_fingerprints("pub:::::::::\nssb:::::::::").is_err());
         assert!(primary_fingerprints("pub:::::::::").is_err());
+        assert_eq!(
+            secret_primaries("sec:::::::::\nfpr:::::::::ABCD:\nssb:::::::::\nfpr:::::::::SUB:"),
+            vec!["ABCD"]
+        );
     }
     #[test]
     fn paths_and_package_scope_fail_closed() {
@@ -714,9 +1121,187 @@ mod tests {
             p.packages,
             BTreeSet::from(["hyprland".into(), "mios-tuigreet".into()])
         );
-        let mut bad = d;
+        assert_eq!(p.directory, Path::new("/usr/share/mios/artifacts/rpm"));
+        assert_eq!(p.secret, Path::new("/run/secrets/mios_rpm_signing_key"));
+        let mut bad = d.clone();
         bad["build"]["rpm_artifacts"]["fingerprint"] = Value::String("short".into());
         assert!(policy(Path::new("/"), &bad).is_err());
+        let mut bad = d.clone();
+        bad["build"]["rpm_artifacts"]["secret_name"] = Value::String("../key".into());
+        assert!(policy(Path::new("/"), &bad).is_err());
+        let mut bad = d;
+        bad["build"]["rpm_artifacts"]["directory"] = Value::String("/usr/../tmp".into());
+        assert!(policy(Path::new("/"), &bad).is_err());
+    }
+    #[test]
+    fn artifact_paths_are_single_components_in_their_directory() {
+        assert!(artifact_path(
+            "sources/hyprland-0.57.2-1.fc45.src.rpm",
+            "sources",
+            ".src.rpm"
+        ));
+        assert!(artifact_path(
+            "packages/q-0.2.1^git1-5.fc45.x86_64.rpm",
+            "packages",
+            ".rpm"
+        ));
+        for bad in [
+            "sources/../hyprland.src.rpm",
+            "sources/a/b.src.rpm",
+            "/sources/a.src.rpm",
+            "sources/.src.rpm",
+            "sources/.hidden.src.rpm",
+            "sources/a.rpm",
+            "sourcesx/a.src.rpm",
+            "packages/a.src.rpm",
+            "sources/a b.src.rpm",
+            "sources/a\\b.src.rpm",
+            "sources/",
+            "",
+        ] {
+            assert!(!artifact_path(bad, "sources", ".src.rpm"), "{bad}");
+        }
+        assert!(sha256_text(&"a".repeat(64)));
+        for bad in [
+            "A".repeat(64),
+            "a".repeat(63),
+            "a".repeat(65),
+            "g".repeat(64),
+        ] {
+            assert!(!sha256_text(&bad));
+        }
+    }
+
+    struct ManifestFixture {
+        _dir: tempfile::TempDir,
+        policy: Policy,
+        manifest: Manifest,
+    }
+    fn manifest_fixture() -> ManifestFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("release.asc");
+        fs::write(&key, "public key bytes").unwrap();
+        let policy = Policy {
+            directory: dir.path().join("rpm"),
+            public_key: key.clone(),
+            fingerprint: FPR.into(),
+            secret: dir.path().join("secret"),
+            packages: BTreeSet::from(["hyprland".into(), "mios-tuigreet".into()]),
+        };
+        let source = FileRecord {
+            file: "sources/hyprland-0.1-1.src.rpm".into(),
+            sha256: "1".repeat(64),
+            bytes: 10,
+        };
+        let manifest = Manifest {
+            schema: 1,
+            release_commit: "c".repeat(40),
+            signing_fingerprint: FPR.into(),
+            public_key_sha256: sha_len(&key, MAX_KEY).unwrap().0,
+            packages: vec![Package {
+                name: "hyprland".into(),
+                arch: "x86_64".into(),
+                evr: "0:0.1-1".into(),
+                nevra: "hyprland-0:0.1-1.x86_64".into(),
+                file: "packages/hyprland-0.1-1.x86_64.rpm".into(),
+                sha256: "2".repeat(64),
+                bytes: 20,
+                unsigned_sha256: "3".repeat(64),
+                producer: "hyprland".into(),
+                sources: vec![source],
+            }],
+        };
+        ManifestFixture {
+            _dir: dir,
+            policy,
+            manifest,
+        }
+    }
+    #[test]
+    fn manifest_validation_normalizes_sources_and_digests() {
+        let f = manifest_fixture();
+        let revision = "c".repeat(40);
+        validate_manifest(&f.manifest, &f.policy, &revision).unwrap();
+        let mutations: Vec<Box<dyn Fn(&mut Manifest)>> = vec![
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].sources[0].file = "sources/../../etc/x.src.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].sources[0].file = "packages/hyprland-0.1-1.src.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].sources[0].file = "/sources/hyprland-0.1-1.src.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].sources[0].file = "sources/nested/h.src.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].sources[0].file = "sources/hyprland.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| m.packages[0].sources[0].sha256 = "1".repeat(63)),
+            Box::new(|m: &mut Manifest| m.packages[0].sources[0].sha256 = "A".repeat(64)),
+            Box::new(|m: &mut Manifest| m.packages[0].sources[0].bytes = 0),
+            Box::new(|m: &mut Manifest| m.packages[0].sources.clear()),
+            Box::new(|m: &mut Manifest| {
+                let again = m.packages[0].sources[0].clone();
+                m.packages[0].sources.push(again)
+            }),
+            Box::new(|m: &mut Manifest| m.packages[0].sha256 = "G".repeat(64)),
+            Box::new(|m: &mut Manifest| m.packages[0].unsigned_sha256 = "z".repeat(64)),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].unsigned_sha256 = m.packages[0].sha256.clone()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].file = "packages/../hyprland-0.1-1.x86_64.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].file = "sources/hyprland-0.1-1.x86_64.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| {
+                m.packages[0].file = "packages/hyprland-0.1-1.src.rpm".into()
+            }),
+            Box::new(|m: &mut Manifest| m.packages[0].nevra = "hyprland-0:0.2-1.x86_64".into()),
+            Box::new(|m: &mut Manifest| m.packages[0].arch = "src".into()),
+            Box::new(|m: &mut Manifest| m.packages[0].name = "other".into()),
+            Box::new(|m: &mut Manifest| m.packages[0].producer = "bad producer".into()),
+            Box::new(|m: &mut Manifest| m.packages[0].bytes = 0),
+            Box::new(|m: &mut Manifest| {
+                let again = m.packages[0].clone();
+                m.packages.push(again)
+            }),
+            Box::new(|m: &mut Manifest| {
+                // A second package may not reuse a source name with other bytes.
+                let mut other = m.packages[0].clone();
+                other.name = "mios-tuigreet".into();
+                other.nevra = "mios-tuigreet-0:0.1-1.x86_64".into();
+                other.file = "packages/mios-tuigreet-0.1-1.x86_64.rpm".into();
+                other.sources[0].sha256 = "4".repeat(64);
+                m.packages.push(other)
+            }),
+            Box::new(|m: &mut Manifest| m.release_commit = "d".repeat(40)),
+            Box::new(|m: &mut Manifest| m.signing_fingerprint = FPR.to_lowercase()),
+            Box::new(|m: &mut Manifest| m.public_key_sha256 = "0".repeat(64)),
+            Box::new(|m: &mut Manifest| m.schema = 2),
+        ];
+        for (index, mutate) in mutations.iter().enumerate() {
+            let mut m = manifest_fixture().manifest;
+            m.public_key_sha256 = f.manifest.public_key_sha256.clone();
+            mutate(&mut m);
+            assert!(
+                validate_manifest(&m, &f.policy, &revision).is_err(),
+                "mutation {index} was accepted"
+            );
+        }
+        // Unknown fields fail closed at parse time.
+        let mut value = serde_json::to_value(&f.manifest).unwrap();
+        value["packages"][0]["sources"][0]["path"] = serde_json::json!("../x");
+        assert!(serde_json::from_value::<Manifest>(value).is_err());
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
     #[test]
     fn existing_artifact_and_symlink_are_preserved() {
@@ -725,13 +1310,98 @@ mod tests {
         let destination = tmp.path().join("target");
         fs::write(&source, b"new").unwrap();
         fs::write(&destination, b"old").unwrap();
-        assert!(copy_unique(&source, &destination).is_err());
+        assert!(copy_unique(&source, &destination, None).is_err());
         assert_eq!(fs::read(&destination).unwrap(), b"old");
         #[cfg(unix)]
         {
             let link = tmp.path().join("link");
             std::os::unix::fs::symlink(&source, &link).unwrap();
             assert!(sha(&link).is_err());
+            assert!(copy_unique(&link, &tmp.path().join("copy"), None).is_err());
+            assert!(!tmp.path().join("copy").exists());
+            let hard = tmp.path().join("hard");
+            fs::hard_link(&source, &hard).unwrap();
+            assert!(sha(&source).is_err());
+            fs::remove_file(hard).unwrap();
+            mode(&source, 0o666);
+            assert!(sha(&source).is_err());
         }
+    }
+    #[test]
+    fn copies_stream_exact_bytes_and_refuse_swapped_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("big.rpm");
+        let data = (0..(3 * BUFFER + 17))
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        fs::write(&source, &data).unwrap();
+        let expected = format!("{:x}", Sha256::digest(&data));
+        let destination = tmp.path().join("out/packages/big.rpm");
+        // A digest other than the verified one never publishes the file.
+        assert!(copy_unique(&source, &destination, Some("0".repeat(64).as_str())).is_err());
+        assert!(!destination.exists());
+        let record = copy_unique(&source, &destination, Some(expected.as_str())).unwrap();
+        assert_eq!(record.sha256, expected);
+        assert_eq!(record.bytes, data.len() as u64);
+        assert_eq!(record.file, "big.rpm");
+        assert_eq!(fs::read(&destination).unwrap(), data);
+        // Re-retaining identical bytes is idempotent.
+        assert_eq!(
+            copy_unique(&source, &destination, Some(expected.as_str())).unwrap(),
+            record
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&destination).unwrap().mode() & 0o777, 0o644);
+            assert_eq!(
+                fs::metadata(tmp.path().join("out/packages"))
+                    .unwrap()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+        }
+        assert_eq!(read_bounded(&source, data.len() as u64).unwrap(), data);
+        assert!(read_bounded(&source, data.len() as u64 - 1).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn artifact_directories_reject_links_and_shared_ancestors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(mkdir(&link.join("rpm")).is_err());
+        assert!(!real.join("rpm").exists());
+        assert!(mkdir(Path::new("relative/rpm")).is_err());
+        let shared = tmp.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        mode(&shared, 0o777);
+        assert!(mkdir(&shared.join("rpm")).is_err());
+        assert!(!shared.join("rpm").exists());
+        mode(&shared, 0o775);
+        assert!(mkdir(&shared.join("rpm")).is_err());
+        mode(&shared, 0o755);
+        mkdir(&shared.join("rpm/packages")).unwrap();
+        // A later write below a directory that became shared is refused too.
+        mode(&shared.join("rpm"), 0o757);
+        assert!(write(&shared.join("rpm/packages/x.json"), b"{}").is_err());
+        mode(&shared.join("rpm"), 0o755);
+        write(&shared.join("rpm/packages/x.json"), b"{}").unwrap();
+    }
+    #[test]
+    fn duplicate_inputs_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a.rpm");
+        fs::write(&a, b"a").unwrap();
+        fs::create_dir(tmp.path().join("other")).unwrap();
+        let b = tmp.path().join("other/a.rpm");
+        fs::write(&b, b"b").unwrap();
+        assert!(unique_inputs(std::slice::from_ref(&a), "RPM").is_ok());
+        assert!(unique_inputs(&[a.clone(), a.clone()], "RPM").is_err());
+        // The same basename from two places would collide in the retained tree.
+        assert!(unique_inputs(&[a, b], "RPM").is_err());
     }
 }

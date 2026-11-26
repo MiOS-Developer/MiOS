@@ -15,8 +15,14 @@ pub mod images {
     /// mios-build-driver share. D0: its value is the operator's own credential.
     pub const PASSWORD_SECRET_ID: &str = "mios_user_password_hash";
     pub const PASSWORD_SECRET_ENV: &str = "MIOS_USER_PASSWORD_HASH";
+    /// The Containerfile's RPM signing build secret and the variable that names its
+    /// private builder file. The plan carries only the marker; the executor
+    /// validates the file and substitutes its canonical path.
+    pub const RPM_SIGNING_SECRET_ID: &str = "mios_rpm_signing_key";
     pub const RPM_SIGNING_FILE_ENV: &str = "MIOS_RPM_SIGNING_KEY_FILE";
-    pub const RPM_SIGNING_FILE_MARKER: &str = "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE}";
+    pub const RPM_SIGNING_FILE_MARKER: &str =
+        "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE}";
+    const RPM_SIGNING_FILE_MAX: u64 = 256 * 1024;
 
     #[derive(Debug, Serialize)]
     pub struct ImageCommand {
@@ -112,7 +118,7 @@ pub mod images {
             let containerfile = std::fs::read_to_string(&resolved)
                 .map_err(|e| format!("containerfile {file}: {e}"))?;
             let mounts_password = containerfile.contains(&format!("id={PASSWORD_SECRET_ID}"));
-            let mounts_rpm_key = containerfile.contains("id=mios_rpm_signing_key");
+            let mounts_rpm_key = mounts_secret(&containerfile, RPM_SIGNING_SECRET_ID);
             let tag_key = target
                 .get("tag_key")
                 .and_then(toml::Value::as_str)
@@ -229,20 +235,125 @@ pub mod images {
         Ok(plan)
     }
 
-    /// Resolve a private file mount only at execution. The plan contains no key
-    /// value or operator path, and the private file must never be build context.
-    pub fn execution_args(command: &ImageCommand, signing_file: Option<&Path>) -> Result<Vec<String>, String> {
-        if !command.args.iter().any(|a| a == RPM_SIGNING_FILE_MARKER) { return Ok(command.args.clone()); }
-        let file = signing_file.ok_or("set MIOS_RPM_SIGNING_KEY_FILE to the protected MiOS-DEV release key file")?;
-        if !file.is_absolute() { return Err("RPM signing file must be an absolute builder path".into()); }
-        let metadata = std::fs::symlink_metadata(file).map_err(|_| "RPM signing file is unavailable")?;
-        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 256 * 1024 { return Err("RPM signing file is not a bounded regular file".into()); }
-        #[cfg(unix)] { use std::os::unix::fs::MetadataExt; if metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 { return Err("RPM signing file must be private and unlinked".into()); } }
-        let file = file.canonicalize().map_err(|_| "RPM signing file cannot be resolved")?;
-        if file.starts_with(&command.root) { return Err("RPM signing key must stay outside the source context".into()); }
-        let path = file.to_str().ok_or("RPM signing file path is not UTF-8")?;
-        if path.contains(',') || path.chars().any(char::is_control) { return Err("RPM signing file path cannot be encoded as a secret mount".into()); }
-        Ok(command.args.iter().map(|arg| if arg == RPM_SIGNING_FILE_MARKER { format!("id=mios_rpm_signing_key,src={path}") } else { arg.clone() }).collect())
+    /// True when a Containerfile names exactly this build secret id, so a longer
+    /// id that merely shares the prefix never requests the mount.
+    fn mounts_secret(containerfile: &str, id: &str) -> bool {
+        let needle = format!("id={id}");
+        containerfile.match_indices(&needle).any(|(at, _)| {
+            let before = containerfile[..at].chars().next_back();
+            let after = containerfile[at + needle.len()..].chars().next();
+            before.is_none_or(|c| c == ',' || c.is_whitespace())
+                && after.is_none_or(|c| c == ',' || c == '\\' || c.is_whitespace())
+        })
+    }
+
+    /// Resolve the RPM signing file mount only at execution. The plan carries the
+    /// marker, never a key value or an operator path. The file must be a private,
+    /// unlinked, bounded regular file owned by root or the executing account,
+    /// reached only through directories no other account can rewrite, and never
+    /// inside the build context. Commands without the marker pass through.
+    pub fn execution_args(
+        command: &ImageCommand,
+        signing_file: Option<&Path>,
+    ) -> Result<Vec<String>, String> {
+        if !command.args.iter().any(|a| a == RPM_SIGNING_FILE_MARKER) {
+            return Ok(command.args.clone());
+        }
+        let file = signing_file
+            .filter(|f| !f.as_os_str().is_empty())
+            .ok_or("set MIOS_RPM_SIGNING_KEY_FILE to the protected MiOS-DEV release key file")?;
+        let path = private_signing_file(file, &command.root)?;
+        Ok(command
+            .args
+            .iter()
+            .map(|arg| {
+                if arg == RPM_SIGNING_FILE_MARKER {
+                    format!("id={RPM_SIGNING_SECRET_ID},src={path}")
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect())
+    }
+
+    #[cfg(unix)]
+    fn private_signing_file(file: &Path, context: &Path) -> Result<String, String> {
+        use std::os::unix::fs::MetadataExt;
+        if !file.is_absolute() {
+            return Err("RPM signing file must be an absolute builder path".into());
+        }
+        let metadata =
+            std::fs::symlink_metadata(file).map_err(|_| "RPM signing file is unavailable")?;
+        if !metadata.file_type().is_file()
+            || metadata.len() == 0
+            || metadata.len() > RPM_SIGNING_FILE_MAX
+        {
+            return Err("RPM signing file is not a bounded regular file".into());
+        }
+        if metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 {
+            return Err("RPM signing file must be private and unlinked".into());
+        }
+        let account = effective_uid()?;
+        if metadata.uid() != 0 && metadata.uid() != account {
+            return Err("RPM signing file must belong to root or the build account".into());
+        }
+        let resolved = file
+            .canonicalize()
+            .map_err(|_| "RPM signing file cannot be resolved")?;
+        let context = context
+            .canonicalize()
+            .map_err(|_| "source context cannot be resolved")?;
+        if resolved.starts_with(&context) {
+            return Err("RPM signing key must stay outside the source context".into());
+        }
+        let current =
+            std::fs::metadata(&resolved).map_err(|_| "RPM signing file is unavailable")?;
+        if current.dev() != metadata.dev() || current.ino() != metadata.ino() {
+            return Err("RPM signing file changed while it was validated".into());
+        }
+        for directory in resolved.ancestors().skip(1) {
+            let m = std::fs::symlink_metadata(directory)
+                .map_err(|_| "RPM signing file directory is unavailable")?;
+            let shared = m.mode() & 0o022 != 0;
+            let sticky_root = m.mode() & 0o1000 != 0 && m.uid() == 0;
+            if !m.file_type().is_dir()
+                || (m.uid() != 0 && m.uid() != account)
+                || (shared && !sticky_root)
+            {
+                return Err(format!(
+                    "RPM signing file directory {} must be changeable only by root or the build account",
+                    directory.display()
+                ));
+            }
+        }
+        let path = resolved
+            .to_str()
+            .ok_or("RPM signing file path is not UTF-8")?;
+        if path.contains(',') || path.chars().any(char::is_control) {
+            return Err("RPM signing file path cannot be encoded as a secret mount".into());
+        }
+        Ok(path.to_owned())
+    }
+
+    #[cfg(not(unix))]
+    fn private_signing_file(_file: &Path, _context: &Path) -> Result<String, String> {
+        Err("RPM signing files are validated only on the Linux builder".into())
+    }
+
+    /// The effective uid from /proc/self/status (`Uid: real effective saved fs`).
+    /// Unavailable identity fails closed.
+    #[cfg(unix)]
+    fn effective_uid() -> Result<u32, String> {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Uid:"))
+                    .and_then(|ids| ids.split_whitespace().nth(1))
+                    .and_then(|id| id.parse().ok())
+            })
+            .ok_or_else(|| "cannot determine the build account".to_string())
     }
 
     pub fn execute_images(
@@ -387,6 +498,196 @@ pub mod images {
             assert!(image_plan(dir.path(), &config, "all")
                 .unwrap_err()
                 .contains("inside"));
+        }
+
+        const SIGNING_CONTAINERFILE: &str = "FROM scratch\nRUN --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \\\n    true\n";
+        const KEY_TEXT: &str = "fixture private key bytes that must never reach a plan";
+
+        #[cfg(unix)]
+        fn private_key(dir: &Path, name: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            std::fs::write(&path, KEY_TEXT).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        }
+
+        fn signing_plan() -> (tempfile::TempDir, Vec<ImageCommand>) {
+            let (dir, config) = fixture();
+            std::fs::write(dir.path().join("Containerfile"), SIGNING_CONTAINERFILE).unwrap();
+            let plan = image_plan(dir.path(), &config, "all").unwrap();
+            (dir, plan)
+        }
+
+        #[test]
+        fn only_the_build_command_carries_the_signing_marker() {
+            let (_dir, plan) = signing_plan();
+            let at = plan[0]
+                .args
+                .iter()
+                .position(|a| a == RPM_SIGNING_FILE_MARKER)
+                .unwrap();
+            assert_eq!(plan[0].args[at - 1], "--secret");
+            assert!(at < plan[0].args.iter().position(|a| a == "-f").unwrap());
+            assert_eq!(
+                plan[0]
+                    .args
+                    .iter()
+                    .filter(|a| a.contains(RPM_SIGNING_SECRET_ID))
+                    .count(),
+                1
+            );
+            // The runtime and artifact checks run the built image: no mount, no key.
+            for command in &plan[1..] {
+                assert!(!command
+                    .args
+                    .iter()
+                    .any(|a| a.contains(RPM_SIGNING_SECRET_ID)));
+                assert_eq!(execution_args(command, None).unwrap(), command.args);
+            }
+            // Neither the planned password variable nor any key material appears.
+            assert!(plan.iter().all(|c| c.credential_env.is_none()));
+        }
+
+        #[test]
+        fn a_longer_secret_id_does_not_request_the_signing_mount() {
+            let (dir, config) = fixture();
+            std::fs::write(
+                dir.path().join("Containerfile"),
+                "FROM scratch\nRUN --mount=type=secret,id=mios_rpm_signing_key_extra true\n",
+            )
+            .unwrap();
+            let plan = image_plan(dir.path(), &config, "all").unwrap();
+            assert!(!plan[0].args.iter().any(|a| a == RPM_SIGNING_FILE_MARKER));
+            assert!(mounts_secret(SIGNING_CONTAINERFILE, RPM_SIGNING_SECRET_ID));
+            assert!(!mounts_secret(
+                "id=xmios_rpm_signing_key",
+                RPM_SIGNING_SECRET_ID
+            ));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_private_outside_key_resolves_only_at_execution() {
+            let (dir, plan) = signing_plan();
+            let keys = tempfile::tempdir().unwrap();
+            let key = private_key(keys.path(), "release.key");
+            let resolved = key.canonicalize().unwrap();
+            let json = serde_json::to_string(&plan).unwrap();
+            assert!(!json.contains(KEY_TEXT));
+            assert!(!json.contains(resolved.to_str().unwrap()));
+            assert!(json.contains("${MIOS_RPM_SIGNING_KEY_FILE}"));
+            let args = execution_args(&plan[0], Some(&key)).unwrap();
+            let mount = format!("id=mios_rpm_signing_key,src={}", resolved.display());
+            assert_eq!(args.iter().filter(|a| **a == mount).count(), 1);
+            assert!(!args.iter().any(|a| a == RPM_SIGNING_FILE_MARKER));
+            assert!(!args.iter().any(|a| a.contains(KEY_TEXT)));
+            // Everything except the marker is unchanged and in place.
+            assert_eq!(args.len(), plan[0].args.len());
+            for (planned, executed) in plan[0].args.iter().zip(&args) {
+                assert!(planned == executed || planned == RPM_SIGNING_FILE_MARKER);
+            }
+            drop(dir);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn missing_relative_and_unresolvable_keys_are_refused() {
+            let (_dir, plan) = signing_plan();
+            assert!(execution_args(&plan[0], None)
+                .unwrap_err()
+                .contains(RPM_SIGNING_FILE_ENV));
+            assert!(execution_args(&plan[0], Some(Path::new(""))).is_err());
+            assert!(execution_args(&plan[0], Some(Path::new("release.key")))
+                .unwrap_err()
+                .contains("absolute"));
+            let keys = tempfile::tempdir().unwrap();
+            assert!(execution_args(&plan[0], Some(&keys.path().join("absent"))).is_err());
+            let empty = keys.path().join("empty");
+            std::fs::write(&empty, "").unwrap();
+            assert!(execution_args(&plan[0], Some(&empty)).is_err());
+            let large = private_key(keys.path(), "large.key");
+            std::fs::write(&large, vec![b'k'; 256 * 1024 + 1]).unwrap();
+            assert!(execution_args(&plan[0], Some(&large))
+                .unwrap_err()
+                .contains("bounded"));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn linked_keys_are_refused() {
+            let (_dir, plan) = signing_plan();
+            let keys = tempfile::tempdir().unwrap();
+            let key = private_key(keys.path(), "release.key");
+            let symlink = keys.path().join("symlinked.key");
+            std::os::unix::fs::symlink(&key, &symlink).unwrap();
+            assert!(execution_args(&plan[0], Some(&symlink)).is_err());
+            let hardlink = keys.path().join("hardlinked.key");
+            std::fs::hard_link(&key, &hardlink).unwrap();
+            assert!(execution_args(&plan[0], Some(&key))
+                .unwrap_err()
+                .contains("unlinked"));
+            assert!(execution_args(&plan[0], Some(&hardlink)).is_err());
+            std::fs::remove_file(hardlink).unwrap();
+            assert!(execution_args(&plan[0], Some(&key)).is_ok());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn readable_keys_and_shared_directories_are_refused() {
+            use std::os::unix::fs::PermissionsExt;
+            let (_dir, plan) = signing_plan();
+            let keys = tempfile::tempdir().unwrap();
+            let key = private_key(keys.path(), "release.key");
+            for mode in [0o644, 0o640, 0o604, 0o620] {
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+                assert!(execution_args(&plan[0], Some(&key))
+                    .unwrap_err()
+                    .contains("private"));
+            }
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(execution_args(&plan[0], Some(&key)).is_ok());
+            // A directory another account can rewrite could swap the file after validation.
+            std::fs::set_permissions(keys.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert!(execution_args(&plan[0], Some(&key))
+                .unwrap_err()
+                .contains("directory"));
+            std::fs::set_permissions(keys.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+            assert!(execution_args(&plan[0], Some(&key)).is_err());
+            std::fs::set_permissions(keys.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(execution_args(&plan[0], Some(&key)).is_ok());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn keys_inside_the_build_context_are_refused() {
+            let (dir, plan) = signing_plan();
+            let inside = private_key(dir.path(), "release.key");
+            assert!(execution_args(&plan[0], Some(&inside))
+                .unwrap_err()
+                .contains("outside"));
+            // A path that only appears to be outside still resolves into the context.
+            let nested = dir.path().join("keys");
+            std::fs::create_dir(&nested).unwrap();
+            let nested_key = private_key(&nested, "nested.key");
+            let outside = tempfile::tempdir().unwrap();
+            let alias = outside.path().join("alias");
+            std::os::unix::fs::symlink(nested, &alias).unwrap();
+            assert!(execution_args(&plan[0], Some(&alias.join("nested.key")))
+                .unwrap_err()
+                .contains("outside"));
+            assert!(execution_args(&plan[0], Some(&nested_key)).is_err());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn key_paths_that_cannot_be_encoded_as_a_mount_are_refused() {
+            let (_dir, plan) = signing_plan();
+            let keys = tempfile::tempdir().unwrap();
+            let key = private_key(keys.path(), "release,src=other.key");
+            assert!(execution_args(&plan[0], Some(&key))
+                .unwrap_err()
+                .contains("encoded"));
         }
     }
 }
