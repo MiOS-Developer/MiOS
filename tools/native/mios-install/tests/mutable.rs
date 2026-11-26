@@ -1042,3 +1042,40 @@ fn shallow_release_on_connected_history_keeps_host_unshallow() {
     f.rollback(0);
     assert_eq!(f.inv()["git"], before["git"]);
 }
+#[test]
+fn tilde_caret_versions_and_checkpointed_wal_are_accepted() {
+    for evr in ["0:0.9~rc2-9.fc45", "0:9.18.51^git20261102.973d8646-1.fc45"] {
+        assert!(rpm::nevra(&json!({"name":"avahi","evr":evr,"arch":"x86_64"})).is_ok());
+    }
+    for bad in ["*", "a b", "a;b", "a/b", "-x", "$(x)", "a?"] {
+        assert!(rpm::nevra(&json!({"name":bad,"evr":"0:1-1","arch":"x86_64"})).is_err());
+    }
+    let f = Fixture::new();
+    write(
+        &f.base.join("snapshot"),
+        "rootfs/usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
+        "",
+    );
+    assert_eq!(rpm_fixture(&f, false)["ready"], true);
+    write(
+        &f.base.join("snapshot"),
+        "rootfs/usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
+        "uncheckpointed frames",
+    );
+    f.call(
+        &[
+            "rpm-plan",
+            "--artifact",
+            f.artifact.to_str().unwrap(),
+            "--inventory",
+            f.base.join("inventory.json").to_str().unwrap(),
+            "--workspace",
+            f.base.join("rpm-work").to_str().unwrap(),
+            "--repos",
+            f.base.join("repos").to_str().unwrap(),
+            "--snapshot",
+            f.base.join("snapshot").to_str().unwrap(),
+        ],
+        2,
+    );
+}
