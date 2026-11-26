@@ -153,6 +153,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build /tmp/build/automation/build.sh; \
+    /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
     /usr/bin/miosd harden --refresh-trust; \
     git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
     if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \

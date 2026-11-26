@@ -1,5 +1,6 @@
 // AI-hint: mios-gen library: the names-registry generator (check 30) and the bootstrap mirror, shared with generate-names-registry and the mios-gen CLI.
 pub mod bootstrap_sync;
+pub mod source_stage;
 
 // Names registry: referenced_names.txt and names.generated.txt from the SSOT and the tracked consumers.
 pub mod names_registry {
