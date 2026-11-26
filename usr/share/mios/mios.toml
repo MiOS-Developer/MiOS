@@ -12521,6 +12521,8 @@ auto_attach = true
 state_directory = "/run/mios-console-sessions"
 
 [terminal.sessions]
+# Native shared selector entry; hosts may install a compatible session runtime separately.
+program = "/usr/bin/miosd"
 selector         = true        # false = attach [keybindings].terminal_session directly (previous behaviour)
 new_session_name = "tmux-os"   # bare sessions: tmux-os, tmux-os-2, tmux-os-3, ...
 node_os          = ["linux"]   # tailnet peers with these OS values are queried as MiOS nodes
@@ -12535,7 +12537,7 @@ hidden_session_prefixes = ["mios-float-"]
 # The login selector exposes the complete native registry and fresh execution sessions.
 [terminal.sessions.menu]
 tabs = ["Apps", "Systems", "All"]
-title = "MiOS systems and global apps"
+title = "MiOS Session Selector"
 apps_title = "Global apps"
 systems_title = "Systems and sessions"
 inventory_program = "mios-gen"
@@ -12563,7 +12565,7 @@ worker = "/usr/bin/miosd"
 pam_service = "mios-remote-login"
 greeter_pam_service = "mios-remote-greeter"
 pam_environment = "/usr/share/mios/pam/remote-login.conf"
-session_command = ["/usr/bin/miosd", "desktop", "--root", "/"]
+session_command = ["/usr/bin/miosd", "sessions", "--root", "/"]
 command_timeout_ms = 2000
 startup_timeout_ms = 10000
 auth_timeout_seconds = 300
@@ -20530,7 +20532,7 @@ scope = ["tests/**", "tools/test_*.py"]
 # Sections a renderer or a direct TOML reader owns; never exported as variables.
 # ci/tests: the suite registry reader parses the TOML itself. units: mios-unit-gen
 # renders unit files from mios.toml and never reads globals.
-excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "btop", "theme", "install_phases", "messages", "ci", "tests", "units", "generation", "mons"]
+excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "btop", "theme", "install_phases", "messages", "ci", "tests", "units", "generation", "mons", "env"]
 # Sections whose canonical names are suppressed, except the emit_keep names below.
 # Their legacy aliases still emit.
 mostly_dead_sections = ["ai", "image", "bootstrap", "profile", "sandbox", "security"]

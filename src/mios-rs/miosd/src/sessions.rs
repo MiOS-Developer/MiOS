@@ -53,6 +53,13 @@ struct Config {
     ssh_user: String,
     ssh_port: i64,
     ssh_timeout: i64,
+    peers: Vec<PeerConfig>,
+    inventory_program: String,
+    tmux_binary: PathBuf,
+    powershell: String,
+    windows_tmux: String,
+    windows_socket: String,
+    remote_term: String,
     palette: [Color; 5],
     /// Session-name prefixes no picker lists (float shells, agent worker parking).
     hidden: Vec<String>,
@@ -63,6 +70,36 @@ struct Config {
     root: PathBuf,
     menu: MenuConfig,
     discovery_timeout_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+struct PeerConfig {
+    node: String,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    identity_file: Option<String>,
+    #[serde(default)]
+    known_hosts_file: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    backend: PeerBackend,
+    #[serde(default)]
+    ssh_user: Option<String>,
+    #[serde(default)]
+    ssh_port: Option<u16>,
+    #[serde(default)]
+    inventory_program: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum PeerBackend {
+    #[default]
+    Native,
+    WindowsInterop,
+    NativeWindows,
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -77,7 +114,7 @@ struct MenuConfig {
     probe_program: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 enum MenuView {
     All,
     Apps,
@@ -119,14 +156,20 @@ pub struct App {
     mode: String,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Session {
-    name: String,
-    windows: u32,
-    attached: bool,
+    pub name: String,
+    pub windows: u32,
+    pub attached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct Node {
     name: String,
     address: String,
@@ -146,7 +189,7 @@ pub struct NestedSession {
     pub sessions: Vec<Session>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 enum Choice {
     View(MenuView),
     SelectSystem(String),
@@ -157,6 +200,11 @@ enum Choice {
     Notice(String),
     Attach {
         node: usize,
+        session: String,
+    },
+    AttachSocket {
+        node: usize,
+        socket: String,
         session: String,
     },
     AttachNested {
@@ -286,6 +334,52 @@ fn config(root: &Path) -> Result<Config, String> {
             "terminal.sessions.menu.tabs must contain three nonempty printable labels".into(),
         );
     }
+    let peers: Vec<PeerConfig> = v
+        .get("terminal")
+        .and_then(|t| t.get("sessions"))
+        .and_then(|t| t.get("peers"))
+        .cloned()
+        .map(|value| {
+            value
+                .try_into()
+                .map_err(|e| format!("invalid terminal.sessions.peers: {e}"))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut names = std::collections::HashSet::new();
+    for peer in &peers {
+        if peer.node.is_empty()
+            || peer
+                .node
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+            || !names.insert(peer.label.as_ref().unwrap_or(&peer.node).clone())
+            || peer.ssh_port == Some(0)
+            || peer
+                .label
+                .as_ref()
+                .is_some_and(|label| label.trim().is_empty() || label.chars().any(char::is_control))
+            || peer.ssh_user.as_ref().is_some_and(|user| {
+                user.is_empty() || user.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            })
+            || peer.address.as_ref().is_some_and(|address| {
+                address.is_empty()
+                    || address.starts_with('-')
+                    || !address
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '-' | '_'))
+            })
+            || [&peer.identity_file, &peer.known_hosts_file]
+                .into_iter()
+                .flatten()
+                .any(|path| !Path::new(path).is_absolute() || path.chars().any(char::is_control))
+            || peer.inventory_program.as_ref().is_some_and(|program| {
+                !Path::new(program).is_absolute() || program.chars().any(char::is_control)
+            })
+        {
+            return Err("terminal.sessions.peers needs unique node names, valid identities and absolute inventory programs".into());
+        }
+    }
     Ok(Config {
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
@@ -303,6 +397,13 @@ fn config(root: &Path) -> Result<Config, String> {
         },
         ssh_port: integer(&v, "terminal.sessions.ssh_port")?,
         ssh_timeout: integer(&v, "terminal.sessions.ssh_timeout_s")?,
+        peers,
+        inventory_program: string(&v, "terminal.remote_login.worker")?,
+        tmux_binary: PathBuf::from(string(&v, "keybindings.tmux.desktop.binary")?),
+        powershell: string(&v, "paths.powershell_exe")?,
+        windows_tmux: string(&v, "terminal.windows.executable")?,
+        windows_socket: string(&v, "terminal.windows.socket_name")?,
+        remote_term: string(&v, "theme.tmux.remote_term")?,
         palette: if console {
             // The kernel console has 8/16 colours: RGB would collapse; mios-controls uses the same set.
             [
@@ -343,6 +444,9 @@ fn parse_sessions(out: &str) -> Vec<Session> {
                 name: f.next()?.to_owned(),
                 windows: f.next()?.parse().ok()?,
                 attached: f.next()? != "0",
+                socket: None,
+                target: None,
+                unavailable: None,
             })
         })
         .collect()
@@ -435,14 +539,33 @@ fn local_sessions(c: &Config) -> Result<Vec<Session>, String> {
     )
     .map_err(|e| format!("tmux: {e}"))?;
     // No server yet is an empty list, not an error.
-    Ok(visible_sessions(
-        c,
-        parse_sessions(&String::from_utf8_lossy(&out.stdout)),
-    ))
+    let mut sessions = visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout)));
+    if let Ok(doc) = mios_resolver::resolve_merged(Some(&c.root), false) {
+        sessions.extend(crate::desktop::discover_sessions(
+            &c.root,
+            &doc,
+            LOCAL_DEADLINE,
+        ));
+    }
+    Ok(sessions)
 }
 
-fn ssh_args(c: &Config, address: &str) -> Vec<String> {
-    vec![
+fn peer_config<'a>(c: &'a Config, name: &str, address: &str) -> Option<&'a PeerConfig> {
+    c.peers
+        .iter()
+        .find(|peer| peer.label.as_deref().unwrap_or(&peer.node) == name || peer.node == address)
+}
+
+fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
+    let peer = peer_config(c, name, address);
+    let user = peer
+        .and_then(|p| p.ssh_user.as_deref())
+        .unwrap_or(&c.ssh_user);
+    let port = peer
+        .and_then(|p| p.ssh_port)
+        .map(i64::from)
+        .unwrap_or(c.ssh_port);
+    let mut args = vec![
         "-o".into(),
         "BatchMode=yes".into(),
         "-o".into(),
@@ -452,31 +575,186 @@ fn ssh_args(c: &Config, address: &str) -> Vec<String> {
         "-o".into(),
         format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
         "-p".into(),
-        c.ssh_port.to_string(),
-        format!("{}@{address}", c.ssh_user),
-    ]
+        port.to_string(),
+        "-l".into(),
+        user.into(),
+    ];
+    if let Some(path) = peer.and_then(|p| p.identity_file.as_deref()) {
+        args.extend([
+            "-i".into(),
+            path.into(),
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+        ]);
+    }
+    if let Some(path) = peer.and_then(|p| p.known_hosts_file.as_deref()) {
+        args.extend(["-o".into(), format!("UserKnownHostsFile={path}")]);
+    }
+    args.extend([
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
+        address.into(),
+    ]);
+    args
 }
 
-fn remote_sessions(c: &Config, address: &str, deadline: Instant) -> Result<Vec<Session>, String> {
-    let remote = format!(
-        "TMUX_TMPDIR={} tmux -u -L {} list-sessions -F {} 2>/dev/null; true",
-        shell_quote(&c.socket_root),
-        shell_quote(&c.socket),
-        shell_quote(FORMAT)
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn windows_inventory_command(c: &Config) -> String {
+    let script = format!(
+        "$ErrorActionPreference='Stop'; & {} -L {} list-sessions -F '{}'; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}",
+        powershell_quote(&c.windows_tmux), powershell_quote(&c.windows_socket), FORMAT
     );
+    format!(
+        "{} -NoLogo -NoProfile -NonInteractive -Command {}",
+        shell_quote(&c.powershell),
+        shell_quote(&script)
+    )
+}
+
+fn base64_bytes(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as usize;
+        let b = chunk.get(1).copied().unwrap_or(0) as usize;
+        let d = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[a >> 2] as char);
+        out.push(TABLE[((a & 3) << 4) | (b >> 4)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b & 15) << 2) | (d >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[d & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn native_windows_command(c: &Config, session: Option<&str>) -> String {
+    let action = match session {
+        Some(session) => format!("attach-session -t {}", powershell_quote(session)),
+        None => format!("list-sessions -F {}", powershell_quote(FORMAT)),
+    };
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $exe=(Get-Command {} -CommandType Application -ErrorAction Stop).Source; $item=Get-Item -LiteralPath $exe -Force; if($item.LinkType -eq 'SymbolicLink' -and $item.Target){{$exe=[string]@($item.Target)[0]}}; $env:TERM={}; & $exe -L {} {}; exit $LASTEXITCODE",
+        powershell_quote(&c.windows_tmux), powershell_quote(&c.remote_term), powershell_quote(&c.windows_socket), action
+    );
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let powershell = Path::new(&c.powershell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("powershell.exe");
+    format!(
+        "{powershell} -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
+        base64_bytes(&bytes)
+    )
+}
+
+fn windows_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Session>, String> {
+    let native = peer_config(c, &node.name, &node.address)
+        .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
     let out = run_bounded(
-        Command::new("ssh").args(ssh_args(c, address)).arg(remote),
+        Command::new("ssh")
+            .args(ssh_args(c, &node.address, &node.name))
+            .arg(if native {
+                native_windows_command(c, None)
+            } else {
+                windows_inventory_command(c)
+            }),
+        deadline,
+    )
+    .map_err(|error| error.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .last()
+            .unwrap_or("Windows inventory unavailable")
+            .trim()
+            .into());
+    }
+    let mut sessions = visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout)));
+    if !native && sessions.is_empty() {
+        return Err(
+            "No live native Windows sessions; creation requires the native Windows endpoint".into(),
+        );
+    }
+    for session in sessions.iter_mut().filter(|_| !native) {
+        session.unavailable = Some("Native Windows session is live; attach needs an authorized Windows ConPTY endpoint. Linux SSH PTY cannot attach it.".into());
+    }
+    Ok(sessions)
+}
+
+fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Session>, String> {
+    if peer_config(c, &node.name, &node.address).is_some_and(|peer| {
+        matches!(
+            peer.backend,
+            PeerBackend::WindowsInterop | PeerBackend::NativeWindows
+        )
+    }) {
+        return windows_sessions(c, node, deadline);
+    }
+
+    let program = peer_config(c, &node.name, &node.address)
+        .and_then(|peer| peer.inventory_program.as_deref())
+        .unwrap_or(&c.inventory_program);
+    let remote = format!("{} sessions --root / --list --local", shell_quote(program));
+    let out = run_bounded(
+        Command::new("ssh")
+            .args(ssh_args(c, &node.address, &node.name))
+            .arg(remote),
         deadline,
     )
     .map_err(|e| format!("ssh: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err
+    if out.status.success() {
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|error| format!("native session inventory: {error}"))?;
+        let mut sessions = Vec::new();
+        for node in value["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|node| node["local"] == true)
+        {
+            for item in node["sessions"].as_array().into_iter().flatten() {
+                sessions.push(
+                    serde_json::from_value::<Session>(item.clone())
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+        }
+        return Ok(visible_sessions(c, sessions));
+    }
+    let error = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() != Some(2) || !error.contains("unexpected argument '--local'") {
+        return Err(error
             .lines()
             .last()
             .unwrap_or("unreachable")
             .trim()
             .to_owned());
+    }
+    // Older MiOS nodes retain their legacy human inventory. Resolve their own
+    // SSOT socket policy rather than assuming this node's socket configuration.
+    let legacy = format!(
+        "r=$(/usr/bin/mios-toml-get terminal socket_root) && s=$(/usr/bin/mios-toml-get keybindings socket_name) && TMUX_TMPDIR=\"$r\" tmux -u -L \"$s\" list-sessions -F {} 2>/dev/null; true",
+        shell_quote(FORMAT)
+    );
+    let out = run_bounded(
+        Command::new("ssh")
+            .args(ssh_args(c, &node.address, &node.name))
+            .arg(legacy),
+        deadline,
+    )
+    .map_err(|e| format!("legacy session inventory: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().into());
     }
     Ok(visible_sessions(
         c,
@@ -678,22 +956,70 @@ fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
         |p: &serde_json::Value, k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
     let mut remote: Vec<Node> = peers
         .iter()
-        .filter(|p| {
-            c.node_os.iter().any(|o| *o == field(p, "OS"))
-                && glob(&c.node_glob, &field(p, "HostName"))
-        })
-        .map(|p| Node {
-            name: peer_name(&field(p, "DNSName"), &field(p, "HostName")),
-            address: field(p, "DNSName").trim_end_matches('.').to_owned(),
-            local: false,
-            online: p.get("Online").and_then(|v| v.as_bool()).unwrap_or(false),
-            error: None,
-            sessions: Vec::new(),
+        .flat_map(|peer| {
+            let name = peer_name(&field(peer, "DNSName"), &field(peer, "HostName"));
+            let routes: Vec<_> = c.peers.iter().filter(|route| route.node == name).collect();
+            if routes.is_empty()
+                && !(c.node_os.iter().any(|os| *os == field(peer, "OS"))
+                    && glob(&c.node_glob, &field(peer, "HostName")))
+            {
+                return Vec::new();
+            }
+            let address = peer
+                .get("TailscaleIPs")
+                .and_then(|ips| ips.as_array())
+                .and_then(|ips| {
+                    ips.iter()
+                        .filter_map(|ip| ip.as_str())
+                        .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| field(peer, "DNSName").trim_end_matches('.').to_owned());
+            let names: Vec<_> = if routes.is_empty() {
+                vec![name]
+            } else {
+                routes
+                    .iter()
+                    .map(|route| route.label.clone().unwrap_or_else(|| name.clone()))
+                    .collect()
+            };
+            names
+                .into_iter()
+                .map(|name| Node {
+                    name,
+                    address: address.clone(),
+                    local: false,
+                    online: peer
+                        .get("Online")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                    error: None,
+                    sessions: Vec::new(),
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
+    // Explicit SSOT endpoints also work on peers without a local Tailscale daemon
+    // and for a second OS served by the physical node's own tailnet address.
+    for route in &c.peers {
+        let Some(address) = &route.address else {
+            continue;
+        };
+        let name = route.label.as_ref().unwrap_or(&route.node);
+        if !remote.iter().any(|node| &node.name == name) {
+            remote.push(Node {
+                name: name.clone(),
+                address: address.clone(),
+                local: false,
+                online: true,
+                error: None,
+                sessions: Vec::new(),
+            });
+        }
+    }
     std::thread::scope(|s| {
         for node in remote.iter_mut().filter(|n| n.online) {
-            s.spawn(move || match remote_sessions(c, &node.address, deadline) {
+            s.spawn(move || match remote_sessions(c, node, deadline) {
                 Ok(list) => node.sessions = list,
                 Err(e) => node.error = Some(e),
             });
@@ -929,6 +1255,17 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
     let mut body = Vec::new();
     if *view != MenuView::Apps {
         body = rows(nodes, querying, &[], nested, Some(&c.default_session), g);
+        body.retain(|row| match &row.0 {
+            Some(Choice::New { node }) => {
+                !peer_config(c, &nodes[*node].name, &nodes[*node].address).is_some_and(|peer| {
+                    matches!(
+                        peer.backend,
+                        PeerBackend::WindowsInterop | PeerBackend::NativeWindows
+                    )
+                })
+            }
+            _ => true,
+        });
         body.push((None, Line::from(c.menu.systems_title.clone()), bold));
         if discovery.systems.is_empty() {
             body.push((
@@ -1145,12 +1482,15 @@ fn rows(
             Style::default().add_modifier(Modifier::BOLD),
         ));
         for s in &n.sessions {
-            let mark = if s.attached { "attached" } else { "detached" };
+            let mark = if s.unavailable.is_some() {
+                "attach unavailable (Windows ConPTY required)"
+            } else if s.attached {
+                "attached"
+            } else {
+                "detached"
+            };
             out.push((
-                Some(Choice::Attach {
-                    node: i,
-                    session: s.name.clone(),
-                }),
+                Some(session_choice(i, s)),
                 Line::from(format!("    {}   {} window(s), {mark}", s.name, s.windows)),
                 Style::default(),
             ));
@@ -1164,7 +1504,13 @@ fn rows(
                 ));
             }
         }
-        if n.online && n.error.is_none() {
+        if n.online
+            && n.error.is_none()
+            && !n
+                .sessions
+                .iter()
+                .any(|session| session.unavailable.is_some())
+        {
             out.push((
                 Some(Choice::New { node: i }),
                 Line::from("    + new bare Tmux-OS session"),
@@ -1217,7 +1563,13 @@ fn rows(
                 Style::default().add_modifier(Modifier::DIM),
             ));
             for s in &n.sessions {
-                let mark = if s.attached { "attached" } else { "detached" };
+                let mark = if s.unavailable.is_some() {
+                    "attach unavailable (Windows ConPTY required)"
+                } else if s.attached {
+                    "attached"
+                } else {
+                    "detached"
+                };
                 out.push((
                     Some(Choice::AttachNested {
                         socket: n.tmux_socket.clone(),
@@ -1250,7 +1602,7 @@ fn rows(
     }
     out.push((
         Some(Choice::Shell),
-        Line::from("Plain shell (no tmux)"),
+        Line::from("MiOS-Tmux shell"),
         Style::default(),
     ));
     out
@@ -1646,7 +1998,7 @@ fn pick(c: &Config) -> Result<(Choice, Vec<Node>), String> {
     let mut pending = Some(spawn_remote(c));
     let mut menu_pending = Some(spawn_menu(c));
     let mut discovery = MenuDiscovery::default();
-    let mut view = MenuView::All;
+    let mut view = MenuView::Systems;
     let mut query = String::new();
     let mut searching = false;
     let mut focus_content = false;
@@ -1994,6 +2346,26 @@ fn app_command(id: &str, console: bool) -> Result<Command, String> {
     Ok(command)
 }
 
+fn session_choice(node: usize, session: &Session) -> Choice {
+    if let Some(reason) = &session.unavailable {
+        return Choice::Notice(reason.clone());
+    }
+    match &session.socket {
+        Some(socket) => Choice::AttachSocket {
+            node,
+            socket: socket.clone(),
+            session: session
+                .target
+                .clone()
+                .unwrap_or_else(|| session.name.clone()),
+        },
+        None => Choice::Attach {
+            node,
+            session: session.name.clone(),
+        },
+    }
+}
+
 fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
     let err = match choice {
         Choice::GlobalLaunch { name, session } => Command::new(&c.menu.launch_program)
@@ -2006,6 +2378,33 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
         Choice::Attach { node, session } if nodes[node].local => {
             Command::new(TERMINAL).args(["--session", &session]).exec()
         }
+        Choice::AttachSocket {
+            node,
+            socket,
+            session,
+        } if nodes[node].local => {
+            return crate::desktop::attach_existing(&c.root, Path::new(&socket), &session)
+                .map(|_| String::new())
+                .unwrap_or_else(|error| error);
+        }
+        Choice::AttachSocket {
+            node,
+            socket,
+            session,
+        } => Command::new("ssh")
+            .arg("-t")
+            .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
+            .arg(format!(
+                "{} sessions --root / --attach-socket {} --attach-session {}",
+                shell_quote(
+                    peer_config(c, &nodes[node].name, &nodes[node].address)
+                        .and_then(|peer| peer.inventory_program.as_deref())
+                        .unwrap_or(&c.inventory_program)
+                ),
+                shell_quote(&socket),
+                shell_quote(&session)
+            ))
+            .exec(),
         Choice::AttachNested {
             socket,
             session,
@@ -2030,42 +2429,257 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
                 .args(["-L", &socket, "new-session"])
                 .exec()
         }
+        Choice::Attach { node, session }
+            if peer_config(c, &nodes[node].name, &nodes[node].address)
+                .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows) =>
+        {
+            Command::new("ssh")
+                .arg("-tt")
+                .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
+                .arg(native_windows_command(c, Some(&session)))
+                .exec()
+        }
         Choice::Attach { node, session } => Command::new("ssh")
             .arg("-t")
-            .args(ssh_args(c, &nodes[node].address))
+            .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
             .arg(format!("{TERMINAL} --session {}", shell_quote(&session)))
             .exec(),
         Choice::New { node } => Command::new("ssh")
             .arg("-t")
-            .args(ssh_args(c, &nodes[node].address))
+            .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
             .arg(format!("{TERMINAL} --new"))
             .exec(),
-        Choice::Shell => {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-            Command::new(shell)
-                .arg("-l")
-                .env("MIOS_SKIP_MOTD", "1")
-                .exec()
-        }
+        Choice::Shell => Command::new(TERMINAL).arg("--bare").exec(),
     };
     format!("exec failed: {err}")
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Selection {
+    choice: Choice,
+    nodes: Vec<Node>,
+}
+
+static SELECTOR_INTERRUPTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn selector_interrupt(_: libc::c_int) {
+    SELECTOR_INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+struct SelectorSignals(Vec<(libc::c_int, libc::sigaction)>);
+
+impl SelectorSignals {
+    fn arm() -> Result<Self, String> {
+        SELECTOR_INTERRUPTED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut guard = Self(Vec::new());
+        for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+            // The handler only stores a lock-free flag. Executed children restore
+            // caught dispositions to default, so their own terminal handling is retained.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = selector_interrupt as *const () as usize;
+            unsafe {
+                libc::sigemptyset(&mut action.sa_mask);
+            }
+            if unsafe { libc::sigaction(signal, &action, &mut previous) } != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            guard.0.push((signal, previous));
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for SelectorSignals {
+    fn drop(&mut self) {
+        for (signal, previous) in self.0.iter().rev() {
+            unsafe {
+                libc::sigaction(*signal, previous, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+fn portal_selection(c: &Config) -> Result<Selection, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let uid = unsafe { libc::getuid() };
+    let runtime = PathBuf::from(format!("/run/user/{uid}"));
+    let metadata = std::fs::symlink_metadata(&runtime).map_err(|error| error.to_string())?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+        return Err("session selector needs the caller's private runtime directory".into());
+    }
+    let mut random = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut random))
+        .map_err(|error| error.to_string())?;
+    let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let directory = runtime.join(format!("mios-selector-{nonce}"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|error| error.to_string())?;
+    let socket = directory.join("tmux.sock");
+    let selection_path = directory.join("selection.json");
+    let result = (|| {
+        let projection = run_bounded(
+            Command::new("/usr/bin/mios-gen")
+                .args(["render-tmux-theme", "--root"])
+                .arg(&c.root)
+                .arg("--runtime")
+                .arg(&directory),
+            Instant::now() + Duration::from_millis(c.discovery_timeout_ms),
+        )
+        .map_err(|error| format!("selector theme projection: {error}"))?;
+        if !projection.status.success() {
+            return Err("selector SSOT theme projection failed".into());
+        }
+        let conf = directory.join("tmux.conf");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&conf)
+            .map_err(|error| error.to_string())?;
+        writeln!(
+            file,
+            "\nset -g @mios-bare 1\nset -s exit-empty on\nset -g exit-unattached on"
+        )
+        .map_err(|error| error.to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let _signals = SelectorSignals::arm()?;
+        let mut client = Command::new(&c.tmux_binary)
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("MIOS_OMP_THEME", directory.join("mios.omp.json"))
+            .args(["-S"])
+            .arg(&socket)
+            .arg("-f")
+            .arg(&conf)
+            .args([
+                "new-session",
+                "-s",
+                "selector",
+                "-e",
+                "MIOS_SESSION_BARE=1",
+                "--",
+            ])
+            .arg(executable)
+            .args(["sessions", "--root"])
+            .arg(&c.root)
+            .arg("--selection-output")
+            .arg(&selection_path)
+            .spawn()
+            .map_err(|error| format!("native tmux selector: {error}"))?;
+        let status = loop {
+            if SELECTOR_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = client.kill();
+                let _ = client.wait();
+                return Err("session selector terminal disconnected".into());
+            }
+            match client.try_wait().map_err(|error| error.to_string())? {
+                Some(status) => break status,
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        if !status.success() {
+            return Err(format!("session selector exited with {status}"));
+        }
+        let input = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&selection_path)
+            .map_err(|_| "session selector closed without a choice".to_owned())?;
+        let metadata = input.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o077 != 0
+            || metadata.len() > 1024 * 1024
+        {
+            return Err("session selector choice is not a private bounded record".into());
+        }
+        serde_json::from_reader(input).map_err(|error| format!("session selection: {error}"))
+    })();
+    // Only this invocation's private selector server is closed; chosen sessions are never touched.
+    let _ = run_bounded(
+        Command::new(&c.tmux_binary)
+            .arg("-S")
+            .arg(&socket)
+            .arg("kill-server"),
+        Instant::now() + LOCAL_DEADLINE,
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+    result
+}
+
 /// `list` prints the discovery as JSON (scripts, Portal); otherwise run the selector and exec the choice.
-pub fn run(root: &Path, list: bool) -> Result<(), String> {
+pub fn run(
+    root: &Path,
+    list: bool,
+    local_only: bool,
+    selection_output: Option<&Path>,
+) -> Result<(), String> {
     let c = config(root)?;
     if list {
         let nested = discover_nested(&c);
-        let out = serde_json::json!({ "nodes": discover(&c), "nested": nested, "apps": c.apps,
-            "global": menu_inventory(&c) });
+        let nodes = if local_only {
+            vec![local_node(&c)]
+        } else {
+            discover(&c)
+        };
+        let global = if local_only {
+            MenuDiscovery::default()
+        } else {
+            menu_inventory(&c)
+        };
+        let out = serde_json::json!({ "nodes": nodes, "nested": nested, "apps": c.apps,
+            "uid": unsafe { libc::getuid() }, "global": global });
         println!(
             "{}",
             serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
         );
         return Ok(());
     }
-    let (choice, nodes) = pick(&c)?;
-    Err(exec(choice, &nodes, &c))
+    if unsafe { libc::isatty(0) } != 1 || unsafe { libc::isatty(1) } != 1 {
+        return Err("session selector needs an interactive terminal".into());
+    }
+    if let Some(path) = selection_output {
+        use std::io::Write;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let parent = path
+            .parent()
+            .ok_or("selector output has no private parent")?;
+        let metadata = std::fs::symlink_metadata(parent).map_err(|error| error.to_string())?;
+        if !metadata.is_dir()
+            || metadata.uid() != unsafe { libc::getuid() }
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err("selector output must belong to a private caller-owned directory".into());
+        }
+        let (choice, nodes) = pick(&c)?;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|error| error.to_string())?;
+        output
+            .write_all(
+                &serde_json::to_vec(&Selection { choice, nodes })
+                    .map_err(|error| error.to_string())?,
+            )
+            .and_then(|_| output.sync_all())
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    let Selection { choice, nodes } = portal_selection(&c)?;
+    let error = exec(choice, &nodes, &c);
+    if error.is_empty() {
+        Ok(())
+    } else {
+        Err(error)
+    }
 }
 
 #[cfg(test)]
@@ -2085,6 +2699,16 @@ mod tests {
             selected: None,
             g: &ASCII,
         })
+    }
+
+    #[test]
+    fn windows_command_encodes_unicode_and_metacharacters_without_shell_interpolation() {
+        assert_eq!(base64_bytes(b""), "");
+        assert_eq!(base64_bytes(b"f"), "Zg==");
+        assert_eq!(base64_bytes(b"fo"), "Zm8=");
+        assert_eq!(base64_bytes(b"foo"), "Zm9v");
+        assert_eq!(base64_bytes(b"foobar"), "Zm9vYmFy");
+        assert_eq!(powershell_quote("a'b$()"), "'a''b$()'");
     }
 
     #[test]
@@ -2559,6 +3183,13 @@ mod tests {
             ssh_user: "u".into(),
             ssh_port: 22,
             ssh_timeout,
+            peers: Vec::new(),
+            inventory_program: "/usr/bin/miosd".into(),
+            tmux_binary: "/usr/libexec/mios/mios-tmux".into(),
+            powershell: "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe".into(),
+            windows_tmux: "tmux.exe".into(),
+            windows_socket: "mios-windows".into(),
+            remote_term: "xterm-256color".into(),
             palette: [Color::Reset; 5],
             hidden: vec!["mios-float-".into(), "mios-workspace-".into()],
             apps: vec![],
@@ -2575,6 +3206,80 @@ mod tests {
                 probe_program: "/usr/libexec/mios/mios-computer-use".into(),
             },
         }
+    }
+
+    #[test]
+    fn peer_endpoint_identity_does_not_replace_global_transport_defaults() {
+        let mut config = cfg(3);
+        config.peers = vec![
+            PeerConfig {
+                node: "mesh-node".into(),
+                label: Some("Linux endpoint".into()),
+                ssh_user: Some("operator".into()),
+                ssh_port: Some(2222),
+                identity_file: Some("/home/operator/.ssh/id_ed25519".into()),
+                known_hosts_file: Some("/home/operator/.ssh/known_hosts".into()),
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: "mesh-node".into(),
+                label: Some("Windows endpoint".into()),
+                ssh_user: Some("desktop-user".into()),
+                ssh_port: Some(3333),
+                ..PeerConfig::default()
+            },
+        ];
+        let linux = ssh_args(&config, "100.64.0.2", "Linux endpoint");
+        assert!(linux
+            .windows(2)
+            .any(|a| a == ["-i", "/home/operator/.ssh/id_ed25519"]));
+        assert!(linux.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+        assert!(linux
+            .iter()
+            .any(|a| a == "UserKnownHostsFile=/home/operator/.ssh/known_hosts"));
+        let windows = ssh_args(&config, "100.64.0.2", "Windows endpoint");
+        let ordinary = ssh_args(&config, "100.64.0.3", "another-node");
+        let value = |args: &[String], key: &str| {
+            args.windows(2).find(|pair| pair[0] == key).unwrap()[1].clone()
+        };
+        assert_eq!(value(&linux, "-l"), "operator");
+        assert_eq!(value(&linux, "-p"), "2222");
+        assert_eq!(value(&windows, "-l"), "desktop-user");
+        assert_eq!(value(&windows, "-p"), "3333");
+        assert_eq!(value(&ordinary, "-l"), "u");
+        assert_eq!(value(&ordinary, "-p"), "22");
+        assert_eq!(config.ssh_user, "u");
+        assert_eq!(config.ssh_port, 22);
+    }
+
+    #[test]
+    fn existing_desktop_choice_retains_exact_socket_and_session_identity() {
+        let session = Session {
+            name: "MiOS Desktop · login 7".into(),
+            windows: 2,
+            attached: true,
+            socket: Some("/run/user/1000/owned/tmux.sock".into()),
+            target: Some("$42".into()),
+            unavailable: None,
+        };
+        assert_eq!(
+            session_choice(3, &session),
+            Choice::AttachSocket {
+                node: 3,
+                socket: "/run/user/1000/owned/tmux.sock".into(),
+                session: "$42".into()
+            }
+        );
+        let legacy: Session =
+            serde_json::from_str(r#"{"name":"work","windows":2,"attached":false}"#).unwrap();
+        assert_eq!(
+            session_choice(1, &legacy),
+            Choice::Attach {
+                node: 1,
+                session: "work".into()
+            }
+        );
+        assert!(legacy.socket.is_none());
     }
 
     #[test]
@@ -2607,7 +3312,7 @@ mod tests {
 
     #[test]
     fn ssh_queries_carry_connect_and_keepalive_bounds() {
-        let a = ssh_args(&cfg(3), "peer.ts.net").join(" ");
+        let a = ssh_args(&cfg(3), "peer.ts.net", "peer").join(" ");
         assert!(a.contains("BatchMode=yes") && a.contains("ConnectTimeout=3"));
         assert!(a.contains("ServerAliveInterval=1") && a.contains("ServerAliveCountMax=2"));
         // Overall sweep deadline derives from the SSOT connect timeout and is clamped.
@@ -2730,6 +3435,9 @@ mod tests {
                     name: (*n).into(),
                     windows: 1,
                     attached: false,
+                    socket: None,
+                    target: None,
+                    unavailable: None,
                 })
                 .collect(),
         }
@@ -2970,6 +3678,9 @@ mod tests {
                 name: "main".into(),
                 windows: 1,
                 attached: true,
+                socket: None,
+                target: None,
+                unavailable: None,
             }],
         }];
         let t = rows(

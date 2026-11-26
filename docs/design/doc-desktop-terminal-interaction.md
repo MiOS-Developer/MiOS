@@ -27,6 +27,48 @@ passes to tmux. Desktop actions use a separate modifier set. Generation rejects
 duplicate MiOS action keys; third-party and operator-installed shortcuts need
 their own conflict checks.
 
+## Session entry and shared state
+
+With `[terminal.sessions].selector = true`, an ordinary local terminal opens
+**MiOS Session Selector** before creating a desktop. Interactive SSH follows the
+trusted remote-login policy first; its post-authentication command opens the
+same selector. `[terminal.sessions].program` selects the native entry binary.
+Explicit `--session`, `--new`, `--bare`, `--app` and `--desktop` requests retain
+their meanings. Noninteractive shell and file-transfer channels never enter
+the interactive profile hook.
+
+The selector starts on systems and sessions inside a private MiOS-Tmux view.
+It projects the shared theme and Oh My Posh configuration, presents pending or
+unavailable peers, and cleans up only its own view when closed. Existing native
+desktops are discovered from owned receipts and verified process/socket
+identities. Their labels include login and view identifiers, so equal display
+names remain distinguishable. Attaching refreshes the SSOT projection without
+replacing the session, its panes or running applications.
+
+Optional `[[terminal.sessions.peers]]` entries describe explicit endpoints.
+`node` identifies the peer; `label` distinguishes multiple endpoints on one
+machine. `address`, `ssh_user`, `ssh_port`, `identity_file`, `known_hosts_file`
+and `inventory_program` override only that endpoint. SSH retains strict host
+key checking. The default `native` backend lists and attaches native Linux
+sessions. `native-windows` uses the configured Windows executable and socket
+over native SSH/ConPTY; executable symlinks are resolved on the remote host.
+`windows-interop` can expose Windows inventory through a Linux endpoint but
+marks attachment unavailable because a Linux PTY is not a Windows console.
+Deploy host identities and endpoint addresses through host/operator SSOT,
+never through vendor defaults or executable code.
+
+Environment projection excludes the `env` table from recursive key walking
+while preserving its explicit exports verbatim. Repeated projections therefore
+keep the same canonical values and export count. Profile startup removes
+obsolete inherited `MIOS_ENV_MIOS_*` aliases before starting subprocesses.
+A freshly rendered terminal exports `MIOS_THEME_PROJECTED=1` so its pane shell
+uses the existing theme rather than rendering it again.
+
+Regression coverage includes the native session, desktop and remote-login
+unit tests; `TestTerminalRouting` in `tests/test-tmux-os.py`; the profile guard
+and environment migration tests; and the resolver's repeated-projection test
+with a negative control that recreates recursive aliases.
+
 ## Human-observable agent work
 
 Run `mios`, then `mios agent NAME`. The combined MiOS-MCP connection of a native

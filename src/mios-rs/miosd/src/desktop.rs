@@ -214,7 +214,7 @@ impl PanelPolicy {
         let vt_bg = style_color("theme.tmux.console.bg")?;
         let text = format!(" {label} ");
         let topbar = format!(
-            "#{{?#{{E:@mios-console-client}},#[bg={vt_color},fg={vt_bg},bold],#[bg={color},fg={bg},bold]}}#{{p|#{{e|-:#{{pane_width}},2}}|;l:{text}}}"
+            "#{{?#{{E:@mios-console-client}},#[bg={vt_color}]#[fg={vt_bg}]#[bold],#[bg={color}]#[fg={bg}]#[bold]}}#{{p|#{{e|-:#{{pane_width}},2}}|;l:{text}}}"
         );
         Ok(Some(Self {
             argv,
@@ -265,7 +265,7 @@ impl PanelPolicy {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StartConfig {
     root: PathBuf,
     binary: PathBuf,
@@ -570,7 +570,7 @@ impl StartConfig {
         })
     }
 
-    fn partition_login(&mut self, identity: LoginIdentity) -> Result<(), String> {
+    fn login_paths(&self, identity: &LoginIdentity) -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let digest = identity.digest()?;
         let root = self
             .socket
@@ -590,14 +590,12 @@ impl StartConfig {
                     .file_name()
                     .ok_or("socket basename is missing")?,
             );
-        // SAFETY: sockaddr_un is plain zeroed storage; its field size is the
-        // target ABI's actual pathname capacity rather than a policy tunable.
+        // SAFETY: sockaddr_un is plain zeroed storage used only for its pathname capacity.
         let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         if socket.as_os_str().as_bytes().len() >= address.sun_path.len() {
             return Err("authenticated desktop socket exceeds the Unix address capacity".into());
         }
-        private_dir(&namespace)?;
-        self.runtime = namespace
+        let runtime = namespace
             .join(
                 self.runtime
                     .parent()
@@ -609,7 +607,14 @@ impl StartConfig {
                     .file_name()
                     .ok_or("runtime basename is missing")?,
             );
+        Ok((namespace, socket, runtime))
+    }
+
+    fn partition_login(&mut self, identity: LoginIdentity) -> Result<(), String> {
+        let (namespace, socket, runtime) = self.login_paths(&identity)?;
+        private_dir(&namespace)?;
         self.socket = socket;
+        self.runtime = runtime;
         self.login = Some(identity);
         Ok(())
     }
@@ -1687,6 +1692,13 @@ fn ensure_panel(cfg: &StartConfig, receipt: &mut Receipt, fresh: bool) -> Result
 }
 
 fn scoped_options(cfg: &StartConfig, receipt: &mut Receipt, fresh: bool) -> Result<(), String> {
+    project_scoped_options(cfg, receipt)?;
+    ensure_panel(cfg, receipt, fresh)?;
+    ensure_sidebar(cfg, receipt, fresh)
+}
+
+/// Refresh theme and shell defaults without creating or replacing applications.
+fn project_scoped_options(cfg: &StartConfig, receipt: &Receipt) -> Result<(), String> {
     let theme = cfg.runtime.join("mios.omp.json");
     if !theme.is_file() {
         return Err("the generated SSOT shell theme is missing".into());
@@ -1823,8 +1835,192 @@ fn scoped_options(cfg: &StartConfig, receipt: &mut Receipt, fresh: bool) -> Resu
             "off",
         ])?;
     }
-    ensure_panel(cfg, receipt, fresh)?;
-    ensure_sidebar(cfg, receipt, fresh)
+    Ok(())
+}
+
+/// Read existing native desktop reservations without creating a view or changing its clients.
+/// Socket inode, server/canvas process identity and the native ownership marker are witnessed
+/// before an exact attach target is offered to the global session selector.
+fn discovered_desktops(root: &Path, doc: &Value, timeout: Duration) -> Vec<(StartConfig, Receipt)> {
+    let Ok(base) = StartConfig::read(root, doc) else {
+        return Vec::new();
+    };
+    let Some(socket_root) = base.socket.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    let uid = unsafe { libc::getuid() };
+    let deadline = Instant::now() + timeout;
+    let mut candidates = vec![(None, base.runtime.join("reservation.json"))];
+    if let Ok(entries) = fs::read_dir(socket_root) {
+        let prefix = format!("mios-view-{uid}-");
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(suffix) = name.to_str().and_then(|n| n.strip_prefix(&prefix)) else {
+                continue;
+            };
+            if suffix.len() != 32
+                || !suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+                continue;
+            }
+            let path = entry
+                .path()
+                .join(base.runtime.parent().unwrap().file_name().unwrap())
+                .join(base.runtime.file_name().unwrap())
+                .join("reservation.json");
+            candidates.push((Some(entry.path()), path));
+        }
+    }
+    candidates.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut views = Vec::new();
+    for (namespace, path) in candidates {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        else {
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
+            continue;
+        };
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o077 != 0
+            || metadata.len() > 65536
+        {
+            continue;
+        }
+        let Ok(receipt) = serde_json::from_reader::<_, Receipt>(file) else {
+            continue;
+        };
+        let mut cfg = base.clone();
+        match (&namespace, &receipt.login) {
+            (Some(namespace), Some(login)) if login.uid == uid => {
+                let Ok((expected, socket, runtime)) = cfg.login_paths(login) else {
+                    continue;
+                };
+                if *namespace != expected || path != runtime.join("reservation.json") {
+                    continue;
+                }
+                cfg.socket = socket;
+                cfg.runtime = runtime;
+                cfg.login = Some(login.clone());
+            }
+            (None, None) => {}
+            _ => continue,
+        }
+        cfg.command_timeout = cfg
+            .command_timeout
+            .min(deadline.saturating_duration_since(Instant::now()));
+        if cfg.command_timeout.is_zero() || verify(&cfg, &receipt).is_err() {
+            continue;
+        }
+        views.push((cfg, receipt));
+    }
+    views
+}
+
+pub(crate) fn discover_sessions(
+    root: &Path,
+    doc: &Value,
+    timeout: Duration,
+) -> Vec<crate::sessions::Session> {
+    let mut sessions = Vec::new();
+    for (cfg, receipt) in discovered_desktops(root, doc, timeout) {
+        let Ok(output) = cfg.tmux(&[
+            "list-sessions",
+            "-F",
+            "#{session_id}\t#{session_name}\t#{session_windows}\t#{session_attached}",
+        ]) else {
+            continue;
+        };
+        for line in output.lines() {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields.len() != 4 || fields[0] != receipt.session {
+                continue;
+            }
+            let (Ok(windows), Ok(attached)) = (fields[2].parse::<u32>(), fields[3].parse::<u32>())
+            else {
+                continue;
+            };
+            let label = receipt
+                .login
+                .as_ref()
+                .map(|login| {
+                    login
+                        .session_id
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(64)
+                        .collect::<String>()
+                })
+                .filter(|s| !s.is_empty());
+            let view_id = receipt
+                .login
+                .as_ref()
+                .and_then(|login| login.digest().ok())
+                .map(|digest| digest[..8].to_owned())
+                .unwrap_or_else(|| "shared".into());
+            sessions.push(crate::sessions::Session {
+                name: label
+                    .map(|label| format!("{} · login {label} · view {view_id}", fields[1]))
+                    .unwrap_or_else(|| format!("{} · view {view_id}", fields[1])),
+                windows,
+                attached: attached > 0,
+                socket: Some(cfg.socket.to_string_lossy().into_owned()),
+                target: Some(receipt.session.clone()),
+                unavailable: None,
+            });
+        }
+    }
+    sessions
+}
+
+/// Reattach an explicitly selected owned view and refresh its canonical SSOT projection.
+pub(crate) fn attach_existing(root: &Path, socket: &Path, session: &str) -> Result<(), String> {
+    let doc =
+        mios_resolver::resolve_merged(Some(root), false).map_err(|error| error.to_string())?;
+    let (cfg, receipt) = discovered_desktops(root, &doc, Duration::from_secs(2))
+        .into_iter()
+        .find(|(cfg, receipt)| cfg.socket == socket && receipt.session == session)
+        .ok_or("selected desktop is no longer an owned live session")?;
+    let conf = project_theme(&cfg)?;
+    cfg.tmux(&[
+        "source-file",
+        conf.to_str().ok_or("desktop theme path is not UTF-8")?,
+    ])?;
+    cfg.tmux(&[
+        "set-environment",
+        "-g",
+        "MIOS_OMP_THEME",
+        cfg.runtime
+            .join("mios.omp.json")
+            .to_str()
+            .ok_or("desktop prompt path is not UTF-8")?,
+    ])?;
+    project_scoped_options(&cfg, &receipt)?;
+    let status = cfg
+        .command()
+        .args(["attach-session", "-t", &receipt.session])
+        .status()
+        .map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("desktop client exited with {status}"))
+    }
 }
 
 fn publish(path: &Path, receipt: &Receipt) -> Result<(), String> {
@@ -2057,6 +2253,15 @@ pub fn login(root: &Path) -> Result<(), String> {
             .arg(root)
             .exec();
         return Err(format!("remote login entry: {error}"));
+    }
+    if trusted
+        .get("terminal")
+        .and_then(|value| value.get("sessions"))
+        .and_then(|value| value.get("selector"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return crate::sessions::run(root, false, false, None);
     }
     open(root, false)
 }
