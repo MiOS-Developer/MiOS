@@ -36,6 +36,22 @@ _inputs="$("$_resolver" --emit=build-shell)" || { log "ERROR: native service bui
 # TD-1: eval-safe, input=mios-resolver --emit=build-shell, not agent-controlled
 eval "$_inputs"
 
+_sunshine_inputs() {
+    _sunshine_base="$("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" services.sunshine base)"
+    _sunshine_image="$("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" services.sunshine image)"
+    _sunshine_packages="$("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" services.sunshine runtime_packages)"
+    [[ -n "$_sunshine_base" && "$_sunshine_image" == localhost/* && -n "$_sunshine_packages" ]] || {
+        log "ERROR: Sunshine build inputs are incomplete"; return 1;
+    }
+    read -r -a _sunshine_package_args <<< "$_sunshine_packages"
+    for _package in "${_sunshine_package_args[@]}"; do
+        [[ "$_package" =~ ^[a-zA-Z0-9][a-zA-Z0-9+.:_-]*$ ]] || {
+            log "ERROR: invalid Sunshine package argument"; return 1;
+        }
+    done
+}
+_sunshine_inputs
+
 install -d -m 0700 "$SCRATCH"
 install -d -m 0700 "$SCRATCH/tmp" "$SCRATCH/run"
 CONF="$SCRATCH/storage.conf"
@@ -141,12 +157,20 @@ for _k in MIOS_SERVICES_PIPER_BASE MIOS_SERVICES_PIPER_VERSION MIOS_SERVICES_PIP
 done
 build_image_with_retry "localhost/mios-piper:latest" "/usr/share/mios/piper" "${_piper_args[@]}"
 
+# Complete the rootless portal runtime in the same bound store as the other
+# local images. All mutable inputs are selected by the layered SSOT.
+build_image_with_retry "$_sunshine_image" "/usr/share/mios/sunshine" \
+  --build-arg "BASE_IMAGE=$_sunshine_base" \
+  --build-arg "MIOS_SERVICES_SUNSHINE_PACKAGES=$_sunshine_packages"
+
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
 _base_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-base:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _sys_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-sys --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-cuda --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
+_sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_sunshine_image" --format '{{.Digest}}')"
 install -d -m 0755 "$SBOM_DIR"
+printf '%s\t%s\t%s\n' "$_sunshine_image" "${_sunshine_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-base:latest" "${_base_digest:-local}" "base" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-sys:latest" "${_sys_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-cuda:latest" "${_cuda_digest:-local}" "cuda" >> "$SBOM_DIR/bound-images.tsv"
@@ -154,6 +178,7 @@ printf '%s\t%s\t%s\n' "localhost/mios-piper:latest" "${_piper_digest:-local}" "s
 
 log "Pruning build-stage images from ${STORE}"
 while read -r _img; do
+    [[ "$_img" == "$_sunshine_image" ]] && continue
     case "$_img" in
         localhost/mios-base:latest|localhost/mios-base|localhost/mios-sys:latest|localhost/mios-sys|localhost/mios-cuda:latest|localhost/mios-cuda|localhost/mios-piper:latest|localhost/mios-piper|"<none>:<none>") continue ;;
     esac

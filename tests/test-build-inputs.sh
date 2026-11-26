@@ -47,3 +47,30 @@ fi
 grep -q 'filename not matched' "$TMP/empty.log"
 echo 'PASS correctly hashed archive without fonts is rejected'
 echo 'PASS shared-base ordering and Python signing-input export checks executed'
+
+# Exercise actual Sunshine SSOT input validation without starting Podman.
+log() { printf '%s\n' "$*"; }
+source <(sed -n '/^_sunshine_inputs() {/,/^}/p' "$ROOT/usr/libexec/mios/57-mios-sys-build.sh")
+cat > "$TMP/toml-get" <<'SH'
+#!/usr/bin/env bash
+case "$2" in
+  base) echo 'registry.example.invalid/sunshine:fixture' ;;
+  image) echo 'localhost/mios-sunshine:fixture' ;;
+  runtime_packages) printf '%s\n' "$MIOS_TEST_SUNSHINE_PACKAGES" ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$TMP/toml-get"
+export MIOS_TOML_GET="$TMP/toml-get"
+export MIOS_TEST_SUNSHINE_PACKAGES='pipewire curl libpipewire-0.3-common'
+_sunshine_inputs
+[[ "$_sunshine_image" == localhost/mios-sunshine:fixture ]]
+[[ "$_sunshine_base" == registry.example.invalid/sunshine:fixture ]]
+[[ "$_sunshine_packages" == "$MIOS_TEST_SUNSHINE_PACKAGES" ]]
+for invalid in '' '--allow-unauthenticated' 'curl;touch /tmp/control'; do
+    export MIOS_TEST_SUNSHINE_PACKAGES="$invalid"
+    if _sunshine_inputs > "$TMP/sunshine-invalid.log" 2>&1; then
+        echo 'FAIL unsafe Sunshine package selection accepted' >&2; exit 1
+    fi
+done
+echo 'PASS Sunshine builder takes SSOT inputs and refuses empty/option/injection package arguments'
