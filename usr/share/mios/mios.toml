@@ -10758,7 +10758,8 @@ builtin_font_gfxmode = "1280x720,auto"          # GRUB_GFXMODE with the 16 px bu
 AQ_DRM_DEVICES = "/dev/dri/igpu"
 WLR_DRM_DEVICES = "/dev/dri/igpu"
 QT_QPA_PLATFORM = "wayland;xcb"
-QT_QPA_PLATFORMTHEME = "qt6ct"
+# qt5ct is the common upstream key accepted by both Qt5ct and Qt6ct.
+QT_QPA_PLATFORMTHEME = "qt5ct"
 # Qt draws no client-side title bar/buttons on Wayland; MiOS window controls are global.
 QT_WAYLAND_DISABLE_WINDOWDECORATION = "1"
 XDG_CURRENT_DESKTOP = "Hyprland"
