@@ -1590,7 +1590,9 @@ compat_dirs = []
         assert!(plan
             .iter()
             .any(|target| target.binary == "mios-node" && target.category == "daemons"));
-        assert!(!plan.iter().any(|target| target.binary == "mios-wallpaperd"));
+        assert!(plan
+            .iter()
+            .any(|target| target.binary == "mios-wallpaperd" && target.category == "daemons"));
         assert!(plan.len() > 10);
 
         // Reproduce the CI failure against real Cargo metadata, including the
