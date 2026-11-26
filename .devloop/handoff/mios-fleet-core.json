@@ -76,6 +76,16 @@
       "administrator_group": "protected administrator key file",
       "password_auth": "disabled",
       "live_install": "pending release"
+    },
+    "unit_projection": {
+      "fresh_source_tool": "mios-unit-gen from470f2b6f",
+      "result": "pass",
+      "declared": 105,
+      "faithful": 55,
+      "registered_legacy_drift": 50,
+      "undeclared": 159,
+      "ceiling": 159,
+      "note": "Promoted existing WSL early and Flatpak export units into SSOT; removed obsolete agent-pipe drift registration. Existing legacy debt remains explicitly tracked."
     }
   },
   "followup_changes": [
