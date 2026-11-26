@@ -8213,7 +8213,7 @@ requires_sections = ["build-toolchain", "windows-cross-build"]
 # Set false only for an intentionally stripped deployment image.
 retain_toolchain = true
 pkgs = [
-    "buildah",
+    "rpm-sign", "createrepo_c", "gnupg2", "buildah",
     "podman",
     "skopeo",
     "ostree",
@@ -10835,6 +10835,19 @@ size = "80 GiB"
 
 [deploy.artifacts.iso]
 minsize = "150 GiB"
+
+# Exact custom RPMs remain available for verified mutable RPMDB transactions.
+# The public key identifies the local fleet build authority; private material is
+# provided only through the named Podman build secret and never enters source.
+[build.rpm_artifacts]
+directory = "/usr/share/mios/artifacts/rpm"
+public_key = "/usr/share/mios/pki/mios-local-fleet-rpm.asc"
+fingerprint = "E5B8385CD6A025201853C747FF2E42DEC89D62B1"
+secret_name = "mios_rpm_signing_key"
+packages = ["hyprland", "mios-tuigreet"]
+authority = "MiOS Local Fleet Build (RPM signing authority)"
+created_epoch = 1795723169
+expires_epoch = 1890331169
 
 [build.artifacts]
 output_dir = "build"

@@ -15,6 +15,8 @@ pub mod images {
     /// mios-build-driver share. D0: its value is the operator's own credential.
     pub const PASSWORD_SECRET_ID: &str = "mios_user_password_hash";
     pub const PASSWORD_SECRET_ENV: &str = "MIOS_USER_PASSWORD_HASH";
+    pub const RPM_SIGNING_FILE_ENV: &str = "MIOS_RPM_SIGNING_KEY_FILE";
+    pub const RPM_SIGNING_FILE_MARKER: &str = "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE}";
 
     #[derive(Debug, Serialize)]
     pub struct ImageCommand {
@@ -107,9 +109,10 @@ pub mod images {
             }
             // A Containerfile that mounts the image-password secret gets it on every build, so a
             // bake never falls back to a default the build cannot see (D0).
-            let mounts_password = std::fs::read_to_string(&resolved)
-                .map_err(|e| format!("containerfile {file}: {e}"))?
-                .contains(&format!("id={PASSWORD_SECRET_ID}"));
+            let containerfile = std::fs::read_to_string(&resolved)
+                .map_err(|e| format!("containerfile {file}: {e}"))?;
+            let mounts_password = containerfile.contains(&format!("id={PASSWORD_SECRET_ID}"));
+            let mounts_rpm_key = containerfile.contains("id=mios_rpm_signing_key");
             let tag_key = target
                 .get("tag_key")
                 .and_then(toml::Value::as_str)
@@ -150,6 +153,9 @@ pub mod images {
                     "--secret".into(),
                     format!("id={PASSWORD_SECRET_ID},env={PASSWORD_SECRET_ENV}"),
                 ]);
+            }
+            if mounts_rpm_key {
+                args.extend(["--secret".into(), RPM_SIGNING_FILE_MARKER.into()]);
             }
             args.extend([
                 "-f".into(),
@@ -221,6 +227,22 @@ pub mod images {
             return Err(format!("unknown image target {selected}"));
         }
         Ok(plan)
+    }
+
+    /// Resolve a private file mount only at execution. The plan contains no key
+    /// value or operator path, and the private file must never be build context.
+    pub fn execution_args(command: &ImageCommand, signing_file: Option<&Path>) -> Result<Vec<String>, String> {
+        if !command.args.iter().any(|a| a == RPM_SIGNING_FILE_MARKER) { return Ok(command.args.clone()); }
+        let file = signing_file.ok_or("set MIOS_RPM_SIGNING_KEY_FILE to the protected MiOS-DEV release key file")?;
+        if !file.is_absolute() { return Err("RPM signing file must be an absolute builder path".into()); }
+        let metadata = std::fs::symlink_metadata(file).map_err(|_| "RPM signing file is unavailable")?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 256 * 1024 { return Err("RPM signing file is not a bounded regular file".into()); }
+        #[cfg(unix)] { use std::os::unix::fs::MetadataExt; if metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 { return Err("RPM signing file must be private and unlinked".into()); } }
+        let file = file.canonicalize().map_err(|_| "RPM signing file cannot be resolved")?;
+        if file.starts_with(&command.root) { return Err("RPM signing key must stay outside the source context".into()); }
+        let path = file.to_str().ok_or("RPM signing file path is not UTF-8")?;
+        if path.contains(',') || path.chars().any(char::is_control) { return Err("RPM signing file path cannot be encoded as a secret mount".into()); }
+        Ok(command.args.iter().map(|arg| if arg == RPM_SIGNING_FILE_MARKER { format!("id=mios_rpm_signing_key,src={path}") } else { arg.clone() }).collect())
     }
 
     pub fn execute_images(

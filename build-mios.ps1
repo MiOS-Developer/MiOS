@@ -152,7 +152,14 @@ function Test-MiosDevOverlayFullDisabled([string[]]$Candidates) {
 
 function Invoke-MiosNativeImageBuild([string]$Root, [string]$Machine) {
     $catalog = Install-MiosNativeCatalog $Root $Machine
-    & wsl.exe -d $catalog.Distribution -u root -- /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
+    # The private key stays inside MiOS-DEV. Only its protected file path crosses
+    # this argv boundary; native image-build validates and mounts the file.
+    $buildEnv = @()
+    if ($env:MIOS_RPM_SIGNING_KEY_FILE) {
+        if (-not $env:MIOS_RPM_SIGNING_KEY_FILE.StartsWith('/')) { throw 'MIOS_RPM_SIGNING_KEY_FILE must name an absolute file inside MiOS-DEV' }
+        $buildEnv += "MIOS_RPM_SIGNING_KEY_FILE=$($env:MIOS_RPM_SIGNING_KEY_FILE)"
+    }
+    & wsl.exe -d $catalog.Distribution -u root -- env @buildEnv /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
     return $LASTEXITCODE
 }
 
