@@ -458,19 +458,21 @@ fn stage_at(
     fs::write(seed.join("HEAD"), b"ref: refs/heads/main\n").map_err(|e| e.to_string())?;
     fs::write(seed.join("refs/heads/main"), format!("{commit}\n")).map_err(|e| e.to_string())?;
     fs::write(seed.join("shallow"), format!("{commit}\n")).map_err(|e| e.to_string())?;
+    let temporary_pack = seed.join("objects/pack/release.pack");
+    let temporary_index = seed.join("objects/pack/release.idx");
+    // Stream into the destination filesystem. Git's named-pack mode can create
+    // its temporary pack beside the source object store and fail with EXDEV.
+    let pack_file = File::create(&temporary_pack).map_err(|e| e.to_string())?;
     let mut pack = git(&source)
         .args([
-            "-c",
-            "pack.writeReverseIndex=false",
             "pack-objects",
+            "--stdout",
             "--threads=1",
             "--compression=6",
             "--window-memory=128m",
-            "--no-write-bitmap-index",
         ])
-        .arg(seed.join("objects/pack/pack"))
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(pack_file))
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -488,6 +490,31 @@ fn stage_at(
             String::from_utf8_lossy(&packed.stderr)
         ));
     }
+    let pack_id = text(
+        git(&seed)
+            .args([
+                "-c",
+                "pack.writeReverseIndex=false",
+                "index-pack",
+                "--index-version=2",
+                "-o",
+            ])
+            .arg(&temporary_index)
+            .arg(&temporary_pack),
+    )?;
+    if pack_id.len() != commit.len() || !pack_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Git returned an invalid release pack id".into());
+    }
+    fs::rename(
+        &temporary_pack,
+        seed.join(format!("objects/pack/pack-{pack_id}.pack")),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(
+        &temporary_index,
+        seed.join(format!("objects/pack/pack-{pack_id}.idx")),
+    )
+    .map_err(|e| e.to_string())?;
     output(git(&seed).args(["fsck", "--full", "--no-reflogs"]))?;
     let mut pack_sha256 = BTreeMap::new();
     for item in fs::read_dir(seed.join("objects/pack")).map_err(|e| e.to_string())? {
@@ -1017,5 +1044,23 @@ mod tests {
         ] {
             assert!(root_git_marker(Path::new(path)).is_err());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn stages_across_source_and_image_filesystems() {
+        use std::os::unix::fs::MetadataExt;
+        let (source, _) = fixture();
+        let image = tempfile::tempdir_in("/dev/shm").unwrap();
+        assert_ne!(
+            fs::metadata(source.path()).unwrap().dev(),
+            fs::metadata(image.path()).unwrap().dev()
+        );
+        let receipt = stage(source.path(), image.path(), None).unwrap();
+        assert_eq!(receipt["pack_sha256"].as_object().unwrap().len(), 2);
+        g(
+            &image.path().join(RECEIPT_ROOT).join("git-seed"),
+            &["fsck", "--full"],
+        );
     }
 }
