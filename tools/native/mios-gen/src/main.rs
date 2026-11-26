@@ -1906,7 +1906,11 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Commands::SourceStage { source, root, projection } => {
+        Commands::SourceStage {
+            source,
+            root,
+            projection,
+        } => {
             return match mios_gen::source_stage::stage(&source, &root, projection.as_deref()) {
                 Ok(receipt) => {
                     println!("PASS: source stage commit={} tracked={} copied={} installed_differences={}",
@@ -1914,8 +1918,11 @@ fn main() -> ExitCode {
                         receipt["copied_paths"].as_array().map_or(0, Vec::len),
                         receipt["artifact_differences"].as_array().map_or(0, Vec::len));
                     ExitCode::SUCCESS
-                },
-                Err(error) => { eprintln!("[source-stage] {error}"); ExitCode::FAILURE }
+                }
+                Err(error) => {
+                    eprintln!("[source-stage] {error}");
+                    ExitCode::FAILURE
+                }
             };
         }
         Commands::ApplicationExec { root, args } => {
