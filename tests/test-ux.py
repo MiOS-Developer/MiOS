@@ -2251,6 +2251,26 @@ class wcg_TestWmConfigGen(unittest.TestCase):
                 self.assertIn("gaps outer 7\n", engine.generate_sway_config())
                 self.assertEqual(engine.gaps_inner, wcg_vendor_edge()["wm_gaps_inner_px"])
 
+
+    def test_toolkit_environment_follows_ssot_without_literal_theme_overrides(self):
+        import copy
+        data = wm_config_gen.mios_toml.vendor_tree(wcg__ROOT)
+        data = copy.deepcopy(data)
+        data["appearance"]["gtk_theme"] = "operator-gtk"
+        data["desktop"]["hyprland"]["environment"]["QT_QPA_PLATFORMTHEME"] = "operator-qt"
+        conf = wm_config_gen.WmConfigGenEngine(mock=True, data=data).generate_hyprland_conf()
+        self.assertIn("env = GTK_THEME,operator-gtk\n", conf)
+        self.assertIn("env = QT_QPA_PLATFORMTHEME,operator-qt\n", conf)
+        self.assertNotIn("GTK_THEME,Adwaita:dark", conf)
+        data["desktop"]["hyprland"]["environment"]["GTK_THEME"] = "explicit-gtk"
+        self.assertIn("env = GTK_THEME,explicit-gtk\n",
+                      wm_config_gen.WmConfigGenEngine(mock=True, data=data).generate_hyprland_conf())
+        for key, value in (("BAD-NAME", "value"), ("SAFE", "one\nexec = injected")):
+            altered = copy.deepcopy(data)
+            altered["desktop"]["hyprland"]["environment"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                wm_config_gen.WmConfigGenEngine(mock=True, data=altered).generate_hyprland_conf()
+
     def test_shell_layer_alpha_follows_user_overlay(self):
         with tempfile.TemporaryDirectory(prefix="mios-test-wcg-") as tmp:
             user = os.path.join(tmp, "mios.toml")
