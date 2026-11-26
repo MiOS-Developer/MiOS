@@ -50,9 +50,8 @@ SETTINGS_PATTERNS = [
 # tools/sync-dotfiles.py (ADR-0024).
 DEFAULT_SETTINGS = {
     "containers.containerCommand": "podman",
-    "containers.environment": {
-        "DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock",
-    },
+    "dev.containers.dockerPath": "podman",
+    "dev.containers.dockerComposePath": "podman-compose",
     "workbench.colorTheme": "MiOS-Dev",
     "vscode_custom_css.imports": [
         f"file://{CSS_FILE}"
@@ -299,6 +298,16 @@ def configure_settings(settings_files, dry_run=False, verbose=False):
             except Exception as e:
                 log(f"  Warning: failed reading JSON from {sf} ({e}), overwriting.", is_verbose=True)
                 data = {}
+
+        # Remove only the old shipped socket default; preserve explicit operator endpoints.
+        # Login DOCKER_HOST resolves the active user socket dynamically.
+        cenv = data.get("containers.environment")
+        if isinstance(cenv, dict):
+            dh = cenv.get("DOCKER_HOST")
+            if isinstance(dh, str) and dh == "unix:///run/user/1000/podman/podman.sock":
+                cenv.pop("DOCKER_HOST", None)
+            if not cenv:
+                data.pop("containers.environment", None)
 
         # Merge defaults
         for k, v in DEFAULT_SETTINGS.items():

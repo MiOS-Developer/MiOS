@@ -149,9 +149,6 @@
           ]
         },
         "containers.containerCommand": "podman",
-        "containers.environment": {
-          "DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock"
-        },
         "terminal.integrated.allowChords": false,
         "terminal.integrated.allowMnemonics": false,
         "terminal.integrated.commandsToSkipShell": [
@@ -191,7 +188,9 @@
           "**/var/log/journal/**": true,
           "**/tmp/**": true,
           "**/.git/objects/**": true
-        }
+        },
+        "dev.containers.dockerPath": "podman",
+        "dev.containers.dockerComposePath": "podman-compose"
       }
     },
     "devloop": {

@@ -103,3 +103,23 @@ transfer are possible future work. They are not part of the current relay or
 the installed keybinding projection. New actions must first define scope,
 permissions, cancellation and positive/negative controls, then update SSOT and
 its generators together.
+
+
+### Fleet generator integration: runtime configuration roots
+
+MiOS-Tmux runtime callbacks pass `tmux-os --root /` so a pane's current directory
+cannot silently redirect installed desktop configuration. Explicit CLI and environment
+roots still win for build/test commands; a checkout containing the vendor SSOT remains
+the implicit development root. Generated menu key tables retain the same tmux version
+gates as their source bindings, including floating panes.
+
+Editor projections use Podman directly and inherit the login-selected socket instead
+of pinning UID 1000. Existing settings migration removes only that former shipped
+socket value and preserves custom engine endpoints and unrelated environment keys.
+
+Validation in the isolated fleet lane: 33 native tmux generator tests, three root
+selection tests, the controller's exact-client desktop callback test, and 27 custom
+CSS installation tests passed. Dotfile projection check passed after regeneration.
+The initial callback test used an unsupported `desktop menu` fixture; the corrected
+fixture exercises the real `desktop center` action. No running host binaries or
+sessions were replaced by this source-only integration.
