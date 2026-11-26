@@ -956,7 +956,7 @@ pub mod emit_shell {
     /// The NAME -> value map `emit_shell` exports, values raw (unquoted): the
     /// canonical exports, the MIOS_PG_BIND_ADDR derivation and every ${MIOS_*}
     /// reference resolved. `mios-gen env-snapshot` renders this same map, so
-    /// the committed environment baseline and a login shell can never differ.
+    /// the committed full environment baseline uses identical resolved values.\n    /// Login projection retains this full map as shell variables while bounding exports.
     pub fn shell_exports(
         merged: &Value,
         stack_offset: i64,
@@ -1001,6 +1001,90 @@ pub mod emit_shell {
         exports
     }
 
+    fn valid_environment_name(name: &str) -> bool {
+        let mut chars = name.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    /// Configuration data stays available through the resolver and in login-shell
+    /// variables. Only names consumed by runtime code and explicit operator env
+    /// declarations need to be inherited by every application.
+    pub fn runtime_export_names(
+        merged: &Value,
+        ref_names: &Path,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        let text = fs::read_to_string(ref_names).map_err(|error| {
+            format!(
+                "runtime environment catalog {}: {error}",
+                ref_names.display()
+            )
+        })?;
+        let mut names: std::collections::BTreeSet<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|name| valid_environment_name(name))
+            .map(str::to_owned)
+            .collect();
+        if let Some(explicit) = merged.get("env").and_then(Value::as_table) {
+            names.extend(explicit.keys().cloned());
+        }
+        if let Some(keep) = merged
+            .get("desktop")
+            .and_then(|d| d.get("hyprland"))
+            .and_then(|d| d.get("session_env_keep"))
+            .and_then(Value::as_array)
+        {
+            names.extend(keep.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        Ok(names)
+    }
+
+    pub fn emit_login_shell(
+        merged: &Value,
+        stack_offset: i64,
+        ref_names: &Path,
+    ) -> Result<String, String> {
+        let keep = runtime_export_names(merged, ref_names)?;
+        let exports = shell_exports(merged, stack_offset);
+        let mut lines = Vec::new();
+        for (key, value) in exports {
+            if !key.starts_with("MIOS_") || keep.contains(&key) {
+                lines.push(format!("export {key}={}", shlex_quote(&value)));
+            } else {
+                // Plain assignment alone would retain an inherited export flag.
+                lines.push(format!("{key}={}; export -n {key}", shlex_quote(&value)));
+            }
+        }
+        Ok(lines.join("\n") + "\n")
+    }
+
+    /// Drop only unchanged generated configuration exports. Preserve custom
+    /// application variables, explicit [env], referenced runtime names, and
+    /// caller overrides; never clear the display, bus, credentials or locale.
+    pub fn application_unset_names(
+        merged: &Value,
+        ref_names: &Path,
+        current: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    ) -> Result<Vec<std::ffi::OsString>, String> {
+        let keep = runtime_export_names(merged, ref_names)?;
+        let exports = shell_exports(merged, crate::stack_offset_of(merged));
+        Ok(current
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let name = key.to_str()?;
+                (name.starts_with("MIOS_")
+                    && !keep.contains(name)
+                    && exports
+                        .get(name)
+                        .is_some_and(|expected| value == std::ffi::OsStr::new(expected)))
+                .then_some(key)
+            })
+            .collect())
+    }
+
     pub fn emit_shell(merged: &Value, stack_offset: i64, ref_names_path: Option<&Path>) -> String {
         let exports = shell_exports(merged, stack_offset);
 
@@ -1015,7 +1099,7 @@ pub mod emit_shell {
                 if let Ok(content) = fs::read_to_string(ref_path) {
                     for line in content.lines() {
                         let name = line.trim();
-                        if !name.is_empty() && !exports.contains_key(name) {
+                        if valid_environment_name(name) && !exports.contains_key(name) {
                             lines.push(format!("export {}=\"${{{}:-}}\"", name, name));
                         }
                     }

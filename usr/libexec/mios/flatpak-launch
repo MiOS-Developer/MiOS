@@ -207,7 +207,7 @@ if [ "$IS_WSL" = "1" ] && [ "${_MIOS_FLATPAK_INSESSION:-0}" != "1" ] \
     [ -z "$_wd" ] && _wd="podman-MiOS-DEV"
     _boot="${MIOS_FLATPAK_BOOTSTRAP_SECS:-12}"
     _q() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
-    _inner="export _MIOS_FLATPAK_INSESSION=1; setsid flatpak run --system"
+    _inner="export _MIOS_FLATPAK_INSESSION=1; setsid /usr/libexec/mios/mios-flatpak-run --system"
     for _a in $EXTRA_FLAGS; do _inner="$_inner $(_q "$_a")"; done
     _inner="$_inner $(_q "$APP_ID")"
     for _a in "$@"; do _inner="$_inner $(_q "$_a")"; done
@@ -219,7 +219,7 @@ if [ "$IS_WSL" = "1" ] && [ "${_MIOS_FLATPAK_INSESSION:-0}" != "1" ] \
 fi
 
 _LOG="${MIOS_FLATPAK_LOG:-${TMPDIR:-/tmp}/mios-flatpak-$(printf '%s' "$APP_ID" | tr '/:' '__').log}"
-setsid flatpak run --system $EXTRA_FLAGS "$APP_ID" "$@" >"$_LOG" 2>&1 < /dev/null &
+setsid /usr/libexec/mios/mios-flatpak-run --system $EXTRA_FLAGS "$APP_ID" "$@" >"$_LOG" 2>&1 < /dev/null &
 echo "Flatpak-launch: launch stderr -> $_LOG" >&2
 echo "Flatpak-launch: dispatched $APP_ID" >&2
 exit 0

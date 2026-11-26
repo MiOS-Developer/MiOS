@@ -101,7 +101,7 @@ if [[ "$HEADLESS" == "1" ]]; then
     CHROME_ARGS=(--headless=new "${CHROME_ARGS[@]}")
 fi
 
-exec dbus-run-session -- flatpak run \
+exec dbus-run-session -- /usr/libexec/mios/mios-flatpak-run \
     --filesystem="$PROFILE_DIR" \
     --filesystem="${XDG_RUNTIME_DIR:-/tmp}" \
     "$APP_ID" \
