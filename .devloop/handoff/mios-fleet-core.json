@@ -15,14 +15,17 @@
     "Stable firstboot UID/SID reuse and restart only newly provisioned components",
     "Honor FreeIPA enrollment opt-in",
     "Use configured database client for account-sync readiness",
-    "Build complete Sunshine portal runtime from SSOT and portable DRM user session defaults"
+    "Build complete Sunshine portal runtime from SSOT and portable DRM user session defaults",
+    "Project authselect profile guard and private updater/Flatpak session buses from SSOT",
+    "Use supported uupd checks/modules schema; immutable image defaults with mutable-host overrides retained"
   ],
   "validation": {
     "ai_tests": 84,
     "firstboot_tests": 9,
     "native_trust_tests": 1,
     "build_inputs": "font payload and negative controls; Sunshine package argument positive/negative checks passed",
-    "syntax": "bash, TOML, diff checks passed"
+    "syntax": "bash, TOML, diff checks passed",
+    "maintenance_units": "4 exact native-render comparisons passed; source TOML and shell syntax passed"
   },
   "limitations": [
     "Final native rebuild required after manifest-directory guard hardening and terminal integration",
@@ -30,10 +33,12 @@
     "Canonical Sunshine wrapper and full image still need fresh build verification",
     "NVIDIA CDI requires hardware projection; generic default supports DRM without requesting absent NVIDIA devices",
     "B550 LUKS enrollment awaits local operator; no secret console capture",
-    "PS5 has custom kernel and known-problem Realtek USB2 BOT storage; preserve kernel and assess deployment constraint"
+    "PS5 has custom kernel and known-problem Realtek USB2 BOT storage; preserve kernel and assess deployment constraint",
+    "Installed unit generator reports161 undeclared versus159 ceiling; run fresh canonical projection gate after consolidation rather than raise ceiling"
   ],
   "primary_references": [
-    "https://github.com/linux-application-whitelisting/fapolicyd/blob/main/doc/fapolicyd.rules.5"
+    "https://github.com/linux-application-whitelisting/fapolicyd/blob/main/doc/fapolicyd.rules.5",
+    "https://github.com/ublue-os/uupd/blob/main/README.md"
   ],
   "checks": {
     "native-tests.log": "a58ff90c41c61a4271362e9ddab6627a920ebc5add53847f8b466460ac47e8e8",

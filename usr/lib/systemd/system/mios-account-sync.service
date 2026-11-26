@@ -1,6 +1,5 @@
 # AI-hint: Systemd unit that executes /usr/libexec/mios/mios-account-sync in daemon mode to keep local Linux accounts synchronized with PostgreSQL accounts and aliases.
-# AI-related: /usr/libexec/mios/mios-account-sync, mios-pgvector.service, multi-user.target
-
+# AI-related: /usr/libexec/mios/mios-account-sync, mios-pgvector.service
 [Unit]
 Description='MiOS' live PostgreSQL-to-OS user account sync daemon
 Documentation=file:///usr/libexec/mios/mios-account-sync
@@ -9,10 +8,10 @@ Requires=mios-pgvector.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
+# Ensure postgres container is ready before launching the daemon
 [Service]
 Type=simple
 EnvironmentFile=-/etc/mios/install.env
-# Ensure postgres container is ready before launching the daemon
 ExecStartPre=/usr/bin/mios-pg-query -c 'SELECT 1'
 ExecStart=/usr/libexec/mios/mios-account-sync --daemon
 Restart=always

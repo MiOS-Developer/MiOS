@@ -1261,3 +1261,12 @@ usr/share/mios/virtio/*.iso
 !usr/share/mios/sunshine/Containerfile
 
 !/.devloop/handoff/mios-fleet-core.json
+
+!/usr/lib/systemd/system/authselect-apply-changes.service.d/
+!/usr/lib/systemd/system/authselect-apply-changes.service.d/50-mios-managed-profile.conf
+
+!/usr/lib/systemd/system/flatpak-system-update.service.d/
+!/usr/lib/systemd/system/flatpak-system-update.service.d/50-mios-session-bus.conf
+
+!/usr/lib/systemd/system/uupd.service.d/
+!/usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf
