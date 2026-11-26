@@ -626,21 +626,25 @@ fn rpm_file_rows(root: &Path) -> Result<Vec<Vec<String>>> {
         .collect()
 }
 /// Host paths whose RPM owners stay host-owned: boot chain, kernel modules,
-/// firmware and local helpers.
+/// firmware and local helpers. Kernel and kmod packages still record the
+/// unmerged /lib paths, which resolve into /usr/lib on a merged-usr host.
 pub const HARDWARE_PREFIXES: &[&str] = &[
     "boot/",
     "usr/lib/modules/",
+    "lib/modules/",
     "usr/lib/firmware/",
+    "lib/firmware/",
     "usr/local/",
 ];
-/// Packages owning any non-directory payload under `HARDWARE_PREFIXES`.
+/// Packages owning a regular file under `HARDWARE_PREFIXES`. Directories and
+/// symlinks such as filesystem's /usr/local/sbin do not make an owner.
 pub fn hardware_owners(root: &Path) -> Result<Value> {
     let mut owners = BTreeSet::new();
     for v in rpm_file_rows(root)? {
         let path = v[0].trim_start_matches('/');
-        let directory = v[4].parse::<u32>().is_ok_and(|m| m & 0o170000 == 0o040000);
+        let regular = v[4].parse::<u32>().is_ok_and(|m| m & 0o170000 == 0o100000);
         let hardware = HARDWARE_PREFIXES.iter().any(|p| path.starts_with(p));
-        if hardware && !directory && !v[1].is_empty() {
+        if hardware && regular && !v[1].is_empty() {
             owners.insert(v[1].clone());
         }
     }
