@@ -1,12 +1,21 @@
 // AI-hint: Stage missing root-overlay source and a self-contained exact-release Git seed.
 // AI-related: Containerfile, tools/native/mios-gen/src/main.rs
 // AI-functions: stage
-use serde_json::{json, Value};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Component, Path};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::Path;
+#[cfg(unix)]
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// Persistent/host-specific paths are owned by provisioning and the mutable updater.
@@ -32,8 +41,10 @@ pub const PRESERVED_PREFIXES: &[&str] = &[
     "usr/lib/sysimage",
     ".git",
 ];
+#[cfg(unix)]
 const RECEIPT_ROOT: &str = "usr/share/mios/source";
 
+#[cfg(unix)]
 fn git(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
@@ -61,6 +72,7 @@ fn git(repo: &Path) -> Command {
         .arg(repo);
     cmd
 }
+#[cfg(unix)]
 fn output(cmd: &mut Command) -> Result<Vec<u8>, String> {
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -72,14 +84,17 @@ fn output(cmd: &mut Command) -> Result<Vec<u8>, String> {
     }
     Ok(out.stdout)
 }
+#[cfg(unix)]
 fn text(cmd: &mut Command) -> Result<String, String> {
     String::from_utf8(output(cmd)?)
         .map(|s| s.trim().to_owned())
         .map_err(|e| e.to_string())
 }
+#[cfg(unix)]
 fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
+#[cfg(unix)]
 fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let mut digest = Sha256::new();
@@ -93,6 +108,7 @@ fn hash_file(path: &Path) -> Result<String, String> {
     }
     Ok(format!("{:x}", digest.finalize()))
 }
+#[cfg(unix)]
 fn valid_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.contains('\\')
@@ -124,12 +140,14 @@ fn valid_path(path: &str) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(unix)]
 fn preserved(path: &str) -> bool {
     PRESERVED_PREFIXES
         .iter()
         .any(|p| path == *p || path.starts_with(&format!("{p}/")))
 }
 /// Never follow an existing parent symlink, even if it happens to point inside this root.
+#[cfg(unix)]
 fn parents(root: &Path, path: &Path, create: bool) -> Result<(), String> {
     let mut at = root.to_path_buf();
     for component in path.parent().unwrap_or(Path::new("")).components() {
@@ -151,11 +169,13 @@ fn parents(root: &Path, path: &Path, create: bool) -> Result<(), String> {
     Ok(())
 }
 #[derive(Debug)]
+#[cfg(unix)]
 struct Entry {
     path: String,
     oid: String,
     mode: String,
 }
+#[cfg(unix)]
 fn entries(repo: &Path, commit: &str) -> Result<(Vec<Entry>, BTreeSet<String>), String> {
     let data = output(git(repo).args(["ls-tree", "-r", "-t", "-z", commit]))?;
     let mut entries = Vec::new();
@@ -188,11 +208,13 @@ fn entries(repo: &Path, commit: &str) -> Result<(Vec<Entry>, BTreeSet<String>), 
     }
     Ok((entries, objects))
 }
+#[cfg(unix)]
 struct Blobs {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
+#[cfg(unix)]
 impl Blobs {
     fn new(repo: &Path) -> Result<Self, String> {
         let mut child = git(repo)
@@ -229,12 +251,13 @@ impl Blobs {
         self.output
             .read_exact(&mut delimiter)
             .map_err(|e| e.to_string())?;
-        if delimiter != [b'\n'] {
+        if delimiter != *b"\n" {
             return Err("invalid blob framing".into());
         }
         Ok(data)
     }
 }
+#[cfg(unix)]
 impl Drop for Blobs {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -267,6 +290,7 @@ fn artifact(root: &Path, entry: &Entry) -> Result<Option<(String, String, bool)>
         Err(e) => Err(e.to_string()),
     }
 }
+#[cfg(unix)]
 fn matches(entry: &Entry, actual: &(String, String, bool), digest: &str) -> bool {
     actual.1 == digest
         && if entry.mode == "120000" {
@@ -276,6 +300,7 @@ fn matches(entry: &Entry, actual: &(String, String, bool), digest: &str) -> bool
         }
 }
 
+#[cfg(unix)]
 fn source_matches(
     repo: &Path,
     entry: &Entry,
@@ -301,7 +326,7 @@ fn source_matches(
     let fields: Vec<_> = attrs.split(|b| *b == 0).filter(|x| !x.is_empty()).collect();
     let mut text_attr = b"unspecified".as_slice();
     let mut eol_attr = b"unspecified".as_slice();
-    for row in fields.chunks_exact(3) {
+    for row in fields.as_chunks::<3>().0 {
         if row[1] == b"text" {
             text_attr = row[2];
         }
@@ -334,6 +359,7 @@ fn source_matches(
         .collect();
     Ok(hash(&normalized) == digest)
 }
+#[cfg(unix)]
 fn root_git_marker(metadata_path: &Path) -> Result<Vec<u8>, String> {
     let text = metadata_path
         .to_str()
@@ -353,6 +379,7 @@ fn root_git_marker(metadata_path: &Path) -> Result<Vec<u8>, String> {
     Ok(format!("gitdir: {text}\n").into_bytes())
 }
 
+#[cfg(unix)]
 fn difference(entry: &Entry, actual: &(String, String, bool)) -> Value {
     json!({"path":entry.path,"source_oid":entry.oid,"installed_sha256":actual.1,
         "installed_kind":actual.0,"executable":actual.2})
