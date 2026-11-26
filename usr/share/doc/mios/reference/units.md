@@ -142,6 +142,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-offline-upgrade.service` | `usr/lib/systemd/system` | MiOS Offline Atomic OCI Upgrade Service |
 | `mios-open-webui.container` | `usr/share/containers/systemd` | MiOS' Open WebUI |
 | `mios-opencode-gateway.service` | `usr/lib/systemd/system` | MiOS' OpenCode /v1 gateway (OpenAI adapter fronting the opencode CLI) |
+| `mios-operator-identity.service` | `usr/lib/systemd/system` | MiOS protected host identity projection for operator services |
 | `mios-otelcol.container` | `usr/share/containers/systemd` | MiOS' OpenTelemetry Collector and Jaeger Trace Viewer |
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
 | `mios-pg-replica.service` | `usr/lib/systemd/system` | MiOS PostgreSQL Hot-Standby Streaming Replication Service |
@@ -242,5 +243,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (234 unit(s)) -->
+<!-- derived from tracked unit files (235 unit(s)) -->
 <!-- /MIOS-GEN:units -->

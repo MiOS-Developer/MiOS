@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4406,
-  "total_metadata_entries": 3530,
-  "total_hints": 3524,
-  "total_functions_indexed": 2311,
-  "total_related_links": 7184,
+  "total_files_scanned": 4416,
+  "total_metadata_entries": 3536,
+  "total_hints": 3530,
+  "total_functions_indexed": 2327,
+  "total_related_links": 7206,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13722,6 +13722,26 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/rpm_artifacts.rs",
+      "hint": "Sign, retain and seal exact custom RPMs for verified mutable fleet transactions.",
+      "related": [
+        "automation/65-bake-hyprland.sh",
+        "tools/native/mios-install",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "run",
+        "policy",
+        "checked_signature",
+        "validate_manifest",
+        "copy_unique",
+        "mkdir"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/session_scale.rs",
       "hint": "mios-gen session-scale up|down|reset: scales the whole session (apps, HUD, shell) on the focused output by stepping its Hyprland scale along the valid 1/120 grid, live and saved to the user tier as [desktop.hyprland.monitors.<output>].scale; when the focused window is a nested MiOS session it zooms that session instead.",
       "related": [
@@ -14400,6 +14420,41 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-install/src/mutable.rs",
+      "hint": "Artifact-first mutable-host deployment with preserved hardware/state, exact Git source and durable rollback.",
+      "related": [
+        "mutable_rpm.rs",
+        "usr/share/doc/mios/concepts/deploy-model.md"
+      ],
+      "functions": [
+        "seal",
+        "inventory",
+        "plan",
+        "apply",
+        "rollback",
+        "cli"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-install/src/mutable_rpm.rs",
+      "hint": "Prepare exact MiOS RPM transactions against a private target RPM database; never execute a live RPM transaction.",
+      "related": [
+        "mutable.rs",
+        "usr/share/doc/mios/concepts/deploy-model.md"
+      ],
+      "functions": [
+        "plan",
+        "prepare",
+        "check_transaction"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-install/tests/cli.rs",
       "hint": "Integration tests for the mios-install CLI -- plan shape, SSOT-sourced values, and every refusal path that must never reach podman.",
       "related": [
@@ -14409,6 +14464,20 @@
       "functions": [
         "run",
         "fixture"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-install/tests/mutable.rs",
+      "hint": "Isolated native mutable-deployment fixtures, including durable rollback and negative RPM controls.",
+      "related": [
+        "../src/mutable.rs",
+        "../src/mutable_rpm.rs"
+      ],
+      "functions": [
+        "fixture_tests"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -23953,6 +24022,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-operator-identity.service",
+      "hint": "Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.",
+      "related": [
+        "usr/share/mios/mios.toml [identity] and the operator units' Service.User",
+        "tools/native/mios-unit-gen (operator-identity)",
+        "usr/share/doc/mios/guides/deploy.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-passport-provision.service",
       "hint": "Systemd unit that executes the mios-passport provision tool to generate Ed25519 keypairs for all agents in [passport.agents] and sets strict 0600 permissions on private keys before agent services start.",
       "related": [],
@@ -26476,8 +26558,12 @@
     },
     {
       "path": "usr/libexec/mios/forge-firstboot.sh",
-      "hint": "bash First-boot admin-bootstrap for the mios-forge Quadlet (Forgejo): creates the admin, has mios-credential apply set its SSOT password (never generated or literal), wires / to the repo, mints the runner token.",
-      "related": [],
+      "hint": "Bootstrap the configured Forgejo operator/repository through stdin-only credentials, preserve runner registration, and queue local image Git activation.",
+      "related": [
+        "usr/lib/mios/mios_credentials.py",
+        "git-root-init.sh",
+        "mios-forgejo-runner-firstboot.sh"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
       "comment_style": "hash",
@@ -26485,8 +26571,12 @@
     },
     {
       "path": "usr/libexec/mios/git-root-init.sh",
-      "hint": "bash Initialize the deployed root `/` as a git working tree of the local AI-related: /usr/lib/mios/paths.sh, /usr/libexec/mios/git-root-init.sh...",
-      "related": [],
+      "hint": "Activate the verified local image Git seed without checkout/reset, then add a nonconflicting Forge remote while preserving all existing history and working files.",
+      "related": [
+        "usr/share/mios/source/revision.json",
+        "usr/share/mios/source/git-seed",
+        "forge-firstboot.sh"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
       "comment_style": "hash",
@@ -35223,6 +35313,7 @@
       "path": "usr/share/doc/mios/concepts/deploy-model.md",
       "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Cat as the u",
       "related": [
+        "mios-install mutable",
         "mios-admin",
         "mios-agent-pipe",
         "mios-sudo",
@@ -35856,7 +35947,8 @@
         "mios-forge",
         "mios-forge-firstboot",
         "mios-llm-light",
-        "mios-pgvector"
+        "mios-pgvector",
+        "mios-operator-identity"
       ],
       "functions": [],
       "doc": null,
@@ -40525,6 +40617,18 @@
         "/usr/share/mios/finetune/requirements.txt",
         "mios-finetune-dataset",
         "mios-finetune"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/forge/Containerfile",
+      "hint": "Latest stable Forgejo with bounded stdin-only operator credential bootstrap.",
+      "related": [
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/57-mios-sys-build.sh"
       ],
       "functions": [],
       "doc": null,

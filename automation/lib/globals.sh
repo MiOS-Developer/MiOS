@@ -723,7 +723,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_AI_RAM_FLOOR_GB:=12}"
 : "${MIOS_BUILD_ARTIFACTS_OUTPUT_DIR:=build}"
 : "${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE:=/usr/lib/bootc/storage}"
-: "${MIOS_BUILD_BAKE_CORE:=localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,code.forgejo.org/forgejo/runner:latest,codeberg.org/forgejo/forgejo:17.0.1,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/lmsysorg/sglang:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,docker.io/vllm/vllm-openai:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:latest,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
+: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/lmsysorg/sglang:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,docker.io/vllm/vllm-openai:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:latest,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_MICRO:=Resident miniature model OCI artifact deferred to firstboot}"
@@ -733,7 +733,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_GROUPS:=sys,cuda,heavy,extra}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA:=cuda}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY:=open-webui,ceph}"
-: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node}"
+: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node,mios-forge}"
 : "${MIOS_BUILD_BAKE_REFS_HYPRLAND:=main}"
 : "${MIOS_BUILD_BAKE_REFS_LOOKINGGLASS:=latest}"
 : "${MIOS_BUILD_BAKE_REFS_QUICKSHELL:=latest}"
@@ -816,6 +816,14 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:=78}"
 _mios_input MIOS_BUILD_RECHUNK_MAX_LAYERS MIOS_RECHUNK_MAX_LAYERS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_BUILD_RECHUNK_MAX_LAYERS:=67}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_AUTHORITY:=MiOS Local Fleet Build (RPM signing authority)}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_CREATED_EPOCH:=1795723169}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_DIRECTORY:=/usr/share/mios/artifacts/rpm}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_EXPIRES_EPOCH:=1890331169}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_FINGERPRINT:=E5B8385CD6A025201853C747FF2E42DEC89D62B1}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_PACKAGES:=hyprland,mios-tuigreet}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_PUBLIC_KEY:=/usr/share/mios/pki/mios-local-fleet-rpm.asc}"
+: "${MIOS_BUILD_RPM_ARTIFACTS_SECRET_NAME:=mios_rpm_signing_key}"
 : "${MIOS_BUILD_TOOLCHAIN_CARGO_HOME:=/usr/lib/mios/cargo}"
 : "${MIOS_BUILD_TOOLCHAIN_CHANNEL:=stable}"
 : "${MIOS_BUILD_TOOLCHAIN_COMPONENTS:=clippy,rustfmt}"
@@ -1591,7 +1599,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_AQ_DRM_DEVICES:=/dev/dri/igpu}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_GTK_MODULES:=unity-gtk-module}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_QPA_PLATFORM:=wayland;xcb}"
-: "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_QPA_PLATFORMTHEME:=qt6ct}"
+: "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_QPA_PLATFORMTHEME:=qt5ct}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_WAYLAND_DISABLE_WINDOWDECORATION:=1}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_WLR_DRM_DEVICES:=/dev/dri/igpu}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_XDG_CURRENT_DESKTOP:=Hyprland}"
@@ -2900,29 +2908,63 @@ _mios_input MIOS_SERVICES_FORGE_ADMIN_USER MIOS_FORGE_ADMIN_USER || { return 1 2
 _mios_input MIOS_SERVICES_FORGE_APP_INI MIOS_FORGE_APP_INI || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_APP_INI:=/data/gitea/conf/app.ini}"
 [ -n "${MIOS_FORGE_APP_INI+x}" ] || MIOS_FORGE_APP_INI="${MIOS_SERVICES_FORGE_APP_INI:-}"
+_mios_input MIOS_SERVICES_FORGE_BASE_IMAGE MIOS_FORGE_BASE_IMAGE || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_BASE_IMAGE:=codeberg.org/forgejo/forgejo:latest}"
+[ -n "${MIOS_FORGE_BASE_IMAGE+x}" ] || MIOS_FORGE_BASE_IMAGE="${MIOS_SERVICES_FORGE_BASE_IMAGE:-}"
+_mios_input MIOS_SERVICES_FORGE_BUILDER_IMAGE MIOS_FORGE_BUILDER_IMAGE || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_BUILDER_IMAGE:=docker.io/library/golang:alpine}"
+[ -n "${MIOS_FORGE_BUILDER_IMAGE+x}" ] || MIOS_FORGE_BUILDER_IMAGE="${MIOS_SERVICES_FORGE_BUILDER_IMAGE:-}"
+_mios_input MIOS_SERVICES_FORGE_BUILD_JOBS MIOS_FORGE_BUILD_JOBS || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_BUILD_JOBS:=1}"
+[ -n "${MIOS_FORGE_BUILD_JOBS+x}" ] || MIOS_FORGE_BUILD_JOBS="${MIOS_SERVICES_FORGE_BUILD_JOBS:-}"
+_mios_input MIOS_SERVICES_FORGE_BUILD_MEMORY MIOS_FORGE_BUILD_MEMORY || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_BUILD_MEMORY:=2g}"
+[ -n "${MIOS_FORGE_BUILD_MEMORY+x}" ] || MIOS_FORGE_BUILD_MEMORY="${MIOS_SERVICES_FORGE_BUILD_MEMORY:-}"
+_mios_input MIOS_SERVICES_FORGE_DATABASE_PATH MIOS_FORGE_DATABASE_PATH || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_DATABASE_PATH:=/data/forgejo.db}"
+[ -n "${MIOS_FORGE_DATABASE_PATH+x}" ] || MIOS_FORGE_DATABASE_PATH="${MIOS_SERVICES_FORGE_DATABASE_PATH:-}"
 _mios_input MIOS_SERVICES_FORGE_GID MIOS_FORGE_GID || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_GID:=816}"
 [ -n "${MIOS_FORGE_GID+x}" ] || MIOS_FORGE_GID="${MIOS_SERVICES_FORGE_GID:-}"
 _mios_input MIOS_SERVICES_FORGE_GIT_TIMEOUT_S MIOS_FORGE_GIT_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S:=3600}"
 [ -n "${MIOS_FORGE_GIT_TIMEOUT_S+x}" ] || MIOS_FORGE_GIT_TIMEOUT_S="${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S:-}"
+_mios_input MIOS_SERVICES_FORGE_GO_MEMORY_LIMIT MIOS_FORGE_GO_MEMORY_LIMIT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_GO_MEMORY_LIMIT:=1400MiB}"
+[ -n "${MIOS_FORGE_GO_MEMORY_LIMIT+x}" ] || MIOS_FORGE_GO_MEMORY_LIMIT="${MIOS_SERVICES_FORGE_GO_MEMORY_LIMIT:-}"
 _mios_input MIOS_SERVICES_FORGE_HOME MIOS_FORGE_HOME || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_HOME:=/data/gitea}"
 [ -n "${MIOS_FORGE_HOME+x}" ] || MIOS_FORGE_HOME="${MIOS_SERVICES_FORGE_HOME:-}"
 _mios_input MIOS_PORTS_FORGE_HTTP MIOS_PORT_FORGE_HTTP MIOS_FORGE_HTTP_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_FORGE_HTTP:=8400}"
 [ -n "${MIOS_FORGE_HTTP_PORT+x}" ] || MIOS_FORGE_HTTP_PORT="${MIOS_PORTS_FORGE_HTTP:-}"
-_mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_VERSIONS_FORGEJO:=17.0.1}"
-[ -n "${MIOS_FORGE_IMAGE+x}" ] || MIOS_FORGE_IMAGE='codeberg.org/forgejo/forgejo:'"${MIOS_VERSIONS_FORGEJO:-}"
+: "${MIOS_FORGE_IMAGE:=localhost/mios-forge:latest}"
+_mios_input MIOS_SERVICES_FORGE_INITIAL_BRANCH MIOS_FORGE_INITIAL_BRANCH || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_INITIAL_BRANCH:=main}"
+[ -n "${MIOS_FORGE_INITIAL_BRANCH+x}" ] || MIOS_FORGE_INITIAL_BRANCH="${MIOS_SERVICES_FORGE_INITIAL_BRANCH:-}"
 _mios_input MIOS_SERVICES_FORGE_INITIAL_REPO MIOS_FORGE_INITIAL_REPO || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_INITIAL_REPO:=mios}"
 [ -n "${MIOS_FORGE_INITIAL_REPO+x}" ] || MIOS_FORGE_INITIAL_REPO="${MIOS_SERVICES_FORGE_INITIAL_REPO:-}"
+_mios_input MIOS_SERVICES_FORGE_INITIAL_REPO_PRIVATE MIOS_FORGE_INITIAL_REPO_PRIVATE || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_INITIAL_REPO_PRIVATE:=true}"
+[ -n "${MIOS_FORGE_INITIAL_REPO_PRIVATE+x}" ] || MIOS_FORGE_INITIAL_REPO_PRIVATE="${MIOS_SERVICES_FORGE_INITIAL_REPO_PRIVATE:-}"
 _mios_input MIOS_SERVICES_FORGE_READY_TIMEOUT_S MIOS_FORGE_READY_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_READY_TIMEOUT_S:=300}"
 [ -n "${MIOS_FORGE_READY_TIMEOUT_S+x}" ] || MIOS_FORGE_READY_TIMEOUT_S="${MIOS_SERVICES_FORGE_READY_TIMEOUT_S:-}"
+_mios_input MIOS_SERVICES_FORGE_ROOT_PATH MIOS_FORGE_ROOT_PATH || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_ROOT_PATH:=/}"
+[ -n "${MIOS_FORGE_ROOT_PATH+x}" ] || MIOS_FORGE_ROOT_PATH="${MIOS_SERVICES_FORGE_ROOT_PATH:-}"
+_mios_input MIOS_SERVICES_FORGE_ROOT_REMOTE MIOS_FORGE_ROOT_REMOTE || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_ROOT_REMOTE:=forge}"
+[ -n "${MIOS_FORGE_ROOT_REMOTE+x}" ] || MIOS_FORGE_ROOT_REMOTE="${MIOS_SERVICES_FORGE_ROOT_REMOTE:-}"
 : "${MIOS_FORGE_RUNNER_IMAGE:=code.forgejo.org/forgejo/runner:latest}"
 : "${MIOS_FORGE_RUNNER_VERSION:=latest}"
+_mios_input MIOS_SERVICES_FORGE_SOURCE_SEED_DIR MIOS_FORGE_SOURCE_SEED_DIR || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_SOURCE_SEED_DIR:=/usr/share/mios/source}"
+[ -n "${MIOS_FORGE_SOURCE_SEED_DIR+x}" ] || MIOS_FORGE_SOURCE_SEED_DIR="${MIOS_SERVICES_FORGE_SOURCE_SEED_DIR:-}"
+_mios_input MIOS_SERVICES_FORGE_SOURCE_URL MIOS_FORGE_SOURCE_URL || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_SERVICES_FORGE_SOURCE_URL:=https://codeberg.org/forgejo/forgejo.git}"
+[ -n "${MIOS_FORGE_SOURCE_URL+x}" ] || MIOS_FORGE_SOURCE_URL="${MIOS_SERVICES_FORGE_SOURCE_URL:-}"
 _mios_input MIOS_PORTS_FORGE_SSH MIOS_PORT_FORGE_SSH MIOS_FORGE_SSH_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_FORGE_SSH:=8410}"
 [ -n "${MIOS_FORGE_SSH_PORT+x}" ] || MIOS_FORGE_SSH_PORT="${MIOS_PORTS_FORGE_SSH:-}"
@@ -2935,7 +2977,7 @@ _mios_input MIOS_URLS_FORGE MIOS_FORGE_URL || { return 1 2>/dev/null || exit 1; 
 _mios_input MIOS_SERVICES_FORGE_USER MIOS_FORGE_USER || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_USER:=mios-forge}"
 [ -n "${MIOS_FORGE_USER+x}" ] || MIOS_FORGE_USER="${MIOS_SERVICES_FORGE_USER:-}"
-[ -n "${MIOS_FORGE_VERSION+x}" ] || MIOS_FORGE_VERSION="${MIOS_VERSIONS_FORGEJO:-}"
+: "${MIOS_FORGE_VERSION:=latest}"
 _mios_input MIOS_FS_WATCHER_WATCH_DIRS MIOS_FS_WATCHER_DIRS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_FS_WATCHER_WATCH_DIRS:=/var/lib/mios/hermes-tail,/var/lib/mios/delegation-prefilter,/var/lib/mios/log-watcher,/var/lib/mios/daemon,/var/lib/mios/scratch,/var/lib/mios/agent-nudger,/var/lib/mios/cron-director,/var/lib/mios/ai/scratch}"
 [ -n "${MIOS_FS_WATCHER_DIRS+x}" ] || MIOS_FS_WATCHER_DIRS="${MIOS_FS_WATCHER_WATCH_DIRS:-}"
@@ -4282,6 +4324,8 @@ _mios_input MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR MIOS_VAR_CREDENTIAL_APPLY_DIR ||
 [ -n "${MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR+x}" ] || MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR="${MIOS_VAR_DIR:-}"'/credential-apply'
 _mios_input MIOS_PATHS_VAR_MCP_DIR MIOS_VAR_MCP_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_VAR_MCP_DIR+x}" ] || MIOS_PATHS_VAR_MCP_DIR="${MIOS_VAR_DIR:-}"'/mcp'
+_mios_input MIOS_PATHS_VAR_ROOT_GIT_DIR MIOS_VAR_ROOT_GIT_DIR || { return 1 2>/dev/null || exit 1; }
+[ -n "${MIOS_PATHS_VAR_ROOT_GIT_DIR+x}" ] || MIOS_PATHS_VAR_ROOT_GIT_DIR="${MIOS_VAR_DIR:-}"'/root-git'
 _mios_input MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR MIOS_VAR_TAILSCALE_SYNC_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR+x}" ] || MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR="${MIOS_VAR_DIR:-}"'/tailscale-sync'
 _mios_input MIOS_PATHS_WSL_FIRSTBOOT_DONE MIOS_WSLBOOT_DONE || { return 1 2>/dev/null || exit 1; }
@@ -5079,6 +5123,7 @@ _mios_input MIOS_SERVICES_SEARXNG_USER MIOS_SEARXNG_USER || { return 1 2>/dev/nu
 _mios_input MIOS_VERITY_SENTENCE_ABBREVIATIONS MIOS_SENTENCE_ABBREVIATIONS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_VERITY_SENTENCE_ABBREVIATIONS:=approx.,Approx.,e.g.,i.e.,vs.,etc.,U.S.,U.K.,a.m.,p.m.,No.,Inc.,Co.,Ltd.,St.,Mt.}"
 [ -n "${MIOS_SENTENCE_ABBREVIATIONS+x}" ] || MIOS_SENTENCE_ABBREVIATIONS="${MIOS_VERITY_SENTENCE_ABBREVIATIONS:-}"
+: "${MIOS_SERVICES_FORGE_IMAGE:=localhost/mios-forge:latest}"
 : "${MIOS_SERVICES_PGVECTOR_USER:=mios-pgvector}"
 _mios_input MIOS_SERVICES_SUNSHINE_BASE MIOS_SUNSHINE_BASE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_SUNSHINE_BASE:=docker.io/lizardbyte/sunshine:latest-ubuntu-26.10}"
@@ -6319,10 +6364,13 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_VAR_CACHE_DIR+x}" ] || MIOS_VAR_CACHE_DIR="${MIOS_PATHS_VAR_CACHE_DIR:-}"
 [ -n "${MIOS_VAR_CREDENTIAL_APPLY_DIR+x}" ] || MIOS_VAR_CREDENTIAL_APPLY_DIR="${MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR:-}"
 [ -n "${MIOS_VAR_MCP_DIR+x}" ] || MIOS_VAR_MCP_DIR="${MIOS_PATHS_VAR_MCP_DIR:-}"
+[ -n "${MIOS_VAR_ROOT_GIT_DIR+x}" ] || MIOS_VAR_ROOT_GIT_DIR="${MIOS_PATHS_VAR_ROOT_GIT_DIR:-}"
 [ -n "${MIOS_VAR_TAILSCALE_SYNC_DIR+x}" ] || MIOS_VAR_TAILSCALE_SYNC_DIR="${MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR:-}"
 [ -n "${MIOS_VERB_EMBED_MODEL+x}" ] || MIOS_VERB_EMBED_MODEL="${MIOS_AI_EMBED_MODEL:-}"
 _mios_input MIOS_VERSIONS_FEDORA MIOS_VERSION_FEDORA || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_VERSIONS_FEDORA:=45}"
+_mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_VERSIONS_FORGEJO:=latest}"
 [ -n "${MIOS_VERSION_CEPH+x}" ] || MIOS_VERSION_CEPH="${MIOS_VERSIONS_CEPH:-}"
 [ -n "${MIOS_VERSION_FEDORA+x}" ] || MIOS_VERSION_FEDORA="${MIOS_VERSIONS_FEDORA:-}"
 [ -n "${MIOS_VERSION_FORGEJO+x}" ] || MIOS_VERSION_FORGEJO="${MIOS_VERSIONS_FORGEJO:-}"
