@@ -35,7 +35,7 @@ trap 'rm -f "$ERR_FILE"' EXIT
 _probe() {
     local rc=0
     timeout --preserve-status "$TIMEOUT_S" \
-        flatpak run --command=true "$APP_ID" \
+        /usr/libexec/mios/mios-flatpak-run --command=true "$APP_ID" \
         >/dev/null 2>"$ERR_FILE" || rc=$?
     return $rc
 }

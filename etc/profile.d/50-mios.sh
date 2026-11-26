@@ -638,7 +638,7 @@ case "$-" in
             for _ue in /usr/lib/mios/userenv.sh /usr/share/mios/tools/lib/userenv.sh; do
                 if [ -r "$_ue" ]; then
                     # shellcheck source=usr/lib/mios/userenv.sh
-                    . "$_ue"
+                    MIOS_USERENV_SCOPE=login . "$_ue"
                     break
                 fi
             done
@@ -679,7 +679,7 @@ _orig_gm="${MIOS_AI_GATEWAY_MODEL:-}"
 for _ue in /usr/lib/mios/userenv.sh /usr/share/mios/tools/lib/userenv.sh; do
     if [ -r "$_ue" ]; then
         # shellcheck source=usr/lib/mios/userenv.sh
-        . "$_ue"
+        MIOS_USERENV_SCOPE=login . "$_ue"
         break
     fi
 done

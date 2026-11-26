@@ -539,7 +539,7 @@ for line in sys.stdin:
 ' "$NAME" 2>/dev/null || true)"
     if [ -n "$_pf_id" ]; then
         if command -v mios-as-operator >/dev/null 2>&1; then
-            mios-as-operator flatpak run "$_pf_id" >/dev/null 2>&1 || true
+            mios-as-operator /usr/libexec/mios/mios-flatpak-run "$_pf_id" >/dev/null 2>&1 || true
         fi
         command -v mios-window >/dev/null 2>&1 && mios-window center "$NAME" >/dev/null 2>&1 || true
         python3 - "$NAME" "$_pf_id" <<'PYEOF'
