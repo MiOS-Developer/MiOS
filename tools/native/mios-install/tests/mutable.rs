@@ -942,7 +942,7 @@ fn deployment_fetch_never_runs_repository_maintenance() {
     ] {
         command(&["git", "-C", root, "config", k, v]);
     }
-    for i in 0..2 {
+    for i in 0..3 {
         let object = f.base.join(format!("loose-{i}"));
         fs::write(&object, format!("loose object {i}\n")).unwrap();
         command(&[
