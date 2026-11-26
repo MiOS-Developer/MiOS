@@ -1,115 +1,220 @@
 #!/usr/bin/env python3
-# AI-hint: Enrolls LUKS keys using systemd-cryptenroll or clevis based on mios.toml [security.disk_encryption] SSOT.
-
+# AI-hint: Idempotent layered-SSOT LUKS2 enrollment; secrets stay on the operator terminal.
+# AI-related: usr/lib/mios/mios_toml.py, usr/lib/systemd/system/mios-luks-enroll.service
+import argparse
+import base64
+import contextlib
+import fcntl
+import json
 import os
-import sys
+from pathlib import Path
 import shutil
+import stat
 import subprocess
-import tomllib
+import sys
 
-def main():
-    toml_path = os.environ.get("MIOS_TOML", "/usr/share/mios/mios.toml")
-    if not os.path.exists(toml_path):
-        print("No mios.toml found, no-op.")
-        return 0
-        
+
+class EnrollmentError(Exception):
+    pass
+
+
+def load_settings():
+    sys.path.insert(0, "/usr/lib/mios")
+    import mios_toml
+    # Fail closed on broken file layers before using the canonical merged resolver.
+    mios_toml.load_strict(mios_toml.layer_paths())
+    data = mios_toml.load_merged()
+    settings = data.get("security", {}).get("disk_encryption", {})
+    if not isinstance(settings, dict):
+        raise EnrollmentError("security.disk_encryption must be a table")
+    mode = settings.get("mode", "none")
+    if mode not in ("none", "", "tpm2", "clevis"):
+        raise EnrollmentError("unsupported disk encryption mode")
+    backend = settings.get("backend", "systemd-cryptenroll")
+    if backend not in ("systemd-cryptenroll", "clevis"):
+        raise EnrollmentError("unsupported enrollment backend")
+    pcrs = settings.get("pcrs", [7])
+    if not isinstance(pcrs, list) or not pcrs or any(type(p) is not int or not 0 <= p <= 23 for p in pcrs):
+        raise EnrollmentError("PCRs must be a nonempty list of integers from 0 through 23")
+    recovery = settings.get("recovery", True)
+    if type(recovery) is not bool:
+        raise EnrollmentError("recovery must be a boolean")
+    return mode, backend, sorted(set(pcrs)), recovery
+
+
+def configured_devices(path="/etc/crypttab"):
+    if not Path(path).exists():
+        return []
+    devices, seen = [], set()
+    for line in Path(path).read_text().splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if len(fields) < 2:
+            raise EnrollmentError("invalid crypttab entry")
+        name, source = fields[:2]
+        if source.startswith("UUID="):
+            source = "/dev/disk/by-uuid/" + source[5:]
+        elif source.startswith("PARTUUID="):
+            source = "/dev/disk/by-partuuid/" + source[9:]
+        if not source.startswith("/") or not Path(source).exists():
+            raise EnrollmentError("configured encrypted device is unavailable: " + name)
+        resolved = Path(source).resolve()
+        if not stat.S_ISBLK(resolved.stat().st_mode):
+            raise EnrollmentError("crypttab source is not a block device: " + name)
+        if resolved not in seen:
+            devices.append((name, str(resolved)))
+            seen.add(resolved)
+    return devices
+
+
+def metadata(device):
+    result = subprocess.run(
+        ["cryptsetup", "luksDump", "--dump-json-metadata", device],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        raise EnrollmentError("cannot inspect LUKS2 metadata: " + device)
     try:
-        with open(toml_path, "rb") as f:
-            config = tomllib.load(f)
-    except Exception as e:
-        print(f"Failed to parse TOML: {e}", file=sys.stderr)
-        return 1
-        
-    sec = config.get("security", {})
-    de = sec.get("disk_encryption", {})
-    
-    mode = de.get("mode", "none")
-    if mode == "none" or not mode:
-        print("LUKS enrollment disabled in configuration (mode=none).")
-        return 0
-        
-    if mode == "tpm2":
-        if not os.path.exists("/dev/tpmrm0") and not os.path.exists("/dev/tpm0"):
-            print("TPM2 hardware device not detected (/dev/tpmrm0 or /dev/tpm0 missing). No-op.")
+        value = json.loads(result.stdout)
+    except ValueError:
+        raise EnrollmentError("invalid LUKS2 metadata") from None
+    if not isinstance(value, dict) or not isinstance(value.get("tokens"), dict) or not isinstance(value.get("keyslots"), dict):
+        raise EnrollmentError("incomplete LUKS2 metadata")
+    return value
+
+
+def token_kinds(value):
+    kinds = set()
+    for token in value["tokens"].values():
+        if not isinstance(token, dict):
+            raise EnrollmentError("invalid LUKS2 token")
+        slots = token.get("keyslots", [])
+        if not isinstance(slots, list) or not slots or any(str(s) not in value["keyslots"] for s in slots):
+            raise EnrollmentError("LUKS2 token references missing keyslots")
+        kind = token.get("type")
+        if kind == "clevis":
+            try:
+                protected = token["jwe"]["protected"]
+                header = json.loads(base64.urlsafe_b64decode(protected + "=" * (-len(protected) % 4)))
+                if header.get("clevis", {}).get("pin") == "tpm2":
+                    kinds.add("clevis-tpm2")
+            except (KeyError, TypeError, ValueError):
+                raise EnrollmentError("cannot inspect clevis token") from None
+        elif kind in ("systemd-recovery", "systemd-tpm2"):
+            kinds.add(kind)
+    return kinds
+
+
+def pending_operations(value, backend, recovery, pcrs=None):
+    kinds = token_kinds(value)
+    if pcrs is not None and backend == "systemd-cryptenroll" and "systemd-tpm2" in kinds:
+        policies = [token.get("tpm2-pcrs") for token in value["tokens"].values()
+                    if token.get("type") == "systemd-tpm2"]
+        if not any(isinstance(policy, list) and all(type(v) is int for v in policy) and set(policy) == set(pcrs) for policy in policies):
+            raise EnrollmentError("existing TPM2 PCR policy differs; review manually before changing keys")
+    pending = []
+    if recovery and "systemd-recovery" not in kinds:
+        pending.append("recovery")
+    expected = "systemd-tpm2" if backend == "systemd-cryptenroll" else "clevis-tpm2"
+    if expected not in kinds:
+        pending.append("tpm2")
+    return pending
+
+
+def enrollment_command(operation, device, backend, pcrs):
+    if operation == "recovery":
+        return ["systemd-cryptenroll", "--recovery-key", device]
+    if backend == "systemd-cryptenroll":
+        return ["systemd-cryptenroll", "--tpm2-device=auto",
+                "--tpm2-pcrs=" + "+".join(map(str, pcrs)), device]
+    return ["clevis", "luks", "bind", "-d", device, "tpm2",
+            json.dumps({"pcr_ids": ",".join(map(str, pcrs))})]
+
+
+def enroll(operation, device, backend, pcrs, terminal):
+    if not os.isatty(terminal.fileno()):
+        raise EnrollmentError("enrollment requires an operator terminal")
+    command = enrollment_command(operation, device, backend, pcrs)
+    if not shutil.which(command[0]):
+        raise EnrollmentError("enrollment backend is unavailable: " + command[0])
+    environment = os.environ.copy()
+    # Both streams, including recovery-key QR output, go only to the controlling TTY.
+    # Do not copy subprocess output into logs, exceptions, or receipt files.
+    environment.update(SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_COLOR="0")
+    result = subprocess.run(
+        command, stdin=terminal, stdout=terminal, stderr=terminal,
+        env=environment, check=False,
+    )
+    if result.returncode:
+        raise EnrollmentError("enrollment failed; see the operator terminal")
+    expected = "systemd-recovery" if operation == "recovery" else (
+        "systemd-tpm2" if backend == "systemd-cryptenroll" else "clevis-tpm2")
+    if expected not in token_kinds(metadata(device)):
+        raise EnrollmentError("enrollment returned without the expected LUKS2 token")
+    if operation == "recovery":
+        terminal.write(b"Save the recovery key securely off this device, then press Enter to continue.\n")
+        terminal.flush()
+        if not terminal.readline():
+            raise EnrollmentError("recovery-key acknowledgment interrupted")
+
+
+@contextlib.contextmanager
+def enrollment_lock():
+    descriptor = os.open("/run/lock/mios-luks-enroll.lock",
+                         os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise EnrollmentError("unsafe enrollment lock")
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="read-only inspection; exit 2 if enrollment is pending")
+    mode.add_argument("--interactive", action="store_true", help="enroll missing credentials on the controlling terminal")
+    args = parser.parse_args(argv)
+    try:
+        mode, backend, pcrs, recovery = load_settings()
+        if mode in ("none", ""):
+            print("LUKS enrollment disabled in merged configuration.")
             return 0
-            
-    crypttab_path = "/etc/crypttab"
-    if not os.path.exists(crypttab_path):
-        print("No /etc/crypttab found. Root filesystem is likely not encrypted with LUKS. No-op.")
+        if not shutil.which("cryptsetup"):
+            raise EnrollmentError("cryptsetup is unavailable")
+        devices = configured_devices()
+        plans = [(name, dev, pending_operations(metadata(dev), backend, recovery, pcrs)) for name, dev in devices]
+        pending = [(name, dev, ops) for name, dev, ops in plans if ops]
+        if not pending:
+            print("No LUKS enrollment pending." if devices else "No encrypted devices configured.")
+            return 0
+        for name, _, operations in pending:
+            print(name + ": pending " + ", ".join(operations))
+        if args.check:
+            return 2
+        if not args.interactive:
+            print("Operator enrollment required: sudo /usr/libexec/mios/mios-luks-enroll --interactive", file=sys.stderr)
+            return 2
+        if not any(Path(p).exists() for p in ("/dev/tpmrm0", "/dev/tpm0")):
+            raise EnrollmentError("TPM2 hardware is unavailable")
+        with enrollment_lock(), open("/dev/tty", "r+b", buffering=0) as terminal:
+            if not os.isatty(terminal.fileno()):
+                raise EnrollmentError("no controlling terminal")
+            for _, device, _ in pending:
+                # Re-read under the lock: a concurrent successful run must remain a no-op.
+                for operation in pending_operations(metadata(device), backend, recovery, pcrs):
+                    enroll(operation, device, backend, pcrs, terminal)
+        print("Requested LUKS2 tokens verified.")
         return 0
-        
-    luks_devices = []
-    with open(crypttab_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split()
-            if len(parts) >= 2:
-                dev_src = parts[1]
-                if dev_src.startswith("UUID="):
-                    uuid_val = dev_src.split("=", 1)[1]
-                    dev_path = f"/dev/disk/by-uuid/{uuid_val}"
-                    if os.path.exists(dev_path):
-                        luks_devices.append((parts[0], dev_path))
-                elif dev_src.startswith("PARTUUID="):
-                    puuid_val = dev_src.split("=", 1)[1]
-                    dev_path = f"/dev/disk/by-partuuid/{puuid_val}"
-                    if os.path.exists(dev_path):
-                        luks_devices.append((parts[0], dev_path))
-                elif os.path.exists(dev_src):
-                    luks_devices.append((parts[0], dev_src))
-                    
-    if not luks_devices:
-        print("No active/valid LUKS source devices found in /etc/crypttab. No-op.")
-        return 0
-        
-    backend = de.get("backend", "systemd-cryptenroll")
-    pcrs = de.get("pcrs", [7])
-    pcr_str = ",".join(str(p) for p in pcrs)
-    recovery = de.get("recovery", True)
-    
-    for name, dev in luks_devices:
-        print(f"Enrolling LUKS device {name} ({dev}) using {backend}...")
-        if backend == "systemd-cryptenroll":
-            if not shutil.which("systemd-cryptenroll"):
-                print("Error: systemd-cryptenroll binary not found", file=sys.stderr)
-                return 1
-                
-            cmd = ["systemd-cryptenroll"]
-            if mode == "tpm2":
-                cmd.extend([f"--tpm2-device=auto", f"--tpm2-pcrs={pcr_str}"])
-            
-            if recovery:
-                cmd.append("--recovery-key")
-                
-            cmd.append(dev)
-            
-            try:
-                subprocess.run(cmd, check=True)
-                print(f"Successfully enrolled {dev} with systemd-cryptenroll")
-            except subprocess.CalledProcessError as e:
-                print(f"Failed systemd-cryptenroll on {dev}: {e}", file=sys.stderr)
-                return 1
-                
-        elif backend == "clevis":
-            if not shutil.which("clevis"):
-                print("Error: clevis binary not found", file=sys.stderr)
-                return 1
-                
-            cfg = {"pcr_ids": pcr_str}
-            import json
-            cfg_json = json.dumps(cfg)
-            
-            cmd = ["clevis", "luks", "bind", "-d", dev, "tpm2", cfg_json]
-            try:
-                subprocess.run(cmd, check=True)
-                print(f"Successfully bound {dev} using clevis")
-            except subprocess.CalledProcessError as e:
-                print(f"Failed clevis bind on {dev}: {e}", file=sys.stderr)
-                return 1
-                
-    return 0
+    except (EnrollmentError, OSError, ValueError) as error:
+        # Never propagate captured enrollment stdout/stderr, which may contain keys.
+        print("LUKS enrollment: " + str(error), file=sys.stderr)
+        return 1
+
 
 if __name__ == "__main__":
     sys.exit(main())

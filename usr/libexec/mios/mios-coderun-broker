@@ -1,11 +1,39 @@
 #!/usr/bin/env python3
 # AI-hint: Lightweight per-session Code Mode Unix socket broker listening on %t/mios-coderun-%i.sock and forwarding tool RPC requests to the host-side agent-pipe (/v1/dispatch) HTTP endpoint.
 import os
-import sys
 import json
 import socket
 import threading
 import argparse
+import re
+
+def create_broker_socket():
+    """Label this endpoint only; never allow containers to unconfined_t peers."""
+    try:
+        import selinux
+    except ImportError:
+        if os.path.exists("/sys/fs/selinux/enforce"):
+            raise RuntimeError("SELinux is enabled but its Python binding is unavailable")
+        return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if not selinux.is_selinux_enabled():
+        return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    status, current = selinux.getcon()
+    old_status, previous = selinux.getsockcreatecon()
+    if status < 0 or old_status < 0 or not current:
+        raise RuntimeError("cannot read SELinux broker socket context")
+    user = current.split(":", 1)[0]
+    target = user + ":object_r:mios_coderun_broker_socket_t:s0"
+    if selinux.setsockcreatecon(target) < 0:
+        raise RuntimeError("cannot select the coderun broker socket SELinux type")
+    server = None
+    try:
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        return server
+    finally:
+        if selinux.setsockcreatecon(previous) < 0:
+            if server is not None:
+                server.close()
+            raise RuntimeError("cannot restore the caller socket SELinux context")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -13,6 +41,9 @@ def main():
     args = parser.parse_args()
     
     session_id = args.session
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", session_id):
+        parser.error("invalid session ID")
+    os.umask(0o077)
     uid = os.getuid()
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
     os.makedirs(runtime_dir, exist_ok=True)
@@ -29,8 +60,9 @@ def main():
         except OSError:
             pass
             
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server = create_broker_socket()
     server.bind(socket_path)
+    os.chmod(socket_path, 0o600)
     server.listen(10)
     
     def handle_client(conn):

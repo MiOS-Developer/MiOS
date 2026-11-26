@@ -21,13 +21,17 @@
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/Compositor.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
-#include <hyprland/src/desktop/Workspace.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/view/window/WindowEffectsController.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
+#include <hyprland/src/render/Context.hpp>
 #include <hyprland/src/render/gl/GLFramebuffer.hpp>
 #include <hyprland/src/render/transformer/Transformer.hpp>
+#include <hyprland/src/render/transformer/TransformerList.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/pointer/PointerManager.hpp>
@@ -121,12 +125,38 @@ namespace {
     class CWobblyTransformer : public Render::IWindowTransformer {
       public:
         explicit CWobblyTransformer(PHLWINDOWREF w) : m_window(w) {}
-        ~CWobblyTransformer() override {
-            if (g_exiting) // GL teardown during unload is not worth the risk; leak the buffers
-                (void)new std::vector<std::pair<Render::IFramebuffer*, SP<Render::GL::CGLFramebuffer>>>(std::move(m_out));
+        ~CWobblyTransformer() override = default;
+
+        bool active() const override {
+            return m_active;
         }
 
-        void preWindowRender(CSurfacePassElement::SRenderData* rd) override {
+        CBox transformedExtents(const CBox& currentBox) const override {
+            if (!m_active)
+                return currentBox;
+            const auto it = g_states.find(m_window.get());
+            if (it == g_states.end())
+                return currentBox;
+            const auto& s = *it->second;
+            double      x0 = currentBox.x, y0 = currentBox.y;
+            double      x1 = currentBox.x + currentBox.w, y1 = currentBox.y + currentBox.h;
+            for (int i = 0; i < N; ++i) {
+                for (int j = 0; j < N; ++j) {
+                    const Vector2D p = target(currentBox, i, j) + (s.P[i][j] - target(s.simBox, i, j));
+                    x0               = std::min(x0, p.x);
+                    y0               = std::min(y0, p.y);
+                    x1               = std::max(x1, p.x);
+                    y1               = std::max(y1, p.y);
+                }
+            }
+            return CBox{x0, y0, x1 - x0, y1 - y0}.expand(3);
+        }
+
+        CBox sourceBoxForOutput(const CBox& outputBox, const CBox& inputBox) const override {
+            return outputBox.empty() ? CBox{} : inputBox;
+        }
+
+        void preWindowRender(Render::CRenderContext& ctx, CSurfacePassElement::SRenderData* rd) override {
             const auto it = g_states.find(m_window.get());
             if (it == g_states.end())
                 return;
@@ -134,20 +164,20 @@ namespace {
             const auto w   = m_window.lock();
             const auto mon = rd ? rd->pMonitor.lock() : nullptr;
             s.drawnValid   = false;
-            if (!w || !mon || g_pHyprRenderer->m_bRenderingSnapshot)
+            if (!w || !mon || ctx.m_renderingSnapshot)
                 return;
             const auto ws  = w->m_workspace;
             CBox       box = w->getFullWindowBoundingBox();
-            box.translate((w->m_pinned || !ws ? Vector2D{} : ws->m_renderOffset->value()) + w->m_floatingOffset - mon->m_position);
+            box.translate((!!(w->m_state & Desktop::View::WINDOW_STATE_PINNED) || !ws ? Vector2D{} : ws->m_renderOffset->value()) + w->presentation().floatingOffset() - mon->m_position);
             s.drawnBox     = box;
             s.drawnMonitor = mon;
             s.drawnValid   = true;
         }
 
-        SP<Render::IFramebuffer> transform(SP<Render::IFramebuffer> in) override;
+        Render::SWindowTransformBuffer transform(Render::CRenderContext& ctx, const Render::SWindowTransformBuffer& in, const Render::SWindowTransformContext& context) override;
 
-        PHLWINDOWREF                                                         m_window;
-        std::vector<std::pair<Render::IFramebuffer*, SP<Render::GL::CGLFramebuffer>>> m_out;
+        PHLWINDOWREF m_window;
+        bool         m_active = true;
     };
 
     bool ensureGL() {
@@ -199,13 +229,13 @@ namespace {
         glGenVertexArrays(1, &g_vao);
         glGenBuffers(1, &g_vbo);
         glBindVertexArray(g_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+        Render::GL::g_pHyprOpenGL->bindArrayBuffer(g_vbo);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
         glBindVertexArray((GLuint)prevVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevAB);
+        Render::GL::g_pHyprOpenGL->bindArrayBuffer((GLuint)prevAB);
 
         glGenSamplers(1, &g_sampler);
         glSamplerParameteri(g_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -215,70 +245,58 @@ namespace {
         return true;
     }
 
-    SP<Render::IFramebuffer> CWobblyTransformer::transform(SP<Render::IFramebuffer> in) {
-        if (!in || g_exiting || g_cfg.render->value() == 0)
+    Render::SWindowTransformBuffer CWobblyTransformer::transform(Render::CRenderContext& ctx, const Render::SWindowTransformBuffer& in, const Render::SWindowTransformContext& context) {
+        if (!in.framebuffer || g_exiting || g_cfg.render->value() == 0)
             return in;
         const auto it = g_states.find(m_window.get());
         if (it == g_states.end())
             return in;
         const auto& s   = *it->second;
-        const auto  mon = g_pHyprRenderer->m_renderData.pMonitor.lock();
-        if (!s.drawnValid || !mon || s.drawnMonitor.lock() != mon || mon->m_transform != WL_OUTPUT_TRANSFORM_NORMAL)
+        const auto  mon = context.monitor.lock();
+        if (!s.drawnValid || !mon || s.drawnMonitor.lock() != mon || context.standalone || context.renderingSnapshot || mon->m_transform != WL_OUTPUT_TRANSFORM_NORMAL)
             return in;
-        const auto inTex = in->getTexture();
-        if (!inTex || !inTex->m_texID)
+        const auto inTex = in.framebuffer->getTexture();
+        if (!inTex || !inTex->m_texID || inTex->m_size.x < 1 || inTex->m_size.y < 1)
             return in;
-        const int fw = (int)in->m_size.x, fh = (int)in->m_size.y;
+        const double scale        = mon->m_scale;
+        const CBox   OUTPUTCANVAS = Render::pixelBoxForLogical(context.outputBox.copy().expand(1.0 / scale), scale);
+        if (OUTPUTCANVAS.empty())
+            return in;
+        const int fw = (int)OUTPUTCANVAS.w, fh = (int)OUTPUTCANVAS.h;
         if (fw < 1 || fh < 1 || fw > 16384 || fh > 16384 || !ensureGL())
             return in;
 
-        SP<Render::GL::CGLFramebuffer> out;
-        for (auto it = m_out.begin(); it != m_out.end(); ++it)
-            if (it->first == in.get()) {
-                out = it->second;
-                std::rotate(it, it + 1, m_out.end()); // most recently used last
-                break;
-            }
-        if (!out) {
-            // content + blur matte each frame; when the monitor's work-buffer pool hands out other
-            // buffers, evict the least recently used instead of reallocating every output buffer
-            if (m_out.size() >= 4)
-                m_out.erase(m_out.begin());
-            out = makeShared<Render::GL::CGLFramebuffer>("mios-wobbly");
-            m_out.emplace_back(in.get(), out);
-        }
-        if (!out->isAllocated() || out->m_size != in->m_size) {
-            out->release();
-            if (!out->alloc(fw, fh, in->m_drmFormat != DRM_FORMAT_INVALID ? in->m_drmFormat : DRM_FORMAT_ARGB8888))
-                return in;
-        }
-        out->setImageDescription(in->imageDescription());
+        const auto OUT   = g_pHyprRenderer->getWorkBuffer(ctx, OUTPUTCANVAS.size());
+        auto*      glOut = dynamic_cast<Render::GL::CGLFramebuffer*>(OUT.get());
+        if (!OUT || !glOut || !glOut->getFBID())
+            return {.framebuffer = in.framebuffer, .box = in.box, .success = false};
 
         // Mesh: undeformed sample points cover the drawn box; each vertex is displaced by the
         // Bezier patch's deviation from the real box.
-        const int   R     = std::clamp((int)g_cfg.grid->value(), 4, 64);
-        const bool  flip  = g_cfg.flipY->value() != 0;
-        const float scale = mon->m_scale;
-        const auto  B     = s.drawnBox;
+        const int  R    = std::clamp((int)g_cfg.grid->value(), 4, 64);
+        const bool flip = g_cfg.flipY->value() != 0;
+        const auto B    = context.currentBox;
         std::vector<float> grid((R + 1) * (R + 1) * 4);
         for (int gy = 0; gy <= R; ++gy) {
             for (int gx = 0; gx <= R; ++gx) {
-                const float u = (float)gx / R, v = (float)gy / R;
+                const float    u    = (float)gx / R, v = (float)gy / R;
                 const Vector2D rest = {s.simBox.x + s.simBox.w * u, s.simBox.y + s.simBox.h * v};
                 const Vector2D d    = patch(s, u, v) - rest;
                 const Vector2D U    = {B.x + B.w * u, B.y + B.h * v};
                 const Vector2D Dd   = U + d;
-                float          tu = U.x * scale / fw, tv = U.y * scale / fh;
-                float          pu = Dd.x * scale / fw, pv = Dd.y * scale / fh;
+                float          tu   = (float)((U.x * scale - in.box.x) / inTex->m_size.x);
+                float          tv   = (float)((U.y * scale - in.box.y) / inTex->m_size.y);
+                float          pu   = (float)((Dd.x * scale - OUTPUTCANVAS.x) / fw);
+                float          pv   = (float)((Dd.y * scale - OUTPUTCANVAS.y) / fh);
                 if (flip) {
                     tv = 1.f - tv;
                     pv = 1.f - pv;
                 }
                 float* o = &grid[(gy * (R + 1) + gx) * 4];
-                o[0] = pu * 2.f - 1.f;
-                o[1] = pv * 2.f - 1.f;
-                o[2] = tu;
-                o[3] = tv;
+                o[0]     = pu * 2.f - 1.f;
+                o[1]     = pv * 2.f - 1.f;
+                o[2]     = tu;
+                o[3]     = tv;
             }
         }
         std::vector<float> tris;
@@ -294,34 +312,31 @@ namespace {
             }
 
         // Save the GL state Hyprland relies on, draw, restore it exactly.
-        GLint   prevProg = 0, prevVAO = 0, prevAB = 0, prevActive = 0, prevTex = 0, prevSampler = 0, prevDraw = 0, prevRead = 0;
-        GLint   vp[4] = {0, 0, 0, 0};
-        GLfloat cc[4] = {0, 0, 0, 0};
+        Render::GL::CFramebufferBindingGuard bindings{g_pHyprRenderer->glBackend()};
+        GLint                                prevProg = 0, prevVAO = 0, prevAB = 0, prevActive = 0, prevTex = 0, prevSampler = 0;
+        GLfloat                              cc[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVAO);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevAB);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
-        glGetIntegerv(GL_VIEWPORT, vp);
         glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
-        glActiveTexture(GL_TEXTURE0);
+        auto& gl = Render::GL::g_pHyprOpenGL;
+        gl->setActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glGetIntegerv(GL_SAMPLER_BINDING, &prevSampler);
         const bool scissor = glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE;
         const bool blendOn = glIsEnabled(GL_BLEND) == GL_TRUE;
 
-        auto& gl = Render::GL::g_pHyprOpenGL;
         gl->setCapStatus(GL_SCISSOR_TEST, false);
         gl->blend(false);
-        glBindFramebuffer(GL_FRAMEBUFFER, out->getFBID());
+        gl->bindFramebuffer(GL_FRAMEBUFFER, glOut->getFBID());
         gl->setViewport(0, 0, fw, fh);
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
 
         glUseProgram(g_prog);
         glBindVertexArray(g_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+        gl->bindArrayBuffer(g_vbo);
         glBufferData(GL_ARRAY_BUFFER, tris.size() * sizeof(float), tris.data(), GL_STREAM_DRAW);
         glBindTexture(GL_TEXTURE_2D, inTex->m_texID);
         glBindSampler(0, g_sampler);
@@ -333,26 +348,25 @@ namespace {
 
         glBindSampler(0, (GLuint)prevSampler);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
-        glActiveTexture((GLenum)prevActive);
-        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevAB);
+        gl->setActiveTexture((GLenum)prevActive);
+        gl->bindArrayBuffer((GLuint)prevAB);
         glBindVertexArray((GLuint)prevVAO);
         glUseProgram((GLuint)prevProg);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDraw);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevRead);
         glClearColor(cc[0], cc[1], cc[2], cc[3]);
-        gl->setViewport(vp[0], vp[1], vp[2], vp[3]);
         gl->setCapStatus(GL_SCISSOR_TEST, scissor);
         gl->blend(blendOn);
         // frame-pacing counters: the drawn mesh and the model time it shows (the last tick)
         MiosFxStats::draw(MiosFxStats::WOBBLE, mon->m_name, mon->m_refreshRate, MiosFxStats::fnv(grid.data(), grid.size() * sizeof(float)), MiosFxStats::nowMs(),
                           std::chrono::duration<double, std::milli>(g_lastTick.time_since_epoch()).count());
-        return out;
+        return {.framebuffer = OUT, .box = OUTPUTCANVAS};
     }
 
     void detach(SWobble& s) {
         if (const auto w = s.window.lock()) {
-            std::erase_if(w->m_transformers, [](const auto& t) { return dynamic_cast<CWobblyTransformer*>(t.get()) != nullptr; });
-            w->alpha(Desktop::View::WINDOW_ALPHA_LAYOUT)->setValueAndWarp(1.f);
+            if (auto* tr = w->effects().transformers()->get<CWobblyTransformer>())
+                tr->m_active = false;
+            w->effects().transformers()->removeInactive();
+            w->presentation().alpha(Desktop::View::WINDOW_ALPHA_LAYOUT)->setValueAndWarp(1.f);
             if (s.lastDamage.w > 0)
                 g_pHyprRenderer->damageBox(s.lastDamage);
             g_pHyprRenderer->damageWindow(w);
@@ -366,7 +380,7 @@ namespace {
     void attach(SWobble& s, const PHLWINDOW& w) {
         if (s.attached)
             return;
-        w->m_transformers.emplace_back(makeUnique<CWobblyTransformer>(s.window));
+        w->effects().transformers()->emplace<CWobblyTransformer>(s.window);
         s.attached = true;
     }
 
@@ -427,7 +441,7 @@ namespace {
         for (const auto& w : Desktop::windowState()->windows()) {
             if (!w)
                 continue;
-            const bool eligible = enabled && w->m_isMapped && w->m_isFloating && !w->isHidden() && w->m_workspace && w->m_workspace->isVisible() &&
+            const bool eligible = enabled && w->mapped() && w->isFloating() && !w->isHidden() && w->m_workspace && w->m_workspace->visible() &&
                 !Fullscreen::controller()->isFullscreen(w) && tagged(w) && !MiosLampFx::owns(w.get()); // the lamp outranks the wobble
             auto it = g_states.find(w.get());
             if (!eligible) {
@@ -439,7 +453,7 @@ namespace {
                 continue;
             }
             CBox box = w->getFullWindowBoundingBox();
-            box.translate(w->m_floatingOffset);
+            box.translate(w->presentation().floatingOffset());
             if (box.w < 8 || box.h < 8)
                 continue;
             if (it == g_states.end()) {
@@ -511,10 +525,10 @@ namespace {
             // compensated by 1/paneFade in the shader, so >= 0.4 keeps 8-bit content free of banding (desk-042 (8)).
             const float paneMin = std::clamp((float)g_cfg.paneFade->value(), 0.05f, 1.0f);
             s.paneFade          = paneMin >= 1.0f ? 1.0f : (float)MiosLamp::wobblePaneFade(dev, paneMin, 2.0);
-            w->alpha(Desktop::View::WINDOW_ALPHA_LAYOUT)->setValueAndWarp(s.paneFade);
+            w->presentation().alpha(Desktop::View::WINDOW_ALPHA_LAYOUT)->setValueAndWarp(s.paneFade);
 
             const auto ws    = w->m_workspace;
-            const auto shift = (w->m_pinned || !ws) ? Vector2D{} : ws->m_renderOffset->value();
+            const auto shift = (!!(w->m_state & Desktop::View::WINDOW_STATE_PINNED) || !ws) ? Vector2D{} : ws->m_renderOffset->value();
             ext              = CBox{x0, y0, x1 - x0, y1 - y0}.translate(shift).expand(3);
             CBox damage      = ext;
             if (s.lastDamage.w > 0) {
@@ -564,7 +578,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         HyprlandAPI::addConfigValueV2(PHANDLE, v);
     MiosLampFx::init(PHANDLE); // plugin:mios_lamp:*, hl.plugin.mios_lamp.*, `hyprctl mios-lamp`
 
-    g_listeners.push_back(Event::bus()->m_events.render.stage.listen([](eRenderStage stage) {
+    g_listeners.push_back(Event::bus()->m_events.render.stage.listen([](Event::SRenderStageEvent ev) {
+        const auto stage = ev.stage;
         if (g_exiting || (stage != RENDER_PRE && stage != RENDER_POST))
             return;
         try {

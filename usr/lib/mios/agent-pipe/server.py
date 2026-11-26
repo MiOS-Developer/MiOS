@@ -4777,7 +4777,61 @@ def _make_peercred_protocol():
     return _PeerCredH11Protocol
 
 
+def _systemd_listen_sockets() -> list[_socket.socket]:
+    """Adopt validated systemd listeners; preserve direct-start behavior otherwise.
+
+    libsystemd owns the activation protocol (including PID/PIDFD validation and
+    CLOEXEC). Keep Python's environment in sync so child processes never receive
+    stale activation metadata. Accept only listening TCP/UNIX stream sockets.
+    """
+    if not any(name in os.environ for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_PIDFDID")):
+        os.environ.pop("LISTEN_FDNAMES", None)
+        return []
+
+    import ctypes
+
+    try:
+        systemd = ctypes.CDLL("libsystemd.so.0")
+        listen_fds = systemd.sd_listen_fds
+        listen_fds.argtypes = [ctypes.c_int]
+        listen_fds.restype = ctypes.c_int
+        count = listen_fds(1)
+    finally:
+        for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_PIDFDID", "LISTEN_FDNAMES"):
+            os.environ.pop(name, None)
+    if count < 0:
+        raise RuntimeError("invalid systemd socket activation: " + os.strerror(-count))
+
+    listeners = []
+    try:
+        for fd in range(3, 3 + count):
+            duplicate = os.dup(fd)
+            try:
+                listener = _socket.socket(fileno=duplicate)
+            except BaseException:
+                os.close(duplicate)
+                raise
+            listeners.append(listener)
+            if listener.family not in (_socket.AF_INET, _socket.AF_INET6, _socket.AF_UNIX):
+                raise ValueError("unsupported socket family")
+            if listener.getsockopt(_socket.SOL_SOCKET, _socket.SO_TYPE) != _socket.SOCK_STREAM:
+                raise ValueError("listener is not a stream socket")
+            if not listener.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN):
+                raise ValueError("socket is not listening")
+    except (OSError, ValueError) as exc:
+        for listener in listeners:
+            listener.close()
+        raise RuntimeError("invalid systemd listener") from exc
+
+    # Keep only the validated, non-inheritable duplicates. Do not shutdown():
+    # systemd retains its own reference for queueing requests across restarts.
+    for fd in range(3, 3 + count):
+        os.close(fd)
+    return listeners
+
+
 def main() -> int:
+    inherited_sockets = _systemd_listen_sockets()
     host = _bind_host(_API_REQUIRE_AUTH, os.environ.get("MIOS_BIND_HOST", ""))
     uds_path = os.environ.get("MIOS_AGENT_PIPE_SOCKET", "/run/mios-agent-pipe.socket")
     log.info("starting on %s:%d (uds=%s) -> backend=%s model=%s "
@@ -4787,6 +4841,17 @@ def main() -> int:
 
     async def _serve_all():
         http_cls = _make_peercred_protocol()
+        if inherited_sockets:
+            log.info("using %d systemd listeners", len(inherited_sockets))
+            config = uvicorn.Config(
+                app,
+                http=http_cls,
+                log_level="info",
+                access_log=False,
+            )
+            await uvicorn.Server(config).serve(sockets=inherited_sockets)
+            return
+
         tcp_cfg = uvicorn.Config(
             app,
             host=host,
@@ -4826,6 +4891,9 @@ def main() -> int:
         asyncio.run(_serve_all())
     except (KeyboardInterrupt, SystemExit):
         pass
+    finally:
+        for listener in inherited_sockets:
+            listener.close()
     return 0
 
 

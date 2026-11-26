@@ -1403,10 +1403,10 @@ comment = "# AI-hint: Systemd unit defining the agent-pipe FastAPI service which
 Description = "'MiOS' Agent Pipe (router + refine + critic FastAPI; fronts hermes for every gateway)"
 Documentation = "file:///usr/lib/mios/agent-pipe/server.py"
 comment2 = "# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs the VENV (baked\n# into the image) + pgvector, NOT the boot-time model fetch; ordering behind\n# firstboot's multi-GB download blocked the router for the whole download. firstboot\n# `systemctl restart --no-block`s this unit once models land, so the edge is redundant."
-After = "network-online.target mios-pgvector.service mios-passport-provision.service mios-credential-apply.service"
+After = "mios-agent-pipe.socket network-online.target mios-pgvector.service mios-passport-provision.service mios-credential-apply.service"
 Wants = "network-online.target mios-passport-provision.service mios-credential-apply.service"
 comment3 = "# R6: the pipe touches pgvector on every route, so upgrade the DB edge from After=\n# (ordering only) to a hard Requires= -- a missing DB should hold/fail the unit."
-Requires = "mios-pgvector.service"
+Requires = "mios-pgvector.service mios-agent-pipe.socket"
 comment4 = "# R6: bound the existing Restart=on-failure so a DB-down window (many quick\n# restarts) can't trip the default 5/10s start limit and land permanently failed."
 StartLimitIntervalSec = "300"
 StartLimitBurst = "5"
@@ -1415,6 +1415,8 @@ ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/python3"
 
 [units."mios-agent-pipe.service".Service]
 Type = "simple"
+Sockets = "mios-agent-pipe.socket"
+RuntimeDirectoryPreserve = "yes"
 User = "mios-ai"
 Group = "mios-ai"
 SupplementaryGroups = "mios-hermes"
@@ -1436,7 +1438,7 @@ Environment = [
   "MIOS_PASSPORT_AGENT_NAME=agent-pipe",
   "MIOS_AGENT_PIPE_SOCKET=/run/mios-agent-pipe/agent-pipe.sock",
 ]
-comment6 = "# The unprivileged service binds its peer-credential UDS in its own runtime directory;\n# /run itself is root-owned and read-only under ProtectSystem=strict."
+comment6 = "# Socket activation owns the peer-credential UDS in this runtime directory;\n# preserve its pathname while the service restarts (systemd retains the listener)."
 RuntimeDirectory = "mios-agent-pipe"
 RuntimeDirectoryMode = "0750"
 ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
@@ -2297,9 +2299,10 @@ build_args = { MIOS_IMAGE_REF = "build.images.os" }
 # Category membership and installation are consumed by miosd native-targets.
 [build.native]
 workspaces = ["tools/native", "src/mios-rs"]
-windows_only = ["mios-launch", "mios-wallpaperd"]
+windows_only = ["mios-launch"]
 # Shared generators, gates, CLIs and services must produce verified static releases on both platforms.
 windows_shared = [
+  "mios-wallpaperd",
   "generate-names-registry",
   "mios-ai-config",
   "mios-aiplane-lint",
@@ -3127,7 +3130,7 @@ root = [
 ]
 # Units legitimately without Group=/Delegate=yes (Law 6 exempt from those two keys only).
 no_group_delegate = [
-  "mios-coderun-sandbox@.container",        # UserNS=keep-id user unit -- Delegate n/a
+  "mios-coderun-sandbox@.container",        # rootless user unit -- Delegate n/a
 ]
 
 # Law 10 BARE-SAFE-ENV: /etc/mios/install.env is bare KEY=value, readable by
@@ -7779,7 +7782,7 @@ windows     = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -No
 description = "systemctl is-active + status snapshot for a Linux service (READ). Pass the unit name as `service`."
 args        = ["service"]
 permission  = "read"
-linux       = "systemctl is-active {service}; systemctl show {service} --no-pager -p Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,ExecMainStatus,ActiveEnterTimestamp"
+linux       = "systemctl is-active {service} ; systemctl show {service} --no-pager -p Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,ExecMainStatus,ActiveEnterTimestamp"
 
 [recipes.copy-to-clipboard]
 description = "Copy a literal string to the system clipboard."
@@ -10793,6 +10796,7 @@ pkgs = [
     "plocate",
     "rofi",
     "qt6ct",
+    "layer-shell-qt", # native wallpaper QML requires the Qt layer-shell integration
     "qt5ct",
     "adw-gtk3-theme",
     "xorg-x11-server-Xwayland",
@@ -11613,8 +11617,8 @@ firstboot_sentinel       = "${MIOS_VAR_DIR}/.wsl-firstboot-done"
 ai_system_prompt         = "${MIOS_SHARE_AI_DIR}/system.md"
 mcp_registry             = "${MIOS_SHARE_AI_DIR}/v1/mcp.json"
 
-coderun_workspace_root = "/var/home/mios/coderuns"          # podman coderun-sandbox /work bind root (shared by code_mode + coderun-session)
-coderun_snapshots_root = "/var/home/mios/.coderun-snapshots" # coderun-session snapshot root
+coderun_workspace_root = "~/coderuns"          # podman coderun-sandbox /work bind root (shared by code_mode + coderun-session)
+coderun_snapshots_root = "~/.coderun-snapshots" # coderun-session snapshot root
 codemode_workspace_root = "/var/lib/mios/codemode"          # WS-2 Code Mode generated-snippet root (uid 828, tmpfiles mios-codemode.conf)
 
 # mios-credential apply ([security.credential_apply]): the ledger keeps HMAC fingerprints
@@ -16430,7 +16434,7 @@ Environment = [
   "NODE_ENV=production",
   "ENV=local"
 ]
-Exec = "pnpm run start:production"
+Exec = "node dist/src/index.js"
 Group = "0"
 Image = "${MIOS_FIRECRAWL_IMAGE:-localhost/mios-firecrawl:v1.0.0}"
 Label = [
@@ -16472,7 +16476,7 @@ Environment = [
   "NODE_ENV=production",
   "ENV=local"
 ]
-Exec = "pnpm run workers"
+Exec = "node dist/src/services/queue-worker.js"
 Group = "0"
 Image = "${MIOS_FIRECRAWL_IMAGE:-localhost/mios-firecrawl:v1.0.0}"
 Label = "org.opencontainers.image.title=mios-webtools-firecrawl-worker"
@@ -21302,10 +21306,12 @@ WantedBy = 'default.target'
 comment = "# AI-hint: Systemd socket activation unit for agent-pipe zero-downtime handoff (task_486, task_2719)\n# AI-doc: usr/share/doc/mios/manual/ch87-socket-activation-handoff.md"
 Description = 'MiOS Agent-Pipe Zero-Downtime Socket Activation'
 Documentation = 'man:agent-pipe(1) file:///usr/share/doc/mios/manual/ch87-socket-activation-handoff.md'
-PartOf = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Socket]
-ListenStream = ['${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}', '/run/mios/agent-pipe.sock']
+SocketUser = 'mios-ai'
+SocketGroup = 'mios-ai'
+DirectoryMode = '0750'
+ListenStream = ['${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}', '/run/mios-agent-pipe/agent-pipe.sock']
 SocketMode = '0660'
 Backlog = '128'
 Service = 'mios-agent-pipe.service'

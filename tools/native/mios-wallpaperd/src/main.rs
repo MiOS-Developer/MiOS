@@ -680,6 +680,8 @@ fn linux_main() -> Result<(), String> {
             .env("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell")
             // Host.qml reads the frame-rate state file through XMLHttpRequest (Qt refuses file:// reads without it)
             .env("QML_XHR_ALLOW_FILE_READ", "1")
+            // The layer-shell host has no application desktop entry.
+            .env("QT_NO_XDG_DESKTOP_PORTAL", "1")
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .spawn()
