@@ -7,7 +7,7 @@
 # apps/api" option: it CLONES the pinned tag and then reproduces firecrawl's
 # OWN apps/api/Dockerfile stages VERBATIM (base -> prod-deps -> build ->
 # go-base -> final), so the resulting image is byte-for-byte the build path
-# firecrawl ships and tests, with two MiOS-only deltas called out inline.
+# firecrawl ships and tests, with the MiOS-only build/runtime deltas called out inline.
 #
 # Why a wrapper rather than `podman build -f apps/api/Dockerfile apps/api`:
 #   * The upstream apps/api/Dockerfile assumes the build CONTEXT is the
@@ -71,7 +71,7 @@ LABEL fly_launch_runtime="Node.js"
 # this Node 20 base (ERR_UNKNOWN_BUILTIN_MODULE). pnpm 9 runs on Node 20 and
 # reads firecrawl v1.0.0's lockfile. (npm-global, not corepack, so no
 # packageManager-field re-download of 11.3.0.)
-RUN npm install -g pnpm@9.15.4
+RUN npm install -g pnpm@9.15.4 && mkdir -p /pnpm
 # Upstream does `COPY . /app` from the apps/api context; we instead copy the
 # cloned apps/api tree from the fetch stage (same bytes, no host context dep).
 COPY --from=fetch /ctx /app
@@ -115,10 +115,66 @@ COPY --from=prod-deps /app/node_modules /app/node_modules
 COPY --from=build /app /app
 COPY --from=go-base /app/src/lib/go-html-to-md/html-to-markdown.so /app/dist/src/lib/go-html-to-md/html-to-markdown.so
 
+
+# Koffi 2.9.0's pinned x86_64 prebuild incorrectly requests an executable
+# stack. Fedora's loader refuses it before Node can load the module. Clear
+# only that ELF permission bit on the exact audited binary; never silently
+# rewrite an unknown dependency or suppress a failed native-module load.
+RUN python3 - <<'MIOS_KOFFI_ELF'
+import hashlib,pathlib,struct,sys
+ORIGINAL="4730b4b7f07e0cc55105e7caa7d35f667da895cb12a47ff5434321b409327b39"
+PREPARED="fb36dd973735edc2259c2ea44f865facf3382904d7230675aa0b914d19c76696"
+def prepare(data):
+    digest=hashlib.sha256(data).hexdigest()
+    if digest==PREPARED:return data
+    if digest!=ORIGINAL:raise ValueError("unrecognized Koffi artifact; inspect and validate separately")
+    if data[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",data,18)[0]!=62:raise ValueError("requires x86_64 ELF64 little endian")
+    offset=struct.unpack_from("<Q",data,32)[0]
+    entry_size,count=struct.unpack_from("<HH",data,54)
+    if entry_size<56 or offset+entry_size*count>len(data):raise ValueError("invalid program headers")
+    result=bytearray(data);found=0
+    for i in range(count):
+        pos=offset+i*entry_size
+        kind,flags=struct.unpack_from("<II",data,pos)
+        if kind==0x6474e551:
+            found+=1
+            struct.pack_into("<I",result,pos+4,flags&~1)
+    if found!=1 or hashlib.sha256(result).hexdigest()!=PREPARED:raise ValueError("unexpected GNU_STACK layout")
+    return bytes(result)
+paths=list(pathlib.Path("/app/node_modules/.pnpm").glob("koffi@2.9.0/node_modules/koffi/build/koffi/linux_x64/koffi.node"))
+if len(paths)!=1:
+    raise SystemExit("expected exactly one pinned Koffi 2.9.0 x86_64 artifact")
+p=paths[0]
+p.write_bytes(prepare(p.read_bytes()))
+print("Verified pinned Koffi GNU_STACK repair:", hashlib.sha256(p.read_bytes()).hexdigest())
+MIOS_KOFFI_ELF
+
+# Exercise both native calls and callbacks on the final Fedora runtime.
+# A successful require alone does not demonstrate that FFI callbacks work.
+RUN node <<'MIOS_KOFFI_FFI'
+const assert = require('node:assert/strict');
+const koffi = require('koffi');
+const libc = koffi.load('libc.so.6');
+const strlen = libc.func('size_t strlen(const char *s)');
+assert.equal(strlen('MiOS native FFI'), 15);
+const compare = koffi.proto('int mios_compare(const void *left, const void *right)');
+const callback = koffi.register((left, right) => koffi.decode(left, 'int') - koffi.decode(right, 'int'), koffi.pointer(compare));
+try {
+    const data = Buffer.alloc(16);
+    [4, 1, 3, 2].forEach((n, i) => data.writeInt32LE(n, i * 4));
+    const qsort = libc.func('void qsort(void *base, size_t count, size_t size, void *compare)');
+    qsort(data, 4, 4, callback);
+    assert.deepEqual([0, 1, 2, 3].map(i => data.readInt32LE(i * 4)), [1, 2, 3, 4]);
+} finally {
+    koffi.unregister(callback);
+}
+console.log('MiOS Koffi native call and callback checks passed');
+MIOS_KOFFI_FFI
+
 EXPOSE 8080
 ENV PUPPETEER_EXECUTABLE_PATH="/usr/bin/chromium"
 # NOTE: firecrawl v1.0.0's image sets NO CMD ("Start the server by default,
 # this can be overwritten at runtime"). The pod members supply the command:
-#   api    -> pnpm run start:production   (mios-webtools-firecrawl-api.container)
-#   worker -> pnpm run workers            (mios-webtools-firecrawl-worker.container)
+#   api    -> node dist/src/index.js   (mios-webtools-firecrawl-api.container)
+#   worker -> node dist/src/services/queue-worker.js            (mios-webtools-firecrawl-worker.container)
 # WORKDIR is /app (set in the base stage) -- where pnpm + dist/ live.

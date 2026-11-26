@@ -11,7 +11,7 @@ else
 endif
 
 CXXFLAGS ?= -O2
-CXXFLAGS += -shared -fPIC -std=c++2b -Wall -Wno-c++11-narrowing
+CXXFLAGS += -shared -fPIC -std=c++26 -Wall -Wno-c++11-narrowing
 CFLAGS   ?= -O2
 INCLUDES ?= `pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayland-server xkbcommon`
 LIBS     ?= `pkg-config --libs egl glesv2 wayland-server`

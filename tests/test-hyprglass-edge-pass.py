@@ -12,7 +12,7 @@
 #      OWN test windows -- never the live desktop): every visible window's top/side edge band brightens with
 #      edge_pass on vs 0, its interior does not, and a window tagged hyprglass_disabled loses it (the check catches
 #      an excluded window).
-# AI-related: usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/hyprland/patches/hyprbars-overlay.patch,
+# AI-related: usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/hyprland/patches/hyprbars-mios-overlay-tab.patch,
 # usr/share/mios/mios.toml [desktop.hyprland.hyprglass] [desktop.hyprland.hyprbars] [desktop.mobile.remote_effects],
 # tools/native/mios-gen/src/render.rs (HYPRGLASS_MIOS_KEYS, HYPRBARS_MIOS_KEYS)
 """Edge pass / unified glass tests."""
@@ -141,8 +141,26 @@ class SourceAndSsot(unittest.TestCase):
             mutate(d)
             self.assertTrue(ssot_violations(d))
 
+    @unittest.skipUnless(shutil.which("g++"), "C++ compiler required for radii compatibility check")
+    def test_corner_radii_compatibility_preserves_independent_corners(self):
+        header = added(self.patch, "src/CornerRadiiCompat.hpp")
+        self.assertTrue(header, "compatibility header must be shipped by the patch")
+        with tempfile.TemporaryDirectory(prefix="mios-radii-test-") as directory:
+            with open(os.path.join(directory, "CornerRadiiCompat.hpp"), "w") as f:
+                f.write(header)
+            source = os.path.join(directory, "test.cpp")
+            with open(source, "w") as f:
+                f.write('#include "CornerRadiiCompat.hpp"\n'
+                        '#include <cassert>\n'
+                        'int main() { GlassCornerRadii r{2,4,6,8}; auto s=r*0.5; '
+                        'assert(s.topLeft==1 && s.topRight==2 && s.bottomRight==3 && s.bottomLeft==4); '
+                        'GlassCornerRadii same{5}; assert(same.topLeft==5 && same.bottomLeft==5); }\n')
+            binary = os.path.join(directory, "radii-test")
+            subprocess.run(["g++", "-std=c++23", source, "-o", binary], check=True, capture_output=True, timeout=15)
+            subprocess.run([binary], check=True, capture_output=True, timeout=5)
+
     def test_hyprbars_draws_the_tab_through_hyprglass(self):
-        bars = read(os.path.join(PATCHES, "hyprbars-overlay.patch"))
+        bars = read(os.path.join(PATCHES, "hyprbars-mios-overlay-tab.patch"))
         code = added(bars, "hyprbars/barDeco.cpp")
         for needle in ("mios_hyprglass_draw_shape_v1", "RTLD_NOLOAD", "s.shape       = 1", "drawGlassButton(", "hyprglassRelease("):
             self.assertIn(needle, code)
