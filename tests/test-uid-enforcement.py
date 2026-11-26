@@ -237,5 +237,38 @@ class TestMiosAccountPrivilege(unittest.TestCase):
         self.assertEqual(lines, ["Defaults:mios-hermes !requiretty", "mios-hermes ALL=(ALL) NOPASSWD: ALL",
                                  "Defaults:mios-ai !requiretty", "mios-ai ALL=(ALL) NOPASSWD: ALL"])
 
+
+class TestOperatorTmpfilesRetarget(unittest.TestCase):
+    def run_retarget(self,path,user="fixture-user"):
+        import subprocess
+        from pathlib import Path
+        source=(Path(__file__).resolve().parents[1]/"automation/11-user.sh").read_text()
+        body=source.split("_retarget_operator_tmpfiles() {",1)[1].split('mios_log "Creating user',1)[0]
+        return subprocess.run(["bash","-c","_retarget_operator_tmpfiles() {"+body+'\nC_USER="$1"; _retarget_operator_tmpfiles "$2"',"fixture",user,str(path)],capture_output=True,text=True,timeout=10)
+
+    def test_only_exact_operator_paths_and_owners_are_retargeted(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix="mios-tmpfiles-user-") as root:
+            path=Path(root)/"fixture.conf"
+            path.write_text("# preserved\nd /var/home/mios/.cache 0700 mios mios -\nd /var/home/mios-ai 0700 mios-ai mios-ai -\nf /var/lib/systemd/linger/mios 0644 root root -\nd /srv/mios 0755 mios mios -\n")
+            result=self.run_retarget(path);self.assertEqual(result.returncode,0,result.stderr)
+            after=path.read_text();self.assertIn("/var/home/fixture-user/.cache 0700 fixture-user fixture-user",after)
+            self.assertIn("/var/home/mios-ai 0700 mios-ai mios-ai",after)
+            self.assertIn("/var/lib/systemd/linger/fixture-user 0644 root root",after)
+            self.assertIn("/srv/mios 0755 mios mios",after)
+            before=path.stat().st_mtime_ns;self.assertEqual(self.run_retarget(path).returncode,0);self.assertEqual(path.stat().st_mtime_ns,before)
+
+    def test_links_and_invalid_names_do_not_write_targets(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix="mios-tmpfiles-negative-") as root:
+            target=Path(root)/"target";target.write_text("d /var/home/mios 0700 mios mios -\n")
+            link=Path(root)/"link";link.symlink_to(target);before=target.read_bytes()
+            self.assertNotEqual(self.run_retarget(link).returncode,0);self.assertEqual(target.read_bytes(),before)
+            self.assertNotEqual(self.run_retarget(target,"bad/name").returncode,0);self.assertEqual(target.read_bytes(),before)
+            planted=Path(str(target)+".mios-user.tmp");planted.write_text("other process")
+            self.assertNotEqual(self.run_retarget(target).returncode,0);self.assertEqual(planted.read_text(),"other process");self.assertEqual(target.read_bytes(),before)
+
 if __name__ == "__main__":
     unittest.main()

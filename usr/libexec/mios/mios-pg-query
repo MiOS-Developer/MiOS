@@ -31,8 +31,9 @@ Two modes:
      NULL is JSON null; keep integers (e.g. LIMIT) inline in the SQL string
      (int-coerced by the caller) to avoid text->int inference edge cases.
 
-Env:    MIOS_PGVECTOR_HOST (127.0.0.1) MIOS_PG_PORT (5432)
+Env:    MIOS_PGVECTOR_HOST (127.0.0.1) MIOS_PG_PORT / MIOS_PORTS_PGVECTOR (8600)
         MIOS_PGVECTOR_USER (mios)      MIOS_PGVECTOR_DB (mios)
+        MIOS_PG_QUERY_TIMEOUT_S (15; positive, at most 3600 seconds)
         task_70 RLS: MIOS_PGVECTOR_RLS_ENABLE (off) gates a per-connection owner scope;
         the owner comes from `--owner <v>` (or `--owner=<v>`) else MIOS_PG_RLS_OWNER.
         When enabled+owner, an owner-bound `set_config('mios.owner_user', ...)` is
@@ -45,6 +46,7 @@ Output: tab-separated columns, one row per line (psql -At shape) for BOTH modes.
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import struct
@@ -199,7 +201,10 @@ def _connect() -> "socket.socket | None":
     """Open the socket and drain the StartupMessage exchange up to the first
     ReadyForQuery. Returns the live socket, or None on a non-trust auth / startup
     error (after writing the reason to stderr)."""
-    s = socket.create_connection((HOST, PORT), timeout=15)
+    timeout = float(os.environ.get("MIOS_PG_QUERY_TIMEOUT_S") or 15)
+    if not math.isfinite(timeout) or not 0 < timeout <= 3600:
+        raise ValueError("MIOS_PG_QUERY_TIMEOUT_S must be positive and at most 3600 seconds")
+    s = socket.create_connection((HOST, PORT), timeout=timeout)
     params = (b"user\x00" + USER.encode() + b"\x00"
               + b"database\x00" + DB.encode() + b"\x00\x00")
     s.sendall(struct.pack("!I", 8 + len(params))

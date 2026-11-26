@@ -14,16 +14,15 @@ import argparse
 import datetime
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 # Known vector tables in MiOS agent-plane schema
 
 def _ssot_root():
-    """The whole layered SSOT; {} when unreadable (degrade-open)."""
+    """Resolve every layer; invalid host/operator configuration must not use vendor defaults."""
     here = os.path.dirname(os.path.abspath(__file__))
     for lib in ("/usr/lib/mios", os.path.join(here, "..", "..", "..", "lib", "mios")):
         lib = os.path.normpath(lib)
@@ -33,15 +32,7 @@ def _ssot_root():
         import mios_toml
         return mios_toml.load_merged() or {}
     except Exception:
-        try:
-            import tomllib
-        except ImportError:
-            return {}
-        try:
-            with open(os.environ.get("MIOS_TOML") or "/usr/share/mios/mios.toml", "rb") as fh:
-                return tomllib.load(fh) or {}
-        except OSError:
-            return {}
+        raise RuntimeError("layered SSOT could not be resolved for PostgreSQL maintenance") from None
 
 _SSOT = _ssot_root()
 _PORTS = _SSOT.get("ports") or {}
@@ -54,7 +45,7 @@ _MAINT = _DB.get(_MAINT_KEY) or {}
 DEFAULT_PARALLEL_WORKERS = int(_MAINT.get("vacuum_parallel_workers") or 4)
 DEFAULT_DEAD_TUPLE_RATIO = float(_MAINT.get("dead_tuple_threshold_ratio") or 0.1)
 DEFAULT_REINDEX_CONCURRENTLY = bool(_MAINT.get("reindex_concurrently", True))
-DEFAULT_PG_PORT = int(_PORTS.get("pgvector") or 8600)
+DEFAULT_PG_PORT = None  # resolved per invocation from the canonical host-listener key
 
 DEFAULT_VECTOR_TABLES = [
     "knowledge",
@@ -103,79 +94,71 @@ WHERE am.amname IN ('hnsw', 'ivfflat')
 ORDER BY t.relname, c.relname;
 """
 
-# SSOT [ports].pgvector_internal: the in-container listener (host maps 8600->5432).
-DEFAULT_PG_PORT = int(os.environ.get("MIOS_PORTS_PGVECTOR_INTERNAL", "5432"))
 
 class PgVectorOptimizer:
     """Orchestrates VACUUM ANALYZE and CONCURRENT REINDEX operations."""
 
     def __init__(
         self,
-        db: str = "mios",
-        host: str = "127.0.0.1",
-        port: int = DEFAULT_PG_PORT,
-        user: str = "postgres",
+        db: Optional[str] = None,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        user: Optional[str] = None,
         parallel: int = 4,
         dry_run: bool = False,
         mock: bool = False,
+        query_timeout: int = 60,
+        exec_timeout: int = 600,
     ) -> None:
-        self.db = db
-        self.host = host
-        self.port = port
-        self.user = user
+        cfg = _SSOT.get("pgvector") or {}
+        self.db = db or os.environ.get("MIOS_PGVECTOR_DB") or cfg.get("db")
+        self.host = host or os.environ.get("MIOS_PGVECTOR_HOST") or cfg.get("host")
+        self.user = user or os.environ.get("MIOS_PGVECTOR_USER") or cfg.get("user")
+        value = port if port is not None else (os.environ.get("MIOS_PORTS_PGVECTOR") or os.environ.get("MIOS_PG_PORT") or _PORTS.get("pgvector"))
+        try:
+            self.port = int(value)
+        except (ValueError, TypeError):
+            raise RuntimeError("SSOT [ports].pgvector must resolve to a host listener") from None
+        if not 1 <= self.port <= 65535 or not all(isinstance(x, str) and x.strip() for x in (self.db, self.host, self.user)):
+            raise RuntimeError("SSOT PostgreSQL identity/host/port is missing or invalid")
+        self.query_timeout = query_timeout
+        self.exec_timeout = exec_timeout
+        self._password = os.environ.get("PGPASSWORD") or os.environ.get("MIOS_PGVECTOR_PASS") or str(cfg.get("pass") or "")
         self.parallel = max(1, parallel)
         self.dry_run = dry_run
         self.mock = mock
 
+    def _transport(self, sql: str, timeout: int) -> str:
+        """Use the shared wire transport; never retry failures with other credentials."""
+        transport = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "mios-pg-query"))
+        if not os.path.isfile(transport):
+            raise RuntimeError("canonical mios-pg-query transport is missing")
+        env = dict(os.environ, MIOS_PGVECTOR_HOST=self.host, MIOS_PG_PORT=str(self.port),
+                   MIOS_PORTS_PGVECTOR=str(self.port), MIOS_PGVECTOR_USER=self.user,
+                   MIOS_PGVECTOR_DB=self.db, MIOS_PG_QUERY_TIMEOUT_S=str(timeout),
+                   PGPASSWORD=self._password)
+        try:
+            result = subprocess.run([sys.executable, transport], input=sql, capture_output=True,
+                                    text=True, timeout=timeout, env=env, check=False)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"PostgreSQL transport timed out after {timeout}s") from None
+        except OSError:
+            raise RuntimeError("PostgreSQL transport could not be started") from None
+        if result.returncode:
+            # The shared transport refuses unsupported authentication. Preserve
+            # that failure; do not report an empty result or try podman/psql.
+            raise RuntimeError(f"PostgreSQL transport failed (exit {result.returncode})")
+        return result.stdout.strip()
+
     def _run_psql_query(self, sql: str) -> str:
-        """Executes a SQL query via psql CLI and returns raw output."""
-        if self.mock:
-            return ""
-
-        psql = shutil.which("psql")
-        if not psql:
-            raise RuntimeError("psql binary not found in system PATH")
-
-        cmd = [
-            psql,
-            "-h", self.host,
-            "-p", str(self.port),
-            "-U", self.user,
-            "-d", self.db,
-            "-t",
-            "-A",
-            "-F", "\t",
-            "-c", sql,
-        ]
-
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"psql query failed (code {res.returncode}): {res.stderr.strip()}")
-        return res.stdout.strip()
+        return "" if self.mock else self._transport(sql, self.query_timeout)
 
     def _execute_sql(self, sql: str) -> None:
-        """Executes a SQL statement via psql CLI."""
         if self.dry_run:
+            print(f"[DRY-RUN] {sql}", file=sys.stderr)
             return
-        if self.mock:
-            return
-
-        psql = shutil.which("psql")
-        if not psql:
-            raise RuntimeError("psql binary not found in system PATH")
-
-        cmd = [
-            psql,
-            "-h", self.host,
-            "-p", str(self.port),
-            "-U", self.user,
-            "-d", self.db,
-            "-c", sql,
-        ]
-
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"psql execution failed (code {res.returncode}): {res.stderr.strip()}")
+        if not self.mock:
+            self._transport(sql, self.exec_timeout)
 
     def get_dead_tuples(self) -> List[Dict[str, Any]]:
         """Retrieves dead tuple statistics across user tables."""
@@ -370,10 +353,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="MiOS pgvector VACUUM ANALYZE and Concurrent HNSW Reindexing Engine"
     )
-    parser.add_argument("--db", default="mios", help="Database name (default: mios)")
-    parser.add_argument("--host", default="127.0.0.1", help="PostgreSQL host (default: 127.0.0.1)")
+    parser.add_argument("--db", help="Database name (default: layered SSOT)")
+    parser.add_argument("--host", help="PostgreSQL host (default: layered SSOT)")
     parser.add_argument("--port", type=int, default=DEFAULT_PG_PORT, help="PostgreSQL port")
-    parser.add_argument("--user", default="postgres", help="PostgreSQL user (default: postgres)")
+    parser.add_argument("--user", help="PostgreSQL user (default: layered SSOT)")
     parser.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL_WORKERS, help="Parallel workers for VACUUM")
     parser.add_argument("--tables", nargs="*", help="Explicit tables to vacuum (default: all vector tables)")
     parser.add_argument("--dry-run", action="store_true", help="Print operations without executing SQL")
@@ -382,23 +365,23 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    optimizer = PgVectorOptimizer(
-        db=args.db,
-        host=args.host,
-        port=args.port,
-        user=args.user,
-        parallel=args.parallel,
-        dry_run=args.dry_run,
-        mock=args.mock,
-    )
-
     try:
+        optimizer = PgVectorOptimizer(
+            db=args.db,
+            host=args.host,
+            port=args.port,
+            user=args.user,
+            parallel=args.parallel,
+            dry_run=args.dry_run,
+            mock=args.mock,
+        )
+
         report = optimizer.optimize(tables=args.tables)
 
         if args.json_output:
             print(json.dumps(report, indent=2))
         else:
-            print(f"[mios-pgvector-optimize] Starting optimization for DB '{args.db}' on {args.host}:{args.port}")
+            print(f"[mios-pgvector-optimize] Starting optimization for DB '{optimizer.db}' on {optimizer.host}:{optimizer.port}")
             print(f"[mios-pgvector-optimize] Mode: {'MOCK' if args.mock else ('DRY-RUN' if args.dry_run else 'LIVE')}")
             print(f"[mios-pgvector-optimize] Vacuumed {report['tables_vacuumed']} tables in {sum(v['elapsed_ms'] for v in report['vacuum_details']):.1f}ms")
             for v in report["vacuum_details"]:
