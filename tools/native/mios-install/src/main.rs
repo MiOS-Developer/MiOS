@@ -20,8 +20,12 @@ const USAGE: &str = "usage: mios-install disk [--target-disk DEV | --auto-select
                          [--root-mount-spec SPEC] [--boot-mount-spec SPEC] [--skip-finalize]
                          [--yes] [--force] [--dry-run] [--json]
        mios-install existing-root [--image-ref REF] [--cleanup] [--yes] [--force] [--dry-run] [--json]
+       mios-install mutable VERB [OPTIONS]   (Linux artifact deployment; see deploy-model.md)
 
-Installs [image].ref from mios.toml by running the image's own bootc in a
+The mutable verbs are seal, source-check, inventory, plan, apply, rollback,
+rpm-plan and rpm-prepare. Mutable apply requires an exact ready reviewed plan.
+
+Bootc modes install [image].ref from mios.toml by running the image's own bootc in a
 privileged podman container. `disk` erases DEV (`bootc install to-disk --wipe`);
 a disk backing the running system is always refused. `filesystem` deploys into
 an empty root filesystem mounted at ROOT (`bootc install to-filesystem`), for
@@ -30,7 +34,7 @@ over the running system (`bootc install to-existing-root`), which keeps running
 until reboot; --cleanup removes the previous install's files at first boot.
 --source installs offline: the archive is loaded with podman, the loaded image
 ([image].local_tag) runs bootc, and the host tracks [image].ref for upgrades.
-A real install needs --yes. --force only skips the UEFI check.
+A real bootc install needs --yes. --force only skips the UEFI check.
 ";
 
 #[derive(Default)]
@@ -325,6 +329,28 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|v| v == "mutable") {
+        #[cfg(target_os = "linux")]
+        return match mios_install::mutable::cli(&argv[1..]) {
+            Ok(v) => {
+                println!("{}", v);
+                if v["ready"] == false {
+                    ExitCode::from(3)
+                } else {
+                    ExitCode::SUCCESS
+                }
+            }
+            Err(e) => {
+                eprintln!("mios-install mutable: {e}");
+                ExitCode::from(2)
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        {
+            eprintln!("mutable deployment requires Linux");
+            return ExitCode::from(2);
+        }
+    }
     let args = match parse(&argv) {
         Ok(a) => a,
         Err(e) if e.is_empty() => {
