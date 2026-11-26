@@ -138,7 +138,6 @@ drift = [
   "hermes-worker-firstboot.service",
   "hermes-worker.path",
   "hermes-worker.service",
-  "mios-account-sync.service",
   "mios-additionalimagestores-perms.path",
   "mios-adguard-firstboot.service",
   "mios-agent-pipe.service",
@@ -1836,6 +1835,44 @@ PrivateTmp = "true"
 [units."mios-embed-backfill.service".Install]
 WantedBy = "multi-user.target"
 
+# Preserve unmanaged PAM configurations; authselect only upgrades its own profile.
+[units."authselect-apply-changes.service.d/50-mios-managed-profile.conf".Unit]
+comment = "# AI-hint: Upgrade only profiles actually managed by authselect; preserve custom PAM."
+ConditionPathExists = "/etc/authselect/authselect.conf"
+
+# Root maintenance jobs need their own session bus, not a graphical login's bus.
+[units."flatpak-system-update.service.d/50-mios-session-bus.conf".Service]
+comment = "# AI-hint: Give system Flatpak maintenance a private session bus."
+ExecStart = [
+  "",
+  "/usr/bin/env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR /usr/bin/dbus-run-session -- /usr/bin/flatpak --system update -y --noninteractive",
+  "/usr/bin/flatpak --system repair"
+]
+
+[units."uupd.service.d/50-mios-session-bus.conf".Service]
+comment = "# AI-hint: Give updater subprocesses a private session bus."
+ExecStart = ["", "/usr/bin/env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR /usr/bin/dbus-run-session -- /usr/bin/uupd --log-level=debug --json"]
+
+[updates.uupd.checks.hardware]
+enable = true
+bat-min-percent = 20
+cpu-max-percent = 50
+mem-max-percent = 90
+net-max-bytes = 700000
+
+[updates.uupd.modules.brew]
+disable = true
+
+[updates.uupd.modules.distrobox]
+disable = false
+
+[updates.uupd.modules.flatpak]
+disable = false
+
+[updates.uupd.modules.system]
+# Immutable image default. Mutable hardware deployments project disable=true.
+disable = false
+
 [units."mios-account-sync.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-account-sync in daemon mode to keep local Linux accounts synchronized with PostgreSQL accounts and aliases.\n# AI-related: /usr/libexec/mios/mios-account-sync, mios-pgvector.service"
 Description = "'MiOS' live PostgreSQL-to-OS user account sync daemon"
@@ -1853,6 +1890,11 @@ ExecStartPre = "/usr/bin/mios-pg-query -c 'SELECT 1'"
 ExecStart = "/usr/libexec/mios/mios-account-sync --daemon"
 Restart = "always"
 RestartSec = "10s"
+
+NoNewPrivileges = "yes"
+ProtectSystem = "full"
+ProtectHome = "read-only"
+PrivateTmp = "yes"
 
 [units."mios-account-sync.service".Install]
 WantedBy = "multi-user.target"
