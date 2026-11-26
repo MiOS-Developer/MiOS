@@ -8868,6 +8868,13 @@ live_resample = true
 # the panel gets no more automatic modesets until `miosd framerate confirm-mode --reset`. Stopping the daemon restores
 # every mode it changed. A mode the operator pinned in [desktop.hyprland.monitors.<name>].mode ("WxH@Hz") is never
 # changed.
+# Keep shell menus and client-requested item surfaces on the same glass preset.
+[desktop.hyprland.hyprglass.config.layers.popups]
+enabled = true
+
+[desktop.hyprland.hyprglass.config.subsurfaces]
+enabled = true
+
 [desktop.framerate]
 enabled = true
 unlocked = false                   # operator opt-in "at risk": no cap anywhere (games/VMs/apps that need the full rate)
