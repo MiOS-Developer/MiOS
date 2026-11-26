@@ -25,6 +25,39 @@ BIB := env_var_or_default("MIOS_BIB_IMAGE", MIOS_IMG_BIB)
 # miosd by ABSOLUTE path, never `command -v` (task_962): this tree's build, else the installed one.
 MIOSD := `for c in "${MIOS_MIOSD_BIN:-}" ./src/mios-rs/target/release/miosd ./src/mios-rs/target/debug/miosd /usr/libexec/mios/miosd; do [ -n "$c" ] && [ -x "$c" ] && { printf '%s' "$c"; exit 0; }; done; printf '%s' miosd-is-not-built`
 
+# The RPM signing build secret's file: the same contract miosd image-build
+# enforces natively (mios-build images::execution_args). A private, unlinked,
+# bounded regular file owned by root or the build account, under directories no
+# other account can rewrite, outside this source context. Prints the --secret value.
+_rpm_signing_mount := '''
+    _rpm_fail() { printf '[FAIL] RPM signing file: %s\n' "$1" >&2; exit 3; }
+    f="${MIOS_RPM_SIGNING_KEY_FILE:-}"
+    [ -n "$f" ] || _rpm_fail "set MIOS_RPM_SIGNING_KEY_FILE to the protected MiOS-DEV release key file"
+    case "$f" in /*) ;; *) _rpm_fail "must be an absolute builder path" ;; esac
+    { [ -f "$f" ] && [ ! -L "$f" ]; } || _rpm_fail "not a bounded regular file"
+    read -r mode links owner size ident < <(stat -c '%a %h %u %s %d:%i' -- "$f") || _rpm_fail "unavailable"
+    me="$(id -u)"
+    { [ "$size" -gt 0 ] && [ "$size" -le 262144 ]; } || _rpm_fail "not a bounded regular file"
+    { [ "$links" -eq 1 ] && [ $(( 8#$mode & 8#077 )) -eq 0 ]; } || _rpm_fail "must be private and unlinked"
+    { [ "$owner" -eq 0 ] || [ "$owner" -eq "$me" ]; } || _rpm_fail "must belong to root or the build account"
+    real="$(realpath -e -- "$f")" || _rpm_fail "cannot be resolved"
+    ctx="$(realpath -e -- "${1:?source context}")" || _rpm_fail "source context cannot be resolved"
+    case "$ctx" in /) _rpm_fail "must stay outside the source context" ;; esac
+    case "$real/" in "$ctx"/*) _rpm_fail "must stay outside the source context" ;; esac
+    [ "$(stat -c '%d:%i' -- "$real")" = "$ident" ] || _rpm_fail "changed while it was validated"
+    dir="$real"
+    while [ "$dir" != / ]; do
+        dir="$(dirname -- "$dir")"
+        read -r dmode downer < <(stat -c '%a %u' -- "$dir") || _rpm_fail "directory $dir is unavailable"
+        shared=$(( (8#$dmode & 8#022) != 0 )); sticky_root=$(( (8#$dmode & 8#1000) != 0 && downer == 0 ))
+        if [ ! -d "$dir" ] || [ -L "$dir" ] || { [ "$downer" -ne 0 ] && [ "$downer" -ne "$me" ]; } || [ $(( shared && !sticky_root )) -eq 1 ]; then
+            _rpm_fail "directory $dir must be changeable only by root or the build account"
+        fi
+    done
+    case "$real" in *,*|*[[:cntrl:]]*) _rpm_fail "path cannot be encoded as a secret mount" ;; esac
+    printf 'id=mios_rpm_signing_key,src=%s\n' "$real"
+'''
+
 # Resolved by ABSOLUTE path, never `command -v` (task_962).
 preflight:
     @bin=""; for c in "${MIOS_PROBE_BIN:-}" \
@@ -200,9 +233,10 @@ build: preflight flight-status
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
+    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
+        --secret "$_rpm_mount" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -231,9 +265,10 @@ build-logged: artifact
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
+    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
+        --secret "$_rpm_mount" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -259,9 +294,10 @@ build-verbose: artifact
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
+    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE:?set a protected MiOS-DEV RPM signing key file outside the context}" \
+        --secret "$_rpm_mount" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
