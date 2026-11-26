@@ -74,3 +74,57 @@ for invalid in '' '--allow-unauthenticated' 'curl;touch /tmp/control'; do
     fi
 done
 echo 'PASS Sunshine builder takes SSOT inputs and refuses empty/option/injection package arguments'
+
+# Execute the image's actual secret-loading and default-resolution shell
+# fragments with synthetic values; no installed credential source is read.
+python3 - "$ROOT" "$TMP" <<'PY'
+import os, pathlib, shlex, subprocess, sys
+root, tmp = map(pathlib.Path, sys.argv[1:])
+source = (root / "Containerfile").read_text()
+start = source.index("    set +x; set -e;")
+end = source.index("    install -d -m 0755 /tmp/build;", start)
+secret = tmp / "synthetic-secret"
+secret.write_text("synthetic-test-hash-not-a-credential")
+snippet = source[start:end].replace("\\\n", "").replace(
+    "/run/secrets/mios_user_password_hash", str(secret))
+env = {"PATH": "/usr/bin:/bin"}
+for broken in (False, True):
+    body = snippet.replace("set +x; set -e;", "set -ex;") if broken else snippet
+    result = subprocess.run(["bash", "-x", "-c", body + "\ntest -n \"$MIOS_USER_PASSWORD_HASH\""],
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, "synthetic secret was not loaded"
+    exposed = secret.read_text() in result.stderr
+    assert exposed == broken, "secret tracing control did not distinguish the regression"
+print("PASS image secret loading suppresses trace, including inherited xtrace; negative control reproduces exposure")
+
+sys.path.insert(0, str(root / "usr/lib/mios"))
+import mios_toml
+exports = mios_toml.emit_exports({
+    "identity": {"username": "fixture-user", "hostname": "fixture-host"},
+    "ai": {"model": "fixture-model", "embed_model": "fixture-embed"},
+})
+stubdir = tmp / "resolver-bin"
+stubdir.mkdir()
+stub = stubdir / "mios-resolver"
+emitted = "\n".join("export " + key + "=" + shlex.quote(value) for key, value in exports.items())
+stub.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(emitted) + "\n")
+stub.chmod(0o700)
+start = source.index('    _res="$(command -v mios-resolver')
+end = source.index("    export MIOS_IDENTITY_USERNAME", start)
+snippet = source[start:end].replace("\\\n", "")
+probe = '\nprintf "%s\\n" "$MIOS_IDENTITY_USERNAME" "$MIOS_IDENTITY_HOSTNAME" "$MIOS_AI_MODEL" "$MIOS_AI_EMBED_MODEL"\n'
+for explicit in (False, True):
+    env = {"PATH": str(stubdir) + ":/usr/bin:/bin"}
+    if explicit:
+        env.update(MIOS_IDENTITY_USERNAME="selected-user", MIOS_IDENTITY_HOSTNAME="selected-host")
+    result = subprocess.run(["bash", "-eu", "-c", snippet + probe], env=env,
+                            text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    expected = ["selected-user", "selected-host"] if explicit else ["fixture-user", "fixture-host"]
+    assert result.stdout.splitlines()[-4:] == expected + ["fixture-model", "fixture-embed"]
+broken = snippet.replace("IDENTITY_USERNAME|IDENTITY_HOSTNAME|AI_MODEL", "USER|HOSTNAME|AI_MODEL")
+result = subprocess.run(["bash", "-eu", "-c", broken + probe],
+                        env={"PATH": str(stubdir) + ":/usr/bin:/bin"}, capture_output=True)
+assert result.returncode != 0, "legacy identity names unexpectedly satisfied the canonical default contract"
+print("PASS image defaults consume actual canonical resolver exports and preserve explicit identity; old-name control fails")
+PY
