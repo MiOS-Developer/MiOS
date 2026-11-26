@@ -104,8 +104,13 @@ try {
         "Port $($settings.port)", "ListenAddress $($cfg.listen_address)",
         "HostKey $($hostKey.Replace('\','/'))", 'PubkeyAuthentication yes',
         'PasswordAuthentication no', 'KbdInteractiveAuthentication no',
-        "AuthorizedKeysFile $keyPath", 'LogLevel VERBOSE',
-        "Subsystem sftp $((Join-Path $install 'sftp-server.exe').Replace('\','/'))"
+        'AuthorizedKeysFile .ssh/authorized_keys', 'LogLevel VERBOSE',
+        "Subsystem sftp $((Join-Path $install 'sftp-server.exe').Replace('\','/'))",
+        # Standard accounts use their own profile; only administrators use the
+        # SYSTEM/Administrators-protected key file. Authentication remains public-key-only.
+        'Match Group administrators',
+        "    AuthorizedKeysFile $keyPath",
+        'Match all'
     )
     [IO.File]::WriteAllLines($sshConfig,$lines,(New-Object Text.UTF8Encoding($false)))
     & $exe -t -f $sshConfig
