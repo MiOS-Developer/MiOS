@@ -1261,7 +1261,7 @@ theme: Fleet & Federation
 status: proposed
 priority: P2
 laws: [1, 7, 8, 9, 14]
-ssot_keys: ["containers.mios-node", "blade.discovery"]
+ssot_keys: ["containers.mios-node-container", "blade.discovery"]
 adr: [16, 20]
 deps: [WS-NODE, WS-BLADE, WS-MINI]
 acceptance: |
