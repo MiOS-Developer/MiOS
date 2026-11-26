@@ -930,3 +930,44 @@ fn incoming_packages_without_downloaded_path_are_refused() {
     escape["rpms"][1]["package_path"] = json!(outside.path().join("other.rpm"));
     assert!(rpm::stored_package_paths(&escape, &transaction, &workspace).is_err());
 }
+#[test]
+fn deployment_fetch_never_runs_repository_maintenance() {
+    let f = Fixture::new();
+    f.existing_git();
+    let root = f.root.to_str().unwrap();
+    for (k, v) in [
+        ("gc.autoPackLimit", "1"),
+        ("gc.autoDetach", "false"),
+        ("maintenance.autoDetach", "false"),
+    ] {
+        command(&["git", "-C", root, "config", k, v]);
+    }
+    for i in 0..2 {
+        let object = f.base.join(format!("loose-{i}"));
+        fs::write(&object, format!("loose object {i}\n")).unwrap();
+        command(&[
+            "git",
+            "-C",
+            root,
+            "hash-object",
+            "-w",
+            object.to_str().unwrap(),
+        ]);
+        command(&["git", "-C", root, "repack", "-q"]);
+    }
+    let packs = |root: &str| -> u64 {
+        command(&["git", "-C", root, "count-objects", "-v"])
+            .lines()
+            .find_map(|l| l.strip_prefix("packs: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before_packs = packs(root);
+    assert!(before_packs >= 3);
+    let before = f.inv();
+    f.plan(Some(&before));
+    f.apply(0);
+    // Automatic maintenance would have consolidated the packs (gc.autoPackLimit=1).
+    assert!(packs(root) >= before_packs);
+}

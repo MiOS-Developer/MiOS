@@ -255,6 +255,8 @@ fn git(gd: &Path, wt: &Path, args: &[&str]) -> Result<String> {
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         cmd.env_remove(k);
     }
+    // `git fetch` otherwise spawns a detached `git maintenance run --auto`
+    // that keeps rewriting packs after the swap, outside the journal.
     cmd.args([
         "-c",
         "core.hooksPath=/dev/null",
@@ -264,6 +266,12 @@ fn git(gd: &Path, wt: &Path, args: &[&str]) -> Result<String> {
         "protocol.allow=never",
         "-c",
         "protocol.file.allow=always",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "gc.autoDetach=false",
     ])
     .arg(format!("--git-dir={}", gd.display()));
     if args.first() != Some(&"init") {
@@ -379,7 +387,17 @@ fn source_repository(bundle: &Path, commit: &str, dst: &Path) -> Result<Vec<Stri
     add_boundary(bundle, commit, dst)?;
     let b = bundle.to_str().ok_or("bundle path")?;
     git(dst, dst, &["bundle", "verify", b])?;
-    git(dst, dst, &["fetch", "--no-tags", b, "HEAD:refs/heads/main"])?;
+    git(
+        dst,
+        dst,
+        &[
+            "fetch",
+            "--no-auto-gc",
+            "--no-tags",
+            b,
+            "HEAD:refs/heads/main",
+        ],
+    )?;
     if git(dst, dst, &["rev-parse", "refs/heads/main"])?.trim() != commit {
         return Err("source bundle HEAD does not match release_commit".into());
     }
@@ -1181,6 +1199,7 @@ pub fn apply(artifact: &Path, root: &Path, saved: &Value, transaction: &Path) ->
                 &root,
                 &[
                     "fetch",
+                    "--no-auto-gc",
                     "--no-tags",
                     "--no-write-fetch-head",
                     artifact
