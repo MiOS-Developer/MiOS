@@ -602,6 +602,58 @@ fn rpm_owner(path: &Path, item: &Value, reference: Option<&Vec<String>>) -> Resu
         r[0]
     ))
 }
+/// Every RPM payload row: path, package, digest, link target, mode, digest
+/// algorithm and capabilities, with "(none)" read as empty.
+fn rpm_file_rows(root: &Path) -> Result<Vec<Vec<String>>> {
+    let rows=run(&["rpm".into(),"--root".into(),root.display().to_string(),"-qa".into(),"--qf".into(),"[%{FILENAMES}\t%{=NAME}\t%{FILEDIGESTS}\t%{FILELINKTOS}\t%{FILEMODES}\t%{=FILEDIGESTALGO}\t%{FILECAPS}\n]".into()])?;
+    rows.lines()
+        .map(|row| {
+            let v: Vec<String> = row
+                .split('\t')
+                .map(|v| {
+                    if v == "(none)" {
+                        String::new()
+                    } else {
+                        v.to_owned()
+                    }
+                })
+                .collect();
+            if v.len() != 7 {
+                return Err("malformed RPM payload metadata".into());
+            }
+            Ok(v)
+        })
+        .collect()
+}
+/// Host paths whose RPM owners stay host-owned: boot chain, kernel modules,
+/// firmware and local helpers.
+pub const HARDWARE_PREFIXES: &[&str] = &[
+    "boot/",
+    "usr/lib/modules/",
+    "usr/lib/firmware/",
+    "usr/local/",
+];
+/// Packages owning any non-directory payload under `HARDWARE_PREFIXES`.
+pub fn hardware_owners(root: &Path) -> Result<Value> {
+    let mut owners = BTreeSet::new();
+    for v in rpm_file_rows(root)? {
+        let path = v[0].trim_start_matches('/');
+        let directory = v[4].parse::<u32>().is_ok_and(|m| m & 0o170000 == 0o040000);
+        let hardware = HARDWARE_PREFIXES.iter().any(|p| path.starts_with(p));
+        if hardware && !directory && !v[1].is_empty() {
+            owners.insert(v[1].clone());
+        }
+    }
+    Ok(json!(owners))
+}
+fn hardware_set(live: &Value) -> BTreeSet<&str> {
+    live["hardware_package_owners"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
 pub fn seal(artifact: &Path, commit: &str, digest: &str) -> Result<Value> {
     let artifact = artifact.canonicalize()?;
     let root = artifact.join("rootfs");
@@ -637,22 +689,8 @@ pub fn seal(artifact: &Path, commit: &str, digest: &str) -> Result<Value> {
     if array(&packages)?.is_empty() {
         return Err("full image RPM inventory missing".into());
     }
-    let rows=run(&["rpm".into(),"--root".into(),root.display().to_string(),"-qa".into(),"--qf".into(),"[%{FILENAMES}\t%{=NAME}\t%{FILEDIGESTS}\t%{FILELINKTOS}\t%{FILEMODES}\t%{=FILEDIGESTALGO}\t%{FILECAPS}\n]".into()])?;
     let mut ownership = BTreeMap::new();
-    for row in rows.lines() {
-        let v: Vec<String> = row
-            .split('\t')
-            .map(|v| {
-                if v == "(none)" {
-                    String::new()
-                } else {
-                    v.to_owned()
-                }
-            })
-            .collect();
-        if v.len() != 7 {
-            return Err("malformed RPM payload metadata".into());
-        }
+    for v in rpm_file_rows(&root)? {
         ownership.insert(v[0].trim_start_matches('/').to_owned(), v[1..].to_vec());
     }
     let mut candidates: BTreeSet<String> = tracked.into_iter().filter(|n| !preserved(n)).collect();
@@ -758,13 +796,15 @@ pub fn inventory(root: &Path, manifest: &Value) -> Result<Value> {
     let packages = rpm_inventory(&root)?;
     let identity = root.join("etc/machine-id");
     Ok(
-        json!({"schema":1,"root":root,"host_id":if identity.is_file(){Some(sha(&identity)?)}else{None},"os_release":os_release(&root),"abi":fedora_abi(&packages)?,"bootc":root.join("run/ostree-booted").exists()||root.join("sysroot/ostree/repo").exists(),"packages":packages,"dnf_state":crate::mutable_rpm::dnf_state(&root)?,"files":files,"errors":errors,"git":repository}),
+        json!({"schema":1,"root":root,"host_id":if identity.is_file(){Some(sha(&identity)?)}else{None},"os_release":os_release(&root),"abi":fedora_abi(&packages)?,"bootc":root.join("run/ostree-booted").exists()||root.join("sysroot/ostree/repo").exists(),"packages":packages,"hardware_package_owners":hardware_owners(&root)?,"dnf_state":crate::mutable_rpm::dnf_state(&root)?,"files":files,"errors":errors,"git":repository}),
     )
 }
 pub fn package_plan(manifest: &Value, live: &Value) -> Result<Value> {
     let mut result = Vec::new();
+    let hardware = hardware_set(live);
     for p in array(&manifest["packages"])? {
-        if protected_package(s(p, "name")?) {
+        let name = s(p, "name")?;
+        if protected_package(name) || hardware.contains(name) {
             continue;
         }
         if array(&live["packages"])?.contains(p) {
@@ -807,10 +847,22 @@ pub fn plan(manifest: &Value, live: &Value, baseline: &Value, reviews: &Value) -
     if !array(&packages)?.is_empty() {
         blockers.push("RPM transaction required before owned-file apply".into());
     }
+    let hardware = hardware_set(live);
+    let mut hardware_preserved = Vec::new();
     for (name, entry) in object(&manifest["files"])? {
         relative(name)?;
         if preserved(name) {
             return Err("preserved manifest path".into());
+        }
+        let owner = s(entry, "owner")?;
+        // Packages owning the host's boot chain, modules or firmware stay at
+        // the host version, so their image payload is never applied.
+        if owner
+            .split_once(':')
+            .is_some_and(|(_, package)| hardware.contains(package))
+        {
+            hardware_preserved.push(name.clone());
+            continue;
         }
         let before = &live["files"][name];
         let after = &entry["expected"];
@@ -822,7 +874,7 @@ pub fn plan(manifest: &Value, live: &Value, baseline: &Value, reviews: &Value) -
             actions.push(json!({"path":name,"action":"keep","before":before,"after":after}));
             continue;
         }
-        if s(entry, "owner")?.starts_with("rpm:") {
+        if owner.starts_with("rpm:") {
             blockers.push(format!(
                 "{name}: RPM-owned bytes differ; package repair required"
             ));
@@ -854,7 +906,7 @@ pub fn plan(manifest: &Value, live: &Value, baseline: &Value, reviews: &Value) -
         blockers.push("root Git metadata has no matching baseline or reviewed fingerprint".into());
     }
     Ok(
-        json!({"schema":1,"manifest_sha256":hash(manifest)?,"inventory_sha256":hash(live)?,"release_commit":manifest["release_commit"],"image_digest":manifest["image_digest"],"root":live["root"],"actions":actions,"package_plan":packages,"ready":blockers.is_empty(),"blockers":blockers,"before_git":g,"preserve_prefixes":PRESERVE,"deletions":[],"restarts":[],"baseline":baseline,"reviews":reviews}),
+        json!({"schema":1,"manifest_sha256":hash(manifest)?,"inventory_sha256":hash(live)?,"release_commit":manifest["release_commit"],"image_digest":manifest["image_digest"],"root":live["root"],"actions":actions,"hardware_preserved":hardware_preserved,"package_plan":packages,"ready":blockers.is_empty(),"blockers":blockers,"before_git":g,"preserve_prefixes":PRESERVE,"deletions":[],"restarts":[],"baseline":baseline,"reviews":reviews}),
     )
 }
 
@@ -1290,15 +1342,21 @@ pub fn apply(artifact: &Path, root: &Path, saved: &Value, transaction: &Path) ->
         j["git_installed"] = json!(true);
         atomic_json(&transaction.join("journal.json"), &j)?;
         let verified = inventory(&root, &manifest)?;
+        let host_owned: BTreeSet<&str> = array(&fresh["hardware_preserved"])?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
         if verified["git"] != j["after_git"]
             || verified["git"]["head"] != manifest["release_commit"]
             || verified["git"]["branch"] != "refs/heads/main"
             || verified["git"]["staged"] != false
-            || !object(&verified["errors"])?.is_empty()
+            || object(&verified["errors"])?
+                .keys()
+                .any(|n| !host_owned.contains(n.as_str()))
             || !array(&package_plan(&manifest, &verified)?)?.is_empty()
-            || object(&manifest["files"])?
-                .iter()
-                .any(|(n, e)| verified["files"][n] != e["expected"])
+            || object(&manifest["files"])?.iter().any(|(n, e)| {
+                !host_owned.contains(n.as_str()) && verified["files"][n] != e["expected"]
+            })
         {
             return Err("post-apply artifact parity failed".into());
         }
