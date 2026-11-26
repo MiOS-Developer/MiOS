@@ -140,7 +140,6 @@ drift = [
   "hermes-worker.service",
   "mios-additionalimagestores-perms.path",
   "mios-adguard-firstboot.service",
-  "mios-agent-pipe.service",
   "mios-agents.service",
   "mios-ai-firstboot.timer",
   "mios-aios-refresh.timer",
@@ -22044,3 +22043,40 @@ NoNewPrivileges = "yes"
 ProtectSystem = "strict"
 ProtectHome = "yes"
 PrivateTmp = "yes"
+
+[units."mios-wsl-early.service".Unit]
+comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
+Documentation = 'https://github.com/mios-dev/MiOS'
+ConditionVirtualization = 'wsl'
+DefaultDependencies = 'no'
+After = 'systemd-tmpfiles-setup-dev.service systemd-remount-fs.service'
+Before = 'sysinit.target basic.target shutdown.target'
+Conflicts = 'shutdown.target'
+
+[units."mios-wsl-early.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/libexec/mios/wsl-early'
+comment_1 = "# Intentionally no sandboxing: this unit is what makes sandboxing possible\n# for everything else. Setting any of {PrivateTmp, ProtectSystem,\n# ReadWritePaths, ...} here would deadlock on the very issue we're fixing."
+
+[units."mios-wsl-early.service".Install]
+WantedBy = 'sysinit.target'
+
+[units."mios-wsl-flatpak-export-sync.service".Unit]
+comment = "# AI-hint: Syncs flatpak .desktop files and icons from /var/lib/flatpak/exports/share to /usr/share to ensure WSL Start Menu visibility, triggered after mios-wsl-early.service and gated by the /run/mios-is-wsl marker.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' Sync flatpak .desktop + icon exports into /usr/share so WSL Start Menu picks them up"
+comment_1 = "# Runs after flatpak's own update process finishes (so newly installed\n# flatpaks land before we mirror), and after the early WSL fixup boot\n# group so /usr is mounted writable."
+After = 'mios-wsl-early.service'
+ConditionPathIsDirectory = '/var/lib/flatpak/exports/share'
+comment_2 = "# WSL2-only: on bare-metal MiOS the bootc tree handles /usr/share via\n# its own immutable composefs layer and direct symlinks land via\n# rpm-ostree overrides. Gate on the WSL marker file dropped by\n# mios-wsl-early.service."
+ConditionPathExists = '/run/mios-is-wsl'
+
+[units."mios-wsl-flatpak-export-sync.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-wsl-flatpak-export-sync.sh'
+RemainAfterExit = 'yes'
+comment_1 = "# Re-fire on any flatpak install/uninstall by watching the exports dir\n# mtime. Path units below trigger a restart automatically."
+
+[units."mios-wsl-flatpak-export-sync.service".Install]
+WantedBy = 'multi-user.target default.target'
