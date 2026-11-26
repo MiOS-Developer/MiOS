@@ -9,6 +9,7 @@ Wants=network-online.target mios-credential-apply.service
 # (or after a future Fedora reshuffle) it may land in /usr/bin/.
 # Either path satisfies the condition.
 ConditionPathExistsGlob=/usr/?bin/ttyd
+Requires=mios-operator-identity.service
 
 [Service]
 Type=simple
@@ -18,8 +19,8 @@ EnvironmentFile=-/etc/mios/install.env
 # operator's $HOME, environment, and shell rc files. Connecting
 # from a browser gives the SAME shell experience as the operator's
 # WSL terminal.
-User=mios
-Group=mios
+User=user
+Group=user
 # ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every
 # local uid can read in /proc), written to /run/credstore by mios-credential-apply.service
 # (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY.

@@ -8,9 +8,11 @@
 
 use mios_unit_gen::{
     drift_register, project, project_deployment, render_blade_dropins, render_blade_karg,
-    render_cockpit, render_ipa_enroll, render_uki_cmdline, DeploymentKind, BLADE_KARG,
-    COCKPIT_CONF, IPA_ENROLL_ENV, UKI_CMDLINE,
+    render_cockpit, render_ipa_enroll, render_uki_cmdline, DeploymentKind, OperatorProjection,
+    BLADE_KARG, COCKPIT_CONF, IPA_ENROLL_ENV, OPERATOR_DROPIN, OPERATOR_IDENTITY_HEADER,
+    OPERATOR_UNIT, UKI_CMDLINE,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -985,14 +987,366 @@ fn cockpit_projection_respects_native_presets_and_service_plane_role() {
 }
 
 #[test]
-fn forgejo_source_uses_the_verified_stable_patch_in_every_default_consumer() {
+fn forgejo_floats_only_at_the_bake_and_ships_as_the_locally_built_image() {
     let doc: toml::Value = toml::from_str(&ssot()).unwrap();
-    assert_eq!(doc["versions"]["forgejo"].as_str(), Some("17.0.1"));
-    let image = doc["containers"]["mios-forge"]["Container"]["Image"]
+    let forge = &doc["services"]["forge"];
+    // The SSOT floats the upstream tag. Only the bake input may name it.
+    assert_eq!(doc["versions"]["forgejo"].as_str(), Some("latest"));
+    assert_eq!(
+        forge["base_image"].as_str(),
+        Some("codeberg.org/forgejo/forgejo:latest")
+    );
+    assert_eq!(
+        forge["source_url"].as_str(),
+        Some("https://codeberg.org/forgejo/forgejo.git")
+    );
+    assert_eq!(forge["image"].as_str(), Some("localhost/mios-forge:latest"));
+    for image in [
+        doc["containers"]["mios-forge"]["Container"]["Image"].as_str(),
+        doc["image"]["sidecars"]["forge"].as_str(),
+    ] {
+        assert_eq!(image, Some("${MIOS_SERVICES_FORGE_IMAGE}"));
+    }
+    assert_eq!(
+        ssot()
+            .matches("codeberg.org/forgejo/forgejo:latest")
+            .count(),
+        1,
+        "only the bake base image may name the upstream float tag"
+    );
+    // The bake resolves the float once to a stable release and pins what it
+    // resolved, so the shipped image never depends on a moving tag.
+    let bake = fs::read_to_string(root().join("usr/libexec/mios/57-mios-sys-build.sh")).unwrap();
+    for anchor in [
+        "/usr/bin/mios-bake-plan latest-git",
+        "/usr/bin/mios-bake-plan latest-image",
+        "[[ \"$_forge_ref\" =~ ^v?[0-9]+(\\.[0-9]+)*$ ]]",
+        "Forgejo source and official image release differ",
+        "[[ \"$_forge_commit\" =~ ^[0-9a-f]{40}$",
+        "--build-arg \"BASE_IMAGE=${_forge_base}@${_forge_base_digest}\"",
+        "--build-arg \"SOURCE_COMMIT=$_forge_commit\"",
+        "keys=(\"source_ref\",\"source_commit\",\"base_image\",\"base_digest\",\"builder_image\",\"builder_digest\",\"patch_sha256\",\"image_digest\")",
+    ] {
+        assert!(
+            bake.contains(anchor),
+            "the Forgejo bake no longer pins its inputs: {anchor}"
+        );
+    }
+    assert!(root()
+        .join("usr/share/mios/forge/password-stdin.patch")
+        .is_file());
+}
+
+fn operator_ssot(user: &str) -> String {
+    format!("[identity]\nusername = {user:?}\n[units.\"fixture.service\".Service]\nUser = '${{MIOS_IDENTITY_USERNAME}}'\nGroup = '${{MIOS_IDENTITY_USERNAME}}'\n[units.\"dedicated.service\".Service]\nUser='mios-ai'\n")
+}
+
+const ONE_PROJECTED: OperatorProjection = OperatorProjection {
+    projected: 1,
+    removed: 0,
+};
+
+fn selected_operator_ssot(unit: &str) -> String {
+    format!("[identity]\nusername = 'operator'\n[units.\"{unit}\".Service]\nUser = '${{MIOS_IDENTITY_USERNAME}}'\nGroup = '${{MIOS_IDENTITY_USERNAME}}'\n")
+}
+
+#[test]
+fn operator_identity_uses_protected_host_layers_and_actual_primary_group() {
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(
+        temp.path(),
+        "usr/share/mios/mios.toml",
+        &operator_ssot("vendoruser"),
+    );
+    write_fixture(
+        temp.path(),
+        "etc/mios/mios.toml",
+        "[identity]\nusername='hostuser'\n",
+    );
+    write_fixture(
+        temp.path(),
+        "etc/mios/mios.d/90-operator.toml",
+        "[identity]\nusername='actualuser'\n",
+    );
+    let output = temp
+        .path()
+        .join("etc/systemd/system/fixture.service.d/20-mios-operator.conf");
+    assert!(mios_unit_gen::project_operator_identity(temp.path(), false).is_err());
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        ONE_PROJECTED
+    );
+    let first = fs::read_to_string(&output).unwrap();
+    assert!(first.contains("User=actualuser\nGroup=\n"), "{first}");
+    assert!(!temp
+        .path()
+        .join("etc/systemd/system/dedicated.service.d")
+        .exists());
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), false).unwrap(),
+        ONE_PROJECTED
+    );
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        ONE_PROJECTED
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), first);
+}
+
+#[test]
+fn operator_identity_rejects_root_controls_specifiers_and_traversal() {
+    for user in [
+        "root",
+        "",
+        "0",
+        "bad\nUser=root",
+        "%u",
+        "../name",
+        "bad:name",
+    ] {
+        assert!(
+            mios_unit_gen::render_operator_identity(&operator_ssot(user)).is_err(),
+            "{user:?}"
+        );
+    }
+    let traversing = operator_ssot("operator").replace("fixture.service", "../fixture.service");
+    assert!(mios_unit_gen::render_operator_identity(&traversing).is_err());
+}
+
+#[test]
+fn operator_identity_preserves_administrator_file_and_fails_before_other_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(
+        temp.path(),
+        "usr/share/mios/mios.toml",
+        &operator_ssot("operator"),
+    );
+    let relative = "etc/systemd/system/fixture.service.d/20-mios-operator.conf";
+    write_fixture(
+        temp.path(),
+        relative,
+        "# Admin owned\n[Service]\nUser=other\n",
+    );
+    assert!(mios_unit_gen::project_operator_identity(temp.path(), true).is_err());
+    assert_eq!(
+        fs::read_to_string(temp.path().join(relative)).unwrap(),
+        "# Admin owned\n[Service]\nUser=other\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn operator_identity_refuses_symlinks_and_shared_writable_parents() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(
+        temp.path(),
+        "usr/share/mios/mios.toml",
+        &operator_ssot("operator"),
+    );
+    let outside = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("etc/systemd/system");
+    fs::create_dir_all(parent.parent().unwrap()).unwrap();
+    symlink(outside.path(), &parent).unwrap();
+    assert!(mios_unit_gen::project_operator_identity(temp.path(), true).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    fs::remove_file(&parent).unwrap();
+    fs::create_dir_all(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(mios_unit_gen::project_operator_identity(temp.path(), true).is_err());
+}
+
+#[test]
+fn operator_identity_removes_owned_drop_ins_for_units_the_ssot_no_longer_selects() {
+    let temp = tempfile::tempdir().unwrap();
+    let vendor = "usr/share/mios/mios.toml";
+    let system = "etc/systemd/system";
+    write_fixture(
+        temp.path(),
+        vendor,
+        &selected_operator_ssot("fixture.service"),
+    );
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        ONE_PROJECTED
+    );
+    let retired = format!("{system}/fixture.service.d/{OPERATOR_DROPIN}");
+    assert!(temp.path().join(&retired).is_file());
+
+    // A later release runs fixture.service as a dedicated account. Its old
+    // drop-in would still force the operator account, so it must not survive.
+    write_fixture(
+        temp.path(),
+        vendor,
+        &selected_operator_ssot("moved.service"),
+    );
+    assert!(mios_unit_gen::project_operator_identity(temp.path(), false).is_err());
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        OperatorProjection {
+            projected: 1,
+            removed: 1
+        }
+    );
+    assert!(!temp.path().join(&retired).exists());
+    assert!(!temp
+        .path()
+        .join(format!("{system}/fixture.service.d"))
+        .exists());
+    assert!(temp
+        .path()
+        .join(format!("{system}/moved.service.d/{OPERATOR_DROPIN}"))
+        .is_file());
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), false).unwrap(),
+        ONE_PROJECTED
+    );
+}
+
+#[test]
+fn operator_identity_leaves_administrator_content_at_a_retired_path_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(
+        temp.path(),
+        "usr/share/mios/mios.toml",
+        &selected_operator_ssot("moved.service"),
+    );
+    let administrator = format!("etc/systemd/system/fixture.service.d/{OPERATOR_DROPIN}");
+    let body = "# Administrator owned\n[Service]\nUser=other\n";
+    write_fixture(temp.path(), &administrator, body);
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        ONE_PROJECTED
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join(administrator)).unwrap(),
+        body
+    );
+}
+
+#[test]
+fn operator_identity_keeps_a_retired_directory_holding_administrator_drop_ins() {
+    let temp = tempfile::tempdir().unwrap();
+    let vendor = "usr/share/mios/mios.toml";
+    let system = "etc/systemd/system";
+    write_fixture(
+        temp.path(),
+        vendor,
+        &selected_operator_ssot("fixture.service"),
+    );
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        ONE_PROJECTED
+    );
+    let kept = format!("{system}/fixture.service.d/50-administrator.conf");
+    write_fixture(temp.path(), &kept, "[Service]\nEnvironment=KEEP=1\n");
+    write_fixture(
+        temp.path(),
+        vendor,
+        &selected_operator_ssot("moved.service"),
+    );
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        OperatorProjection {
+            projected: 1,
+            removed: 1
+        }
+    );
+    assert!(temp.path().join(kept).is_file());
+    assert!(!temp
+        .path()
+        .join(format!("{system}/fixture.service.d/{OPERATOR_DROPIN}"))
+        .exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn operator_identity_never_removes_through_a_symbolic_link() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(
+        temp.path(),
+        "usr/share/mios/mios.toml",
+        &selected_operator_ssot("moved.service"),
+    );
+    let outside = tempfile::tempdir().unwrap();
+    let linked = format!("{OPERATOR_IDENTITY_HEADER}[Service]\nUser=old\n");
+    fs::write(outside.path().join(OPERATOR_DROPIN), &linked).unwrap();
+    let system = temp.path().join("etc/systemd/system");
+    fs::create_dir_all(&system).unwrap();
+    symlink(outside.path(), system.join("fixture.service.d")).unwrap();
+    assert_eq!(
+        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
+        ONE_PROJECTED
+    );
+    assert_eq!(
+        fs::read_to_string(outside.path().join(OPERATOR_DROPIN)).unwrap(),
+        linked
+    );
+}
+
+#[test]
+fn operator_units_require_the_identity_projection_and_are_ordered_after_it() {
+    let doc: toml::Value = toml::from_str(&ssot()).unwrap();
+    let units = doc["units"].as_table().expect("units table");
+    let ordered: Vec<&str> = units[OPERATOR_UNIT]["Unit"]["Before"]
         .as_str()
-        .unwrap();
-    assert!(image.contains("codeberg.org/forgejo/forgejo:17.0.1"));
-    assert!(!image.contains(":latest"));
-    let sources = ssot();
-    assert!(!sources.contains("codeberg.org/forgejo/forgejo:latest"));
+        .expect("the identity unit orders itself before the operator services")
+        .split_whitespace()
+        .collect();
+    let selected: BTreeSet<&str> = units
+        .iter()
+        .filter(|(_, unit)| {
+            unit.get("Service")
+                .and_then(|service| service.get("User"))
+                .and_then(toml::Value::as_str)
+                == Some("${MIOS_IDENTITY_USERNAME}")
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(!selected.is_empty());
+    for &name in &selected {
+        assert_eq!(
+            units[name]["Unit"]["Requires"].as_str(),
+            Some(OPERATOR_UNIT),
+            "{name} selects the operator account without requiring its projection"
+        );
+        assert!(
+            ordered.contains(&name),
+            "{name} is missing from the Before list of {OPERATOR_UNIT}"
+        );
+    }
+    for name in ordered {
+        assert!(
+            selected.contains(&name),
+            "{name} no longer selects the operator account"
+        );
+    }
+    let service = &units[OPERATOR_UNIT]["Service"];
+    assert_eq!(service["Type"].as_str(), Some("oneshot"));
+    assert_eq!(
+        service["ExecStart"].as_str(),
+        Some("/usr/bin/mios-unit-gen operator-identity --root / --write")
+    );
+    assert_eq!(
+        service["ExecStartPost"].as_str(),
+        Some("/usr/bin/systemctl daemon-reload")
+    );
+    assert_eq!(
+        service["ReadWritePaths"].as_str(),
+        Some("/etc/systemd/system")
+    );
+    assert_eq!(service["ProtectSystem"].as_str(), Some("strict"));
+    assert_eq!(service["NoNewPrivileges"].as_str(), Some("yes"));
+    // The projection covers exactly the services that select the account.
+    let rendered = mios_unit_gen::render_operator_identity(&ssot()).unwrap();
+    let projected: BTreeSet<&str> = rendered
+        .keys()
+        .map(|path| {
+            path.strip_prefix("etc/systemd/system/")
+                .and_then(|path| path.strip_suffix(&format!(".d/{OPERATOR_DROPIN}")))
+                .expect("projection path shape")
+        })
+        .collect();
+    assert_eq!(projected, selected);
 }
