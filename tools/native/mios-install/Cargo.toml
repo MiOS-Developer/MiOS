@@ -12,5 +12,11 @@ mios-resolver = { path = "../mios-resolver" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2.workspace = true
+tempfile.workspace = true
+xattr = "1.6"
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
