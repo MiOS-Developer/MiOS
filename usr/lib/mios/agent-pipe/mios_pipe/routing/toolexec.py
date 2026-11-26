@@ -211,10 +211,12 @@ def _allowed_tool_names(tools: "Optional[list]") -> set:
             n = str((fn or {}).get("name") or "").strip()
             if n:
                 names.add(n)
+    if names:
+        return names
 
     import mios_verbcatalog
     model_names = getattr(mios_verbcatalog, "_MODEL_NAME_TO_VERB", {})
-    return names | set(_VERB_CATALOG.keys()) | set(model_names.keys())
+    return set(_VERB_CATALOG.keys()) | set(model_names.keys())
 
 def _rescue_tool_calls(content: str, tools: "Optional[list]" = None) -> list:
     text = content or ""
@@ -353,6 +355,32 @@ def _format_tool_error(res: Any) -> Optional[dict]:
                 }
             }
     return None
+
+_SERP_URL_RE = re.compile(
+    r"^https?://(?:(?:www\.)?(?:google\.[^/]+/search|bing\.com/search|search\.yahoo\.com/search)|"
+    r"search\.brave\.com/search|"
+    r"(?:www\.|html\.|lite\.)?duckduckgo\.com/(?:(?:html|lite)/?|\?(?:[^#]*&)?q=))",
+    re.I,
+)
+_THIN_JS_BLOCK_RE = re.compile(
+    r"(?:enable javascript|please verify you are a human|access denied|just a moment|captcha|checking your browser)",
+    re.I,
+)
+
+def _extract_fetch_text(res_obj: Any) -> str:
+    if isinstance(res_obj, dict):
+        if res_obj.get("success") is False or res_obj.get("ok") is False:
+            return ""
+        raw = res_obj.get("output") or res_obj.get("content") or res_obj.get("text") or res_obj.get("result") or ""
+        if isinstance(raw, str) and raw.strip().startswith("{"):
+            try:
+                parsed = _loads_lenient(raw)
+                if isinstance(parsed, dict):
+                    raw = parsed.get("content") or parsed.get("text") or parsed.get("markdown") or parsed.get("article_text") or raw
+            except Exception:
+                pass
+        return str(raw or "").strip()
+    return str(res_obj or "").strip()
 
 def _tool_span(vname: str, session_id: str):
     import contextlib
@@ -635,9 +663,39 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
         push(f" 🔧 {vname}{_args_str}")
         try:
             with _tool_span(vname, _sess):
-                res = await asyncio.wait_for(
-                    dispatch_mios_verb(_key, args),
-                    timeout=READ_TOOL_ENRICH_TIMEOUT * 2)
+                if _key == "fetch_page" and _SERP_URL_RE.match(str(args.get("url") or "").strip()):
+                    res = {
+                        "success": False,
+                        "error": "Refused search-engine SERP URL; call fetch_page on a real target result URL from web_search instead.",
+                    }
+                else:
+                    res = await asyncio.wait_for(
+                        dispatch_mios_verb(_key, args),
+                        timeout=READ_TOOL_ENRICH_TIMEOUT * 2)
+                    if (_key == "fetch_page"
+                            and str(args.get("format") or "text").strip().lower() == "text"
+                            and str(args.get("url") or "").strip()):
+                        try:
+                            import mios_web_research as _mwr
+                            _min_chars = int(getattr(_mwr, "WEB_RESEARCH_MIN_CHARS", 300) or 300)
+                        except Exception:
+                            _min_chars = 300
+                        _txt = _extract_fetch_text(res)
+                        if len(_txt) < _min_chars or _THIN_JS_BLOCK_RE.search(_txt):
+                            _best_res, _best_len = res, len(_txt)
+                            for _esc_fmt in ("index-md", "article-md"):
+                                try:
+                                    _esc_res = await asyncio.wait_for(
+                                        dispatch_mios_verb(_key, {**args, "format": _esc_fmt}),
+                                        timeout=READ_TOOL_ENRICH_TIMEOUT * 2)
+                                    _esc_txt = _extract_fetch_text(_esc_res)
+                                    if len(_esc_txt) > _best_len and not _THIN_JS_BLOCK_RE.search(_esc_txt):
+                                        _best_res, _best_len = _esc_res, len(_esc_txt)
+                                    if _best_len >= _min_chars:
+                                        break
+                                except Exception:  # noqa: BLE001
+                                    pass
+                            res = _best_res
         except Exception as e:  # noqa: BLE001
             res = {"error": str(e)}
         if _key in _WEB_ENRICH_VERBS:

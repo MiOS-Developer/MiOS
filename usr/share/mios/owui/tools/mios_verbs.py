@@ -994,7 +994,15 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "disabled"})
-        cmd = f"mios-open-url {shlex.quote(url)}"
+        clean_url = (url or "").strip()
+        scheme_norm = re.sub(r"[\x00-\x20]+", "", clean_url).lower()
+        if not clean_url or scheme_norm.startswith(("javascript:", "vbscript:", "data:")):
+            return json.dumps({
+                "success": False,
+                "url": clean_url,
+                "stderr": "open_url refused empty or unsafe URL scheme (javascript:, vbscript:, data: are disallowed).",
+            })
+        cmd = f"mios-open-url {shlex.quote(clean_url)}"
         if browser:
             cmd += f" {shlex.quote(browser)}"
         result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)

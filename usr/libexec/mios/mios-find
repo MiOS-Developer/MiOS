@@ -33,15 +33,25 @@ if [ "$1" = "--json" ]; then
     shift
 fi
 
+_norm_dashes() {
+    local s="$1"
+    s="${s//$'\xe2\x80\x90'/-}"; s="${s//$'\xe2\x80\x91'/-}"; s="${s//$'\xe2\x80\x92'/-}"
+    s="${s//$'\xe2\x80\x93'/-}"; s="${s//$'\xe2\x80\x94'/-}"; s="${s//$'\xe2\x80\x95'/-}"
+    s="${s//$'\xe2\x88\x92'/-}"; s="${s//$'\xef\xb9\x98'/-}"; s="${s//$'\xef\xb9\xa3'/-}"
+    s="${s//$'\xef\xbc\x8d'/-}"; s="${s//$'\xc2\xad'/}"
+    printf '%s' "$s"
+}
+
 QUERY="$*"
 QUERY="${QUERY#\"}"
 QUERY="${QUERY%\"}"
+QUERY="$(_norm_dashes "$QUERY")"
 
 if [ "$JSON_OUT" -eq 1 ]; then
-    _OUT="$("$0" "$QUERY" 2>/tmp/.mios-find-err.$$)"
-    _RC=$?
-    _ERR="$(cat /tmp/.mios-find-err.$$ 2>/dev/null)"
-    rm -f /tmp/.mios-find-err.$$ 2>/dev/null
+    _RC=0
+    _OUT="$("$0" "$QUERY" 2>/tmp/.mios-find-err.$$)" || _RC=$?
+    _ERR="$(cat /tmp/.mios-find-err.$$ 2>/dev/null || true)"
+    rm -f /tmp/.mios-find-err.$$ 2>/dev/null || true
     _OUT="$_OUT" _ERR="$_ERR" _RC="$_RC" _QUERY="$QUERY" python3 - <<'PYEOF'
 import json, os
 out = os.environ.get("_OUT", "").strip()
@@ -73,57 +83,272 @@ PYEOF
     exit "$_RC"
 fi
 
+_MIOS_FIND_TMPDIR="$(mktemp -d /tmp/.mios-find.XXXXXX)"
+chmod 700 "$_MIOS_FIND_TMPDIR" 2>/dev/null || true
+trap 'rm -rf "${_MIOS_FIND_TMPDIR:-}"' EXIT
+export MIOS_FIND_INV_FILE="$_MIOS_FIND_TMPDIR/inventory.json"
+
 ALIAS_TARGET=""
 ALIAS_TARGET="$(python3 - "$(cd "$(dirname "$0")" && pwd)/../../lib/mios" "$QUERY" <<'PYEOF' 2>/dev/null
-import sys
+import configparser, glob, json, os, re, shutil, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 import mios_toml
-q = sys.argv[2].strip().lower()
+
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+
+def token_matches(q_toks, t_toks):
+    if not q_toks or not t_toks:
+        return False
+    return all(any(nt == qt or (len(qt) >= 2 and nt.startswith(qt)) for nt in t_toks) for qt in q_toks)
+
+raw = norm_dashes(sys.argv[2]).strip()
+q = raw.lower()
 if not q:
     sys.exit(0)
-aliases = mios_toml.section(mios_toml.load_merged(), "mios-find.aliases")
-if isinstance(aliases, dict):
-    for k, v in aliases.items():
-        if isinstance(k, str) and isinstance(v, str) and k.strip().lower() == q:
-            print(v)
+# Never alias-rewrite protocol URIs or Windows drive paths
+if re.match(r"^(?:[A-Za-z]:[\\/]|[A-Za-z][A-Za-z0-9+.-]*:\S)", raw):
+    sys.exit(0)
+
+d = mios_toml.load_merged()
+is_wsl = os.path.exists("/mnt/c/Windows/System32/cmd.exe")
+_SERVICE_ALIASES = {"cockpit", "owui", "open-webui", "webui", "ai", "hermes", "prefilter", "searxng", "search", "forgejo", "forge"}
+
+_inv_cache = None
+def _get_inventory():
+    global _inv_cache
+    if _inv_cache is not None:
+        return _inv_cache
+    _inv_cache = []
+    inv_file = os.environ.get("MIOS_FIND_INV_FILE", "")
+    raw_out = ""
+    if inv_file and os.path.isfile(inv_file):
+        try:
+            with open(inv_file, "r", encoding="utf-8", errors="replace") as fh:
+                payload = json.load(fh)
+            raw_out = payload.get("stdout") or ""
+        except Exception:
+            raw_out = ""
+    else:
+        payload = {"rc": 1, "stdout": "", "stderr": "", "exc": ""}
+        try:
+            proc = subprocess.run(["mios-apps", "--json"], capture_output=True, text=True, timeout=30)
+            raw_out = proc.stdout or ""
+            payload = {"rc": proc.returncode, "stdout": raw_out, "stderr": proc.stderr or "", "exc": ""}
+        except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+            payload = {"rc": 3, "stdout": "", "stderr": "", "exc": str(exc)}
+        except Exception as exc:
+            payload = {"rc": 3, "stdout": "", "stderr": "", "exc": str(exc)}
+        if inv_file:
+            try:
+                with open(inv_file, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh)
+            except OSError:
+                pass
+    for ln in raw_out.splitlines():
+        ln = ln.strip()
+        if ln:
+            try:
+                _inv_cache.append(json.loads(ln))
+            except ValueError:
+                pass
+    return _inv_cache
+
+def _desktop_dirs():
+    dirs = []
+    xdg_home = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    dirs.append(os.path.join(xdg_home, "applications"))
+    for p in os.environ.get("XDG_DATA_DIRS", "/var/lib/flatpak/exports/share:/usr/local/share:/usr/share").split(":"):
+        if p:
+            dirs.append(os.path.join(p, "applications"))
+    return dirs
+
+def _is_wine_bin(path):
+    if not path:
+        return False
+    real = os.path.realpath(path)
+    bn = os.path.basename(real)
+    return bn in ("wine", "wine64", "wine-stable", "wine-staging", "wine-preloader", "wine64-preloader") or "/.wine/" in real or "/wine/" in real
+
+def _desktop_exec_valid(path):
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            cp.read_file(fh)
+    except Exception:
+        return False
+    if not cp.has_section("Desktop Entry"):
+        return False
+    sec = cp["Desktop Entry"]
+    if sec.get("Hidden", "").lower() == "true" or sec.get("NoDisplay", "").lower() == "true":
+        return False
+    exe = sec.get("TryExec") or (sec.get("Exec", "").split()[0] if sec.get("Exec") else "")
+    exe = exe.strip('"').strip("'")
+    if not exe:
+        return False
+    return bool(os.path.isfile(exe) and os.access(exe, os.X_OK)) or bool(shutil.which(os.path.basename(exe)))
+
+def _is_installed(tgt):
+    if not tgt:
+        return False
+    tl = tgt.strip().lower()
+    if tl in _SERVICE_ALIASES or "://" in tl:
+        return True
+    if any(os.path.exists(os.path.join(p, tgt)) for p in ("/usr/libexec/mios", "/usr/local/bin")):
+        return True
+    w = shutil.which(tgt)
+    if w and not (is_wsl and _is_wine_bin(w)):
+        return True
+    for ad in _desktop_dirs():
+        df = os.path.join(ad, f"{tgt}.desktop")
+        if os.path.isfile(df) and _desktop_exec_valid(df):
+            return True
+    if is_wsl:
+        for wp in (f"/mnt/c/Windows/System32/{tgt}", f"/mnt/c/Windows/System32/{tgt}.exe", f"/mnt/c/Windows/{tgt}.exe"):
+            if os.path.exists(wp):
+                return True
+    qt = delim_tokens(tgt)
+    for row in _get_inventory():
+        rn = norm_dashes(row.get("name") or "").lower()
+        rl = norm_dashes(row.get("launch") or "").lower()
+        rn_toks = delim_tokens(rn)
+        if rn == tl or (qt and (rn_toks == qt or all(q in rn_toks for q in qt))) or rl.endswith(f" {tl}"):
+            if is_wsl and "wine-" in rn and "wine" not in tl:
+                continue
+            return True
+    return False
+
+norm = re.sub(r"\s+", "-", q)
+norm_stripped = re.sub(r"^(my|the|a|an)-", "", norm)
+roles = {"editor", "browser", "terminal", "file", "media"}
+role_app_list = {}
+for a in (d.get("desktop", {}).get("apps", []) or []):
+    if isinstance(a, dict) and a.get("role") and a.get("id"):
+        r = str(a["role"]).lower().rstrip("s")
+        roles.add(r)
+        short = str(a["id"]).split(".")[-1].lower()
+        role_app_list.setdefault(r, [])
+        if a.get("default") is True:
+            role_app_list[r].insert(0, short)
+        else:
+            role_app_list[r].append(short)
+for t in (d.get("desktop", {}).get("app_types", []) or []):
+    if isinstance(t, dict) and t.get("type"):
+        roles.add(str(t["type"]).lower().rstrip("s"))
+
+def _candidates_for_key(k):
+    cands = []
+    mf = d.get("mios-find", {}).get("aliases", {})
+    if isinstance(mf, dict):
+        for ak, av in mf.items():
+            if isinstance(ak, str) and isinstance(av, str) and norm_dashes(ak.strip().lower()) == k and av:
+                cands.append(av)
+    ga = d.get("aliases", {})
+    if isinstance(ga, dict):
+        for ak, av in ga.items():
+            if isinstance(ak, str) and isinstance(av, str) and norm_dashes(ak.strip().lower()) == k and av:
+                cands.append(av)
+    for at in (d.get("desktop", {}).get("app_types", []) or []):
+        if isinstance(at, dict) and str(at.get("type", "")).lower().rstrip("s") == k.rstrip("s"):
+            pref = str(at.get("os_pref") or at.get("os_priority") or "linux-first").lower()
+            order = ("windows_default", "default", "linux_default") if pref == "windows" else ("linux_default", "default", "windows_default")
+            for field in order:
+                val = at.get(field)
+                if isinstance(val, str) and val:
+                    cands.append(val)
+    for short in role_app_list.get(k.rstrip("s"), []):
+        cands.append(short)
+    return cands
+
+# 1. Exact query key aliases
+for k in dict.fromkeys([q, norm, norm_stripped]):
+    for cand in _candidates_for_key(k):
+        if _is_installed(cand):
+            print(cand)
+            sys.exit(0)
+
+# 2. Trailing role / <head>-<role> reduction ONLY when target is installed
+if "-" in norm:
+    parts = norm.split("-")
+    last = parts[-1].rstrip("s")
+    head = re.sub(r"^(my|the|a|an)-", "", "-".join(parts[:-1]))
+    if last in roles and head and len(head.replace("-", "")) >= 4 and head.rstrip("s") not in roles:
+        head_spaced = head.replace("-", " ")
+        if _is_installed(head_spaced) or _is_installed(head):
+            print(head_spaced)
+            sys.exit(0)
+    if last in roles:
+        for cand in _candidates_for_key(last):
+            if _is_installed(cand):
+                print(cand)
+                sys.exit(0)
+
+# 3. Dynamic .desktop Categories/GenericName/Keywords or inventory fallback for role token
+raw_role = norm.split("-")[-1] if "-" in norm else q
+role_key = raw_role.rstrip("s")
+if role_key in roles or raw_role in roles or role_key in ("editor", "browser", "terminal", "file", "files", "media") or raw_role in ("editor", "browser", "terminal", "file", "files", "media"):
+    cat_map = {
+        "editor": {"texteditor", "editor", "ide", "development"},
+        "browser": {"webbrowser"},
+        "terminal": {"terminalemulator"},
+        "file": {"filemanager"},
+        "files": {"filemanager"},
+        "media": {"audio", "video", "player", "audiovideo"},
+    }
+    wanted_cats = cat_map.get(raw_role) or cat_map.get(role_key, {role_key})
+    for ad in _desktop_dirs():
+        for df in sorted(glob.glob(os.path.join(ad, "*.desktop"))):
+            if not _desktop_exec_valid(df):
+                continue
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(df, encoding="utf-8")
+            except Exception:
+                continue
+            sec = cp["Desktop Entry"]
+            cats = {c.strip().lower() for c in sec.get("Categories", "").split(";") if c.strip()}
+            if "x-wine" in cats and "wine" not in q:
+                continue
+            gname = delim_tokens(sec.get("GenericName", ""))
+            kws = delim_tokens(sec.get("Keywords", ""))
+            if (cats & wanted_cats) or role_key in gname or raw_role in gname or role_key in kws or raw_role in kws:
+                print(os.path.basename(df)[:-8])
+                sys.exit(0)
+    # Also check inventory rows (e.g. mocked tests) excluding wine-* unless queried
+    for row in _get_inventory():
+        rn = norm_dashes(row.get("name") or "").lower()
+        rd = norm_dashes(row.get("description") or "").lower()
+        if "wine-" in rn and "wine" not in q:
+            continue
+        if token_matches([role_key], delim_tokens(rn) + delim_tokens(rd)):
+            print(row.get("name"))
             sys.exit(0)
 PYEOF
 )"
 if [ -n "$ALIAS_TARGET" ]; then
-    echo "" >&2
+    echo "alias: $ALIAS_TARGET" >&2
     QUERY="$ALIAS_TARGET"
 fi
 
 if command -v mios-app-type >/dev/null 2>&1; then
     _app_type_resolved="$(mios-app-type "$QUERY" 2>/dev/null || true)"
     if [ -n "$_app_type_resolved" ] && [ "$_app_type_resolved" != "$QUERY" ]; then
-        echo "" >&2
-        QUERY="$_app_type_resolved"
-    fi
-fi
-
-_REDUCED="$(python3 - "$(cd "$(dirname "$0")" && pwd)/../../lib/mios" "$QUERY" <<'PYEOF' 2>/dev/null
-import sys, re
-sys.path.insert(0, sys.argv[1])
-import mios_toml
-q = re.sub(r"\s+", "-", sys.argv[2].strip().lower())
-if "-" not in q:
+        if python3 - "$_app_type_resolved" <<'PYEOF' 2>/dev/null
+import os, shutil, sys
+t = sys.argv[1]
+if shutil.which(t) or os.path.isfile(f"/usr/share/applications/{t}.desktop") or os.path.isfile(f"/usr/libexec/mios/{t}"):
     sys.exit(0)
-roles = set()
-d = mios_toml.load_merged()
-for a in (d.get("desktop", {}).get("apps", []) or []):
-    if isinstance(a, dict) and a.get("role"):
-        roles.add(str(a["role"]).lower().rstrip("s"))
-last = q.split("-")[-1].rstrip("s")
-head = re.sub(r"^(my|the|a|an)-", "", "-".join(q.split("-")[:-1]))
-if (last in roles and head and len(head.replace("-", "")) >= 4
-        and head.rstrip("s") not in roles):
-    print(head.replace("-", " "))
+sys.exit(1)
 PYEOF
-)"
-if [ -n "$_REDUCED" ]; then
-    echo "" >&2
-    QUERY="$_REDUCED"
+        then
+            echo "" >&2
+            QUERY="$_app_type_resolved"
+        fi
+    fi
 fi
 
 if command -v mios-everything >/dev/null 2>&1; then
@@ -152,7 +377,42 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import mios_toml
 
-query = sys.argv[2].strip().lower()
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+
+
+def _norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+
+
+def _delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", _norm_dashes(s).lower()) if t]
+
+
+def _camel_tokens(s):
+    out = []
+    for part in re.split(r"[^A-Za-z0-9]+", _norm_dashes(s)):
+        if not part:
+            continue
+        out.append(part.lower())
+        sp = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part)
+        sp = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", sp)
+        for sub in sp.split():
+            sl = sub.lower()
+            if sl and sl not in out:
+                out.append(sl)
+    return out
+
+
+def _token_matches(q_toks, t_toks):
+    if not q_toks or not t_toks:
+        return False
+    return all(
+        any(nt == qt or (len(qt) >= 2 and nt.startswith(qt)) for nt in t_toks)
+        for qt in q_toks
+    )
+
+
+query = _norm_dashes(sys.argv[2]).strip().lower()
 if not query:
     print("mios-find: empty query", file=sys.stderr)
     sys.exit(2)
@@ -212,17 +472,43 @@ def _load_ranker_cfg():
 TIERS, CAT_PRIORITY, FUZZY_MIN_TOKEN_LEN, FUZZY_MAX_EDIT_DISTANCE, FUZZY_MAX_EDIT_RATIO = _load_ranker_cfg()
 _TIER_RANK = {name: i for i, name in enumerate(TIERS)}
 
-try:
-    proc = subprocess.run(
-        ["mios-apps", "--json"], capture_output=True, text=True, timeout=15
-    )
-    out = proc.stdout or ""
-except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-    print(f"mios-find: mios-apps failed: {e}", file=sys.stderr)
-    sys.exit(3)
+inv_file = os.environ.get("MIOS_FIND_INV_FILE", "")
+out = ""
+inv_rc = 0
+inv_err = ""
+if inv_file and os.path.isfile(inv_file):
+    try:
+        with open(inv_file, "r", encoding="utf-8", errors="replace") as fh:
+            payload = json.load(fh)
+        if payload.get("exc"):
+            print(f"mios-find: mios-apps failed: {payload['exc']}", file=sys.stderr)
+            sys.exit(3)
+        out = payload.get("stdout") or ""
+        inv_rc = int(payload.get("rc", 0))
+        inv_err = payload.get("stderr") or ""
+    except Exception as e:
+        print(f"mios-find: mios-apps failed: {e}", file=sys.stderr)
+        sys.exit(3)
+else:
+    try:
+        proc = subprocess.run(
+            ["mios-apps", "--json"], capture_output=True, text=True, timeout=30
+        )
+        out = proc.stdout or ""
+        inv_rc = proc.returncode
+        inv_err = proc.stderr or ""
+        if inv_file:
+            try:
+                with open(inv_file, "w", encoding="utf-8") as fh:
+                    json.dump({"rc": inv_rc, "stdout": out, "stderr": inv_err, "exc": ""}, fh)
+            except OSError:
+                pass
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        print(f"mios-find: mios-apps failed: {e}", file=sys.stderr)
+        sys.exit(3)
 if not out.strip():
     print(f"mios-find: mios-apps returned no inventory "
-          f"(rc={proc.returncode}): {proc.stderr[:200]}", file=sys.stderr)
+          f"(rc={inv_rc}): {inv_err[:200]}", file=sys.stderr)
     sys.exit(3)
 
 entries = []
@@ -234,8 +520,8 @@ for line in out.splitlines():
         e = json.loads(line)
     except json.JSONDecodeError:
         continue
-    name = (e.get("name") or "").lower()
-    desc = (e.get("description") or "").lower()
+    name = _norm_dashes(e.get("name") or "").lower()
+    desc = _norm_dashes(e.get("description") or "").lower()
     cat = e.get("category") or ""
     launch = e.get("launch") or e.get("command") or ""
     if not name or not launch:
@@ -273,46 +559,86 @@ def _lev(a, b, cap=3):
     return prev[lb]
 
 def rank(e):
-    n = e["lname"]
-    d = e["ldesc"]
+    n = _norm_dashes(e["lname"])
+    d = _norm_dashes(e["ldesc"])
+    raw_n = e.get("name") or n
+    raw_d = e.get("desc") or d
+    q_tokens = _delim_tokens(query)
     cat_w = CAT_PRIORITY.get(e["cat"], 99)
 
     def _r(name):
         return _TIER_RANK.get(name)
 
+    is_shim = e["cat"] == "mios-shim"
     t = _r("name_exact")
-    if t is not None and n == query:
+    if t is not None and (n == query or (q_tokens and _delim_tokens(n) == q_tokens)):
         return (t, cat_w, len(n))
     t = _r("name_prefix")
     if t is not None and n.startswith(query):
         return (t, cat_w, len(n))
     t = _r("name_word")
-    if t is not None and re.search(rf"\b{re.escape(query)}", n):
-        return (t, cat_w, len(n))
+    if t is not None:
+        if is_shim:
+            if (re.search(rf"(?<![a-z0-9]){re.escape(query)}(?![a-z0-9])", n)
+                    or (len(q_tokens) > 1 and all(qt in _delim_tokens(n) for qt in q_tokens))):
+                return (t, cat_w, len(n))
+        elif (
+            re.search(rf"(?<![a-z0-9]){re.escape(query)}", n)
+            or (len(q_tokens) > 1 and _token_matches(q_tokens, _delim_tokens(n)))
+        ):
+            return (t, cat_w, len(n))
     t = _r("name_substr")
-    if t is not None and query in n:
-        return (t, cat_w, len(n))
+    if t is not None:
+        if is_shim:
+            if q_tokens and all(qt in _camel_tokens(raw_n) for qt in q_tokens):
+                return (t, cat_w, len(n))
+        elif _token_matches(q_tokens, _camel_tokens(raw_n)):
+            return (t, cat_w, len(n))
     t = _r("desc_word")
-    if t is not None and re.search(rf"\b{re.escape(query)}", d):
-        return (t, cat_w, len(d))
+    if t is not None:
+        if is_shim:
+            if (re.search(rf"(?<![a-z0-9]){re.escape(query)}(?![a-z0-9])", d)
+                    or (len(q_tokens) > 1 and all(qt in _delim_tokens(d) for qt in q_tokens))):
+                return (t, cat_w, len(d))
+        elif (
+            re.search(rf"(?<![a-z0-9]){re.escape(query)}", d)
+            or (len(q_tokens) > 1 and _token_matches(q_tokens, _delim_tokens(d)))
+        ):
+            return (t, cat_w, len(d))
     t = _r("desc_substr")
-    if t is not None and query in d:
-        return (t, cat_w, len(d))
+    if t is not None:
+        if is_shim:
+            if q_tokens and all(qt in _camel_tokens(raw_d) for qt in q_tokens):
+                return (t, cat_w, len(d))
+        elif _token_matches(q_tokens, _camel_tokens(raw_d)):
+            return (t, cat_w, len(d))
     t = _r("fuzzy")
     if t is not None:
-        q_tokens = [tok for tok in query.split()
-                    if len(tok) >= FUZZY_MIN_TOKEN_LEN]
-        n_tokens = n.split() + d.split()
-        if q_tokens and n_tokens:
+        all_q = _delim_tokens(query)
+        long_q = [tok for tok in all_q if len(tok) >= FUZZY_MIN_TOKEN_LEN]
+        short_q = [tok for tok in all_q if len(tok) < FUZZY_MIN_TOKEN_LEN]
+        n_tokens = _delim_tokens(n)
+        if e["cat"] == "mios-shim" and len(all_q) == 1 and len(n_tokens) > 1:
+            qt0 = all_q[0]
+            joined = "".join(n_tokens)
+            allowed0 = min(FUZZY_MAX_EDIT_DISTANCE,
+                           int(len(qt0) * FUZZY_MAX_EDIT_RATIO))
+            if (not qt0.startswith(n_tokens[0])
+                    and _lev(qt0, joined, cap=FUZZY_MAX_EDIT_DISTANCE) > allowed0):
+                return None
+        if long_q and n_tokens and all(
+            any(nt == st or (len(st) >= 2 and nt.startswith(st)) for nt in n_tokens)
+            for st in short_q
+        ):
             matches = []
-            for qt in q_tokens:
+            for qt in long_q:
                 dists = [_lev(qt, nt, cap=FUZZY_MAX_EDIT_DISTANCE) for nt in n_tokens]
                 best_for_token = min(dists, default=99)
                 allowed = min(FUZZY_MAX_EDIT_DISTANCE,
                               int(len(qt) * FUZZY_MAX_EDIT_RATIO))
                 if best_for_token <= allowed:
                     matches.append(best_for_token)
-            if len(matches) == len(q_tokens):
+            if len(matches) == len(long_q):
                 best = max(matches)
                 return (t, cat_w, best * 100 + len(n))
     return None

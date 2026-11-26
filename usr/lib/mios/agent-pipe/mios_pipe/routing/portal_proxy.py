@@ -1,0 +1,471 @@
+# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
+# AI-doc: usr/share/doc/mios/manual/routing.md
+"""Same-origin Portal proxy, public URL resolver, and terminal page helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import html
+import inspect
+import logging
+import os
+import re
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+import httpx
+from fastapi import Request, WebSocket
+from fastapi.responses import JSONResponse, Response
+
+from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
+
+log = logging.getLogger("mios-agent-pipe")
+
+_HOP_BY_HOP = frozenset({
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade",
+})
+_NON_UI_CONTAINERS = frozenset({
+    "mios-webtools-crawl4ai",
+    "mios-webtools-firecrawl-api",
+    "mios-llm-heavy",
+    "mios-headscale",
+    "mios-radosgw",
+})
+_NON_UI_PATHS = frozenset({"/healthz", "/v1/models", "/metrics"})
+_DIRECT_HTTP_MARKERS = ("open-webui", "open webui", "owui", "code-server", "code server", "guacamole")
+
+
+def _request_scheme(request: Any) -> str:
+    headers = getattr(request, "headers", None) or {}
+    xfp = str(headers.get("x-forwarded-proto", "")).split(",")[0].strip().lower()
+    if xfp in {"http", "https"}:
+        return xfp
+    url = getattr(request, "url", None)
+    scheme = str(getattr(url, "scheme", "") or "").strip().lower()
+    return scheme if scheme in {"http", "https"} else "http"
+
+
+def _strip_host_port(host: str) -> str:
+    host = str(host or "").strip()
+    if not host or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c in "@/\\?#;" for c in host):
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            return ""
+        rest = host[end + 1:]
+        if rest and not re.fullmatch(r":\d+", rest):
+            return ""
+        inner = host[1:end]
+        if not inner or "[" in inner:
+            return ""
+        return host[: end + 1]
+    if ":" in host:
+        name, port = host.split(":", 1)
+        if not name or not port.isdigit():
+            return ""
+        return name
+    return host
+
+
+def _has_path_traversal(path: str) -> bool:
+    cur = str(path or "")
+    for _ in range(10):
+        if "\\" in cur or "\x00" in cur or ".." in re.split(r"[/\\]", cur):
+            return True
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return "\\" in cur or "\x00" in cur or ".." in re.split(r"[/\\]", cur)
+
+
+def _strip_portal_cookie(cookie_hdr: str) -> str:
+    kept = []
+    for part in str(cookie_hdr or "").split(";"):
+        item = part.strip()
+        if not item:
+            continue
+        if item.split("=", 1)[0].strip() == "mios_portal":
+            continue
+        kept.append(item)
+    return "; ".join(kept)
+
+
+def resolve_public_url(request: Any, svc: dict, default_host: str, public_host_cfg: str = "") -> str:
+    """Resolve external URL for a Portal card using explicit host override or request Host/proto."""
+    path = str(svc.get("path") or "/")
+    explicit = os.environ.get("MIOS_PUBLIC_HOST", "").strip() or str(public_host_cfg or "").strip()
+    if explicit:
+        return f"https://{explicit}:{svc['port']}{path}"
+    headers = getattr(request, "headers", None) or {}
+    xfh = str(headers.get("x-forwarded-host", "")).split(",")[0].strip()
+    raw_host = xfh or str(headers.get("host", "")).strip()
+    rh = _strip_host_port(raw_host)
+    if rh:
+        rs = _request_scheme(request)
+        return f"{rs}://{rh}:{svc['port']}{path}"
+    host = _strip_host_port(str(default_host or "")) or "localhost"
+    local_scheme = urlsplit(str(svc.get("local") or "")).scheme or "http"
+    return f"{local_scheme}://{host}:{svc['port']}{path}"
+
+
+def embed_metadata(request: Any, svc: dict, public_url: str) -> tuple[bool, str]:
+    """Return (embeddable, embed_url) for a Portal service card."""
+    port = int(svc["port"])
+    path = str(svc.get("path") or "/")
+    if svc.get("kind") == "terminal":
+        return True, f"/portal/terminal/{port}"
+    cname = str(svc.get("container_name") or "").lower()
+    name = str(svc.get("name") or "").lower()
+    if path in _NON_UI_PATHS or cname in _NON_UI_CONTAINERS:
+        return False, ""
+    if any(m in cname or m in name for m in _DIRECT_HTTP_MARKERS):
+        if _request_scheme(request) == "http":
+            return True, public_url
+        return True, f"/portal/proxy/{port}{path}"
+    return True, f"/portal/proxy/{port}{path}"
+
+
+def render_terminal_html(port: int, title: str) -> str:
+    """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}."""
+    safe_title = html.escape(title or f"Terminal :{port}")
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{safe_title}</title>
+<link rel="stylesheet" href="/portal/xterm.css">
+<style>
+  html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #0f111a; overflow: hidden; }}
+</style>
+</head><body>
+<div id="term"></div>
+<script src="/portal/xterm.js"></script>
+<script src="/portal/addon-fit.js"></script>
+<script>
+(function() {{
+  var term = new Terminal({{ cursorBlink: true, fontSize: 13 }});
+  var fitAddon = new FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(document.getElementById("term"));
+  fitAddon.fit();
+  var enc = new TextEncoder();
+  var dec = new TextDecoder();
+  var proto = location.protocol === "https:" ? "wss:" : "ws:";
+  var ws = new WebSocket(proto + "//" + location.host + "/portal/term/{int(port)}", ["tty"]);
+  ws.binaryType = "arraybuffer";
+  function sendResize() {{
+    if (ws.readyState === 1) {{
+      ws.send(enc.encode("1" + JSON.stringify({{ columns: term.cols, rows: term.rows }})));
+    }}
+  }}
+  ws.onopen = function() {{ sendResize(); term.focus(); }};
+  ws.onmessage = function(ev) {{
+    var data = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : enc.encode(String(ev.data || ""));
+    if (!data.length) return;
+    var cmd = String.fromCharCode(data[0]);
+    var payload = data.subarray(1);
+    if (cmd === "0") term.write(payload);
+    else if (cmd === "1") document.title = dec.decode(payload);
+  }};
+  ws.onclose = function() {{ term.write("\\r\\n[connection closed]\\r\\n"); }};
+  term.onData(function(d) {{ if (ws.readyState === 1) ws.send(enc.encode("0" + d)); }});
+  term.onResize(function() {{ sendResize(); }});
+  window.addEventListener("resize", function() {{ fitAddon.fit(); }});
+}})();
+</script></body></html>"""
+
+
+def _rewrite_csp(csp: str, port: int) -> str:
+    parts = [p.strip() for p in csp.split(";") if p.strip()]
+    kept = []
+    for part in parts:
+        if part.lower().startswith("frame-ancestors"):
+            continue
+        cleaned = re.sub(
+            rf"(?:https?|wss?)://(?:127\.0\.0\.1|localhost):{port}\b",
+            "'self'",
+            part,
+            flags=re.IGNORECASE,
+        )
+        kept.append(cleaned)
+    kept.append("frame-ancestors 'self'")
+    return "; ".join(kept)
+
+
+def _rewrite_location(loc: str, port: int) -> str:
+    prefix = f"/portal/proxy/{port}"
+    m = re.match(rf"^https?://(?:127\.0\.0\.1|localhost):{port}(/.*)?$", loc, re.IGNORECASE)
+    if m:
+        return prefix + (m.group(1) or "/")
+    if loc.startswith("/") and not loc.startswith("//") and not loc.startswith(prefix + "/"):
+        return prefix + loc
+    return loc
+
+
+def _rewrite_set_cookie(raw_cookie: str, port: int, req_scheme: str) -> str:
+    segs = [s.strip() for s in raw_cookie.split(";") if s.strip()]
+    if not segs:
+        return raw_cookie
+    out = [segs[0]]
+    has_path = False
+    for seg in segs[1:]:
+        low = seg.lower()
+        if low.startswith("domain="):
+            continue
+        if req_scheme == "http" and low == "secure":
+            continue
+        if low.startswith("path="):
+            has_path = True
+            p = seg.split("=", 1)[1].strip()
+            if not p.startswith(f"/portal/proxy/{port}"):
+                out.append(f"Path=/portal/proxy/{port}" + (p if p.startswith("/") else "/" + p))
+            else:
+                out.append(seg)
+            continue
+        out.append(seg)
+    if not has_path:
+        out.append(f"Path=/portal/proxy/{port}/")
+    return "; ".join(out)
+
+
+def _rewrite_html(text: str, port: int) -> str:
+    prefix = f"/portal/proxy/{port}"
+    if re.search(r"<base\b", text, re.IGNORECASE):
+        text = re.sub(
+            r'(<base\b[^>]*\bhref\s*=\s*["\'])[^"\']*(["\'])',
+            rf"\g<1>{prefix}/\g<2>",
+            text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    else:
+        text = re.sub(r"(<head\b[^>]*>)", rf'\1<base href="{prefix}/">', text, count=1, flags=re.IGNORECASE)
+    text = re.sub(
+        rf'(\b(?:href|src|action)\s*=\s*["\'])/(?!/)((?!portal/proxy/{port}/)[^"\']*)',
+        rf"\1{prefix}/\2",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+async def proxy_http(
+    request: Request,
+    port: int,
+    path: str,
+    svc_map: dict[int, dict],
+    *,
+    verify: Any = _PROBE_VERIFY_TLS,
+    client_factory: Any = None,
+) -> Response:
+    """Proxy HTTP requests for registered loopback MiOS service ports safely."""
+    svc = svc_map.get(int(port))
+    if not svc:
+        return JSONResponse({"error": "unknown service port"}, status_code=404)
+    if _has_path_traversal(path):
+        return JSONResponse({"error": "invalid path"}, status_code=400)
+    scheme = urlsplit(str(svc.get("local") or "")).scheme or "http"
+    norm_path = "/" + path.lstrip("/") if path else "/"
+    qs = str(getattr(getattr(request, "url", None), "query", "") or "")
+    target = f"{scheme}://127.0.0.1:{int(port)}{norm_path}" + (f"?{qs}" if qs else "")
+    fwd_headers = {}
+    cookie_parts = []
+    for k, v in request.headers.items():
+        kl = k.lower()
+        if kl in _HOP_BY_HOP or kl in {"host", "origin", "content-length", "accept-encoding"}:
+            continue
+        if kl == "cookie":
+            stripped = _strip_portal_cookie(v)
+            if stripped:
+                cookie_parts.append(stripped)
+            continue
+        fwd_headers[k] = v
+    if cookie_parts:
+        fwd_headers["cookie"] = "; ".join(cookie_parts)
+    fwd_headers["host"] = f"127.0.0.1:{int(port)}"
+    fwd_headers["origin"] = f"{scheme}://127.0.0.1:{int(port)}"
+    body = await request.body()
+    factory = client_factory or httpx.AsyncClient
+    try:
+        async with factory(verify=verify, timeout=20.0, follow_redirects=False) as client:
+            up = await client.request(request.method, target, headers=fwd_headers, content=body)
+    except Exception as exc:  # noqa: BLE001 -- generic 502, never leak internals
+        log.warning("portal proxy HTTP :%s failed (%s)", port, type(exc).__name__)
+        return JSONResponse({"error": "upstream unavailable"}, status_code=502)
+
+    req_scheme = _request_scheme(request)
+    out_headers: list[tuple[str, str]] = []
+    raw_items = up.headers.multi_items() if hasattr(up.headers, "multi_items") else list(up.headers.items())
+    for k, v in raw_items:
+        kl = k.lower()
+        if kl in _HOP_BY_HOP or kl in {"x-frame-options", "content-length", "content-encoding"}:
+            continue
+        if kl == "content-security-policy":
+            out_headers.append((k, _rewrite_csp(v, int(port))))
+        elif kl == "location":
+            out_headers.append((k, _rewrite_location(v, int(port))))
+        elif kl == "set-cookie":
+            out_headers.append((k, _rewrite_set_cookie(v, int(port), req_scheme)))
+        else:
+            out_headers.append((k, v))
+
+    ctype = up.headers.get("content-type", "")
+    content = up.content
+    if "text/html" in ctype.lower():
+        rewritten = _rewrite_html(content.decode("utf-8", "replace"), int(port))
+        content = rewritten.encode("utf-8")
+    resp = Response(content=content, status_code=up.status_code, media_type=ctype.split(";")[0].strip() or None)
+    for k, v in out_headers:
+        if k.lower() == "content-type":
+            continue
+        resp.headers.append(k, v)
+    return resp
+
+
+async def proxy_search(request: Request, *, verify: Any = _PROBE_VERIFY_TLS) -> Response:
+    """Proxy /portal/search to the SSOT SearXNG service port."""
+    import mios_toml
+    sp = int(mios_toml.resolved_export("MIOS_PORTS_SEARXNG"))
+    return await proxy_http(request, sp, "search", {sp: {"port": sp, "local": f"http://127.0.0.1:{sp}/"}}, verify=verify)
+
+
+def ttyd_ws_connect_kwargs(ws_connect: Any, user: str, password: str) -> dict[str, Any]:
+    """Build websockets.connect kwargs with Basic auth for ttyd when credstore values exist."""
+    kw: dict[str, Any] = {"subprotocols": ["tty"], "max_size": None, "open_timeout": 10}
+    if user and password:
+        raw = f"{user}:{password}".encode("utf-8")
+        hdrs = {"Authorization": "Basic " + base64.b64encode(raw).decode("ascii")}
+        sig = inspect.signature(ws_connect).parameters
+        if "additional_headers" in sig:
+            kw["additional_headers"] = hdrs
+        elif "extra_headers" in sig:
+            kw["extra_headers"] = hdrs
+    return kw
+
+
+async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False) -> None:
+    """Bidirectional frame bridge between a Starlette WebSocket and a connected upstream."""
+    async def client_to_up():
+        try:
+            while True:
+                m = await ws.receive()
+                if m.get("type") == "websocket.disconnect":
+                    break
+                d = m.get("bytes")
+                if d is None and m.get("text") is not None:
+                    d = m["text"].encode("utf-8") if encode_text else m["text"]
+                if d is not None:
+                    await upstream.send(d)
+        except Exception:
+            pass
+        finally:
+            try:
+                await upstream.close()
+            except Exception:
+                pass
+
+    async def up_to_client():
+        try:
+            async for msg in upstream:
+                if isinstance(msg, (bytes, bytearray)):
+                    await ws.send_bytes(bytes(msg))
+                else:
+                    await ws.send_text(msg)
+        except Exception:
+            pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    await asyncio.gather(client_to_up(), up_to_client())
+
+
+async def proxy_ws(
+    ws: WebSocket,
+    port: int,
+    path: str,
+    svc_map: dict[int, dict],
+    *,
+    ws_connect: Any = None,
+) -> None:
+    """Bridge WebSocket frames to a registered loopback MiOS service port."""
+    svc = svc_map.get(int(port))
+    if not svc or _has_path_traversal(path):
+        await ws.close(code=1008)
+        return
+    if ws_connect is None:
+        await ws.close(code=1011)
+        return
+    http_scheme = urlsplit(str(svc.get("local") or "")).scheme or "http"
+    ws_scheme = "wss" if http_scheme == "https" else "ws"
+    norm_path = "/" + path.lstrip("/") if path else "/"
+    qs = str(getattr(getattr(ws, "url", None), "query", "") or "")
+    target = f"{ws_scheme}://127.0.0.1:{int(port)}{norm_path}" + (f"?{qs}" if qs else "")
+    sub_hdr = ws.headers.get("sec-websocket-protocol", "")
+    subprotocols = [s.strip() for s in sub_hdr.split(",") if s.strip()] or None
+    await ws.accept(subprotocol=subprotocols[0] if subprotocols else None)
+    kw: dict[str, Any] = {"max_size": None, "open_timeout": 10}
+    if subprotocols:
+        kw["subprotocols"] = subprotocols
+    hdrs = {"Origin": f"{http_scheme}://127.0.0.1:{int(port)}"}
+    sig = inspect.signature(ws_connect).parameters
+    if "additional_headers" in sig:
+        kw["additional_headers"] = hdrs
+    elif "extra_headers" in sig:
+        kw["extra_headers"] = hdrs
+    try:
+        upstream = await ws_connect(target, **kw)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("portal proxy WS :%s failed (%s)", port, type(exc).__name__)
+        try:
+            await ws.close(code=1011)
+        except Exception:
+            pass
+        return
+    await bridge_ws(ws, upstream)
+
+
+def render_v1_chat_html(fg: str, bg: str, cursor: str) -> str:
+    """Render local OpenAI-compatible chat front-end HTML for MiOS-Portal sidebar."""
+    tpl = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>MiOS AI Chat</title>
+<style>
+  :root { color-scheme: dark; --fg: __FG__; --bg: __BG__; --accent: __CURSOR__; }
+  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
+  #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
+  #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .msg { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  #mios-chat-form { display: flex; gap: 6px; }
+  #mios-chat-input { flex: 1; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); background: color-mix(in srgb, var(--bg) 65%, transparent); color: inherit; }
+  #mios-chat-send { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; font-weight: 600; cursor: pointer; }
+</style></head><body>
+<div id="mios-chat-panel">
+  <div id="mios-chat-messages"><div class="msg">MiOS AI ready.</div></div>
+  <form id="mios-chat-form"><input id="mios-chat-input" type="text" placeholder="Ask MiOS AI..." autocomplete="off"><button id="mios-chat-send" type="submit">Send</button></form>
+</div>
+<script>
+const form = document.getElementById("mios-chat-form");
+const input = document.getElementById("mios-chat-input");
+const msgs = document.getElementById("mios-chat-messages");
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = input.value.trim();
+  if (!q) return;
+  input.value = "";
+  const u = document.createElement("div"); u.className = "msg"; u.textContent = q; msgs.appendChild(u);
+  const a = document.createElement("div"); a.className = "msg"; a.textContent = "..."; msgs.appendChild(a);
+  try {
+    const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "mios", messages: [{ role: "user", content: q }] }) });
+    const j = await r.json();
+    a.textContent = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || JSON.stringify(j);
+  } catch (err) {
+    a.textContent = "Error: " + err;
+  }
+});
+</script></body></html>"""
+    return tpl.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)

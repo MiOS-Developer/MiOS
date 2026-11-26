@@ -93,6 +93,13 @@ _is_wsl() {
     fi
     echo 0
 }
+_is_protocol_uri() {
+    case "$1" in
+        [Ss][Hh][Ee][Ll][Ll]:*) return 0 ;;
+        [A-Za-z]:\\*|[A-Za-z]:/*) return 1 ;;
+    esac
+    [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*:[^[:space:]] ]]
+}
 _steam_scan_native() {
     local def="/mnt/c/Program Files (x86)/Steam/steamapps"
     local -a roots=()
@@ -127,7 +134,7 @@ header() {
 
 header linux-flatpak
 if { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "linux-flatpak" ]; } && command -v flatpak >/dev/null 2>&1; then
-    flatpak list --system --columns=application,name 2>/dev/null \
+    flatpak list --system --app --columns=application,name 2>/dev/null \
         | while IFS=$'\t' read -r app_id app_name; do
             [ -z "$app_id" ] && continue
             short="${app_id##*.}"
@@ -186,18 +193,19 @@ _WIN_WANT=0
 if [ -z "$CATEGORY" ] || [[ "$CATEGORY" == windows-* ]]; then
     _WIN_WANT=1
 fi
-_WIN_SCAN="$(command -v mios-win-scan 2>/dev/null || true)"
+_WIN_SCAN="${MIOS_WIN_SCAN:-$(command -v mios-win-scan 2>/dev/null || true)}"
 if [ -z "$_WIN_SCAN" ] && [ -x /usr/libexec/mios/mios-win-scan ]; then
     _WIN_SCAN=/usr/libexec/mios/mios-win-scan
 fi
+_AGENT_ENV_DIR="${MIOS_AGENT_ENV_DIR:-/var/lib/mios/agent-env}"
 if [ "$_WIN_WANT" = "1" ] && [ -n "$_WIN_SCAN" ] && [ -d /mnt/c/Windows ]; then
-    _WS_CACHE=/var/lib/mios/agent-env/windows-native.cache
+    _WS_CACHE="${_AGENT_ENV_DIR}/windows-native.cache"
     _WS_SRC="$_WS_CACHE"
     _WS_TMP=""
-    mkdir -p /var/lib/mios/agent-env 2>/dev/null || true
+    mkdir -p "$_AGENT_ENV_DIR" 2>/dev/null || true
     _wsm=$(stat -c %Y "$_WS_CACHE" 2>/dev/null || echo 0)
     if [ ! -f "$_WS_CACHE" ] || [ "$(( $(date +%s) - _wsm ))" -ge 600 ]; then
-        _WS_TMP="/tmp/mios-win-scan.$$.tmp"
+        _WS_TMP="$(mktemp "${TMPDIR:-/tmp}/mios-win-scan.XXXXXX")"
         timeout 10 "$_WIN_SCAN" > "$_WS_TMP" 2>/dev/null || true
         if grep -q '|' "$_WS_TMP" 2>/dev/null; then
             if cp "$_WS_TMP" "$_WS_CACHE.new.$$" 2>/dev/null && mv -f "$_WS_CACHE.new.$$" "$_WS_CACHE" 2>/dev/null; then
@@ -235,8 +243,8 @@ if [ "$_WIN_WANT" = "1" ] && [ -n "$_WIN_SCAN" ] && [ -d /mnt/c/Windows ]; then
     fi
     [ -n "$_WS_TMP" ] && rm -f "$_WS_TMP"
 fi
-_PWSH="${WINDOWS_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
-if [ -z "$_WIN_NATIVE" ] && [ -d /mnt/c/Windows ] && [ -x "$_PWSH" ]; then
+_PWSH="${MIOS_WINDOWS_PWSH:-${WINDOWS_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}}"
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-gui" ]; } && [ -d /mnt/c/Windows ] && [ -x "$_PWSH" ]; then
     _PS_ENUM=$(cat <<'PSEOF'
 $d = @($env:ProgramData, $env:APPDATA) | ForEach-Object { Join-Path $_ 'Microsoft\Windows\Start Menu\Programs' }
 Get-ChildItem -Path $d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |
@@ -259,8 +267,8 @@ fi
 
 
 header windows-app
-if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
-    CACHE_DIR=/var/lib/mios/agent-env
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-app" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+    CACHE_DIR="${_AGENT_ENV_DIR}"
     CACHE="${CACHE_DIR}/windows-apps.cache"
     if [ ! -d "$CACHE_DIR" ]; then
         mkdir -p "$CACHE_DIR" 2>/dev/null || true
@@ -284,11 +292,15 @@ if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/
             esac
             short="$(echo "$win_name" | awk '{print tolower($1)}')"
             case "$win_id" in
-                *://*)
+                [A-Za-z]:\\*|[A-Za-z]:/*)
                     cmd="mios-windows launch \"$win_id\""
                     ;;
                 *)
-                    cmd="mios-windows launch \"shell:AppsFolder\\$win_id\""
+                    if _is_protocol_uri "$win_id"; then
+                        cmd="mios-windows launch \"$win_id\""
+                    else
+                        cmd="mios-windows launch \"shell:AppsFolder\\$win_id\""
+                    fi
                     ;;
             esac
             emit windows-app "$short" "$win_name ($win_id)" "$cmd"
@@ -297,7 +309,7 @@ if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/
 fi
 
 header windows-browser
-if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-browser" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
     _BR_PS="$(cat <<'PSEOF'
 function Get-Exe($c){ if($c -match '"([^"]+\.exe)"'){return $Matches[1]} elseif($c -match '([A-Za-z]:\\[^"]+?\.exe)'){return $Matches[1]} else {return ''} }
 $prog=''
@@ -326,9 +338,9 @@ PSEOF
 fi
 
 header windows-game
-if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
-    GAME_CACHE=/var/lib/mios/agent-env/windows-games.cache
-    mkdir -p /var/lib/mios/agent-env 2>/dev/null
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-game" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+    GAME_CACHE="${_AGENT_ENV_DIR}/windows-games.cache"
+    mkdir -p "$_AGENT_ENV_DIR" 2>/dev/null
     _mtime=$(python3 -c "import os, sys; print(int(os.path.getmtime(sys.argv[1])))" "$GAME_CACHE" 2>/dev/null || stat -c %Y "$GAME_CACHE" 2>/dev/null || stat -f %m "$GAME_CACHE" 2>/dev/null || echo 0)
     if [ -f "$GAME_CACHE" ] && [ "$(( $(date +%s) - _mtime ))" -lt 600 ]; then
         :  # fresh enough; reuse

@@ -266,9 +266,13 @@ def _query(token: str, collection_ids: list, query: str,
     caller didn't scope to one -- an empty list searches NOTHING, which is why a
     bare query used to return 0 hits). Endpoint shape verified against the
     running OWUI; earlier `/api/v1/retrieval/process/query` returned 405."""
+    try:
+        max_chars = max(1, int(os.environ.get("MIOS_KNOWLEDGE_SEARCH_MAX_QUERY_CHARS", "4000") or 4000))
+    except (TypeError, ValueError):
+        max_chars = 4000
     body = {
         "collection_names": list(collection_ids or []),
-        "query": query,
+        "query": str(query or "")[:max_chars],
         "k": top_k,
         "r": threshold,
     }

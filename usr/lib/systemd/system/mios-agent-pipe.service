@@ -32,13 +32,15 @@ WorkingDirectory=/var/lib/mios/agent-pipe
 # /run/credstore (0400 root); ImportCredential hands it to this uid.
 ImportCredential=mios.portal.password
 ImportCredential=mios.portal.user
+ImportCredential=mios.ttyd.password
+ImportCredential=mios.ttyd.user
 EnvironmentFile=-/etc/mios/agent-pipe.env
 EnvironmentFile=-/etc/mios/install.env
 Environment=MIOS_PORTS_AGENT_PIPE=8700
 Environment=MIOS_AGENT_PIPE_BACKEND_LIGHT=1
 Environment=MIOS_AI_MODEL=granite4.1:8b
 Environment=MIOS_NO_TOOL_CHOICE_HINTS=11436
-Environment=MIOS_KV_PAGING_HINTS=11436,11450
+Environment=MIOS_KV_PAGING_HINTS=igpu,win_llm_light
 Environment=MIOS_LLM_API_HINTS=
 Environment=MIOS_REFINE_TIMEOUT_SECONDS=45
 Environment=MIOS_POLISH_TIMEOUT_SECONDS=45

@@ -96,9 +96,18 @@ def t_env_block():
                  ("location", "Testville"), ("location_source", "client"),
                  ("user", "Ada"), ("language", "en-US")):
         check(f"env_block: {k}:{v}", f"{k}: {v}" in blk, blk)
-    g.configure(client_env_var=FakeVar({"surface": "cli"}))
+    g.configure(client_env_var=FakeVar({"surface": "cli", "timezone": "America/New_York"}))
     blk2 = g._env_block()
     check("env_block: unknown location is explicit", "location: UNKNOWN" in blk2, blk2)
+    check("env_block: city timezone redacted when location empty",
+          "America/New_York" not in blk2 and "timezone: UTC" in blk2, blk2)
+    tg_noloc = g._temporal_grounding()
+    check("temporal_grounding: city timezone redacted when location empty",
+          "America/New_York" not in tg_noloc and "UTC" in tg_noloc, tg_noloc)
+    g.configure(client_env_var=FakeVar({"surface": "cli", "location": "Testville", "timezone": "America/New_York"}))
+    tg_loc = g._temporal_grounding()
+    check("temporal_grounding: timezone preserved when location set",
+          "America/New_York" in tg_loc, tg_loc)
 
 def t_env_grounding():
     g.configure(

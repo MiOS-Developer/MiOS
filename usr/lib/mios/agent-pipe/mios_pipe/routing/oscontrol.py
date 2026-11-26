@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import re
 import time
+import urllib.parse
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -130,6 +132,14 @@ def _load_oscontrol_endpoints() -> list:
         log.warning("registered desktop discovery failed")
         return []
 
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+_UNICODE_DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d]")
+
+def _normalize_target_text(text: str) -> str:
+    if not text or "://" in text or _URI_SCHEME_RE.match(text):
+        return text
+    return _UNICODE_DASH_RE.sub("-", text).replace("\u00ad", "")
+
 def _execution_target(data: dict) -> Optional[dict]:
     """Only an authoritative receipt can identify the actual destination session."""
     target = data.get("execution_target") if isinstance(data, dict) else None
@@ -139,11 +149,73 @@ def _execution_target(data: dict) -> Optional[dict]:
         return None
     return {key: target[key].strip() for key in keys}
 
-def _receipt_target(result: dict) -> Optional[dict]:
-    try:
-        return _execution_target(json.loads(result.get("output") or ""))
-    except (TypeError, ValueError):
+def _launch_receipt(result: dict) -> Optional[dict]:
+    out = str((result or {}).get("output") or "").strip()
+    if not out:
         return None
+    try:
+        parsed = json.loads(out)
+        if isinstance(parsed, dict):
+            return parsed
+    except (TypeError, ValueError):
+        pass
+    for line in reversed(out.splitlines()):
+        s = line.strip()
+        if not s:
+            continue
+        candidate = None
+        if s.startswith("{") and s.endswith("}"):
+            candidate = s
+        elif "{" in s and "}" in s:
+            candidate = s[s.find("{"):s.rfind("}") + 1]
+        if candidate:
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (TypeError, ValueError):
+                continue
+    return None
+
+def _receipt_target(result: dict) -> Optional[dict]:
+    return _execution_target(_launch_receipt(result) or {})
+
+def _receipt_has_contradiction(receipt: Optional[dict]) -> bool:
+    if not isinstance(receipt, dict):
+        return False
+    if receipt.get("status") in ("not_dispatched", "unresolved", "unknown"):
+        return True
+    if receipt.get("dispatched") is False or receipt.get("fired") is False:
+        return True
+    if receipt.get("ok") is False or receipt.get("success") is False:
+        return True
+    if receipt.get("error") or receipt.get("fire_error"):
+        return True
+    if receipt.get("failure_kind") in ("unresolved", "dispatch_error"):
+        return True
+    return False
+
+def _is_dispatched_unconfirmed(result: dict) -> bool:
+    if not isinstance(result, dict):
+        return False
+    try:
+        exit_code = int(result.get("exit_code", -1))
+    except (TypeError, ValueError):
+        return False
+    if exit_code != 69:
+        return False
+    receipt = _launch_receipt(result)
+    if not isinstance(receipt, dict):
+        return False
+    if _execution_target(receipt) is None:
+        return False
+    if _receipt_has_contradiction(receipt):
+        return False
+    return bool(
+        receipt.get("status") == "dispatched_unconfirmed"
+        or receipt.get("dispatched") is True
+        or receipt.get("fired") is True
+    )
 
 def _target_snapshot(snapshot: dict, target: Optional[dict]) -> dict:
     snapshot = snapshot or {}
@@ -179,21 +251,62 @@ def _probe_windows(data: dict, source: str) -> dict:
             windows.extend(dict(window, _source=source,
                                 _execution_target_id=destination["id"])
                            for window in session["windows"] if isinstance(window, dict))
-    unique = {(window.get("_execution_target_id"), window.get("id", window.get("hwnd")),
+    def _win_dedup_id(w: dict) -> str:
+        hw = w.get("hwnd")
+        wid = hw if hw not in (None, "", 0) else w.get("id")
+        return str(wid).strip() if wid not in (None, "", 0) else ""
+
+    unique = {(window.get("_execution_target_id"), _win_dedup_id(window),
                window.get("pid"), window.get("title")): window for window in windows}
     return {"ok": True, "execution_target": target, "targets": targets,
             "session_inventory": inventory if isinstance(inventory, dict) else None,
             "windows": list(unique.values())}
 
+def _is_loopback_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+        host = parsed.hostname
+        if not host:
+            return False
+        if host == "localhost":
+            return True
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+def _should_use_windows_interop(ep: dict) -> bool:
+    reg = str((ep or {}).get("registration_id") or "")
+    if not reg.startswith("os_control."):
+        return False
+    if not _is_loopback_url(str((ep or {}).get("url") or "")):
+        return False
+    try:
+        import mios_oscontrol_client
+        return mios_oscontrol_client.executor_transport() == "windows-interop"
+    except Exception:  # noqa: BLE001
+        return False
+
 async def _remote_enumerate_windows_one(ep: dict, timeout_s: float = 3.5) -> dict:
     """Keep endpoint failures distinct from a valid empty desktop snapshot."""
     label = ep.get("label") or "remote"
     try:
-        client = await _get_client()
-        response = await client.get((ep.get("url") or "") + "/windows", timeout=timeout_s)
-        if response.status_code != 200:
-            raise ValueError(f"HTTP {response.status_code}")
-        result = _probe_windows(response.json(), label)
+        if _should_use_windows_interop(ep):
+            import mios_oscontrol_client
+            data = await asyncio.to_thread(
+                mios_oscontrol_client.request_json,
+                (ep.get("url") or "") + "/windows",
+                "GET",
+                None,
+                timeout_s,
+                "ok",
+            )
+        else:
+            client = await _get_client()
+            response = await client.get((ep.get("url") or "") + "/windows", timeout=timeout_s)
+            if response.status_code != 200:
+                raise ValueError(f"HTTP {response.status_code}")
+            data = response.json()
+        result = _probe_windows(data, label)
         result["registration_id"] = ep.get("registration_id") or label
         result["target_aliases"] = [ep.get("registration_id") or label, label]
         return result
@@ -221,13 +334,24 @@ async def _enumerate_windows() -> dict:
             return {"ok": False, "windows": [], "error": f"{source}: {error}"}
 
     async def _snapshot_once() -> dict:
+        endpoints = _load_oscontrol_endpoints()
+        has_local_os_control = any(
+            ep.get("registration_id") == "os_control.executor_endpoint"
+            for ep in endpoints
+        )
+        has_cu_endpoint = any(
+            ep.get("registration_id") == "computer_use.executor_endpoint"
+            for ep in endpoints
+        )
+        has_linux_gui = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+        is_wsl_bridge = os.path.exists("/mnt/c/Windows/System32/tasklist.exe")
         probes = []
-        if os.name != "nt":
+        if os.name != "nt" and (not has_local_os_control or has_cu_endpoint or has_linux_gui or not is_wsl_bridge):
             probes.append(("computer-use", _local("cu_window_list", "computer-use")))
-        if os.name == "nt" or os.path.exists("/mnt/c/Windows/System32/tasklist.exe"):
+        if (os.name == "nt" or is_wsl_bridge) and not has_local_os_control:
             probes.append(("wsl", _local("list_windows", "wsl")))
         probes.extend((ep.get("label") or "remote", _remote_enumerate_windows_one(ep))
-                      for ep in _load_oscontrol_endpoints())
+                      for ep in endpoints)
         tasks = {asyncio.create_task(probe): label for label, probe in probes}
         done, pending = await asyncio.wait(tasks, timeout=OS_CONTROL_ENUM_TIMEOUT_S)
         for task in pending:
@@ -269,7 +393,24 @@ async def _enumerate_windows() -> dict:
                 errors.append(str(result["error"]))
         unique_sessions = {row["execution_target"]["id"]: row for row in sessions
                            if _execution_target(row)}
-        return {"ok": any(sources.values()), "count": len(windows), "windows": windows,
+        dedup_windows = []
+        seen_win_keys = set()
+        for w in windows:
+            if not isinstance(w, dict):
+                continue
+            hw = w.get("hwnd")
+            wid = hw if hw not in (None, "", 0) else w.get("id")
+            wid_key = str(wid).strip() if wid not in (None, "", 0) else ""
+            wkey = (
+                w.get("_execution_target_id"),
+                wid_key,
+                w.get("pid"),
+                w.get("title"),
+            )
+            if wkey not in seen_win_keys:
+                seen_win_keys.add(wkey)
+                dedup_windows.append(w)
+        return {"ok": any(sources.values()), "count": len(dedup_windows), "windows": dedup_windows,
                 "sources": sources, "errors": errors, "targets": targets,
                 "session_aliases": aliases,
                 "session_inventory": {"sessions": list(unique_sessions.values()), "errors": errors}}
@@ -354,25 +495,42 @@ def _index_window_event(tool: str, args: dict, before: dict, after: dict,
 def _os_target(args: dict) -> str:
     if not isinstance(args, dict):
         return ""
-    return str(args.get("app") or args.get("title") or args.get("name")
-               or args.get("url") or "").strip().lower()
+    raw = str(args.get("app") or args.get("title") or args.get("name")
+              or args.get("url") or "").strip()
+    return _normalize_target_text(raw).lower()
 
 def _win_hay(w: dict) -> str:
-    return " ".join(str(w.get(key) or "") for key in
-                    ("title", "proc", "class", "app_id", "initialClass")).lower()
+    raw = " ".join(str(w.get(key) or "") for key in
+                   ("title", "proc", "class", "app_id", "initialClass"))
+    return _normalize_target_text(raw).lower()
 
 async def _center_windows(wins: list) -> list:
-    eps = {e.get("label"): e.get("url")
-           for e in _load_oscontrol_endpoints() if e.get("url")}
-    if not eps:
+    ep_rows = [e for e in _load_oscontrol_endpoints() if e.get("url")]
+    eps = {e.get("label"): e for e in ep_rows}
+    interop_ep = None
+    try:
+        import mios_oscontrol_client
+        if mios_oscontrol_client.executor_transport() == "windows-interop":
+            interop_ep = {
+                "label": "windows-interop",
+                "url": mios_oscontrol_client.executor_endpoint(),
+                "registration_id": "os_control.executor_endpoint",
+            }
+    except Exception:  # noqa: BLE001
+        interop_ep = None
+    if not eps and interop_ep is None:
         return []
     best: dict = {}
     for w in (wins or []):
         if not isinstance(w, dict):
             continue
         src = w.get("_source")
-        if src not in eps:                      # only movable Win32 windows
-            continue
+        ep = eps.get(src)
+        if ep is None:
+            if interop_ep is not None and src in ("wsl", "computer-use"):
+                ep = interop_ep
+            else:
+                continue                      # only movable Win32 windows
         hw = w.get("hwnd")
         if hw in (None, "", 0):
             continue
@@ -382,16 +540,28 @@ async def _center_windows(wins: list) -> list:
             continue
         area = ww * hh
         if area >= (best.get(src, {}).get("_area", -1)):
-            best[src] = {"hwnd": hw, "_area": area,
+            best[src] = {"hwnd": hw, "_area": area, "ep": ep,
                          "title": w.get("title") or w.get("proc") or ""}
     if not best:
         return []
     done: list = []
     for src, w in best.items():
         try:
-            client = await _get_client()
-            await client.post(eps[src] + "/window/center",
-                              json={"hwnd": w["hwnd"]}, timeout=5)
+            ep = w["ep"]
+            if _should_use_windows_interop(ep):
+                import mios_oscontrol_client
+                await asyncio.to_thread(
+                    mios_oscontrol_client.request_json,
+                    ep["url"] + "/window/center",
+                    "POST",
+                    {"hwnd": w["hwnd"]},
+                    5,
+                    None,
+                )
+            else:
+                client = await _get_client()
+                await client.post(ep["url"] + "/window/center",
+                                  json={"hwnd": w["hwnd"]}, timeout=5)
             done.append(str(w["title"]))
         except Exception as e:  # noqa: BLE001
             log.debug("auto-center on %s failed: %s", src, e)
@@ -451,17 +621,28 @@ async def _proc_present(patterns: list) -> bool:
 
 def _command_succeeded(result: dict) -> bool:
     try:
-        return bool(result.get("success")) and int(result.get("exit_code", -1)) == 0
+        if not (bool(result.get("success")) and int(result.get("exit_code", -1)) == 0):
+            return False
     except (TypeError, ValueError):
         return False
+    receipt = _launch_receipt(result)
+    if _receipt_has_contradiction(receipt):
+        return False
+    return True
 
 def _action_outcome(tool: str, args: dict, result: dict, verified: bool) -> str:
-    target = str(args.get("name") or args.get("app") or args.get("title")
-                 or args.get("url") or "the requested target").strip()
-    if not _command_succeeded(result):
+    raw_target = str(args.get("name") or args.get("app") or args.get("title")
+                     or args.get("url") or "the requested target").strip()
+    target = _normalize_target_text(raw_target)
+    is_dispatched = tool in _LAUNCH_VERBS and _is_dispatched_unconfirmed(result)
+    if not _command_succeeded(result) and not is_dispatched:
         action = f"open {target}" if tool in _LAUNCH_VERBS else tool.replace("_", " ")
         return f"I couldn't {action}. The command failed (exit code {result.get('exit_code', 'unknown')})."
     if not verified:
+        if is_dispatched:
+            return (f"The launch request for {target} was dispatched, but its window has not "
+                    "appeared within the verification timeout. Do not retry automatically; "
+                    "check open windows shortly if it is still starting.")
         if tool in _LAUNCH_VERBS:
             return (f"The launch command for {target} succeeded, but I couldn't verify its window. "
                     "I can't confirm that it opened.")
@@ -473,7 +654,7 @@ def _action_outcome(tool: str, args: dict, result: dict, verified: bool) -> str:
 def _verify_os_action(tool: str, args: dict, result: dict,
                       before: dict, after: dict, wdiff: dict) -> bool:
     """A failed command or unavailable window probe cannot verify an action."""
-    ok = _command_succeeded(result)
+    ok = _command_succeeded(result) or (tool in _LAUNCH_VERBS and _is_dispatched_unconfirmed(result))
     if not ok:
         return False
     if tool in _LAUNCH_VERBS or tool == "close_window":
@@ -503,10 +684,68 @@ def _verify_os_action(tool: str, args: dict, result: dict,
 
 _LAST_OPENED_WINDOW: dict = {}
 _LAST_OPENED_WINDOW_CAP = int(os.environ.get("MIOS_LAST_WINDOW_CAP", "256") or 256)
+_LAST_LAUNCH_ATTEMPT: dict = {}
+_LAST_LAUNCH_TTL_S = float(os.environ.get("MIOS_LAST_LAUNCH_TTL_S", "600") or 600)
+
+def _launch_session_key(session_key: Optional[str] = None) -> Optional[str]:
+    try:
+        ck = _conv_key_var.get() if _conv_key_var is not None else None
+        if isinstance(ck, str) and ck.strip():
+            return ck.strip()
+    except Exception:
+        pass
+    if isinstance(session_key, str) and session_key.strip():
+        return session_key.strip()
+    return None
+
+def _record_launch_attempt(tool: str, args: dict, *, status: str,
+                           exit_code: int, window_match: Optional[str] = None,
+                           session_key: Optional[str] = None) -> None:
+    if tool not in _LAUNCH_VERBS:
+        return
+    key = _launch_session_key(session_key)
+    # Without a conversation identity there is no safe cross-turn cache scope.
+    if key is None:
+        return
+    if len(_LAST_LAUNCH_ATTEMPT) >= _LAST_OPENED_WINDOW_CAP and key not in _LAST_LAUNCH_ATTEMPT:
+        _LAST_LAUNCH_ATTEMPT.clear()
+    target_name = str(args.get("name") or args.get("app") or args.get("title")
+                      or args.get("url") or "").strip()
+    _LAST_LAUNCH_ATTEMPT[key] = {
+        "verb": tool,
+        "target_name": target_name,
+        "args": dict(args),
+        "status": status,
+        "exit_code": exit_code,
+        "window_match": window_match,
+        "timestamp": time.time(),
+    }
+
+def get_last_launch_attempt(session_key: Optional[str] = None) -> Optional[dict]:
+    if isinstance(session_key, str) and session_key.strip():
+        keys = [session_key.strip()]
+    else:
+        keys = [_launch_session_key(None)]
+    now = time.time()
+    for k in keys:
+        if k is None:
+            continue
+        entry = _LAST_LAUNCH_ATTEMPT.get(k)
+        if not isinstance(entry, dict):
+            continue
+        ts = entry.get("timestamp")
+        if isinstance(ts, (int, float)) and _LAST_LAUNCH_TTL_S > 0 and (now - float(ts)) > _LAST_LAUNCH_TTL_S:
+            _LAST_LAUNCH_ATTEMPT.pop(k, None)
+            continue
+        return dict(entry)
+    return None
 
 def _record_last_opened_window(wdiff: dict) -> None:
     """Remember the first window a launch opened for THIS conversation (best-effort)."""
-    _key = _conv_key_var.get()
+    try:
+        _key = _conv_key_var.get() if _conv_key_var is not None else None
+    except Exception:
+        _key = None
     if not _key or not isinstance(wdiff, dict):
         return
     _titles = [str(w.get("title") or "").strip()
@@ -525,7 +764,11 @@ async def _respond_os_control(
     session_id: Optional[str], last_user_text: str,
     persona_system: str = "", emit=None,
 ) -> Any:
-    _args = args if isinstance(args, dict) else {}
+    _args = dict(args) if isinstance(args, dict) else {}
+    if tool in _LAUNCH_VERBS:
+        for _k in ("name", "app", "title"):
+            if isinstance(_args.get(_k), str) and _args[_k]:
+                _args[_k] = _normalize_target_text(_args[_k])
 
     if streaming:
         async def _stream_os() -> AsyncGenerator[bytes, None]:
@@ -604,7 +847,10 @@ async def _respond_os_control(
                             "stderr": "Requested desktop execution session is unavailable or ambiguous"}
                 _args["session"] = matches[0]["id"]
         result = await dispatch_mios_verb(tool, _args, session_id=session_id)
-        if requested and snapshot is not None and _command_succeeded(result):
+        if requested and snapshot is not None and (
+            _command_succeeded(result)
+            or (tool in _LAUNCH_VERBS and _is_dispatched_unconfirmed(result))
+        ):
             destination = _receipt_target(result)
             if destination != matches[0]:
                 return dict(result, success=False, exit_code=1,
@@ -617,13 +863,15 @@ async def _respond_os_control(
     _wdiff: dict = {}
     result: dict = {}
     _verified = False
+    _dispatched_unconf = False
     _tries = 0
     if _action and _is_launch:
         _emit("🚀", f"opening {_os_target(_args) or tool}")
         _before = await _enumerate_windows()
         result = await _dispatch_selected(_before)
+        _dispatched_unconf = _is_dispatched_unconfirmed(result)
         _deadline = time.monotonic() + OS_CONTROL_LAUNCH_VERIFY_S
-        while _command_succeeded(result):
+        while _command_succeeded(result) or _dispatched_unconf:
             _tries += 1
             _emit("🔍", "checking it opened")
             _after = await _enumerate_windows()
@@ -637,9 +885,15 @@ async def _respond_os_control(
                      tool, _tries, OS_CONTROL_LAUNCH_POLL_S)
             await asyncio.sleep(OS_CONTROL_LAUNCH_POLL_S)
         destination = _receipt_target(result)
-        _before, _after = (_target_snapshot(_before, destination),
-                          _target_snapshot(_after, destination))
-        _wdiff = _window_diff(_before, _after)
+        if destination is not None or _command_succeeded(result) or _dispatched_unconf:
+            _before = _target_snapshot(_before, destination)
+            _after = (_target_snapshot(_after, destination)
+                      if _after is not None
+                      else {"ok": False, "count": 0, "windows": [], "errors": []})
+        else:
+            _before = dict(_before or {"ok": False, "count": 0, "windows": [], "errors": []})
+            _after = {"ok": False, "count": 0, "windows": [], "errors": []}
+        _wdiff = _window_diff(_before, _after) if _after.get("ok") else {"opened": [], "closed": []}
         if _verified:
             matching = [window for window in _wdiff.get("opened") or []
                         if _os_target(_args) and _os_target(_args) in _win_hay(window)]
@@ -668,7 +922,27 @@ async def _respond_os_control(
                          tool, _tries, _attempts)
                 await asyncio.sleep(OS_CONTROL_RETRY_SETTLE_S)
     ok = _command_succeeded(result)
-    _eff_ok = ok and _verified if _action else ok
+    _dispatched_unconf = _is_launch and _is_dispatched_unconfirmed(result)
+    _eff_ok = (ok or _dispatched_unconf) and _verified if _action else ok
+    if _is_launch:
+        try:
+            _ec = int(result.get("exit_code", -1))
+        except (TypeError, ValueError):
+            _ec = -1
+        _win_match = next(
+            (str(w.get("title") or w.get("proc") or "").strip()
+             for w in (_wdiff.get("opened") or [])
+             if isinstance(w, dict) and str(w.get("title") or w.get("proc") or "").strip()),
+            None,
+        )
+        _attempt_status = (
+            "verified" if _eff_ok
+            else ("dispatched_unconfirmed" if _dispatched_unconf else "failed")
+        )
+        _record_launch_attempt(
+            tool, _args, status=_attempt_status, exit_code=_ec,
+            window_match=_win_match, session_key=session_id,
+        )
     if _action:
         if tool == "close_window":
             destination = _receipt_target(result)
@@ -724,7 +998,7 @@ async def _respond_os_control(
     if DCI_ENABLED and not _action:
         _db_fire(critic_then_maybe_flow(last_user_text, envelope,
                                         session_id=session_id))
-    symbol = "✅" if _eff_ok else "⚠️"
+    symbol = "✅" if _eff_ok else ("🚀" if _dispatched_unconf else "⚠️")
     envelope_block = (
         f"<details type=\"tool_calls\" done=\"true\">\n"
         f"<summary>{symbol} `{tool}`</summary>\n\n"
@@ -735,7 +1009,7 @@ async def _respond_os_control(
         "intended_outcome": f"perform the {tool} action the operator asked for",
         "refined_text": last_user_text,
     }
-    if _action or not ok:
+    if _action or not (ok or _dispatched_unconf):
         # The observed command/window facts already determine this result. A
         # second inference can delay or contradict it; always render it directly.
         rendered = _action_outcome(tool, _args, result, _eff_ok) + "\n\n" + envelope_block

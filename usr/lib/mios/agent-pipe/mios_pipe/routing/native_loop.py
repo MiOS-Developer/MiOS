@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
+import mios_lanes_resolver
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
+
+def _is_cpu_lane(ep: str) -> bool:
+    fn = getattr(mios_lanes_resolver, "is_cpu_node_endpoint", None)
+    return bool(fn(ep)) if callable(fn) else False
 
 import asyncio
 import json
@@ -318,6 +323,16 @@ async def _registered_cpu_completion(messages: list, attempted: set, max_tokens=
                 key = _endpoint_key(endpoint)
                 if not endpoint or not model or not key or key in attempted:
                     continue
+                try:
+                    _bypass_fn = getattr(mios_lanes_resolver, "_should_bypass_light_cpu_proxy", None)
+                    _cpu_base_fn = getattr(mios_lanes_resolver, "_cpu_node_base", None)
+                    if callable(_bypass_fn) and callable(_cpu_base_fn):
+                        if await _bypass_fn(endpoint, model):
+                            _cpu_k = _endpoint_key(_cpu_base_fn())
+                            if _cpu_k and _cpu_k in attempted:
+                                continue
+                except Exception:
+                    pass
                 attempted.add(key)
                 body = {"model": model, "messages": list(messages), "stream": False,
                         "chat_template_kwargs": {"enable_thinking": False}}
@@ -341,6 +356,8 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
     if not names or not all((_get_agent_registry, _live_agent_names,
                              _call_agent_complete, _get_client)):
         return []
+    if _is_cpu_lane(main_endpoint):
+        return []
     tasks = []
     try:
         async with asyncio.timeout(max(0.0, COUNCIL_REVIEW_TIMEOUT_S)):
@@ -358,6 +375,16 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                 key = endpoint.rstrip("/").removesuffix("/v1")
                 if not key or key in seen:
                     continue
+                try:
+                    _bypass_fn = getattr(mios_lanes_resolver, "_should_bypass_light_cpu_proxy", None)
+                    _cpu_base_fn = getattr(mios_lanes_resolver, "_cpu_node_base", None)
+                    if callable(_bypass_fn) and callable(_cpu_base_fn):
+                        if await _bypass_fn(endpoint, str(cfg.get("model") or "")):
+                            _cpu_k = _cpu_base_fn().rstrip("/").removesuffix("/v1")
+                            if _cpu_k in seen:
+                                continue
+                except Exception:
+                    pass
                 seen.add(key)
                 limit = max(1, COUNCIL_REVIEW_MAX_TOKENS)
                 if max_tokens is not None:
@@ -553,30 +580,73 @@ async def _respond_native_loop_direct(
                     _wtask.cancel()
                 await asyncio.gather(_wtask, return_exceptions=True)
         return StreamingResponse(_stream_native(), media_type="text/event-stream")
+    requested_model = kwargs.get("requested_model")
+    agent_alias = ""
+    if requested_model:
+        from mios_config import _toml_section
+        agent_alias = str((_toml_section("ai") or {}).get("agent_model") or "")
+    explicit_model = bool(requested_model and requested_model != agent_alias)
+    automatic_fallback = not explicit_model and not any(
+        str(os.environ.get(key) or "").strip()
+        for key in ("MIOS_AGENT_PIPE_BACKEND", "MIOS_AGENT_PIPE_BACKEND_MODEL"))
+    _backend = BACKEND
+    _backend_model = str(requested_model) if explicit_model else BACKEND_MODEL
+    if force_delegate:
+        registry = _get_agent_registry() if _get_agent_registry else {}
+        cfg = (registry or {}).get(force_delegate)
+        if not isinstance(cfg, dict) or not cfg.get("endpoint") or cfg.get("enabled") is False:
+            return JSONResponse(status_code=503, content={"error": {
+                "type": "server_error", "code": "agent_unavailable",
+                "message": "The requested agent is unavailable"}})
+        _backend = str(cfg["endpoint"]).rstrip("/").removesuffix("/chat/completions")
+        _backend_model = str(requested_model) if explicit_model else str(cfg.get("model") or BACKEND_MODEL)
+    else:
+        _backend, _backend_model = await _pick_inference_backend(
+            BACKEND, _backend_model,
+            endpoint_env=("MIOS_AGENT_PIPE_BACKEND",),
+            model_env=("MIOS_AGENT_PIPE_BACKEND_MODEL",), explicit_model=explicit_model)
+
     from mios_grounding import _env_grounding_static, _env_grounding_dynamic
-    _sys = "\n\n".join(p for p in (
-        _agent_contract(),
-        (_capability_grounding(_VERB_CATALOG) if NATIVE_LOOP_CAPABILITY_GROUNDING else ""),
-        _env_grounding_static(),
-        persona_system,
-        _env_grounding_dynamic()) if p and p.strip())
-    _sys += (
-        "\n\nAGENTIC SEARCH & RETRY RULES:\n"
-        "- If a web search (either pre-fetched or from a previous tool call) returns no results, "
-        "or if the returned results are irrelevant, empty, or do not contain the specific information "
-        "needed to answer the user's request, DO NOT stop or conclude that the information does not exist. "
-        "You MUST call the `web_search` tool again in the next step with a different, broader, or alternative "
-        "query (e.g. by removing narrow date/keyword constraints, using synonyms, or searching for related topics "
-        "found in history) to find the relevant information.\n"
-        "- You are expected to loop and perform multiple search queries as needed until you gather sufficient "
-        "relevant details to fully answer the user's request."
-    )
-    if NATIVE_LOOP_PERSISTENCE:
-        _sys += "\n\n" + _NATIVE_LOOP_PERSISTENCE_PROSE
-    if NATIVE_LOOP_BREADTH_GUIDANCE:
-        _sys += "\n\n" + _NATIVE_LOOP_BREADTH_PROSE
-    if NATIVE_LOOP_REFLECTION:
-        _sys += "\n\n" + _NATIVE_LOOP_REFLECTION_PROSE
+    _cpu_compact = _is_cpu_lane(_backend)
+    if _cpu_compact:
+        _cpu_web_only = bool(refined and (refined.get("web") or refined.get("news")) and not refined.get("local_state"))
+        _cpu_chat_only = bool(refined and refined.get("intent") == "chat" and not refined.get("local_state"))
+        _cpu_lse_fast = bool(
+            (refined or {}).get("_cpu_fast")
+            and ((refined or {}).get("hint_tools") or [""])[0] in ("system_status", "service_status", "list_windows")
+        )
+        _cpu_persona = "" if (_cpu_web_only or _cpu_chat_only or _cpu_lse_fast) else (persona_system[:350] if persona_system else "")
+        _sys = "\n\n".join(p for p in (
+            "You are MiOS-Agent on this workstation. Answer accurately from provided evidence or tools; cite only real sources; never fabricate facts, paths, or outputs.",
+            _cpu_persona,
+            (_env_grounding_dynamic()[:260] if (refined and refined.get("local_state") and not _cpu_lse_fast) else ""),
+        ) if p and p.strip())
+    else:
+        _sys = "\n\n".join(p for p in (
+            _agent_contract(),
+            (_capability_grounding(_VERB_CATALOG) if NATIVE_LOOP_CAPABILITY_GROUNDING else ""),
+            _env_grounding_static(),
+            persona_system,
+            _env_grounding_dynamic()) if p and p.strip())
+        _sys += (
+            "\n\nAGENTIC SEARCH & RETRY RULES:\n"
+            "- If a web search (either pre-fetched or from a previous tool call) returns no results, "
+            "or if the returned results are irrelevant, empty, or do not contain the specific information "
+            "needed to answer the user's request, DO NOT stop or conclude that the information does not exist. "
+            "You MUST call the `web_search` tool again in the next step with a different, broader, or alternative "
+            "query (e.g. by removing narrow date/keyword constraints, using synonyms, or searching for related topics "
+            "found in history) to find the relevant information.\n"
+            "- `web_search` returns result URLs; call `fetch_page` on a returned target URL (NEVER fetch a "
+            "`google.com/search`, `bing.com/search`, or search-engine SERP URL). Never claim `web_search` only returns a landing page.\n"
+            "- You are expected to loop and perform multiple search queries as needed until you gather sufficient "
+            "relevant details to fully answer the user's request."
+        )
+        if NATIVE_LOOP_PERSISTENCE:
+            _sys += "\n\n" + _NATIVE_LOOP_PERSISTENCE_PROSE
+        if NATIVE_LOOP_BREADTH_GUIDANCE:
+            _sys += "\n\n" + _NATIVE_LOOP_BREADTH_PROSE
+        if NATIVE_LOOP_REFLECTION:
+            _sys += "\n\n" + _NATIVE_LOOP_REFLECTION_PROSE
     if refined and refined.get("news"):
         _sys += ("\n\nRECENCY (this request is time-sensitive): set web_search's "
                  "time_range to '" + (NATIVE_LOOP_RECENCY_RANGE or "day")
@@ -593,7 +663,7 @@ async def _respond_native_loop_direct(
                  "results, say so plainly; do not pad, and do not invent items to look "
                  "fuller. Do not ask the user to narrow what you can research "
                  "yourself.")
-    if NATIVE_LOOP_MATH_HINT and ("coderun" in _VERB_CATALOG
+    if NATIVE_LOOP_MATH_HINT and not _cpu_compact and ("coderun" in _VERB_CATALOG
                                   or "code_mode" in _VERB_CATALOG):
         _sys += ("\n\nCOMPUTATION: you cannot reliably do arithmetic, numeric, "
                  "statistical, date/time, unit-conversion, or symbolic math in your head "
@@ -609,23 +679,46 @@ async def _respond_native_loop_direct(
                    if str(v).strip()]
         _seen_h: set = set()
         _merged_h: list = []
-        for _h in _dverbs + _hint_tools:  # domain verbs lead, refine's hints follow
+        _order_h = (_hint_tools + _dverbs) if (refined or {}).get("_cpu_fast") else (_dverbs + _hint_tools)
+        for _h in _order_h:
             if _h not in _seen_h:
                 _seen_h.add(_h)
                 _merged_h.append(_h)
         _hint_tools = _merged_h
     if refined and refined.get("local_state"):
-        _sys += ("\n\nSOURCE = THIS MACHINE (the refined request requires live local state). "
-                 "You do NOT know this machine's actual file "
-                 "paths, file contents, or live state from memory -- any specific "
-                 "path, filename, value, or result you state WITHOUT first calling a "
-                 "local tool is a FABRICATION. You MUST call the appropriate local "
-                 "tool below to get the real answer, and do NOT web_search this "
-                 "machine's own files / state / apps.")
+        if _cpu_compact:
+            _sys += ("\n\nSOURCE = THIS MACHINE: call a local tool first to inspect real paths/state; "
+                     "never invent values or web_search local state.")
+        else:
+            _sys += ("\n\nSOURCE = THIS MACHINE (the refined request requires live local state). "
+                     "You do NOT know this machine's actual file "
+                     "paths, file contents, or live state from memory -- any specific "
+                     "path, filename, value, or result you state WITHOUT first calling a "
+                     "local tool is a FABRICATION. You MUST call the appropriate local "
+                     "tool below to get the real answer, and do NOT web_search this "
+                     "machine's own files / state / apps.")
+    if refined and refined.get("_missing_location"):
+        _sys += ("\n\nLOCATION UNAVAILABLE THIS TURN: User location is not set. Do NOT guess a city "
+                 "from timezone, and do NOT call web_search or fetch_page for weather or local-location "
+                 "facts. State plainly in the weather/location section that your location is unset, while "
+                 "answering all other non-location facets normally.")
     if _hint_tools:
-        _sys += ("\n\nTOOL PREFERENCE for THIS request: if a tool is needed, strongly "
-                 "prefer these (refine selected them for this query): "
-                 + ", ".join(_hint_tools[:6]) + ".")
+        _disp_hints = []
+        for _h in _hint_tools[:6]:
+            if _h.startswith("mios_recipe__") and getattr(_toolexec, "CODE_MODE_ENABLE", False):
+                continue
+            _mn = str(((_VERB_CATALOG or {}).get(_h) or {}).get("model_name") or "").strip()
+            _tok = _mn or _h
+            if _tok not in _disp_hints:
+                _disp_hints.append(_tok)
+        if _disp_hints:
+            _sys += ("\n\nTOOL PREFERENCE for THIS request: if a tool is needed, strongly "
+                     "prefer these (refine selected them for this query): "
+                     + ", ".join(_disp_hints) + ".")
+    _target_recipe = str((refined or {}).get("_target_recipe") or "").strip()
+    if _target_recipe:
+        _sys += (f"\n\nTo execute the requested OS recipe, call `run_named_os_recipe` "
+                 f"with `name={_target_recipe!r}`.")
     log.info("native-loop start: intent=%s news=%s web=%s hint_tools=%s",
              (refined or {}).get("intent"),
              bool(refined and refined.get("news")),
@@ -641,21 +734,36 @@ async def _respond_native_loop_direct(
             refined, streaming=streaming, chat_id=chat_id, model=model,
             query=last_user_text, time_range=(_recency_ctx_var.get() or {}).get("time_range"),
             emit=emit)
-    _recall_text = ""
-    try:
-        _mem, _kn, _rag = await asyncio.gather(
-            _recall_agent_memory(last_user_text),
-            _recall_knowledge(last_user_text),
-            _rag_enrich(last_user_text),
-            return_exceptions=True)
-        _recall_text = "\n\n".join(
-            b for b in (_mem, _kn, _rag) if isinstance(b, str) and b.strip())
-    except Exception:  # noqa: BLE001
-        pass
     _user_msgs = [m for m in (messages or [])
                   if isinstance(m, dict) and m.get("role") != "system"]
+    _recall_text = ""
+    _cpu_skip_heavy_recall = (
+        _cpu_compact
+        and (
+            (refined or {}).get("intent") == "chat"
+            or _rdom_nl in ("files", "system", "apps_windows", "code_shell", "web")
+            or bool((refined or {}).get("web"))
+            or bool((refined or {}).get("news"))
+        )
+    )
+    try:
+        if _cpu_skip_heavy_recall:
+            if len(_user_msgs) <= 1:
+                _mem = await _recall_agent_memory(last_user_text)
+                if isinstance(_mem, str) and _mem.strip():
+                    _recall_text = _mem
+        else:
+            _mem, _kn, _rag = await asyncio.gather(
+                _recall_agent_memory(last_user_text),
+                _recall_knowledge(last_user_text),
+                _rag_enrich(last_user_text),
+                return_exceptions=True)
+            _recall_text = "\n\n".join(
+                b for b in (_mem, _kn, _rag) if isinstance(b, str) and b.strip())
+    except Exception:  # noqa: BLE001
+        pass
     _pref = (await _tool_pref_block(last_user_text)
-             if (STABLE_PREFIX and STABLE_PREFIX_HINT) else "")
+             if (STABLE_PREFIX and STABLE_PREFIX_HINT and not _cpu_skip_heavy_recall) else "")
     _plan_bits = []
     _rt = str((refined or {}).get("refined_text") or "").strip()
     _io = str((refined or {}).get("intended_outcome") or "").strip()
@@ -669,7 +777,7 @@ async def _respond_native_loop_direct(
                    "authoritative over this refinement:\n"
                    + "\n".join(_plan_bits) + "\n\n") if _plan_bits else ""
     _date_block = ""
-    if NATIVE_LOOP_DATE_ANCHOR:
+    if NATIVE_LOOP_DATE_ANCHOR and (not _cpu_compact or (refined and (refined.get("web") or refined.get("news")))):
         _date_block = ("CURRENT_DATE: " + _current_date_str() + ". This is the "
                        "authoritative date for resolving any relative time reference "
                        "('today', 'this week', 'recent', 'latest', 'current'). NEVER "
@@ -684,8 +792,12 @@ async def _respond_native_loop_direct(
                      "SAVED CONTEXT below IS your memory of this user. It is FALSE to say "
                      "you have no memory, no stored information, cannot remember, or lack "
                      "access -- NEVER say that. These are facts YOU recorded earlier; "
-                     "ANSWER the question DIRECTLY AND CONFIDENTLY from them, and do NOT "
-                     "call a tool to re-fetch what is already provided here:\n"
+                     "when the user asks about a remembered fact or preference, answer directly "
+                     "from them. HOWEVER, when the user asks to perform an action, launch/open "
+                     "an app, inspect installed apps/files/system state, or fetch live info, "
+                     "use saved preferences only as context and STILL call the matching tools "
+                     "(`mios_apps`, `app_search`, `mios_find`, `open_app`, etc.) rather than "
+                     "giving manual instructions:\n"
                      + _recall_text + "\n\n")
         if _pref:
             _ctx += _pref + "\n\n"
@@ -695,8 +807,9 @@ async def _respond_native_loop_direct(
     _msgs = ([{"role": "system", "content": _sys}] if _sys else []) + _user_msgs
     _eff_cap = (len(_worker_tools_core_cache() or []) + STABLE_PREFIX_TAIL
                 if STABLE_PREFIX else NATIVE_LOOP_TOOL_CAP)
-    _tools = await _worker_tools_surface_async(cap=_eff_cap, intent=last_user_text)
-    _tools = list(_tools) + [{
+    _tools = list(await _worker_tools_surface_async(cap=_eff_cap, intent=last_user_text))
+    if not _cpu_compact:
+        _tools = _tools + [{
         "type": "function",
         "function": {
             "name": "dispatch_to_nodes",
@@ -741,11 +854,11 @@ async def _respond_native_loop_direct(
             },
         },
     }]
-    if STABLE_PREFIX and len(_tools) >= 2:
-        _ncore = len(_worker_tools_core_cache() or [])
-        if 0 <= _ncore < len(_tools) - 1:
-            _disp = _tools[-1]
-            _tools = _tools[:_ncore] + [_disp] + _tools[_ncore:-1]
+        if STABLE_PREFIX and len(_tools) >= 2:
+            _ncore = len(_worker_tools_core_cache() or [])
+            if 0 <= _ncore < len(_tools) - 1:
+                _disp = _tools[-1]
+                _tools = _tools[:_ncore] + [_disp] + _tools[_ncore:-1]
     _allow_write = not ((refined or {}).get("intent") == "chat" and not force_delegate)
     if not _allow_write:
         def read_only(tool):
@@ -766,31 +879,6 @@ async def _respond_native_loop_direct(
     if NATIVE_LOOP_RECENCY_DEFAULTS and refined and refined.get("news"):
         _recency_ctx_var.set({"time_range": NATIVE_LOOP_RECENCY_RANGE,
                               "fanout": NATIVE_LOOP_RECENCY_FANOUT})
-    requested_model = kwargs.get("requested_model")
-    agent_alias = ""
-    if requested_model:
-        from mios_config import _toml_section
-        agent_alias = str((_toml_section("ai") or {}).get("agent_model") or "")
-    explicit_model = bool(requested_model and requested_model != agent_alias)
-    automatic_fallback = not explicit_model and not any(
-        str(os.environ.get(key) or "").strip()
-        for key in ("MIOS_AGENT_PIPE_BACKEND", "MIOS_AGENT_PIPE_BACKEND_MODEL"))
-    _backend = BACKEND
-    _backend_model = str(requested_model) if explicit_model else BACKEND_MODEL
-    if force_delegate:
-        registry = _get_agent_registry() if _get_agent_registry else {}
-        cfg = (registry or {}).get(force_delegate)
-        if not isinstance(cfg, dict) or not cfg.get("endpoint") or cfg.get("enabled") is False:
-            return JSONResponse(status_code=503, content={"error": {
-                "type": "server_error", "code": "agent_unavailable",
-                "message": "The requested agent is unavailable"}})
-        _backend = str(cfg["endpoint"]).rstrip("/").removesuffix("/chat/completions")
-        _backend_model = str(requested_model) if explicit_model else str(cfg.get("model") or BACKEND_MODEL)
-    else:
-        _backend, _backend_model = await _pick_inference_backend(
-            BACKEND, _backend_model,
-            endpoint_env=("MIOS_AGENT_PIPE_BACKEND",),
-            model_env=("MIOS_AGENT_PIPE_BACKEND_MODEL",), explicit_model=explicit_model)
     _hdrs: dict = {"Content-Type": "application/json"}
     if (_BACKEND_KEY
             and _backend.split("://")[-1].split("/")[0] == _BACKEND_HOSTPORT):
@@ -798,7 +886,8 @@ async def _respond_native_loop_direct(
     _apply_outbound_auth(_hdrs, _backend)
     _raw = ""
     _fired: list = []
-    async with httpx.AsyncClient(timeout=httpx.Timeout(NATIVE_LOOP_TIMEOUT_S),
+    _nl_timeout = max(float(NATIVE_LOOP_TIMEOUT_S), 180.0) if _is_cpu_lane(_backend) else float(NATIVE_LOOP_TIMEOUT_S)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(_nl_timeout),
                                  headers={"Content-Type": "application/json"}) as _c:
         if _DEBUG_ENABLE:
             _push = (lambda s: emit({"content": str(s)})) if emit else (lambda s: None)
@@ -812,51 +901,83 @@ async def _respond_native_loop_direct(
                 _lse = await _read_tool_enrich(refined, session_id)
                 if _lse and _lse.strip():
                     _push(" 🖥️")
-                    _msgs.append({"role": "system", "content": _lse[:6000]})
+                    _msgs.append({"role": "system", "content": _lse[:1000 if _cpu_compact else 6000]})
             except Exception as _e:  # noqa: BLE001 -- degrade-open
                 log.debug("native-loop local-state prefetch skipped: %s", _e)
                 _lse = ""
+        _enriched_deep = False
         if (refined and (refined.get("web") or refined.get("news"))):
             try:
+                _skip_loc = bool(refined.get("_missing_location"))
                 _wq = last_user_text
-                if NATIVE_LOOP_QUERY_REFORMULATE:
-                    _wq = await _formulate_web_query(last_user_text, _lse or "")
-                elif _lse and _lse.strip():
-                    _wq = await _formulate_web_query(last_user_text, _lse)
-                _wsr = await dispatch_mios_verb(
-                    "web_search", {"query": _wq}, session_id=session_id)
-                _wtext = (str(_wsr.get("result") or _wsr.get("output")
-                              or _wsr.get("results") or _wsr)
-                          if isinstance(_wsr, dict) else str(_wsr or ""))
-                if _wtext.strip():
-                    _push(" 🔎")
-                    _fetched_corpus += "\n" + _wtext   # FAB-02 ground truth
-                    _msgs.append({"role": "system", "content":
-                     "LIVE web_search discovery results, not verified article evidence. "
-                     "Fetch substantive source content before asserting a current fact. "
-                     "Search/index titles and retrieval timestamps do not date an article. "
-                     "Keep publication dates separate from event dates and the caller's "
-                     "current date/timezone. Never relabel older reports as today's events. "
-                     "If dated evidence or the requested time window cannot be verified, "
-                     "state that gap instead of inventing details or filling it from memory. "
-                     "Cite only the actual sources supporting each claim:\n"
-                     + _wtext[:6000]})
+                if (NATIVE_LOOP_QUERY_REFORMULATE
+                        and not (refined or {}).get("_deterministic")):
+                    _wq = await _formulate_web_query(
+                        last_user_text, _lse or "", skip_location=_skip_loc)
+                elif (_lse and _lse.strip()) or _skip_loc:
+                    _wq = await _formulate_web_query(
+                        last_user_text, _lse or "", skip_location=_skip_loc)
+                _wq = _sanitize_formulated_web_query(
+                    _wq, last_user_text, skip_location=_skip_loc) if (_wq or "").strip() else ""
+                if _wq.strip() and refined.get("web") and not refined.get("news"):
                     try:
-                        _wj = _loads_lenient(_wtext) if isinstance(_wtext, str) else _wtext
-                        _wres = (_wj.get("results") if isinstance(_wj, dict) else None) or []
-                        for _rr in _wres[:6]:
-                            _u = str((_rr or {}).get("url") or "").strip()
-                            _t = str((_rr or {}).get("title") or "").strip()
-                            if _u.startswith("http"):
-                                _refs.append((_t, _u))
-                        _src_record(_wres)   # unify into the turn-scoped collector
-                    except Exception:  # noqa: BLE001 -- best-effort ref capture
-                        pass
+                        from mios_web_research import _web_research_enrich as _nl_web_enrich
+                        _deep_txt = await _nl_web_enrich(_wq, refined, quick=True)
+                        if _deep_txt and _deep_txt.strip():
+                            _enriched_deep = True
+                            _push(" 🌐")
+                            _fetched_corpus += "\n" + _deep_txt
+                            _ev_cap = 950 if _is_cpu_lane(_backend) else 6000
+                            _msgs.append({"role": "system", "content":
+                                ("LIVE web evidence (ground facts directly; never claim web_search only returns a landing page):\n"
+                                 if _is_cpu_lane(_backend) else
+                                 "LIVE deep-extracted web evidence for this turn. "
+                                 "Ground current facts directly in this extracted content; "
+                                 "NEVER claim web_search only returns a landing page, and NEVER "
+                                 "fetch a search-engine SERP URL (google.com/search):\n")
+                                + _deep_txt[:_ev_cap]})
+                    except Exception as _we:  # noqa: BLE001 -- fall back to web_search prefetch
+                        log.debug("native-loop deep web prefetch skipped: %s", _we)
+                if _wq.strip() and not _enriched_deep:
+                    _wsr = await dispatch_mios_verb(
+                        "web_search", {"query": _wq}, session_id=session_id)
+                    _wtext = (str(_wsr.get("result") or _wsr.get("output")
+                                  or _wsr.get("results") or _wsr)
+                              if isinstance(_wsr, dict) else str(_wsr or ""))
+                    if _wtext.strip():
+                        _push(" 🔎")
+                        _fetched_corpus += "\n" + _wtext   # FAB-02 ground truth
+                        _msgs.append({"role": "system", "content":
+                         "LIVE web_search discovery results, not verified article evidence. "
+                         "web_search returns result URLs; call fetch_page on a returned target URL "
+                         "(NEVER fetch a google.com/search or search-engine SERP URL). Never claim "
+                         "web_search only returns a landing page. Fetch substantive source content "
+                         "before asserting a current fact. "
+                         "Search/index titles and retrieval timestamps do not date an article. "
+                         "Keep publication dates separate from event dates and the caller's "
+                         "current date/timezone. Never relabel older reports as today's events. "
+                         "If dated evidence or the requested time window cannot be verified, "
+                         "state that gap instead of inventing details or filling it from memory. "
+                         "Cite only the actual sources supporting each claim:\n"
+                         + _wtext[:6000]})
+                        try:
+                            _wj = _loads_lenient(_wtext) if isinstance(_wtext, str) else _wtext
+                            _wres = (_wj.get("results") if isinstance(_wj, dict) else None) or []
+                            for _rr in _wres[:6]:
+                                _u = str((_rr or {}).get("url") or "").strip()
+                                _t = str((_rr or {}).get("title") or "").strip()
+                                if _u.startswith("http"):
+                                    _refs.append((_t, _u))
+                            _src_record(_wres)   # unify into the turn-scoped collector
+                        except Exception:  # noqa: BLE001 -- best-effort ref capture
+                            pass
             except Exception as _e:  # noqa: BLE001 -- degrade-open, never block the turn
                 log.debug("native-loop web prefetch skipped: %s", _e)
         if _allow_write and NATIVE_LOOP_MATH_HINT and "coderun" in _VERB_CATALOG:
             try:
                 _nc = (refined or {}).get("_needs_compute")
+                if _nc is None and ((refined or {}).get("_deterministic") or (refined or {}).get("web")):
+                    _nc = False
                 if _nc is None:
                     _nc = await _needs_compute(last_user_text)
                 if _nc:
@@ -889,6 +1010,7 @@ async def _respond_native_loop_direct(
                              "sandbox result is correct."})
             except Exception as _e:  # noqa: BLE001 -- degrade-open, never block the turn
                 log.debug("native-loop compute prefetch skipped: %s", _e)
+        _files_hits_grounded = False
         if _rdom_nl == "files":
             _mfn = (re.search(r"['\"]([^'\"]+\.[A-Za-z0-9]{1,8})['\"]", last_user_text)
                     or re.search(r"\b([\w.+-]+\.[A-Za-z0-9]{1,8})\b", last_user_text))
@@ -904,10 +1026,17 @@ async def _respond_native_loop_direct(
                         _st = (str(_sr.get("output") or _sr.get("result") or _sr)
                                if isinstance(_sr, dict) else str(_sr or "")).strip()
                         if _st and _st not in ("{}", "null", "[]", '""'):
-                            _hits.append(_sv + " -> " + _st[:1500])
+                            _hits.append(_sv + " -> " + _st[:(600 if _cpu_compact else 1500)])
                     except Exception:  # noqa: BLE001 -- degrade-open
                         pass
                 if _hits:
+                    _files_hits_grounded = (
+                        _is_cpu_lane(_backend)
+                        and bool((refined or {}).get("_cpu_fast"))
+                        and not re.search(
+                            r"\b(?:read|edit|modify|write|delete|create|open|cat|show\s+contents)\b",
+                            last_user_text or "", re.I)
+                    )
                     _push(" 📁")
                     _msgs.append({"role": "system", "content":
                         "LIVE local file-search results for '" + _fn + "' on THIS "
@@ -915,14 +1044,109 @@ async def _respond_native_loop_direct(
                         "full path(s) found below; do NOT invent or template a path "
                         "(no '<YourUsername>' placeholders):\n" + "\n".join(_hits)})
         _terminal_response: dict = {}
+        _cpu_pure_web = (
+            _enriched_deep
+            and _is_cpu_lane(_backend)
+            and _rdom_nl == "web"
+            and not (refined or {}).get("local_state")
+            and not (refined or {}).get("browser_action")
+            and not (refined or {}).get("tasks")
+            and not force_delegate
+        )
+        _cpu_pure_chat = (
+            _is_cpu_lane(_backend)
+            and (refined or {}).get("intent") == "chat"
+            and not (refined or {}).get("local_state")
+            and not (refined or {}).get("web")
+            and not (refined or {}).get("news")
+            and not (refined or {}).get("browser_action")
+            and not force_delegate
+        )
+        _cpu_grounded_lse = bool(
+            _is_cpu_lane(_backend)
+            and (
+                (_lse and (refined or {}).get("_cpu_fast")
+                 and ((refined or {}).get("hint_tools") or [""])[0] in ("system_status", "service_status", "list_windows"))
+                or _files_hits_grounded
+            )
+        )
+        _loop_tools = [] if (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) else _tools
+        if _loop_tools and _is_cpu_lane(_backend):
+            _keep_names: list[str] = []
+            for _h in (_hint_tools or ()):
+                _keep_names.append(_h)
+                _mn = str(((_VERB_CATALOG or {}).get(_h) or {}).get("model_name") or "").strip()
+                if _mn:
+                    _keep_names.append(_mn)
+            _fallback_names = (
+                "web_search", "fetch_page", "system", "system_status", "service_status",
+                "list_windows", "window_op", "app_search", "launch_windows_app",
+                "list_installed_apps", "apps", "find_local_file", "list_directory",
+                "read_file", "run_named_os_recipe", "run_code", "memory", "recall", "remember",
+            )
+            _keep_set = set(_keep_names) | set(_fallback_names)
+            _qlow = re.sub(r"[\u2010-\u2015]", "-", (last_user_text or "").lower())
+            _qdash = re.sub(r"[^\w-]+", "-", _qlow)
+            def _cpu_tool_rank(t: dict) -> tuple[int, int]:
+                fn = (t.get("function") or {})
+                nm = str(fn.get("name") or "")
+                xv = str(t.get("x-mios-verb") or "")
+                if nm.startswith("mios_recipe__"):
+                    slug = nm[len("mios_recipe__"):].lower().replace("_", "-")
+                    if slug and (slug in _qdash or slug.replace("-", " ") in _qlow):
+                        return (0, 0)
+                if nm in _hint_tools or xv in _hint_tools:
+                    try:
+                        idx = _hint_tools.index(nm if nm in _hint_tools else xv)
+                    except ValueError:
+                        idx = 99
+                    return (1, idx)
+                if nm in _keep_set or xv in _keep_set:
+                    return (2, 0)
+                return (3, 0)
+            _ranked = sorted(range(len(_loop_tools)), key=lambda i: (_cpu_tool_rank(_loop_tools[i]), i))
+            def _compact_cpu_tool(t: dict) -> dict:
+                fn = t.get("function") or {}
+                fn2 = dict(fn)
+                if isinstance(fn2.get("description"), str) and len(fn2["description"]) > 120:
+                    fn2["description"] = fn2["description"][:117] + "..."
+                params = fn2.get("parameters")
+                if isinstance(params, dict) and isinstance(params.get("properties"), dict):
+                    p2 = dict(params)
+                    props2 = {}
+                    for pk, pv in params["properties"].items():
+                        if isinstance(pv, dict) and isinstance(pv.get("description"), str) and len(pv["description"]) > 48:
+                            pv2 = dict(pv)
+                            pv2["description"] = pv2["description"][:45] + "..."
+                            props2[pk] = pv2
+                        else:
+                            props2[pk] = pv
+                    p2["properties"] = props2
+                    fn2["parameters"] = p2
+                t2 = dict(t)
+                t2["function"] = fn2
+                return t2
+            _loop_tools = [_compact_cpu_tool(_loop_tools[i]) for i in _ranked[:3]]
+        _loop_max_tokens = kwargs.get("max_tokens")
+        if (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) and _loop_max_tokens is None:
+            _loop_max_tokens = 300 if _cpu_grounded_lse else 240
+        if _cpu_pure_web:
+            _msgs.append({"role": "system", "content":
+                "Keep the response concise (3-4 short bullets, max 80 words, plus **Sources:**) so it finishes cleanly."})
+        elif _cpu_grounded_lse:
+            _msgs.append({"role": "system", "content":
+                "Summarize concisely in 3-5 short bullets (names/states only, max 80 words) from the evidence above."})
+        elif _cpu_pure_chat:
+            _msgs.append({"role": "system", "content":
+                "Keep your reply concise and direct (max 100 words) so it finishes cleanly."})
         _reviews = asyncio.create_task(_selected_council_reviews(
             target_agents if not force_delegate else [], last_user_text,
             _backend, kwargs.get("max_tokens"), messages=messages))
         try:
             _m2 = await _v1_secondary_tool_loop(
-                _c, _backend, _backend_model, _hdrs, _msgs, _tools,
-                NATIVE_LOOP_TIMEOUT_S, _push, allow_write=_allow_write, tool_choice=tool_choice,
-                terminal_response=_terminal_response, max_tokens=kwargs.get("max_tokens"))
+                _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
+                _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
+                terminal_response=_terminal_response, max_tokens=_loop_max_tokens)
             _notes = await _reviews
         finally:
             if not _reviews.done():
@@ -947,6 +1171,8 @@ async def _respond_native_loop_direct(
                "chat_template_kwargs": {"enable_thinking": False}}
         if kwargs.get("max_tokens") is not None:
             _pb["max_tokens"] = kwargs["max_tokens"]
+        elif _cpu_compact:
+            _pb["max_tokens"] = 240
         _live_streamed = False
         _answer_started = False
         _buffer_protocol = None
@@ -961,7 +1187,7 @@ async def _respond_native_loop_direct(
                     _finish_reason = None
                     async with _c.stream("POST", f"{_backend}/chat/completions",
                                          content=json.dumps(_pb).encode("utf-8"),
-                                         headers=_hdrs, timeout=NATIVE_LOOP_TIMEOUT_S) as _r:
+                                         headers=_hdrs, timeout=_nl_timeout) as _r:
                         if _r.status_code != 200:
                             log.warning("native-loop final non-200: %s %s", _r.status_code, await _r.aread())
                         else:
@@ -998,12 +1224,12 @@ async def _respond_native_loop_direct(
                 else:
                     _r = await _c.post(f"{_backend}/chat/completions",
                                        content=json.dumps(_pb).encode("utf-8"),
-                                       headers=_hdrs, timeout=NATIVE_LOOP_TIMEOUT_S)
+                                       headers=_hdrs, timeout=_nl_timeout)
                     _ch = (_r.json().get("choices") or [])
                     _raw = (str((_ch[0].get("message") or {}).get("content") or "")
                             if _ch and _ch[0].get("finish_reason") == "stop" else "")
             except Exception as _e:  # noqa: BLE001
-                log.warning("native-loop final completion failed: %s", _e)
+                log.warning("native-loop final completion failed (%s): %s", type(_e).__name__, _e)
                 _raw = ""
         _invalid_final = _toolexec._unfinished_tool_text(_raw, _tools)
         if _invalid_final:
@@ -1020,21 +1246,33 @@ async def _respond_native_loop_direct(
                        else REFINE_ENDPOINT.rstrip("/").removesuffix("/v1"))
         if (not _raw.strip() and not _answer_started and automatic_fallback and not force_delegate
                 and REFINE_ENDPOINT and _refine_key not in _attempted):
-            _attempted.add(_refine_key)
             try:
-                _fb = {"model": REFINE_MODEL, "messages": _m2, "stream": False,
+                _fb_ep, _fb_model = await _pick_inference_backend(
+                    REFINE_ENDPOINT, REFINE_MODEL,
+                    endpoint_env=("MIOS_REFINE_ENDPOINT",),
+                    model_env=("MIOS_REFINE_MODEL",))
+                _fb_key = (_endpoint_key(_fb_ep) if _endpoint_key
+                           else _fb_ep.rstrip("/").removesuffix("/v1"))
+                if _fb_key in _attempted:
+                    raise StopIteration("fallback resolves to already-attempted endpoint")
+                _attempted.add(_refine_key)
+                _attempted.add(_fb_key)
+                _fb = {"model": _fb_model, "messages": _m2, "stream": False,
                        "chat_template_kwargs": {"enable_thinking": False}}
                 if kwargs.get("max_tokens") is not None:
                     _fb["max_tokens"] = kwargs["max_tokens"]
-                _fallback_base = REFINE_ENDPOINT.rstrip("/").removesuffix("/v1")
+                _fallback_base = _fb_ep.rstrip("/").removesuffix("/v1")
                 _fr = await _c.post(f"{_fallback_base}/v1/chat/completions",
                                     content=json.dumps(_fb).encode("utf-8"),
-                                    timeout=NATIVE_LOOP_TIMEOUT_S)
+                                    headers=_inference_headers(_fb_ep),
+                                    timeout=_nl_timeout)
                 _fch = (_fr.json().get("choices") or [])
                 _raw = (str((_fch[0].get("message") or {}).get("content") or "")
                         if _fch and _fch[0].get("finish_reason") == "stop" else "")
                 if _raw.strip():
                     log.info("native-loop: heavy lane empty -> light-lane fallback answered")
+            except StopIteration:
+                pass
             except Exception as _e2:  # noqa: BLE001
                 log.warning("native-loop light-lane fallback failed: %s", _e2)
         if not _raw.strip() and not _answer_started and automatic_fallback and not force_delegate:
@@ -1049,7 +1287,9 @@ async def _respond_native_loop_direct(
         _stripped = re.sub(r"(?is)</?think>", "", _raw).strip()
     _raw = _stripped
     _ans = _raw
-    if not _live_streamed and not _recovered_final:
+    _skip_cpu_polish = (_is_cpu_lane(_backend) and len(_raw.strip()) >= 16
+                        and not _toolexec._unfinished_tool_text(_raw, _tools))
+    if not _live_streamed and not _recovered_final and not _skip_cpu_polish:
         try:
             _p = await polish_response(
                 _raw, refined, session_id=session_id,
@@ -1115,7 +1355,7 @@ async def _respond_native_loop_direct(
             "message": "The configured inference backends returned no output",
             "type": "server_error", "code": "inference_unavailable",
         }})
-    if persist_response:
+    if persist_response and "could not be verified against the fetched sources" not in _ans:
         try:
             _store_knowledge(query=last_user_text, answer=_ans,
                              session_id=session_id, tool_history=[])
@@ -1294,36 +1534,84 @@ async def _formulate_compute_snippet(user_text: str) -> str:
         log.debug("compute-snippet formulation failed (-> none): %s", e)
         return ""
 
-async def _formulate_web_query(user_text: str, local_grounding: str) -> str:
+_REFUSAL_QUERY_RE = re.compile(
+    r"\b(?:i(?:\s+am|['’]?m)\s+an?\s+ai|as\s+an\s+ai|"
+    r"(?:do\s+not|don['’]?t)\s+(?:have\s+(?:real[- ]time|access|personal)|know)|"
+    r"without\s+real[- ]time\s+(?:access|data|weather|info(?:rmation)?)|"
+    r"(?:cannot|can['’]?t)\s+(?:access|provide|determine|see|check|know|answer|fetch|retrieve|view|read|inspect|verify)|"
+    r"sorry[, ]+i\s+(?:cannot|can['’]?t|do\s+not|don['’]?t|am\s+unable)|"
+    r"unable\s+to|here\s+is\s+(?:a|an)\s+overview)\b",
+    re.I,
+)
+
+def _sanitize_formulated_web_query(q: str, user_text: str, *, skip_location: bool = False) -> str:
+    cleaned = re.sub(r"(?s)<think>.*?</think>", "", str(q or "")).strip().strip('"').strip("'").strip()
+    if not cleaned or cleaned.upper() in ("NONE", "N/A", "NULL"):
+        return ""
+    is_refusal = bool(_REFUSAL_QUERY_RE.search(cleaned))
+    is_prose = len(cleaned) > 120 or ("." in cleaned and len(cleaned.split()) > 12)
+    if not is_refusal and not is_prose:
+        return cleaned[:200]
+    src_for_tokens = user_text or ""
+    if skip_location:
+        try:
+            from mios_config import _toml_section
+            phrases = (_toml_section("routing") or {}).get("location_sensitive_phrases") or []
+            for p in sorted((str(x).strip() for x in phrases if str(x).strip()), key=len, reverse=True):
+                src_for_tokens = re.sub(
+                    r"(?<![a-z0-9])" + re.escape(p) + r"(?![a-z0-9])",
+                    " ",
+                    src_for_tokens,
+                    flags=re.I,
+                )
+        except Exception:
+            pass
+    try:
+        from mios_web_research import _anchor_tokens
+        toks = _anchor_tokens(src_for_tokens)
+    except Exception:
+        toks = {t.lower() for t in re.findall(r"[a-zA-Z0-9]{3,}", src_for_tokens)}
+    ordered = [
+        t for t in re.findall(r"[a-zA-Z0-9]+", src_for_tokens.lower())
+        if t in toks or (len(t) >= 5 and t.endswith("s") and t[:-1] in toks)
+    ]
+    deduped = list(dict.fromkeys(ordered))
+    return " ".join(deduped[:8])
+
+async def _formulate_web_query(user_text: str, local_grounding: str, *, skip_location: bool = False) -> str:
     """For a HYBRID local+web turn, rewrite a vague SELF-referential question ("the
     theoretical specs of MY GPU") into a CONCRETE web query naming the components the
     local tools just IDENTIFIED -- so web_search finds the actual GPU/CPU spec pages,
     not dictionary definitions of "theoretical". Model-formulated (no templates);
-    degrade-open to the raw user text on any error/empty (search still runs)."""
+    degrade-open to sanitized keywords on any error/empty."""
     if not (user_text or "").strip():
         return user_text
     _has_local = bool((local_grounding or "").strip())
-    if not _has_local and not NATIVE_LOOP_QUERY_REFORMULATE:
+    if not _has_local and not NATIVE_LOOP_QUERY_REFORMULATE and not skip_location:
         return user_text
     _date = _current_date_str()
+    _loc_rule = (
+        " User location is UNAVAILABLE: do NOT include weather or local-location searches; "
+        "extract ONLY non-location external web facets, or output NONE if only weather/local was asked."
+        if skip_location else ""
+    )
     if _has_local:
-        sys = ("Write ONE concise web-search query (the query text ONLY -- no quotes, no "
-               "preamble) that finds the EXTERNAL facts needed to answer the user's "
-               "question about THIS machine. The machine's REAL components are in the "
-               "context. Name the SPECIFIC make/model (the exact GPU and/or CPU) plus the "
-               "property asked about. Never write 'this system' or 'my' -- use the "
-               "concrete component names from the context.")
+        sys = ("Write ONE concise web-search query (2-10 keywords ONLY -- no quotes, no "
+               "preamble, NEVER write conversational sentences or 'I'm an AI...') that finds "
+               "the EXTERNAL facts needed to answer the user's question about THIS machine. "
+               "Ignore local PC/hardware/personal-context clauses unless naming specific "
+               "components from the context. Never write 'this system' or 'my'." + _loc_rule)
         msg = ("User question: " + user_text[:500]
                + "\n\nThis machine's components (from local tools):\n"
                + local_grounding[:1500])
     else:
-        sys = ("Rewrite the user's request into ONE concise web-search query (the query "
-               "text ONLY -- no quotes, no preamble) containing just the SALIENT ENTITIES "
-               "and TOPIC. Drop conversational and imperative framing and bare quantity "
-               "words. If the request asks for current / recent / latest / this-week "
-               "information, append the recency anchor '" + _date + "' (the current date) "
-               "so results are present-dated, not training-era. Never invent specifics; "
-               "just produce the clean query.")
+        sys = ("Rewrite the user's request into ONE concise web-search query (2-10 keywords ONLY "
+               "-- no quotes, no preamble, NEVER write conversational sentences, apologies, or "
+               "'I'm an AI...') containing just the SALIENT ENTITIES and TOPIC. Drop conversational "
+               "and imperative framing and bare quantity words. If the request asks for current / "
+               "recent / latest / this-week information, append the recency anchor '" + _date + "' "
+               "(the current date) so results are present-dated, not training-era. If there is no "
+               "external web facet, output NONE." + _loc_rule)
         msg = (user_text or "")[:500]
     payload = {
         "model": ROUTER_MODEL,
@@ -1341,15 +1629,14 @@ async def _formulate_web_query(user_text: str, local_grounding: str) -> str:
             r = await s.post(f"{endpoint}/chat/completions", json=payload,
                              headers=_inference_headers(endpoint))
         if r.status_code != 200:
-            return user_text
+            return _sanitize_formulated_web_query("", user_text, skip_location=skip_location) if skip_location else user_text
         q = ((r.json().get("choices") or [{}])[0].get("message", {})
              .get("content") or "").strip()
-        import re
-        q = re.sub(r'(?s)<think>.*?</think>', '', q).strip().strip('"').strip()
-        return q[:200] if q else user_text
+        sanitized = _sanitize_formulated_web_query(q, user_text, skip_location=skip_location)
+        return sanitized if (sanitized or q.strip().upper() in ("NONE", "N/A", "NULL")) else ("" if skip_location else user_text)
     except Exception as e:  # noqa: BLE001 -- degrade-open (-> raw query)
         log.debug("web-query formulation failed (-> raw query): %s", e)
-        return user_text
+        return _sanitize_formulated_web_query("", user_text, skip_location=skip_location) if skip_location else user_text
 
 async def _format_local_state(question: str, grounding: str,
                               persona_system: str = "") -> Optional[str]:
