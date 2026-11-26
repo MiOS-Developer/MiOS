@@ -1168,8 +1168,13 @@ pub fn apply(artifact: &Path, root: &Path, saved: &Value, transaction: &Path) ->
     if fresh["ready"] != true || fresh != *saved {
         return Err("plan blocked or stale; inventory and review again".into());
     }
-    if artifact == root || root != Path::new("/") && artifact.starts_with(&root) {
-        return Err("artifact must be outside fixture root".into());
+    // On a live root ("/") the artifact is always inside the root; it must
+    // then sit under a preserved prefix that apply never writes.
+    if let Ok(inside) = artifact.strip_prefix(&root) {
+        let inside = inside.to_str().ok_or("artifact path")?;
+        if inside.is_empty() || !preserved(inside) || inside.split('/').next() == Some(".git") {
+            return Err("artifact must be outside the root or under a preserved prefix".into());
+        }
     }
     let mut bytes = 16 * 1024 * 1024 + 3 * fs::metadata(artifact.join("source.bundle"))?.len();
     bytes += serde_json::to_vec(saved)?.len() as u64 * 3
