@@ -79,7 +79,7 @@ hl.window_rule({["name"] = "mios-modal-dialogs", ["match"] = {["modal"] = true},
 hl.window_rule({["name"] = "mios-file-portals", ["match"] = {["class"] = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$"}, ["float"] = true, ["center"] = true})
 hl.window_rule({["name"] = "mios-looking-glass", ["match"] = {["class"] = "^(looking-glass-client)$"}, ["float"] = true, ["center"] = true})
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")
-hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+hl.env("QT_QPA_PLATFORMTHEME", "qt5ct")
 hl.env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
 hl.env("XDG_SESSION_TYPE", "wayland")
