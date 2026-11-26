@@ -1,64 +1,152 @@
 #!/usr/bin/env bash
-# AI-hint: bash Initialize the deployed root `/` as a git working tree of the local AI-related: /usr/lib/mios/paths.sh, /usr/libexec/mios/git-root-init.sh...
+# AI-hint: Activate the verified local image Git seed without checkout/reset, then add a nonconflicting Forge remote while preserving all existing history and working files.
+# AI-related: usr/share/mios/source/revision.json, usr/share/mios/source/git-seed, forge-firstboot.sh
 # AI-doc: usr/share/doc/mios/manual/mios.md
-
 set -euo pipefail
+CRED=/usr/libexec/mios/mios-credential
+_get() { "$CRED" get "$1"; }
+root="$(_get services.forge.root_path)"
+store="$(_get paths.var_root_git_dir)"
+source_dir="$(_get services.forge.source_seed_dir)"
+remote="$(_get services.forge.root_remote)"
+user="$(_get services.forge.admin_user)"
+[[ -n "$user" ]] || user="$("$CRED" identity username --operator)"
+repo="$(_get services.forge.initial_repo)"
+host="$(_get network.loopback)"
+port="$(_get ports.forge_http)"
+python3 - "$root" "$store" "$source_dir" "$remote" "$user" "$repo" "$host" "$port" <<'PYROOT'
+import ctypes, errno, hashlib, ipaddress, json, os, pathlib, re, shutil, stat, subprocess, sys, tempfile
+root, store, source, remote, user, repo, host, port = sys.argv[1:]
+root, store, source = map(pathlib.Path, (root, store, source))
 
-source /usr/lib/mios/paths.sh 2>/dev/null || true
-: "${MIOS_VAR_DIR:=/var/lib/mios}"
+def refuse(message):
+    raise RuntimeError(message)
 
-_log() {
-    logger -t mios-git-root-init "$*" 2>/dev/null || true
-    echo "[git-root-init] $*" >&2
-}
+def trusted_dir(path, ancestor=False):
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0,os.geteuid()) or (st.st_mode & 0o022 and not (ancestor and st.st_uid==0 and st.st_mode & stat.S_ISVTX)):
+        refuse("source/store directory is not protected")
 
-if [[ -d /.git ]]; then
-    _log "/.git already present; nothing to do"
-    exit 0
-fi
+def trusted_ancestors(path):
+    for parent in reversed(path.parents):trusted_dir(parent,ancestor=True)
+    trusted_dir(path)
 
-MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-mios}"
-if [[ -r /etc/mios/install.env ]]; then
-    _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
-    set +u; set -a; source /etc/mios/install.env 2>/dev/null || true; set +a
-    [ "$_mios_had_u" = 1 ] && set -u
-fi
-MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-mios}"
+def read_file(path, maximum=None):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(descriptor)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            refuse("image source file is not protected and regular")
+        if maximum is not None and st.st_size > maximum:refuse("image source metadata exceeds its limit")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:return stream.read() if maximum is None else stream.read(maximum+1)
+    finally:os.close(descriptor)
 
-FORGE_URL="${MIOS_URLS_FORGE:-http://localhost:3000}"
-REPO_URL="${FORGE_URL}/${MIOS_IDENTITY_USERNAME}/mios.git"
+def digest_file(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(descriptor)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid() or st.st_mode & 0o022:refuse("unsafe Git pack")
+        digest=hashlib.sha256()
+        with os.fdopen(descriptor,"rb",closefd=False) as stream:
+            for chunk in iter(lambda:stream.read(1024*1024),b""):digest.update(chunk)
+        return digest.hexdigest()
+    finally:os.close(descriptor)
 
-_log "waiting for Forgejo at ${FORGE_URL} ..."
-for _ in $(seq 1 60); do
-    if curl -fsS --max-time 2 -o /dev/null "${FORGE_URL}/api/v1/version" 2>/dev/null; then
-        _log "Forgejo reachable"
-        break
-    fi
-    sleep 2
-done
-if ! curl -fsS --max-time 2 -o /dev/null "${FORGE_URL}/api/v1/version" 2>/dev/null; then
-    _log "Forgejo never came up; skipping git-root-init"
-    exit 0
-fi
+env = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+env.update(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT="0")
+def git(*args, gitdir=None, required=True):
+    command=["git","-c","safe.directory="+str(root)]
+    command += ["--git-dir="+str(gitdir),"--work-tree="+str(root)] if gitdir else ["-C",str(root)]
+    result=subprocess.run(command+list(args),env=env,capture_output=True,text=True,timeout=180)
+    if required and result.returncode:refuse("Git metadata validation or configuration failed")
+    return result
 
-if ! curl -fsS --max-time 2 -o /dev/null "${REPO_URL}/info/refs?service=git-upload-pack" 2>/dev/null; then
-    _log "${REPO_URL} not yet present; create it on Forgejo first, then re-run"
-    exit 0
-fi
-
-_log "git init / + remote add origin ${REPO_URL}"
-git -C / init -b main
-git -C / config core.fileMode false   # prevent perm-noise on read-only composefs
-git -C / config core.autocrlf false
-git -C / config user.email "${MIOS_IDENTITY_USERNAME}@$(hostname).local"
-git -C / config user.name "${MIOS_IDENTITY_USERNAME}"
-git -C / remote add origin "${REPO_URL}"
-
-_log "fetching origin main ..."
-if git -C / fetch --depth=1 origin main 2>&1 | logger -t mios-git-root-init; then
-    git -C / reset --soft FETCH_HEAD
-    _log "/.git initialized; HEAD = $(git -C / rev-parse HEAD)"
-else
-    _log "fetch failed; /.git left unset"
-    exit 1
-fi
+staging = None
+try:
+    if any(not p.is_absolute() for p in (root,store,source)) or root.is_symlink() or not root.is_dir():refuse("root/source/store paths must be absolute directories")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*",remote):refuse("invalid Forge remote name")
+    address=ipaddress.ip_address(host)
+    if not address.is_loopback or not port.isdigit() or not 0<int(port)<65536:refuse("invalid Forge loopback endpoint")
+    if not user or not repo or any(c in repo for c in "/\\") or any(ord(c)<32 for c in user+repo):refuse("invalid Forge repository identity")
+    import urllib.parse
+    url="http://"+("["+host+"]" if address.version==6 else host)+":"+port+"/"+urllib.parse.quote(user,safe="")+"/"+urllib.parse.quote(repo,safe="")+".git"
+    trusted_ancestors(root)
+    entry=root/".git"
+    exists=os.path.lexists(entry)
+    marker=("gitdir: "+str(store)+"\n").encode()
+    owned_marker=False
+    receipt=None
+    # Existing ordinary repositories never depend on a newer image's seed.
+    if not exists or (entry.is_file() and not entry.is_symlink() and entry.stat().st_size == len(marker) and entry.read_bytes() == marker):
+        trusted_ancestors(source)
+        receipt=json.loads(read_file(source/"revision.json",16*1024*1024))
+        provenance=receipt.get("root_git") or {}
+        owned_marker=(receipt.get("schema")==1 and provenance.get("gitfile_installed") is True and provenance.get("metadata_path")==str(store) and provenance.get("gitfile_sha256")==hashlib.sha256(marker).hexdigest())
+        if not owned_marker:refuse("root Git pointer lacks matching image provenance")
+    if owned_marker and not exists and os.path.lexists(store):refuse("existing persistent store has no deployed image pointer; preserved")
+    if owned_marker and not os.path.lexists(store):
+        seed=source/"git-seed";trusted_dir(seed)
+        commit,tree=receipt.get("commit"),receipt.get("tree")
+        if not all(isinstance(x,str) and re.fullmatch(r"[0-9a-f]{40}",x) for x in (commit,tree)):refuse("invalid source revision receipt")
+        packs=receipt.get("pack_sha256")
+        if not isinstance(packs,dict) or len(packs)!=2:refuse("invalid source pack receipt")
+        names=set(packs)
+        if len({n.rsplit(".",1)[0] for n in names})!=1 or {n.rsplit(".",1)[-1] for n in names}!={"idx","pack"} or any(not re.fullmatch(r"pack-[0-9a-f]{40}\.(pack|idx)",n) for n in names):refuse("invalid source pack names")
+        expected={"HEAD","refs/heads/main","shallow",*("objects/pack/"+name for name in names)}
+        found=set()
+        expected_dirs={"refs","refs/heads","objects","objects/pack"}
+        for directory,dirs,files in os.walk(seed,followlinks=False):
+            trusted_dir(pathlib.Path(directory))
+            for name in dirs:
+                child=pathlib.Path(directory)/name
+                if child.is_symlink() or child.relative_to(seed).as_posix() not in expected_dirs:refuse("source seed contains an unexpected or linked directory")
+            for name in files:found.add((pathlib.Path(directory)/name).relative_to(seed).as_posix())
+        if found!=expected:refuse("source seed contains unexpected metadata")
+        if read_file(seed/"HEAD",128)!=b"ref: refs/heads/main\n" or read_file(seed/"refs/heads/main",128)!=(commit+"\n").encode() or read_file(seed/"shallow",128)!=(commit+"\n").encode():refuse("source seed references do not match its receipt")
+        for name,want in packs.items():
+            if not isinstance(want,str) or not re.fullmatch(r"[0-9a-f]{64}",want) or digest_file(seed/"objects/pack"/name)!=want:refuse("source pack digest mismatch")
+        if git("rev-parse","HEAD^{tree}",gitdir=seed).stdout.strip()!=tree:refuse("source tree differs from receipt")
+        git("fsck","--full","--strict","--no-reflogs",gitdir=seed)
+        # Create only the configured metadata parent, validating every component.
+        current=pathlib.Path("/")
+        for part in store.parent.parts[1:]:
+            current=current/part
+            if not current.exists():current.mkdir(mode=0o755)
+            trusted_dir(current,ancestor=True)
+        staging=pathlib.Path(tempfile.mkdtemp(prefix=".mios-root-git-",dir=store.parent))
+        for relative in sorted(expected):
+            target=staging/relative;target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(seed/relative,target);target.chmod(0o644)
+        git("config","core.repositoryformatversion","0",gitdir=staging)
+        git("config","core.bare","false",gitdir=staging)
+        git("config","core.worktree",str(root),gitdir=staging)
+        git("read-tree","HEAD",gitdir=staging)  # index only; never checkout/reset working files
+        staging.chmod(0o755)
+        libc=ctypes.CDLL(None,use_errno=True)
+        rename=getattr(libc,"renameat2",None)
+        if rename is None:refuse("atomic no-replace metadata publication is unavailable")
+        rename.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+        if rename(-100,os.fsencode(staging),-100,os.fsencode(store),1)!=0:
+            refuse("root Git metadata appeared concurrently; existing store preserved")
+        staging=None
+        print("[git-root-init] activated exact local image source "+commit)
+    if not exists:
+        # A mutable root may need the same pointer that the immutable image ships.
+        descriptor=os.open(entry,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
+        with os.fdopen(descriptor,"wb") as stream:stream.write(marker)
+    if pathlib.Path(git("rev-parse","--show-toplevel").stdout.strip()).resolve()!=root.resolve():refuse("existing Git worktree is not the deployed root")
+    git("rev-parse","--verify","HEAD^{commit}")
+    current=git("config","--get-all","remote."+remote+".url",required=False)
+    if current.returncode not in (0,1):refuse("existing remote could not be inspected")
+    if current.returncode==0:
+        if current.stdout.splitlines()!=[url]:refuse("configured Forge remote conflicts with existing configuration; preserved")
+    push=git("config","--get-all","remote."+remote+".pushurl",required=False)
+    if push.returncode not in (0,1) or (push.returncode==0 and push.stdout.splitlines()!=[url]):refuse("configured Forge push destination conflicts; preserved")
+    if current.returncode==1:git("remote","add",remote,url)
+    print("[git-root-init] verified root history and Forge remote; working files and origin preserved")
+except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
+    print("[git-root-init] FAILED: "+str(exc),file=sys.stderr)
+    sys.exit(1)
+finally:
+    if staging is not None and staging.parent==store.parent and staging.name.startswith(".mios-root-git-") and not staging.is_symlink():shutil.rmtree(staging)
+PYROOT

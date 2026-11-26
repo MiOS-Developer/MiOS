@@ -1799,6 +1799,27 @@ with open(os.environ["FAKE_CALLS"], "a") as fh:
     fh.write(json.dumps({{"argv": [os.path.basename(sys.argv[0])] + sys.argv[1:], "stdin": stdin}}) + "\\n")
 if "generate-access-token" in sys.argv:
     print("fixture-token-0001")
+if os.path.basename(sys.argv[0]) == "podman" and os.environ.get("FAKE_FORGE_API"):
+    import urllib.request
+    def api(action):
+        body=json.dumps({{"action":action,"stdin":stdin,"argv":sys.argv[1:]}}).encode()
+        request=urllib.request.Request(os.environ["FAKE_FORGE_API"]+"/__fixture_cli",data=body,headers={{"Content-Type":"application/json"}})
+        return json.load(urllib.request.urlopen(request,timeout=10))
+    if "--help" in sys.argv:
+        state=api("help")
+        if state.get("supported"):print("--password-stdin")
+    elif "stat" in sys.argv:
+        print(api("storage")["storage"])
+    elif "list" in sys.argv:
+        state=api("list")
+        if state.get("fail"):sys.exit(125)
+        print("ID Username Email IsActive IsAdmin")
+        if state.get("exists"):print(str(state["id"])+" "+state["user"]+" fixture@example.invalid true true")
+    elif "create" in sys.argv or "change-password" in sys.argv:
+        state=api("create" if "create" in sys.argv else "change-password")
+        if state.get("fail"):
+            print("fixture rejected password: "+stdin,file=sys.stderr)
+            sys.exit(1)
 if "try-restart" in sys.argv and "--no-block" not in sys.argv:
     time.sleep(2)       # a synchronous restart of a unit ordered After= the oneshot blocks
 if "try-restart" in sys.argv and os.environ.get("FAKE_RESTART_FAIL"):
@@ -1905,12 +1926,23 @@ class _FakeForgejo(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/landed":
             return self._reply(200)
+        if self.path == "/__fixture_cli":
+            action=body.get("action")
+            if action == "help":return self._reply(200,{"supported":st.get("stdin_supported",True)})
+            if action == "storage":return self._reply(200,{"storage":st.get("storage","1:1001")})
+            if action == "list":return self._reply(200,{"fail":st.get("list_fail",False),"exists":st.get("exists",False),"id":st.get("id",1001),"user":st["user"]})
+            lines=body.get("stdin","").splitlines()
+            st["cli_attempts"]=st.get("cli_attempts",0)+1
+            if st.get("cli_fail") or len(lines)!=2 or lines[0]!=lines[1] or not lines[0] or (action=="create" and st.get("exists")):
+                return self._reply(200,{"fail":True})
+            st["password"]=lines[0];st["exists"]=True;st["id"]=st.get("id",1001);st["patches"]+=1
+            return self._reply(200,{"fail":False})
         kind, who, pw = self._auth()
-        basic_ok = kind == "basic" and who == st["user"] and pw == st["password"]
+        basic_ok = st.get("exists",False) and kind == "basic" and who == st["user"] and pw == st["password"]
         if self.path == "/api/v1/version":
             return self._reply(200, {"version": "fixture"})
         if self.path == "/api/v1/user":
-            return self._reply(200 if basic_ok else 401)
+            return self._reply(200,{"id":st.get("id",1001),"login":st["user"],"is_admin":st.get("is_admin",True)}) if basic_ok else self._reply(401)
         if self.command == "PATCH" and self.path == f"/api/v1/admin/users/{st['user']}":
             if kind == "token" and who == "fixture-token-0001":
                 if st.get("patch_code", 200) != 200:
@@ -1927,8 +1959,15 @@ class _FakeForgejo(http.server.BaseHTTPRequestHandler):
             tid = self.path.rsplit("/", 1)[1]
             st["tokens"] = [t for t in st["tokens"] if str(t["id"]) != tid]
             return self._reply(204)
+        if self.path.startswith("/api/v1/repos/"):
+            if not basic_ok:return self._reply(401)
+            if not st.get("repo"):return self._reply(404)
+            return self._reply(200,{"name":st.get("repo_name","mios"),"owner":{"login":st.get("repo_owner",st["user"])},"permissions":{"push":st.get("repo_push",True)},"archived":st.get("repo_archived",False)})
         if self.command == "POST" and self.path == "/api/v1/user/repos":
-            return self._reply(201 if basic_ok else 401)
+            if not basic_ok:return self._reply(401)
+            if st.get("repo_create_code",201)!=201:return self._reply(st["repo_create_code"])
+            st["repo"]=True;st["repo_body"]=body
+            return self._reply(201)
         return self._reply(404)
 
     do_GET = do_PATCH = do_DELETE = do_POST = _handle
@@ -1967,7 +2006,7 @@ class TestApply(unittest.TestCase):
         for sub in ("inbox", "root-repo", "libexec"):
             os.mkdir(os.path.join(self.d, sub))
         self.calls = os.path.join(self.d, "calls.jsonl")
-        _FakeForgejo.state = {"user": OP_USER, "password": "fixture-old-pass", "patches": 0, "requests": [],
+        _FakeForgejo.state = {"user": OP_USER, "password": "fixture-old-pass", "exists": False, "patches": 0, "requests": [],
                               "tokens": [{"id": 7, "name": "mios-credential-apply-111"}, {"id": 8, "name": "laptop"}]}
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeForgejo)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -1983,6 +2022,7 @@ class TestApply(unittest.TestCase):
         return f'''[identity]
 username = "{OP_USER}"
 default_password = "{V_DEFAULT}"
+email = "fixture@example.invalid"
 {OPTIER}[paths]
 etc_dir = "{d}"
 var_dir = "{d}/var"
@@ -2004,6 +2044,9 @@ ttyd_powershell = "mios-ttyd-powershell.service"
 [services.forge]
 ready_timeout_s = 5
 initial_repo = "mios"
+initial_branch = "main"
+initial_repo_private = true
+database_path = "/data/forgejo.db"
 home = "/data/gitea"
 app_ini = "/data/gitea/conf/app.ini"
 [security.credential_apply]
@@ -2034,6 +2077,7 @@ enabled = false
                           "FAKE_LIB": LIB, "FAKE_CLI": CRED_CLI, "FAKE_CREDSTORE": os.path.join(self.d, "credstore"),
                           "FAKE_ROOT_REPO": os.path.join(self.d, "root-repo"),
                           "FAKE_SHADOW": os.path.join(self.d, "shadow"),
+                          "FAKE_FORGE_API": f"http://127.0.0.1:{self.srv.server_port}",
                           "PYTHONPATH": {True: self.stub, False: "", "none": self.nokdf}[argon2]})
         env.update(extra or {})
         if popen:
@@ -2054,7 +2098,7 @@ enabled = false
     def _assert_private(self, r, secret=OP_PASS):
         for c in self._recorded():
             self.assertNotIn(secret, " ".join(c["argv"]), "secret on argv")
-            if c["argv"][0] != "chpasswd":
+            if c["argv"][0] != "chpasswd" and "--password-stdin" not in c["argv"]:
                 self.assertNotIn(secret, c["stdin"], "secret on a tool's stdin")
         self.assertNotIn(secret, r.stdout + r.stderr, "secret in the reconciler's output")
         for q in _FakeForgejo.state["requests"]:
@@ -2074,12 +2118,12 @@ enabled = false
         # Positive control: ordinary direct HTTP still reaches the endpoint.
         self.assertEqual(mc._http("GET", base + "/api/v1/version")[0], 200)
 
-    def test_positive_forge_patch_sweep_then_noop_then_verify_repairs(self):
+    def test_positive_forge_stdin_bootstrap_then_owned_rotation(self):
         r = self._apply("forge")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("forge: changed", r.stderr)
         self.assertEqual(_FakeForgejo.state["password"], OP_PASS)
-        self.assertEqual(self._mints(), 1)
+        self.assertEqual(self._mints(), 0)
         self.assertEqual([t["name"] for t in _FakeForgejo.state["tokens"]], ["laptop"],
                          "a leftover mios-credential-apply-* token survived, or another token was revoked")
         self._assert_private(r)
@@ -2087,23 +2131,93 @@ enabled = false
         r = self._apply("forge")
         self.assertIn("forge: unchanged", r.stderr)
         self.assertEqual(len(self._recorded()), n, "an unchanged credential re-ran the forge CLI")
-        _FakeForgejo.state["password"] = "fixture-recreated-db"        # the forge DB was recreated
+        _FakeForgejo.state["password"] = "fixture-external-change"      # same verified account/database
         r = self._apply("--verify", "forge")
         self.assertIn("forge: changed", r.stderr)
         self.assertEqual((_FakeForgejo.state["password"], _FakeForgejo.state["patches"]), (OP_PASS, 2))
         self._assert_private(r)
 
-    def test_negative_forge_failure_backs_off_instead_of_minting_again(self):
-        _FakeForgejo.state["patch_code"] = 422                         # e.g. below MIN_PASSWORD_LENGTH
+    def test_negative_forge_stdin_failure_backs_off_without_minting(self):
+        _FakeForgejo.state["cli_fail"] = True                         # e.g. below MIN_PASSWORD_LENGTH
         r = self._apply("forge")
-        self.assertIn("forge: failed (admin PATCH returned HTTP 422", r.stderr)
+        self.assertIn("forge: failed (Forgejo create failed", r.stderr)
         r = self._apply("forge")
         self.assertIn("retried after", r.stderr)
-        self.assertEqual(self._mints(), 1, "a failed value minted another admin token on the next run")
-        _FakeForgejo.state["patch_code"] = 200
+        self.assertEqual(self._mints(), 0, "a failed value minted an admin token")
+        self.assertEqual(_FakeForgejo.state["cli_attempts"],1)
+        _FakeForgejo.state["cli_fail"] = False
         r = self._apply("forge", password="fixture-changed-in-mios-html")   # a new value: no backoff
         self.assertIn("forge: changed", r.stderr)
         self.assertIn("revoked", r.stderr)
+
+    def test_forge_unknown_existing_account_is_never_adopted(self):
+        _FakeForgejo.state["exists"]=True
+        r=self._apply("--bootstrap","forge")
+        self.assertEqual(r.returncode,1,r.stderr)
+        self.assertIn("existing account preserved",r.stderr)
+        self.assertEqual(_FakeForgejo.state["password"],"fixture-old-pass")
+        self.assertEqual(_FakeForgejo.state.get("cli_attempts",0),0)
+        self.assertEqual(self._mints(),0)
+        self._assert_private(r)
+
+    def test_forge_account_and_database_identity_changes_refuse_rotation(self):
+        r=self._apply("forge");self.assertEqual(r.returncode,0,r.stderr)
+        for key,value in (("id",2002),("storage","1:2002")):
+            with self.subTest(key=key):
+                previous=_FakeForgejo.state.get(key)
+                _FakeForgejo.state[key]=value
+                r=self._apply("forge",password="fixture-rotation-"+key)
+                self.assertEqual(r.returncode,1,r.stderr)
+                self.assertIn("provenance",r.stderr)
+                self.assertEqual(_FakeForgejo.state["password"],OP_PASS)
+                if previous is None:_FakeForgejo.state.pop(key,None)
+                else:_FakeForgejo.state[key]=previous
+
+    def test_forge_untrusted_receipt_cannot_authorize_a_rotation(self):
+        r=self._apply("forge");self.assertEqual(r.returncode,0,r.stderr)
+        path=os.path.join(self.d,"var","ledger","forge-account.json")
+        with open(path) as stream:receipt=json.load(stream)
+        receipt["proof"]="fixture-forged-proof"
+        with open(path,"w") as stream:json.dump(receipt,stream)
+        r=self._apply("forge",password="fixture-new-operator")
+        self.assertEqual(r.returncode,1,r.stderr);self.assertIn("provenance",r.stderr)
+        self.assertEqual(_FakeForgejo.state["password"],OP_PASS)
+
+    def test_forge_missing_stdin_support_and_inventory_failure_are_nonmutating(self):
+        for setting in ("stdin_supported","list_fail"):
+            with self.subTest(setting=setting):
+                _FakeForgejo.state[setting]=setting=="list_fail"
+                r=self._apply("forge",password="fixture-new-"+setting)
+                self.assertEqual(r.returncode,1,r.stderr)
+                self.assertFalse(_FakeForgejo.state["exists"])
+                self.assertEqual(_FakeForgejo.state.get("cli_attempts",0),0)
+                _FakeForgejo.state.pop(setting,None)
+
+    def test_forge_repository_errors_prevent_success_record(self):
+        _FakeForgejo.state["repo_create_code"]=500
+        r=self._apply("--bootstrap","forge")
+        self.assertEqual(r.returncode,1,r.stderr)
+        self.assertIn("repository creation failed",r.stderr)
+        with open(os.path.join(self.d,"var","ledger","state.json")) as stream:state=json.load(stream)
+        self.assertNotIn("forge",state)
+        self.assertEqual(self._mints(),0)
+
+    def test_forge_existing_repository_owner_and_push_access_are_verified(self):
+        _FakeForgejo.state.update(exists=True,password=OP_PASS,repo=True,repo_owner="someone-else")
+        r=self._apply("--bootstrap","forge")
+        self.assertEqual(r.returncode,1,r.stderr)
+        self.assertIn("repository verification failed",r.stderr)
+        self.assertNotIn("repo_body",_FakeForgejo.state)
+        self.assertEqual(_FakeForgejo.state.get("cli_attempts",0),0)
+
+    def test_forge_already_authenticated_account_gets_no_cli_password_change(self):
+        _FakeForgejo.state.update(exists=True,password=OP_PASS,repo=True)
+        r=self._apply("--bootstrap","forge")
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertIn("existing content preserved",r.stderr)
+        self.assertEqual(_FakeForgejo.state.get("cli_attempts",0),0)
+        self.assertNotIn("repo_body",_FakeForgejo.state)
+        self.assertEqual(self._mints(),0)
 
     def test_negative_forge_refuses_random(self):
         r = self._apply("forge", password="__random__")
@@ -2468,8 +2582,8 @@ enabled = false
         with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
             return fh.read()
 
-    def test_forge_keeps_its_generated_password_until_the_operator_sets_one(self):
-        r = self._apply("--bootstrap", "forge", password=None)       # a fresh host, no operator credential
+    def test_forge_defers_absent_account_until_operator_sets_a_credential(self):
+        r = self._apply("forge", password=None)       # ordinary reconciliation defers without an operator credential
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("forge: skipped (no operator-set credential: the Forgejo admin keeps its own password)", r.stderr)
         self.assertEqual(_FakeForgejo.state["password"], "fixture-old-pass", "Forgejo moved to the vendor default")
@@ -2478,7 +2592,7 @@ enabled = false
         r = self._apply("forge")                           # the operator sets one: the timer's plain run
         self.assertIn("forge: changed", r.stderr)
         self.assertEqual(_FakeForgejo.state["password"], OP_PASS)
-        self.assertIn("forge: initial repo mios: created", r.stderr, "the first value did not bootstrap the repo")
+        self.assertIn("forge: initial repository created and verified", r.stderr, "the first value did not bootstrap the repo")
 
     def test_installer_records_the_typed_password_as_the_operator_credential(self):
         # D0: the installer records the typed password in the operator's tier; forge follows it.
@@ -3118,8 +3232,11 @@ class TestInstallEnvCarriesNoCredential(unittest.TestCase):
         with open(os.path.join(ROOT, "usr", "libexec", "mios", "forge-firstboot.sh"), encoding="utf-8") as fh:
             s = fh.read()
         self.assertIn('"$CRED" apply --wait --bootstrap forge', s)
-        self.assertIn("--random-password >/dev/null 2>&1", s)
-        for bad in ("/etc/mios/install.env", "source ", "MIOS_IDENTITY_DEFAULT_PASSWORD", "--password ", "admin_password",
+        self.assertNotIn("--random-password", s)
+        self.assertNotIn("generate-access-token", s)
+        self.assertNotIn("git -C /", s)
+        self.assertNotRegex(s,r"(?m)^\s*(?:source|\.)\s")
+        for bad in ("/etc/mios/install.env", "MIOS_IDENTITY_DEFAULT_PASSWORD", "--password ", "admin_password",
                     "curl -sS -u", "openssl rand", "admin-password"):
             self.assertNotIn(bad, s, f"forge-firstboot.sh carries {bad!r}")
 

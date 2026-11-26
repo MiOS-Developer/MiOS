@@ -846,14 +846,148 @@ def _forge_sweep(base: str, user: str, secret: str) -> int:
     return n
 
 
-def _apply_forge(data, user, secret, ctx):
-    """Require an operator-set credential that already authenticates to Forgejo.
-    Automatic password adoption is disabled: a rejected admin PATCH can strand a
-    CLI-minted token, whose cleanup requires a working password. The first accepted
-    login also creates [services.forge].initial_repo."""
+def _forge_cli(data, args: list[str], *, secret: str | None = None):
+    """The local admin CLI, with secret input confined to its inherited stdin."""
+    import re
+    unit = _s(_sect(data, "units").get("forge"))
+    home = _s(_sect(data, "services.forge").get("home"))
+    ini = _s(_sect(data, "services.forge").get("app_ini"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.service", unit) or not all(os.path.isabs(x) for x in (home, ini)):
+        raise CredentialError("MiOS SSOT: Forgejo container/config identity is invalid")
+    command = ["podman", "exec"] + (["--interactive"] if secret is not None else [])
+    command += ["-e", "HOME=" + home, "--", unit[:-8], "forgejo", "--config", ini, *args]
+    return _run(command, stdin=None if secret is None else secret + "\n" + secret + "\n", timeout=60)
+
+
+def _forge_cli_account_id(data, user: str) -> int | None:
+    result = _forge_cli(data, ["admin", "user", "list"])
+    if result.returncode:
+        raise CredentialError("Forgejo account inventory failed; no account was changed")
+    rows = result.stdout.splitlines()
+    if not any(row.split()[:2] == ["ID", "Username"] for row in rows):
+        raise CredentialError("Forgejo account inventory format was not recognized")
+    found = []
+    for row in rows:
+        fields = row.split()
+        if len(fields) >= 2 and fields[1].casefold() == user.casefold():
+            if not fields[0].isdigit() or int(fields[0]) <= 0:
+                raise CredentialError("Forgejo account identity was not recognized")
+            found.append(int(fields[0]))
+    if len(found) > 1:
+        raise CredentialError("Forgejo account identity was ambiguous")
+    return found[0] if found else None
+
+
+def _forge_storage_id(data) -> str:
+    """A recreated persistent database invalidates prior account ownership."""
+    import re
+    unit = _s(_sect(data, "units").get("forge"))
+    path = _s(_sect(data, "services.forge").get("database_path"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.service", unit) or not os.path.isabs(path):
+        raise CredentialError("MiOS SSOT: Forgejo database identity is incomplete")
+    result = _run(["podman", "exec", "--", unit[:-8], "stat", "-Lc", "%d:%i", path], timeout=30)
+    identity = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r"[0-9]+:[1-9][0-9]*", identity):
+        raise CredentialError("Forgejo persistent database identity could not be verified")
+    return identity
+
+
+def _forge_receipt(data, ctx, base: str, user: str, account_id: int | None = None) -> dict | None:
+    """Remember a verified account ID, never a password or token.
+
+    Password rotation requires this protected, authenticated provenance. A new
+    database or an unrelated account with the same name cannot be adopted.
+    """
+    import json as _json
+    import hmac
+    ledger = ctx["ledger"]
+    storage = _forge_storage_id(data)
+    fd = os.open(ledger.dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise CredentialError("Forgejo account provenance directory is not private")
+        if account_id is None:
+            raw = _read_at(fd, "forge-account.json", "Forgejo account provenance", max_bytes=16384)
+            if not raw:
+                return None
+            try:
+                value = _json.loads(raw)
+                identity = int(value["id"])
+                expected = ledger.fingerprint("forge-account", base + "\0" + user + "\0" + storage, str(identity))
+                valid = (identity > 0 and value["base"] == base and value["user"] == user and value.get("storage") == storage
+                         and hmac.compare_digest(str(value["proof"]), expected))
+            except (ValueError, TypeError, KeyError):
+                valid = False
+            if not valid:
+                raise CredentialError("Forgejo account provenance does not match this configured account")
+            return value
+        value = {"base": base, "user": user, "id": account_id, "storage": storage,
+                 "proof": ledger.fingerprint("forge-account", base + "\0" + user + "\0" + storage, str(account_id))}
+        _write_at(fd, "forge-account.json", _json.dumps(value, sort_keys=True) + "\n", 0o600)
+        return value
+    finally:
+        os.close(fd)
+
+
+def _forge_write_password(data, user: str, secret: str, *, create: bool) -> None:
+    action = "create" if create else "change-password"
+    probe = _forge_cli(data, ["admin", "user", action, "--help"])
+    if probe.returncode or "--password-stdin" not in probe.stdout:
+        raise CredentialError("Forgejo image lacks verified stdin-password support; no account was changed")
+    args = ["admin", "user", action, "--username", user, "--password-stdin", "--must-change-password=false"]
+    if create:
+        email = _s(_sect(data, "identity").get("email")).strip()
+        if not email or any(ord(c) < 32 for c in email):
+            raise CredentialError("MiOS SSOT: [identity].email is required for Forgejo bootstrap")
+        args += ["--email", email, "--admin"]
+    result = _forge_cli(data, args, secret=secret)
+    if result.returncode:
+        # Upstream diagnostics may echo rejected input. Never forward them.
+        raise CredentialError(f"Forgejo {action} failed (exit {result.returncode}); check password policy and container logs")
+
+
+def _forge_initial_repo(data, base: str, user: str, secret: str, ctx) -> bool:
+    import urllib.parse
+    forge = _sect(data, "services.forge")
+    repo = _s(forge.get("initial_repo")).strip()
+    branch = _s(forge.get("initial_branch")).strip()
+    private = forge.get("initial_repo_private")
+    if not repo or any(c in repo for c in "/\\") or not branch or not isinstance(private, bool):
+        raise CredentialError("MiOS SSOT: Forgejo initial repository/branch/privacy is incomplete")
+    url = f"{base}/api/v1/repos/{urllib.parse.quote(user, safe='')}/{urllib.parse.quote(repo, safe='')}"
+    status, value = _http("GET", url, basic=(user, secret))
+    created = False
+    if status == 404:
+        status, _ = _http("POST", f"{base}/api/v1/user/repos", basic=(user, secret),
+                          body={"name": repo, "description": "MiOS deployed root (reviewed source history).",
+                                "private": private, "auto_init": False, "default_branch": branch})
+        if status not in (201, 409):
+            raise CredentialError(f"Forgejo initial repository creation failed (HTTP {status})")
+        created = status == 201
+        status, value = _http("GET", url, basic=(user, secret))
+    if (status != 200 or not isinstance(value, dict)
+            or str(value.get("name", "")).casefold() != repo.casefold()
+            or str((value.get("owner") or {}).get("login", "")).casefold() != user.casefold()
+            or (value.get("permissions") or {}).get("push") is not True
+            or value.get("archived") is True):
+        raise CredentialError(f"Forgejo initial repository verification failed (HTTP {status})")
+    ctx["notes"].append("forge: initial repository " + ("created and verified" if created else "verified; existing content preserved"))
+    return created
+
+
+def _reconcile_forge(data, user, secret, ctx):
+    """Bootstrap absent accounts directly from operator SSOT through stdin.
+
+    Existing accounts must authenticate or match a previously verified private
+    receipt before rotation. No CLI access token, unknown-password adoption,
+    direct database write, or source publication is part of reconciliation.
+    """
     import time as _time
     if not ctx["operator_set"]:
         ctx["no_record"] = True
+        if ctx.get("explicit_bootstrap"):
+            return "failed (Forgejo bootstrap requires an operator-set credential)"
         return "skipped (no operator-set credential: the Forgejo admin keeps its own password)"
     if ctx["fp_same"] and not ctx["verify"] and not ctx["bootstrap"]:
         return "unchanged"
@@ -867,24 +1001,41 @@ def _apply_forge(data, user, secret, ctx):
         _time.sleep(2)
     if status != 200:
         ctx["no_record"] = True
-        return "skipped (forge not reachable)"
-    status, _ = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
-    if status != 200:
-        # Keep no_record false so failures use the normal durable retry backoff.
-        detail = f"HTTP {status}" if status else "connection unavailable"
-        return (f"failed (Forgejo credential authentication returned {detail}; check the configured "
-                "login and Forgejo password policy; automatic password adoption is disabled)")
+        return "failed (forge not reachable for bootstrap)" if ctx.get("explicit_bootstrap") else "skipped (forge not reachable)"
+    status, identity = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
+    changed = False
+    if status == 401:
+        current_id = _forge_cli_account_id(data, user)
+        if current_id is None:
+            if not ctx["bootstrap"]:
+                return "failed (Forgejo account missing; explicit bootstrap is required)"
+            _forge_write_password(data, user, secret, create=True)
+        else:
+            receipt = _forge_receipt(data, ctx, base, user)
+            if not receipt or receipt["id"] != current_id:
+                return "failed (Forgejo credential rejected and account provenance is absent or changed; existing account preserved)"
+            _forge_write_password(data, user, secret, create=False)
+        changed = True
+        status, identity = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
+    if (status != 200 or not isinstance(identity, dict) or type(identity.get("id")) is not int
+            or identity["id"] <= 0 or str(identity.get("login", "")).casefold() != user.casefold()
+            or identity.get("is_admin") is not True):
+        return f"failed (Forgejo configured admin verification failed; HTTP {status})"
+    _forge_receipt(data, ctx, base, user, identity["id"])
     swept = _forge_sweep(base, user, secret)
     if swept:
         ctx["notes"].append(f"forge: revoked {swept} {TOKEN_PREFIX}* token(s)")
     if ctx["bootstrap"]:
-        repo = _s(forge.get("initial_repo")).strip()
-        if repo:
-            st, _ = _http("POST", f"{base}/api/v1/user/repos", basic=(user, secret),
-                          body={"name": repo, "description": "MiOS deployed root (live working tree of /).",
-                                "private": False, "auto_init": False, "default_branch": "main"})
-            ctx["notes"].append(f"forge: initial repo {repo}: " + {201: "created", 409: "exists"}.get(st, f"HTTP {st}"))
-    return "unchanged"
+        changed = _forge_initial_repo(data, base, user, secret, ctx) or changed
+    return "changed" if changed else "unchanged"
+
+
+def _apply_forge(data, user, secret, ctx):
+    try:
+        return _reconcile_forge(data, user, secret, ctx)
+    except CredentialError as exc:
+        # Keep ordinary surface failure bookkeeping/backoff for bootstrap errors.
+        return f"failed ({exc})"
 
 
 _ARGON2 = {"t": 3, "m": 65536, "p": 4, "salt": 16, "len": 32}   # argon2-cffi's RFC 9106 low-memory profile
@@ -1901,6 +2052,7 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                 continue
             ctx = {"check": check, "verify": verify, "wait": wait,
                    "bootstrap": surface == "forge" and (bootstrap or not ledger.has(surface)),
+                   "explicit_bootstrap": surface == "forge" and bootstrap,
                    "fp_same": ledger.same(surface, fp), "restarted": [], "notes": [], "no_record": False,
                    "restart": restart, "collides": collides,
                    "operator_set": _operator_set(got["tier"], taken),

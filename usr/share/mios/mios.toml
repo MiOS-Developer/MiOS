@@ -11367,7 +11367,7 @@ placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FED
 [versions]
 fedora                   = "45"   # the base image's Fedora release; 05-repos.sh refuses a build where they differ
 k3s                      = "latest"
-forgejo                  = "17.0.1"
+forgejo                  = "latest"
 ceph                     = "latest"
 
 # ----------------------------------------------------------------------------
@@ -11380,7 +11380,7 @@ sys                = "localhost/mios-sys:latest"
 cuda               = "ghcr.io/mostlygeek/llama-swap:cuda"
 k3s                = "docker.io/rancher/k3s:${MIOS_VERSIONS_K3S}"
 ceph               = "quay.io/ceph/ceph:${MIOS_VERSIONS_CEPH}"
-forge              = "codeberg.org/forgejo/forgejo:${MIOS_VERSIONS_FORGEJO}"
+forge              = "${MIOS_SERVICES_FORGE_IMAGE}"
 searxng            = "docker.io/searxng/searxng:latest"
 hermes             = "docker.io/nousresearch/hermes-agent:latest"
 open_webui         = "ghcr.io/open-webui/open-webui:main"
@@ -11442,6 +11442,23 @@ initial_repo    = "mios"       # forge-firstboot creates <admin>/<initial_repo> 
 home            = "/data/gitea"                # the forgejo CLI's HOME inside the container
 app_ini         = "/data/gitea/conf/app.ini"   # the config the forgejo CLI reads (podman exec)
 git_timeout_s   = 3600         # [git.timeout] MIGRATE and MIRROR: large pull mirrors (FORGEJO__git_0X2E_timeout__*)
+
+# The bake resolves latest stable source/image tags once and pins their public digests.
+base_image = "codeberg.org/forgejo/forgejo:latest"
+image = "localhost/mios-forge:latest"
+source_url = "https://codeberg.org/forgejo/forgejo.git"
+builder_image = "docker.io/library/golang:alpine"
+build_jobs = 1
+build_memory = "2g"
+go_memory_limit = "1400MiB"
+database_path = "/data/forgejo.db"
+initial_branch = "main"
+initial_repo_private = true
+# Empty uses the shared webtools pod's loopback endpoint.
+runner_instance_url = ""
+root_path = "/"
+root_remote = "forge"
+source_seed_dir = "/usr/share/mios/source"
 
 [services.open_webui]
 user = "mios-open-webui"
@@ -11628,6 +11645,7 @@ admin_password_bcrypt = ""
 # install env, or first-boot sentinels live.
 # ----------------------------------------------------------------------------
 [paths]
+var_root_git_dir = "${MIOS_VAR_DIR}/root-git"
 blade_env           = "/run/mios/blade.env"
 ai_dir              = "/usr/share/mios/ai"
 ai_models_dir       = "/srv/ai/models"
@@ -11931,7 +11949,7 @@ core = [
   "localhost/mios-crawl4ai-slim:latest",
   "localhost/mios-firecrawl:v1.0.0",
   "code.forgejo.org/forgejo/runner:latest",
-  "codeberg.org/forgejo/forgejo:17.0.1",
+  "localhost/mios-forge:latest",
   "docker.io/adguard/adguardhome:latest",
   "docker.io/headscale/headscale:latest",
   "docker.io/guacamole/guacamole:latest",
@@ -11970,7 +11988,7 @@ firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro"]
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper", "sunshine", "mios-node"]
+sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -15813,7 +15831,7 @@ Environment = [
 EnvironmentFile = "/etc/mios/install.env"
 Exec = "forgejo web"
 Group = "1000"
-Image = "${MIOS_FORGE_IMAGE:-codeberg.org/forgejo/forgejo:17.0.1}"
+Image = "${MIOS_SERVICES_FORGE_IMAGE}"
 Label = [
   "org.opencontainers.image.title=mios-forge",
   "org.opencontainers.image.url=http://localhost:${MIOS_PORTS_FORGE_HTTP:-8400}/",
