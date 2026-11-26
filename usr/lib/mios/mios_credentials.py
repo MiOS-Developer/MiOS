@@ -33,7 +33,9 @@ MIOS_TTYD_AUTH_PASS, else a secret generated once), delivered by root through th
 
 from __future__ import annotations
 
+import configparser
 import os
+import stat
 import shutil
 import subprocess
 import sys
@@ -1041,6 +1043,61 @@ def _apply_owui(data, user, secret, ctx):
 
 
 SHADOW_FILE = "/etc/shadow"
+WSL_CONF_FILE = "/etc/wsl.conf"
+
+
+def _is_wsl() -> bool:
+    try:
+        with open("/proc/sys/kernel/osrelease", encoding="ascii") as fh:
+            return "microsoft" in fh.read().lower()
+    except OSError:
+        return False
+
+
+def _wsl_default_user(wsl_conf: str | None = None, *, getpw=None):
+    """Only the protected WSL default interactive account aliases the operator.
+
+    A user-writable file, link, system account or non-WSL host grants nothing.
+    """
+    import pwd
+    if not _is_wsl():
+        return None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(wsl_conf or WSL_CONF_FILE, flags)
+        try:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != 0
+                    or st.st_mode & 0o022 or st.st_size > 65536):
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                raw = fh.read(65537)
+            if len(raw) > 65536:
+                return None
+        finally:
+            os.close(fd)
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(raw.decode("utf-8"))
+        name = cp.get("user", "default", fallback="").strip()
+        if not name or any(c.isspace() or ord(c) < 32 or c in ":/\\" for c in name):
+            return None
+        pw = (getpw or pwd.getpwnam)(name)
+    except (OSError, UnicodeError, configparser.Error, ValueError, KeyError):
+        return None
+    if (pw.pw_uid < 1000 or not os.path.isabs(pw.pw_dir)
+            or os.path.basename(pw.pw_shell) in ("false", "nologin") or not pw.pw_shell):
+        return None
+    return name, pw.pw_dir, int(pw.pw_uid), int(pw.pw_gid)
+
+
+def _shadow_targets(user: str) -> list[str]:
+    import pwd
+    try:
+        pwd.getpwnam(user)
+    except KeyError:
+        return [user]
+    account = _wsl_default_user()
+    return [user] + ([account[0]] if account and account[0] != user else [])
 
 
 def _shadow_accepts(user: str, secret: str) -> bool:
@@ -1068,13 +1125,18 @@ def _shadow_accepts(user: str, secret: str) -> bool:
 
 
 def _apply_shadow(data, user, secret, ctx):
-    """The Linux login (Cockpit, sudo, xrdp) of [identity].username follows the operator's
-    credential -- only one the operator set: a vendor/host default never rotates it. A
-    login that already accepts the credential is left as it is ('unchanged')."""
+    """Project an operator-set credential to the SSOT login and protected WSL default.
+
+    Vendor/host defaults never rotate either account. A login that already accepts
+    the operator credential is left unchanged.
+    """
     if not ctx["operator_set"]:
         ctx["no_record"] = True
         return "skipped (no operator-set credential: the image's login is kept)"
-    if ctx["fp_same"] or _shadow_accepts(user, secret):
+    if ctx["fp_same"]:
+        return "unchanged"
+    need = [name for name in _shadow_targets(user) if not _shadow_accepts(name, secret)]
+    if not need:
         return "unchanged"
     if ctx["check"]:
         return "drift"
@@ -1082,8 +1144,11 @@ def _apply_shadow(data, user, secret, ctx):
     h = (res.stdout or "").strip()
     if res.returncode != 0 or not h.startswith("$6$"):
         return "failed (openssl passwd -6)"
-    res = _run(["chpasswd", "-e"], stdin=f"{user}:{h}\n")
-    return "changed" if res.returncode == 0 else f"failed (chpasswd exit {res.returncode})"
+    for target in need:
+        res = _run(["chpasswd", "-e"], stdin=f"{target}:{h}\n")
+        if res.returncode != 0:
+            return f"failed (chpasswd exit {res.returncode})"
+    return "changed"
 
 
 SSH_KEYS_KEY = "auth.existing_ssh_key"
@@ -1153,51 +1218,110 @@ def _as_account(uid: int, gid: int, fn) -> int:
     return os.waitstatus_to_exitcode(status)
 
 
-def _apply_ssh_keys(data: dict, taken, *, check: bool = False, account=None) -> str:
-    """The SSOT login's ~/.ssh/authorized_keys carries exactly the operator tier's keys in one
-    managed block; lines outside it are the login's own and stay. Removing a key from mios.html
-    removes it here (revocation). `account` = (home, uid, gid), else vendor/host
-    [identity].username's. Logs never carry key material."""
-    keys = _ssh_keys(data, taken)
-    if account is None:
-        import pwd  # noqa: PLC0415
-
-        import mios_toml  # noqa: PLC0415
+def _apply_ssh_account(home: str, uid: int, gid: int, keys: list, *, check=False) -> int:
+    """Repair only .ssh metadata; never change a home or follow its links."""
+    path = os.path.join(home, ".ssh", "authorized_keys")
+    if not keys and not os.path.lexists(os.path.join(home, ".ssh")):
+        return _SSH_UNCHANGED
+    fds, repairs = [], []
+    try:
+        hfd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fds.append(hfd)
+        hst = os.fstat(hfd)
+        if hst.st_uid != uid or hst.st_mode & 0o022:
+            raise CredentialError("refusing SSH projection: account home owner/mode needs administrator repair")
         try:
-            username, home, uid = mios_toml.operator_account(data)
-        except mios_toml.LayerError as exc:
-            raise CredentialError(f"MiOS SSOT: {exc}") from None
-        account = (home, uid, pwd.getpwnam(username).pw_gid)
-    home, uid, gid = account
-    ssh_dir = os.path.join(home, ".ssh")
-    path = os.path.join(ssh_dir, "authorized_keys")
-
-    def reconcile() -> int:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                current = fh.read()
+            dfd = os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
         except FileNotFoundError:
+            dfd = -1
+        if dfd >= 0:
+            fds.append(dfd)
+            st = os.fstat(dfd)
+            if st.st_uid not in (0, uid):
+                raise CredentialError("refusing SSH directory owned by another account")
+            if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o700):
+                repairs.append((dfd, 0o700))
+            try:
+                fd = os.open("authorized_keys", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            except FileNotFoundError:
+                fd = -1
+            if fd >= 0:
+                fds.append(fd)
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid not in (0, uid):
+                    raise CredentialError("refusing SSH keys: not a regular singly linked account file")
+                if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600):
+                    repairs.append((fd, 0o600))
+            current = _read_at(dfd, "authorized_keys", path, max_bytes=4 * 1024 * 1024) or ""
+        else:
             current = ""
         merged = _ssh_merged(current, keys)
         if merged is None:
             return _SSH_UNTERMINATED
-        if merged == current:
-            return _SSH_UNCHANGED
         if check:
-            return _SSH_DRIFT
-        os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
-        tmp = path + ".mios-credential.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(merged)
-        os.replace(tmp, path)
-        return _SSH_CHANGED
+            return _SSH_DRIFT if repairs or merged != current else _SSH_UNCHANGED
+        for fd, mode in repairs:
+            st = os.fstat(fd)
+            if (st.st_uid, st.st_gid) != (uid, gid):
+                os.fchown(fd, uid, gid)
+            os.fchmod(fd, mode)
+    except (OSError, CredentialError):
+        return 99
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+    def reconcile() -> int:
+        # Privilege drop remains mandatory even after metadata repair. A concurrent
+        # user rename cannot redirect a root read/write into an unrelated path.
+        dfd = _dir_chain(home, (".ssh",), create=bool(merged))
+        try:
+            current = _read_at(dfd, "authorized_keys", path, max_bytes=4 * 1024 * 1024) or ""
+            updated = _ssh_merged(current, keys)
+            if updated is None:
+                return _SSH_UNTERMINATED
+            if updated == current:
+                return _SSH_UNCHANGED
+            _write_at(dfd, "authorized_keys", updated, 0o600)
+            return _SSH_CHANGED
+        finally:
+            if dfd >= 0:
+                os.close(dfd)
 
     code = _as_account(uid, gid, reconcile)
+    return _SSH_CHANGED if code == _SSH_UNCHANGED and repairs else code
+
+
+def _apply_ssh_keys(data: dict, taken, *, check: bool = False, account=None) -> str:
+    """Project operator keys to the SSOT login and protected WSL default login.
+
+    Each account retains its unmanaged keys. Metadata repair never changes homes,
+    authorizes vendor keys, follows links, or writes key content with root privileges.
+    """
+    keys = _ssh_keys(data, taken)
+    if account is None:
+        import pwd
+        import mios_toml
+        try:
+            username, home, uid = mios_toml.operator_account(data)
+        except mios_toml.LayerError as exc:
+            raise CredentialError(f"MiOS SSOT: {exc}") from None
+        accounts = [(home, uid, pwd.getpwnam(username).pw_gid)]
+        wsl = _wsl_default_user()
+        if wsl and wsl[0] != username and (wsl[1], wsl[2]) != (home, uid):
+            accounts.append((wsl[1], wsl[2], wsl[3]))
+    else:
+        accounts = [account]
     states = {_SSH_UNCHANGED: "unchanged", _SSH_CHANGED: "changed", _SSH_DRIFT: "drift",
               _SSH_UNTERMINATED: "failed (authorized_keys has a managed block with no end marker; "
                                  "fix it by hand, nothing was changed)"}
-    return states.get(code, f"failed (writing authorized_keys as the login exited {code})")
+    codes = []
+    for acc in accounts:
+        code = _apply_ssh_account(*acc, keys, check=check)
+        if code not in (_SSH_UNCHANGED, _SSH_CHANGED, _SSH_DRIFT):
+            return states.get(code, "failed (SSH account path, ownership or write was refused)")
+        codes.append(code)
+    return "drift" if _SSH_DRIFT in codes else "changed" if _SSH_CHANGED in codes else "unchanged"
 
 
 def _ssh_ca_key(data: dict) -> str:
@@ -1768,7 +1892,8 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                         except CredentialError:
                             pass
                 collides = bool(got["value"]) and got["value"] in shared
-            fp = ledger.fingerprint(surface, user, got["value"])
+            fp_user = ",".join(_shadow_targets(user)) if surface == "shadow" else user
+            fp = ledger.fingerprint(surface, fp_user, got["value"])
             due = ledger.backoff_until(surface, fp)
             if due > now and not check:
                 log(f"{surface}: failed (this value failed before; retried after {int(due - now)} s)")

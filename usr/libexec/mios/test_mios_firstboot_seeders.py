@@ -273,5 +273,58 @@ class TestFirstbootSeedersTwoSided(unittest.TestCase):
         self.assertIn("ai-firstboot wrote its done-sentinel although database seeding was skipped", errs)
 
 
+
+class TestScopedStartupMigrations(unittest.TestCase):
+    def run_migration(self, home):
+        text = _read(os.path.join(_HERE,"mios-agents-firstboot.sh"))
+        body = text.split("repair_code_server_last_opened() {",1)[1].split("# The same layered-loader",1)[0]
+        return subprocess.run(["bash","-c","repair_code_server_last_opened() {"+body+'\nAGENTS_HOME="$1"; log() { :; }; repair_code_server_last_opened',"fixture",home],capture_output=True,text=True,timeout=10)
+
+    def prepare_home(self, root):
+        home=os.path.join(root,"home");state=os.path.join(home,".local/share/code-server")
+        os.makedirs(state,mode=0o700)
+        path=os.path.join(state,"coder.json")
+        _write(path,'{"query":{"folder":"/home/coder","other":"preserved"},"extra":7}')
+        os.chmod(path,0o640)
+        if os.geteuid()==0:
+            for directory,dirs,files in os.walk(home):
+                os.chown(directory,65534,65534)
+                for name in files:os.chown(os.path.join(directory,name),65534,65534)
+        return home,path
+
+    def test_stale_folder_migration_is_idempotent_and_preserves_user_state(self):
+        import json,stat
+        with tempfile.TemporaryDirectory(prefix="mios-folder-migration-") as root:
+            home,path=self.prepare_home(root)
+            result=self.run_migration(home);self.assertEqual(result.returncode,0,result.stderr)
+            value=json.loads(_read(path));self.assertEqual(value,{"query":{"folder":"/mnt/mios-root","other":"preserved"},"extra":7})
+            before=os.stat(path);self.assertEqual(stat.S_IMODE(before.st_mode),0o640)
+            self.assertEqual(before.st_uid,os.stat(home).st_uid)
+            self.assertEqual(self.run_migration(home).returncode,0)
+            self.assertEqual(os.stat(path).st_mtime_ns,before.st_mtime_ns)
+
+    def test_symlinked_file_or_parent_and_hardlinks_are_refused(self):
+        for kind in ("file","parent","hardlink"):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory(prefix="mios-folder-negative-") as root:
+                home,path=self.prepare_home(root)
+                outside=os.path.join(root,"outside");_write(outside,"untouched")
+                if kind=="file":os.unlink(path);os.symlink(outside,path)
+                elif kind=="parent":
+                    shutil.rmtree(os.path.join(home,".local"));os.symlink(root,os.path.join(home,".local"))
+                else:os.link(path,outside+".linked")
+                before=_read(outside)
+                self.assertNotEqual(self.run_migration(home).returncode,0)
+                self.assertEqual(_read(outside),before)
+
+    def test_wsl_marker_never_follows_a_link_or_truncates_existing_data(self):
+        text=_read(os.path.join(_HERE,"wsl-early"));body=text.split("_mark_wsl() {",1)[1].split("\nif [[ ! -f /proc/",1)[0]
+        with tempfile.TemporaryDirectory(prefix="mios-wsl-marker-") as root:
+            marker=os.path.join(root,"marker");target=os.path.join(root,"target")
+            def run():return subprocess.run(["bash","-c","_mark_wsl() {"+body+'\n_mark_wsl "$1"',"fixture",marker],capture_output=True,text=True)
+            self.assertEqual(run().returncode,0);_write(marker,"keep")
+            self.assertEqual(run().returncode,0);self.assertEqual(_read(marker),"keep")
+            os.unlink(marker);_write(target,"untouched");os.symlink(target,marker)
+            self.assertNotEqual(run().returncode,0);self.assertEqual(_read(target),"untouched")
+
 if __name__ == "__main__":
     unittest.main()
