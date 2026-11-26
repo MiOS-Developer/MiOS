@@ -411,6 +411,17 @@ fn import_reviewed_keys(repositories: &Path, workspace: &Path) -> Result<Vec<Str
     Ok(imported)
 }
 
+/// True only when `rpmkeys --checksig --verbose` reports a verified OpenPGP
+/// signature. RPM 4 prints "Header V4 RSA/SHA256 Signature, key ID ...: OK";
+/// RPM 6 prints "Header OpenPGP V4 RSA/SHA256 signature, key fingerprint:
+/// ...: OK". Digest-only lines never count as a signature.
+pub fn signature_verified(output: &str) -> bool {
+    output.lines().any(|line| {
+        let line = line.trim_end();
+        let lower = line.to_ascii_lowercase();
+        lower.contains(" signature") && !lower.contains(" digest") && line.ends_with(": OK")
+    })
+}
 fn verify_rpm_signature(root: &Path, package: &Path) -> Result<()> {
     let signature = m::run(&[
         "rpmkeys".into(),
@@ -421,10 +432,7 @@ fn verify_rpm_signature(root: &Path, package: &Path) -> Result<()> {
         package.display().to_string(),
     ])?;
     // rpmkeys can return success for an unsigned RPM whose digests are valid.
-    if !signature
-        .lines()
-        .any(|line| line.contains("Signature") && line.trim_end().ends_with(": OK"))
-    {
+    if !signature_verified(&signature) {
         return Err("RPM is unsigned or lacks a verified signature".into());
     }
     Ok(())
@@ -572,6 +580,17 @@ pub fn prepare(plan: &Value) -> Result<Value> {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+    #[test]
+    fn signature_output_of_rpm4_and_rpm6_is_recognised() {
+        let rpm6 = "/w/p.rpm:\n    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 36f612dcf27f7d1a48a835e4dbfcf71c6d9f90a6: OK\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n";
+        let rpm4 = "/w/p.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 6d9f90a6: OK\n    Header SHA256 digest: OK\n    V4 RSA/SHA256 Signature, key ID 6d9f90a6: OK\n    MD5 digest: OK\n";
+        let digests = "/w/p.rpm:\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n";
+        let nokey = "/w/p.rpm:\n    Header OpenPGP V4 RSA/SHA256 signature, key ID dbfcf71c6d9f90a6: NOKEY\n    Header SHA256 digest: OK\n";
+        assert!(signature_verified(rpm6));
+        assert!(signature_verified(rpm4));
+        assert!(!signature_verified(digests));
+        assert!(!signature_verified(nokey));
+    }
     #[test]
     fn unsigned_rpm_digest_success_is_not_signature_success() {
         let temp = tempfile::tempdir().expect("fixture");
