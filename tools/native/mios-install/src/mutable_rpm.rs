@@ -438,6 +438,42 @@ fn verify_rpm_signature(root: &Path, package: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every incoming package of a stored transaction must name a downloaded RPM
+/// inside the private workspace, so none can bypass signature verification.
+pub fn stored_package_paths(
+    stored: &Value,
+    transaction: &Path,
+    workspace: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for item in stored["rpms"].as_array().into_iter().flatten() {
+        let incoming = matches!(
+            item["action"].as_str(),
+            Some("Install" | "Upgrade" | "Downgrade" | "Reinstall")
+        );
+        let Some(path) = item["package_path"].as_str() else {
+            if incoming {
+                return Err(format!(
+                    "incoming package has no downloaded RPM path: {}",
+                    item["nevra"]
+                )
+                .into());
+            }
+            continue;
+        };
+        let p = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            transaction.parent().ok_or("transaction parent")?.join(path)
+        };
+        let p = p.canonicalize()?;
+        if !p.starts_with(workspace) || p.extension().is_none_or(|s| s != "rpm") {
+            return Err("stored package path escapes workspace".into());
+        }
+        paths.push(p);
+    }
+    Ok(paths)
+}
 pub fn prepare(plan: &Value) -> Result<Value> {
     if plan["schema"] != 1
         || plan["kind"] != "mios-private-rpm-preparation"
@@ -507,6 +543,24 @@ pub fn prepare(plan: &Value) -> Result<Value> {
             workspace.join("repos").join(m::relative(name)?),
         )?;
     }
+    // The inputs were hashed before copying; bind the private copies too so a
+    // change between the check and the copy cannot enter the workspace.
+    if tree_hash(&workspace.join("repos"))? != plan["repos_sha256"]
+        || m::sha(&workspace.join("installroot/usr/lib/sysimage/rpm/rpmdb.sqlite"))?
+            != m::s(plan, "snapshot_db_sha256")?
+    {
+        return Err("copied RPM preparation inputs differ from the reviewed plan".into());
+    }
+    for (name, digest) in m::object(&plan["dnf_state"])? {
+        if !digest.is_null() {
+            let copy = workspace
+                .join("installroot/usr/lib/sysimage/libdnf5")
+                .join(m::relative(name)?);
+            if digest.as_str() != Some(m::sha(&copy)?.as_str()) {
+                return Err("copied DNF state differs from the reviewed plan".into());
+            }
+        }
+    }
     fs::write(
         workspace.join("dnf.conf"),
         "[main]\ngpgcheck=True\nlocalpkg_gpgcheck=True\nsslverify=True\nplugins=False\n",
@@ -552,25 +606,14 @@ pub fn prepare(plan: &Value) -> Result<Value> {
     let stored = m::doc(&transaction)?;
     let checked = check_transaction(&stored, plan)?;
     let mut packages = BTreeMap::new();
-    for item in stored["rpms"].as_array().into_iter().flatten() {
-        if let Some(path) = item["package_path"].as_str() {
-            let p = if Path::new(path).is_absolute() {
-                PathBuf::from(path)
-            } else {
-                transaction.parent().ok_or("transaction parent")?.join(path)
-            };
-            let p = p.canonicalize()?;
-            if !p.starts_with(&workspace) || p.extension().is_none_or(|s| s != "rpm") {
-                return Err("stored package path escapes workspace".into());
-            }
-            // --store downloads but does not itself run the RPM signature test.
-            // Explicit signature verification uses the copied target trust DB.
-            verify_rpm_signature(&workspace.join("installroot"), &p)?;
-            packages.insert(
-                p.strip_prefix(&workspace)?.display().to_string(),
-                m::sha(&p)?,
-            );
-        }
+    for p in stored_package_paths(&stored, &transaction, &workspace)? {
+        // --store downloads but does not itself run the RPM signature test.
+        // Explicit signature verification uses the copied target trust DB.
+        verify_rpm_signature(&workspace.join("installroot"), &p)?;
+        packages.insert(
+            p.strip_prefix(&workspace)?.display().to_string(),
+            m::sha(&p)?,
+        );
     }
     let receipt = json!({"schema":1,"prepared":true,"target_writes":false,"activated":false,"plan_sha256":m::hash(plan)?,"transaction_path":transaction,"transaction_sha256":m::sha(&transaction)?,"packages_sha256":packages,"trusted_key_fingerprints":imported_keys,"verification":checked,"next_step":plan["activation"]});
     m::atomic_json(&workspace.join("receipt.json"), &receipt)?;
