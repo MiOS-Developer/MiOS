@@ -335,7 +335,11 @@ jobs:
         # shared runner IP's 60 requests/hour run out mid-build.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIOS_RPM_SIGNING_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
+          # The custom-RPM signing key reaches only trusted release refs, by allow-list:
+          # a push or dispatch on main or a v* tag. Any other event (pull_request,
+          # pull_request_target, workflow_run, ...) gets an empty secret and phase 65
+          # fails closed; there is no unsigned fallback.
+          MIOS_RPM_SIGNING_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           # Build arguments come from /etc/mios/install.env when a self-hosted
@@ -541,7 +545,11 @@ jobs:
         # shared runner IP's 60 requests/hour run out mid-build.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIOS_RPM_SIGNING_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
+          # The custom-RPM signing key reaches only trusted release refs, by allow-list:
+          # a push or dispatch on main or a v* tag. Any other event (pull_request,
+          # pull_request_target, workflow_run, ...) gets an empty secret and phase 65
+          # fails closed; there is no unsigned fallback.
+          MIOS_RPM_SIGNING_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
@@ -642,7 +650,11 @@ jobs:
         # shared runner IP's 60 requests/hour run out mid-build.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIOS_RPM_SIGNING_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
+          # The custom-RPM signing key reaches only trusted release refs, by allow-list:
+          # a push or dispatch on main or a v* tag. Any other event (pull_request,
+          # pull_request_target, workflow_run, ...) gets an empty secret and phase 65
+          # fails closed; there is no unsigned fallback.
+          MIOS_RPM_SIGNING_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_RPM_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
