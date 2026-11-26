@@ -336,6 +336,27 @@ mod desktop {
         )
     }
 
+    fn guest_terminal(config: &Value, binding: &Value) -> Result<(), String> {
+        let policy = mios_service_core::launcher::terminal_config(config, "", false)?;
+        let status = Command::new("wsl.exe")
+            .args([
+                "-d",
+                text(binding, "distro")?,
+                "-u",
+                text(binding, "linuxUser")?,
+                "--cd",
+                &policy[7],
+                "--",
+                "/usr/libexec/mios/mios-terminal",
+            ])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(format!("MiOS guest terminal failed: {status}"));
+        }
+        Ok(())
+    }
+
     fn refresh_tmux(
         executable: &str,
         socket: Option<&str>,
@@ -382,7 +403,7 @@ mod desktop {
         if args.first().is_some_and(|a| {
             matches!(
                 a.as_str(),
-                "--host-terminal" | "--stage-host-terminal" | "--dispatch"
+                "--host-terminal" | "--stage-host-terminal" | "--dispatch" | "--tmux"
             )
         }) {
             unsafe {
@@ -435,6 +456,16 @@ mod desktop {
             let stage_only = args[0] == "--stage-host-terminal";
             if !stage_only && std::env::var_os("MIOS_HOST_TMUX").is_some() {
                 return Ok(());
+            }
+            if !stage_only
+                && config["terminal"]["sessions"]["selector"]
+                    .as_bool()
+                    .ok_or("SSOT terminal.sessions.selector must be a boolean")?
+            {
+                // The shared terminal route owns login, mesh discovery and themed
+                // session attachment on every platform; no second Windows chooser.
+                configure_host_font(config)?;
+                return guest_terminal(config, &binding);
             }
             let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?;
             let directory = PathBuf::from(local).join("MiOS").join("terminal");
@@ -538,6 +569,13 @@ mod desktop {
             return Ok(());
         }
         if args.first().is_some_and(|a| a == "--tmux") {
+            if args.len() == 1
+                && config["terminal"]["sessions"]["selector"]
+                    .as_bool()
+                    .ok_or("SSOT terminal.sessions.selector must be a boolean")?
+            {
+                return guest_terminal(config, &binding);
+            }
             let policy = mios_service_core::launcher::terminal_config(config, "", false)?;
             if config["terminal"]["windows_tmux_backend"].as_str() != Some("wsl") {
                 return Err("Unsupported SSOT terminal.windows_tmux_backend".into());
@@ -816,7 +854,11 @@ fn main() {
             && !args.iter().any(|a| {
                 matches!(
                     a.as_str(),
-                    "--test-launch" | "--host-terminal" | "--stage-host-terminal" | "--dispatch"
+                    "--test-launch"
+                        | "--host-terminal"
+                        | "--stage-host-terminal"
+                        | "--dispatch"
+                        | "--tmux"
                 )
             })
         {

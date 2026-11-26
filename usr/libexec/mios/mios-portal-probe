@@ -183,7 +183,7 @@ class Instance:
             fh.write(f'user_pref("marionette.port", {port});\n')
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "MOZ_LOG", "MOZ_LOG_FILE")}
         env.update(MOZ_HEADLESS="1", MOZ_HEADLESS_WIDTH=str(self.width), MOZ_HEADLESS_HEIGHT=str(self.height),
-                   MOZ_DBUS_REMOTE="0", MOZ_CRASHREPORTER_DISABLE="1")
+                   MOZ_DBUS_REMOTE="0", MOZ_CRASHREPORTER_DISABLE="1", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS="1")
         if self.moz_log:
             # sync: unbuffered, so a lookup right before quit is on disk (a buffered log lost its tail).
             env.update(MOZ_LOG="sync,timestamp,nsHostResolver:5", MOZ_LOG_FILE=os.path.join(self.out, "moz-resolver.log"))
