@@ -149,6 +149,7 @@ pub fn plan(
     let snapshot = snapshot.canonicalize()?;
     let receipt = m::doc(&snapshot.join("inventory.json"))?;
     if receipt["packages"] != live["packages"]
+        || receipt["hardware_package_owners"] != live["hardware_package_owners"]
         || receipt["host_id"] != live["host_id"]
         || receipt["abi"] != live["abi"]
         || receipt["dnf_state"] != live["dnf_state"]
