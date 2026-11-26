@@ -98,7 +98,14 @@
       "pending": [
         "full image build",
         "live fleet installation and runtime checks"
-      ]
+      ],
+      "native_tests_passed": 95
+    },
+    "windows_ask": {
+      "suite_passed": 14,
+      "includes": "actual native six-tier resolver, stacked port expansion, gateway model routing, bad resolver/credential/endpoint failure controls",
+      "log": "/home/user/.cache/mios-fleet-core-handoff/windows-login-and-ask-tests.log",
+      "live_installation": "pending"
     }
   },
   "followup_changes": [

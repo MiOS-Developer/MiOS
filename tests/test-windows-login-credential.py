@@ -200,5 +200,135 @@ class TestWindowsLoginCredential(unittest.TestCase):
         self._assert_private_stdin(calls)
 
 
+
+class TestWindowsAskProjection(unittest.TestCase):
+    """Run the staged ask script against synthetic native/HTTP providers."""
+    def setUp(self):
+        if not PWSH or os.name != "posix":
+            self.skipTest("MiOS-DEV PowerShell required")
+        self.temp = tempfile.TemporaryDirectory(prefix="mios-ask-route-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        source = (ROOT / "build-mios.ps1").read_text()
+        body = source.split("    $askScript = @'\n", 1)[1].split("\n'@", 1)[0]
+        self.script = self.root / "mios-ask.ps1"
+        self.script.write_text(body)
+        self.provider = self.root / "mios-resolver.exe"
+        self.provider.write_text(
+            "#!/usr/bin/python3\nimport os,sys\nfrom pathlib import Path\n"
+            "assert sys.argv[1:] == ['--emit=json']\n"
+            "mode=os.environ.get('MIOS_ASK_TEST_MODE','')\n"
+            "if mode=='fail':\n print('fixture-private-key',file=sys.stderr)\n sys.exit(17)\n"
+            "print('invalid-json' if mode=='json' else Path(os.environ['MIOS_ASK_TEST_INPUT']).read_text())\n")
+        self.provider.chmod(0o700)
+        self.exports = {"MIOS_AI_ENDPOINT": "http://127.0.0.1:18700/v1",
+                        "MIOS_AI_AGENT_MODEL": "fixture-agent",
+                        "MIOS_AI_MODEL": "fixture-backend",
+                        "MIOS_AI_KEY": "fixture-private-key"}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        self.env.update({"MIOS_ASK_TEST_SCRIPT": str(self.script),
+                         "MIOS_ASK_TEST_INPUT": str(self.root / "resolved.json"),
+                         "MIOS_ASK_TEST_REQUEST": str(self.root / "request.json"),
+                         "MIOS_AI_MODEL": "inherited-backend-must-not-route"})
+
+    def run_ask(self):
+        (self.root / "resolved.json").write_text(json.dumps({"exports": self.exports}))
+        harness = r"""
+$ErrorActionPreference = 'Stop'
+function Invoke-RestMethod {
+    param($Method, $Uri, $Headers, $Body, $TimeoutSec, $ErrorAction)
+    @{ method=$Method; uri=$Uri; headers=$Headers; body=($Body | ConvertFrom-Json) } |
+        ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $env:MIOS_ASK_TEST_REQUEST
+    return @{choices=@(@{message=@{content='fixture-ok'}})}
+}
+try { & $env:MIOS_ASK_TEST_SCRIPT 'fixture question' }
+catch { Write-Output $_.Exception.Message; exit 3 }
+"""
+        result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", harness],
+                                env=self.env, capture_output=True, text=True, timeout=20)
+        request = self.root / "request.json"
+        return result, json.loads(request.read_text()) if request.exists() else None
+
+    def test_native_resolved_front_door_and_agent_model(self):
+        result, request = self.run_ask()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(request["uri"], "http://127.0.0.1:18700/v1/chat/completions")
+        self.assertEqual(request["body"]["model"], "fixture-agent")
+        self.assertEqual(request["headers"]["Authorization"], "Bearer fixture-private-key")
+        self.assertNotIn("fixture-private-key", result.stdout + result.stderr)
+
+    def test_explicit_gateway_settings_win_without_backend_model_fallback(self):
+        self.env.update(MIOS_AI_ENDPOINT="https://fixture.invalid:19700/v1/",
+                        MIOS_AI_GATEWAY_MODEL="fixture-chosen", MIOS_AI_KEY="fixture-explicit-key")
+        result, request = self.run_ask()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(request["uri"], "https://fixture.invalid:19700/v1/chat/completions")
+        self.assertEqual(request["body"]["model"], "fixture-chosen")
+        self.assertEqual(request["headers"]["Authorization"], "Bearer fixture-explicit-key")
+        self.assertNotIn("fixture-explicit-key", result.stdout + result.stderr)
+
+    def test_absent_gateway_model_fails_without_backend_substitution(self):
+        self.exports.pop("MIOS_AI_AGENT_MODEL")
+        result, request = self.run_ask()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(request)
+
+    def test_invalid_or_credential_bearing_endpoint_never_sends(self):
+        for endpoint in ("http://127.0.0.1:PLACEHOLDER/v1",
+                         "https://name:fixture-private-key@example.invalid/v1",
+                         "http://127.0.0.1/v1?key=fixture-private-key", "file:///v1"):
+            with self.subTest(endpoint_kind=endpoint.split(":", 1)[0]):
+                self.exports["MIOS_AI_ENDPOINT"] = endpoint
+                result, request = self.run_ask()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(request)
+                self.assertNotIn("fixture-private-key", result.stdout + result.stderr)
+
+    def test_bad_resolver_output_and_exit_are_private_failures(self):
+        for mode in ("fail", "json"):
+            with self.subTest(mode=mode):
+                self.env["MIOS_ASK_TEST_MODE"] = mode
+                result, request = self.run_ask()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(request)
+                self.assertNotIn("fixture-private-key", result.stdout + result.stderr)
+
+    def test_missing_resolver_refuses_even_when_raw_env_is_present(self):
+        self.provider.unlink()
+        result, request = self.run_ask()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(request)
+
+    def test_actual_native_layered_resolver_expands_front_door(self):
+        native = os.environ.get("MIOS_ASK_TEST_RESOLVER")
+        if not native:
+            self.skipTest("Set MIOS_ASK_TEST_RESOLVER for the built native resolver proof")
+        self.provider.unlink()
+        self.provider.symlink_to(Path(native).resolve(strict=True))
+        vendor = self.root / "vendor.toml"
+        vendor.write_text(
+            '[ai]\nendpoint="http://127.0.0.1:' + chr(36) + '{MIOS_PORTS_AGENT_PIPE}/v1"\n'
+            'agent_model="fixture-vendor"\nmodel="fixture-backend"\nkey="fixture-private-key"\n'
+            '[ports]\nstack_id=1\nagent_pipe=8700\n')
+        host = self.root / "host.toml"
+        host.write_text('[ai]\nagent_model="fixture-host"\n')
+        user = self.root / "user.toml"
+        user.write_text('[ai]\nagent_model="fixture-user"\n')
+        self.env["MIOS_TOML_ROOT"] = str(self.root)
+        for tier, path in (("VENDOR", vendor), ("HOST", host), ("USER", user)):
+            self.env["MIOS_" + tier + "_TOML"] = str(path)
+            self.env["MIOS_" + tier + "_TOML_D"] = str(self.root / (tier + ".absent"))
+        result, request = self.run_ask()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(request["uri"], "http://127.0.0.1:18700/v1/chat/completions")
+        self.assertEqual(request["body"]["model"], "fixture-user")
+        self.assertNotIn("fixture-private-key", result.stdout + result.stderr)
+
+    def test_unresolved_credential_never_sends(self):
+        self.exports["MIOS_AI_KEY"] = chr(36) + "{MIOS_PRIVATE_KEY}"
+        result, request = self.run_ask()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(request)
+
 if __name__ == "__main__":
     unittest.main()
