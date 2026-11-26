@@ -1282,3 +1282,9 @@ usr/share/mios/virtio/*.iso
 !/usr/share/mios/node/Containerfile
 
 !/usr/lib/systemd/system/mios-agent-share-config.service
+
+# Local Forgejo derivative and bounded stdin-only bootstrap patch.
+!/usr/share/mios/forge/
+!/usr/share/mios/forge/.gitignore
+!/usr/share/mios/forge/Containerfile
+!/usr/share/mios/forge/password-stdin.patch
