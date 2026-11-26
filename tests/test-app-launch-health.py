@@ -386,7 +386,7 @@ print(json.dumps(receipt))
 class NativeDesktopDispatchTests(unittest.TestCase):
     """Real executable-start and broker receipts; all sockets/apps are private."""
     def setUp(self):
-        import socket,threading,sys
+        import socket,threading
         self.temp=tempfile.TemporaryDirectory(prefix="mios-native-dispatch-")
         self.base=Path(self.temp.name)
         self.runtime=self.base/"runtime";self.runtime.mkdir(mode=0o700)
@@ -585,6 +585,68 @@ os.execv(command[0],command)
         result=self.invoke();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt["method"],"activation")
         self.assertIsNone(receipt["pid"]);self.assertFalse(self.calls.exists())
+
+
+class PreflightAlreadyRunningTests(unittest.TestCase):
+    """Verify Windows /windows preflight preserves server-attested execution_target without forging."""
+
+    def _extract_preflight_py(self):
+        src = (ROOT / "usr/libexec/mios/mios-launch").read_text(encoding="utf-8")
+        marker = '_pf_json="$(MIOS_PF_WINS="$_pf_wins" python3 - "$_ORIG_NAME" "$NAME" <<\'PYEOF\' 2>/dev/null\n'
+        self.assertIn(marker, src)
+        return src.split(marker, 1)[1].split("\nPYEOF", 1)[0]
+
+    def test_already_running_preserves_attested_execution_target_and_omits_when_absent(self):
+        code = self._extract_preflight_py()
+        attested = {
+            "id": "win-node-1",
+            "platform": "windows",
+            "session_id": "sess-77",
+            "backend": "oscontrol",
+        }
+        payload_with = json.dumps({
+            "ok": True,
+            "windows": [{"hwnd": 101, "title": "Alpha Pad"}],
+            "execution_target": attested,
+        })
+        res1 = subprocess.run(
+            [sys.executable, "-c", code, "Alpha Pad", "Alpha Pad"],
+            env={**os.environ, "MIOS_PF_WINS": payload_with},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        receipt1 = json.loads(res1.stdout)
+        self.assertTrue(receipt1["already_running"])
+        self.assertEqual(receipt1["window"], "Alpha Pad")
+        self.assertEqual(receipt1["execution_target"], attested)
+
+        payload_without = json.dumps({
+            "ok": True,
+            "windows": [{"hwnd": 101, "title": "Alpha Pad"}],
+        })
+        res2 = subprocess.run(
+            [sys.executable, "-c", code, "Alpha Pad", "Alpha Pad"],
+            env={**os.environ, "MIOS_PF_WINS": payload_without},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        receipt2 = json.loads(res2.stdout)
+        self.assertTrue(receipt2["already_running"])
+        self.assertNotIn("execution_target", receipt2)
+
+        # Mid-word substring rejection in window title matching ("tool" vs "Sample Retool")
+        payload_retool = json.dumps({
+            "ok": True,
+            "windows": [{"hwnd": 102, "title": "Sample Retool"}],
+            "execution_target": attested,
+        })
+        res3 = subprocess.run(
+            [sys.executable, "-c", code, "tool", "tool"],
+            env={**os.environ, "MIOS_PF_WINS": payload_retool},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(res3.stdout.strip(), "")
 
 
 if __name__=='__main__':unittest.main()

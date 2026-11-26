@@ -1276,3 +1276,4 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/mios/agent-pipe/test_mios_coderun_lifecycle.py
 !/usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py
 !/usr/share/doc/mios/fleet-runtime-repairs.md
+!/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py

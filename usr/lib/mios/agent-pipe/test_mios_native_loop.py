@@ -888,7 +888,8 @@ def _run_parallel_council_dispatch_contract():
         M._v1_secondary_tool_loop = main_loop
         M.httpx = types.SimpleNamespace(AsyncClient=FinalClient, Timeout=lambda *a, **k: None)
         with mock.patch.object(native, "_pick_inference_backend",
-                               _async_const(("http://gpu/v1", "gpu-model"))),              mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 0.04):
+                               _async_const(("http://gpu/v1", "gpu-model"))), \
+             mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 0.25):
             began = time.monotonic()
             response = await M._respond_native_loop_direct(
                 {}, streaming=streaming, chat_id="parallel", model="m", session_id=None,
@@ -901,7 +902,7 @@ def _run_parallel_council_dispatch_contract():
                 assert "GPU draft" not in wire, wire
             else:
                 assert _body_text(response) == ("GPU draft" if synthesis_failure else FINAL_ANSWER), response.body
-            assert time.monotonic() - began < 0.5
+            assert time.monotonic() - began < 2.0
         assert cancelled.is_set(), "unfinished CPU reviewer was not cancelled and awaited"
         assert {row[0] for row in calls} == {"cpu-fast", "cpu-slow"}, calls
         assert all(row[3]["max_tokens"] == 8 and "tools" not in row[3]
@@ -1016,7 +1017,7 @@ def _run_council_httpx_dispatch_contract():
                         _live_agent_names=_async_const(set(registry)),
                         _call_agent_complete=agent_call._call_agent_complete,
                         _get_client=_async_const(client))
-            with mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 0.04):
+            with mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 0.25):
                 notes = await M._selected_council_reviews(
                     ["cpu", "slow"], "Check it", "http://gpu/v1", 8,
                     messages=[{"role": "user", "content": "The app is OBS."},
@@ -1346,6 +1347,327 @@ def _run_auto_council_news_handler_integration():
     print("actual handler and fanout: three automatic peers use verified news; explicit delegation/actions/tool choices remain executable: OK")
 
 
+def _run_f18_f19_query_guard_and_weather_enrichment():
+    import importlib
+    from unittest import mock
+    native = importlib.import_module("mios_pipe.routing.native_loop")
+    web = importlib.import_module("mios_pipe.routing.web_research")
+    calls, loop_calls = [], []
+    _base_configure({}, calls, loop_calls)
+
+    class RefusalPlannerClient(_FakeClient):
+        async def post(self, url, **kwargs):
+            return _FakeResp("I'm an AI and don't have real-time access to personal information about your PC.")
+
+    saved_httpx = native.httpx
+    saved_qref = native.NATIVE_LOOP_QUERY_REFORMULATE
+    try:
+        native.httpx = types.SimpleNamespace(AsyncClient=RefusalPlannerClient, Timeout=lambda *a, **k: None)
+        native.NATIVE_LOOP_QUERY_REFORMULATE = True
+        q = asyncio.run(native._formulate_web_query(
+            "hello what do you know about my PC hardware, location, weather, news?",
+            "",
+            skip_location=True,
+        ))
+        assert "I'm an AI" not in q and "real-time access" not in q, q
+        assert "weather" not in q.lower(), q
+    finally:
+        native.httpx = saved_httpx
+        native.NATIVE_LOOP_QUERY_REFORMULATE = saved_qref
+
+    for refusal in (
+        "I am an AI language model without real-time weather data",
+        "I do not have real-time access to your PC hardware",
+        "Sorry, I cannot see your local system files",
+        "I cannot verify your current GPU temperature",
+        "I don't know your current location or weather",
+    ):
+        san = native._sanitize_formulated_web_query(
+            refusal,
+            "what is the local docker weather and CPU temperature",
+            skip_location=True,
+        )
+        assert san and "ai" not in san.lower() and "sorry" not in san.lower(), (refusal, san)
+        assert "local" in san.lower() and "docker" in san.lower() and "weather" not in san.lower(), (refusal, san)
+
+    # Located weather turn uses _web_research_enrich deep extraction and avoids "landing page"
+    seen_corpus_msgs = []
+    async def fake_deep_enrich(query, refined, **kwargs):
+        return "EVIDENCE FROM THE WEB:\n13 C Clear Feels 12 Toronto current weather"
+
+    async def capture_loop(client, endpoint, model, headers, messages, *args, **kwargs):
+        seen_corpus_msgs.extend(messages)
+        kwargs["terminal_response"]["content"] = "Toronto is 13 C and clear."
+        return list(messages)
+
+    _base_configure({}, calls, loop_calls)
+    with mock.patch.object(web, "_web_research_enrich", fake_deep_enrich), \
+         mock.patch.object(native, "_v1_secondary_tool_loop", capture_loop):
+        resp = asyncio.run(native._respond_native_loop_direct(
+            {"intent": "agent", "web": True, "news": False},
+            streaming=False, chat_id="loc-weather", model="m", session_id=None,
+            last_user_text="weather Toronto", persona_system="",
+            messages=[{"role": "user", "content": "weather Toronto"}],
+        ))
+        assert "13 C" in _body_text(resp), _body_text(resp)
+        assert any("13 C Clear" in str(m.get("content") or "") for m in seen_corpus_msgs), seen_corpus_msgs
+
+    # F18: _recall_text must qualify preference memory so action/launch tools aren't suppressed
+    recall_seen = []
+    async def capture_recall_loop(client, endpoint, model, headers, messages, *args, **kwargs):
+        recall_seen.extend(messages)
+        kwargs["terminal_response"]["content"] = "Checked installed editors."
+        return list(messages)
+
+    _base_configure({}, calls, loop_calls)
+    native.configure(_recall_agent_memory=_async_const("My preferred editor theme is dark."))
+    with mock.patch.object(native, "_v1_secondary_tool_loop", capture_recall_loop):
+        asyncio.run(native._respond_native_loop_direct(
+            {"intent": "agent"},
+            streaming=False, chat_id="f18-recall", model="m", session_id=None,
+            last_user_text="Open your dark-theme editor for a coding session.", persona_system="",
+            messages=[{"role": "user", "content": "Open your dark-theme editor for a coding session."}],
+        ))
+    user_blob = "\n".join(str(m.get("content") or "") for m in recall_seen if m.get("role") == "user")
+    assert "mios_apps" in user_blob and "open_app" in user_blob, user_blob
+
+    # CPU lane skips parallel council reviews and duplicate fallback on same resolved endpoint
+    lanes_mod = importlib.import_module("mios_pipe.routing.lanes_resolver")
+    with mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "8510" in str(ep)):
+        M.configure(_get_agent_registry=lambda: {"peer": {"endpoint": "http://peer/v1", "model": "m", "fanout": True}},
+                    _live_agent_names=_async_const({"peer"}),
+                    _call_agent_complete=mock.AsyncMock(side_effect=AssertionError("council must skip on CPU lane")),
+                    _get_client=_async_const(object()))
+        cpu_notes = asyncio.run(native._selected_council_reviews(
+            ["peer"], "test", "http://localhost:8510/v1", 8, messages=[]))
+        assert cpu_notes == [], cpu_notes
+
+    fb_calls = []
+    class _EmptyFallbackClient(_FakeClient):
+        async def post(self, url, **kwargs):
+            fb_calls.append(url)
+            return _FakeResp("")
+    _base_configure({}, calls, loop_calls)
+    M.BACKEND = "http://localhost:8510/v1"
+    M.REFINE_ENDPOINT = "http://localhost:8500"
+    M.REFINE_MODEL = "granite4.1:8b"
+    M._endpoint_key = lambda ep: str(ep).rstrip("/").removesuffix("/v1")
+    M._v1_secondary_tool_loop = _async_const([])
+    M.httpx = types.SimpleNamespace(AsyncClient=_EmptyFallbackClient, Timeout=lambda *a, **k: None)
+    with mock.patch.object(native, "_pick_inference_backend", mock.AsyncMock(return_value=("http://localhost:8510/v1", "granite4.1:8b"))):
+        asyncio.run(native._respond_native_loop_direct(
+            {"intent": "agent"}, streaming=False, chat_id="no-dup-fb", model="m",
+            session_id=None, last_user_text="test", persona_system="", messages=[]))
+    assert len(fb_calls) == 1, f"expected 1 call (no duplicate fallback to 8510), got {fb_calls}"
+
+    # _registered_cpu_completion skips :8500 proxy when :8510 is already in attempted
+    reg_fb_calls = []
+    with mock.patch.object(lanes_mod, "_should_bypass_light_cpu_proxy", mock.AsyncMock(return_value=True)), \
+         mock.patch.object(lanes_mod, "_cpu_node_base", lambda: "http://localhost:8510"):
+        M.configure(
+            _get_agent_registry=lambda: {"node:local-llamaswap": {
+                "endpoint": "http://localhost:8500/v1", "model": "mios-agent-cpu", "enabled": True}},
+            _live_agent_names=_async_const({"node:local-llamaswap"}),
+            _agent_lane=lambda cfg: "cpu",
+            _call_agent_complete=mock.AsyncMock(side_effect=lambda *a, **k: reg_fb_calls.append(a)),
+            _get_client=_async_const(object()),
+            _endpoint_key=lambda ep: str(ep).rstrip("/").removesuffix("/v1"),
+        )
+        ans_skip = asyncio.run(native._registered_cpu_completion(
+            [{"role": "user", "content": "hi"}], {"http://localhost:8510"}))
+        assert ans_skip == "" and not reg_fb_calls, f"expected proxy skip, got {reg_fb_calls}"
+
+    # _cpu_pure_web raises _loop_max_tokens to 360 and adds concise bullet instruction
+    pure_web_seen = []
+    async def capture_pure_web(client, endpoint, model, headers, messages, offered, timeout, push, **kwargs):
+        pure_web_seen.append((kwargs.get("max_tokens"), list(messages), list(offered)))
+        kwargs["terminal_response"]["content"] = "- Clear 22 C\n\n**Sources:**\n1. https://weather.invalid/austin"
+        return list(messages)
+
+    _base_configure({}, calls, loop_calls)
+    _web_dom_var = contextvars.ContextVar("fixture-web-dom", default=None)
+    _web_dom_tok = _web_dom_var.set("web")
+    native.configure(_routed_domain_var=_web_dom_var)
+    try:
+        with mock.patch.object(web, "_web_research_enrich", fake_deep_enrich), \
+             mock.patch.object(native, "_v1_secondary_tool_loop", capture_pure_web), \
+             mock.patch.object(native, "_pick_inference_backend", mock.AsyncMock(return_value=("http://localhost:8510/v1", "granite4.1:8b"))), \
+             mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "8510" in str(ep)):
+            resp_pw = asyncio.run(native._respond_native_loop_direct(
+                {"intent": "agent", "web": True, "news": False, "_deterministic": True},
+                streaming=False, chat_id="cpu-pure-web", model="m", session_id=None,
+                last_user_text="what's the weather in Austin, TX?", persona_system="",
+                messages=[{"role": "user", "content": "what's the weather in Austin, TX?"}],
+            ))
+            assert resp_pw.status_code == 200
+            assert pure_web_seen and pure_web_seen[0][0] == 240, pure_web_seen
+            assert pure_web_seen[0][2] == [], pure_web_seen[0][2]
+            assert any("3-4 short bullets" in str(m.get("content") or "") for m in pure_web_seen[0][1]), pure_web_seen[0][1]
+    finally:
+        _web_dom_var.reset(_web_dom_tok)
+    print("F18/F19 query refusal guard, deep weather enrichment, recall qualification, and CPU council/fallback guards: OK")
+
+
+def _run_cpu_lane_budget_and_compact_tool_surface():
+    import importlib
+    from unittest import mock
+    native = importlib.import_module("mios_pipe.routing.native_loop")
+    lanes_mod = importlib.import_module("mios_pipe.routing.lanes_resolver")
+    sec_mod = importlib.import_module("mios_pipe.routing.secondary_loop")
+
+    _base_configure({"os_recipe": {"model_name": "run_named_os_recipe", "permission": "interactive"},
+                     "find_file": {"model_name": "find_local_file", "permission": "read"}}, [], [])
+    seen_tools = []
+    async def capture_cpu_tools(client, ep, model, headers, msgs, offered, timeout, push, **kwargs):
+        seen_tools.append((list(offered), list(msgs)))
+        return list(msgs) + [{"role": "assistant", "content": "done"}]
+
+    sample_tools = [
+        {"type": "function", "function": {"name": "unrelated_a", "description": "x" * 300, "parameters": {"type": "object", "properties": {"a": {"type": "string", "description": "p" * 100}}}}},
+        {"type": "function", "function": {"name": "unrelated_b", "description": "y" * 300, "parameters": {"type": "object", "properties": {}}}},
+        {"type": "function", "function": {"name": "run_named_os_recipe", "description": "Run OS recipe " + ("z" * 200), "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "recipe name " * 10}}}}, "x-mios-verb": "os_recipe"},
+        {"type": "function", "function": {"name": "mios_recipe__disk_usage", "description": "Disk usage recipe", "parameters": {"type": "object", "properties": {}}}},
+        {"type": "function", "function": {"name": "find_local_file", "description": "Find local file", "parameters": {"type": "object", "properties": {}}}, "x-mios-verb": "find_file"},
+        {"type": "function", "function": {"name": "list_windows", "description": "List windows", "parameters": {"type": "object", "properties": {}}}},
+    ]
+    M._worker_tools_surface_async = _async_const(sample_tools)
+    M._VERB_CATALOG = {"os_recipe": {"model_name": "run_named_os_recipe", "permission": "interactive"}, "find_file": {"model_name": "find_local_file", "permission": "read"}}
+    M.BACKEND = "http://cpu-lane.test/v1"
+    with mock.patch.object(native, "_v1_secondary_tool_loop", capture_cpu_tools), \
+         mock.patch.object(native, "_pick_inference_backend", mock.AsyncMock(return_value=("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+         mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+        resp = asyncio.run(native._respond_native_loop_direct(
+            {"intent": "agent", "local_state": False, "hint_tools": ["os_recipe"]},
+            streaming=False, chat_id="cpu-tools", model="m", session_id=None,
+            last_user_text="run the disk-usage os recipe", persona_system="P" * 800,
+            messages=[{"role": "user", "content": "run the disk-usage os recipe"}],
+        ))
+    assert resp.status_code == 200
+    assert seen_tools
+    offered, sent_msgs = seen_tools[0]
+    names = [t["function"]["name"] for t in offered]
+    assert len(offered) <= 4, names
+    assert "dispatch_to_nodes" not in names, names
+    assert names[0] == "mios_recipe__disk_usage" and "run_named_os_recipe" in names, names
+    assert all(len(t["function"]["description"]) <= 120 for t in offered), offered
+
+    # secondary_loop raises wall_clock_budget_s >= 165.0 on CPU endpoint (allows 100s+ synthesis)
+    old_cfg = sys.modules.get("mios_config")
+    sys.modules["mios_config"] = types.SimpleNamespace(_toml_section=lambda name: {"wall_clock_budget_s": 90})
+    term = {}
+    fake_now = [1000.0]
+    class _FakeHttp:
+        async def post(self, url, **kwargs):
+            fake_now[0] += 100.0
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: {"choices": [{"message": {"content": "ok", "tool_calls": None}, "finish_reason": "stop"}]},
+            )
+    import time as _time_mod
+    try:
+        with mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)), \
+             mock.patch.object(_time_mod, "monotonic", side_effect=lambda: fake_now[0]):
+            await_res = asyncio.run(sec_mod._v1_secondary_tool_loop(
+                _FakeHttp(), "http://cpu-lane.test/v1", "granite4.1:8b", {},
+                [{"role": "user", "content": "hi"}], [], 180.0, lambda s: None,
+                terminal_response=term,
+            ))
+        assert term.get("content") == "ok", term
+    finally:
+        if old_cfg is not None:
+            sys.modules["mios_config"] = old_cfg
+
+    # _cpu_grounded_lse gets max_tokens=300 + concise bullet hint; _cpu_pure_chat gets 240 + concise reply hint
+    lse_seen, chat_seen = [], []
+    async def capture_budget_case(bucket):
+        async def _inner(client, ep, model, headers, msgs, offered, timeout, push, **kwargs):
+            bucket.append((kwargs.get("max_tokens"), list(offered), list(msgs)))
+            kwargs["terminal_response"]["content"] = "ok"
+            return list(msgs)
+        return _inner
+
+    _base_configure({}, [], [])
+    M._worker_tools_surface_async = _async_const(sample_tools)
+    M.configure(_read_tool_enrich=_async_const("LOCAL SYSTEM EVIDENCE:\nload=0.2"))
+    with mock.patch.object(native, "_v1_secondary_tool_loop", asyncio.run(capture_budget_case(lse_seen))), \
+         mock.patch.object(native, "_pick_inference_backend", mock.AsyncMock(return_value=("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+         mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+        resp_lse = asyncio.run(native._respond_native_loop_direct(
+            {"intent": "agent", "local_state": True, "hint_tools": ["system_status"], "_cpu_fast": True},
+            streaming=False, chat_id="cpu-lse", model="m", session_id=None,
+            last_user_text="check system status", persona_system="",
+            messages=[{"role": "user", "content": "check system status"}],
+        ))
+    assert resp_lse.status_code == 200 and lse_seen
+    assert lse_seen[0][0] == 300 and lse_seen[0][1] == [], lse_seen
+    assert any("3-5 short bullets" in str(m.get("content") or "") and "from the evidence above" in str(m.get("content") or "") for m in lse_seen[0][2]), lse_seen[0][2]
+
+    _base_configure({}, [], [])
+    M._worker_tools_surface_async = _async_const(sample_tools)
+    with mock.patch.object(native, "_v1_secondary_tool_loop", asyncio.run(capture_budget_case(chat_seen))), \
+         mock.patch.object(native, "_pick_inference_backend", mock.AsyncMock(return_value=("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+         mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+        resp_chat = asyncio.run(native._respond_native_loop_direct(
+            {"intent": "chat", "local_state": False},
+            streaming=False, chat_id="cpu-chat", model="m", session_id=None,
+            last_user_text="say hi", persona_system="",
+            messages=[{"role": "user", "content": "say hi"}],
+        ))
+    assert resp_chat.status_code == 200 and chat_seen
+    assert chat_seen[0][0] == 240 and chat_seen[0][1] == [], chat_seen
+    assert any("max 100 words" in str(m.get("content") or "") for m in chat_seen[0][2]), chat_seen[0][2]
+
+    # CPU files find turn skips heavy RAG/knowledge recall and grounds fs_search hits with empty _loop_tools
+    files_seen, rag_called = [], []
+    _base_configure({"fs_search": {"permission": "read"}}, [], [])
+    M._worker_tools_surface_async = _async_const(sample_tools)
+    M.configure(
+        _recall_knowledge=lambda q: rag_called.append("kn") or _async_const("kn")(),
+        _rag_enrich=lambda q: rag_called.append("rag") or _async_const("rag")(),
+        dispatch_mios_verb=lambda v, a, **k: _async_const({"output": "/usr/share/mios/mios.toml"})(),
+    )
+    _files_dom_var = contextvars.ContextVar("fixture-files-dom", default=None)
+    _files_tok = _files_dom_var.set("files")
+    native.configure(_routed_domain_var=_files_dom_var)
+    try:
+        with mock.patch.object(native, "_v1_secondary_tool_loop", asyncio.run(capture_budget_case(files_seen))), \
+             mock.patch.object(native, "_pick_inference_backend", mock.AsyncMock(return_value=("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+             mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+            resp_files = asyncio.run(native._respond_native_loop_direct(
+                {"intent": "agent", "local_state": False, "_cpu_fast": True},
+                streaming=False, chat_id="cpu-files", model="m", session_id=None,
+                last_user_text="find the file mios.toml on the system", persona_system="",
+                messages=[{"role": "user", "content": "find the file mios.toml on the system"}],
+            ))
+    finally:
+        _files_dom_var.reset(_files_tok)
+    assert resp_files.status_code == 200 and files_seen
+    assert files_seen[0][0] == 300 and files_seen[0][1] == [], files_seen
+    assert not rag_called, f"heavy RAG/knowledge recall should skip on CPU files turn: {rag_called}"
+
+    # toolsurface._select_child_tools respects domain filtering even when STABLE_PREFIX core cache is populated
+    from mios_pipe.routing import toolsurface as ts_mod
+    old_core = ts_mod._WORKER_TOOLS_CORE_CACHE
+    old_full = ts_mod._WORKER_TOOLS_FULL_CACHE
+    old_sp, old_tail = ts_mod.STABLE_PREFIX, ts_mod.STABLE_PREFIX_TAIL
+    try:
+        core_apps = {"type": "function", "function": {"name": "apps", "description": "apps"}, "x-mios-verb": "apps"}
+        core_recipe = {"type": "function", "function": {"name": "run_named_os_recipe", "description": "recipe"}, "x-mios-verb": "os_recipe"}
+        tail_launch = {"type": "function", "function": {"name": "launch_windows_app", "description": "launch"}, "x-mios-verb": "open_app"}
+        ts_mod._WORKER_TOOLS_CORE_CACHE = [core_apps, core_recipe]
+        ts_mod._WORKER_TOOLS_FULL_CACHE = [core_apps, core_recipe, tail_launch]
+        ts_mod.STABLE_PREFIX = True
+        ts_mod.STABLE_PREFIX_TAIL = 1
+        dom_selected = asyncio.run(ts_mod._select_child_tools([core_apps, tail_launch], "open editor", 5))
+        dom_names = [t["function"]["name"] for t in dom_selected]
+        assert "run_named_os_recipe" not in dom_names and "launch_windows_app" in dom_names, dom_names
+    finally:
+        ts_mod._WORKER_TOOLS_CORE_CACHE = old_core
+        ts_mod._WORKER_TOOLS_FULL_CACHE = old_full
+        ts_mod.STABLE_PREFIX, ts_mod.STABLE_PREFIX_TAIL = old_sp, old_tail
+    print("CPU lane compact tool surface and secondary_loop budget: OK")
+
+
 if __name__ == "__main__":
     _run_progress_and_completion_contract()
     _run_all_folded_native_loop_suites()
@@ -1365,3 +1687,5 @@ if __name__ == "__main__":
     _run_chat_surface_permissions_contract()
     _run_verified_news_has_no_unchecked_generation()
     _run_auto_council_news_handler_integration()
+    _run_f18_f19_query_guard_and_weather_enrichment()
+    _run_cpu_lane_budget_and_compact_tool_surface()

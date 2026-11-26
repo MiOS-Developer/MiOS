@@ -163,8 +163,8 @@ canonical_verbs:
 # canonical first call.
 intent_patterns:
   - match: 'launch|open|start|run <APP-OR-GAME>'
-    first_call: 'terminal: mios-find "<APP-OR-GAME>" | bash'
-    note: 'EXECUTE the resolved target verbatim; never substitute a different launcher'
+    first_call: 'open_app(name="<APP-OR-GAME>")   # or mios_apps / app_search / mios_find if descriptive'
+    note: 'open_app / launch_windows_app cold-starts apps and scheme:// protocol URIs directly (no open window required); for descriptive requests inspect installed apps first via mios_apps/app_search/mios_find and NEVER run mios-find | bash or bare URIs in shell'
 
   - match: 'start|launch|open steam in big picture'
     first_call: 'open_app(name="steam://open/bigpicture")'

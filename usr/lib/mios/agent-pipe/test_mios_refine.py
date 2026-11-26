@@ -856,7 +856,82 @@ def _run_extra_antifab():
 
 
 
+def t_history_details_compaction_and_system_read_plan():
+    _configure()
+    mr.configure(
+        routing_domains={"system": {"verbs": ["system_status"]}},
+        verb_catalog={"system_status": {"sig": "", "permission": "read"}},
+    )
+    parsed = {"intent": "agent", "hint_tools": ["system_status"], "web": False, "news": False}
+    mr._ground_system_read_plan(parsed)
+    _check_antifab("live _ground_system_read_plan sets local_state on system read verb",
+                   parsed.get("local_state") is True and parsed.get("domain_type") == "internal", parsed)
+
+    big_json = json.dumps({"session_inventory": {"sessions": [{"id": "s"} for _ in range(80)]},
+                           "tool_call": {"function": {"name": "open_app", "arguments": {"name": "demo"}}},
+                           "tool_result": {"exit_code": 69}, "window_change": {"verified": False}})
+    raw_hist = (
+        f'<details type="tool_calls" done="true">\n<summary>🚀 `open_app`</summary>\n\n'
+        f'```json\n{big_json}\n```\n</details>\n\n'
+        "The launch request for demo was dispatched, but its window has not appeared yet."
+    )
+    compacted = mr._compact_history_content(raw_hist)
+    _check_antifab("compaction strips massive <details> JSON and preserves prose",
+                   len(compacted) < 300 and "was dispatched" in compacted and "session_inventory" not in compacted,
+                   compacted)
+
+
+def t_compact_refine_lite_and_located_weather_fastpath():
+    from unittest import mock
+    import importlib
+    _configure()
+    _check_antifab("_REFINE_SYSTEM_LITE stays compact (<2000 chars)",
+                   len(mr._REFINE_SYSTEM_LITE) < 2000, len(mr._REFINE_SYSTEM_LITE))
+    w_ok = mr._deterministic_located_weather_route("what's the weather in Austin, TX?")
+    _check_antifab("located weather fast-path matches Austin, TX and skips compute check",
+                   bool(w_ok and w_ok.get("web") is True and w_ok.get("intent") == "agent"
+                        and w_ok.get("_needs_compute") is False), w_ok)
+    _check_antifab("conceptual weather query is NOT fast-pathed",
+                   mr._deterministic_located_weather_route("how do weather models work?") is None)
+    _check_antifab("unlocated weather query is NOT fast-pathed as located",
+                   mr._deterministic_located_weather_route("what's the weather?") is None)
+
+    target_mod = importlib.import_module("mios_pipe.routing.refine")
+    with mock.patch.object(_FAKE, "AsyncClient", side_effect=AssertionError("inference must not run")):
+        w_hist = asyncio.run(mr.refine_intent(
+            "what's the weather in Austin, TX?",
+            history=[{"role": "user", "content": "what's the weather in Austin, TX?"}],
+        ))
+    _check_antifab("located weather fast-path fires even with non-empty messages history",
+                   bool(w_hist and w_hist.get("_deterministic") is True and w_hist.get("web") is True),
+                   w_hist)
+
+    lanes_mod = importlib.import_module("mios_pipe.routing.lanes_resolver")
+    seen_schemas = []
+    real_client = httpx.AsyncClient
+    def cpu_handle(request):
+        payload = json.loads(request.content)
+        seen_schemas.append(payload["response_format"]["json_schema"]["name"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+            "intent": "chat", "refined_text": None, "web": False, "news": False,
+            "local_state": False, "needs_location": False, "hint_tools": [],
+            "tool": None, "args": None, "reply": "OK"
+        })}, "finish_reason": "stop"}]})
+    def cpu_client(**kwargs):
+        return real_client(transport=httpx.MockTransport(cpu_handle), **kwargs)
+    with mock.patch.object(target_mod, "httpx", types.SimpleNamespace(AsyncClient=cpu_client, HTTPError=httpx.HTTPError)), \
+         mock.patch.object(target_mod, "_pick_inference_backend", mock.AsyncMock(return_value=("http://localhost:8510/v1", "granite4.1:8b"))), \
+         mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "8510" in str(ep)):
+        cpu_res = asyncio.run(mr.refine_intent("Reply with OK"))
+    _check_antifab("CPU lane uses lean mios_refine_cpu schema and backfills null refined_text",
+                   seen_schemas == ["mios_refine_cpu"] and isinstance(cpu_res, dict)
+                   and cpu_res.get("reply") == "OK" and cpu_res.get("refined_text") == "Reply with OK",
+                   (seen_schemas, cpu_res))
+
+
 def _run_all_folded_refine_suites():
+    t_history_details_compaction_and_system_read_plan()
+    t_compact_refine_lite_and_located_weather_fastpath()
     rc = _run_extra_antifab()
     if rc not in (None, 0):
         import sys

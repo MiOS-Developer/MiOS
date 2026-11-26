@@ -11,7 +11,6 @@ import hmac
 import logging
 import os
 import re
-import socket
 import sys
 import time
 from typing import Any, Optional
@@ -22,6 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
+from mios_pipe.routing import portal_proxy
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -46,8 +46,7 @@ def configure(*, probe_auth_headers=None, agent_lane=None,
     if websockets is not None:
         g["websockets"] = websockets
 
-PORTAL_PUBLIC_HOST = (os.environ.get("MIOS_PUBLIC_HOST", "").strip()
-                      or socket.gethostname() or "localhost")
+PORTAL_PUBLIC_HOST = os.environ.get("MIOS_PUBLIC_HOST", "").strip() or "localhost"
 
 def _portal_toml() -> dict:
     try:
@@ -210,7 +209,8 @@ def _discover_portal_services() -> list[dict]:
             svcs.append({"name": name, "port": int(port), "path": path,
                          "container_name": cname, "kind": "",
                          "local": f"{scheme}://127.0.0.1:{port}{path}"})
-    host_svcs = {"cockpit": ("Cockpit", "https", ""),
+    host_svcs = {"cockpit": ("Cockpit", "http", ""),
+                 "hermes_dashboard": ("Hermes Dashboard", "http", ""),
                  "code_server": ("Code Server", "http", ""),
                  "ttyd_bash": ("Terminal · Bash", "http", "terminal"),
                  "ttyd_powershell": ("Terminal · PowerShell", "http", "terminal")}
@@ -420,7 +420,7 @@ function metaTail(s){
 function buildCard(s){
   var addr=(s.url||"").replace(/^https?:\/\//,"").replace(/\/$/,"");
   var loc=(s.internal||"").replace(/^https?:\/\//,"").replace(/\/$/,"");
-  var term=s.kind=="terminal";
+  var term=s.kind=="terminal",emb=s.embeddable!==false,eu=s.embed_url||s.url;
   var el=document.createElement("div");
   el.className="card "+(s.ok?"up":"down")+(term?" term":"");
   el.setAttribute("data-p",s.port);
@@ -428,7 +428,7 @@ function buildCard(s){
     '<button class="exp" data-x="'+s.port+'" title="Expand / collapse">&#9662;</button>'+
     '<button class="kebab" data-k="'+s.port+'">&#8942;</button>'+
     '<div class="cdrop" id="cd'+s.port+'">'+
-      '<button data-act="embed" data-p="'+s.port+'">Embed inline</button>'+
+      (emb?'<button data-act="embed" data-p="'+s.port+'">Embed inline</button>':'')+
       '<button data-act="open" data-u="'+esc(s.url)+'">Open</button>'+
       '<button data-act="copy" data-u="'+esc(s.url)+'">Copy URL</button>'+
       '<button data-act="detail" data-p="'+s.port+'">Details</button></div>'+
@@ -438,7 +438,7 @@ function buildCard(s){
     (loc?'<div class="addr" style="opacity:.7">&#8627; '+esc(loc)+'</div>':'')+
     '<div class="meta"><span class="port">:'+s.port+'</span>'+
       '<span class="st">'+metaTail(s)+'</span></div>'+
-    '<div class="embed" id="emb'+s.port+'" data-u="'+esc(s.url)+'">'+
+    '<div class="embed" id="emb'+s.port+'" data-u="'+esc(s.url)+'" data-eu="'+esc(eu)+'" data-emb="'+(emb?"1":"0")+'">'+
       '<div class="embed-bar"><span>'+(term?"&#9000; terminal &middot; 80&times;20":"&#9636; embedded view")+'</span>'+
         '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">open &#8599;</a></div>'+
       '<div class="embed-box"></div></div>';
@@ -479,11 +479,13 @@ function cards(){
 // preserved across stat refreshes (place() never re-parents an open card).
 function toggleEmbed(p){
   var el=cardEls[p];if(!el)return;
+  var emb=el.querySelector(".embed");
+  if(emb&&emb.getAttribute("data-emb")==="0"){window.open(emb.getAttribute("data-u"),"_blank");return;}
   var open=el.classList.toggle("exp");
   if(!open)return;
   var box=el.querySelector(".embed-box");
   if(box&&!box._init){box._init=true;
-    var u=el.querySelector(".embed").getAttribute("data-u");
+    var u=emb.getAttribute("data-eu")||emb.getAttribute("data-u");
     var f=document.createElement("iframe");f.setAttribute("loading","lazy");
     f.title="embed "+p;f.src=u;box.appendChild(f);}
 }
@@ -612,8 +614,7 @@ $("appgo").onclick=searchApps;
 $("appq").addEventListener("keydown",function(e){if(e.key=="Enter")searchApps();});
 $("wsform").addEventListener("submit",function(e){e.preventDefault();
   var q=$("wsq").value.trim();if(!q)return;
-  var base=(SEARX||("https://"+location.hostname+":"+_MIOS_PORT_SEARXNG+"/")).replace(/\/+$/,"");
-  window.open(base+"/search?q="+encodeURIComponent(q),"_blank");});
+  window.open("/portal/search?q="+encodeURIComponent(q),"_blank");});
 if("serviceWorker" in navigator){
   navigator.serviceWorker.register("/sw.js",{updateViaCache:"none"})
     .then(function(r){r.update();}).catch(function(){});
@@ -753,14 +754,16 @@ async def portal_stats_logic(request: Request) -> JSONResponse:
             ok = False
         cinfo = (pmap["port"].get(svc["port"])
                  or pmap["name"].get(svc.get("container_name", ""), {}))
+        pub_url = portal_proxy.resolve_public_url(
+            request, svc, PORTAL_PUBLIC_HOST, str(_pcfg("portal", "public_host", "") or ""))
+        emb, emb_url = portal_proxy.embed_metadata(request, svc, pub_url)
         return {"name": svc["name"], "port": svc["port"], "ok": ok,
                 "ms": int((time.time() - t0) * 1000),
                 "internal": svc["local"], "kind": svc.get("kind", ""),
                 "container": cinfo.get("container", ""),
                 "state": cinfo.get("state", ""),
                 "image": cinfo.get("image", ""),
-                "url": f"https://{PORTAL_PUBLIC_HOST}:{svc['port']}"
-                       f"{svc.get('path', '/')}"}
+                "url": pub_url, "embeddable": emb, "embed_url": emb_url}
     async with httpx.AsyncClient(verify=_PROBE_VERIFY_TLS, timeout=4.0,
                                  follow_redirects=False) as client:
         services = await asyncio.gather(
@@ -802,10 +805,13 @@ async def portal_service_detail_logic(port: int, request: Request) -> JSONRespon
             ok = r.status_code < 500
         except Exception:
             ok = False
+    pub_url = portal_proxy.resolve_public_url(
+        request, svc, PORTAL_PUBLIC_HOST, str(_pcfg("portal", "public_host", "") or ""))
+    emb, emb_url = portal_proxy.embed_metadata(request, svc, pub_url)
     return JSONResponse({
         "name": svc["name"], "port": port, "ok": ok,
         "internal": svc["local"],
-        "url": f"https://{PORTAL_PUBLIC_HOST}:{port}{svc.get('path', '/')}",
+        "url": pub_url, "embeddable": emb, "embed_url": emb_url,
         "container": cname, "state": cinfo.get("state", ""),
         "image": cinfo.get("image", ""), "logs": logs})
 
@@ -841,10 +847,14 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
         await ws.close(code=1008)
         return
     await ws.accept(subprotocol="tty")
+    import mios_credentials
+    kw = portal_proxy.ttyd_ws_connect_kwargs(
+        websockets.connect,
+        mios_credentials._imported(os.environ, "mios.ttyd.user"),
+        mios_credentials._imported(os.environ, "mios.ttyd.password"),
+    )
     try:
-        upstream = await websockets.connect(
-            f"ws://127.0.0.1:{port}/ws", subprotocols=["tty"],
-            max_size=None, open_timeout=10)
+        upstream = await websockets.connect(f"ws://127.0.0.1:{port}/ws", **kw)
     except Exception as e:
         log.warning("portal term proxy: ttyd :%s connect failed -- %s", port, e)
         try:
@@ -852,42 +862,7 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
         except Exception:
             pass
         return
-
-    async def client_to_ttyd():
-        try:
-            while True:
-                m = await ws.receive()
-                if m.get("type") == "websocket.disconnect":
-                    break
-                d = m.get("bytes")
-                if d is None and m.get("text") is not None:
-                    d = m["text"].encode("utf-8")
-                if d is not None:
-                    await upstream.send(d)
-        except Exception:
-            pass
-        finally:
-            try:
-                await upstream.close()
-            except Exception:
-                pass
-
-    async def ttyd_to_client():
-        try:
-            async for msg in upstream:
-                if isinstance(msg, (bytes, bytearray)):
-                    await ws.send_bytes(bytes(msg))
-                else:
-                    await ws.send_text(msg)
-        except Exception:
-            pass
-        finally:
-            try:
-                await ws.close()
-            except Exception:
-                pass
-
-    await asyncio.gather(client_to_ttyd(), ttyd_to_client())
+    await portal_proxy.bridge_ws(ws, upstream, encode_text=True)
 
 async def portal_login_page_logic(request: Request, e: int = 0):
     if _portal_authed(request):
@@ -1058,6 +1033,48 @@ async def iostest_page():
 async def portal_configurator_iframe(request: Request):
     """Serve the raw mios.html from disk to be loaded inside the portal iframe."""
     return await portal_configure_page_logic(request)
+
+@portal_router.get("/mios.html")
+async def portal_mios_html_redirect(request: Request):
+    if not _portal_authed(request):
+        return RedirectResponse("/login", status_code=303)
+    return RedirectResponse("/configure", status_code=303)
+
+@portal_router.get("/portal/terminal/{port}", response_class=HTMLResponse)
+async def portal_terminal_page(port: int, request: Request):
+    if not _portal_authed(request):
+        return RedirectResponse("/login", status_code=303)
+    svc = next((s for s in _PORTAL_SERVICES if s["port"] == port and s.get("kind") == "terminal"), None)
+    if not svc:
+        return JSONResponse({"error": "unknown terminal"}, status_code=404)
+    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"]),
+                        headers={"Cache-Control": "no-store, must-revalidate"})
+
+@portal_router.get("/portal/search")
+async def portal_search_proxy(request: Request):
+    if not _portal_authed(request):
+        return RedirectResponse("/login", status_code=303)
+    return await portal_proxy.proxy_search(request, verify=_PROBE_VERIFY_TLS)
+
+@portal_router.get("/portal/proxy/{port}")
+async def portal_proxy_root(port: int, request: Request):
+    if not _portal_authed(request):
+        return RedirectResponse("/login", status_code=303)
+    return RedirectResponse(f"/portal/proxy/{port}/", status_code=307)
+
+@portal_router.api_route("/portal/proxy/{port}/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+async def portal_proxy_http_route(port: int, path: str, request: Request):
+    if not _portal_authed(request):
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    return await portal_proxy.proxy_http(request, port, path, {int(s["port"]): s for s in _PORTAL_SERVICES}, verify=_PROBE_VERIFY_TLS)
+
+@portal_router.websocket("/portal/proxy/{port}/{path:path}")
+async def portal_proxy_ws_route(ws: WebSocket, port: int, path: str):
+    if PORTAL_REQUIRE_LOGIN and not _portal_token_ok(ws.cookies.get(PORTAL_COOKIE)):
+        await ws.close(code=1008)
+        return
+    await portal_proxy.proxy_ws(ws, port, path, {int(s["port"]): s for s in _PORTAL_SERVICES},
+                                ws_connect=websockets.connect if websockets else None)
 
 def run_db_reseed_bg():
     import tempfile
@@ -1255,42 +1272,4 @@ async def portal_v1_chat_page(request: Request):
     fg = str(_pcfg("colors", "fg") or "#E7DFD3")
     bg = str(_pcfg("colors", "bg") or "#282262")
     cursor = str(_pcfg("colors", "cursor") or "#F35C15")
-    accent = str(_pcfg("colors", "accent") or _pcfg("colors", "cursor") or "#F35C15")
-    html = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>MiOS AI Chat</title>
-<style>
-  :root { color-scheme: dark; --fg: __FG__; --bg: __BG__; --accent: __CURSOR__; }
-  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
-  #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
-  #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 8%, transparent); }
-  #mios-chat-form { display: flex; gap: 6px; }
-  #mios-chat-input { flex: 1; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); background: color-mix(in srgb, var(--bg) 65%, transparent); color: inherit; }
-  #mios-chat-send { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; font-weight: 600; cursor: pointer; }
-</style></head><body>
-<div id="mios-chat-panel">
-  <div id="mios-chat-messages"><div class="msg">MiOS AI ready.</div></div>
-  <form id="mios-chat-form"><input id="mios-chat-input" type="text" placeholder="Ask MiOS AI..." autocomplete="off"><button id="mios-chat-send" type="submit">Send</button></form>
-</div>
-<script>
-const form = document.getElementById("mios-chat-form");
-const input = document.getElementById("mios-chat-input");
-const msgs = document.getElementById("mios-chat-messages");
-form.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const q = input.value.trim();
-  if (!q) return;
-  input.value = "";
-  const u = document.createElement("div"); u.className = "msg"; u.textContent = q; msgs.appendChild(u);
-  const a = document.createElement("div"); a.className = "msg"; a.textContent = "..."; msgs.appendChild(a);
-  try {
-    const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "mios", messages: [{ role: "user", content: q }] }) });
-    const j = await r.json();
-    a.textContent = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || JSON.stringify(j);
-  } catch (err) {
-    a.textContent = "Error: " + err;
-  }
-});
-</script></body></html>"""
-    html = html.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
-    return HTMLResponse(html)
+    return HTMLResponse(portal_proxy.render_v1_chat_html(fg, bg, cursor))

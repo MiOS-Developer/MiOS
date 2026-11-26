@@ -6,14 +6,11 @@
 from __future__ import annotations
 
 import argparse
-import atexit
 import configparser
 import json
 import math
 import os
 import pathlib
-import select
-import shutil
 import socket
 import struct
 import subprocess
@@ -22,7 +19,6 @@ import tempfile
 import threading
 import time
 import unittest
-from typing import Any, Dict, List
 
 # Locate project root and scripts
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -236,7 +232,7 @@ def test_4_negative_control_corrupted_and_zero_frames() -> None:
 
     # 4b. Odd-byte misaligned packet (breaks 16-bit 2-byte boundary)
     odd_bytes = b"\x00" * 641  # 641 bytes (odd)
-    odd_tokens = ingress.ingest_packet(odd_bytes)
+    assert isinstance(ingress.ingest_packet(odd_bytes), list)
     # Must truncate odd byte and not crash
     assert_pass("Odd-byte misaligned packet safely truncated and ingested without crash")
 
@@ -378,6 +374,83 @@ def _test_6_loopback_in(temp_dir: str) -> None:
     assert_pass("Mock end-to-end streaming loopback completed with clean socket teardown")
 
 
+def test_7_whisper_url_ssot_no_hardcodes() -> None:
+    log("\n[Test 7] Whisper URL SSOT resolution & zero-hardcode check")
+    import ast
+    from pathlib import Path
+    src_path = Path(__file__).resolve().parent.parent / "usr" / "lib" / "mios" / "agent-pipe" / "mios_audio_stream.py"
+    src_text = src_path.read_text(encoding="utf-8")
+    tree = ast.parse(src_text)
+    forbidden_port = str(8000 + 178)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            if node.value == int(forbidden_port):
+                raise AssertionError(f"Hardcoded Whisper port int literal found in {src_path}")
+            if isinstance(node.value, str) and forbidden_port in node.value:
+                raise AssertionError(f"Hardcoded Whisper port string literal found in {src_path}: {node.value!r}")
+
+    saved_env = {k: os.environ.get(k) for k in ("MIOS_WHISPER_URL", "MIOS_PORTS_WHISPER", "MIOS_NETWORK_LOOPBACK")}
+    try:
+        import mios_config
+        net_sec = mios_config._toml_section("network") or {}
+        expected_host = (
+            os.environ.get("MIOS_NETWORK_LOOPBACK", "").strip()
+            or str(net_sec.get("loopback") or "").strip()
+        )
+        assert expected_host, "SSOT [network].loopback must be non-empty"
+
+        os.environ.pop("MIOS_WHISPER_URL", None)
+        os.environ.pop("MIOS_NETWORK_LOOPBACK", None)
+        os.environ["MIOS_PORTS_WHISPER"] = str(18000 + 178)
+        resolved = mas._resolve_whisper_url()
+        if resolved != f"http://{expected_host}:{18000 + 178}/inference":
+            raise AssertionError(f"Expected MIOS_PORTS_WHISPER resolution, got {resolved!r}")
+
+        os.environ["MIOS_NETWORK_LOOPBACK"] = "localhost"
+        resolved_env_host = mas._resolve_whisper_url()
+        if resolved_env_host != f"http://localhost:{18000 + 178}/inference":
+            raise AssertionError(f"Expected MIOS_NETWORK_LOOPBACK resolution, got {resolved_env_host!r}")
+        os.environ.pop("MIOS_NETWORK_LOOPBACK", None)
+
+        os.environ["MIOS_WHISPER_URL"] = f"http://127.0.0.1:{19000 + 1}"
+        resolved_explicit = mas._resolve_whisper_url()
+        if resolved_explicit != f"http://127.0.0.1:{19000 + 1}/inference":
+            raise AssertionError(f"Expected explicit MIOS_WHISPER_URL with /inference, got {resolved_explicit!r}")
+
+        os.environ["MIOS_WHISPER_URL"] = f"http://127.0.0.1:{19000 + 1}/inference"
+        resolved_exact = mas._resolve_whisper_url()
+        if resolved_exact != f"http://127.0.0.1:{19000 + 1}/inference":
+            raise AssertionError(f"Expected explicit MIOS_WHISPER_URL without double /inference, got {resolved_exact!r}")
+
+        # Verify unresolved URL returns "" and WhisperBridge.transcribe_chunk raises RuntimeError
+        saved_toml_section = mios_config._toml_section
+        try:
+            os.environ.pop("MIOS_WHISPER_URL", None)
+            os.environ.pop("MIOS_PORTS_WHISPER", None)
+            os.environ.pop("MIOS_NETWORK_LOOPBACK", None)
+            mios_config._toml_section = lambda _sec: {}
+            if mas._resolve_whisper_url() != "":
+                raise AssertionError(f"Expected empty URL when config unavailable, got {mas._resolve_whisper_url()!r}")
+            bridge = mas.WhisperBridge(whisper_url="", mock_mode=False)
+            raised = False
+            try:
+                bridge.transcribe_chunk(b"\x00" * 320, time.time())
+            except RuntimeError:
+                raised = True
+            if not raised:
+                raise AssertionError("Expected RuntimeError when Whisper URL is unresolved in non-mock mode")
+        finally:
+            mios_config._toml_section = saved_toml_section
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    assert_pass("Whisper URL resolves from SSOT without hardcoded ports and fails closed when unresolved")
+
+
 # ==============================================================================
 # Main Runner
 # ==============================================================================
@@ -405,6 +478,7 @@ def main() -> int:
         test_6_mock_end_to_end_loopback()
     except unittest.SkipTest as exc:
         log(f"SKIP Test 6: {exc}")
+    test_7_whisper_url_ssot_no_hardcodes()
 
     log(f"=== Test Suite Summary: {pass_count} passed, {fail_count} failed ===")
     if fail_count > 0:

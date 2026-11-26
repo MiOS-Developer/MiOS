@@ -457,11 +457,14 @@ def test_front_door_probes_meet_the_real_routes():
         why = sync._auth_refusal(v2)
         check("negative control: v2's three probes would have published it", why == "", why)
         for path, want in (("/skills/run", "open"), ("/dci/deliberate", "open"), ("/kg/lookup", "open"),
-                           ("/iostest", "open"), ("/portal/config", "login"), ("/v1/chat/completions", "login")):
+                           ("/iostest", "open"), ("/portal/config", "login"), ("/v1/chat/completions", "login"),
+                           ("/mios.html", "login"), ("/portal/terminal/0", "login"), ("/portal/search", "login"),
+                           ("/portal/proxy/0", "login"), ("/portal/proxy/0/0", "login")):
             got = sync._probe(f"http://127.0.0.1:{port}{path}")
             check(f"probe {path} reads {want}", got == want, got)
-        got = sync._probe(f"ws://127.0.0.1:{port}/portal/term/0")
-        check("the session websocket refuses an anonymous handshake", got == "login", got)
+        for wsp in ("/portal/term/0", "/portal/proxy/0/0"):
+            got = sync._probe(f"ws://127.0.0.1:{port}{wsp}")
+            check(f"the {wsp} websocket refuses an anonymous handshake", got == "login", got)
     finally:
         srv.should_exit = True
         th.join(10)
@@ -512,6 +515,7 @@ def main():
     test_portal_status_request_timeout_from_ssot()
     test_portal_status_untrusted_publisher_invents_no_peers()
     test_portal_status_same_agent_id_under_two_publishers()
+    test_portal_proxy_and_new_routes()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
@@ -1687,6 +1691,236 @@ def test_portal_status_same_agent_id_under_two_publishers():
           sorted(str(r["online"]) for r in rows) == ["None", "True"], str(rows))
     check("status (negative): a duplicate inside one publisher's frame still collapses to one row",
           [r["agent_id"] for r in single["agents"]["rows"]].count("coordinator") == 1)
+
+def test_portal_proxy_and_new_routes():
+    """Verify F27b: resolve_public_url, /mios.html, /portal/terminal/{port}, /portal/proxy, /portal/search, ttyd Basic auth, hermes_dashboard."""
+    from fastapi.testclient import TestClient
+    from fastapi import FastAPI
+    from mios_pipe.routing import portal_proxy
+    import base64
+    import unittest.mock as _mock
+
+    # 1. resolve_public_url + embed_metadata
+    svc_owui = {"name": "Open WebUI", "port": 9301, "path": "/", "container_name": "mios-open-webui", "kind": "", "local": "http://127.0.0.1:9301/"}
+    svc_forge = {"name": "Forge", "port": 9302, "path": "/", "container_name": "mios-forge", "kind": "", "local": "http://127.0.0.1:9302/"}
+    svc_crawl = {"name": "Crawl4ai", "port": 9303, "path": "/healthz", "container_name": "mios-webtools-crawl4ai", "kind": "", "local": "http://127.0.0.1:9303/healthz"}
+    req_local = types.SimpleNamespace(headers={"host": "localhost:8700"}, url=types.SimpleNamespace(scheme="http"))
+    req_ipv6 = types.SimpleNamespace(headers={"x-forwarded-host": "[fd7a:115c::1]:8700", "x-forwarded-proto": "https"}, url=types.SimpleNamespace(scheme="http"))
+    req_bad_proto = types.SimpleNamespace(headers={"host": "localhost:8700", "x-forwarded-proto": "javascript"}, url=types.SimpleNamespace(scheme="http"))
+    req_bad_host = types.SimpleNamespace(headers={"host": "evil@localhost:8700"}, url=types.SimpleNamespace(scheme="http"))
+    req_slash_host = types.SimpleNamespace(headers={"host": "localhost/evil"}, url=types.SimpleNamespace(scheme="http"))
+    with _mock.patch.dict(_os.environ, {"MIOS_PUBLIC_HOST": ""}):
+        u_local = portal_proxy.resolve_public_url(req_local, svc_owui, "fallback-host")
+        u_ipv6 = portal_proxy.resolve_public_url(req_ipv6, svc_forge, "fallback-host")
+        u_fallback = portal_proxy.resolve_public_url(_Req(None), svc_owui, "fallback-host")
+        u_cfg = portal_proxy.resolve_public_url(req_local, svc_owui, "fallback-host", "custom.tail.ts.net")
+        u_bad_proto = portal_proxy.resolve_public_url(req_bad_proto, svc_owui, "localhost")
+        u_bad_host = portal_proxy.resolve_public_url(req_bad_host, svc_owui, "localhost")
+        u_slash_host = portal_proxy.resolve_public_url(req_slash_host, svc_owui, "localhost")
+    check("resolve_public_url uses request Host+scheme", u_local == "http://localhost:9301/", u_local)
+    check("resolve_public_url preserves [IPv6] + x-forwarded-proto", u_ipv6 == "https://[fd7a:115c::1]:9302/", u_ipv6)
+    check("resolve_public_url falls back for headerless _Req", u_fallback == "http://fallback-host:9301/", u_fallback)
+    check("resolve_public_url honors public_host_cfg", u_cfg == "https://custom.tail.ts.net:9301/", u_cfg)
+    check("resolve_public_url ignores non-http/https x-forwarded-proto", u_bad_proto == "http://localhost:9301/", u_bad_proto)
+    check("resolve_public_url ignores malformed @ host", u_bad_host == "http://localhost:9301/", u_bad_host)
+    check("resolve_public_url ignores malformed / host", u_slash_host == "http://localhost:9301/", u_slash_host)
+    check("PORTAL_PUBLIC_HOST does not leak socket.gethostname()", mios_portal.PORTAL_PUBLIC_HOST == "localhost", mios_portal.PORTAL_PUBLIC_HOST)
+    check("embed_metadata: HTTP OWUI uses direct url", portal_proxy.embed_metadata(req_local, svc_owui, u_local) == (True, u_local))
+    check("embed_metadata: Forge uses /portal/proxy", portal_proxy.embed_metadata(req_local, svc_forge, u_local) == (True, "/portal/proxy/9302/"))
+    check("embed_metadata: crawl4ai healthz not embeddable", portal_proxy.embed_metadata(req_local, svc_crawl, u_local) == (False, ""))
+
+    # Headerless portal_stats_logic(_Req(None)) emits http://localhost:... and never socket.gethostname()
+    import socket as _socket
+    saved_stats = (mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal._PORTAL_SERVICES, mios_portal._podman_ps, mios_portal.httpx)
+    try:
+        mios_portal.PORTAL_REQUIRE_LOGIN = False
+        mios_portal._PORTAL_SERVICES = [svc_owui]
+        async def _fake_ps2():
+            return {"port": {}, "name": {}}
+        mios_portal._podman_ps = _fake_ps2
+        mios_portal.httpx = types.SimpleNamespace(AsyncClient=lambda *a, **k: _FakeAsyncClient({"ok": 1}))
+        with _mock.patch.dict(_os.environ, {"MIOS_PUBLIC_HOST": ""}):
+            st_body = _body(asyncio.run(mios_portal.portal_stats_logic(_Req(None))))
+        st_url = (st_body.get("services") or [{}])[0].get("url", "")
+        check("headerless portal_stats_logic emits http://localhost:9301/", st_url == "http://localhost:9301/", st_url)
+        check("headerless portal_stats_logic never leaks hostname", _socket.gethostname() not in st_url, st_url)
+    finally:
+        (mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal._PORTAL_SERVICES, mios_portal._podman_ps, mios_portal.httpx) = saved_stats
+
+    # 2. _discover_portal_services includes hermes_dashboard and http cockpit
+    discovered = mios_portal._discover_portal_services()
+    hd_port = _VENDOR["ports"]["hermes_dashboard"]
+    ck_port = _VENDOR["ports"]["cockpit"]
+    hd = next((s for s in discovered if s["port"] == hd_port), None)
+    ck = next((s for s in discovered if s["port"] == ck_port), None)
+    check("discovered hermes_dashboard service", hd is not None and hd["local"] == f"http://127.0.0.1:{hd_port}/", str(hd))
+    check("discovered cockpit uses http scheme", ck is not None and ck["local"].startswith("http://"), str(ck))
+
+    # 3. Routes + SSRF rejection + HTML/header rewriting + ttyd auth
+    app = FastAPI()
+    app.include_router(mios_portal.portal_router)
+    client = TestClient(app)
+    saved = (mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal._PORTAL_SERVICES, mios_portal.websockets)
+    try:
+        mios_portal.PORTAL_REQUIRE_LOGIN = True
+        mios_portal._PORTAL_SERVICES = [
+            {"name": "Forge", "port": 9302, "path": "/", "container_name": "mios-forge", "kind": "", "local": "http://127.0.0.1:9302/"},
+            {"name": "Terminal Bash", "port": 9305, "path": "/", "container_name": "", "kind": "terminal", "local": "http://127.0.0.1:9305/"},
+        ]
+        # Unauthed gates
+        check("/mios.html unauthed -> 303 /login", client.get("/mios.html", follow_redirects=False).headers.get("location") == "/login")
+        check("/portal/terminal/9305 unauthed -> 303 /login", client.get("/portal/terminal/9305", follow_redirects=False).headers.get("location") == "/login")
+        check("/portal/search unauthed -> 303 /login", client.get("/portal/search?q=test", follow_redirects=False).headers.get("location") == "/login")
+        check("/portal/proxy/9302/ unauthed -> 401", client.get("/portal/proxy/9302/", follow_redirects=False).status_code == 401)
+
+        mios_portal.PORTAL_REQUIRE_LOGIN = False
+        r_html = client.get("/mios.html", follow_redirects=False)
+        check("/mios.html authed -> 303 /configure", r_html.status_code == 303 and r_html.headers.get("location") == "/configure")
+        r_term = client.get("/portal/terminal/9305")
+        check("/portal/terminal/9305 serves xterm page", r_term.status_code == 200 and "/portal/xterm.js" in r_term.text and "/portal/term/9305" in r_term.text)
+        check("/portal/terminal/9302 (non-terminal) -> 404", client.get("/portal/terminal/9302").status_code == 404)
+        check("SSRF unregistered port -> 404", client.get("/portal/proxy/9999/").status_code == 404)
+        check("traversal %2e%2e rejected -> 400", client.get("/portal/proxy/9302/%2e%2e/b").status_code == 400)
+        http_up_hits = []
+        class _CountingHttpClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def request(self, method, target, headers=None, content=b""):
+                http_up_hits.append((target, dict(headers or {})))
+                return types.SimpleNamespace(status_code=200, content=b"ok", headers={})
+        for trav_p in ("a/../b", "%25252e%25252e/secret", "..%5csecret", "a/..%2fb"):
+            trav_resp = asyncio.run(portal_proxy.proxy_http(
+                types.SimpleNamespace(headers={}, url=types.SimpleNamespace(scheme="http", query="")),
+                9302, trav_p, {9302: {"port": 9302, "local": "http://127.0.0.1:9302/"}},
+                client_factory=_CountingHttpClient))
+            check(f"HTTP traversal {trav_p!r} rejected -> 400", trav_resp.status_code == 400)
+        check("HTTP traversal produces zero upstream calls", len(http_up_hits) == 0, str(http_up_hits))
+
+        # Cookie stripping: mios_portal session cookie is never leaked upstream
+        async def _empty_body():
+            return b""
+        req_ck_mixed = types.SimpleNamespace(
+            method="GET", headers={"cookie": "mios_portal=abc.sig; keep=1"},
+            url=types.SimpleNamespace(scheme="http", query=""), body=_empty_body)
+        req_ck_only = types.SimpleNamespace(
+            method="GET", headers={"cookie": "mios_portal=abc.sig"},
+            url=types.SimpleNamespace(scheme="http", query=""), body=_empty_body)
+        asyncio.run(portal_proxy.proxy_http(req_ck_mixed, 9302, "ok", {9302: {"port": 9302, "local": "http://127.0.0.1:9302/"}}, client_factory=_CountingHttpClient))
+        asyncio.run(portal_proxy.proxy_http(req_ck_only, 9302, "ok", {9302: {"port": 9302, "local": "http://127.0.0.1:9302/"}}, client_factory=_CountingHttpClient))
+        check("Cookie: mios_portal=abc; keep=1 forwards only keep=1",
+              http_up_hits[0][1].get("cookie") == "keep=1", str(http_up_hits[0][1]))
+        check("Cookie: mios_portal=abc omits Cookie header entirely",
+              "cookie" not in {k.lower() for k in http_up_hits[1][1]}, str(http_up_hits[1][1]))
+
+        # Proxy HTTP header & HTML rewriting
+        class _MockUpResp:
+            status_code = 200
+            content = b'<html><head></head><body><a href="/repo">r</a><img src="/logo.png"></body></html>'
+            headers = httpx_hdrs = None
+        import httpx as _httpx
+        _hdrs = _httpx.Headers([
+            ("content-type", "text/html; charset=utf-8"),
+            ("x-frame-options", "SAMEORIGIN"),
+            ("content-security-policy", "default-src 'self' http://127.0.0.1:9302; frame-ancestors 'none'"),
+            ("location", "http://127.0.0.1:9302/login"),
+            ("set-cookie", "sid=abc; Path=/; Domain=127.0.0.1; Secure; HttpOnly"),
+        ])
+        class _FakeProxyClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def request(self, method, target, headers=None, content=b""):
+                return types.SimpleNamespace(status_code=200, content=_MockUpResp.content, headers=_hdrs)
+        with _mock.patch.object(portal_proxy.httpx, "AsyncClient", _FakeProxyClient):
+            pr = client.get("/portal/proxy/9302/index.html", follow_redirects=False)
+        check("proxy strips x-frame-options", "x-frame-options" not in pr.headers)
+        check("proxy rewrites CSP frame-ancestors", "frame-ancestors 'self'" in pr.headers.get("content-security-policy", "") and "127.0.0.1:9302" not in pr.headers.get("content-security-policy", ""))
+        check("proxy rewrites Location", pr.headers.get("location") == "/portal/proxy/9302/login", pr.headers.get("location", ""))
+        sc = pr.headers.get("set-cookie", "")
+        check("proxy rewrites Set-Cookie Path & strips Domain/Secure on HTTP", "Path=/portal/proxy/9302/" in sc and "Domain=" not in sc and "Secure" not in sc, sc)
+        check("proxy rewrites HTML base & root-relative attrs", '<base href="/portal/proxy/9302/">' in pr.text and 'href="/portal/proxy/9302/repo"' in pr.text and 'src="/portal/proxy/9302/logo.png"' in pr.text)
+
+        # /portal/search proxies to SearXNG SSOT port
+        captured_targets = []
+        class _FakeSearchClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def request(self, method, target, headers=None, content=b""):
+                captured_targets.append(target)
+                return types.SimpleNamespace(status_code=200, content=b"search ok", headers=_httpx.Headers([("content-type", "text/plain")]))
+        with _mock.patch.object(portal_proxy.httpx, "AsyncClient", _FakeSearchClient):
+            sr = client.get("/portal/search?q=linux")
+        sx_port = _VENDOR["ports"]["searxng"]
+        check("/portal/search targets SSOT SearXNG port", sr.status_code == 200 and captured_targets == [f"http://127.0.0.1:{sx_port}/search?q=linux"], str(captured_targets))
+
+        # ttyd Basic auth header from credstore
+        ws_calls = []
+        class _FakeUpWS:
+            async def send(self, d): pass
+            async def close(self): pass
+            def __aiter__(self): return self
+            async def __anext__(self): raise StopAsyncIteration
+        async def _fake_ws_connect(url, subprotocols=None, max_size=None, open_timeout=None, additional_headers=None):
+            ws_calls.append((url, additional_headers))
+            return _FakeUpWS()
+        mios_portal.websockets = types.SimpleNamespace(connect=_fake_ws_connect)
+        class _DoneWS(_FakeWS):
+            async def receive(self): return {"type": "websocket.disconnect"}
+            async def send_bytes(self, b): pass
+            async def send_text(self, t): pass
+        with _tempfile.TemporaryDirectory() as cdir:
+            open(_os.path.join(cdir, "mios.ttyd.user"), "w").write("op")
+            open(_os.path.join(cdir, "mios.ttyd.password"), "w").write("pw123")
+            with _mock.patch.dict(_os.environ, {"CREDENTIALS_DIRECTORY": cdir}):
+                asyncio.run(mios_portal.portal_term_ws_logic(_DoneWS(None), 9305))
+        want_auth = "Basic " + base64.b64encode(b"op:pw123").decode("ascii")
+        check("portal_term_ws_logic attaches ttyd Basic auth header", ws_calls and ws_calls[0][1].get("Authorization") == want_auth, str(ws_calls))
+
+        # proxy_ws: valid path, unknown port (1008), ws_connect=None (1011), and traversal payloads (1008)
+        class _ProbeWS:
+            def __init__(self):
+                self.headers = {}
+                self.url = types.SimpleNamespace(query="")
+                self.accepted = False
+                self.closed = None
+            async def accept(self, subprotocol=None):
+                self.accepted = True
+            async def close(self, code=1000):
+                self.closed = code
+            async def receive(self):
+                return {"type": "websocket.disconnect"}
+            async def send_bytes(self, b): pass
+            async def send_text(self, t): pass
+
+        ws_svc_map = {9302: {"port": 9302, "local": "http://127.0.0.1:9302/"}}
+        pws_calls = []
+        async def _fake_proxy_ws_connect(url, max_size=None, open_timeout=None, additional_headers=None, subprotocols=None):
+            pws_calls.append(url)
+            return _FakeUpWS()
+
+        ws_ok = _ProbeWS()
+        asyncio.run(portal_proxy.proxy_ws(ws_ok, 9302, "ws/events", ws_svc_map, ws_connect=_fake_proxy_ws_connect))
+        check("proxy_ws connects valid path", ws_ok.accepted and pws_calls == ["ws://127.0.0.1:9302/ws/events"], str(pws_calls))
+
+        pws_calls.clear()
+        ws_unk = _ProbeWS()
+        asyncio.run(portal_proxy.proxy_ws(ws_unk, 9999, "ws", ws_svc_map, ws_connect=_fake_proxy_ws_connect))
+        check("proxy_ws unknown port -> 1008, no connect", ws_unk.closed == 1008 and not ws_unk.accepted and not pws_calls)
+
+        ws_none = _ProbeWS()
+        asyncio.run(portal_proxy.proxy_ws(ws_none, 9302, "ws", ws_svc_map, ws_connect=None))
+        check("proxy_ws missing ws_connect -> 1011", ws_none.closed == 1011 and not ws_none.accepted)
+
+        for ws_trav in ("..", "%2e%2e/b", "..%2fb", "a/..%2fb", "%252e%252e/secret", "..%5csecret"):
+            ws_t = _ProbeWS()
+            asyncio.run(portal_proxy.proxy_ws(ws_t, 9302, ws_trav, ws_svc_map, ws_connect=_fake_proxy_ws_connect))
+            check(f"proxy_ws traversal {ws_trav!r} -> 1008, not accepted",
+                  ws_t.closed == 1008 and not ws_t.accepted, f"closed={ws_t.closed} accepted={ws_t.accepted}")
+        check("proxy_ws traversal makes zero upstream calls", len(pws_calls) == 0, str(pws_calls))
+    finally:
+        (mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal._PORTAL_SERVICES, mios_portal.websockets) = saved
 
 if __name__ == "__main__":
     sys.exit(main())

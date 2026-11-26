@@ -198,9 +198,21 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
     no_progress_window = int(agent_cfg.get("no_progress_window", 3))
     max_consecutive_failures = int(agent_cfg.get("max_consecutive_failures", 3))
     wall_clock_budget_s = float(agent_cfg.get("wall_clock_budget_s", 300))
-
     _tool_max_iters = int(agent_cfg.get("tool_max_iters", SECONDARY_TOOL_MAX_ITERS))
     _replan_max = int(agent_cfg.get("replan_max", SECONDARY_REPLAN_MAX))
+    _cpu_ep = False
+    try:
+        from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+        if _is_cpu_ep(ep):
+            _cpu_ep = True
+            wall_clock_budget_s = max(wall_clock_budget_s, 165.0)
+            reflexion_enable = False
+            _tool_max_iters = min(max(1, _tool_max_iters), 2)
+            _replan_max = 0
+            if max_tokens is None:
+                max_tokens = 240
+    except Exception:
+        pass
 
     start_iter = 0
     if session_id and _db_read:
@@ -237,11 +249,41 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             msgs.append({"role": "user", "content": f"SYSTEM ALERT: You have exceeded the maximum execution time budget of {wall_clock_budget_s} seconds for this turn. Do NOT make any more tool calls. Summarize the information you have gathered and provide a final answer to the user now."})
             break
 
-        nb = {"model": model, "messages": msgs, "tools": tools, "stream": False,
-              "parallel_tool_calls": _endpoint_supports_parallel_tools(ep)}
-        if tool_choice and _ == 0:
+        iter_tools = tools
+        nb_msgs = msgs
+        if _cpu_ep and _ >= max(1, _tool_max_iters) - 1 and _seen and not _last_failed:
+            iter_tools = []
+            _tool_ev = []
+            for _m in msgs:
+                if isinstance(_m, dict) and _m.get("role") == "tool":
+                    _tn = str(_m.get("name") or "tool")
+                    _tc = str(_m.get("content") or "").strip()
+                    if _tc:
+                        _tool_ev.append(f"[{_tn}]\n{_tc[:1800]}")
+            _u_last = next(
+                (str(_m.get("content") or "") for _m in reversed(msgs)
+                 if isinstance(_m, dict) and _m.get("role") == "user"), "")
+            _sys_head = next(
+                (str(_m.get("content") or "") for _m in msgs
+                 if isinstance(_m, dict) and _m.get("role") == "system"), "")
+            nb_msgs = [
+                {"role": "system", "content":
+                    (_sys_head[:600] + "\n\n" if _sys_head else "")
+                    + "Summarize the verified tool result concisely in 1-2 short sentences (max 60 words). Do not emit tool calls or XML tags."},
+                {"role": "user", "content":
+                    f"{_u_last}\n\nVERIFIED TOOL OUTPUT:\n" + "\n\n".join(_tool_ev)},
+            ]
+        nb = {"model": model, "messages": nb_msgs, "stream": False}
+        if iter_tools:
+            nb["tools"] = iter_tools
+            nb["parallel_tool_calls"] = _endpoint_supports_parallel_tools(ep)
+        else:
+            nb["chat_template_kwargs"] = {"enable_thinking": False}
+        if tool_choice and _ == 0 and iter_tools:
             nb["tool_choice"] = tool_choice
-        if max_tokens is not None:
+        if not iter_tools and _cpu_ep and _seen:
+            nb["max_tokens"] = min(int(max_tokens or 150), 150)
+        elif max_tokens is not None:
             nb["max_tokens"] = max_tokens
         try:
             r = await client.post(
@@ -273,13 +315,13 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
         except Exception as e:  # noqa: BLE001 -- best-effort
             if terminal_response is not None:
                 terminal_response["_backend_failed"] = True
-            log.debug("v1 secondary tool-loop call failed: %s", e)
+            log.warning("v1 secondary tool-loop call failed (%s): %s", type(e).__name__, e)
             break
-        tcs = msg.get("tool_calls") or []
+        tcs = (msg.get("tool_calls") or []) if iter_tools else []
         if not tcs:
             _text = msg.get("content") or ""
-            _rescued = (_rescue_tool_calls(_text, tools)
-                        if _unfinished_tool_text(_text, tools) else [])
+            _rescued = (_rescue_tool_calls(_text, iter_tools)
+                        if iter_tools and _unfinished_tool_text(_text, iter_tools) else [])
             if _rescued:
                 push(" 🛟")
                 tcs = _rescued
@@ -294,7 +336,7 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                     terminal_response["_backend_failed"] = True
                     terminal_response["_incomplete"] = True
                 break
-            if not _nudged and _looks_like_disclaimer(msg.get("content") or ""):
+            if iter_tools and not _nudged and _looks_like_disclaimer(msg.get("content") or ""):
                 _nudged = True
                 push(" 🪤")
                 msgs.append({"role": "assistant",
@@ -492,6 +534,6 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
     else:
         log.warning("secondary tool-loop hit MAX_ITERS=%d -> returning PARTIAL "
                     "(model kept requesting tools without a final answer)",
-                    max(1, SECONDARY_TOOL_MAX_ITERS))
+                    max(1, _tool_max_iters))
         msgs.append({"role": "user", "content": "SYSTEM ALERT: You have exhausted the maximum number of tool calls for this turn. Do NOT make any more tool calls. Summarize the information you have gathered and provide a final answer to the user now."})
     return msgs

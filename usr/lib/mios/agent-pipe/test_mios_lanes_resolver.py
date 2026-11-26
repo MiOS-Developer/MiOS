@@ -406,5 +406,63 @@ class AutomaticInferenceHotPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 1)
 
 
+class CpuProxyBypassTests(unittest.TestCase):
+    def test_bypasses_light_proxy_only_when_model_is_cpu_peer_and_cpu_up(self):
+        from mios_config import _TOOL_BACKEND, _TOOL_BACKEND_MODEL
+        M._cpu_proxy_cache["ts"] = -1e9
+        M._cpu_proxy_cache["direct"] = False
+        cpu_url = M._cpu_node_base()
+
+        class _ProxyResp:
+            def __init__(self, status, data):
+                self.status_code = status
+                self._data = data
+
+            def json(self):
+                return self._data
+
+        class _ProxyClient:
+            def __init__(self, peer_only=True):
+                self.peer_only = peer_only
+
+            async def get(self, url, timeout=None, headers=None):
+                if url.startswith(_TOOL_BACKEND):
+                    if self.peer_only:
+                        return _ProxyResp(200, {"data": [
+                            {"id": f"cpu-node/{_TOOL_BACKEND_MODEL}",
+                             "meta": {"llamaswap": {"type": "peer", "peerID": "cpu-node"}}},
+                            {"id": "cpu-node/mios-agent-cpu",
+                             "meta": {"llamaswap": {"type": "peer", "peerID": "cpu-node"}}},
+                            {"id": "lfm2:700m",
+                             "meta": {"llamaswap": {"type": "model"}}},
+                        ]})
+                    return _ProxyResp(200, {"data": [
+                        {"id": _TOOL_BACKEND_MODEL, "meta": {"llamaswap": {"type": "model"}}}
+                    ]})
+                if cpu_url and url.startswith(cpu_url):
+                    return _ProxyResp(200, {"data": [{"id": "mios-agent-cpu"}]})
+                return _ProxyResp(503, {})
+
+        async def _c_peer():
+            return _ProxyClient(peer_only=True)
+
+        async def _c_local():
+            return _ProxyClient(peer_only=False)
+
+        orig_get_client = M._get_client
+        orig_remote = M._is_remote_endpoint
+        try:
+            M.configure(_get_client=_c_peer, _is_remote_endpoint=lambda ep: False)
+            self.assertTrue(asyncio.run(M._should_bypass_light_cpu_proxy(_TOOL_BACKEND, _TOOL_BACKEND_MODEL)))
+            self.assertTrue(asyncio.run(M._should_bypass_light_cpu_proxy(_TOOL_BACKEND, "mios-agent-cpu")))
+            self.assertFalse(asyncio.run(M._should_bypass_light_cpu_proxy(_TOOL_BACKEND, "lfm2:700m")))
+            M._cpu_proxy_cache["ts"] = -1e9
+            M.configure(_get_client=_c_local, _is_remote_endpoint=lambda ep: False)
+            self.assertFalse(asyncio.run(M._should_bypass_light_cpu_proxy(_TOOL_BACKEND, _TOOL_BACKEND_MODEL)))
+        finally:
+            M.configure(_get_client=orig_get_client, _is_remote_endpoint=orig_remote)
+            M._cpu_proxy_cache["ts"] = -1e9
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

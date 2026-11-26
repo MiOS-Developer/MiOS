@@ -90,10 +90,14 @@ from mios_fanout import _pick_fanout_agents
 from mios_grounding import _env_grounding
 from mios_knowledge import _recall_knowledge, _store_knowledge
 from mios_native_loop import _respond_local_state, _respond_native_loop_direct
+import mios_oscontrol
 from mios_oscontrol import _respond_os_control
 from mios_planner import decompose_intent
 import mios_preempt   # task_19/task_19: turn-boundary preemption seam (flag-gated, degrade-open)
+import mios_refine
 from mios_refine import refine_intent
+_REAL_REFINE_INTENT = refine_intent
+import mios_routing
 from mios_routing import _deterministic_action_route
 from mios_sse import _sse_chunk, _sse_status, _stream_answer
 from mios_swarm import _agent_dag_from_tasks, _respond_agent_dag
@@ -348,6 +352,231 @@ async def _quick_chat_reply(user_text: str, history: list = None) -> str:
            if isinstance(body, dict) else {}) or {}
     return (msg.get("content") or msg.get("reasoning_content") or "").strip()
 
+async def _is_cpu_refine_lane() -> bool:
+    """True when real unmocked refine_intent would run on a single-slot CPU node."""
+    if refine_intent is not _REAL_REFINE_INTENT:
+        return False
+    try:
+        from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+        ep, _ = await _pick_inference_backend(
+            REFINE_ENDPOINT, REFINE_MODEL,
+            endpoint_env=("MIOS_REFINE_ENDPOINT",),
+            model_env=("MIOS_REFINE_MODEL",))
+        return bool(_is_cpu_ep(ep))
+    except Exception:
+        return False
+
+
+def _cpu_fast_refine(user_text: str, history: list = None) -> dict:
+    """Zero-LLM refine plan for single-slot CPU lanes (preserves deterministic routes & domain hints)."""
+    det = _deterministic_action_route(user_text)
+    if det and det.get("tool") in (_FASTPATH_VERBS or ()) and det.get("intent") == "dispatch":
+        return det
+    try:
+        w_det = mios_refine._deterministic_located_weather_route(user_text)
+        if w_det:
+            return w_det
+    except Exception:
+        pass
+
+    import sys
+    text = (user_text or "").strip()
+    low = re.sub(r"[\u2010-\u2015]", "-", text).lower()
+    dom = _routed_domain_var.get(None) if _routed_domain_var is not None else None
+    rd = getattr(sys.modules.get("mios_classify"), "_ROUTING_DOMAINS", None) or {}
+    dom_verbs = list(((rd.get(dom) or {}).get("verbs") or [])) if dom else []
+
+    if dom is None:
+        return {
+            "intent": "chat",
+            "refined_text": text,
+            "web": False,
+            "news": False,
+            "local_state": False,
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "internal",
+            "hint_tools": [],
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+
+    if dom == "web":
+        is_news = bool(re.search(r"\b(?:news|headlines?|breaking|trending|latest|today)\b", low))
+        return {
+            "intent": "agent",
+            "refined_text": text,
+            "web": True,
+            "news": is_news,
+            "local_state": False,
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "external",
+            "hint_tools": (dom_verbs[:4] or ["web_search", "fetch_page"]),
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+
+    if dom == "system":
+        _svc_m = re.search(r"\b([\w@.-]+\.service)\b", text, re.I)
+        is_svc = bool(_svc_m or re.search(r"\bservices?\b", low))
+        hints = ["service_status", "system"] if is_svc else ["system_status", "system", "container_status", "process_list"]
+        out = {
+            "intent": "agent",
+            "refined_text": text,
+            "web": False,
+            "news": False,
+            "local_state": True,
+            "state_scope": "live",
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "internal",
+            "hint_tools": hints,
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+        if _svc_m:
+            out["_target_service"] = _svc_m.group(1)
+        try:
+            mios_refine._ground_system_read_plan(out)
+        except Exception:
+            pass
+        return out
+
+    if dom == "apps_windows":
+        is_win_list = bool(
+            re.search(r"\b(?:list|show|enumerate)\b.*\bwindows?\b|\bopen\s+windows?\b|\b(?:which|what)\s+windows?\b", low)
+        )
+        if is_win_list:
+            return {
+                "intent": "agent",
+                "refined_text": text,
+                "web": False,
+                "news": False,
+                "local_state": True,
+                "state_scope": "live",
+                "needs_location": False,
+                "browser_action": False,
+                "domain_type": "internal",
+                "hint_tools": ["list_windows", "window_op"],
+                "_needs_compute": False,
+                "_cpu_fast": True,
+            }
+        is_concept_q = bool(
+            re.match(r"^(?:can|could|does|do|is|will|would|what\s+is|what\s+does|how\s+does|how\s+to|explain)\b", low)
+        )
+        if is_concept_q:
+            return {
+                "intent": "chat",
+                "refined_text": text,
+                "web": False,
+                "news": False,
+                "local_state": False,
+                "needs_location": False,
+                "browser_action": False,
+                "domain_type": "internal",
+                "hint_tools": [],
+                "_needs_compute": False,
+                "_cpu_fast": True,
+            }
+        return {
+            "intent": "agent",
+            "refined_text": text,
+            "web": False,
+            "news": False,
+            "local_state": False,
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "internal",
+            "hint_tools": ["app_search", "launch_windows_app", "list_installed_apps", "apps"],
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+
+    if dom == "code_shell":
+        hints: list[str] = []
+        target_recipe = ""
+        code_mode_on = False
+        try:
+            import mios_pipe.routing.toolexec as _tx
+            rcat = getattr(_tx, "_RECIPE_CATALOG", None) or {}
+            code_mode_on = bool(getattr(_tx, "CODE_MODE_ENABLE", False))
+            low_dash = re.sub(r"[^\w-]+", "-", low)
+            for rname in rcat:
+                rk = str(rname).strip().lower()
+                if rk and (rk in low_dash or rk.replace("-", " ") in low):
+                    if not target_recipe:
+                        target_recipe = str(rname).strip()
+                    if not code_mode_on:
+                        hints.append(f"mios_recipe__{rname}")
+        except Exception:
+            pass
+        for h in ["os_recipe", "run_code", "powershell_run"]:
+            if h not in hints:
+                hints.append(h)
+        out_cs = {
+            "intent": "agent",
+            "refined_text": text,
+            "web": False,
+            "news": False,
+            "local_state": False,
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "internal",
+            "hint_tools": hints[:5],
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+        if target_recipe:
+            out_cs["_target_recipe"] = target_recipe
+        return out_cs
+
+    if dom == "files":
+        return {
+            "intent": "agent",
+            "refined_text": text,
+            "web": False,
+            "news": False,
+            "local_state": False,
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "internal",
+            "hint_tools": ["find_file", "list_dir", "text_view", "file_edit"],
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+
+    if dom == "memory":
+        is_write = bool(re.search(r"\b(?:remember|note|save|store|keep\s+in\s+mind|forget|update)\b", low))
+        return {
+            "intent": "agent" if is_write else "chat",
+            "refined_text": text,
+            "web": False,
+            "news": False,
+            "local_state": False,
+            "needs_location": False,
+            "browser_action": False,
+            "domain_type": "internal",
+            "hint_tools": (["memory", "remember"] if is_write else ["memory", "recall"]),
+            "_needs_compute": False,
+            "_cpu_fast": True,
+        }
+
+    return {
+        "intent": "agent",
+        "refined_text": text,
+        "web": False,
+        "news": False,
+        "local_state": False,
+        "needs_location": False,
+        "browser_action": False,
+        "domain_type": "internal",
+        "hint_tools": dom_verbs[:5],
+        "_needs_compute": False,
+        "_cpu_fast": True,
+    }
+
+
 async def _is_memory_question(user_text: str, facts: str) -> bool:
     """FOCUSED yes/no judge (using REFINE_MODEL) to verify if the user's question
     is ACTUALLY asking for the retrieved facts, to prevent false-positive
@@ -366,6 +595,15 @@ async def _is_memory_question(user_text: str, facts: str) -> bool:
             endpoint, payload["model"] = await _pick_inference_backend(
                 REFINE_ENDPOINT, REFINE_MODEL, endpoint_env=("MIOS_REFINE_ENDPOINT",),
                 model_env=("MIOS_REFINE_MODEL",))
+            try:
+                from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+                if _is_cpu_ep(endpoint):
+                    endpoint, payload["model"] = await _pick_inference_backend(
+                        PLANNER_ENDPOINT, ROUTER_MODEL,
+                        endpoint_env=("MIOS_AGENT_PIPE_PLANNER_ENDPOINT",),
+                        model_env=("MIOS_AGENT_PIPE_ROUTER_MODEL", "MIOS_MICRO_MODEL"))
+            except Exception:
+                pass
             r = await s.post(f"{endpoint}/chat/completions", json=payload,
                              headers=_inference_headers(endpoint))
             if r.status_code == 200:
@@ -382,35 +620,246 @@ async def _ask_for_location(user_text: str) -> str:
     "check the weather for tomorrow" must ASK, never fabricate a city -- it
     invented "San Fernando del Valle de Catamarca, Argentina"). GENERATED in the
     user's language; NEVER guesses a location. Falls back to a sane default."""
+    _default_msg = ("I can help with that — but I don't have your location this session. "
+                    "Which city or area should I use?")
     try:
-        msgs = [{"role": "system", "content":
-                 ("You are MiOS AI. The user's request needs their physical "
-                  "location, but none was shared this session. Reply BRIEFLY (1-2 "
-                  "sentences): say you can help but need their city/area, and ask "
-                  "them to name it. Do NOT guess, assume, or state ANY city or "
-                  "country. Reply in the user's language -- English by default, "
-                  "match the user's language only if their message is clearly in "
-                  "it. Plain text only.")},
-                {"role": "user", "content": (user_text or "")[:500] + " /no_think"}]
-        payload = {"model": REFINE_MODEL, "messages": msgs,
-                   "stream": False, "temperature": 0.3, "max_tokens": 200}
-        async with httpx.AsyncClient(timeout=REFINE_TIMEOUT_S) as s:
-            endpoint, payload["model"] = await _pick_inference_backend(
-                REFINE_ENDPOINT, REFINE_MODEL, endpoint_env=("MIOS_REFINE_ENDPOINT",),
-                model_env=("MIOS_REFINE_MODEL",))
-            r = await s.post(f"{endpoint}/chat/completions", json=payload,
-                             headers=_inference_headers(endpoint))
-            if r.status_code == 200:
-                _lm = ((r.json().get("choices") or [{}])[0]).get("message") or {}
-                c = (_lm.get("content") or _lm.get("reasoning_content") or "").strip()
-                c = re.sub(r"<think>.*?</think>\s*", "", c,
-                           flags=re.DOTALL | re.IGNORECASE).strip()
-                if c:
-                    return c
+        _loc_timeout = min(float(REFINE_TIMEOUT_S or 1.5), 1.5)
+        async def _query_loc() -> str:
+            msgs = [{"role": "system", "content":
+                     ("You are MiOS AI. The user's request needs their physical "
+                      "location, but none was shared this session. Reply BRIEFLY (1-2 "
+                      "sentences): say you can help but need their city/area, and ask "
+                      "them to name it. Do NOT guess, assume, or state ANY city or "
+                      "country. Reply in the user's language -- English by default, "
+                      "match the user's language only if their message is clearly in "
+                      "it. Plain text only.")},
+                    {"role": "user", "content": (user_text or "")[:500] + " /no_think"}]
+            payload = {"model": REFINE_MODEL, "messages": msgs,
+                       "stream": False, "temperature": 0.3, "max_tokens": 200}
+            async with httpx.AsyncClient(timeout=_loc_timeout) as s:
+                endpoint, payload["model"] = await _pick_inference_backend(
+                    REFINE_ENDPOINT, REFINE_MODEL, endpoint_env=("MIOS_REFINE_ENDPOINT",),
+                    model_env=("MIOS_REFINE_MODEL",))
+                r = await s.post(f"{endpoint}/chat/completions", json=payload,
+                                 headers=_inference_headers(endpoint))
+                if r.status_code == 200:
+                    _lm = ((r.json().get("choices") or [{}])[0]).get("message") or {}
+                    c = (_lm.get("content") or _lm.get("reasoning_content") or "").strip()
+                    c = re.sub(r"<think>.*?</think>\s*", "", c,
+                               flags=re.DOTALL | re.IGNORECASE).strip()
+                    if c:
+                        return c
+            return ""
+        c = await asyncio.wait_for(_query_loc(), timeout=_loc_timeout + 0.25)
+        if c:
+            return c
     except Exception:  # noqa: BLE001
         pass
-    return ("I can help with that — but I don't have your location this session. "
-            "Which city or area should I use?")
+    return _default_msg
+
+_EXPLICIT_PLACE_PREP_RE = re.compile(
+    r"\b(?:weather|forecast|restaurants?|things\s+to\s+do|directions\s+to)"
+    r"(?:\s+(?:like|right\s+now|today|tonight|tomorrow|this\s+week|for\s+today|for\s+tomorrow))*\s+"
+    r"(?:in|for|at|around|near|to)\s+"
+    r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-z][A-Za-z .'-]{1,40})",
+    re.I,
+)
+_EXPLICIT_LEADING_PREP_PLACE_RE = re.compile(
+    r"^\s*(?:in|for|at|around|near)\s+"
+    r"(?!me\b|here\b|my\b|the\b|this\b|a\b|an\b|our\b|your\b|today\b|tomorrow\b|tonight\b|now\b|"
+    r"home\b|local\b|current\b|general\b|example\b|fact\b|short\b|brief\b|real\b|truth\b|"
+    r"essence\b|practice\b|theory\b|particular\b|addition\b|case\b|order\b)"
+    r"([A-Za-z][A-Za-z .'-]{1,40}?)(?:,|\s+(?:what|whats|what's|how|is|are|check|tell|show|get|give|weather|forecast)\b)",
+    re.I,
+)
+_EXPLICIT_WEATHER_CITY_RE = re.compile(
+    r"\b(?:weather|forecast)\s+"
+    r"(?!today\b|tomorrow\b|tonight\b|now\b|right\b|report\b|reports\b|news\b|update\b|updates\b|"
+    r"alert\b|alerts\b|warning\b|warnings\b|radar\b|map\b|maps\b|app\b|widget\b|api\b|data\b|"
+    r"info\b|information\b|conditions?\b|forecast\b|weather\b|climate\b|patterns?\b|models?\b|"
+    r"phenomen(?:a|on)\b|systems?\b|outlook\b|summary\b|status\b|check\b|service\b|station\b|channel\b|"
+    r"accuracy\b|guide\b|help\b|details\b|overview\b|weekend\b|weekly\b|hourly\b|daily\b|"
+    r"live\b|real\b|actual\b|current\b|local\b|locally\b|outside\b|indoors?\b|outdoors?\b|out\b|there\b|"
+    r"everywhere\b|anywhere\b|somewhere\b|near\b|around\b|here\b|for\b|in\b|at\b|on\b|of\b|to\b|"
+    r"from\b|with\b|without\b|is\b|are\b|was\b|were\b|be\b|will\b|would\b|can\b|could\b|should\b|"
+    r"may\b|might\b|must\b|do\b|does\b|did\b|has\b|have\b|had\b|looks?\b|looking\b|seems?\b|feels?\b|"
+    r"getting\b|going\b|doing\b|being\b|expected\b|supposed\b|this\b|that\b|next\b|like\b|"
+    r"and\b|or\b|etc\b|please\b|thanks?\b|works?\b)"
+    r"([A-Za-z][a-zA-Z.'-]{2,30})\b",
+    re.I,
+)
+_EXPLICIT_CITY_BEFORE_WEATHER_RE = re.compile(
+    r"\b(?!what\b|whats\b|what's\b|how\b|when\b|where\b|why\b|who\b|which\b|"
+    r"this\b|that\b|these\b|those\b|my\b|your\b|our\b|their\b|his\b|her\b|its\b|the\b|a\b|an\b|"
+    r"some\b|any\b|all\b|no\b|is\b|are\b|was\b|were\b|be\b|been\b|being\b|"
+    r"can\b|could\b|would\b|will\b|shall\b|should\b|may\b|might\b|must\b|do\b|does\b|did\b|"
+    r"get\b|give\b|check\b|show\b|tell\b|find\b|fetch\b|lookup\b|search\b|see\b|know\b|"
+    r"explain\b|describe\b|define\b|predict\b|simulate\b|model\b|analyze\b|please\b|hey\b|hi\b|hello\b|"
+    r"today(?:'?s)?\b|tomorrow(?:'?s)?\b|tonight(?:'?s)?\b|now\b|current(?:ly)?\b|local(?:ly)?\b|"
+    r"nearby\b|here\b|there\b|home\b|outdoor\b|outside\b|live\b|real\b|actual\b|latest\b|recent\b|"
+    r"upcoming\b|next\b|weekly\b|weekend\b|daily\b|hourly\b|monthly\b|extended\b|long\b|short\b|"
+    r"detailed\b|full\b|quick\b|brief\b|general\b|overall\b|average\b|typical\b|normal\b|"
+    r"good\b|bad\b|nice\b|great\b|warm\b|cold\b|hot\b|cool\b|mild\b|rainy\b|sunny\b|cloudy\b|"
+    r"windy\b|snowy\b|stormy\b|foggy\b|humid\b|dry\b|wet\b|severe\b|extreme\b|hazardous\b|inclement\b|"
+    r"tropical\b|marine\b|aviation\b|space\b|global\b|national\b|regional\b|world(?:wide)?\b|"
+    r"city\b|area\b|town\b|village\b|weather\b|forecast\b|climate\b|temperature\b|rain\b|snow\b|"
+    r"wind\b|storm\b|sky\b|air\b|season(?:al)?\b|spring\b|summer\b|fall\b|autumn\b|winter\b|"
+    r"morning\b|afternoon\b|evening\b|night\b|day\b|week\b|month\b|year\b|"
+    r"in\b|on\b|at\b|for\b|to\b|of\b|from\b|with\b|about\b|around\b|near\b|by\b|and\b|or\b|but\b|if\b|as\b)"
+    r"([A-Za-z][a-zA-Z.'-]{2,30})(?:'s)?\s+(?:weather|forecast)\b",
+    re.I,
+)
+_GREETING_LEAD_RE = re.compile(
+    r"^(?:hey|hi|hello|yo|greetings|good\s+(?:morning|afternoon|evening|day)|"
+    r"excuse\s+me|pardon\s+me|ok(?:ay)?|alright|dear(?:\s+[a-z0-9._-]+)?)"
+    r"(?:\s+[a-z0-9._-]+){0,2}\s*[,;:!]+\s*",
+    re.I,
+)
+_NON_LOCATION_CONCEPT_OR_CODE_RE = re.compile(
+    r"(?:"
+    r"\b(?:explain|describe|define|definition\s+of|meaning\s+of|concept\s+of|theory\s+of|science\s+of|history\s+of|overview\s+of)\b"
+    r"|\bhow\s+(?:do|does|did|to)\b"
+    r"|\bwhy\s+(?:do|does|did)\b"
+    r"|\bwhy\s+(?:is|are)\s+(?:weather|forecasting|forecasts)\b"
+    r"|\bwhat\s+(?:do|does|did)\s+.+\bmean\b"
+    r"|\bwhat\s+(?:is|are)\s+(?:a|an)\s+"
+    r"|\bwhat\s+(?:is|are)\s+(?:weather|forecasting|meteorology|climate)\b"
+    r"(?=\s*(?:\?|$|(?:models?|patterns?|phenomena|systems?|fronts?|radars?|forecasting|versus|vs|and\s+climate|caused|made)\b))"
+    r"|\b(?:weather|forecast)\s+(?:models?|phenomen(?:a|on)|patterns?|systems?|theory|science|algorithms?|apis?|widgets?|apps?)\b"
+    r"|\b(?:write|create|build|code|implement|generate|develop|draft|program|script)\s+"
+    r"(?:a|an|the|some|me\s+a)?\s*(?:[a-z0-9_+-]+\s+){0,2}"
+    r"(?:python|js|javascript|typescript|bash|shell|rust|go|java|c\+\+|powershell|code|script|program|app|widget|api|cli|function|class|tool|scraper|bot)\b"
+    r"|\b(?:in|using|with)\s+(?:python|javascript|typescript|bash|shell|rust|go|curl)\b"
+    r")",
+    re.I,
+)
+
+def _get_last_launch_attempt(session_key: Optional[str] = None) -> Optional[dict]:
+    fn = getattr(mios_oscontrol, "get_last_launch_attempt", None)
+    if callable(fn):
+        try:
+            return fn(session_key)
+        except Exception:
+            return None
+    return None
+
+def _match_launch_followup(user_text: str, last_attempt: Optional[dict]) -> Optional[dict]:
+    fn = getattr(mios_routing, "match_launch_followup", None)
+    if callable(fn):
+        try:
+            return fn(user_text, last_attempt)
+        except Exception:
+            return None
+    return None
+
+def _is_missing_location_turn(
+    last_user_text: str,
+    refined: Optional[dict],
+    client_env: Optional[dict],
+) -> tuple[bool, bool]:
+    """Return (pure_missing_location, mixed_missing_location) using SSOT config."""
+    loc = str((client_env or {}).get("location") or "").strip()
+    if not loc:
+        try:
+            loc = str((_toml_section("identity") or {}).get("location") or "").strip()
+        except Exception:
+            loc = ""
+    if loc:
+        return False, False
+    tl = (last_user_text or "").strip().lower()
+    if not tl:
+        return False, False
+    needs_loc = bool((refined or {}).get("needs_location"))
+    phrases: list[str] = []
+    phrase_hit = False
+    try:
+        raw_phrases = (_toml_section("routing") or {}).get("location_sensitive_phrases") or []
+        phrases = [str(p or "").strip().lower() for p in raw_phrases if str(p or "").strip()]
+        for ps in phrases:
+            if re.search(r"(?<![a-z0-9])" + re.escape(ps) + r"(?![a-z0-9])", tl):
+                phrase_hit = True
+                break
+    except Exception:
+        phrase_hit = False
+    if not needs_loc and not phrase_hit:
+        return False, False
+    if (
+        _EXPLICIT_PLACE_PREP_RE.search(last_user_text or "")
+        or _EXPLICIT_LEADING_PREP_PLACE_RE.search(last_user_text or "")
+        or _EXPLICIT_WEATHER_CITY_RE.search(last_user_text or "")
+        or _EXPLICIT_CITY_BEFORE_WEATHER_RE.search(last_user_text or "")
+    ):
+        return False, False
+    if not needs_loc and _NON_LOCATION_CONCEPT_OR_CODE_RE.search(last_user_text or ""):
+        return False, False
+    if isinstance(refined, dict):
+        if (
+            refined.get("needs_location") is False
+            and not (
+                refined.get("local_state")
+                or refined.get("web")
+                or refined.get("news")
+                or refined.get("intent") == "multi_task"
+            )
+        ):
+            return False, False
+        is_mixed = bool(
+            refined.get("local_state")
+            or refined.get("news")
+            or refined.get("intent") == "multi_task"
+            or len(refined.get("tasks") or []) >= 2
+            or str(refined.get("domain_type") or "").lower() == "both"
+        )
+    else:
+        is_mixed = False
+        tl_for_clauses = _GREETING_LEAD_RE.sub("", tl).strip() or tl
+        clauses = [
+            c.strip()
+            for c in re.split(r"[,;]+|\b(?:and|also|plus|then)\b", tl_for_clauses)
+            if c.strip()
+        ]
+        if len(clauses) >= 2:
+            try:
+                stopwords = {
+                    str(w).strip().lower()
+                    for w in ((_toml_section("search") or {}).get("anchor_stopwords") or [])
+                    if str(w).strip()
+                }
+            except Exception:
+                stopwords = set()
+            for clause in clauses:
+                if any(re.search(r"(?<![a-z0-9])" + re.escape(ps) + r"(?![a-z0-9])", clause) for ps in phrases):
+                    continue
+                c_toks = [w for w in re.findall(r"[a-z0-9]+", clause) if w not in stopwords]
+                if len(c_toks) >= 2:
+                    is_mixed = True
+                    break
+    if is_mixed:
+        return False, True
+    return True, False
+
+def _location_prompt_response(
+    reply: str, *, streaming: bool, chat_id: str, model: str
+) -> Any:
+    if streaming:
+        async def _stream_loc() -> AsyncGenerator[bytes, None]:
+            yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
+            async for _b in _stream_answer(reply, chat_id=chat_id, model=model):
+                yield _b
+            yield _sse_chunk("", chat_id=chat_id, model=model, finish_reason="stop")
+            yield _sse_done()
+        return StreamingResponse(_stream_loc(), media_type="text/event-stream")
+    return JSONResponse(content={
+        "id": chat_id,
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": reply},
+            "finish_reason": "stop",
+        }],
+    })
 
 def _hints_write_action(refined: "Optional[dict]") -> bool:
     """True when refine hinted a state-changing (NON-read permission) verb -- the
@@ -665,6 +1114,35 @@ async def _plain_chat_complete(body: dict) -> Any:
         headers = _inference_headers(backend)
         if not backend:
             raise ValueError("no inference backend is configured")
+        try:
+            from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+            if _is_cpu_ep(backend):
+                payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
+                if "max_tokens" not in payload or payload.get("max_tokens") is None:
+                    payload["max_tokens"] = 180
+                _pmsgs = payload.get("messages") or []
+                if isinstance(_pmsgs, list) and len(_pmsgs) > 12:
+                    _sys_m = [
+                        m for m in _pmsgs
+                        if isinstance(m, dict) and m.get("role") in ("system", "developer")
+                    ]
+                    _conv_m = [
+                        m for m in _pmsgs
+                        if isinstance(m, dict) and m.get("role") not in ("system", "developer")
+                    ]
+                    if len(_conv_m) > 8:
+                        _mid_lines = [
+                            f"{m.get('role', 'user')}: {str(m.get('content') or '').strip()}"
+                            for m in _conv_m[:-8]
+                            if str(m.get("content") or "").strip()
+                        ]
+                        _compact_mid = (
+                            [{"role": "system", "content": "Earlier conversation turns:\n" + "\n".join(_mid_lines)}]
+                            if _mid_lines else []
+                        )
+                        payload["messages"] = _sys_m + _compact_mid + _conv_m[-8:]
+        except Exception:
+            pass
         client = await _get_client()
         url = f"{backend.rstrip('/')}/chat/completions"
         if not streaming:
@@ -681,7 +1159,10 @@ async def _plain_chat_complete(body: dict) -> Any:
                 fallback_headers = _inference_headers(BACKEND)
                 reply = await client.post(f"{BACKEND.rstrip('/')}/chat/completions",
                                           json=fallback_payload, headers=fallback_headers)
-            return JSONResponse(content=reply.json(), status_code=reply.status_code)
+            data = reply.json()
+            if isinstance(data, dict):
+                data.pop("timings", None)
+            return JSONResponse(content=data, status_code=reply.status_code)
         request = client.build_request("POST", url, json=payload, headers=headers)
         upstream = await client.send(request, stream=True)
         if upstream.status_code >= 400:
@@ -1075,17 +1556,68 @@ async def chat_completions_logic(request: Request) -> Any:
     # Reuse the conservative SSOT parser before route/refine inference. The
     # existing dispatcher still enforces permissions, quotas and desktop policy.
     _exact_action = None
+    _launch_followup = None
     if not (_incoming_turn or _force_council or _force_delegate
             or _autonomous or replay_mode):
         _exact_action = _deterministic_action_route(last_user_text)
+        if _exact_action is None:
+            _ck_val = _conv_key_var.get() if _conv_key_var is not None else None
+            _last_attempt = _get_last_launch_attempt(_ck_val)
+            _followup_route = _match_launch_followup(last_user_text, _last_attempt)
+            if _followup_route:
+                if (_followup_route.get("intent") == "dispatch"
+                        and str(_followup_route.get("tool") or "") in _FASTPATH_VERBS):
+                    _exact_action = _followup_route
+                elif _followup_route.get("followup_kind") in ("status", "retry"):
+                    _launch_followup = _followup_route
     if _exact_action and str(_exact_action.get("tool") or "") in _FASTPATH_VERBS:
         return await _respond_os_control(
             _exact_action["tool"], _exact_action.get("args") or {}, _exact_action,
             streaming=streaming, chat_id=chat_id, model=model, session_id=None,
             last_user_text=last_user_text, persona_system=_persona_system)
+    if not (_incoming_turn or _force_council or _force_delegate
+            or _autonomous or replay_mode or _launch_followup):
+        _pre_cenv = _client_env_var.get() if _client_env_var is not None else {}
+        _pre_pure_loc, _ = _is_missing_location_turn(last_user_text, None, _pre_cenv)
+        if _pre_pure_loc:
+            _loc_reply = await _ask_for_location(last_user_text)
+            return _location_prompt_response(
+                _loc_reply, streaming=streaming, chat_id=chat_id, model=model)
     _routed_domain_var.set(await _route_domain(last_user_text))
     if _client_tools_turn:
         _ct_user = last_user_text
+        if not _incoming_turn and not _force_council and not _force_delegate and not _launch_followup:
+            _ct_cenv = _client_env_var.get() if _client_env_var is not None else {}
+            _ct_pure_loc, _ct_mixed_loc = _is_missing_location_turn(
+                _ct_user, None, _ct_cenv)
+            if _ct_pure_loc:
+                _loc_reply = await _ask_for_location(_ct_user)
+                return _location_prompt_response(
+                    _loc_reply, streaming=streaming, chat_id=chat_id, model=model)
+            if _ct_mixed_loc:
+                body = dict(body)
+                body["messages"] = list(body.get("messages") or []) + [{
+                    "role": "system",
+                    "content": (
+                        "LOCATION UNAVAILABLE THIS TURN: User location is not set. "
+                        "Do NOT guess a city from timezone and do NOT call web_search or "
+                        "fetch_page for weather or local-location facts. State plainly in "
+                        "the weather/location section that location is unset."
+                    ),
+                }]
+        if _launch_followup:
+            _la = _launch_followup.get("last_attempt") or {}
+            body = dict(body)
+            body["messages"] = list(body.get("messages") or []) + [{
+                "role": "system",
+                "content": (
+                    f"PRIOR LAUNCH CONTEXT: verb={_la.get('verb')!r}, "
+                    f"target={_la.get('target_name')!r}, status={_la.get('status')!r}, "
+                    f"exit_code={_la.get('exit_code')!r}, window_match={_la.get('window_match')!r}. "
+                    "Verify open windows via list_windows/cu_window_list or report this factual "
+                    "status accurately; do NOT answer from unrelated memory."
+                ),
+            }]
         _ct_names = {
             ((t.get("function") or {}).get("name") or t.get("name"))
             for t in (body.get("tools") or []) if isinstance(t, dict)
@@ -1098,7 +1630,9 @@ async def chat_completions_logic(request: Request) -> Any:
                 and _routed_domain_var.get(None) == "web"
                 and "web_search" not in _ct_names):
             try:
-                _refined = await refine_intent(_ct_user)
+                _refined = (_cpu_fast_refine(_ct_user)
+                            if await _is_cpu_refine_lane()
+                            else await refine_intent(_ct_user))
                 if not _refined or _refined.get("intent") != "chat":
                     _search_q = str((_refined or {}).get("refined_text") or "").strip() or _ct_user
                     _time_sensitive = bool((_refined or {}).get("news") or (_refined or {}).get("needs_recency"))
@@ -1178,35 +1712,59 @@ async def chat_completions_logic(request: Request) -> Any:
 
                 await _vram_checkpoint()
 
-                queue = asyncio.Queue()
-                async def _on_refine_token(token_val: str, is_re: bool):
-                    await queue.put((token_val, is_re))
+                if await _is_cpu_refine_lane():
+                    refined = _cpu_fast_refine(last_user_text, messages)
+                else:
+                    queue = asyncio.Queue()
+                    async def _on_refine_token(token_val: str, is_re: bool):
+                        await queue.put((token_val, is_re))
 
-                refine_task = asyncio.create_task(
-                    refine_intent(last_user_text, messages, on_token=_on_refine_token)
-                )
+                    refine_task = asyncio.create_task(
+                        refine_intent(last_user_text, messages, on_token=_on_refine_token)
+                    )
 
-                try:
-                    while not refine_task.done() or not queue.empty():
-                        try:
-                            token_val, is_re = await asyncio.wait_for(queue.get(), timeout=0.05)
-                            if token_val and is_re:
-                                yield _sse_reasoning(token_val, chat_id=chat_id, model=model,
-                                                     reasoning_ok=_reasoning_ok)
-                            queue.task_done()
-                        except asyncio.TimeoutError:
-                            continue
+                    try:
+                        while not refine_task.done() or not queue.empty():
+                            try:
+                                token_val, is_re = await asyncio.wait_for(queue.get(), timeout=0.05)
+                                if token_val and is_re:
+                                    yield _sse_reasoning(token_val, chat_id=chat_id, model=model,
+                                                         reasoning_ok=_reasoning_ok)
+                                queue.task_done()
+                            except asyncio.TimeoutError:
+                                continue
 
-                    refined = await refine_task
-                finally:
-                    if not refine_task.done():
-                        refine_task.cancel()
-                    await asyncio.gather(refine_task, return_exceptions=True)
+                        refined = await refine_task
+                    finally:
+                        if not refine_task.done():
+                            refine_task.cancel()
+                        await asyncio.gather(refine_task, return_exceptions=True)
+
+            _pure_loc, _mixed_loc = (False, False)
+            if not _incoming_turn and not _force_council and not _force_delegate and not replay_mode and not _launch_followup:
+                _s_cenv = _client_env_var.get() if _client_env_var is not None else {}
+                _pure_loc, _mixed_loc = _is_missing_location_turn(
+                    last_user_text, refined, _s_cenv)
+            if _pure_loc:
+                _loc_reply = await _ask_for_location(last_user_text)
+                yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
+                async for _lb in _stream_answer(_loc_reply, chat_id=chat_id, model=model):
+                    yield _lb
+                yield _sse_chunk("", chat_id=chat_id, model=model, finish_reason="stop")
+                yield _sse_done()
+                return
+            if _mixed_loc:
+                if not isinstance(refined, dict):
+                    refined = {}
+                refined["_missing_location"] = True
 
             try:
-                _turn_volatile_var.set(bool(refined and (
-                    refined.get("local_state") or refined.get("news")
-                    or refined.get("needs_location"))))
+                _turn_volatile_var.set(bool(
+                    (refined and (
+                        refined.get("local_state") or refined.get("news")
+                        or refined.get("web") or refined.get("needs_location")))
+                    or _pure_loc or _mixed_loc
+                ))
             except Exception:
                 pass
 
@@ -1341,11 +1899,29 @@ async def chat_completions_logic(request: Request) -> Any:
     refined = None
     if not _incoming_turn:
         await _vram_checkpoint()
-        refined = await refine_intent(last_user_text, messages)
+        refined = (_cpu_fast_refine(last_user_text, messages)
+                   if await _is_cpu_refine_lane()
+                   else await refine_intent(last_user_text, messages))
+    _pure_loc, _mixed_loc = (False, False)
+    if not _incoming_turn and not _force_council and not _force_delegate and not replay_mode and not _launch_followup:
+        _ns_cenv = _client_env_var.get() if _client_env_var is not None else {}
+        _pure_loc, _mixed_loc = _is_missing_location_turn(
+            last_user_text, refined, _ns_cenv)
+    if _pure_loc:
+        _loc_reply = await _ask_for_location(last_user_text)
+        return _location_prompt_response(
+            _loc_reply, streaming=False, chat_id=chat_id, model=model)
+    if _mixed_loc:
+        if not isinstance(refined, dict):
+            refined = {}
+        refined["_missing_location"] = True
     try:
-        _turn_volatile_var.set(bool(refined and (
-            refined.get("local_state") or refined.get("news")
-            or refined.get("needs_location"))))
+        _turn_volatile_var.set(bool(
+            (refined and (
+                refined.get("local_state") or refined.get("news")
+                or refined.get("web") or refined.get("needs_location")))
+            or _pure_loc or _mixed_loc
+        ))
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -1765,6 +2341,26 @@ async def _kernel_chat_handler(decision, **ctx):
     _routed_domain_var = ctx.get("_routed_domain_var") or globals().get("_routed_domain_var")
 
     _force_tool = bool(ctx.get("_force_tool"))
+    _launch_followup = ctx.get("_launch_followup")
+    if not _launch_followup and last_user_text:
+        _ck = _conv_key_var.get() if _conv_key_var is not None else None
+        _launch_followup = _match_launch_followup(last_user_text, _get_last_launch_attempt(_ck))
+    if _launch_followup:
+        _la = _launch_followup.get("last_attempt") or {}
+        _la_msg = {
+            "role": "system",
+            "content": (
+                f"PRIOR LAUNCH CONTEXT: verb={_la.get('verb')!r}, "
+                f"target={_la.get('target_name')!r}, status={_la.get('status')!r}, "
+                f"exit_code={_la.get('exit_code')!r}, window_match={_la.get('window_match')!r}. "
+                "Check live windows via list_windows/cu_window_list or report this factual "
+                "status; do NOT short-circuit to unrelated memory recall."
+            ),
+        }
+        ctx["messages"] = list(messages or []) + [_la_msg]
+        ctx["_launch_followup"] = _launch_followup
+        decision.mode = "agent"
+        return await _KERNEL.dispatcher.run(decision, **ctx)
     _tool_free = _is_tool_free_chat(
         refined, _routed_domain_var.get(None),
         forced=bool(_force_council or _force_delegate or _force_tool))
@@ -1811,7 +2407,7 @@ async def _kernel_chat_handler(decision, **ctx):
                      or _routed_domain_var.get(None) == "web")
             and not _force_council and not _force_delegate and not _force_tool):
         _chat_reply = str(refined.get("reply") or "").strip()
-        if not _chat_reply:
+        if not _chat_reply and not refined.get("_cpu_fast"):
             _chat_reply = await _quick_chat_reply(last_user_text, messages)
         if _chat_reply and _ANTIFAB_ENABLE and _contains_tool_result_block(_chat_reply):
             log.warning("anti-fab: chat reply narrated an unexecuted tool result; routing to real executor instead of shipping it")
@@ -1994,6 +2590,44 @@ async def _kernel_agent_handler(decision, **ctx):
     reply_prefix = ctx.get("reply_prefix", "")
 
     _domain = _routed_domain_var.get(None)
+    _launch_followup = ctx.get("_launch_followup")
+    if not _launch_followup and last_user_text and not ctx.get("_incoming_turn"):
+        _ck = _conv_key_var.get() if _conv_key_var is not None else None
+        _launch_followup = _match_launch_followup(last_user_text, _get_last_launch_attempt(_ck))
+    if _launch_followup:
+        _already_has_prior = any(
+            isinstance(m, dict)
+            and m.get("role") == "system"
+            and "PRIOR LAUNCH CONTEXT:" in str(m.get("content") or "")
+            for m in (messages or [])
+        )
+        if not _already_has_prior:
+            _la = _launch_followup.get("last_attempt") or {}
+            _la_msg = {
+                "role": "system",
+                "content": (
+                    f"PRIOR LAUNCH CONTEXT: verb={_la.get('verb')!r}, "
+                    f"target={_la.get('target_name')!r}, status={_la.get('status')!r}, "
+                    f"exit_code={_la.get('exit_code')!r}, window_match={_la.get('window_match')!r}. "
+                    "Check live windows via list_windows/cu_window_list or report this factual "
+                    "status; do NOT short-circuit to unrelated memory recall."
+                ),
+            }
+            messages = list(messages or []) + [_la_msg]
+            ctx["messages"] = messages
+    _pure_loc_ag, _mixed_loc_ag = (False, False)
+    if not _force_council and not _force_delegate and not ctx.get("_incoming_turn") and not _launch_followup:
+        _ag_cenv = _client_env_var.get() if _client_env_var is not None else {}
+        _pure_loc_ag, _mixed_loc_ag = _is_missing_location_turn(
+            last_user_text, refined, _ag_cenv)
+    if _pure_loc_ag:
+        _loc_reply = await _ask_for_location(last_user_text)
+        return _location_prompt_response(
+            _loc_reply, streaming=streaming, chat_id=chat_id, model=model)
+    if _mixed_loc_ag:
+        if not isinstance(refined, dict):
+            refined = {}
+        refined["_missing_location"] = True
     if (not refined.get("web") and not refined.get("news")
             and _domain != "web"
             and "local_state" in str(refined.get("domain", ""))
@@ -2036,7 +2670,18 @@ async def _kernel_agent_handler(decision, **ctx):
             log.info("force_delegate: skipping council, 100%% weight to %s", _force_delegate)
 
     _selected = [_force_delegate] if _force_delegate else []
-    if _force_council or (not _force_delegate and (
+    _cpu_primary = False
+    if not _force_council and not _force_delegate:
+        try:
+            from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+            _ep_chk, _ = await _pick_inference_backend(
+                BACKEND, BACKEND_MODEL,
+                endpoint_env=("MIOS_AGENT_PIPE_BACKEND",),
+                model_env=("MIOS_AGENT_PIPE_BACKEND_MODEL",))
+            _cpu_primary = bool(_is_cpu_ep(_ep_chk))
+        except Exception:
+            _cpu_primary = False
+    if _force_council or (not _force_delegate and not _cpu_primary and (
             refined.get("deep") or _routed_domain_var.get(None) in ("web", "local_files")
             or refined.get("web") or refined.get("news"))):
         live = await _live_agent_names()

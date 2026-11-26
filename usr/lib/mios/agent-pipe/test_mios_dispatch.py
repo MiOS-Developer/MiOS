@@ -571,6 +571,25 @@ def t_build_dispatch_cmd():
     _check_dispatch_cmd("build: an unknown verb yields None",
           C._build_dispatch_cmd("no_such_verb", {}) is None)
 
+    _open_cat = dict(_CATALOG, open_app={
+        "cmd": "MIOS_EXECUTION_SESSION={session=} mios-launch {name!}",
+        "cmd_args": "MIOS_EXECUTION_SESSION={session=} mios-launch {name!}{args*}",
+    })
+    C.configure(verb_catalog=_open_cat)
+    for uri in ("steam://rungameid/284160", "ms-settings:display", "shell:appsFolder\\Pkg!App"):
+        ucmd = C._build_dispatch_cmd("open_app", {"name": uri})
+        _check_dispatch_cmd(f"build: URI preserved verbatim ({uri})",
+                            ucmd is not None and uri in ucmd, str(ucmd))
+    _check_dispatch_cmd("build: POSIX path basename extracted",
+                        "code" in (C._build_dispatch_cmd("open_app", {"name": "/usr/bin/code"}) or ""))
+    _win_cmd = C._build_dispatch_cmd("open_app", {"name": "C:\\Windows\\notepad.exe"}) or ""
+    _check_dispatch_cmd("build: Windows drive path basename extracted",
+                        "notepad" in _win_cmd and "Windows" not in _win_cmd, _win_cmd)
+    _dash_cmd = C._build_dispatch_cmd("open_app", {"name": "dark\u2011theme editor"}) or ""
+    _check_dispatch_cmd("build: Unicode non-breaking hyphen normalized",
+                        "dark-theme editor" in _dash_cmd, _dash_cmd)
+    _wire()
+
 def t_sandbox_profile_resolution():
     _wire()
     prof = C._dispatch_sandbox_profile("confined")
@@ -921,6 +940,42 @@ def test_launcher_receipt_preserved_without_fabricated_verification():
 test_launcher_receipt_preserved_without_fabricated_verification()
 
 
+def test_path_basename_does_not_collide_with_verb_catalog_and_open_url_blocks_unsafe_schemes():
+    import importlib.util
+    import json as _json
+    import pathlib as _pathlib
+    import subprocess as _subproc
+
+    _base_configure()
+    mios_dispatch.configure(verb_catalog=dict(_CATALOG, **{
+        "open_app": {"cmd": "mios-launch {name!}"},
+        "apps": {"cmd": "mios-apps"},
+    }))
+    cmd_path = mios_dispatch._build_dispatch_cmd("open_app", {"name": "/usr/bin/app"})
+    assert cmd_path == "mios-launch app", repr(cmd_path)
+    assert mios_dispatch._build_dispatch_cmd("open_app", {"name": "apps"}) is None
+
+    repo_root = _pathlib.Path(__file__).resolve().parents[4]
+    open_url_sh = repo_root / "usr" / "libexec" / "mios" / "mios-open-url"
+    for bad in ("   ", "javascript:alert(1)", "  java\tscript:alert(1)", "vbscript:msgbox(1)", "data:text/html,hi"):
+        cp = _subproc.run(["bash", str(open_url_sh), bad], capture_output=True, text=True, timeout=15)
+        assert cp.returncode == 64, (bad, cp.returncode, cp.stderr)
+
+    verbs_py = repo_root / "usr" / "share" / "mios" / "owui" / "tools" / "mios_verbs.py"
+    spec = importlib.util.spec_from_file_location("mios_verbs_m2_test", verbs_py)
+    if spec and spec.loader:
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except ImportError:
+            mod = None
+        if mod is not None:
+            tools = mod.Tools()
+            for bad in ("", "   ", "javascript:alert(1)", "  java\tscript:alert(1)", "vbscript:msgbox(1)", "data:text/html,hi"):
+                out = _json.loads(asyncio.run(tools.open_url(bad)))
+                assert out.get("success") is False, (bad, out)
+
+
 def _run_all_folded_dispatch_suites():
     test_host_origin_middleware()
     test_socket_unit_loopback_only()
@@ -934,5 +989,7 @@ def _run_all_folded_dispatch_suites():
         import sys
         sys.exit(f"Folded test suite failed: exit code {rc}")
 
+
+test_path_basename_does_not_collide_with_verb_catalog_and_open_url_blocks_unsafe_schemes()
 _run_all_folded_dispatch_suites()
 

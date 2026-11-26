@@ -1082,6 +1082,155 @@ def test_client_tools_verity_grounding_and_audio_routes() -> None:
     print("ok: client-tools Verity per-item grounding, bounded recovery, and SSOT audio routing")
 
 
+def test_f9_f18_uri_guardrail_and_cu_async_offload() -> None:
+    import ast
+    import importlib.util
+    import pathlib
+    import time
+
+    # 1. Identity prompt covers open_app cold-start, URI/GUI ban on shell, and descriptive app discovery
+    ident = mios_vision._CLIENT_TOOLS_IDENTITY
+    assert "open_app" in ident and "cold-start" in ident.lower()
+    assert "run_command" in ident and "run_sandboxed_code" in ident
+    assert "mios_apps" in ident and "app_search" in ident and "mios_find" in ident
+
+    # 2. _missing_required_client_tool detects non-HTTP scheme:// protocol URIs
+    uri_tools = [
+        {"type": "function", "function": {"name": "open_app"}},
+        {"type": "function", "function": {"name": "run_command"}},
+    ]
+    miss_proto, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "Launch customproto://launch/999"}], uri_tools)
+    assert miss_proto == "open_app", miss_proto
+
+    # 3. _client_tools_loop runtime guardrail rejects run_command / run_sandboxed_code with bare scheme:// URI
+    calls_seen = []
+    async def _guard_backend(req):
+        calls_seen.append(req)
+        if len(calls_seen) == 1:
+            return {"choices": [{"message": {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": "g1", "type": "function", "function": {
+                    "name": "run_command", "arguments": json.dumps({"command": "customproto://launch/999"})}}],
+            }}]}
+        return {"choices": [{"message": {
+            "role": "assistant", "content": "",
+            "tool_calls": [{"id": "g2", "type": "function", "function": {
+                "name": "open_app", "arguments": json.dumps({"name": "customproto://launch/999"})}}],
+        }}]}
+
+    orig_backend = mios_vision._client_tools_backend
+    mios_vision._client_tools_backend = _guard_backend
+    try:
+        mios_vision.configure(verb_catalog={}, resolve_verb_key=lambda n: n, agent_contract=lambda: "")
+        body = {
+            "messages": [{"role": "user", "content": "Open customproto://launch/999"}],
+            "tools": uri_tools,
+        }
+        msg = asyncio.run(mios_vision._client_tools_loop(body, {"open_app", "run_command"}, "cid-guard"))
+        assert len(calls_seen) == 2, len(calls_seen)
+        assert msg["tool_calls"][0]["function"]["name"] == "open_app", msg
+    finally:
+        mios_vision._client_tools_backend = orig_backend
+
+    # 3b. Matrix of positive & negative controls for _validate_client_tool_calls (no hardcodes)
+    for bad_cmd in (
+        "customproto://launch/999",
+        "curl https://example.com && customproto://launch/999",
+        "echo ok; customproto://launch/999",
+        "ms-settings:display",
+        "echo ok && ms-settings:display",
+        "shell:appsFolder\\Vendor.App_1!App",
+        "  xdg-open https://example.com",
+        "cmd.exe /c start customproto://launch/999",
+        "Start-Process 'customproto://launch/999'",
+        "mios-find demo | bash",
+        "bash -c 'customproto://launch/999'",
+        "sh -c \"ms-settings:display\"",
+        "sh -c \"xdg-open https://example.com\"",
+        "time customproto://launch/999",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": bad_cmd})}},
+        ])
+        assert err, f"expected guardrail rejection for {bad_cmd!r}"
+
+    for ok_cmd in (
+        "git clone ssh://git@github.com/org/repo.git",
+        "sh -c \"git clone ssh://git@github.com/org/repo.git\"",
+        "podman pull docker://quay.io/org/img",
+        "psql postgresql://user:pass@localhost:5432/db",
+        "sqlite3 sqlite:///tmp/test.db",
+        "aws s3 ls s3://my-bucket/path",
+        "curl -s https://example.com && git clone ssh://git@github.com/org/repo.git",
+        "ls C:\\Windows\\System32",
+        "cat <<'EOF'\npostgresql://user:pass@localhost:5432/db\nEOF",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": ok_cmd})}},
+        ])
+        assert err is None, f"unexpected guardrail rejection for {ok_cmd!r}: {err}"
+
+    for py_code in (
+        "dsn = 'postgresql://user:pass@localhost:5432/db'\nprint(dsn)",
+        "url = (\n    'postgresql://localhost/db'\n)",
+        "import subprocess\nsubprocess.run(['git', 'clone', 'ssh://git@github.com/org/repo.git'])",
+        "import subprocess\nsubprocess.run(['psql', 'postgresql://user:pass@localhost:5432/db'])",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_sandboxed_code", "arguments": json.dumps({"lang": "python", "code": py_code})}},
+        ])
+        assert err is None, f"unexpected Python guardrail rejection: {err}"
+
+    for bad_py in (
+        "import subprocess\nsubprocess.run(['xdg-open', 'https://example.com'])",
+        "import subprocess\nsubprocess.run(['customproto://launch/999'])",
+        "import subprocess\nsubprocess.run(['bash', '-c', 'customproto://launch/999'])",
+        "import os\nos.system('customproto://launch/999')",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_sandboxed_code", "arguments": json.dumps({"lang": "python", "code": bad_py})}},
+        ])
+        assert err, f"expected Python guardrail rejection for {bad_py!r}"
+
+    # 4. F10 parity: mios_computer_use.py async methods offload _broker_send via _broker_send_async
+    repo_root = pathlib.Path(__file__).resolve().parents[4]
+    cu_path = repo_root / "usr" / "share" / "mios" / "openwebui" / "tools" / "mios_computer_use.py"
+    cu_src = cu_path.read_text(encoding="utf-8")
+    tree = ast.parse(cu_src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "Tools":
+            for item in node.body:
+                if isinstance(item, ast.AsyncFunctionDef):
+                    direct = [
+                        n for n in ast.walk(item)
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_broker_send"
+                    ]
+                    assert not direct, f"{item.name} still calls synchronous _broker_send directly"
+    spec = importlib.util.spec_from_file_location("mios_cu_async_test", cu_path)
+    cu_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cu_mod)
+
+    def _slow_broker(line, timeout, capture):
+        time.sleep(0.08)
+        return {"success": True, "exit_code": 0, "stdout": json.dumps({"windows": []}), "stderr": ""}
+
+    async def _check_nonblocking():
+        ticks = 0
+        async def _heartbeat():
+            nonlocal ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticks += 1
+        with mock.patch.object(cu_mod, "_broker_send", side_effect=_slow_broker):
+            tools = cu_mod.Tools()
+            res, _ = await asyncio.gather(tools.cu_window_list(), _heartbeat())
+            assert ticks >= 2, f"event loop stalled during _broker_send (ticks={ticks})"
+            assert json.loads(res) == {"windows": []}
+    asyncio.run(_check_nonblocking())
+    print("ok: F9/F18 client-tools URI guardrail + F10 mios_computer_use async offload")
+
+
 if __name__ == "__main__":
     test_vision_unavailable_no_fabrication()
     test_vision_backend_failed_classifier()
@@ -1099,4 +1248,5 @@ if __name__ == "__main__":
     test_client_tools_temporal_lead_usage_and_temperature()
     test_salvage_inline_tool_calls_and_stale_search_year()
     test_client_tools_verity_grounding_and_audio_routes()
+    test_f9_f18_uri_guardrail_and_cu_async_offload()
     print("\nALL mios_vision tests passed")

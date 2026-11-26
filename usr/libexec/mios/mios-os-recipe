@@ -102,11 +102,13 @@ def _build_argv(
         sys.exit(2)
 
     try:
-        raw_tokens = shlex.split(template)
+        lx = shlex.shlex(template, posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        raw_tokens = list(lx)
     except Exception:
         raw_tokens = []
 
-    has_shell = any(tok in _SHELL_TOKENS for tok in raw_tokens) or any(
+    has_shell = any(tok in _SHELL_TOKENS or tok in ("(", ")") for tok in raw_tokens) or any(
         sub in template for sub in ("$(", "`", "2>", "&>")
     )
 

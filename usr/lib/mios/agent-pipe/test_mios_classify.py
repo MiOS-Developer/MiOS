@@ -117,6 +117,42 @@ class TestRouteDomain(unittest.TestCase):
         M.httpx.AsyncClient = _FakeClient
         self.assertIsNone(asyncio.run(M._route_domain("research X on the web")))
 
+    def test_ssot_domain_override_guards_tiny_router(self):
+        _configure(
+            domains={
+                "files": {"desc": "find, read, list, or edit LOCAL files", "verbs": ["find_file", "everything_search"]},
+                "apps_windows": {"desc": "list installed apps, launch apps, or manage windows", "verbs": ["list_windows", "open_app", "apps"]},
+                "code_shell": {"desc": "run code, shell, or named OS recipes", "verbs": ["os_recipe", "run_code"]},
+                "system": {"desc": "OS, services, processes, system status", "verbs": ["system_status", "service_status"]},
+                "web": {"desc": "web search and news lookup", "verbs": ["web_search"]},
+                "memory": {"desc": "recall or store durable memory", "verbs": ["remember", "memory"]},
+            },
+            enable=True,
+        )
+        M.configure(
+            verb_catalog={
+                "list_windows": {"examples": ["list my open windows"]},
+                "open_app": {"examples": ["open Firefox on my second monitor", "open an editor"]},
+                "apps": {},
+                "os_recipe": {"examples": ["run the disk-usage recipe"]},
+                "run_code": {},
+                "find_file": {"model_name": "find_local_file"},
+                "everything_search": {},
+                "system_status": {"examples": ["check system status"]},
+                "service_status": {"examples": ["status of a systemd unit"]},
+                "web_search": {"examples": ["search web news"]},
+                "remember": {"examples": ["note for later that I prefer dark mode"]},
+                "memory": {},
+            }
+        )
+        self.assertEqual(M._ssot_domain_override("list my open windows", "files"), "apps_windows")
+        self.assertEqual(M._ssot_domain_override("run the disk-usage os recipe", "files"), "code_shell")
+        self.assertEqual(M._ssot_domain_override("Open your dark\u2011theme editor for a coding session.", "web"), "apps_windows")
+        self.assertEqual(M._ssot_domain_override("Open your dark\u2011theme editor for a coding session.", None), "apps_windows")
+        self.assertIsNone(M._ssot_domain_override("Open source software history", None))
+        self.assertEqual(M._ssot_domain_override("check status of mios-agent-pipe.service", "files"), "system")
+        self.assertIsNone(M._ssot_domain_override("What was the last item number acknowledged?", None))
+
 
 class TestCanonicalMicroModel(unittest.TestCase):
     """Exercise the shipped TOML, real config reader and both classifier payloads."""

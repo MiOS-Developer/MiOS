@@ -74,6 +74,27 @@ def _capability_grounding(cat: dict) -> str:
             "file types, or parameter values that are not shown -- name the "
             "capabilities only:\n" + "\n".join(lines))
 
+def _effective_location(env: dict) -> str:
+    loc = str((env or {}).get("location") or "").strip()
+    if loc:
+        return loc
+    try:
+        return str((_toml_section("identity") or {}).get("location") or "").strip()
+    except Exception:
+        return ""
+
+def _utc_offset_label(dt: datetime.datetime) -> str:
+    off = dt.utcoffset() if dt is not None else None
+    if off is None:
+        return "UTC"
+    total_mins = int(round(off.total_seconds() / 60.0))
+    if total_mins == 0:
+        return "UTC"
+    sign = "+" if total_mins >= 0 else "-"
+    total_mins = abs(total_mins)
+    hh, mm = divmod(total_mins, 60)
+    return f"UTC{sign}{hh:02d}:{mm:02d}"
+
 def _temporal_grounding() -> str:
     env = _get_client_env()
     tz_name = (env.get("timezone") or "").strip()
@@ -90,7 +111,10 @@ def _temporal_grounding() -> str:
     weekday = (env.get("weekday") or now_dt.strftime("%A")).strip()
     date_s = (env.get("date") or now_dt.strftime("%Y-%m-%d")).strip()
     time_s = (env.get("time") or now_dt.strftime("%H:%M")).strip()
-    tz_show = tz_name or (now_dt.strftime("%Z") or "")
+    if _effective_location(env):
+        tz_show = tz_name or (now_dt.strftime("%Z") or "")
+    else:
+        tz_show = _utc_offset_label(now_dt)
     src = ("the user's Open WebUI client locale/timezone"
            if (tz_name or env.get("date") or env.get("time")) else "the server clock")
     return (
@@ -250,21 +274,15 @@ def _client_grounding() -> str:
             "real value into the query / answer. When it is coordinates "
             "(lat, long), treat them as the user's position.")
     else:
-        _tz = _host_timezone()
-        _tz_clause = (f" The host system timezone is {_tz} -- but a timezone covers "
-                      "a broad area and is NOT a location, so do NOT derive or name "
-                      "a city/metro from it." if _tz else "")
         lines.append(
             "  - User location: NOT available this turn -- no geolocation was "
             "forwarded from the chat surface and no [identity].location is "
-            "configured." + _tz_clause + " For 'where am I' / exact-location / "
-            "'my city' asks: say plainly you do not have their precise location, "
-            "and that they can enable location sharing in the chat client or set "
-            "[identity].location (or just name their city). For 'near me' / "
-            "'local' / weather asks: answer with general, non-localized info and "
-            "note you couldn't determine their location. NEVER invent a city, a "
-            "list of cities, a '[location]' placeholder, or pass the timezone area "
-            "off as where they are.")
+            "configured. For 'where am I' / exact-location / 'my city' / 'near me' / "
+            "'local' / weather asks: state plainly you do not have their location "
+            "this session and ask them to name their city/area (or configure "
+            "[identity].location / enable location sharing). NEVER guess or invent "
+            "a city, NEVER run web_search or fetch_page with a guessed city, and "
+            "NEVER emit a '[location]' placeholder.")
     if lang:
         lines.append(
             f"  - User language / locale: {lang}. Use its date / number / "
@@ -362,9 +380,24 @@ def _env_block() -> str:
     rows: list = []
     _date = _current_date_str() if _current_date_str else time.strftime("%Y-%m-%d")
     rows.append(("current_date", _date))
-    _tz = _host_timezone()
+    _loc = str(env.get("location") or "").strip()
+    _src = "client"
+    if not _loc:
+        _cfg = str((_toml_section("identity") or {}).get("location") or "").strip()
+        if _cfg:
+            _loc, _src = _cfg, "configured"
+    _tz = str(env.get("timezone") or "").strip() or _host_timezone()
     if _tz:
-        rows.append(("timezone", _tz))
+        if _loc:
+            rows.append(("timezone", _tz))
+        else:
+            _tz_dt = None
+            try:
+                from zoneinfo import ZoneInfo
+                _tz_dt = datetime.datetime.now(ZoneInfo(_tz))
+            except Exception:
+                _tz_dt = datetime.datetime.now().astimezone()
+            rows.append(("timezone", _utc_offset_label(_tz_dt)))
     for _ek, _ok in (("surface", "surface"), ("host", "host"),
                      ("cwd", "cwd"), ("user_name", "user"), ("language", "language")):
         _v = str(env.get(_ek) or "").strip()
@@ -378,12 +411,6 @@ def _env_block() -> str:
         _os_v = _server_os or _client_os
     if _os_v:
         rows.append(("os", _os_v))
-    _loc = str(env.get("location") or "").strip()
-    _src = "client"
-    if not _loc:
-        _cfg = str((_toml_section("identity") or {}).get("location") or "").strip()
-        if _cfg:
-            _loc, _src = _cfg, "configured"
     if _loc:
         rows.append(("location", _loc))
         rows.append(("location_source", _src))
@@ -616,6 +643,13 @@ def _client_env(body: dict, headers: Optional[Any] = None) -> dict:
                         out["location"] = _rec
                         break
         except Exception:  # noqa: BLE001 -- recovery is best-effort
+            pass
+    if not out["location"]:
+        try:
+            _cfg_loc = str((_toml_section("identity") or {}).get("location") or "").strip()
+            if _cfg_loc and _cfg_loc.lower() not in _ENV_SENTINELS:
+                out["location"] = _cfg_loc
+        except Exception:  # noqa: BLE001
             pass
     try:
         _hdr_email = ""

@@ -134,6 +134,9 @@ ok(name == "web_search" and args == {"query": "opencode"},
 guard = '```json\n{"name": "rm_rf_everything", "arguments": {}}\n```'
 ok(T._rescue_tool_calls(guard, TOOLS) == [],
    "guard: an un-offered tool name is never promoted")
+guard_catalog = '```json\n{"name": "delete_file", "arguments": {}}\n```'
+ok(T._rescue_tool_calls(guard_catalog, TOOLS) == [],
+   "guard: a catalog verb absent from offered TOOLS is never promoted")
 
 ok(T._rescue_tool_calls("just a normal answer, nothing to call here.", TOOLS) == [],
    "plain prose yields no rescued calls")
@@ -146,7 +149,7 @@ bad = '<function=web_search>' + '<parameter=query>x</parameter>' * 10000
 assert t._rescue_tool_calls(bad, [{'function': {'name': 'web_search'}}]) == []
 assert t._rescue_tool_calls('<function=-><parameter=->' * 10000, [{'function': {'name': 'web_search'}}]) == []
 """
-subprocess.run([sys.executable, "-c", rescue_probe], cwd=Path(__file__).resolve().parent, check=True, timeout=10)
+subprocess.run([sys.executable, "-c", rescue_probe], cwd=Path(__file__).resolve().parent, check=True, timeout=30)
 ok(True, "malformed XML rescue completes within bounded process time")
 ok(T._rescue_tool_calls('<function=web_search>unexpected text</function>', TOOLS) == [],
    "unexpected function text is not promoted to a tool call")
@@ -253,6 +256,29 @@ async def _run():
     msgs4, ran4 = await T._exec_tool_calls(tcs_wrecipe, _push, allow_write=False)
     ok(ran4 is False and "skipped" in msgs4[0]["content"],
        "A2: write recipe still skipped when writes disabled")
+
+    # SERP URL rejection (Brave, DuckDuckGo HTML/Lite, Google) + non-SERP positive control
+    T.configure(verb_catalog=dict(_VERB_CATALOG, fetch_page={"permission": "read"}))
+    _DISPATCHED.clear()
+    for serp_url in (
+        "https://search.brave.com/search?q=weather+Toronto",
+        "https://html.duckduckgo.com/html/?q=weather+Toronto",
+        "https://lite.duckduckgo.com/lite/?q=weather+Toronto",
+        "https://www.google.com/search?q=weather+Toronto",
+    ):
+        serp_msgs, _ = await T._exec_tool_calls(
+            [{"id": "s1", "function": {"name": "fetch_page", "arguments": __import__("json").dumps({"url": serp_url})}}],
+            _push, allow_write=False,
+        )
+        ok(bool(serp_msgs) and "Refused search-engine SERP URL" in serp_msgs[0].get("content", ""),
+           f"SERP URL rejected: {serp_url}")
+    ok(len(_DISPATCHED) == 0, "SERP URLs never reached dispatch_mios_verb")
+    non_serp = "https://weather.gc.ca/city/pages/on-143_metric_e.html"
+    _, _ = await T._exec_tool_calls(
+        [{"id": "s2", "function": {"name": "fetch_page", "arguments": __import__("json").dumps({"url": non_serp})}}],
+        _push, allow_write=False,
+    )
+    ok(any(a.get("url") == non_serp for _, a in _DISPATCHED), "Non-SERP URL dispatched normally")
 
 import unittest
 

@@ -1098,11 +1098,14 @@
         "strip_think_tags",
         "verb_catalog"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "get_last_launch_attempt"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/owui.py": {
       "configure_kwargs": [],
       "public_symbols": [
+        "is_owui_task_prompt",
         "strip_owui_scaffold"
       ]
     },
@@ -1149,6 +1152,16 @@
         "ttyd_page",
         "ttyd_rule",
         "ttyd_source"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "embed_metadata",
+        "render_terminal_html",
+        "render_v1_chat_html",
+        "resolve_public_url",
+        "ttyd_ws_connect_kwargs"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py": {
@@ -1271,12 +1284,17 @@
         "compound_connective_alt",
         "fastpath_verbs",
         "launch_fillers",
+        "launch_followup_exclude_phrases",
+        "launch_followup_phrases",
         "launch_lead_words",
+        "launch_retry_phrases",
         "launch_trail_words",
         "launch_triggers",
         "logger"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "match_launch_followup"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/ruleof2.py": {
       "configure_kwargs": [],

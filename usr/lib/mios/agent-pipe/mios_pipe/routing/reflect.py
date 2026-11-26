@@ -13,6 +13,7 @@ from typing import Optional
 import httpx
 
 from mios_jsonsalvage import loads_lenient as _loads_lenient
+from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 from mios_pipe.routing import consensus as _consensus
 from mios_hitlflow import _recent_reflections
 
@@ -231,12 +232,13 @@ async def reflect_on_step_failure(
         f"{prior_hint}\n"
         "/no_think"
     )
-    base = str(REFINE_ENDPOINT or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[:-3]
-    url = f"{base}/v1/chat/completions"
+    ep_sel, mod_sel = await _pick_inference_backend(
+        REFINE_ENDPOINT, REFINE_MODEL,
+        endpoint_env=("MIOS_REFINE_ENDPOINT",),
+        model_env=("MIOS_REFINE_MODEL",))
+    url = f"{ep_sel.rstrip('/')}/chat/completions"
     payload = {
-        "model": REFINE_MODEL,
+        "model": mod_sel,
         "messages": [
             {"role": "system", "content": _REFLECT_SYSTEM},
             {"role": "user", "content": user_msg},
@@ -250,7 +252,7 @@ async def reflect_on_step_failure(
     try:
         async with httpx.AsyncClient(timeout=REFINE_TIMEOUT_S) as s:
             r = await s.post(url, json=payload,
-                             headers={"Content-Type": "application/json"})
+                             headers=_inference_headers(ep_sel))
             if r.status_code != 200:
                 log.warning("reflect: backend %s in %.1fs: %s", r.status_code, time.time() - t0, r.text[:200])
                 return None
@@ -355,12 +357,17 @@ async def _judge_lane_vote(query: str, answer: str, *, endpoint: str = "",
                            model: str = "", timeout_s: float = 0.0):
     """Ask ONE judge lane the DoD question: True / False / None (abstain --
     transport error, non-200, unparseable). Abstain is NOT a "no"; see ch52."""
-    ep = (endpoint or REFINE_ENDPOINT or "").rstrip("/")
-    if not ep:
+    ep_raw = (endpoint or REFINE_ENDPOINT or "").rstrip("/")
+    if not ep_raw:
         return None
+    ep_sel, mod_sel = await _pick_inference_backend(
+        ep_raw, model or REFINE_MODEL,
+        endpoint_env=("MIOS_REFINE_ENDPOINT",) if not endpoint else (),
+        model_env=("MIOS_REFINE_MODEL",) if not model else (),
+        explicit_model=bool(model))
     examples = JUDGE_EXAMPLES or "a punt, refusal, 'I cannot', or 'where to look'"
     payload = {
-        "model": model or REFINE_MODEL,
+        "model": mod_sel,
         "messages": [
             {"role": "system", "content":
              "Reply ONLY 'yes' or 'no'. Does the ANSWER substantively "
@@ -370,8 +377,8 @@ async def _judge_lane_vote(query: str, answer: str, *, endpoint: str = "",
         "temperature": 0.0, "max_tokens": 8, "stream": False}
     try:
         async with httpx.AsyncClient(timeout=timeout_s or REFINE_TIMEOUT_S) as s:
-            r = await s.post(f"{ep}/v1/chat/completions", json=payload,
-                             headers={"Content-Type": "application/json"})
+            r = await s.post(f"{ep_sel.rstrip('/')}/chat/completions", json=payload,
+                             headers=_inference_headers(ep_sel))
             if r.status_code != 200:
                 return None
             _jm = ((r.json().get("choices") or [{}])[0]).get("message") or {}
