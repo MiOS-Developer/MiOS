@@ -1137,3 +1137,31 @@ fn hardware_owner_packages_and_payload_stay_host_owned() {
         "host font\n"
     );
 }
+#[test]
+fn artifact_inside_managed_root_is_refused() {
+    let f = Fixture::new();
+    f.plan(None);
+    fs::create_dir_all(f.root.join("usr/share")).unwrap();
+    let inside = f.root.join("usr/share/mios-artifact");
+    command(&[
+        "cp",
+        "-a",
+        f.artifact.to_str().unwrap(),
+        inside.to_str().unwrap(),
+    ]);
+    f.call(
+        &[
+            "apply",
+            "--artifact",
+            inside.to_str().unwrap(),
+            "--root",
+            f.root.to_str().unwrap(),
+            "--plan",
+            f.base.join("plan.json").to_str().unwrap(),
+            "--transaction",
+            f.base.join("tx").to_str().unwrap(),
+        ],
+        2,
+    );
+    assert!(!f.base.join("tx").exists());
+}
