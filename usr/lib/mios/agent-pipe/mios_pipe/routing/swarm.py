@@ -21,6 +21,7 @@ from mios_config import (
     COUNCIL_AGGREGATOR_BYPASS, COUNCIL_AGGREGATOR_BYPASS_THRESHOLD,
 )
 from mios_jsonsalvage import loads_lenient as _loads_lenient
+from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 from mios_grounding import _env_grounding
 from mios_web_research import _web_research_enrich
 from mios_dag_exec import _execute_dag_bounded, _execute_dag_emitting
@@ -785,7 +786,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
             except Exception:  # noqa: BLE001
                 pass
             _dag_refs = _src_collected()
-            _dag_refs = _filter_relevant_sources(_dag_refs, main)
+            _dag_refs = _filter_relevant_sources(_dag_refs, main, last_user_text)
             if _dag_refs and "**Sources:**" not in main:
                 main = main.rstrip() + _sources_markdown(_dag_refs)
             yield _sse_reasoning(envelope + "\n", chat_id=chat_id, model=model)
@@ -818,7 +819,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
     except Exception:  # noqa: BLE001
         pass
     _dag_refs = _src_collected()
-    _dag_refs = _filter_relevant_sources(_dag_refs, main)
+    _dag_refs = _filter_relevant_sources(_dag_refs, main, last_user_text)
     if _dag_refs and "**Sources:**" not in main:
         main = main.rstrip() + _sources_markdown(_dag_refs)
     return JSONResponse(content={
@@ -863,8 +864,12 @@ async def _plan_swarm(user_text: str, history: list = None) -> list:
                 if _c:
                     _msgs.append({"role": h["role"], "content": _c[:_cap]})
     _msgs.append({"role": "user", "content": user_text[:4000] + " /no_think"})
+    _ep, _mod = await _pick_inference_backend(
+        PLANNER_ENDPOINT, SWARM_MODEL,
+        endpoint_env=("MIOS_AGENT_PIPE_PLANNER_ENDPOINT",),
+        model_env=("MIOS_AGENT_PIPE_SWARM_MODEL",))
     payload = {
-        "model": SWARM_MODEL,
+        "model": _mod,
         "messages": _msgs,
         "stream": False,
         "temperature": 0.0,
@@ -873,8 +878,8 @@ async def _plan_swarm(user_text: str, history: list = None) -> list:
     }
     try:
         async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT_S) as s:
-            r = await s.post(f"{_base}/v1/chat/completions", json=payload,
-                             headers={"Content-Type": "application/json"})
+            r = await s.post(f"{_ep.rstrip('/')}/chat/completions", json=payload,
+                             headers=_inference_headers(_ep))
             if r.status_code != 200:
                 return []
             body = r.json()
@@ -945,14 +950,18 @@ async def _expand_facets(user_text: str, existing: list, target_n: int,
                   + "\n".join("- " + str(e) for e in existing if e)
                   + "\n\nN = " + str(need)})
     _msgs[-1]["content"] += " /no_think"
+    _ep, _mod = await _pick_inference_backend(
+        PLANNER_ENDPOINT, SWARM_MODEL,
+        endpoint_env=("MIOS_AGENT_PIPE_PLANNER_ENDPOINT",),
+        model_env=("MIOS_AGENT_PIPE_SWARM_MODEL",))
     payload = {
-        "model": SWARM_MODEL, "messages": _msgs,
+        "model": _mod, "messages": _msgs,
         "temperature": 0.3, "max_tokens": PLANNER_MAX_TOKENS, "stream": False,
     }
     try:
         async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT_S) as s:
-            r = await s.post(f"{_base}/v1/chat/completions", json=payload,
-                             headers={"Content-Type": "application/json"})
+            r = await s.post(f"{_ep.rstrip('/')}/chat/completions", json=payload,
+                             headers=_inference_headers(_ep))
             if r.status_code != 200:
                 return []
             body = r.json()

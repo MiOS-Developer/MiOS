@@ -15,15 +15,54 @@ _LAUNCH_TRIGGERS = frozenset()
 _LAUNCH_FILLERS = []
 _LAUNCH_LEAD_WORDS = frozenset()
 _LAUNCH_TRAIL_WORDS = frozenset()
+_LAUNCH_FOLLOWUP_PHRASES: tuple = ()
+_LAUNCH_RETRY_PHRASES: tuple = ()
+_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES: tuple = ()
+
+_UNICODE_DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d]")
+_UNICODE_APOSTROPHE_RE = re.compile(r"[\u2018\u2019\u02bc]")
+_UNICODE_QUOTE_RE = re.compile(r"[\u201c\u201d]")
+_URI_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:\S*")
+
+def _normalize_span(span: str) -> str:
+    s = _UNICODE_DASH_RE.sub("-", span).replace("\u00ad", "")
+    s = _UNICODE_APOSTROPHE_RE.sub("'", s)
+    return _UNICODE_QUOTE_RE.sub('"', s)
+
+def _normalize_routing_text(text: str) -> str:
+    if not text:
+        return ""
+    parts = []
+    pos = 0
+    for m in _URI_TOKEN_RE.finditer(text):
+        if m.start() > pos:
+            parts.append(_normalize_span(text[pos:m.start()]))
+        parts.append(m.group(0))
+        pos = m.end()
+    if pos < len(text):
+        parts.append(_normalize_span(text[pos:]))
+    return " ".join("".join(parts).split())
+
+def _normalize_phrase_list(phrases) -> tuple:
+    if not phrases:
+        return ()
+    normed = {
+        _normalize_routing_text(str(p)).lower().strip()
+        for p in phrases
+        if str(p).strip()
+    }
+    return tuple(sorted((p for p in normed if p), key=len, reverse=True))
 
 def configure(*, logger=None, compound_action_alt=None, compound_connective_alt=None,
               fastpath_verbs=None,
               launch_triggers=None, launch_fillers=None, launch_lead_words=None,
-              launch_trail_words=None) -> None:
+              launch_trail_words=None, launch_followup_phrases=None,
+              launch_retry_phrases=None, launch_followup_exclude_phrases=None) -> None:
     """Inject the server.py logger + the _VERB_CATALOG-derived fast-path verb
     sets / launch phrase frozensets the routing layer reads."""
     global log, _COMPOUND_ACTION_ALT, _COMPOUND_CONNECTIVE_ALT, _FASTPATH_VERBS, _LAUNCH_TRIGGERS
     global _LAUNCH_FILLERS, _LAUNCH_LEAD_WORDS, _LAUNCH_TRAIL_WORDS
+    global _LAUNCH_FOLLOWUP_PHRASES, _LAUNCH_RETRY_PHRASES, _LAUNCH_FOLLOWUP_EXCLUDE_PHRASES
     if logger is not None:
         log = logger
     if compound_action_alt is not None:
@@ -40,6 +79,12 @@ def configure(*, logger=None, compound_action_alt=None, compound_connective_alt=
         _LAUNCH_LEAD_WORDS = launch_lead_words
     if launch_trail_words is not None:
         _LAUNCH_TRAIL_WORDS = launch_trail_words
+    if launch_followup_phrases is not None:
+        _LAUNCH_FOLLOWUP_PHRASES = _normalize_phrase_list(launch_followup_phrases)
+    if launch_retry_phrases is not None:
+        _LAUNCH_RETRY_PHRASES = _normalize_phrase_list(launch_retry_phrases)
+    if launch_followup_exclude_phrases is not None:
+        _LAUNCH_FOLLOWUP_EXCLUDE_PHRASES = _normalize_phrase_list(launch_followup_exclude_phrases)
 
 def _load_routing_domains() -> tuple[dict, bool]:
     try:
@@ -110,7 +155,7 @@ def _load_launch_fillers() -> list:
     return _load_routing_phrases("launch_filler_phrases")
 
 def _deterministic_action_route(user_text: str) -> Optional[dict]:
-    t = (user_text or "").strip()
+    t = _normalize_routing_text(user_text)
     if not t or "?" in t:
         return None
     if _COMPOUND_ACTION_ALT and "pc_type" in _FASTPATH_VERBS:
@@ -164,8 +209,82 @@ def _deterministic_action_route(user_text: str) -> Optional[dict]:
     # name. Let the schema-aware route resolve its runtime session argument.
     if re.search(r"\s+(?:on|in)\s+\S", rest, re.IGNORECASE):
         return None
-    if "://" in rest or (_COMPOUND_CONNECTIVE_ALT
-                         and re.search(r"\b(?:" + _COMPOUND_CONNECTIVE_ALT + r")\b", _low)):
+    if _COMPOUND_CONNECTIVE_ALT and re.search(
+            r"\b(?:" + _COMPOUND_CONNECTIVE_ALT + r")\b", _low):
+        return None
+    if _low.startswith(("http://", "https://", "file://",
+                        "javascript:", "vbscript:", "data:")):
+        return None
+    if "://" in rest and not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*://\S+", rest):
         return None
     return {"intent": "dispatch", "tool": "open_app",
             "args": {"name": rest}, "_deterministic": True}
+
+def _contains_bound_phrase(text: str, phrases: tuple) -> Optional[str]:
+    for phrase in phrases:
+        if not phrase:
+            continue
+        if re.search(r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])", text):
+            return phrase
+    return None
+
+def match_launch_followup(user_text: str, last_attempt: Optional[dict]) -> Optional[dict]:
+    """Match configured SSOT launch retry/follow-up phrases when a prior launch
+    attempt exists in the session/chat."""
+    if not isinstance(last_attempt, dict) or not user_text:
+        return None
+    norm_full = _normalize_routing_text(user_text).lower().strip()
+    norm = norm_full.strip(" ?!.,;:\"'")
+    if not norm or len(norm) > 120:
+        return None
+    if _LAUNCH_FOLLOWUP_EXCLUDE_PHRASES and _contains_bound_phrase(
+        norm, _LAUNCH_FOLLOWUP_EXCLUDE_PHRASES
+    ):
+        return None
+    words = norm.split()
+    matched_retry = _contains_bound_phrase(norm, _LAUNCH_RETRY_PHRASES)
+    if matched_retry and "?" not in norm_full:
+        phrase_words = len(matched_retry.split())
+        extra_words = len(words) - phrase_words
+        max_extra = 2 if phrase_words == 1 else 3
+        if extra_words <= max_extra:
+            verb = str(last_attempt.get("verb") or "open_app").strip()
+            target_args = dict(last_attempt.get("args") or {})
+            target_name = str(
+                last_attempt.get("target_name")
+                or target_args.get("name")
+                or target_args.get("app")
+                or target_args.get("url")
+                or ""
+            ).strip()
+            if target_name and not any(target_args.get(k) for k in ("name", "app", "url", "title")):
+                target_args["name"] = target_name
+            if target_args or target_name:
+                if verb in _FASTPATH_VERBS:
+                    return {
+                        "intent": "dispatch",
+                        "tool": verb,
+                        "args": target_args,
+                        "_deterministic": True,
+                        "followup_kind": "retry",
+                        "matched_phrase": matched_retry,
+                        "last_attempt": dict(last_attempt),
+                    }
+                return {
+                    "intent": "agent",
+                    "followup_kind": "retry",
+                    "matched_phrase": matched_retry,
+                    "last_attempt": dict(last_attempt),
+                }
+    matched_followup = _contains_bound_phrase(norm, _LAUNCH_FOLLOWUP_PHRASES)
+    if matched_followup and not _deterministic_action_route(user_text):
+        phrase_words = len(matched_followup.split())
+        extra_words = len(words) - phrase_words
+        if len(words) <= 8 and extra_words <= 5:
+            return {
+                "intent": "agent",
+                "followup_kind": "status",
+                "matched_phrase": matched_followup,
+                "last_attempt": dict(last_attempt),
+            }
+    return None

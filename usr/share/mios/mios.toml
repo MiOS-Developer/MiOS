@@ -1420,14 +1420,14 @@ Group = "mios-ai"
 SupplementaryGroups = "mios-hermes"
 WorkingDirectory = "/var/lib/mios/agent-pipe"
 comment_credential = "# Portal login: mios-credential-apply.service writes the mios.html credential to\n# /run/credstore (0400 root); ImportCredential hands it to this uid."
-ImportCredential = ["mios.portal.password", "mios.portal.user"]
+ImportCredential = ["mios.portal.password", "mios.portal.user", "mios.ttyd.password", "mios.ttyd.user"]
 EnvironmentFile = ["-/etc/mios/agent-pipe.env", "-/etc/mios/install.env"]
 Environment = [
   "MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}",
   "MIOS_AGENT_PIPE_BACKEND_LIGHT=1",
   "MIOS_AI_MODEL=granite4.1:8b",
   "MIOS_NO_TOOL_CHOICE_HINTS=11436",
-  "MIOS_KV_PAGING_HINTS=11436,11450",
+  "MIOS_KV_PAGING_HINTS=igpu,win_llm_light",
   "MIOS_LLM_API_HINTS=",
   "MIOS_REFINE_TIMEOUT_SECONDS=45",
   "MIOS_POLISH_TIMEOUT_SECONDS=45",
@@ -3747,7 +3747,7 @@ oversize = [
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
     { path = "mios_pipe/routing/dag_exec.py",     lines =  1127 },
     { path = "mios_pipe/routing/native_loop.py",  lines =  1143 },
-    { path = "mios_pipe/routing/portal.py",       lines =  1296 },
+    { path = "mios_pipe/routing/portal.py",       lines =  1275 },
     { path = "mios_pipe/routing/refine.py",       lines =  1071 },
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
     { path = "mios_pipe/routing/web_research.py", lines =   909 },
@@ -5766,7 +5766,7 @@ remember_trigger_phrases = ["remember", "note", "save", "keep in mind", "don't f
 # CONTEXT phrase -> set web=true (e.g. "search ... online", "look up ... on the web").
 web_search_trigger_phrases = ["search", "look up", "google", "find", "search the web", "search online"]
 web_search_trigger_contexts = ["web", "internet", "online"]
-location_sensitive_phrases = ["weather", "forecast", "near me", "nearby", "near here", "around here", "local news", "local", "my area", "things to do", "restaurants", "closest", "directions to"]
+location_sensitive_phrases = ["weather", "forecast", "near me", "nearby", "near here", "around here", "local news", "local weather", "local forecast", "local events", "local time", "local traffic", "local restaurants", "my area", "things to do", "restaurants", "closest store", "closest restaurant", "closest hospital", "closest pharmacy", "directions to"]
 browser_action_verbs = ["quote", "read", "tell", "summarise", "summarize", "what is", "what does", "what say", "what says", "first sentence", "the content", "browse", "extract", "scrape", "headline", "article", "say"]
 compound_conjunctions = ["and", "then"]
 compound_actions = ["type", "write", "enter", "input", "paste", "put"]
@@ -5807,22 +5807,26 @@ launch_retry_phrases = [
   "attempt to launch", "attempt the launch", "verify the launch",
   "launch and confirm", "open and confirm",
 ]
+launch_followup_exclude_phrases = [
+  "explain", "what is", "what does", "what's", "mean", "means", "meaning",
+  "define", "definition", "how does", "how to",
+]
 
 [routing.domains.web]
 desc  = "LOOK UP INFORMATION on the internet: current events, news, trending topics, weather, prices, world facts. NOT for performing an action in an app, sending/posting/sharing a message, or controlling the screen."
-verbs = ["web_search", "web_scrape", "crawl", "web_extract"]
+verbs = ["web_search", "fetch_page", "web_scrape", "crawl", "web_extract"]
 
 [routing.domains.files]
-desc  = "find, read, or edit LOCAL files on this machine"
-verbs = ["everything_search", "text_view", "list_dir"]
+desc  = "find, read, list, or edit LOCAL files and directories on this machine"
+verbs = ["find_file", "text_view", "list_dir", "file_edit", "everything_search"]
 
 [routing.domains.system]
-desc  = "this machine's OS / version / kernel / whether WSL2 / the Windows host, plus state, services, processes, containers, logs, environment"
-verbs = ["system_status", "sys_env", "sys_env_refresh", "system_logs", "service_status", "service_restart", "process_list", "container_status", "container_restart"]
+desc  = "this machine's OS / version / kernel / whether WSL2 / the Windows host, plus state, systemd services, processes, containers, logs, environment"
+verbs = ["system", "system_status", "sys_env", "sys_env_refresh", "system_logs", "service_status", "service_restart", "process_list", "container_status", "container_restart"]
 
 [routing.domains.apps_windows]
-desc  = "list or launch applications and manage on-screen windows"
-verbs = ["open_app", "close_app", "open_url", "verify_launch", "window_state", "focus_window", "move_window", "position_window", "resize_window", "list_windows", "screen_layout", "mios_apps", "app_search", "mios_find"]
+desc  = "list installed applications, launch apps, or list/focus/manage on-screen windows"
+verbs = ["apps", "window_op", "open_app", "close_app", "open_url", "verify_launch", "window_state", "focus_window", "move_window", "position_window", "resize_window", "list_windows", "screen_layout", "mios_apps", "app_search", "mios_find", "switch_app_default"]
 
 [routing.domains.packages]
 desc  = "install, update, remove, or query software packages (dnf/winget/flatpak)"
@@ -5830,19 +5834,19 @@ verbs = ["pkg", "winget_search", "winget_list", "winget_show", "winget_install",
 
 [routing.domains.memory]
 desc  = "recall or store the agent's own memory / knowledge / summaries"
-verbs = ["knowledge_search", "remember", "recall", "ingest", "summarize"]
+verbs = ["memory", "knowledge_search", "remember", "recall", "ingest", "summarize", "vault"]
 
 [routing.domains.computer_use]
 desc  = "GUI pixel/element control of the screen via mouse and keyboard"
-verbs = ["cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo", "pc_screenshot", "pc_type", "pc_key", "pc_click", "pc_find_element", "pc_click_element", "pc_list_elements", "virtual_controller"]
+verbs = ["windows_input", "linux_input", "pc_uia_tree", "pc_uia_set_value", "cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo", "pc_screenshot", "pc_type", "pc_key", "pc_click", "pc_find_element", "pc_click_element", "pc_list_elements", "virtual_controller"]
 
 [routing.domains.code_shell]
-desc  = "run code, shell, or PowerShell commands (incl. explaining what a script/code does)"
-verbs = ["coderun", "code_mode", "os_recipe", "powershell_run"]
+desc  = "run code, shell, PowerShell commands, or named OS recipes (incl. explaining what a script/code does)"
+verbs = ["run_code", "os_recipe", "code_mode", "powershell_run", "shell_session", "coderun"]
 
 [routing.domains.agents_comms]
 desc  = "PERFORM a communication or automation ACTION: send / post / share / DM a message (to a chat, channel, or person), delegate or hand a sub-task to another agent, schedule a recurring task, or generate a document"
-verbs = ["handoff", "a2a_delegate", "discord_send", "schedule", "docgen_build", "docgen_convert", "tool_search"]
+verbs = ["agent_route", "handoff", "a2a_delegate", "discord_send", "schedule", "document", "docgen_build", "docgen_convert", "tool_search"]
 
 # ─── Verbs Default Policy (SSOT) ──────────────────────────────────────
 # Default values applied to all [verbs.<name>] blocks. Introducing this
@@ -5880,7 +5884,7 @@ cmd        = "mios-sync-to-root {mode=apply}"
 hidden = true
 section    = "Window / app launch"
 sig        = 'name, position="default"?, args?, monitor=0?, session=""?'
-desc       = "LAUNCH any app/program by name (resolves Windows AND Linux/flatpak apps) and optionally place its window (position center/left/right/top-left..., monitor index) or pass CLI args. THE one launch verb -- use for any 'open / launch / start / run X'. After launching, confirm with verify_launch."
+desc       = "LAUNCH any app/program by display name, path, or scheme:// protocol URI (cold-starts Windows AND Linux/flatpak apps directly -- no already-open window required) and optionally place its window or pass CLI args. For descriptive requests (by role/theme), check mios_apps/app_search/mios_find first to pick an installed match. After launching, confirm with verify_launch."
 model_name = "launch_windows_app"
 hidden_aliases = ["launch_app", "launch_verified", "launch_and_verify_app"]  # consolidated INTO open_app; resolve here, never re-shown on the model surface
 examples   = ["open Firefox on my second monitor", "launch Spotify on the left half of the screen", "start Notepad with this file and put it top-left", "run Discord maximized on monitor 1"]
@@ -5891,7 +5895,7 @@ cmd        = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
 cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=default} mios-launch {name!}{args*}"
   [verbs.open_app.params.name]
   type    = "string"
-  desc    = "App display name OR full path. Paths get basename-extracted before launch."
+  desc    = "App display name, full path (paths get basename-extracted), or protocol URI (scheme://... passed verbatim)."
   aliases = ["query", "title", "app", "target", "program", "path", "file", "binary", "exe"]
   [verbs.open_app.params.position]
   type    = "string"
@@ -7779,7 +7783,7 @@ windows     = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -No
 description = "systemctl is-active + status snapshot for a Linux service (READ). Pass the unit name as `service`."
 args        = ["service"]
 permission  = "read"
-linux       = "systemctl is-active {service}; systemctl show {service} --no-pager -p Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,ExecMainStatus,ActiveEnterTimestamp"
+linux       = "systemctl is-active {service} ; systemctl show {service} --no-pager -p Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,ExecMainStatus,ActiveEnterTimestamp"
 
 [recipes.copy-to-clipboard]
 description = "Copy a literal string to the system clipboard."
@@ -12119,7 +12123,9 @@ auth_probe_paths = [
   "/portal/app/webresearch/render", "/portal/app/webresearch/stream",
   "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run",
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
-  "ws:/v1/events/ws", "ws:/portal/term/0",
+  "/mios.html", "/portal/terminal/0", "/portal/search",
+  "/portal/proxy/0", "/portal/proxy/0/0",
+  "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 credential = "portal"
 
@@ -14909,7 +14915,7 @@ cmd = "if [ {mode} = list ]; then mios-apps --json || true; elif [ {mode} = sema
 [verbs.fetch_page]
 section = "Discovery / resolution"
 sig = "url, format"
-desc = "Fetch ONE web page content. format='text' (lightweight ~4000 char plain text), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl)."
+desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl)."
 tier = "core"
 cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
   [verbs.fetch_page.params.url]
@@ -16608,7 +16614,7 @@ Environment = "PORT=${MIOS_PORTS_WHISPER:-8178}"
 EnvironmentFile = "/etc/mios/install.env"
 # The model ships inside the bound image (/app/models/ggml-base.en.bin), so no
 # host bind: a read-only vendor model is image content (Law 12), not /var state.
-Exec = "'whisper-server --model /app/models/ggml-base.en.bin --port ${MIOS_PORTS_WHISPER:-8178} --host 0.0.0.0 --convert'"
+Exec = "'whisper-server --model /app/models/ggml-base.en.bin --port ${MIOS_PORTS_WHISPER:-8178} --host 0.0.0.0 --tmp-dir /tmp --convert'"
 Group = "${MIOS_SERVICES_WHISPER_GID:-832}"
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_WHISPER:-8178}/health || exit 1"
 HealthInterval = "30s"
@@ -16621,8 +16627,11 @@ Label = [
   'org.opencontainers.image.description="Local whisper.cpp streaming server for MiOS real-time speech-to-text"'
 ]
 Pod = "mios-ai.pod"
+ReadOnly = true
+Tmpfs = "/tmp:rw,noexec,nosuid,nodev,mode=1777,size=256M"
 User = "${MIOS_SERVICES_WHISPER_UID:-832}"
 Volume = "/run/mios:/run/mios:Z"
+WorkingDir = "/tmp"
 
 [containers.mios-whisper.Install]
 WantedBy = "multi-user.target default.target"
@@ -19866,6 +19875,7 @@ unit = [
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
     "tests/test-notifications-glass-unify.py",
+    "tests/test-owui-live-tools.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [

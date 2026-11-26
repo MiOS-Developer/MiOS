@@ -11,7 +11,7 @@ _mios_osc_endpoint() {
     if [ -z "$_ep" ]; then
         for _t in /etc/mios/mios.toml /usr/share/mios/mios.toml; do
             [ -r "$_t" ] || continue
-            _ep="$(awk -F\" '/^[[:space:]]*executor_endpoint[[:space:]]*=/{print $2; exit}' "$_t" 2>/dev/null)"
+            _ep="$(awk -F\" '/^[[:space:]]*executor_endpoint[[:space:]]*=/{print $2; exit}' "$_t" 2>/dev/null || true)"
             [ -n "$_ep" ] && break
         done
     fi
@@ -30,13 +30,16 @@ _mios_window_hwnds() {  # <endpoint>
     [ -n "${1:-}" ] || { printf ''; return 0; }
     command -v curl    >/dev/null 2>&1 || { printf ''; return 0; }
     command -v python3 >/dev/null 2>&1 || { printf ''; return 0; }
-    curl -s --connect-timeout 1 --max-time 3 "$1/windows" 2>/dev/null | python3 -c '
+    (curl -s --connect-timeout 1 --max-time 3 "$1/windows" 2>/dev/null || true) | python3 -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
+    wins = d.get("windows", []) if isinstance(d, dict) else []
+    if not isinstance(wins, list):
+        wins = []
+    print(",".join(str(w.get("hwnd")) for w in wins if isinstance(w, dict) and w.get("hwnd") not in (None, "None")))
 except Exception:
-    print(""); raise SystemExit
-print(",".join(str(w.get("hwnd")) for w in d.get("windows", []) if w.get("hwnd") not in (None, "None")))' 2>/dev/null
+    print("")' 2>/dev/null || true
 }
 
 _mios_confirm_new_window() {  # <endpoint> <before-csv> <secs>
@@ -50,7 +53,7 @@ _mios_confirm_new_window() {  # <endpoint> <before-csv> <secs>
 import os
 before = set(x for x in os.environ.get("BEFORE", "").split(",") if x)
 now    = set(x for x in os.environ.get("NOW",    "").split(",") if x)
-print("1" if (now - before) else "")' 2>/dev/null)"
+print("1" if (now - before) else "")' 2>/dev/null || true)"
         if [ -n "$_cw_new" ]; then
             printf '1'
             return 0
@@ -76,13 +79,13 @@ available right now:
 EOF
     for f in /usr/local/bin/*; do
         [ -f "$f" ] || continue
-        if head -3 "$f" 2>/dev/null | grep -q 'MiOS shim for the'; then
-            id=$(grep -oE 'flatpak-launch [a-zA-Z0-9._-]+' "$f" | head -1 | awk '{print $2}')
+        if (head -3 "$f" 2>/dev/null || true) | grep -q 'MiOS shim for the'; then
+            id=$(grep -oE 'flatpak-launch [a-zA-Z0-9._-]+' "$f" 2>/dev/null | head -1 | awk '{print $2}' || true)
             printf "  shim: %-20s -> %s\n" "$(basename "$f")" "$id"
         fi
     done | sort -u
     flatpak list --system --columns=name,application 2>/dev/null | \
-        awk -F'\t' 'NR>0 && $2 != "" { printf "  flatpak: %-30s (%s)\n", $2, $1 }' | head -40
+        awk -F'\t' 'NR>0 && $2 != "" { printf "  flatpak: %-30s (%s)\n", $2, $1 }' | head -40 || true
 }
 
 if [ "$#" -eq 0 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
@@ -93,9 +96,11 @@ fi
 APP="$1"
 shift
 
+HOST_BIN=""
+DESKTOP_FILE=""
 SHIM="/usr/local/bin/$APP"
-if [ -x "$SHIM" ] && head -3 "$SHIM" 2>/dev/null | grep -q 'MiOS shim for the'; then
-    APP_ID=$(grep -oE 'flatpak-launch [a-zA-Z0-9._-]+' "$SHIM" | head -1 | awk '{print $2}')
+if [ -x "$SHIM" ] && (head -3 "$SHIM" 2>/dev/null || true) | grep -q 'MiOS shim for the'; then
+    APP_ID=$(grep -oE 'flatpak-launch [a-zA-Z0-9._-]+' "$SHIM" 2>/dev/null | head -1 | awk '{print $2}' || true)
     LAUNCH=("$SHIM")
 else
     APP_ID=""
@@ -112,24 +117,33 @@ else
                     seg = $1
                     sub(/.*\./, "", seg)
                     if (tolower(seg) == n) print $1
-                }' | head -1)
+                }' | head -1 || true)
     fi
 
-    HOST_BIN=""
-    DESKTOP_FILE=""
     if [ -z "$APP_ID" ]; then
         # XDG precedence also applies to a Hidden=true user override.
+        _xdg_home="${XDG_DATA_HOME:-}"
+        if [ -z "$_xdg_home" ] && [ -n "${HOME:-}" ]; then
+            _xdg_home="${HOME}/.local/share"
+        fi
+        _desktop_dirs=()
+        if [ -n "$_xdg_home" ]; then
+            _desktop_dirs+=("${_xdg_home}/applications")
+        fi
         IFS=: read -r -a _data_dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-        _desktop_dirs=("${XDG_DATA_HOME:-$HOME/.local/share}/applications")
-        for _dir in "${_data_dirs[@]}"; do
-            [ -z "$_dir" ] || _desktop_dirs+=("$_dir/applications")
-        done
-        for _dir in "${_desktop_dirs[@]}"; do
-            if [ -f "$_dir/${APP%.desktop}.desktop" ]; then
-                DESKTOP_FILE="$_dir/${APP%.desktop}.desktop"
-                break
-            fi
-        done
+        if [ "${#_data_dirs[@]}" -gt 0 ]; then
+            for _dir in "${_data_dirs[@]}"; do
+                [ -z "$_dir" ] || _desktop_dirs+=("$_dir/applications")
+            done
+        fi
+        if [ "${#_desktop_dirs[@]}" -gt 0 ]; then
+            for _dir in "${_desktop_dirs[@]}"; do
+                if [ -f "$_dir/${APP%.desktop}.desktop" ]; then
+                    DESKTOP_FILE="$_dir/${APP%.desktop}.desktop"
+                    break
+                fi
+            done
+        fi
 
         if [ -z "$DESKTOP_FILE" ] && [ -z "$HOST_BIN" ] && cand="$(command -v "$APP" 2>/dev/null)" && [ -x "$cand" ]; then
             if [ -f "/usr/share/applications/${APP}.desktop" ] \
@@ -143,9 +157,9 @@ else
         echo "Mios-gui: no shim, flatpak, or host GUI matching '$APP'" >&2
         echo "" >&2
         echo "Try one of:" >&2
-        flatpak list --system --columns=application 2>/dev/null | sed 's/^/  flatpak: /' >&2
+        flatpak list --system --columns=application 2>/dev/null | sed 's/^/  flatpak: /' >&2 || true
         printf '%s\n' /usr/share/applications/*.desktop | \
-            sed 's|.*/||;s|\.desktop$||;s|^|  host-gui: |' | head -20 >&2
+            sed 's|.*/||;s|\.desktop$||;s|^|  host-gui: |' | head -20 >&2 || true
         exit 1
     fi
 
@@ -172,8 +186,12 @@ WIN_BEFORE="$(_mios_window_hwnds "$OSC_EP")"
 launch_rc=0
 "${LAUNCH[@]}" "$@" || launch_rc=$?
 if [ "$launch_rc" -ne 0 ]; then
-    echo "Mios-gui: launch call failed" >&2
-    exit "$launch_rc"
+    if [ -n "$DESKTOP_FILE" ] && [ "$launch_rc" -eq 3 ]; then
+        : # mios-browser --desktop-file exits 3 when child stays alive past probe_timeout_ms; verify window below
+    else
+        echo "Mios-gui: launch call failed" >&2
+        exit "$launch_rc"
+    fi
 fi
 
 CONFIRM_SECS="${MIOS_LAUNCH_CONFIRM_SECS:-12}"
@@ -193,13 +211,56 @@ case "$APP_ID" in
     *"(host-rpm)")
         match_pat="$(basename "$HOST_BIN")"
         ;;
+    *"(desktop)")
+        _exec_bin="$(python3 -c '
+import os, shlex, sys
+with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
+    in_de = False
+    for line in fh:
+        s = line.strip()
+        if s == "[Desktop Entry]":
+            in_de = True
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            if in_de:
+                break
+            continue
+        if in_de and s.startswith("Exec="):
+            try:
+                toks = shlex.split(s[5:])
+            except ValueError:
+                toks = s[5:].split()
+            if toks:
+                print(os.path.basename(toks[0]))
+            break
+' "$DESKTOP_FILE" 2>/dev/null || true)"
+        match_pat="${_exec_bin:-$APP}"
+        ;;
     *)
         _shortname=$(echo "$APP_ID" | awk -F. "{print tolower(\$NF)}")
         match_pat="bwrap.*$APP_ID|/app/.*$_shortname| $_shortname( |\$)"
         ;;
 esac
 proc_state="process not detected"
-if pgrep -ifa "$match_pat" >/dev/null 2>&1; then
+if pgrep -ifa "$match_pat" 2>/dev/null | python3 -c '
+import os, re, sys
+skip_pids = {str(os.getppid()), sys.argv[1], sys.argv[2]}
+found = False
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    parts = line.split(None, 1)
+    if len(parts) < 2:
+        continue
+    pid, cmd = parts[0], parts[1]
+    if pid in skip_pids:
+        continue
+    if re.search(r"(?:^|/|\s)(?:mios-gui|mios-launch|pgrep)(?:\s|$)", cmd):
+        continue
+    found = True
+sys.exit(0 if found else 1)
+' "$$" "$PPID" >/dev/null 2>&1; then
     proc_state="process IS alive (but no window surfaced)"
 fi
 

@@ -1,5 +1,6 @@
 {
   "routes": [
+    "DELETE /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "GET / -> portal_page",
     "GET /.well-known/agent-card.json -> a2a_agent_card",
     "GET /.well-known/agent-passport.json -> agent_passport",
@@ -13,6 +14,7 @@
     "GET /iostest -> iostest_page",
     "GET /kg/lookup -> kg_lookup_endpoint",
     "GET /login -> portal_login_page",
+    "GET /mios.html -> portal_mios_html_redirect",
     "GET /passport/public-key -> passport_public_key",
     "GET /portal/addon-fit.js -> portal_addon_fit",
     "GET /portal/app/webresearch -> _page",
@@ -26,11 +28,15 @@
     "GET /portal/icon.svg -> portal_icon",
     "GET /portal/logout -> portal_logout",
     "GET /portal/manifest.webmanifest -> portal_manifest",
+    "GET /portal/proxy/{port} -> portal_proxy_root",
+    "GET /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "GET /portal/search -> portal_search_proxy",
     "GET /portal/service/{port} -> portal_service_detail",
     "GET /portal/stats -> portal_stats",
     "GET /portal/status -> portal_status",
     "GET /portal/status.js -> portal_status_js",
     "GET /portal/swarm -> portal_swarm",
+    "GET /portal/terminal/{port} -> portal_terminal_page",
     "GET /portal/xterm.css -> portal_xterm_css",
     "GET /portal/xterm.js -> portal_xterm_js",
     "GET /skills/list -> skills_list",
@@ -74,6 +80,9 @@
     "GET /v1/trace/{trace_id} -> trace_read",
     "GET /v1/verbs -> list_verbs",
     "GET /v1/verbs/openai-tools -> list_verbs_openai_tools",
+    "HEAD /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "OPTIONS /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "PATCH /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "POST /a2a -> a2a_jsonrpc",
     "POST /a2a/jsonrpc -> a2a_jsonrpc_alias",
     "POST /a2a/peers/reload -> a2a_peers_reload",
@@ -81,11 +90,14 @@
     "POST /passport/verify -> passport_verify",
     "POST /portal/config -> post_portal_config",
     "POST /portal/login -> portal_login",
+    "POST /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "POST /skills/run -> skills_run",
     "POST /v1/a2a/dispatch -> a2a_dispatch",
     "POST /v1/admin/keys/revoke -> caller_key_revoke",
     "POST /v1/ast/diff -> ast_diff_endpoint",
     "POST /v1/ast/review -> ast_review_endpoint",
+    "POST /v1/audio/speech -> audio_speech",
+    "POST /v1/audio/transcriptions -> audio_transcriptions",
     "POST /v1/chat/completions -> chat_completions",
     "POST /v1/computer-use -> v1_computer_use",
     "POST /v1/dispatch -> dispatch_verb",
@@ -96,6 +108,8 @@
     "POST /v1/responses -> responses_api",
     "POST /v1/route -> v1_route",
     "POST /v1/webhooks/{source} -> v1_incoming_webhook",
+    "PUT /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "WEBSOCKET /portal/proxy/{port}/{path:path} -> portal_proxy_ws_route",
     "WEBSOCKET /portal/term/{port} -> portal_term_ws",
     "WEBSOCKET /v1/events/ws -> v1_events_websocket"
   ],
@@ -588,7 +602,10 @@
     "_LAST_OPENED_WINDOW",
     "_LAST_OPENED_WINDOW_CAP",
     "_LAUNCH_FILLERS",
+    "_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES",
+    "_LAUNCH_FOLLOWUP_PHRASES",
     "_LAUNCH_LEAD_WORDS",
+    "_LAUNCH_RETRY_PHRASES",
     "_LAUNCH_TRAIL_WORDS",
     "_LAUNCH_TRIGGERS",
     "_LAUNCH_VERBS",
@@ -784,6 +801,7 @@
     "_args_obj",
     "_ask_for_location",
     "_ask_to_run_completion",
+    "_audio_router",
     "_batch_request_hook",
     "_bind_host",
     "_binding_api",
@@ -1462,7 +1480,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 98,
-    "provided": 1360
+    "routes": 112,
+    "provided": 1364
   }
 }

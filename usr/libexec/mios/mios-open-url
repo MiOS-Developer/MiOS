@@ -45,7 +45,7 @@ while [ "$#" -gt 0 ]; do
         *)         if [ -z "$URL" ]; then URL="$1"; elif [ -z "$OVERRIDE" ]; then OVERRIDE="$1"; fi; shift ;;
     esac
 done
-[ -n "$URL" ] || { echo "Mios-open-url: missing <url>" >&2; exit 64; }
+[ -n "$(printf '%s' "$URL" | tr -d '[:space:]')" ] || { echo "Mios-open-url: missing <url>" >&2; exit 64; }
 EFF_MODE="$MODE"
 if [ "$PRIVATE" = 1 ]; then EFF_MODE="private"; fi
 if [ "$REUSE" = 0 ] && [ "$EFF_MODE" = "tab" ]; then EFF_MODE="new-window"; fi
@@ -53,11 +53,11 @@ case "$(printf '%s' "$OVERRIDE" | tr '[:upper:]' '[:lower:]' | tr -d ' ')" in
     default|operatordefault|systemdefault|system|none) OVERRIDE="" ;;
 esac
 
-case "$URL" in
+_scheme_norm="$(printf '%s' "$URL" | tr -d '[:cntrl:][:space:]' | tr '[:upper:]' '[:lower:]')"
+case "$_scheme_norm" in
+    javascript:*|vbscript:*|data:*) echo "Mios-open-url: refused unsafe URL scheme" >&2; exit 64 ;;
     http://*|https://*|file://*|about:*|chrome://*) : ;;
-    *)
-        echo "[mios-open-url] WARN: '$URL' doesn't look like a URL; passing as-is" >&2
-        ;;
+    *) echo "[mios-open-url] WARN: '$URL' doesn't look like a URL; passing as-is" >&2 ;;
 esac
 
 _resolve_browser_chain() {

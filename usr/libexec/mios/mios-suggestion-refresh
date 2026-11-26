@@ -51,13 +51,45 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
+def _default_model() -> str:
+    env_m = os.environ.get("MIOS_SUGGESTION_MODEL", "").strip()
+    if env_m:
+        return env_m
+    try:
+        doc = mios_toml.load_merged()
+        ai = mios_toml.section(doc, "ai") or {}
+        micro = str(ai.get("micro_model") or "").strip()
+        if micro:
+            return micro
+    except Exception:
+        pass
+    return ""
+
+
+def _cpu_node_busy() -> bool:
+    try:
+        doc = mios_toml.load_merged()
+        ports = mios_toml.section(doc, "ports") or {}
+        cpu_port = str(os.environ.get("MIOS_PORTS_CPU_NODE") or ports.get("cpu_node") or "").strip()
+        if not cpu_port:
+            return False
+        req = urllib.request.Request(f"http://127.0.0.1:{cpu_port}/slots", method="GET")
+        with urllib.request.urlopen(req, timeout=2) as r:
+            slots = json.loads(r.read().decode("utf-8", errors="replace"))
+        return isinstance(slots, list) and any(
+            isinstance(s, dict) and s.get("is_processing") for s in slots
+        )
+    except Exception:
+        return False
+
+
 OWUI_DB = os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db")
 REFINE_ENDPOINT = os.environ.get(
     "MIOS_SUGGESTION_ENDPOINT", f"http://localhost:{os.environ.get('MIOS_PORTS_LLM_LIGHT', '8500')}")
-REFINE_MODEL = os.environ.get("MIOS_SUGGESTION_MODEL", "granite4.1:8b")
+REFINE_MODEL = _default_model()
 REFINE_TIMEOUT_S = int(os.environ.get(
-    "MIOS_SUGGESTION_TIMEOUT_S", "60"))
-NUM_CHIPS = int(os.environ.get("MIOS_SUGGESTION_COUNT", "28"))
+    "MIOS_SUGGESTION_TIMEOUT_S", "30"))
+NUM_CHIPS = int(os.environ.get("MIOS_SUGGESTION_COUNT", "12"))
 
 
 def _read_file(path: str, cap: int = 4000) -> str:
@@ -128,14 +160,14 @@ def _mios_verbs_sample() -> list[str]:
                 continue
             desc = str(cfg.get("desc")
                        or cfg.get("description") or "").strip()
-            caps.append(f"{name}: {desc[:90]}" if desc else str(name))
+            caps.append(f"{name}: {desc[:48]}" if desc else str(name))
     seen: set[str] = set()
     out: list[str] = []
     for c in caps:
         if c and c not in seen:
             seen.add(c)
             out.append(c)
-    return out[:60] or _baseline_actions()
+    return out[:14] or _baseline_actions()
 
 
 def _pg(sql: str) -> list:
@@ -276,18 +308,34 @@ def _ask_model(prompt: str) -> list[str]:
     chip array out. Returns [] on any failure (caller keeps the
     previous suggestions, so a transient model issue doesn't blank
     the chip row)."""
+    if not REFINE_MODEL:
+        return []
+    try:
+        doc = mios_toml.load_merged()
+        micro = str((mios_toml.section(doc, "ai") or {}).get("micro_model") or "").strip()
+    except Exception:
+        micro = ""
+    if REFINE_MODEL != micro and _cpu_node_busy():
+        sys.stderr.write("  cpu-node busy; skipping suggestion refresh this tick\n")
+        return []
     payload = {
         "model": REFINE_MODEL,
         "messages": [
             {"role": "system",
              "content": "You emit JSON only. No prose around it."},
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": prompt[:4000]},
         ],
         "chat_template_kwargs": {"enable_thinking": False},
-        "response_format": {"type": "json_object"},
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "chips", "strict": True, "schema": {
+                "type": "object",
+                "properties": {"chips": {"type": "array", "items": {"type": "string"}}},
+                "required": ["chips"], "additionalProperties": False,
+            },
+        }},
         "stream": False,
         "temperature": 0.4,
-        "max_tokens": 1600,
+        "max_tokens": 450,
     }
     _base = REFINE_ENDPOINT.rstrip("/")
     _url = (f"{_base}/chat/completions" if _base.endswith("/v1")

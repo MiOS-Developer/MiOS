@@ -193,9 +193,15 @@ async def _worker_tools_surface_async(cap: int = 0, intent: str = "") -> list:
     if _dom and _dom in _ROUTING_DOMAINS:
         _allowed = set(_ROUTING_DOMAINS[_dom].get("verbs") or [])
         if _allowed:
-            surface = [t for t in surface
-                       if (t.get("function", {}).get("name") not in _VERB_CATALOG)
-                       or (t.get("function", {}).get("name") in _allowed)]
+            def _in_domain(t: dict) -> bool:
+                vname = t.get("x-mios-verb") or (t.get("function") or {}).get("name") or ""
+                if vname in _VERB_CATALOG:
+                    return vname in _allowed
+                resolved = _resolve_verb_key(vname) if _resolve_verb_key else vname
+                if resolved in _VERB_CATALOG:
+                    return resolved in _allowed
+                return True
+            surface = [t for t in surface if _in_domain(t)]
     if cap and cap > 0:
         return await _select_child_tools(surface, intent, cap)
     return surface
@@ -205,14 +211,25 @@ async def _select_child_tools(surface: list, intent_text: str, cap: int) -> list
     if not (cap and cap > 0):
         return surface
     if STABLE_PREFIX and _WORKER_TOOLS_CORE_CACHE is not None:
-        core = list(_WORKER_TOOLS_CORE_CACHE)
+        domain_filtered = (
+            _WORKER_TOOLS_FULL_CACHE is not None
+            and len(surface) < len(_WORKER_TOOLS_FULL_CACHE)
+        )
+        if domain_filtered:
+            surface_names = {str((t.get("function") or {}).get("name") or "") for t in surface}
+            core = [
+                t for t in _WORKER_TOOLS_CORE_CACHE
+                if str((t.get("function") or {}).get("name") or "") in surface_names
+            ]
+        else:
+            core = list(_WORKER_TOOLS_CORE_CACHE)
         if cap and cap < len(core):
             return core[:cap]
         core_names = {str((t.get("function") or {}).get("name") or "") for t in core}
         tail_pool = [t for t in surface
                      if str((t.get("function") or {}).get("name") or "") not in core_names]
-        tail_budget = (max(0, min(STABLE_PREFIX_TAIL, cap - len(core)))
-                       if cap > len(core) else 0)
+        tail_limit = (cap - len(core)) if domain_filtered else min(STABLE_PREFIX_TAIL, cap - len(core))
+        tail_budget = max(0, tail_limit) if cap > len(core) else 0
         if tail_budget <= 0 or not (CHILD_TOOL_SELECT and intent_text and intent_text.strip()):
             return core
         try:

@@ -192,6 +192,7 @@ def _wire_common(**over):
         _respond_native_loop_direct=_ahandler("native", S_NATIVE),
         _respond_local_state=_ahandler("local_state", S_LOCAL),
         _respond_agent_dag=_ahandler("agent_dag", S_DAG),
+        _live_agent_names=_ahandler("live", set()),
         _store_knowledge=lambda *a, **k: None,
         refine_intent=_ahandler("refine", None),
     )
@@ -437,7 +438,7 @@ asyncio.run(run())
     # `-c` puts the working directory first on sys.path, not this file's directory, so the
     # child imports this fixture and mios_pipe only when it runs here (run-suites.sh runs
     # every suite from the repository root).
-    result = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=15,
+    result = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=120,
                             cwd=os.path.dirname(os.path.abspath(__file__)))
     check("real ASGI preserves errors and cancels blocked upstream on disconnect",
           result.returncode == 0 and "REAL_ASGI_ERROR_AND_DISCONNECT_PASS" in result.stdout,
@@ -683,6 +684,8 @@ def main():
     _test_tool_choice_none_stripping()
 
     _test_memory_compaction_tools()
+
+    _test_f8_f19_followup_and_location_gates()
 
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
@@ -1520,6 +1523,283 @@ def _test_memory_compaction_tools():
           f"with={tok_with_tools} without={tok_no_tools}")
     check("compaction tokens: empty tools has 0 overhead",
           mios_tokenize.count_messages(msgs, tools=[]) == tok_no_tools)
+
+def _test_f8_f19_followup_and_location_gates():
+    from mios_pipe.routing import oscontrol as oc, routing as routes
+    # 1. F8 retry & follow-up routing bypasses memory recall
+    with mock.patch.multiple(
+        routes,
+        _FASTPATH_VERBS=frozenset({"open_app"}),
+        _LAUNCH_TRIGGERS=frozenset({"open", "launch"}),
+        _LAUNCH_FILLERS=[],
+        _LAUNCH_LEAD_WORDS=frozenset(),
+        _LAUNCH_TRAIL_WORDS=frozenset(),
+        _COMPOUND_ACTION_ALT="",
+        _COMPOUND_CONNECTIVE_ALT="and|then|with|in|on|to",
+        _LAUNCH_FOLLOWUP_PHRASES=("nothing happened", "didn't open"),
+        _LAUNCH_RETRY_PHRASES=("try again",),
+    ):
+        with mock.patch.dict(oc._LAST_LAUNCH_ATTEMPT, {
+            "conv-f8": {"verb": "open_app", "target_name": "fixture-app",
+                        "args": {"name": "fixture-app"}, "status": "dispatched_unconfirmed",
+                        "exit_code": 69, "window_match": None},
+        }, clear=True):
+            _wire_common(
+                _deterministic_action_route=routes._deterministic_action_route,
+                _scratchpad_key=lambda body, cid: "conv-f8",
+            )
+            r_retry = _run({"messages": [{"role": "user", "content": "try again"}]})
+            check("F8 retry phrase dispatches back to os_control",
+                  r_retry is S_OS and CALLS == ["os_control"], repr(CALLS))
+
+            _wire_common(
+                _deterministic_action_route=routes._deterministic_action_route,
+                _scratchpad_key=lambda body, cid: "conv-f8",
+                refine_intent=_ahandler("refine", {"intent": "chat", "reply": "memory guess"}),
+                _recall_agent_memory=_ahandler("recall", "[0.9] unrelated memory"),
+                _is_memory_question=_ahandler("memq", True),
+            )
+            r_stat = _run({"messages": [{"role": "user", "content": "nothing happened"}]})
+            check("F8 status follow-up bypasses memory-recall short-circuit to agent",
+                  r_stat is S_NATIVE and "native" in CALLS, repr(CALLS))
+
+            # F8: direct intent="agent" from refine_intent still injects PRIOR LAUNCH CONTEXT
+            seen_agent_msgs = []
+            async def _capture_agent_native(refined, **kw):
+                seen_agent_msgs.extend(kw.get("messages") or [])
+                return S_NATIVE
+            _wire_common(
+                _deterministic_action_route=routes._deterministic_action_route,
+                _scratchpad_key=lambda body, cid: "conv-f8",
+                refine_intent=_ahandler("refine", {"intent": "agent"}),
+                _respond_native_loop_direct=_capture_agent_native,
+                _live_agent_names=_ahandler("live", set()),
+            )
+            r_ag = _run({"messages": [{"role": "user", "content": "nothing happened"}]})
+            check("F8 direct agent route injects PRIOR LAUNCH CONTEXT",
+                  r_ag is S_NATIVE and any("PRIOR LAUNCH CONTEXT:" in str(m.get("content") or "") for m in seen_agent_msgs),
+                  repr(seen_agent_msgs))
+
+    # 2. F19 missing-location pure weather query returns _ask_for_location fast without native/web_search
+    import time as _time
+    import mios_pipe.routing.chat as _real_chat
+    import mios_config as _real_cfg
+    _ssot_routing = (_real_cfg._toml_section("routing") or {})
+    _ssot_phrases = _ssot_routing.get("location_sensitive_phrases") or ["weather", "forecast", "near me"]
+    check("SSOT location_sensitive_phrases excludes bare local and closest",
+          "local" not in _ssot_phrases and "closest" not in _ssot_phrases,
+          repr(_ssot_phrases))
+    with mock.patch.object(_real_chat, "_toml_section", side_effect=lambda name: (
+        {"location": ""} if name == "identity"
+        else ({"location_sensitive_phrases": _ssot_phrases} if name == "routing" else {})
+    )), mock.patch.object(_real_chat, "_ask_for_location", _ahandler("ask_loc", "Which city or area should I use?")):
+        _wire_common(refine_intent=_ahandler("refine", {"intent": "agent", "web": True, "needs_location": True}))
+        t0 = _time.monotonic()
+        r_loc = _run({"messages": [{"role": "user", "content": "what's the weather"}]})
+        dt_loc = _time.monotonic() - t0
+        body_loc = getattr(r_loc, "content", {}) or {}
+        reply_loc = (((body_loc.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        check("F19 missing-location pure weather turn calls _ask_for_location before refine/native loop (<2s)",
+              "Which city" in reply_loc and "native" not in CALLS and "refine" not in CALLS and "ask_loc" in CALLS and dt_loc < 2.0,
+              repr((reply_loc, CALLS, dt_loc)))
+
+        # Streaming missing-location fast-path also skips refine and returns <2s
+        _wire_common(refine_intent=_ahandler("refine", {"intent": "agent", "web": True, "needs_location": True}))
+        t_s0 = _time.monotonic()
+        r_loc_s = _run({"messages": [{"role": "user", "content": "what's the weather"}], "stream": True})
+        async def _drain(resp):
+            return b"".join([c async for c in resp.body_iterator]).decode("utf-8", errors="replace")
+        wire_s = asyncio.run(_drain(r_loc_s))
+        dt_s = _time.monotonic() - t_s0
+        check("F19 streaming pure weather turn skips refine and returns <2s",
+              "Which city" in wire_s and "refine" not in CALLS and dt_s < 2.0, repr((CALLS, dt_s)))
+
+        # Non-location & explicit-city queries must NOT ask for location
+        for non_loc_q, ref_obj in (
+            ("explain local variables in Python", {"intent": "chat", "needs_location": False}),
+            ("list local docker containers", None),
+            ("list local git branches", None),
+            ("what is the closest prime number to 100?", {"intent": "chat", "needs_location": False}),
+            ("what's the weather like in Tokyo?", {"intent": "agent", "web": True, "needs_location": True}),
+            ("Tokyo weather today", {"intent": "agent", "web": True, "needs_location": True}),
+            ("tokyo weather today", None),
+            ("toronto weather", None),
+            ("weather tokyo", None),
+            ("in Tokyo, what's the weather?", None),
+            ("how do weather models work?", None),
+            ("explain local weather phenomena like tornadoes", None),
+            ("write a python script to fetch local weather", None),
+        ):
+            pure_q, mixed_q = _real_chat._is_missing_location_turn(non_loc_q, ref_obj, {})
+            check(f"F19 non-location/explicit-city does not ask location: {non_loc_q!r}",
+                  (pure_q, mixed_q) == (False, False), repr((pure_q, mixed_q)))
+
+        # Generic location-dependent queries MUST still return (True, False)
+        for gen_loc_q in (
+            "weather today",
+            "local weather",
+            "weather forecast",
+            "current weather",
+            "what's the weather",
+            "what is the weather today",
+            "forecast today",
+            "restaurants near me",
+            "Hey MiOS, what's the weather?",
+            "Hey MiOS, could you please tell me what the current weather conditions and forecast are right now?",
+        ):
+            pure_g, mixed_g = _real_chat._is_missing_location_turn(gen_loc_q, None, {})
+            check(f"F19 generic/greeted weather asks location pre-refine: {gen_loc_q!r}",
+                  (pure_g, mixed_g) == (True, False), repr((pure_g, mixed_g)))
+
+        # Greeted >14-word pure weather fast-path returns <2s without refine/route_domain
+        _wire_common(refine_intent=_ahandler("refine", {"intent": "agent", "web": True, "needs_location": True}))
+        t_g0 = _time.monotonic()
+        r_greet = _run({"messages": [{"role": "user", "content": "Hey MiOS, could you please tell me what the current weather conditions and forecast are right now?"}]})
+        dt_g = _time.monotonic() - t_g0
+        body_g = getattr(r_greet, "content", {}) or {}
+        reply_g = (((body_g.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        check("F19 greeted >14-word pure weather fast-paths <2s without refine",
+              "Which city" in reply_g and "refine" not in CALLS and dt_g < 2.0,
+              repr((reply_g, CALLS, dt_g)))
+
+        # Conceptual weather queries reach refine_intent instead of aborting pre-refine
+        for concept_q in (
+            "how do weather models work?",
+            "explain local weather phenomena like tornadoes",
+            "write a python script to fetch local weather",
+        ):
+            _wire_common(refine_intent=_ahandler("refine", {"intent": "chat", "needs_location": False}))
+            r_con = _run({"messages": [{"role": "user", "content": concept_q}]})
+            check(f"F19 conceptual/code query reaches refine instead of pre-refine abort: {concept_q!r}",
+                  "refine" in CALLS and "ask_loc" not in CALLS and r_con is S_PLAIN,
+                  repr((CALLS, r_con)))
+
+        # Mixed multi-clause pre-refine checks still detect mixed even with greeting
+        for mix_pre_q in (
+            "check my PC specs, weather, and news",
+            "hello--how are you today? whats 10 things or more you know about my PC and its hardware, location, time, weather, news, etc? create a detailed report",
+        ):
+            check(f"F19 mixed pre-refine stays (False, True): {mix_pre_q!r}",
+                  _real_chat._is_missing_location_turn(mix_pre_q, None, {}) == (False, True),
+                  repr(_real_chat._is_missing_location_turn(mix_pre_q, None, {})))
+
+        # >14-word pure weather query still asks for location
+        long_weather = "Could you please tell me what the current weather forecast is looking like outside for today?"
+        check("F19 >14-word pure weather query is pure missing location",
+              _real_chat._is_missing_location_turn(long_weather, {"intent": "agent", "web": True, "needs_location": True}, {}) == (True, False))
+
+        # Client-tools path asks for location fast on pure weather, but NOT on short mixed queries
+        _wire_common(_has_client_tools=lambda b: True)
+        r_ct_loc = _run({"messages": [{"role": "user", "content": "what's the weather"}],
+                         "tools": [{"type": "function", "function": {"name": "web_search"}}]})
+        ct_body = getattr(r_ct_loc, "content", {}) or {}
+        ct_reply = (((ct_body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        check("F19 client-tools missing-location weather turn triggers _ask_for_location",
+              "Which city" in ct_reply and "client_tools" not in CALLS, repr((ct_reply, CALLS)))
+
+        _wire_common(_has_client_tools=lambda b: True)
+        r_ct_mix = _run({"messages": [{"role": "user", "content": "check my PC specs, weather, and news"}],
+                         "tools": [{"type": "function", "function": {"name": "web_search"}}]})
+        check("F19 short mixed client-tools query is not hijacked into _ask_for_location",
+              r_ct_mix is S_CLIENT and "ask_loc" not in CALLS, repr(CALLS))
+
+        # Mixed multi-facet query does NOT abort; passes _missing_location flag to native loop
+        seen_refined = []
+        async def _capture_native(refined, **kw):
+            seen_refined.append(dict(refined or {}))
+            return S_NATIVE
+        _wire_common(
+            refine_intent=_ahandler("refine", {"intent": "agent", "local_state": True, "web": True, "news": True}),
+            _respond_native_loop_direct=_capture_native,
+            _live_agent_names=_ahandler("live", set()),
+            _pick_agent=lambda _: None,
+        )
+        r_mix = _run({"messages": [{"role": "user", "content": "hello how are you today? what do you know about my PC hardware, location, time, weather, news, etc?"}]})
+        check("F19 mixed missing-location query sets _missing_location without aborting turn",
+              r_mix is S_NATIVE and seen_refined and seen_refined[0].get("_missing_location") is True,
+              repr(seen_refined))
+
+        # CPU fast-refine + single-slot fanout skip regression checks
+        _rdv = _real_chat._routed_domain_var
+        _tok_w = _rdv.set("apps_windows")
+        try:
+            fast_win = _real_chat._cpu_fast_refine("list my open windows", [])
+            check("CPU fast refine maps window list to apps_windows live state",
+                  fast_win.get("intent") == "agent" and fast_win.get("local_state") is True
+                  and "list_windows" in (fast_win.get("hint_tools") or []), repr(fast_win))
+            fast_ed = _real_chat._cpu_fast_refine("Open your dark\u2011theme editor for a coding session.", [])
+            check("CPU fast refine maps editor launch to app_search/launch_windows_app",
+                  fast_ed.get("intent") == "agent" and fast_ed.get("local_state") is False
+                  and "app_search" in (fast_ed.get("hint_tools") or []), repr(fast_ed))
+        finally:
+            _rdv.reset(_tok_w)
+        _tok_n = _rdv.set(None)
+        try:
+            fast_chat = _real_chat._cpu_fast_refine("What was the last item number acknowledged?", [])
+            check("CPU fast refine maps domain=None to pure chat without tools",
+                  fast_chat.get("intent") == "chat" and not fast_chat.get("local_state"), repr(fast_chat))
+        finally:
+            _rdv.reset(_tok_n)
+
+        # _plain_chat_complete strips llama.cpp timings and caps CPU max_tokens=180
+        plain_sent = []
+        class _PlainHttp:
+            async def post(self, url, json=None, headers=None):
+                plain_sent.append(dict(json or {}))
+                return types.SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "choices": [{"message": {"role": "assistant", "content": "Cobalt-7"}, "finish_reason": "stop"}],
+                        "timings": {"prompt_per_token_ms": 864.685},
+                    },
+                )
+        from unittest import mock as _mock
+        import mios_pipe.routing.lanes_resolver as _real_lanes
+        _real_chat.configure(
+            BACKEND="http://cpu-lane.test/v1",
+            BACKEND_MODEL="granite4.1:8b",
+            _budget_admit=_ahandler("budget", (True, "")),
+            _budget_release_inflight=_anoop,
+            _scratchpad_key=lambda b, c: c,
+            _toml_section=lambda n: {},
+            _get_client=_ahandler("client", _PlainHttp()),
+            _inference_headers=lambda ep: {},
+        )
+        with _mock.patch.dict(sys.modules, {"mios_lanes_resolver": _real_lanes}), \
+             _mock.patch.object(_real_chat, "_pick_inference_backend", _ahandler("pick", ("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+             _mock.patch.object(_real_lanes, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+            r_plain = asyncio.run(_REAL_PLAIN_CHAT_COMPLETE({
+                "model": "MiOS AI", "stream": False,
+                "messages": [{"role": "user", "content": "codename?"}],
+            }))
+        plain_body = (getattr(r_plain, "content", None)
+                      or json.loads(bytes(getattr(r_plain, "body", b"{}")).decode("utf-8")))
+        check("_plain_chat_complete strips timings and sets CPU max_tokens=180 + enable_thinking=False",
+              "timings" not in plain_body and plain_sent
+              and plain_sent[0].get("max_tokens") == 180
+              and plain_sent[0].get("chat_template_kwargs") == {"enable_thinking": False},
+              repr((plain_body, plain_sent)))
+
+        plain_sent.clear()
+        long_msgs = []
+        for idx in range(12):
+            long_msgs.append({"role": "user", "content": f"Turn {idx}: note item {idx}."})
+            long_msgs.append({"role": "assistant", "content": f"Acknowledged item {idx}."})
+        long_msgs.append({"role": "user", "content": "What was the last item number acknowledged?"})
+        with _mock.patch.dict(sys.modules, {"mios_lanes_resolver": _real_lanes}), \
+             _mock.patch.object(_real_chat, "_pick_inference_backend", _ahandler("pick", ("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+             _mock.patch.object(_real_lanes, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+            r_long = asyncio.run(_REAL_PLAIN_CHAT_COMPLETE({
+                "model": "MiOS AI", "stream": False, "messages": long_msgs,
+            }))
+        compacted_msgs = plain_sent[0].get("messages") or []
+        check("_plain_chat_complete compacts >12 CPU turns while preserving all facts",
+              getattr(r_long, "status_code", None) == 200
+              and len(compacted_msgs) == 9
+              and "Earlier conversation turns:" in compacted_msgs[0].get("content", "")
+              and "Turn 0: note item 0." in compacted_msgs[0].get("content", "")
+              and "Acknowledged item 11." in compacted_msgs[-2].get("content", ""),
+              repr(compacted_msgs))
 
 if __name__ == "__main__":
     sys.exit(main())

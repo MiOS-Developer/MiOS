@@ -471,11 +471,49 @@ async def _launch_in_session(app_name, expected):
         proc.kill()
         await proc.wait()
         return {"error": "Launch outcome unavailable; no retry was attempted", "launched": False}
-    try:
-        receipt = json.loads(output)
-    except (ValueError, TypeError):
+    receipt = None
+    out_text = (
+        output.decode("utf-8", errors="replace")
+        if isinstance(output, (bytes, bytearray))
+        else str(output or "")
+    ).strip()
+    if out_text:
+        try:
+            parsed = json.loads(out_text)
+            if isinstance(parsed, dict):
+                receipt = parsed
+        except (ValueError, TypeError):
+            for line in reversed(out_text.splitlines()):
+                s = line.strip()
+                if s.startswith("{") and s.endswith("}"):
+                    try:
+                        parsed = json.loads(s)
+                        if isinstance(parsed, dict):
+                            receipt = parsed
+                            break
+                    except (ValueError, TypeError):
+                        continue
+    if not isinstance(receipt, dict):
         return {"error": "Launch did not produce a session-bound receipt", "launched": False}
-    if proc.returncode != 0 or receipt.get("dispatched") is not True or _execution_session(receipt) != expected:
+    _bad_receipt = (
+        proc.returncode not in (0, 69)
+        or _execution_session(receipt) != expected
+        or receipt.get("status") in ("not_dispatched", "unresolved", "unknown")
+        or receipt.get("dispatched") is False
+        or receipt.get("fired") is False
+        or receipt.get("ok") is False
+        or receipt.get("success") is False
+        or bool(receipt.get("error") or receipt.get("fire_error"))
+        or receipt.get("failure_kind") in ("unresolved", "dispatch_error")
+    )
+    if proc.returncode == 0:
+        _has_dispatch = any(
+            receipt.get(k) is True
+            for k in ("dispatched", "fired", "confirmed", "launched", "already_running")
+        )
+    else:
+        _has_dispatch = receipt.get("dispatched") is True or receipt.get("fired") is True
+    if _bad_receipt or not _has_dispatch:
         return {"error": "Launch receipt did not confirm the requested session", "launched": False}
     result = {"dispatched": True, "confirmed": False, "execution_target": expected}
     try:

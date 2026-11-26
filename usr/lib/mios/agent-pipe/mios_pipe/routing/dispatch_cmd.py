@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ntpath
 import os
 import re
 import shlex
@@ -23,6 +24,9 @@ SANDBOX_ENFORCE = False
 _SANDBOX_SELF_CONFINED: tuple = ()
 
 _INJECTED = frozenset(("_VERB_CATALOG", "SANDBOX_ENFORCE", "_SANDBOX_SELF_CONFINED"))
+
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+_UNICODE_DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d]")
 
 def configure(*, verb_catalog=None, sandbox_enforce=None,
               sandbox_self_confined=None) -> None:
@@ -123,20 +127,30 @@ def _build_dispatch_cmd(tool: str, args: dict) -> Optional[str]:
             return _rendered
     if tool in ("launch_app", "open_app"):
         name = _arg_with_synonyms(tool, "name", args).strip()
-        if name and ("/" in name or "\\" in name):
-            base = os.path.basename(name.rstrip("/\\")) or name
-            for suf in (".exe", ".desktop", ".lnk"):
-                if base.lower().endswith(suf):
-                    base = base[: -len(suf)]
-                    break
-            name = base
+        is_uri = bool(name and ("://" in name or _URI_SCHEME_RE.match(name)))
+        had_path = bool(name and not is_uri and ("/" in name or "\\" in name))
+        if name and not is_uri:
+            name = _UNICODE_DASH_RE.sub("-", name).replace("\u00ad", "")
+            if had_path:
+                trimmed = name.rstrip("/\\")
+                base = (
+                    ntpath.basename(trimmed)
+                    if "\\" in trimmed
+                    else os.path.basename(trimmed)
+                ) or name
+                for suf in (".exe", ".desktop", ".lnk"):
+                    if base.lower().endswith(suf):
+                        base = base[: -len(suf)]
+                        break
+                name = base
         if not name:
             return None
-        norm = name.lower().replace("-", "_").rstrip("s")
-        if norm in _VERB_CATALOG or norm.rstrip("_") in {
-            v.replace("-", "_").rstrip("s") for v in _VERB_CATALOG
-        }:
-            return None
+        if not had_path and not is_uri:
+            norm = name.lower().replace("-", "_").rstrip("s")
+            if norm in _VERB_CATALOG or norm.rstrip("_") in {
+                v.replace("-", "_").rstrip("s") for v in _VERB_CATALOG
+            }:
+                return None
         _clean = dict(args, name=name)
         extra_args = args.get("args") or []
         _cat = _VERB_CATALOG.get(tool) or {}

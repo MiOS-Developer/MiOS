@@ -354,197 +354,99 @@ def _build_refine_system() -> str:
 
 _REFINE_SYSTEM = _build_refine_system()
 
-_REFINE_SYSTEM_LITE = (
-    "You are MiOS-Agent's refine pass. Read the user's message + recent\n"
-    "history and output ONE compact JSON object (no prose).\n"
-    "\n"
-    "Fields:\n"
-    '  "intent": chat | dispatch | agent | multi_task   (coarse -- the\n'
-    "    planner decides single-step vs multi-step downstream)\n"
-    '  "refined_text": the request rewritten as a clear, ACTIONABLE query.\n'
-    "    For follow-up / contextual requests (e.g. 'research further', 'tell me more',\n"
-    "    'explain the second one', 'why?', 'show links'), you MUST resolve all relative\n"
-    "    references and details from the chat history into a fully detailed and explicit\n"
-    "    rewritten query (e.g. 'detailed background and additional news on Volkswagen cost-cutting\n"
-    "    production cuts in China July 2026') rather than repeating the generic query.\n"
-    "    For current / recent / live info (news, events, trends, prices,\n"
-    "    scores), make it a CONCRETE search query anchored to NOW (use the\n"
-    "    current date or 'today' / 'latest') and DISAMBIGUATE any vague word a\n"
-    "    search engine would mis-match to a brand / product / unrelated term\n"
-    "    (e.g. a bare 'current' or 'trending' that hits an app or a\n"
-    "    dictionary). This is the string the web search actually runs.\n"
-    "    Do NOT guess, assume, or append specific version numbers, release\n"
-    "    versions, or hardware specifications (e.g. '4', '5', '6', '2026') unless\n"
-    "    explicitly requested or present in the context. Keep generic brand or\n"
-    "    product names (e.g. 'spotify' or 'photoshop') EXACTLY as requested\n"
-    "    so downstream resolver/search tools can match local system inventory.\n"
-    "    Do NOT invent/guess CLI arguments (like '--big-picture'). If a mode has\n"
-    "    a native URI scheme (e.g. steam://open/bigpicture), use it as the app target.\n"
-    '  "news": recency-anchored / current-events / "latest" asks (a NEWS index\n'
-    "    beats a general web search).\n"
-    '  "web": ANY external-knowledge gap -- a fact about the outside world you are\n'
-    "    not certain of. When unsure, prefer web; NEVER fabricate facts or citations.\n"
-    "  Classify by what the ask NEEDS, never by a keyword.\n"
-    '  "needs_location": true when answering REQUIRES the user\'s OWN physical\n'
-    "    location -- weather, 'near me' / nearby / local services, directions,\n"
-    "    what's on locally, distance-from-here. The pipeline resolves it from the\n"
-    "    forwarded client location; if NONE was forwarded it ASKS the user for\n"
-    "    their city rather than guessing one. NEVER put a 'my current location' /\n"
-    "    '[location]' placeholder in refined_text -- if a real city was forwarded\n"
-    "    use it, otherwise leave the place OUT and set this flag. Classify by what\n"
-    "    the ask NEEDS. Omit/false otherwise.\n"
-    '  "browser_action": true ONLY when the user wants the agent to PERFORM an\n'
-    "    INTERACTIVE action ON a website or app -- sign up, log in, set up an\n"
-    "    account or price alert, book, fill in + SUBMIT a form, post, or change\n"
-    "    settings on a site -- i.e. DO something, not just LOOK UP / find out\n"
-    "    information. Keep intent=agent; the browser-capable agent carries the\n"
-    "    action out with its live browser. Omit/false for pure research/lookup.\n"
-    '  "local_state": true when the answer comes from inspecting THIS computer\'s\n'
-    "    OWN live state -- system/hardware (CPU/GPU/memory/disk), running services\n"
-    "    or processes, containers, INSTALLED apps/games, recent logs/activity, or\n"
-    "    MiOS's own status -- NOT from the web. The pipeline runs LOCAL read tools\n"
-    "    (system_status, mios_apps, process_list, ...) and will NOT web-search (a\n"
-    "    web search for local machine state returns irrelevant junk -- random\n"
-    "    files, dictionaries, brand names). Keep intent=agent.\n"
-    "    HYBRID -- local_state and web are NOT mutually exclusive: set BOTH\n"
-    "    local_state:true AND web:true when the question names something ON this\n"
-    "    machine but ALSO needs knowledge that exists only OFF it -- the\n"
-    "    theoretical specs / benchmarks / ratings / latest version / capabilities\n"
-    "    of a component you must first IDENTIFY locally (e.g. 'the theoretical AI\n"
-    "    performance of MY GPU', 'is my installed X the latest version', 'how does\n"
-    "    my CPU compare to ...'). The pipeline then grounds on BOTH the local read\n"
-    "    tools AND web_search and combines them -- judge by MEANING, not keywords;\n"
-    "    do NOT drop the web half just because the question says 'this/my system'.\n"
-    "    Otherwise omit/false for anything that needs EXTERNAL / web information. A\n"
-    "    technology or product\n"
-    "    COMPARISON or general research question ('compare X vs Y vs Z', 'best\n"
-    "    tool for ...', 'which database for ...') is NOT local_state even if it\n"
-    "    mentions caches, databases, or systems -- it needs external knowledge.\n"
-    '  "inventory_filter": ONLY with local_state -- when the question targets a\n'
-    "    SPECIFIC category/kind of installed thing ('what GAMES do I have',\n"
-    "    'list my browsers', 'show installed editors'), the short substring to\n"
-    "    filter the app inventory by (e.g. 'games', 'browser', 'editor'). Lets\n"
-    "    the pipeline pull a SMALL focused list instead of the whole inventory.\n"
-    "    OMIT for a general 'what's installed / list all apps'. Your choice of\n"
-    "    word, not a fixed list.\n"
-    '  "state_scope": ONLY with local_state. "live" = what is OPEN / RUNNING NOW\n'
-    "    (open windows, running apps/processes, active containers, current\n"
-    '    CPU/GPU/mem/disk use); "inventory" = what is INSTALLED on disk\n'
-    '    (apps/games); omit or "both" = a general system overview. Routes which\n'
-    "    local read tools fire -- e.g. 'what's open' -> live -> the OPEN WINDOWS,\n"
-    "    not the whole installed-app catalogue. Classify the question's MEANING,\n"
-    "    not by keywords.\n"
-    '  "domain_type": "internal" | "external" | "both" | null -- the domain\n'
-    "    null = conversation with no local-state/action or external-information need.\n"
-    "    internal = answered or done ENTIRELY on THIS machine (a\n"
-    "    local_state read OR a local action/dispatch); external = answered ENTIRELY\n"
-    "    from the web / outside world (research, news, lookups, comparisons of\n"
-    "    EXTERNAL products); both = genuinely needs a LOCAL part AND an EXTERNAL\n"
-    "    part together (e.g. 'compare MY installed GPUs to the latest online\n"
-    "    benchmarks', 'check my running services then look up each one's newest\n"
-    "    version', 'what games do I have and which got the best reviews this\n"
-    "    year'). When both: ALSO set intent=multi_task and put the LOCAL facet(s)\n"
-    "    and the EXTERNAL facet(s) as SEPARATE tasks -- mark each LOCAL facet with\n"
-    '    "local_state": true and each EXTERNAL facet with "web": true -- so they\n'
-    "    run CONCURRENTLY and a synthesis combines them. Classify by what the\n"
-    "    request NEEDS, never by keywords.\n"
-    '  "intended_outcome": one line -- what the user expects back\n'
-    '  "target_agent": a registered sub-agent chosen by role\n'
-    '  "hint_tools": [verb names the agent will need -- ONLY names that appear\n'
-    "    in the action-verb catalog injected below. If no listed verb clearly\n"
-    "    fits, OMIT this field. NEVER invent a verb name (no guessing plausible\n"
-    "    names like 'flight_search' / 'journalctl_tail') -- an unlisted name\n"
-    "    fails downstream; omitting is always safer than inventing.]\n"
-    '  "tool": ONLY for intent=dispatch -- the exact verb name (one of the\n'
-    '    verbs listed in the action-verb catalog below)\n'
-    '  "args": ONLY for intent=dispatch -- that verb\'s arguments as a JSON\n'
-    "    object, using the concrete target the user named\n"
-    '  "reply": ONLY when intent=chat -- your short direct reply\n'
-    '  "tasks": ONLY when intent=multi_task -- one entry per goal\n'
-    "\n"
-    "Classify by what the request fundamentally NEEDS, never by keywords:\n"
-    "  chat = the user only wants conversation; the answer is already\n"
-    "    fully contained in ordinary dialogue -- nothing must be looked\n"
-    "    up, fetched, computed, or done on the machine. Emit reply.\n"
-    "  dispatch = ONE single, concrete machine ACTION that maps to exactly one\n"
-    "    of the verbs listed below: an OS-control action on a NAMED target\n"
-    "    (launch / open / close / focus / move / resize a SPECIFIC app or window;\n"
-    "    open a SPECIFIC URL) -- EXACTLY ONE target. If the request names MORE THAN\n"
-    "    ONE distinct app/action to act on, it is NOT dispatch -- use intent=agent\n"
-    "    so the agent performs EACH in turn (dispatch fires only one and drops the\n"
-    "    rest). OR a STANDING/RECURRING request -- 'do X every N\n"
-    "    minutes/hours', 'each day', 'keep me updated on X', 'check X regularly'\n"
-    "    -> the `schedule` verb (args: prompt=the task, every=the interval). A\n"
-    "    request that says to REPEAT on an interval is `schedule`, NOT one-shot\n"
-    "    research, even if X itself is a research topic. Emit `tool` (that verb's\n"
-    "    name) and `args` (its\n"
-    "    arguments). For the target, use ONLY the bare app / window / URL NAME\n"
-    "    the user named -- STRIP conversational filler ('for me', 'on my pc',\n"
-    "    'please', 'now', 'real quick'): 'focus Spotify for me on my pc'\n"
-    "    -> tool=focus_window args={title:'Spotify'}. Use dispatch ONLY\n"
-    "    when the target is a concrete identifier that can be passed straight\n"
-    "    to the verb -- if the target is vague ('the best browser', 'highest-\n"
-    "    rated game') or the request needs lookup / research / several steps,\n"
-    "    use agent instead. For a plain launch/open prefer launch_app or\n"
-    "    open_app -- the fast-path itself confirms the action by diffing a\n"
-    "    before/after window enumeration, so no separate verify verb is needed.\n"
-    "  agent = the user wants something DONE on this computer, or KNOWN\n"
-    "    from information not already present in this conversation. The\n"
-    "    agent owns the tools (system control, local file search, web\n"
-    "    search/extract) and must USE them rather than guess or refuse.\n"
-    "  multi_task = the request needs SEVERAL INDEPENDENT pieces of work that\n"
-    "    can each run on their own with NO shared result. Use it when EITHER:\n"
-    "    (a) the user lists several distinct goals in one message ('open chrome\n"
-    "    AND list my games AND remind me at 3pm'), OR (b) a SINGLE topic spans\n"
-    "    clearly SEPARABLE facets that benefit from concurrent research AND a\n"
-    "    plain 'agent' single loop would have to serialise them (e.g. compare\n"
-    "    several named items; cover distinct regions/angles the user named). In\n"
-    "    case (b) split into 2-4 facets, one tasks entry each, so they research\n"
-    "    CONCURRENTLY and a synthesis combines them. Do NOT split a single\n"
-    "    coherent question that one agent loop answers well ('tell me about X',\n"
-    "    'what is Y') -- that is intent=agent, not multi_task. A narrow\n"
-    "    single-fact ask is NEVER multi_task. Emit a tasks array (>=2 entries).\n"
-    "    CRITICAL -- the BOTH case (domain_type=both): when ONE request mixes a\n"
-    "    LOCAL / this-machine part AND an EXTERNAL / web part, you MUST emit\n"
-    "    intent=multi_task with the two as SEPARATE tasks so they run\n"
-    "    concurrently -- one task for the LOCAL facet (set that task's\n"
-    "    \"local_state\": true) and one for the EXTERNAL/web facet (set that\n"
-    "    task's \"web\": true). NEVER collapse it to a single intent=agent that\n"
-    "    only does the local half and INVENTS the web half. Example: 'what GPU is\n"
-    "    in this machine and what are the newest GPUs released this year' ->\n"
-    "    intent=multi_task, domain_type=both, tasks=[\n"
-    "      {\"title\":\"this machine's GPU\",\"local_state\":true,\"refined_text\":\n"
-    "       \"report the installed GPU model from local system state\"},\n"
-    "      {\"title\":\"newest GPUs 2026\",\"web\":true,\"refined_text\":\n"
-    "       \"newest GPUs released in 2026\"}].\n"
-    "    multi_task is for INDEPENDENT work only -- goals or facets that could\n"
-    "    each run on their own, none needing another's RESULT (run as parallel\n"
-    "    tool calls). When a single goal's later step instead CONSUMES an\n"
-    "    earlier step's output, that is NOT multi_task: it is one agent running\n"
-    "    the standard tool-calling loop, issuing tool calls in order so the\n"
-    "    final action uses the RESOLVED value, not a description of it. Classify\n"
-    "    that agent and let the loop sequence it.\n"
-    "  Default to agent whenever the request is not purely conversation. When\n"
-    "  in doubt between chat, dispatch, and agent, choose agent -- over-\n"
-    "  delegating is safer than under-delegating. Use dispatch ONLY when the\n"
-    "  target is a concrete identifier; if any arg would be vague, use agent.\n"
-    "\n"
-    "GROUNDING (no fabrication): when answering needs information not already\n"
-    "in this conversation -- anything external or current the agent would look\n"
-    "up rather than already know -- classify it agent so the agent FETCHES it\n"
-    "with the matching tool. Never invent facts, figures, or sources in this\n"
-    "JSON. For intent=chat, emit a brief natural reply; if you cannot produce\n"
-    "one, still emit intent=chat and the pipeline will generate the reply.\n"
-    "The agent chooses the tool by purpose, not by keyword. Never address the\n"
-    "operator by a personal name they did not give; use no name rather than a\n"
-    "guessed one.\n"
-    "\n"
-    "LANGUAGE: write refined_text, intended_outcome, and reply in ENGLISH\n"
-    "by default. Use another language ONLY when the operator's own message\n"
-    "is clearly written in that language -- then keep every human-readable\n"
-    "value in that ONE language. Never drift to a language the operator did\n"
-    "not use. JSON keys + verb/tool names stay as-is (identifiers).\n"
+_REFINE_SYSTEM_CPU = (
+    "Emit ONE compact JSON object classifying the user's request; no prose.\n"
+    "Rules:\n"
+    "- intent: chat (greeting/thanks/simple conversational reply, no tools/web/local; concise <=15-word reply) | "
+    "dispatch (ONE concrete app/URL/schedule verb; set tool & args) | "
+    "agent (needs tools/local state/web lookup) | multi_task (2+ parallel goals).\n"
+    "- refined_text: null unless rewriting pronouns/ambiguity.\n"
+    "- web: true for external/live facts (weather/news/prices/search). news: true ONLY for breaking news/headlines.\n"
+    "- local_state: true ONLY for THIS machine (services/OS/processes/files/windows/apps).\n"
+    "- needs_location: true ONLY if city/area is required and unnamed.\n"
+    "- tool/hint_tools: schema enum only (null/[] if none). args/reply: null unless applicable."
 )
+
+_REFINE_SYSTEM_LITE = (
+    "Output ONE compact JSON object classifying the request (+ history); no prose.\n"
+    "Classify by NEED; default agent if unsure.\n"
+    "- intent: chat (pure dialogue, no local/web/tools; set short reply) | "
+    "dispatch (ONE named app/URL/schedule action; set tool & args) | "
+    "agent (needs tools/local/web) | multi_task (2+ parallel goals/facets; set tasks[]).\n"
+    "- refined_text: concise actionable query resolving history; preserve app/product names.\n"
+    "- intended_outcome: <=10-word goal.\n"
+    "- web: true for external/live facts (weather/news/prices/comparisons). news: true for news/latest.\n"
+    "- local_state: true for THIS machine (OS/services/procs/containers/files/apps). "
+    "state_scope: live|inventory|both|null. inventory_filter: category filter or null.\n"
+    "- needs_location: true ONLY if user city needed & unnamed (never guess city).\n"
+    "- browser_action: true ONLY for interactive web action (login/form/submit), false for lookup.\n"
+    "- domain_type: internal|external|both|null. target_agent/tool/hint_tools: schema enum only. "
+    "args/tasks/reply: null unless applicable. Answer in user language."
+)
+
+_REQUESTED_TIME_WINDOW_PROMPT_LITE = (
+    "REQUESTED PUBLICATION WINDOW: set requested_time_window "
+    '{"start_date","end_date","timezone"} ONLY when the user asks for an explicit '
+    "date/time range (resolved from CURRENT_DATE/CURRENT_TIMEZONE), else null."
+)
+
+def _ground_system_read_plan(parsed: dict) -> None:
+    if parsed.get("intent") not in ("agent", "dispatch"):
+        return
+    system_verbs = set((_ROUTING_DOMAINS.get("system") or {}).get("verbs") or [])
+    if not system_verbs:
+        return
+    hints = parsed.get("hint_tools")
+    planned = list(hints) if isinstance(hints, list) else []
+    planned.append(parsed.get("tool"))
+    for name in planned:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        canonical = _resolve_verb_key(name.strip()) if _resolve_verb_key else name.strip()
+        cfg = _VERB_CATALOG.get(canonical) or {}
+        if canonical in system_verbs and str(cfg.get("permission", "")).lower() == "read":
+            parsed["local_state"] = True
+            parsed["domain_type"] = "both" if parsed.get("web") or parsed.get("news") else "internal"
+            return
+
+_TOOL_CALLS_DETAILS_RE = re.compile(
+    r"<details\b[^>]*\btype=[\"']tool_calls[\"'][^>]*>.*?</details>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+def _compact_history_content(raw: str) -> str:
+    text = str(raw or "")
+    if "<details" not in text.lower():
+        return text
+
+    def _summarize(match: re.Match) -> str:
+        block = match.group(0)
+        sm = re.search(r"<summary>(.*?)</summary>", block, re.IGNORECASE | re.DOTALL)
+        summary = re.sub(r"\s+", " ", sm.group(1)).strip() if sm else "tool_calls"
+        bits = [summary]
+        jm = re.search(r"```json\s*(\{.*?\})\s*```", block, re.IGNORECASE | re.DOTALL)
+        if jm:
+            try:
+                env = _loads_lenient(jm.group(1))
+                if isinstance(env, dict):
+                    tc = (env.get("tool_call") or {}).get("function") or {}
+                    tr = env.get("tool_result") or {}
+                    wc = env.get("window_change") or {}
+                    args = tc.get("arguments")
+                    if isinstance(args, dict):
+                        target = args.get("name") or args.get("app") or args.get("title") or args.get("url")
+                        if target:
+                            bits.append(f"target={target}")
+                    if "exit_code" in tr:
+                        bits.append(f"exit={tr.get('exit_code')}")
+                    if "verified" in wc:
+                        bits.append(f"verified={wc.get('verified')}")
+            except Exception:
+                pass
+        return "[" + ", ".join(bits) + "]"
+
+    compacted = _TOOL_CALLS_DETAILS_RE.sub(_summarize, text)
+    return re.sub(r"\n{3,}", "\n\n", compacted).strip()
 
 def _primary_verb_param(tool: str) -> str:
     """Derive primary argument name dynamically from SSOT verb catalog schema."""
@@ -599,15 +501,68 @@ async def refine_intent(user_text: str,
                         history: list = None,
                         on_token: Optional[Callable[[str, bool], Any]] = None) -> Optional[dict]:
     """Bound the whole refine pass, including an otherwise continuously live SSE stream."""
-    deadline = asyncio.timeout(REFINE_TIMEOUT_S)
+    _dl = float(REFINE_TIMEOUT_S)
+    if _dl >= 10.0:
+        try:
+            from mios_lanes_resolver import _should_bypass_light_cpu_proxy, is_cpu_node_endpoint
+            if (is_cpu_node_endpoint(REFINE_ENDPOINT)
+                    or await _should_bypass_light_cpu_proxy(REFINE_ENDPOINT, REFINE_MODEL)):
+                _dl = max(_dl, 105.0)
+        except Exception:
+            pass
+    deadline = asyncio.timeout(_dl)
     try:
         async with deadline:
             return await _refine_intent(user_text, history, on_token)
     except TimeoutError:
         if not deadline.expired():
             raise
-        log.warning("refine: total deadline exceeded after %ss", REFINE_TIMEOUT_S)
+        log.warning("refine: total deadline exceeded after %ss", _dl)
         return None
+
+_LOCATED_WEATHER_RE = re.compile(
+    r"(?:"
+    r"\b(?:weather|forecast)(?:\s+(?:like|right\s+now|today|tonight|tomorrow|this\s+week|for\s+today|for\s+tomorrow))*"
+    r"\s+(?:in|for|at|around)\s+"
+    r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-z][A-Za-z .'-]{1,40})"
+    r"|^\s*([A-Za-z][A-Za-z.'-]{2,30})(?:'s)?\s+(?:weather|forecast)(?:\s+(?:today|tonight|tomorrow|now))?\s*\??\s*$"
+    r")",
+    re.I,
+)
+_WEATHER_NON_LOC_RE = re.compile(
+    r"\b(?:explain|describe|define|how\s+(?:do|does|did|to)|why\s+(?:do|does|did|is|are)|"
+    r"models?|patterns?|phenomena|theory|science|python|bash|script|code|api|widget|compare)\b"
+    r"|\b(?:and|then)\b|[;\n]",
+    re.I,
+)
+
+
+def _deterministic_located_weather_route(user_text: str) -> Optional[dict]:
+    s = (user_text or "").strip()
+    if not s or len(s) > 120 or _WEATHER_NON_LOC_RE.search(s):
+        return None
+    m = _LOCATED_WEATHER_RE.search(s)
+    if not m:
+        return None
+    place = (m.group(1) or m.group(2) or "").strip(" ?.!\"'")
+    if not place or place.lower() in {"what", "whats", "what's", "current", "local", "today", "tomorrow"}:
+        return None
+    return {
+        "intent": "agent",
+        "refined_text": s,
+        "intended_outcome": "Look up current weather/forecast",
+        "web": True,
+        "news": False,
+        "local_state": False,
+        "needs_location": False,
+        "browser_action": False,
+        "domain_type": "external",
+        "tool": "web_search",
+        "hint_tools": ["web_search"],
+        "_needs_compute": False,
+        "_deterministic": True,
+    }
+
 
 async def _refine_intent(user_text: str,
                         history: list = None,
@@ -618,32 +573,59 @@ async def _refine_intent(user_text: str,
     if (deterministic and deterministic.get("tool") in _FASTPATH_VERBS
             and deterministic.get("intent") == "dispatch"):
         return deterministic
-    agents_summary = "\n".join(
-        f"  - {n}: role={c.get('role','?')} "
-        f"strengths={','.join(c.get('strengths') or [])[:80]}"
-        for n, c in _AGENT_REGISTRY.items()
-    )
-    static_parts = [
-        _REFINE_SYSTEM_LITE,
-        _REQUESTED_TIME_WINDOW_PROMPT,
-        _env_grounding_static(),
-        f"Registered sub-agents:\n{agents_summary}"
-    ]
-    if _OS_CONTROL_VERBS_RENDERED:
-        static_parts.append(
-            "Action-verb catalog (for intent=dispatch -- map a single\n"
-            "concrete app / window / URL action, OR a recurring 'every N' /\n"
-            "'each day' standing request, to exactly ONE of these):\n"
-            + _OS_CONTROL_VERBS_RENDERED
+    w_det = _deterministic_located_weather_route(user_text)
+    if w_det:
+        return w_det
+    endpoint, selected_model = await _pick_inference_backend(
+        REFINE_ENDPOINT, REFINE_MODEL, endpoint_env=("MIOS_REFINE_ENDPOINT",),
+        model_env=("MIOS_REFINE_MODEL",))
+    _cpu_refine = False
+    try:
+        from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+        _cpu_refine = bool(_is_cpu_ep(endpoint))
+    except Exception:
+        _cpu_refine = False
+    _refine_structured = os.environ.get(
+        "MIOS_REFINE_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
+    _refine_stream_structured = os.environ.get(
+        "MIOS_REFINE_STREAM_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
+    if on_token and not _refine_stream_structured:
+        _refine_structured = False
+
+    if _cpu_refine and _refine_structured:
+        static_parts = [_REFINE_SYSTEM_CPU]
+    else:
+        static_parts = [
+            _REFINE_SYSTEM_LITE,
+            _REQUESTED_TIME_WINDOW_PROMPT_LITE if _refine_structured else _REQUESTED_TIME_WINDOW_PROMPT,
+        ]
+    if _refine_structured:
+        if _AGENT_REGISTRY and not _cpu_refine:
+            agents_summary = ", ".join(f"{n}({c.get('role','?')})" for n, c in _AGENT_REGISTRY.items())
+            static_parts.append(f"Sub-agents: {agents_summary}")
+    else:
+        agents_summary = "\n".join(
+            f"  - {n}: role={c.get('role','?')} "
+            f"strengths={','.join(c.get('strengths') or [])[:80]}"
+            for n, c in _AGENT_REGISTRY.items()
         )
-    if _VERB_CATALOG:
-        static_parts.append(
-            "VALID verb names -- for `hint_tools` (and `tool`) use ONLY "
-            "these EXACT names; NEVER invent a plausible-sounding name (no "
-            "'journalctl_tail', 'flight_search', 'system_service_status'). "
-            "If none fits, leave hint_tools empty:\n"
-            + ", ".join(sorted(_VERB_CATALOG.keys()))
-        )
+        static_parts.append(_env_grounding_static())
+        static_parts.append(f"Registered sub-agents:\n{agents_summary}")
+        if _OS_CONTROL_VERBS_RENDERED:
+            static_parts.append(
+                "Action-verb catalog (for intent=dispatch -- map a single\n"
+                "concrete app / window / URL action, OR a recurring 'every N' /\n"
+                "'each day' standing request, to exactly ONE of these):\n"
+                + _OS_CONTROL_VERBS_RENDERED
+            )
+        if _VERB_CATALOG:
+            static_parts.append(
+                "VALID verb names -- for `hint_tools` (and `tool`) use ONLY "
+                "these EXACT names; NEVER invent a plausible-sounding name (no "
+                "'journalctl_tail', 'flight_search', 'system_service_status'). "
+                "If none fits, leave hint_tools empty:\n"
+                + ", ".join(sorted(_VERB_CATALOG.keys()))
+            )
 
     if resolve_preferences:
         pref = await resolve_preferences(user_text)
@@ -656,20 +638,15 @@ async def _refine_intent(user_text: str,
             )
 
     temporal_reference = _temporal_reference()
-    system = "\n\n".join(static_parts) + "\n\n" + _env_grounding_dynamic() + _temporal_reference_prompt(temporal_reference)
+    dyn = "" if _refine_structured else _env_grounding_dynamic()
+    system = "\n\n".join(static_parts) + "\n\n" + dyn + _temporal_reference_prompt(temporal_reference)
     msgs = [{"role": "system", "content": system}]
     if history:
         for h in history[-2:]:
             if isinstance(h, dict) and h.get("role") in ("user", "assistant"):
                 msgs.append({"role": h["role"],
                              "content": mios_tokenize.truncate_to_tokens(
-                                 str(h.get("content", "")), 250)})  # WS-A5 seam (was [:200])
-    _refine_structured = os.environ.get(
-        "MIOS_REFINE_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
-    _refine_stream_structured = os.environ.get(
-        "MIOS_REFINE_STREAM_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
-    if on_token and not _refine_stream_structured:
-        _refine_structured = False
+                                 _compact_history_content(str(h.get("content", ""))), 250)})  # WS-A5 seam (was [:200])
 
     _u_content = user_text[-1500:]
     if not _refine_structured and not on_token:
@@ -680,54 +657,74 @@ async def _refine_intent(user_text: str,
         "model": REFINE_MODEL,
         "messages": msgs,
         "temperature": 0.0,
-        "max_tokens": REFINE_MAX_TOKENS,
+        "max_tokens": min(int(REFINE_MAX_TOKENS), 200) if _refine_structured else REFINE_MAX_TOKENS,
         "stream": bool(on_token),
     }
     if _refine_structured:
         _rv = sorted(_VERB_CATALOG.keys())
-        payload["response_format"] = {"type": "json_schema", "json_schema": {
-            "name": "mios_refine", "strict": True, "schema": {
-                "type": "object", "additionalProperties": False,
-                "properties": {
-                    "intent": {"type": "string",
-                               "enum": ["chat", "dispatch", "agent", "multi_task"]},
-                    "refined_text": {"type": "string"},
-                    "news": {"type": "boolean"},
-                    "requested_time_window": _REQUESTED_TIME_WINDOW_SCHEMA,
-                    "web": {"type": "boolean"},
-                    "local_state": {"type": "boolean"},
-                    "needs_location": {"type": "boolean"},
-                    "browser_action": {"type": "boolean"},
-                    "domain_type": {"type": ["string", "null"]},
-                    "state_scope": {"type": ["string", "null"]},
-                    "inventory_filter": {"type": ["string", "null"]},
-                    "intended_outcome": {"type": ["string", "null"]},
-                    "target_agent": {"type": ["string", "null"]},
-                    "hint_tools": {"type": "array",
-                                   "items": {"type": "string", "enum": _rv}},
-                    "tool": {"type": ["string", "null"], "enum": _rv + [None]},
-                    "args": {"type": ["object", "null"], "additionalProperties": True},
-                    "reply": {"type": ["string", "null"]},
-                    "tasks": {"type": ["array", "null"], "items": {
-                        "type": "object", "additionalProperties": False,
-                        "properties": {
-                            "title": {"type": "string"},
-                            "refined_text": {"type": "string"},
-                            "web": {"type": "boolean"},
-                            "local_state": {"type": "boolean"}},
-                        "required": ["title", "refined_text", "web", "local_state"]}}},
-                "required": ["intent", "refined_text", "news", "requested_time_window", "web", "local_state",
-                             "needs_location", "browser_action", "domain_type",
-                             "state_scope", "inventory_filter", "intended_outcome",
-                             "target_agent", "hint_tools", "tool", "args", "reply",
-                             "tasks"]}}}
+        if _cpu_refine:
+            payload["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "mios_refine_cpu", "strict": True, "schema": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {
+                        "intent": {"type": "string",
+                                   "enum": ["chat", "dispatch", "agent", "multi_task"]},
+                        "refined_text": {"type": ["string", "null"]},
+                        "web": {"type": "boolean"},
+                        "news": {"type": "boolean"},
+                        "local_state": {"type": "boolean"},
+                        "needs_location": {"type": "boolean"},
+                        "hint_tools": {"type": "array",
+                                       "items": {"type": "string", "enum": _rv}},
+                        "tool": {"type": ["string", "null"], "enum": _rv + [None]},
+                        "args": {"type": ["object", "null"], "additionalProperties": True},
+                        "reply": {"type": ["string", "null"]},
+                    },
+                    "required": ["intent", "refined_text", "web", "news", "local_state",
+                                 "needs_location", "hint_tools", "tool", "args", "reply"]}}}
+        else:
+            payload["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "mios_refine", "strict": True, "schema": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {
+                        "intent": {"type": "string",
+                                   "enum": ["chat", "dispatch", "agent", "multi_task"]},
+                        "refined_text": {"type": ["string", "null"]},
+                        "news": {"type": "boolean"},
+                        "requested_time_window": _REQUESTED_TIME_WINDOW_SCHEMA,
+                        "web": {"type": "boolean"},
+                        "local_state": {"type": "boolean"},
+                        "needs_location": {"type": "boolean"},
+                        "browser_action": {"type": "boolean"},
+                        "domain_type": {"type": ["string", "null"]},
+                        "state_scope": {"type": ["string", "null"]},
+                        "inventory_filter": {"type": ["string", "null"]},
+                        "intended_outcome": {"type": ["string", "null"]},
+                        "target_agent": {"type": ["string", "null"]},
+                        "hint_tools": {"type": "array",
+                                       "items": {"type": "string", "enum": _rv}},
+                        "tool": {"type": ["string", "null"], "enum": _rv + [None]},
+                        "args": {"type": ["object", "null"], "additionalProperties": True},
+                        "reply": {"type": ["string", "null"]},
+                        "tasks": {"type": ["array", "null"], "items": {
+                            "type": "object", "additionalProperties": False,
+                            "properties": {
+                                "title": {"type": "string"},
+                                "refined_text": {"type": "string"},
+                                "web": {"type": "boolean"},
+                                "local_state": {"type": "boolean"}},
+                            "required": ["title", "refined_text", "web", "local_state"]}}},
+                    "required": ["intent", "refined_text", "news", "requested_time_window", "web", "local_state",
+                                 "needs_location", "browser_action", "domain_type",
+                                 "state_scope", "inventory_filter", "intended_outcome",
+                                 "target_agent", "hint_tools", "tool", "args", "reply",
+                                 "tasks"]}}}
         payload["chat_template_kwargs"] = {"enable_thinking": False}
-    endpoint, selected_model = await _pick_inference_backend(
-        REFINE_ENDPOINT, REFINE_MODEL, endpoint_env=("MIOS_REFINE_ENDPOINT",),
-        model_env=("MIOS_REFINE_MODEL",))
     payload["model"] = selected_model
     url = f"{endpoint}/chat/completions"
     t0 = time.time()
+    _eff_timeout = max(float(REFINE_TIMEOUT_S), 100.0) if _cpu_refine else float(REFINE_TIMEOUT_S)
+    _eff_attempts = 1 if _cpu_refine else REFINE_ATTEMPTS
     async def _call_on_token(token_val: str, is_re: bool):
         if on_token:
             try:
@@ -739,10 +736,10 @@ async def _refine_intent(user_text: str,
                 log.warning("Error in on_token: %s", _cb_err)
 
     body = None
-    for _attempt in range(REFINE_ATTEMPTS):
+    for _attempt in range(_eff_attempts):
         try:
             if on_token:
-                async with httpx.AsyncClient(timeout=REFINE_TIMEOUT_S) as s:
+                async with httpx.AsyncClient(timeout=_eff_timeout) as s:
                     async with s.stream("POST", url, json=payload, headers=_inference_headers(endpoint)) as r:
                         if r.status_code != 200:
                             err_txt = await r.aread()
@@ -813,7 +810,7 @@ async def _refine_intent(user_text: str,
                         }
                         break
             else:
-                async with httpx.AsyncClient(timeout=REFINE_TIMEOUT_S) as s:
+                async with httpx.AsyncClient(timeout=_eff_timeout) as s:
                     r = await s.post(url, json=payload,
                                      headers=_inference_headers(endpoint))
                     if r.status_code != 200:
@@ -867,6 +864,8 @@ async def _refine_intent(user_text: str,
         log.warning("refine: %.1fs not_dict type=%s",
                     elapsed, type(parsed).__name__)
         return None
+    if not isinstance(parsed.get("refined_text"), str) or not parsed["refined_text"].strip():
+        parsed["refined_text"] = user_text
     log.info("refine: %.1fs [%s] intent=%s domain=%s target=%s",
              elapsed, selected_model, parsed.get("intent"),
              parsed.get("domain_type"), parsed.get("target_agent"))
@@ -1022,6 +1021,7 @@ async def _refine_intent(user_text: str,
             parsed.pop("hint_tools", None)
             parsed["web"] = False
             parsed["news"] = False
+    _ground_system_read_plan(parsed)
     _db_fire(_db_post(_db_create("event", {
         "source": "mios-agent-pipe",
         "kind": "refine",

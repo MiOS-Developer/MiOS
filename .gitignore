@@ -1255,3 +1255,5 @@ usr/share/mios/virtio/*.iso
 
 # Per-user CMD startup delegates to the canonical native SSOT terminal route.
 !/usr/share/mios/windows/mios-native-cmd.ps1
+
+!/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py

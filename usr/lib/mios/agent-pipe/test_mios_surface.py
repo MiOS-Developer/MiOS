@@ -174,8 +174,28 @@ def t_router_method_set_matches_app():
     router_methods = {rt.split(" ", 1)[0] for rt in routes if " -> b" in rt}
     check("router method set == app method set", app_methods == router_methods,
           f"app={sorted(app_methods)} router={sorted(router_methods)}")
-    check("router covers the full recognised method set", len(router_methods) == len(methods),
+    check("router covers the full recognised method set", router_methods == {m.upper() for m in methods if m != "api_route"},
           f"{len(router_methods)} of {len(methods)}")
+
+def t_api_route_methods():
+    routes = set(_project(
+        '@app.api_route("/app", methods=["GET", "POST"])\ndef a(): pass\n'
+        'r = APIRouter(prefix="/v1")\n'
+        '@r.api_route("/router", methods=["PUT", "DELETE"])\ndef b(): pass\n'
+        '@r.api_route("/default")\ndef c(): pass\n'
+        'app.include_router(r)\n'
+    )["routes"])
+    check("api_route expands explicit methods and defaults to GET", routes == {
+        "GET /app -> a", "POST /app -> a", "PUT /v1/router -> b",
+        "DELETE /v1/router -> b", "GET /v1/default -> c",
+    }, routes)
+    projection = _project_package({
+        "server.py": "from routes import r\napp.include_router(r)\n",
+        "routes.py": 'r = APIRouter()\n@r.api_route("/x", methods=["PATCH", "OPTIONS"])\ndef x(): pass\n',
+    }, "server.py")
+    check("package api_route expands imported router methods", set(projection["routes"]) == {
+        "PATCH /x -> x", "OPTIONS /x -> x",
+    }, projection)
 
 def t_app_to_router_zero_diff():
     as_app = _project('@app.get("/api/v1/x/y")\ndef h():\n    return 1\n')
@@ -520,6 +540,7 @@ def main():
     t_real_drop()
     t_router_routes()
     t_router_method_set_matches_app()
+    t_api_route_methods()
     t_app_to_router_zero_diff()
     t_router_dynamic_prefix()
     t_package_cross_file_include()

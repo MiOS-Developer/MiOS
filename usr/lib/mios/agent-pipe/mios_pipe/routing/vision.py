@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import asyncio
 import datetime
@@ -313,8 +314,17 @@ _CLIENT_TOOLS_IDENTITY = (
     "For ANY action tool (messaging, file ops, launch, etc.), you MUST actually call the tool "
     "with the correct parameters -- NEVER claim success, narrate, or make excuses "
     "about lack of intent/permissions without actually executing the tool. "
-    "To open any application by name use launch_app (it resolves Windows AND Linux apps); "
-    "use launch_windows_app for a Windows-only app and open_url to open a web page. "
+    "To open any application by name, path, or non-HTTP protocol URI (scheme://...), use "
+    "open_app (or launch_windows_app / launch_app); it cold-starts applications directly "
+    "and NEVER requires a window to already be open (NEVER claim open_app requires an open window). "
+    "Use open_url ONLY to open http:// or https:// web pages in the browser. "
+    "NEVER pass bare scheme://... protocol URIs, GUI app launches, or `mios-find ... | bash` "
+    "commands into run_command, run_in_shell, or run_sandboxed_code. "
+    "When the user asks to open or use an app described by role, theme, or capability rather than "
+    "an exact installed name, FIRST inspect installed apps with mios_apps, list_installed_apps, "
+    "app_search, or mios_find, then launch a genuinely installed match via open_app / launch_windows_app "
+    "(or if ambiguous/missing, list the actual installed candidates from mios_apps — NEVER give generic "
+    "manual instructions from memory or guess an unrelated app). "
     "For any question about the host, OS, version, or environment, call system_status "
     "(or sys_env) and answer from its `os` field -- never state the OS from training data "
     "(you are a Fedora/GNOME Linux userland that may run inside a Windows host via WSL2; "
@@ -662,6 +672,56 @@ _EXPLICIT_OPEN_URL_RE = re.compile(
     r"\b(?:open|browse|visit|navigate\s+to|load|launch)\b.{0,60}https?://",
     re.I,
 )
+_PROTOCOL_URI_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]{1,24}://[^\s<>\"'\)\]]+)")
+_EXPLICIT_URI_OPEN_RE = re.compile(
+    r"\b(?:open|browse|visit|navigate\s+to|load|launch|start|run)\b.{0,80}([a-zA-Z][a-zA-Z0-9+.-]{1,24}://[^\s<>\"'\)\]]+)",
+    re.I,
+)
+_SHELL_TOOL_NAMES = frozenset({
+    "run_command", "run_in_shell", "run_sandboxed_code", "coderun",
+    "mios_native_run_command", "mios_native_run_sandboxed_code", "mios_native_coderun",
+})
+_GUI_SHELL_LAUNCH_RE = re.compile(
+    r"(?:^|[;&|\n`]|&&|\|\|)\s*(?:(?:exec|nohup|setsid|command|time)\s+)*(?:xdg-open|gio\s+(?:open|launch)|kioclient\s+exec|wslview|"
+    r"cmd(?:\.exe)?\s+/c\s+start|explorer(?:\.exe)?\s+['\"]?[a-zA-Z][a-zA-Z0-9+.-]{1,24}:|"
+    r"start-process(?:\s+-[A-Za-z-]+)*\s+['\"]?[a-zA-Z][a-zA-Z0-9+.-]{1,24}:|"
+    r"mios-launch|mios-windows\s+launch|mios-gui|mios-open-url|"
+    r"mios-find\b[^\n|]*\|\s*(?:ba)?sh)"
+    r"|webbrowser\.open\s*\(",
+    re.I | re.MULTILINE,
+)
+_CMD_POS_URI_RE = re.compile(
+    r"(?:^|[;&|\n`(]|&&|\|\|)\s*"
+    r"(?:(?:exec|nohup|setsid|command|time|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*)\s+)*"
+    r"['\"]?([a-zA-Z][a-zA-Z0-9+.-]{1,24}:(?://[^\s<>\"'\)\];&|]+|[^\s<>\"'\)\];&|=:/\\][^\s<>\"'\)\];&|]*))",
+    re.MULTILINE,
+)
+_SHELL_C_WRAPPER_RE = re.compile(
+    r"(?:^|[;&|\n`(]|&&|\|\|)\s*"
+    r"(?:(?:exec|nohup|setsid|command|time|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*)\s+)*"
+    r"(?:/usr/bin/|/bin/)?(?:ba|z|da|a)?sh\s+-[A-Za-z]*c[A-Za-z]*\s+(?:'([^']*)'|\"([^\"]*)\")",
+    re.I | re.MULTILINE,
+)
+_BARE_URI_ARG_RE = re.compile(
+    r"^[a-zA-Z][a-zA-Z0-9+.-]{1,24}:(?://\S+|[^\s=:/\\]\S*)$"
+)
+_PY_GUI_EXECUTABLES = frozenset({
+    "xdg-open", "gio", "kioclient", "wslview", "mios-launch",
+    "mios-open-url", "mios-gui", "explorer", "explorer.exe", "start-process",
+})
+_PY_SUBPROCESS_GUI_RE = re.compile(
+    r"\b(?:os\.system|subprocess\.(?:run|Popen|call|check_call|check_output))\s*\(([^)]+)\)",
+    re.I | re.DOTALL,
+)
+_PY_GUI_CMD_ARG_RE = re.compile(
+    r"['\"](?:xdg-open|gio|kioclient|wslview|mios-launch|mios-open-url|mios-gui|explorer(?:\.exe)?)['\"]",
+    re.I,
+)
+_FALSE_WINDOW_CLAIM_RE = re.compile(
+    r"(?:open_app|launch_app|launch_windows_app).{0,80}(?:already\s+open|open\s+window|existing\s+window|must\s+be\s+open)"
+    r"|(?:only\s+works?\s+(?:when|if)\s+(?:a|the)\s+window\s+is\s+(?:already\s+)?open)",
+    re.I,
+)
 _SYNTHESIS_GROUNDING_ANCHOR = (
     "[Tool synthesis rule: Base your final reply strictly on the actual tool outputs "
     "returned in this turn. Include requested tool results (folder/file names, apps, "
@@ -753,7 +813,164 @@ def _missing_required_client_tool(messages: list, tools: list) -> tuple[Optional
                     f"been called yet. Call `open_url(url={url_str!r})` now — NEVER claim a URL "
                     "was opened without calling `open_url`.",
                 )
+    if not called.intersection({
+        "open_app", "launch_windows_app", "launch_app", "open_url",
+        "mios_native_open_app", "mios_native_launch_windows_app", "mios_native_open_url",
+    }):
+        m_uri = _EXPLICIT_URI_OPEN_RE.search(user_text)
+        if m_uri:
+            uri_str = m_uri.group(1).rstrip(".,;:")
+            if not uri_str.lower().startswith(("http://", "https://")):
+                chosen = next(
+                    (c for c in ("open_app", "launch_windows_app", "launch_app", "open_url") if c in tool_names),
+                    None,
+                )
+                if chosen:
+                    arg_key = "url" if chosen == "open_url" else "name"
+                    return (
+                        chosen,
+                        f"The user asked to launch protocol URI {uri_str}, and `{chosen}` has NOT "
+                        f"been called yet. Call `{chosen}({arg_key}={uri_str!r})` now — NEVER run "
+                        "scheme:// URIs in run_command or claim open_app requires an already-open window.",
+                    )
     return None, ""
+
+
+def _strip_shell_heredocs(text: str) -> str:
+    lines = text.splitlines()
+    out = []
+    eof_marker = None
+    for line in lines:
+        if eof_marker is not None:
+            if line.strip() == eof_marker:
+                eof_marker = None
+            continue
+        out.append(line)
+        m_hd = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+        if m_hd:
+            eof_marker = m_hd.group(1)
+    return "\n".join(out)
+
+
+def _has_shell_uri_or_gui(text: str, depth: int = 0) -> bool:
+    shell_blob = _strip_shell_heredocs(text)
+    if _GUI_SHELL_LAUNCH_RE.search(shell_blob):
+        return True
+    for _m in _CMD_POS_URI_RE.finditer(shell_blob):
+        if _m.group(1):
+            return True
+    if depth < 3:
+        for _m_sc in _SHELL_C_WRAPPER_RE.finditer(shell_blob):
+            inner = _m_sc.group(1) if _m_sc.group(1) is not None else (_m_sc.group(2) or "")
+            if inner and _has_shell_uri_or_gui(inner, depth + 1):
+                return True
+    return False
+
+
+def _has_python_uri_or_gui(blob: str) -> bool:
+    if _GUI_SHELL_LAUNCH_RE.search(blob):
+        return True
+    try:
+        tree = ast.parse(blob)
+    except SyntaxError:
+        for m_sub in _PY_SUBPROCESS_GUI_RE.finditer(blob):
+            sub_args = m_sub.group(1)
+            if _PY_GUI_CMD_ARG_RE.search(sub_args) or _GUI_SHELL_LAUNCH_RE.search(sub_args) or any(
+                _m.group(1) for _m in _CMD_POS_URI_RE.finditer(sub_args)
+            ):
+                return True
+        return False
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        is_sub_call = False
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            if node.func.value.id == "os" and node.func.attr == "system":
+                is_sub_call = True
+            elif node.func.value.id == "subprocess" and node.func.attr in (
+                "run", "Popen", "call", "check_call", "check_output"
+            ):
+                is_sub_call = True
+        if not is_sub_call:
+            continue
+        arg0 = node.args[0] if node.args else next(
+            (kw.value for kw in node.keywords if kw.arg in ("args", "cmd")), None
+        )
+        if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+            if _has_shell_uri_or_gui(arg0.value):
+                return True
+        elif isinstance(arg0, (ast.List, ast.Tuple)) and arg0.elts:
+            elts = [
+                e.value for e in arg0.elts
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            ]
+            if elts:
+                cmd0 = elts[0].strip()
+                cmd0_base = os.path.basename(cmd0).lower()
+                if cmd0_base in _PY_GUI_EXECUTABLES:
+                    return True
+                if cmd0_base in ("cmd", "cmd.exe") and any(str(x).lower() == "start" for x in elts[1:]):
+                    return True
+                if _BARE_URI_ARG_RE.match(cmd0):
+                    return True
+                if cmd0_base in ("sh", "bash", "zsh", "dash", "ash"):
+                    for idx, item in enumerate(elts[1:-1], start=1):
+                        if item.startswith("-") and "c" in item[1:] and _has_shell_uri_or_gui(elts[idx + 1]):
+                            return True
+                if cmd0_base in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+                    joined = " ".join(elts[1:])
+                    if _GUI_SHELL_LAUNCH_RE.search(joined) or any(
+                        _m.group(1) for _m in _CMD_POS_URI_RE.finditer(joined)
+                    ):
+                        return True
+        else:
+            seg = ast.get_source_segment(blob, node) or ""
+            if _PY_GUI_CMD_ARG_RE.search(seg):
+                return True
+    return False
+
+
+def _validate_client_tool_calls(tcs: list) -> Optional[str]:
+    """Reject shell/code tool calls that attempt bare protocol/Windows URIs or GUI launches."""
+    for tc in tcs or []:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") or {}
+        name = str(fn.get("name") or "").strip()
+        if name.lower() not in _SHELL_TOOL_NAMES:
+            continue
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            try:
+                args = _loads_lenient(raw_args)
+            except Exception:
+                args = {"raw": raw_args}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            args = {}
+        if not isinstance(args, dict):
+            continue
+        texts = [
+            str(args.get(k) or "")
+            for k in ("command", "cmd", "code", "script", "snippet", "source", "raw")
+            if args.get(k)
+        ]
+        blob = "\n".join(texts)
+        if not blob.strip():
+            continue
+        lang = str(args.get("lang") or "").strip().lower()
+        blocked = _has_python_uri_or_gui(blob) if lang == "python" else _has_shell_uri_or_gui(blob)
+        if blocked:
+            return (
+                f"Guardrail rejected `{name}`: NEVER execute bare `scheme://...` or `scheme:...` "
+                "protocol/Windows URIs, GUI launches, or `mios-find ... | bash` inside shell/code tools. "
+                "Use `open_app` / `launch_windows_app` (which cold-start apps and protocol URIs directly "
+                "without needing an existing window), `open_url` for web URLs, or `mios_apps` / "
+                "`app_search` / `mios_find` to discover installed apps first."
+            )
+    return None
 
 
 def _has_ungrounded_version(chunk: str, norm_corpus: str) -> bool:
@@ -1116,8 +1333,10 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
         base_req["temperature"] = 0.15
     base_req["chat_template_kwargs"] = {"enable_thinking": False}
     _seen: set = set()
+    _guardrail_retries = 0
+    _max_iters = max(1, max_iters)
     server_results = False
-    for _ in range(max(1, max_iters)):
+    for _iter_idx in range(_max_iters):
         req = dict(base_req)
         req["messages"] = messages
         resp = await _client_tools_backend(req)
@@ -1128,7 +1347,24 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
             msg = _rewrite_stale_search_year(msg, messages)
         tcs = msg.get("tool_calls") or []
         if not tcs:
-            if str(msg.get("content") or "").strip():
+            _content_str = str(msg.get("content") or "").strip()
+            if _content_str:
+                if (tools and str(base_req.get("tool_choice") or "").strip().lower() != "none"
+                        and _FALSE_WINDOW_CLAIM_RE.search(_content_str)
+                        and _guardrail_retries < 2
+                        and _iter_idx + 1 < _max_iters):
+                    _guardrail_retries += 1
+                    messages.append(msg)
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "CORRECTION: `open_app` / `launch_windows_app` cold-starts applications directly "
+                            "and does NOT require a window to already be open. Call `mios_apps` / `app_search` / "
+                            "`mios_find` if you need to discover installed apps, or call `open_app` / "
+                            "`launch_windows_app` directly."
+                        ),
+                    })
+                    continue
                 if tools and str(base_req.get("tool_choice") or "").strip().lower() != "none":
                     missing_tool, nudge_text = _missing_required_client_tool(messages, tools)
                     if missing_tool and f"__nudge:{missing_tool}" not in _seen:
@@ -1166,6 +1402,20 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                                             missing_tool, _choice, type(exc).__name__)
                 return await _apply_client_tools_verity(msg, messages, base_req, usage_out=usage_out)
             break
+        _guard_err = _validate_client_tool_calls(tcs)
+        if _guard_err and _guardrail_retries < 2 and _iter_idx + 1 < _max_iters:
+            _guardrail_retries += 1
+            log.warning("client-tools guardrail rejected shell/code tool call (retry %d): %s",
+                        _guardrail_retries, _guard_err[:120])
+            messages.append(msg)
+            for _gtc in tcs:
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": _gtc.get("id") or "guardrail",
+                    "content": json.dumps({"success": False, "error": _guard_err}),
+                })
+            messages.append({"role": "system", "content": _guard_err})
+            continue
         # Catalog membership alone is not authorization: an unadvertised alias
         # must not turn a caller-owned tool into a host action.
         call_names = [(tc.get("function") or {}).get("name", "") for tc in tcs]
