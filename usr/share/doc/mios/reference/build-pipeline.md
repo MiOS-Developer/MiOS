@@ -143,3 +143,15 @@ join it by editing a doc.
 - `usr/share/doc/mios/reference/ports-and-laws.md` — the port allocations and the full law registry.
 - `usr/share/doc/mios/guides/engineering.md` — the build-pipeline and shell rules in prose.
 - `automation/98-drift-checks.sh` — the fitness functions each law is enforced by.
+
+## Exact release source in the installed root
+
+After the numbered bake and before its final trust refresh, `mios-gen source-stage --source /ctx --root / --projection /tmp/build` restores only missing, nonpersistent tracked paths from the committed Git tree. Existing installed files retain their content and permissions, including native binaries whose tracked path contains a bootstrap shim. Persistent paths and kernel/firmware paths use the same preservation boundary as the mutable release updater.
+
+The source index must equal HEAD. Modified present tracked files, unsafe paths, gitlinks, and operator-only settings or key paths fail the stage. Missing tracked context files are allowed because container ignore rules can omit them; cached HEAD blobs remain authoritative. Untracked context and build outputs are never copied. The helper disables lazy Git fetches and packs only HEAD plus its trees and blobs, so a partial clone does not need earlier commits.
+
+`/usr/share/mios/source/git-seed` contains only `HEAD`, `refs/heads/main`, `shallow`, and one pack/index pair under `objects/pack`. Its shallow boundary is the exact release commit. `/usr/share/mios/source/revision.json` records schema 1, commit, tree, a `pack_sha256` map from pack/index basenames to SHA-256, copied and context-missing paths, preservation prefixes, and hashes of intentional installed/build-projection differences observed at staging time. It contains no source Git configuration, remotes, hooks, reflogs, alternates, or operator overlays. Later image stages must retain the seed and receipt; final artifact verification measures the completed image independently.
+
+First boot can initialize a missing root Git repository from this seed without checking out over installed binaries. Mutable release export can derive a bundle, but Git bundles do not carry the shallow boundary: receivers must install the receipt-bound `shallow` file before fetching into an empty repository. Existing root Git metadata is handled by the updater's preservation rules.
+
+Targeted verification: `cargo test -p mios-gen --lib source_stage` exercises an actually missing parent object, exact tree import into an empty repository, compiled binary preservation, omitted build-context restoration, modified/staged source refusal, path/symlink refusal, and projection-only changes.
