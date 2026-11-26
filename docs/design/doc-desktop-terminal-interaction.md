@@ -123,3 +123,30 @@ CSS installation tests passed. Dotfile projection check passed after regeneratio
 The initial callback test used an unsupported `desktop menu` fixture; the corrected
 fixture exercises the real `desktop center` action. No running host binaries or
 sessions were replaced by this source-only integration.
+
+
+### Fleet application environment boundary
+
+Login projection now retains the complete resolved SSOT as shell variables while
+exporting the generated referenced-name catalog, explicit `[env]` declarations,
+and `[desktop.hyprland].session_env_keep`. It clears inherited export flags for
+the remaining generated values. A script explicitly sourcing `userenv.sh` keeps
+the complete export projection by default; profile startup requests `login` scope.
+The native resolver remains available for configuration reads on demand.
+
+`mios-gen application-exec` and native desktop dispatch share that runtime policy.
+They remove only unchanged generated configuration values and preserve non-MiOS
+variables, custom application variables, caller overrides, display/bus context and
+explicit API settings. Native dispatch consumes its private execution-target receipt
+without passing it to the application. Existing Flatpak launch adapters, WSL
+reentry, agent-facing launch, preflight and browser helpers use this same boundary.
+
+Validation used 7,000 generated fields with real native binaries: six controls
+passed, including login/full userenv scopes, inherited export flags, custom/API
+preservation, adapter execution, and missing/invalid catalog controls. Private
+native desktop tests passed 31 checks with five opt-in document-portal checks
+skipped. A real Flatpak sandbox in MiOS-DEV reproduced the 9,000-argument failure
+with full exports and succeeded with both raw `flatpak run` after login projection
+and native `application-exec`, under a private home. The vendor configuration had
+517 runtime exports and 7,278 unexported variables. No existing login session or
+installed executable was changed by these tests.

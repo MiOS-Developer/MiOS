@@ -102,6 +102,16 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            "login-shell" => {
+                let catalog = root
+                    .unwrap_or(std::path::Path::new("/"))
+                    .join("usr/share/mios/referenced_names.txt");
+                let output =
+                    mios_resolver::emit_shell::emit_login_shell(&merged, stack_offset, &catalog)
+                        .map_err(|error| miette::miette!("{error}"))?;
+                print!("{output}");
+                Ok(())
+            }
             "shell" => {
                 let ref_names = root.map(|r| r.join("usr/share/mios/referenced_names.txt"));
                 let output = emit_shell(&merged, stack_offset, ref_names.as_deref());

@@ -48,6 +48,7 @@ subprocess.run(['gdbus','call','--session','--dest','org.freedesktop.portal.Docu
 
     def save(self):
         path=self.root/'usr/share/mios/mios.toml'
+        (path.parent/'referenced_names.txt').write_text('')
         path.write_text('[desktop.launch]\n'+''.join(k+' = '+json.dumps(v,ensure_ascii=False)+'\n' for k,v in self.policy.items()))
 
     def command(self,*args):return [BINARY,'app-preflight','--root',str(self.root),*args]
@@ -402,6 +403,7 @@ class NativeDesktopDispatchTests(unittest.TestCase):
             XDG_DATA_HOME=str(self.home/"data"),XDG_DATA_DIRS=str(self.base/"empty"),
             XDG_RUNTIME_DIR=str(self.runtime),WAYLAND_DISPLAY="wayland-private",
             HYPRLAND_INSTANCE_SIGNATURE="receipt-fixture",MIOS_SECRET_FIXTURE="must-not-reach-app",
+            MIOS_CUSTOM_AGENT="preserved-app-configuration",
             PATH=str(self.bin)+os.pathsep+os.defpath)
         self.control=self.runtime/"hypr/receipt-fixture/.socket.sock"
         self.control.parent.mkdir(parents=True)
@@ -454,7 +456,8 @@ os.execv(command[0],command)
         path=self.bin/name;path.write_text("#!"+sys.executable+"\n"+code);path.chmod(0o755);return path
 
     def save(self):
-        (self.root/"usr/share/mios/mios.toml").write_text("[desktop.launch]\n"+
+        (self.root/"usr/share/mios/referenced_names.txt").write_text("")
+        (self.root/"usr/share/mios/mios.toml").write_text('[secret]\nfixture="must-not-reach-app"\n[desktop.launch]\n'+
             "".join(key+" = "+json.dumps(value)+"\n" for key,value in self.policy.items()))
 
     def invoke(self,*args):
@@ -483,7 +486,7 @@ os.execv(command[0],command)
         self.assertTrue(Path("/proc",str(self.pid)).exists())
         call=json.loads(self.calls.read_text())
         self.assertEqual(call["argv"],["literal $HOME","file with spaces","$(touch should-not-execute)"])
-        self.assertEqual(call["mios_keys"],[]);self.assertEqual(call["wayland"],"wayland-private")
+        self.assertEqual(call["mios_keys"],["MIOS_CUSTOM_AGENT"]);self.assertEqual(call["wayland"],"wayland-private")
         scope=json.loads(self.scope_calls.read_text())
         self.assertIn("--scope",scope);self.assertIn("--expand-environment=no",scope)
         self.assertNotIn("must-not-reach-app",json.dumps(scope))

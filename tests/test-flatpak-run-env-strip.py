@@ -1,118 +1,140 @@
 #!/usr/bin/env python3
-# AI-hint: Regression test verifying that mios-flatpak-run strips MIOS_* variables in linear time.
-# AI-related: usr/libexec/mios/mios-flatpak-run, usr/lib/mios/userenv.sh, usr/share/mios/mios.toml
+# AI-hint: Exercise the real native login/app environment boundary with 7,000 generated configuration exports, custom runtime values and negative controls.
+# AI-related: tools/native/mios-resolver/src/emit.rs, tools/native/mios-gen/src/main.rs, usr/libexec/mios/mios-flatpak-run, usr/lib/mios/userenv.sh
 # AI-doc: usr/share/doc/mios/manual/tests.md
-"""Verify mios-flatpak-run strips MIOS_* environment variables in linear time (< 0.5s for 3,700 vars)
-while preserving non-MIOS variables."""
-
-from __future__ import annotations
-
+import json
 import os
+from pathlib import Path
 import subprocess
-import sys
-import time
+import shlex
+import tempfile
+import unittest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or "/"
-_SCRIPT = os.path.join(_ROOT, "usr/libexec/mios/mios-flatpak-run")
-if not os.path.isfile(_SCRIPT):
-    candidate = os.path.normpath(os.path.join(_HERE, "..", "usr/libexec/mios/mios-flatpak-run"))
-    if os.path.isfile(candidate):
-        _SCRIPT = candidate
-    else:
-        _SCRIPT = "/usr/libexec/mios/mios-flatpak-run"
+ROOT = Path(__file__).resolve().parents[1]
+RESOLVER = os.environ.get("MIOS_RESOLVER_BIN", "/usr/bin/mios-resolver")
+GEN = os.environ.get("MIOS_GEN_BIN", "/usr/bin/mios-gen")
 
 
+class RuntimeEnvironment(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mios-app-env-")
+        self.root = Path(self.tmp.name)
+        vendor = self.root / "usr/share/mios"
+        vendor.mkdir(parents=True)
+        text = "[build_data]\n" + "".join(f'key{i} = "value{i}"\n' for i in range(7000))
+        text += ('[ai]\nendpoint = "http://configured.invalid/v1"\nmodel = "configured-model"\n'
+                 '[env]\nMIOS_EXPLICIT_APP = "operator value"\n'
+                 '[desktop.hyprland]\nsession_env_keep = ["MIOS_AI_ENDPOINT", "MIOS_AI_MODEL"]\n')
+        (vendor / "mios.toml").write_text(text)
+        (vendor / "referenced_names.txt").write_text("MIOS_BUILD_DATA_KEY0\ninvalid-name\n7INVALID\n")
+        self.env = {
+            "PATH": os.defpath, "HOME": str(self.root), "LANG": "C.UTF-8",
+            "MIOS_VENDOR_TOML": str(vendor / "mios.toml"),
+            "MIOS_HOST_TOML": str(self.root / "absent-host"),
+            "MIOS_USER_TOML": str(self.root / "absent-user"),
+            "DISPLAY": ":fixture", "WAYLAND_DISPLAY": "wayland-fixture",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/fixture/bus",
+            "XDG_RUNTIME_DIR": "/fixture/runtime",
+            "OPENAI_API_KEY": "synthetic-auth", "CUSTOM_APP": "custom value",
+            "MIOS_CUSTOM_AGENT": "custom agent value",
+        }
+        for mode in ("shell", "login-shell"):
+            result = subprocess.run([RESOLVER, "--root", str(self.root), "--emit="+mode],
+                                    env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (self.root / (mode+".sh")).write_text(result.stdout)
 
-def test_positive_control_linear_benchmark() -> None:
-    assert os.path.isfile(_SCRIPT), f"Missing script: {_SCRIPT}"
-    assert os.access(_SCRIPT, os.X_OK), f"Script is not executable: {_SCRIPT}"
+    def tearDown(self):
+        self.tmp.cleanup()
 
-    # Build 3,700 fake MIOS_* variables + control variables
-    fake_env = {f"MIOS_FAKE_VAR_{i}": f"val_{i}" for i in range(3700)}
-    fake_env["KEEP_ME_NON_MIOS"] = "preserved_value"
-    fake_env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
-    fake_env["USER"] = os.environ.get("USER", "mios")
+    def child_environment(self, login):
+        commands = 'set -e\n. "$1/shell.sh"\n'
+        if login:
+            commands += '. "$1/login-shell.sh"\n'
+        # Full configuration is still available in the shell after projection.
+        commands += ('test "$MIOS_BUILD_DATA_KEY6999" = value6999 || exit 90\n'
+                     'exec /usr/bin/python3 -c "import json,os;print(json.dumps(dict(os.environ)))"\n')
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-c", commands, "_", str(self.root)],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
-    # 1. Benchmark real script execution
-    t0 = time.perf_counter()
-    res = subprocess.run(
-        [_SCRIPT, "--help"],
-        env=fake_env,
-        capture_output=True,
-        text=True,
-    )
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 0.5, f"Execution with 3,700 vars took too long: {elapsed:.3f}s >= 0.5s"
+    def test_login_keeps_full_shell_values_but_bounds_child_exports(self):
+        before = self.child_environment(False)
+        after = self.child_environment(True)
+        self.assertGreater(len(before), 7000, "negative control must exceed the sandbox argument budget")
+        self.assertLess(len(after), 100)
+        self.assertNotIn("MIOS_BUILD_DATA_KEY6999", after)
+        self.assertEqual(after["MIOS_BUILD_DATA_KEY0"], "value0")
+        for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+                    "OPENAI_API_KEY", "CUSTOM_APP", "MIOS_CUSTOM_AGENT"):
+            self.assertEqual(after[key], self.env[key])
+        self.assertEqual(after["MIOS_AI_ENDPOINT"], "http://configured.invalid/v1")
+        self.assertEqual(after["MIOS_EXPLICIT_APP"], "operator value")
 
-    # 2. Verify variable stripping and retention via the script's stripping pipeline
-    probe_cmd = (
-        'exec env $(env | sed -n "s/^\\(MIOS_[A-Za-z0-9_]*\\)=.*/-u \\1/p") '
-        'python3 -c "import os, sys; '
-        'leaked = [k for k in os.environ if k.startswith(\'MIOS_\')]; '
-        'assert not leaked, f\'Leaked MIOS vars: {leaked}\'; '
-        'assert os.environ.get(\'KEEP_ME_NON_MIOS\') == \'preserved_value\', \'Non-MIOS var was dropped\'; '
-        'sys.exit(0)"'
-    )
-    res_probe = subprocess.run(["sh", "-c", probe_cmd], env=fake_env, capture_output=True, text=True)
-    assert res_probe.returncode == 0, f"Probe failed: {res_probe.stderr}"
+    def test_application_handoff_keeps_explicit_overrides(self):
+        inherited = self.child_environment(False)
+        inherited["MIOS_BUILD_DATA_KEY2"] = "caller override"
+        command = [GEN, "application-exec", "--root", str(self.root), "--",
+                   "/usr/bin/python3", "-c", "import json,os;print(json.dumps(dict(os.environ)))"]
+        result = subprocess.run(command, env=inherited, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = json.loads(result.stdout)
+        self.assertLess(len(after), 100)
+        self.assertEqual(after["MIOS_BUILD_DATA_KEY2"], "caller override")
+        self.assertEqual(after["MIOS_CUSTOM_AGENT"], "custom agent value")
+        self.assertEqual(after["MIOS_EXPLICIT_APP"], "operator value")
+        self.assertEqual(after["OPENAI_API_KEY"], "synthetic-auth")
+        self.assertNotIn("MIOS_BUILD_DATA_KEY6999", after)
 
+    def test_userenv_login_scope_bounds_children_and_default_stays_complete(self):
+        bindir = self.root / "resolver-bin"
+        bindir.mkdir()
+        shim = bindir / "mios-resolver"
+        shim.write_text("#!/bin/sh\nexec "+shlex.join([RESOLVER, "--root", str(self.root)])+' "$@"\n')
+        shim.chmod(0o700)
+        env = dict(self.env, PATH=str(bindir)+os.pathsep+os.defpath)
+        script = ('. "$1"\n'
+                  'test "$MIOS_BUILD_DATA_KEY6999" = value6999 || exit 90\n'
+                  'exec /usr/bin/python3 -c "import json,os;print(json.dumps(dict(os.environ)))"\n')
+        for scope, bounded in (("login", True), ("full", False)):
+            result = subprocess.run(["bash", "--noprofile", "--norc", "-c", script, "_",
+                                     str(ROOT / "usr/lib/mios/userenv.sh")],
+                                    env=dict(env, MIOS_USERENV_SCOPE=scope),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            inherited = json.loads(result.stdout)
+            self.assertEqual("MIOS_BUILD_DATA_KEY6999" in inherited, not bounded)
+            self.assertEqual(inherited["MIOS_CUSTOM_AGENT"], "custom agent value")
 
-def test_negative_control_detects_leak() -> None:
-    fake_env = {f"MIOS_TEST_VAR_{i}": f"v_{i}" for i in range(10)}
-    fake_env["KEEP_ME_NON_MIOS"] = "preserved_value"
-    fake_env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    def test_missing_runtime_catalog_fails_before_application_exec(self):
+        (self.root / "usr/share/mios/referenced_names.txt").unlink()
+        for args in ([RESOLVER, "--root", str(self.root), "--emit=login-shell"],
+                     [GEN, "application-exec", "--root", str(self.root), "--", "/usr/bin/true"]):
+            result = subprocess.run(args, env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("runtime environment catalog", result.stderr)
 
-    # Corrupt pipeline that fails to strip MIOS_* variables
-    broken_pipeline = (
-        'exec env $(env | sed -n "s/^\\(NOMATCH_[A-Za-z0-9_]*\\)=.*/-u \\1/p") '
-        'python3 -c "import os, sys; '
-        'leaked = [k for k in os.environ if k.startswith(\'MIOS_\')]; '
-        'assert not leaked, \'MIOS vars detected\'; '
-        'sys.exit(0)"'
-    )
-    res = subprocess.run(["sh", "-c", broken_pipeline], env=fake_env, capture_output=True, text=True)
-    assert res.returncode != 0, "Negative control failed: defective pipeline did not fail"
-    assert "MIOS vars detected" in res.stderr, "Negative control failed: expected leak assertion"
+    def test_flatpak_adapter_calls_native_boundary_with_large_inherited_environment(self):
+        inherited = self.child_environment(False)
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        (bindir / "mios-gen").symlink_to(Path(GEN).resolve())
+        inherited["PATH"] = str(bindir) + os.pathsep + os.defpath
+        inherited["MIOS_TOML_ROOT"] = str(self.root)
+        result = subprocess.run([str(ROOT / "usr/libexec/mios/mios-flatpak-run"), "--help"],
+                                env=inherited, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("flatpak run", result.stdout)
 
-
-def test_negative_control_detects_dropped_var() -> None:
-    fake_env = {f"MIOS_TEST_VAR_{i}": f"v_{i}" for i in range(10)}
-    fake_env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
-
-    # Corrupt pipeline that erroneously drops non-MIOS variables
-    broken_drop_pipeline = (
-        'exec env -i '
-        'python3 -c "import os, sys; '
-        'assert os.environ.get(\'KEEP_ME_NON_MIOS\') == \'preserved_value\', \'Non-MIOS var was dropped\'; '
-        'sys.exit(0)"'
-    )
-    res_drop = subprocess.run(["sh", "-c", broken_drop_pipeline], env=fake_env, capture_output=True, text=True)
-    assert res_drop.returncode != 0, "Negative control failed: empty env did not trigger dropped non-MIOS assertion"
-    assert "Non-MIOS var was dropped" in res_drop.stderr, "Negative control failed: expected drop assertion"
-
-
-def test_negative_control_timing_threshold() -> None:
-    def check_timing(duration: float) -> None:
-        assert duration < 0.5, f"Execution took too long: {duration:.3f}s >= 0.5s"
-
-    try:
-        check_timing(0.6)
-        raise AssertionError("Negative control failed: check_timing accepted duration >= 0.5s")
-    except AssertionError as exc:
-        assert "Execution took too long" in str(exc)
-
-
-def main() -> int:
-    print("[test-flatpak-run-env-strip] Running positive control & linear benchmark...")
-    test_positive_control_linear_benchmark()
-    print("[test-flatpak-run-env-strip] Running negative controls...")
-    test_negative_control_detects_leak()
-    test_negative_control_detects_dropped_var()
-    test_negative_control_timing_threshold()
-    print("[test-flatpak-run-env-strip] PASS: Linear time stripping verified under 0.5s.")
-    return 0
+    def test_every_compatibility_launch_uses_shared_boundary(self):
+        for relative in ("flatpak-launch", "mios-flatpak-preflight", "mios-hermes-browser", "mios-launch"):
+            text = (ROOT / "usr/libexec/mios" / relative).read_text()
+            self.assertIn("/usr/libexec/mios/mios-flatpak-run", text, relative)
+        profile = (ROOT / "etc/profile.d/50-mios.sh").read_text()
+        self.assertEqual(profile.count('MIOS_USERENV_SCOPE=login . "$_ue"'), 2)
+        self.assertNotIn('setsid flatpak run', (ROOT / "usr/libexec/mios/flatpak-launch").read_text())
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()

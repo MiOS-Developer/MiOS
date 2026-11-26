@@ -37,6 +37,8 @@ struct Policy {
     application_dirs: Vec<String>,
     #[serde(skip)]
     flatpak_launchers: std::collections::BTreeMap<String, FlatpakLauncher>,
+    #[serde(skip)]
+    environment_unset: Vec<std::ffi::OsString>,
 }
 impl Policy {
     fn read(root: &Path) -> Result<Self, String> {
@@ -98,6 +100,14 @@ impl Policy {
             return Err("Desktop scope slice must end in .slice".into());
         }
         p.flatpak_launchers = flatpak_launchers(&ssot);
+        p.environment_unset = mios_resolver::emit_shell::application_unset_names(
+            &ssot,
+            &root.join("usr/share/mios/referenced_names.txt"),
+            env::vars_os(),
+        )?;
+        // This private scope receipt is consumed here, never application input.
+        p.environment_unset
+            .push("MIOS_DESKTOP_DISPATCH_TARGET".into());
         Ok(p)
     }
 }
@@ -181,8 +191,7 @@ fn bounded(
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut command = Command::new(program);
     if program == policy.flatpak_program {
-        for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("MIOS_"))
-        {
+        for key in &policy.environment_unset {
             command.env_remove(key);
         }
     }
@@ -1123,12 +1132,10 @@ fn check(
         }
     }
     let unset_environment: Vec<_> = if app.is_some() && desktop.is_some() {
-        env::vars_os()
-            .filter_map(|(key, _)| {
-                key.into_string()
-                    .ok()
-                    .filter(|key| key.starts_with("MIOS_"))
-            })
+        policy
+            .environment_unset
+            .iter()
+            .filter_map(|key| key.to_str())
             .collect()
     } else {
         vec![]
@@ -1460,7 +1467,7 @@ fn dispatch_exec(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("MIOS_")) {
+    for key in &policy.environment_unset {
         command.env_remove(key);
     }
     if let Some(directory) = fields.get("Path").filter(|s| !s.is_empty()) {
@@ -1507,7 +1514,7 @@ fn dispatch_activation(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("MIOS_")) {
+    for key in &policy.environment_unset {
         command.env_remove(key);
     }
     let mut child = command
@@ -1684,6 +1691,7 @@ mod tests {
             terminal_command: vec!["true".into()],
             application_dirs: vec!["/usr/share/applications".into()],
             flatpak_launchers: Default::default(),
+            environment_unset: Default::default(),
         }
     }
 

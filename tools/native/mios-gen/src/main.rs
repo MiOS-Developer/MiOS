@@ -157,6 +157,13 @@ enum Commands {
         #[arg(long)]
         check: Option<PathBuf>,
     },
+    /// Execute an application with the shared SSOT runtime environment boundary.
+    ApplicationExec {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
     /// Project the AI header metadata catalog (usr/share/mios/ai/v1/metadata.json) from the tracked tree.
     #[command(name = "ai-metadata")]
     AiMetadata {
@@ -1194,6 +1201,35 @@ mod tmux_root_tests {
     }
 }
 
+fn run_application_exec(root: &Path, args: &[String]) -> Result<u8, String> {
+    let merged = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    let remove = mios_resolver::emit_shell::application_unset_names(
+        &merged,
+        &root.join("usr/share/mios/referenced_names.txt"),
+        env::vars_os(),
+    )?;
+    let program = args
+        .first()
+        .ok_or("an application executable is required")?;
+    let mut command = std::process::Command::new(program);
+    command.args(&args[1..]);
+    for key in remove {
+        command.env_remove(key);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(format!("{program}: {}", command.exec()))
+    }
+    #[cfg(not(unix))]
+    {
+        command
+            .status()
+            .map(|s| s.code().unwrap_or(1) as u8)
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn run_cosign_policy(root: &Path, check_mode: bool) -> Result<(), (String, i32)> {
     let vendor = mios_resolver::layers::resolve_tier_dirs(Some(root)).0;
     if !vendor.is_file() {
@@ -1857,6 +1893,16 @@ fn main() -> ExitCode {
                 Ok(None) => ExitCode::from(tmux_os::HIDDEN),
                 Err(error) => {
                     eprintln!("[tui-spec] {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Commands::ApplicationExec { root, args } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            return match run_application_exec(&root, &args) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("[application-exec] {error}");
                     ExitCode::FAILURE
                 }
             };
