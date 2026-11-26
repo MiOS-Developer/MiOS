@@ -21278,6 +21278,7 @@ Description = "'MiOS' llama.cpp RPC Server (Headless Blade Compute Node)"
 Documentation = 'https://github.com/ggml-org/llama.cpp'
 After = 'network-online.target'
 Wants = 'network-online.target'
+Requires = "mios-operator-identity.service"
 
 [units."llama-rpc-server.service".Service]
 Type = 'simple'
@@ -21288,8 +21289,8 @@ ExecStart = '/usr/bin/rpc-server --host 0.0.0.0 --port ${MIOS_PORTS_RPC_IGPU:-85
 Restart = 'on-failure'
 RestartSec = '5s'
 comment_1 = "\n"
-User = 'mios'
-Group = 'mios'
+User = "${MIOS_IDENTITY_USERNAME}"
+Group = "${MIOS_IDENTITY_USERNAME}"
 SupplementaryGroups = 'video render'
 comment_2 = "\n"
 LimitNOFILE = '1048576'
@@ -21981,12 +21982,13 @@ After = 'network-online.target'
 Wants = 'network-online.target'
 comment_1 = "# The interpreter is the operator-built venv (usr/share/mios/finetune/requirements.txt), never\n# baked: without it the unit is skipped instead of failing 203/EXEC every RestartSec."
 ConditionPathExists = '/var/lib/mios/finetune/venv/bin/python'
+Requires = "mios-operator-identity.service"
 
 [units."mios-finetune-serve.service".Service]
 Type = 'simple'
 CacheDirectory = 'mios/finetune'
-User = 'mios'
-Group = 'mios'
+User = "${MIOS_IDENTITY_USERNAME}"
+Group = "${MIOS_IDENTITY_USERNAME}"
 Environment = ['HF_HOME=%C/mios/finetune', 'MIOS_FINETUNE_SERVE_PORT=11438']
 ExecStart = '/var/lib/mios/finetune/venv/bin/python /usr/libexec/mios/mios-finetune-serve'
 Restart = 'on-failure'
@@ -23490,13 +23492,14 @@ After = 'network-online.target mios-credential-apply.service'
 Wants = 'network-online.target mios-credential-apply.service'
 comment_1 = "# Fedora's ttyd RPM installs to /usr/sbin/ttyd; on other distros\n# (or after a future Fedora reshuffle) it may land in /usr/bin/.\n# Either path satisfies the condition."
 ConditionPathExistsGlob = '/usr/?bin/ttyd'
+Requires = "mios-operator-identity.service"
 
 [units."mios-ttyd-bash.service".Service]
 Type = 'simple'
 EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
 comment_1 = "# Run as the operator login user so the session inherits the\n# operator's $HOME, environment, and shell rc files. Connecting\n# from a browser gives the SAME shell experience as the operator's\n# WSL terminal."
-User = 'mios'
-Group = 'mios'
+User = "${MIOS_IDENTITY_USERNAME}"
+Group = "${MIOS_IDENTITY_USERNAME}"
 comment_2 = "# ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every\n# local uid can read in /proc), written to /run/credstore by mios-credential-apply.service\n# (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY."
 ImportCredential = ['mios.ttyd.password', 'mios.ttyd.user']
 ExecStart = '/usr/libexec/mios/mios-ttyd-launch bash'
@@ -23525,13 +23528,14 @@ Wants = 'network-online.target mios-credential-apply.service'
 comment_1 = "# Fedora's ttyd RPM installs to /usr/sbin/ttyd; either path is OK."
 ConditionPathExistsGlob = '/usr/?bin/ttyd'
 comment_2 = "# Defer to mios-ttyd-bash.service ordering only for log clarity;\n# the two are independent."
+Requires = "mios-operator-identity.service"
 
 [units."mios-ttyd-powershell.service".Service]
 Type = 'simple'
 EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
 comment_1 = "# Run as the operator -- WSL interop's /init creates per-user\n# Windows interop sockets, so the agent service-user contexts\n# CAN'T exec /mnt/c/Windows/System32/powershell.exe (operator-\n# confirmed 2026-05-15 in mios-as-operator.sh's perm wall note).\n# The browser session is the operator's anyway -- single tenant."
-User = 'mios'
-Group = 'mios'
+User = "${MIOS_IDENTITY_USERNAME}"
+Group = "${MIOS_IDENTITY_USERNAME}"
 comment_2 = "# ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every\n# local uid can read in /proc), written to /run/credstore by mios-credential-apply.service\n# (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY."
 ImportCredential = ['mios.ttyd.password', 'mios.ttyd.user']
 ExecStart = '/usr/libexec/mios/mios-ttyd-launch powershell'
@@ -24437,3 +24441,21 @@ After = 'xdg-desktop-portal-hyprland.service'
 comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, tests/test-shell-appmenu-live.py"
 Restart = 'on-failure'
 RestartSec = '1'
+
+[units."mios-operator-identity.service".Unit]
+comment = "# AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.\n# AI-related: usr/share/mios/mios.toml [identity] and the operator units' Service.User, tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md"
+Description = "MiOS protected host identity projection for operator services"
+After = "local-fs.target"
+Before = "llama-rpc-server.service mios-finetune-serve.service mios-ttyd-bash.service mios-ttyd-powershell.service"
+
+[units."mios-operator-identity.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/bin/mios-unit-gen operator-identity --root / --write"
+ExecStartPost = "/usr/bin/systemctl daemon-reload"
+TimeoutStartSec = "30"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+ReadWritePaths = "/etc/systemd/system"

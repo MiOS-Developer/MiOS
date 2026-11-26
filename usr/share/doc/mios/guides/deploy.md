@@ -1,5 +1,5 @@
 <!-- AI-hint: Documentation for deploying a built MiOS image -- the OCI artifact plus its RAW/ISO/QCOW2/VHDX/WSL2 disk forms -- onto bootc-managed or FHS Fedora hosts, and the Day-2 bootc lifecycle (upgrade/switch/rollback). Covers image signing/verification (cosign keyless), the layered mios.toml configuration surfaces, post-deploy health checks (incl. local AI sanity), and the self-hosted mios-forge Git origin that closes the self-replication loop.
-     AI-related: /etc/mios/install.env, /etc/mios/mios.toml, /etc/mios/manifest.json, /etc/mios/ai/system-prompt.md, /usr/share/mios/ai/system.md, /usr/libexec/mios/mios-credential, mios-bootstrap, mios-dev, mios-ci, mios-forge, mios-forge-firstboot, mios-llm-light, mios-pgvector -->
+     AI-related: /etc/mios/install.env, /etc/mios/mios.toml, /etc/mios/manifest.json, /etc/mios/ai/system-prompt.md, /usr/share/mios/ai/system.md, /usr/libexec/mios/mios-credential, mios-bootstrap, mios-dev, mios-ci, mios-forge, mios-forge-firstboot, mios-llm-light, mios-pgvector, mios-operator-identity -->
 # Deployment
 
 ## Purpose
@@ -130,6 +130,7 @@ USR-OVER-ETC).
 |---|---|---|
 | Tunable SSOT (packages, ports, AI lanes, services) | `/etc/mios/mios.toml` overrides `/usr/share/mios/mios.toml` | Admin (run `mios-sync-env` after) |
 | Identity (user, hostname) | `/etc/mios/install.env` | First-boot bootstrap, then admin |
+| Operator account for services | `[identity].username` in the host SSOT layers (`/etc/mios/mios.toml`, `/etc/mios/mios.d/*.toml`) | Admin (see "Operator identity on an existing host") |
 | Service-level config | `/etc/mios/manifest.json` | Admin |
 | Quadlet sidecars | `/etc/containers/systemd/mios-*.container` | Admin via drop-ins |
 | Kernel kargs | `/usr/lib/bootc/kargs.d/*.toml` (vendor) or `bootc kargs edit` (admin) | Admin |
@@ -140,6 +141,50 @@ USR-OVER-ETC).
 regenerate it with `mios-sync-env` after editing the TOML. The browser-local
 configurator UI at `/usr/share/mios/configurator/index.html` edits the same
 `mios.toml`.
+
+### Operator identity on an existing host
+
+The image names a default login account (`[identity].username`, `user`). A host
+that keeps its own login name -- `user`, `ps5` or any account the operator
+already owns -- records it in the protected host layers (`/etc/mios/mios.toml`
+and `/etc/mios/mios.d/*.toml`); user tiers under `$HOME` are never consulted.
+Four services run as that account rather than a dedicated system user:
+`llama-rpc-server.service`, `mios-finetune-serve.service`,
+`mios-ttyd-bash.service` and `mios-ttyd-powershell.service`. Their units
+declare `User=${MIOS_IDENTITY_USERNAME}` and require
+`mios-operator-identity.service`.
+
+`mios-operator-identity.service` is a oneshot that those four services require
+and are ordered after. Sandboxed with `ProtectSystem=strict` and only
+`/etc/systemd/system` writable, it runs
+`mios-unit-gen operator-identity --root / --write`, reloads the manager, and so
+each dependent service starts with its final identity on the same boot. It
+writes one drop-in per selected service,
+`/etc/systemd/system/<unit>.d/20-mios-operator.conf`, holding `User=` for the
+host account and an empty `Group=` (the account's primary group).
+
+What the projection enforces:
+
+- The account must exist as an ordinary login account (UID 1000-65533); if it
+  does not, the oneshot fails and the four services are not started.
+- Every path component is owned by root, is neither group- nor world-writable,
+  and is not a symbolic link.
+- A file at a projection path that the projection did not write (different
+  first line) is never rewritten or removed; the projection fails instead.
+- A drop-in the projection wrote for a service the SSOT no longer selects is
+  stale: `--check` reports it and `--write` removes it, because it would keep
+  forcing the operator account onto that service. A drop-in directory that
+  still holds administrator drop-ins is kept.
+
+Inspect the live state without changing anything:
+
+```
+mios-unit-gen operator-identity --root / --check
+```
+
+The projection never edits `/usr` and never creates, renames or removes
+accounts; `mios-account-sync.service` remains responsible for account
+provisioning.
 
 ## Verification on a deployed host
 

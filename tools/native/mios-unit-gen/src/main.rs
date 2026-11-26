@@ -61,6 +61,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|pair| pair[0] == "--root")
         .map(|pair| PathBuf::from(&pair[1]))
         .unwrap_or_else(repo_root);
+    if args.get(1).is_some_and(|arg| arg == "operator-identity") {
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--root" => {
+                    if args.get(i + 1).is_none_or(|value| value.starts_with("--")) {
+                        return Err("operator-identity --root requires a directory".into());
+                    }
+                    i += 2;
+                }
+                "--write" | "--check" => i += 1,
+                other => return Err(format!("unknown operator-identity option: {other}").into()),
+            }
+        }
+        if args.iter().any(|arg| arg == "--write") && args.iter().any(|arg| arg == "--check") {
+            return Err("operator-identity chooses either --check or --write".into());
+        }
+        let write = args.iter().any(|arg| arg == "--write");
+        let projection = mios_unit_gen::project_operator_identity(&root, write)?;
+        println!(
+            "[mios-unit-gen] {} operator identity drop-ins {}{}",
+            projection.projected,
+            if write {
+                "projected"
+            } else {
+                "match protected host SSOT"
+            },
+            if projection.removed > 0 {
+                format!(", {} stale drop-ins removed", projection.removed)
+            } else {
+                String::new()
+            }
+        );
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--list-projections") {
         println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nipa-enroll\nbootc-install\nkeybindings");
         return Ok(());
@@ -330,6 +365,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    println!("mios-unit-gen: --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
+    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
     Ok(())
 }
