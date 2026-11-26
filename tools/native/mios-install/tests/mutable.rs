@@ -971,3 +971,74 @@ fn deployment_fetch_never_runs_repository_maintenance() {
     // Automatic maintenance would have consolidated the packs (gc.autoPackLimit=1).
     assert!(packs(root) >= before_packs);
 }
+#[test]
+fn shallow_release_on_connected_history_keeps_host_unshallow() {
+    let f = Fixture::new();
+    f.existing_git();
+    write(&f.source, "README.md", "second\n");
+    command(&["git", "-C", f.source.to_str().unwrap(), "add", "README.md"]);
+    command(&[
+        "git",
+        "-C",
+        f.source.to_str().unwrap(),
+        "commit",
+        "-m",
+        "second",
+    ]);
+    let shallow = f.base.join("shallow");
+    command(&[
+        "git",
+        "clone",
+        "--depth=1",
+        &format!("file://{}", f.source.display()),
+        shallow.to_str().unwrap(),
+    ]);
+    let commit = command(&["git", "-C", shallow.to_str().unwrap(), "rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    command(&[
+        "git",
+        "-C",
+        shallow.to_str().unwrap(),
+        "bundle",
+        "create",
+        f.artifact.join("source.bundle").to_str().unwrap(),
+        "HEAD",
+    ]);
+    fs::copy(
+        shallow.join(".git/shallow"),
+        f.artifact.join("source.shallow"),
+    )
+    .unwrap();
+    write(&f.artifact.join("rootfs"), "README.md", "second\n");
+    f.call(
+        &[
+            "seal",
+            "--artifact",
+            f.artifact.to_str().unwrap(),
+            "--commit",
+            &commit,
+            "--image-digest",
+            &format!("sha256:{}", "a".repeat(64)),
+        ],
+        0,
+    );
+    let before = f.inv();
+    f.plan(Some(&before));
+    f.apply(0);
+    let root = f.root.to_str().unwrap();
+    assert_eq!(
+        command(&["git", "-C", root, "rev-parse", "HEAD"]).trim(),
+        commit
+    );
+    assert_eq!(
+        command(&["git", "-C", root, "rev-parse", "--is-shallow-repository"]).trim(),
+        "false"
+    );
+    assert_eq!(
+        command(&["git", "-C", root, "rev-parse", "HEAD^"]).trim(),
+        f.commit
+    );
+    f.rollback(0);
+    assert_eq!(f.inv()["git"], before["git"]);
+}
