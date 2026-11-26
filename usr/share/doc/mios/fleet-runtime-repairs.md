@@ -90,3 +90,43 @@ approved complete-image upgrade path for that existing host. A safe mutable
 release application must stage the image, check Fedora userspace ABI/package
 compatibility, produce an explicit owned-file/package plan and backups, and
 apply the host-specific SSOT projection without replacing PS5 hardware state.
+
+### PS5 visual reference and acceptance boundaries (2026-11-26)
+
+The operator prefers the PS5's shapes and highlights. Preserve that appearance,
+then repair its drag artifact. The read-only reference snapshot is
+/home/user/.cache/mios-fleet-appearance-reference/ps5-glass-reference.tar,
+SHA256 fc589794c79d6a02a036d968f6120c6e07b63602dd20862e4c22e51de051d3f3.
+Its theme snapshot is ps5-theme-reference.tar,
+SHA256 15c365df914b8bb6d2b60d9f8468f0c9b293a65d504536611a01586719544f73.
+
+The complete optical GLSL extracted from the installed PS5 plugin
+(10de9048df69920e41b75e96adc65e10654c45ef19602b3a1a566012a9f4ab51)
+matches the canonical candidate
+(fa57b5abec4b436ed627831cf63d5a835513ee93e72a012bd1628e24bedc3baa)
+after removing comments and whitespace: normalized SHA256
+4757c33d661ca47e7529fb0d39768d77f0b29fea16bc9c1eef42ee1ec8307372.
+The sole textual difference is an explanatory comment. The old B550 live
+plugin e0958e0b omits two shapeMode guards: normal window masking and the normal
+outline discard then clip the control tab's shoulder/tail. The canonical
+candidate retains the exact PS5 guards and optical math while incorporating
+the drag geometry repair. Source and compiled-artifact tests catch both
+regressions; PS5 and the candidate pass, and the B550 artifact fails the
+negative control. Never substitute the PS5 plugin binary across compositor ABIs.
+
+| Surface or behavior | Observed comparison | Acceptance still required |
+| --- | --- | --- |
+| Optical shader and authored preset | Candidate optical GLSL equals PS5; both hosts declare identical MiOS preset values | Same fixture/backdrop visual comparison of window, tab and buttons |
+| Window and layer glass | Both hosts report active and shaders ready; edge pass 1, width 8, fade gamma 6, opaque skip false | Verify new candidate in isolated compositor, then actual desktop |
+| Drag geometry | B550 repaired live geometry previously captured; PS5 user reports offset artifact | Candidate drag captures on both hardware/ABI builds, preserving PS5 shape |
+| Popups and subsurfaces | Both runtime reports explicitly disabled; no registered item surfaces | Determine authored full coverage and verify menus/dialogs/item hints, without assuming loaded plugins cover them |
+| Plugin inventory | PS5 six loaded; B550 seven; PS5 Lua binds the lazy Hypr3D toggle | Exercise Hypr3D activation and compatible build; absence from loaded list alone is not proof it is missing |
+| GTK 3/4 | Same projected settings and CSS (9584eac660f900e3df83734231683a6d22098a70f10363b4c0f782c10d82527c) | Actual GTK3, GTK4/libadwaita and Flatpak rendering, including client decorations |
+| Qt | Both Qt6 6.11.2 and Fusion qt6ct profile; PS5 compositor environment instead forces adwaita-dark | Prove per-app Qt5/Qt6 plugin selection, palette and QSS with no conflicting overrides |
+| Quickshell | PS5 0.3.2; B550 older 0.2.1 git package; source differences only EdgeReveal, Notifications and Search | Same current compatible runtime and dock/topbar behavior on both hosts |
+| Browser and app coverage | No PS5 application windows existed at read-only capture | Portal chrome, native/RPM/Flatpak apps, dialogs, menus, XWayland, fullscreen and remote surfaces |
+
+PS5 uses GTK4 4.22.5/libadwaita 1.9.4; B550 uses GTK4 4.24.1/libadwaita 1.10.0.
+These version observations are not a claim of latest available packages.
+No host was mutated or restarted for this comparison, and no B550 console
+capture was taken during the operator's secret-entry hold.
