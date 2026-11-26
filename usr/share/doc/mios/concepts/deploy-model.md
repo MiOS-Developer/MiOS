@@ -201,8 +201,9 @@ workflow, never requested from package repositories or removed.
 
 Both phases exclude installed/image kernel, linux-ps5, firmware and ps5-*
 packages, plus the inventoried hardware_package_owners: every package that owns
-a non-directory file under /boot, /usr/lib/modules, /usr/lib/firmware or
-/usr/local on that host (for example shim, grub2, microcode and kmod packages).
+a regular file under /boot, /usr/lib/modules, /usr/lib/firmware or /usr/local
+(including the unmerged /lib/modules and /lib/firmware paths that kernel and
+kmod packages record) on that host, for example shim, grub2 and kmod packages.
 The payload plan leaves those packages at the host version as well: their image
 files are listed as hardware_preserved and are never applied. Additional
 host packages remain installed. Solver conflicts require reviewed resolution;

@@ -1130,14 +1130,22 @@ fn hardware_owner_packages_and_payload_stay_host_owned() {
     write(
         &f.root,
         ".fixture-owners",
-        "/boot\tfilesystem\t\t\t16877\t0\t\n/boot/grub2/grubenv\tgrub2-common\t\t\t33188\t8\t\n",
+        concat!(
+            "/boot\tfilesystem\t\t\t16877\t0\t\n",
+            "/usr/local/sbin\tfilesystem\t\tbin\t41471\t0\t\n",
+            "/boot/grub2/grubenv\tgrub2-common\t\t\t33188\t8\t\n",
+            "/lib/modules/7.3.3/extra/ps5.ko\tkmod-ps5\t\t\t33188\t8\t\n",
+        ),
     );
     write(
         &f.root,
         ".fixture-packages",
         &format!("{packages}grub2-common\tnoarch\t1:2.12-83.fc45\n"),
     );
-    assert_eq!(f.inv()["hardware_package_owners"], json!(["grub2-common"]));
+    assert_eq!(
+        f.inv()["hardware_package_owners"],
+        json!(["grub2-common", "kmod-ps5"])
+    );
     let plan = f.plan(None);
     assert_eq!(plan["ready"], true);
     assert_eq!(
