@@ -1871,10 +1871,16 @@ fn discovered_desktops(root: &Path, doc: &Value, timeout: Duration) -> Vec<(Star
             if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
                 continue;
             }
+            let Some(rt_parent_name) = base.runtime.parent().and_then(Path::file_name) else {
+                continue;
+            };
+            let Some(rt_name) = base.runtime.file_name() else {
+                continue;
+            };
             let path = entry
                 .path()
-                .join(base.runtime.parent().unwrap().file_name().unwrap())
-                .join(base.runtime.file_name().unwrap())
+                .join(rt_parent_name)
+                .join(rt_name)
                 .join("reservation.json");
             candidates.push((Some(entry.path()), path));
         }

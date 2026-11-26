@@ -1222,7 +1222,8 @@ mod tests {
         let f = manifest_fixture();
         let revision = "c".repeat(40);
         validate_manifest(&f.manifest, &f.policy, &revision).unwrap();
-        let mutations: Vec<Box<dyn Fn(&mut Manifest)>> = vec![
+        type ManifestMutation = Box<dyn Fn(&mut Manifest)>;
+        let mutations: Vec<ManifestMutation> = vec![
             Box::new(|m: &mut Manifest| {
                 m.packages[0].sources[0].file = "sources/../../etc/x.src.rpm".into()
             }),
