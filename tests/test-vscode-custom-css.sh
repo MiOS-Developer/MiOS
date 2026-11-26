@@ -121,11 +121,46 @@ else
     assert_fail "MiOS Mobile theme extension missing from target extensions folder"
 fi
 
-if python3 -c "import json; s = json.load(open('$SYN_SETTINGS')); assert 'vscode_custom_css.imports' in s and s['editor.fontSize'] == 12 and s.get('workbench.colorTheme') == 'MiOS-Dev'" 2>/dev/null; then
-    assert_pass "Target settings.json updated with MiOS-Dev theme and preserved existing keys"
+if python3 -c "import json; s = json.load(open('$SYN_SETTINGS')); assert 'vscode_custom_css.imports' in s and s['editor.fontSize'] == 12 and s.get('workbench.colorTheme') == 'MiOS-Dev' and s.get('dev.containers.dockerPath') == 'podman' and s.get('dev.containers.dockerComposePath') == 'podman-compose' and 'containers.environment' not in s" 2>/dev/null; then
+    assert_pass "Target settings.json updated with MiOS-Dev theme, dev.containers Podman paths, and preserved existing keys"
 else
-    assert_fail "Target settings.json missing custom css configuration or theme"
+    assert_fail "Target settings.json missing custom css configuration, dev.containers Podman paths, or theme"
 fi
+
+SYN_STALE_SETTINGS="${TMP_DIR}/test-user/.config/Code/User/stale-settings.json"
+echo '{"containers.environment": {"DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock", "CUSTOM_KEY": "keep"}}' > "$SYN_STALE_SETTINGS"
+if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_STALE_SETTINGS" >/dev/null 2>&1 && python3 -c "import json; s = json.load(open('$SYN_STALE_SETTINGS')); assert s.get('containers.environment') == {'CUSTOM_KEY': 'keep'}" 2>/dev/null; then
+    assert_pass "install strips stale DOCKER_HOST socket while preserving custom containers.environment entries"
+else
+    assert_fail "install failed to strip stale DOCKER_HOST or clobbered custom containers.environment entries"
+fi
+
+SYN_EMPTY_CENV="${TMP_DIR}/test-user/.config/Code/User/empty-cenv-settings.json"
+echo '{"containers.environment": {"DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock"}}' > "$SYN_EMPTY_CENV"
+if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_EMPTY_CENV" >/dev/null 2>&1 && python3 -c "import json; s = json.load(open('$SYN_EMPTY_CENV')); assert 'containers.environment' not in s" 2>/dev/null; then
+    assert_pass "install removes containers.environment when only stale DOCKER_HOST was present"
+else
+    assert_fail "install left empty containers.environment behind"
+fi
+
+# Explicit operator endpoints must survive the old-default migration.
+for endpoint in 'ssh://operator@engine/run/podman.sock' 'unix:///run/user/2000/podman/podman.sock'; do
+    SYN_CUSTOM_SETTINGS="${TMP_DIR}/test-user/.config/Code/User/custom-settings.json"
+    python3 - "$SYN_CUSTOM_SETTINGS" "$endpoint" <<'ENDPOINT'
+import json, sys
+with open(sys.argv[1], 'w') as stream:
+    json.dump({'containers.environment': {'DOCKER_HOST': sys.argv[2], 'CUSTOM_KEY': 'keep'}}, stream)
+ENDPOINT
+    if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_CUSTOM_SETTINGS" >/dev/null 2>&1 && python3 - "$SYN_CUSTOM_SETTINGS" "$endpoint" <<'ENDPOINT'
+import json, sys
+assert json.load(open(sys.argv[1]))['containers.environment'] == {'DOCKER_HOST': sys.argv[2], 'CUSTOM_KEY': 'keep'}
+ENDPOINT
+    then
+        assert_pass "install preserves explicit operator endpoint $endpoint"
+    else
+        assert_fail "install changed explicit operator endpoint $endpoint"
+    fi
+done
 
 # Test 6: Synthetic workbench HTML patch and unpatch
 echo "[test-vscode-custom-css] Test 6: Workbench HTML patching and unpatching"

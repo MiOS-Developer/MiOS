@@ -1073,9 +1073,9 @@ pub(crate) fn render_tmux_keys(
             gate: None,
         });
     }
-    let commands: BTreeMap<String, String> = binds
+    let commands: BTreeMap<String, (String, Option<String>)> = binds
         .iter()
-        .map(|b| (b.key.clone(), b.command.clone()))
+        .map(|b| (b.key.clone(), (b.command.clone(), b.gate.clone())))
         .collect();
 
     out += &format!("set -g @mios-managed-pane '{MANAGED_PANE}'\n");
@@ -1301,9 +1301,12 @@ pub(crate) fn render_tmux_keys(
                         args.extend([with_label(item), String::new(), String::new()]);
                         continue;
                     }
-                    ItemTarget::Bound => commands.get(&item.key).cloned().ok_or_else(|| {
-                        gm(format!("menu {}: key {:?} is not bound", menu.id, item.key))
-                    })?,
+                    ItemTarget::Bound => commands
+                        .get(&item.key)
+                        .map(|(c, _)| c.clone())
+                        .ok_or_else(|| {
+                            gm(format!("menu {}: key {:?} is not bound", menu.id, item.key))
+                        })?,
                     ItemTarget::Command(c) => c.clone(),
                     ItemTarget::Menu(id) => {
                         let rows = menu_rows.get(id).ok_or_else(|| {
@@ -1368,20 +1371,26 @@ pub(crate) fn render_tmux_keys(
         let table = menu_table(&menu.id);
         out += &format!("unbind-key -q -a -T {table}\n");
         for item in &menu.items {
-            let command = match &item.target {
+            let (command, gate) = match &item.target {
                 ItemTarget::Separator | ItemTarget::Header => continue,
                 ItemTarget::Bound => commands.get(&item.key).cloned().ok_or_else(|| {
                     gm(format!("menu {}: key {:?} is not bound", menu.id, item.key))
                 })?,
                 ItemTarget::Command(c) if c.is_empty() => continue,
-                ItemTarget::Command(c) => c.clone(),
-                ItemTarget::Menu(id) => opener(id)?,
+                ItemTarget::Command(c) => (c.clone(), None),
+                ItemTarget::Menu(id) => (opener(id)?, None),
             };
+            if let Some(v) = &gate {
+                out += &format!("%if \"#{{>=:#{{version}},{v}}}\"\n");
+            }
             out += &format!(
                 "bind-key -N {} -T {table} {} {command}\n",
                 quote(&item.label),
                 tmux_key(&item.key)
             );
+            if gate.is_some() {
+                out += "%endif\n";
+            }
         }
     }
 
@@ -2059,6 +2068,9 @@ mod tests {
     fn floats_are_version_gated_and_managed_panes_refuse_layout_keys() {
         let conf = render(&ssot()).unwrap();
         assert!(conf.contains("%if \"#{>=:#{version},3.7}\"\nbind-key -N \"New floating pane (keeps the directory)\" '*' if-shell -F '#{||:#{@mios-workspace-head}"));
+        assert!(conf.contains(
+            "%if \"#{>=:#{version},3.7}\"\nbind-key -N \"New floating pane\" -T mios-menu-root"
+        ));
         assert!(
             conf.contains("--float new --client #{q:client_name}"),
             "shared runtime geometry"

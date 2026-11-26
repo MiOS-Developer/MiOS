@@ -2490,7 +2490,7 @@ pub fn tmux_argv(
             // Literal caller values cannot become tmux format code; only these fixed pane witnesses expand.
             let socket = quote(&client.socket.to_string_lossy().replace('#', "##"));
             let name = quote(&client.tty.replace('#', "##"));
-            let command=format!("/usr/bin/mios-gen tmux-os desktop {action} --socket {socket} --client {name} --pane '#{{pane_id}}' --expected-pid '#{{pane_pid}}' --expected-window '#{{window_id}}'");
+            let command=format!("/usr/bin/mios-gen tmux-os --root / desktop {action} --socket {socket} --client {name} --pane '#{{pane_id}}' --expected-pid '#{{pane_pid}}' --expected-window '#{{window_id}}'");
             base(&["run-shell", "-b", "-t", &client.tty, &command])
         }
         ["session-prev"] => base(&["switch-client", "-c", &client.tty, "-p"]),
@@ -7293,6 +7293,15 @@ mod tests {
                 "#{pane_at_left}"
             ]
         );
+        let desktop = tmux_argv(&cfg, &c, "desktop center").unwrap();
+        assert!(desktop
+            .last()
+            .unwrap()
+            .starts_with("/usr/bin/mios-gen tmux-os --root / desktop center "));
+        assert!(desktop
+            .last()
+            .unwrap()
+            .contains("--socket '/run/t/mios-human' --client '/dev/pts/7'"));
         assert_eq!(
             tmux_argv(&cfg, &c, "session-next").unwrap()[3..],
             ["switch-client", "-c", "/dev/pts/7", "-n"]
