@@ -35,11 +35,13 @@ pub fn dnf_state(root: &Path) -> Result<Value> {
 }
 
 fn token(v: &str) -> Result<&str> {
+    // RPM versions use `~` (pre-release) and `^` (snapshot); neither is a
+    // shell or dnf glob character, and arguments never pass through a shell.
     if v.is_empty()
         || v.starts_with('-')
         || !v
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._+:-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._+:-~^".contains(&b))
     {
         return Err("invalid RPM identity token".into());
     }
@@ -158,8 +160,12 @@ pub fn plan(
     if db.is_symlink() || !db.is_file() {
         return Err("snapshot needs standalone SQLite RPM database".into());
     }
-    if db.with_file_name("rpmdb.sqlite-wal").exists() {
-        return Err("snapshot must be SQLite backup, not live WAL copy".into());
+    // Any rpm query leaves an empty WAL beside the database; only a WAL that
+    // still holds frames means the database file alone is incomplete.
+    if let Ok(wal) = fs::symlink_metadata(db.with_file_name("rpmdb.sqlite-wal")) {
+        if !wal.is_file() || wal.len() != 0 {
+            return Err("snapshot must be SQLite backup, not live WAL copy".into());
+        }
     }
     if m::rpm_inventory(&snapshot.join("rootfs"))? != live["packages"] {
         return Err("snapshot RPM query differs from inventory".into());
@@ -209,6 +215,10 @@ pub fn plan(
         "--setopt=localpkg_gpgcheck=true".into(),
         "--setopt=install_weak_deps=false".into(),
         "--setopt=best=true".into(),
+        // A reviewed .repo may not silently drop itself or broken packages.
+        "--setopt=skip_unavailable=false".into(),
+        "--setopt=skip_broken=false".into(),
+        "--setopt=*.skip_if_unavailable=false".into(),
         "--setopt=keepcache=true".into(),
         "--setopt=max_parallel_downloads=1".into(),
     ];
