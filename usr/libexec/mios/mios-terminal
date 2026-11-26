@@ -44,9 +44,15 @@ _mios_desktop_entry() {
     # handoff. Do not copy controller assignments or create an input reader.
     exec "$_miosd" desktop "$@"
 }
+# An SSH client declaring a console TERM (phone apps send "linux") attaches as [theme.tmux].remote_term with
+# COLORTERM=truecolor, so tmux grants it RGB and it draws the MiOS palette instead of 8-colour approximations
+# ([theme.tmux].remote_truecolor_terms). A local console is never changed; any failure keeps the client's own TERM.
+while IFS='=' read -r _k _v; do
+    case "$_k" in TERM|COLORTERM) if [[ "$_v" =~ ^[A-Za-z0-9._+-]+$ ]]; then export "$_k=$_v"; fi ;; esac
+done < <("$_libgen" tmux-client-env --root / 2>/dev/null || true)
 case "${1:-}" in
     --desktop) shift; _mios_desktop_entry "$@"; exit $? ;;
-    -h|--help) printf 'Usage: mios-terminal [--action terminal|ai|agents|system] [--agent NAME ARGS...] [--workspace [NAME ARGS...]] [--session NAME] [--new] [--bare] [--app ID [--console 0|1]] [--launcher] [--desktop]\nInside MiOS-Tmux: --launcher | --menu apps | --app ID | --float shell|lift|reap | --session-cycle next|prev | --new (each with --client NAME) | --reload\nWith no option outside tmux, opens MiOS Desktop when [keybindings.tmux.desktop].enabled; an external SSH terminal first follows the administrator remote-login policy. When desktop mode is disabled, [terminal.sessions].selector retains the legacy chooser. --session attaches NAME; --new starts a Tmux-OS session; --bare starts a bare Tmux-OS session; --app opens a TUI from [[terminal.tuis]]; --launcher enters the bare Tmux-OS session and opens the tmux-os launcher.\nAttach or create the MiOS human tmux session. AI workspaces resize between desktop and portrait layouts.\n'; exit 0 ;;
+    -h|--help) printf 'Usage: mios-terminal [--action terminal|ai|agents|system] [--agent NAME ARGS...] [--workspace [NAME ARGS...]] [--session NAME] [--new] [--bare] [--app ID [--console 0|1]] [--launcher] [--desktop]\nInside MiOS-Tmux: --launcher | --menu apps | --app ID | --float shell|lift|reap | --session-cycle next|prev | --new (each with --client NAME) | --reload\nWith no option outside tmux, [terminal.sessions].selector opens the global session selector; an external SSH terminal first follows the administrator remote-login policy. Only when the selector is disabled can [keybindings.tmux.desktop].enabled open a new desktop. --session attaches NAME; --new starts a Tmux-OS session; --bare starts a bare Tmux-OS session; --app opens a TUI from [[terminal.tuis]]; --launcher enters the bare Tmux-OS session and opens the tmux-os launcher.\nAttach or create the MiOS human tmux session. AI workspaces resize between desktop and portrait layouts.\n'; exit 0 ;;
     --menu|--float|--session-cycle)
         # Bindings run these as `run-shell -b` jobs with an explicit TMUX_PANE; the executor names every target.
         [[ -n "${TMUX:-}" ]] || { printf 'mios-terminal: %s works inside MiOS-Tmux only\n' "$1" >&2; exit 64; }
@@ -91,9 +97,25 @@ case "${1:-}" in
             # SSH has already authenticated the transport user. The native
             # portal separately applies the administrator's real-PAM policy;
             # user-layer flags and shell variables cannot disable that gate.
-            if [[ -z "$_test_dir" && -n "${SSH_CONNECTION:-}" && -n "${SSH_TTY:-}" && -t 0 && -t 1 ]]; then
-                exec "$_miosd" desktop login --root /
+            if [[ -n "$_test_dir" ]]; then
+                _mios_session_program="$_miosd"
+            else
+                _mios_session_program=$(/usr/bin/mios-toml-get terminal.sessions program 2>/dev/null) || _mios_session_program="$_miosd"
+                [[ -n "$_mios_session_program" ]] || _mios_session_program="$_miosd"
             fi
+            [[ "$_mios_session_program" == /* && -x "$_mios_session_program" ]] \
+                || { printf 'mios-terminal: native session program is unavailable\n' >&2; exit 64; }
+            if [[ -z "$_test_dir" && -n "${SSH_CONNECTION:-}" && -n "${SSH_TTY:-}" && -t 0 && -t 1 ]]; then
+                exec "$_mios_session_program" desktop login --root /
+            fi
+            _mios_selector=$(/usr/bin/mios-toml-get terminal.sessions selector) \
+                || { printf 'mios-terminal: session startup policy could not be resolved\n' >&2; exit 64; }
+            case "$_mios_selector" in
+                true)
+                    exec "$_mios_session_program" sessions --root / ;;
+                false) ;;
+                *) printf 'mios-terminal: sessions selector policy must be boolean\n' >&2; exit 64 ;;
+            esac
             _mios_desktop_enabled=$(/usr/bin/mios-toml-get keybindings.tmux.desktop enabled) \
                 || { printf 'mios-terminal: desktop startup policy could not be resolved\n' >&2; exit 64; }
             case "$_mios_desktop_enabled" in
@@ -101,9 +123,6 @@ case "${1:-}" in
                 false) ;;
                 *) printf 'mios-terminal: desktop enabled policy must be boolean\n' >&2; exit 64 ;;
             esac
-            if [[ "$(/usr/bin/mios-toml-get terminal.sessions selector 2>/dev/null)" == true ]]; then
-                exec "$_miosd" sessions --root /
-            fi
         fi ;;
     *) printf 'mios-terminal: unsupported option: %s\n' "$1" >&2; exit 64 ;;
 esac
@@ -196,12 +215,6 @@ if [[ -n "${TMUX:-}" ]]; then
     fi
     exec tmux new-window
 fi
-# An SSH client declaring a console TERM (phone apps send "linux") attaches as [theme.tmux].remote_term with
-# COLORTERM=truecolor, so tmux grants it RGB and it draws the MiOS palette instead of 8-colour approximations
-# ([theme.tmux].remote_truecolor_terms). A local console is never changed; any failure keeps the client's own TERM.
-while IFS='=' read -r _k _v; do
-    case "$_k" in TERM|COLORTERM) if [[ "$_v" =~ ^[A-Za-z0-9._+-]+$ ]]; then export "$_k=$_v"; fi ;; esac
-done < <("$_libgen" tmux-client-env --root / 2>/dev/null || true)
 _mios_runtime="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/mios-terminal"
 if [[ -z "$_test_dir" ]]; then
     /usr/bin/miosd terminal-runtime-check --root / >/dev/null  # guards the SSOT namespace below; $TMUX clients keep theirs
@@ -213,6 +226,7 @@ fi
 cd -- "${MIOS_TERMINAL_DIRECTORY:-${_mios_terminal_config[7]}}"
 (umask 077 && "$_libgen" render-tmux-theme --runtime "$_mios_runtime")
 export MIOS_OMP_THEME="$_mios_runtime/mios.omp.json"
+export MIOS_THEME_PROJECTED=1
 _mios_bootstrap=""
 _mios_created=0
 if ! tmux -L "${_mios_terminal_config[0]}" has-session -t "=${_mios_terminal_config[1]}" 2>/dev/null; then
@@ -236,6 +250,7 @@ if ! tmux -L "${_mios_terminal_config[0]}" has-session -t "=${_mios_terminal_con
 fi
 tmux -L "${_mios_terminal_config[0]}" source-file "$_mios_runtime/tmux.conf"
 tmux -L "${_mios_terminal_config[0]}" set-environment -g MIOS_OMP_THEME "$MIOS_OMP_THEME"
+tmux -L "${_mios_terminal_config[0]}" set-environment -g MIOS_THEME_PROJECTED 1
 tmux -L "${_mios_terminal_config[0]}" set-option -g default-command '/bin/bash --noprofile --rcfile /usr/share/mios/tmux/mios-bashrc'
 if [[ "$_mios_action" == agents ]]; then
     _mios_view=$(_mios_observer_window "${_mios_terminal_config[1]}" -L "${_mios_terminal_config[0]}")

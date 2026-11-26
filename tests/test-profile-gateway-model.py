@@ -119,9 +119,32 @@ def test_negative_control_empty_string_rejection() -> None:
     assert res_broken.returncode != 0, "Negative control failed: missing fallback was not detected"
 
 
+
+def test_obsolete_recursive_exports_are_removed_without_changing_settings() -> None:
+    with open(_PROFILE_SCRIPT, "r", encoding="utf-8") as f:
+        content = f.read()
+    # Exercise the early migration independently of installed helpers/profile files.
+    preamble = content[:content.index("# ============================================================================")]
+    exports = {
+        "MIOS_IDENTITY_ROLE": "operator",
+        "MIOS_ENV_CUSTOM": "explicit value",
+        "MIOS_CUSTOM": "another explicit value",
+        "MIOS_ENV_MIOS_IDENTITY_ROLE": "obsolete",
+        "MIOS_ENV_MIOS_ENV_MIOS_IDENTITY_ROLE": "recursive obsolete",
+    }
+    probe = ('[[ "$MIOS_IDENTITY_ROLE" == operator && "$MIOS_ENV_CUSTOM" == "explicit value" '
+             '&& "$MIOS_CUSTOM" == "another explicit value" '
+             '&& -z "' + chr(36) + '{!MIOS_ENV_MIOS_@}" ]]')
+    good = run_profile_test(exports, probe, script_content=preamble)
+    assert good.returncode == 0, f"Export migration failed: {good.stderr}"
+    bad = run_profile_test(exports, probe, script_content=":")
+    assert bad.returncode != 0, "Negative control failed to detect inherited recursive aliases"
+
+
 def main() -> int:
     print("[test-profile-gateway-model] Running positive controls (model fallback and unset check)...")
     test_positive_control_model_fallback()
+    test_obsolete_recursive_exports_are_removed_without_changing_settings()
     print("[test-profile-gateway-model] Running negative controls...")
     test_negative_control_empty_string_rejection()
     print("[test-profile-gateway-model] PASS: Gateway model profile rules verified.")

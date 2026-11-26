@@ -6,6 +6,87 @@ mod cli {
     use mios_resolver::emit_shell::emit_shell;
 
     #[test]
+    fn repeated_env_projection_keeps_explicit_values_without_recursive_aliases() {
+        // Use the shipped generation policy so removing its env exclusion is
+        // detected, rather than proving a separate test-only policy correct.
+        let vendor: toml::Value =
+            toml::from_str(include_str!("../../../../usr/share/mios/mios.toml")).unwrap();
+        let mut fixture: toml::Value = toml::from_str(
+            "[identity]\nrole = 'operator'\n[env]\nMIOS_CUSTOM = 'literal value'\nMIOS_ENV_CUSTOM = 'explicit env name'\n",
+        )
+        .unwrap();
+        fixture
+            .as_table_mut()
+            .unwrap()
+            .insert("generation".into(), vendor["generation"].clone());
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let config = root.join("vendor.toml");
+
+        for negative_control in [false, true] {
+            let mut doc = fixture.clone();
+            if negative_control {
+                doc["generation"]["walk"]["excluded_sections"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|value| value.as_str() != Some("env"));
+            }
+            std::fs::write(&config, toml::to_string(&doc).unwrap()).unwrap();
+            let mut inherited = std::collections::BTreeMap::<String, String>::new();
+            let mut previous = None;
+            for generation in 0..3 {
+                let output = std::process::Command::new(env!("CARGO_BIN_EXE_mios-resolver"))
+                    .env_clear()
+                    .envs(&inherited)
+                    .env("MIOS_VENDOR_TOML", &config)
+                    .env("MIOS_HOST_TOML", root.join("absent-host"))
+                    .env("MIOS_USER_TOML", root.join("absent-user"))
+                    .env("MIOS_VENDOR_TOML_D", root.join("absent.d"))
+                    .env("MIOS_HOST_TOML_D", root.join("absent.d"))
+                    .env("MIOS_USER_TOML_D", root.join("absent.d"))
+                    .arg("--emit=json")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{:?}", output);
+                let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                inherited = json["exports"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+                    .collect();
+                assert_eq!(inherited["MIOS_IDENTITY_ROLE"], "operator");
+                assert_eq!(inherited["MIOS_CUSTOM"], "literal value");
+                assert_eq!(inherited["MIOS_ENV_CUSTOM"], "explicit env name");
+                let recursive = inherited
+                    .keys()
+                    .any(|key| key.starts_with("MIOS_ENV_MIOS_"));
+                if negative_control {
+                    assert!(
+                        recursive,
+                        "control must reproduce the recursive alias defect"
+                    );
+                    if generation == 1 {
+                        assert!(
+                            inherited.len() > previous.unwrap(),
+                            "control must add aliases for inherited canonical values"
+                        );
+                    }
+                } else {
+                    assert!(
+                        !recursive,
+                        "projection {generation} introduced recursive aliases"
+                    );
+                    if let Some(count) = previous {
+                        assert_eq!(inherited.len(), count, "stable environment must not grow");
+                    }
+                }
+                previous = Some(inherited.len());
+            }
+        }
+    }
+
+    #[test]
     fn rooted_cli_honors_explicit_vendor_selectors() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();

@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use ironrdp_rdpeusb::io::UsbRetractReason;
 use ironrdp_server::{
-    DeviceAnnounce, DeviceFactory, DeviceText, RdpUsbDeviceAnnounceInfo, UsbDeviceHandle, UsbRedirDevice,
+    DeviceFactory, DeviceText, RdpUsbDeviceAnnounceInfo, UsbDeviceAnnounce, UsbDeviceHandle, UsbRedirDevice,
     UsbRequestCompletion,
 };
 use ironrdp_usb::control::{RequestType, SetupPacket};
@@ -36,7 +36,7 @@ use ironrdp_usb::transfer::{
     DataTransferRequest, IsoCompletion, IsochronousPacketCompletion, IsochronousTransferRequest, TransferCompletion,
     UsbError, UsbResult,
 };
-use ironrdp_usb::{InterfaceSelection, TransferType};
+use ironrdp_usb::{InterfaceSelection, TransferType, UsbSpeed};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
@@ -117,7 +117,7 @@ fn after<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// `USB\VID_1234&PID_ABCD&REV_0210` hardware IDs; `USB\Class_08&...` / `USB\DevClass_00` compat IDs.
-pub fn identity_from_announce(a: &DeviceAnnounce) -> Identity {
+pub fn identity_from_announce(a: &UsbDeviceAnnounce) -> Identity {
     identity_from_ids(&a.hw_ids, &a.compat_ids)
 }
 
@@ -273,6 +273,18 @@ pub fn probe_vhci(sys: &Path) -> VhciProbe {
         reason: if free.is_empty() { "no_free_high_speed_vhci_port".into() } else { "ok".into() },
         free_hs_ports: free,
         used_ports: used,
+    }
+}
+
+/// Map semantic upstream USB speed to the RDPEUSB v1 speed code.
+pub fn rdpeusb_speed(speed: UsbSpeed) -> u32 {
+    match speed {
+        UsbSpeed::Full => 0,
+        UsbSpeed::High => 1,
+        UsbSpeed::Low => 2,
+        UsbSpeed::Super => 3,
+        UsbSpeed::SuperPlus => 4,
+        _ => u32::MAX,
     }
 }
 
@@ -1166,7 +1178,7 @@ impl UsbRedirDevice for Device {
     fn device_added(&mut self, info: RdpUsbDeviceAnnounceInfo) {
         let RdpUsbDeviceAnnounceInfo { announce, usb_handle } = info;
         let id = identity_from_announce(&announce);
-        let speed = announce.usb_device_caps.device_speed.to_u32();
+        let speed = rdpeusb_speed(announce.speed);
         {
             let mut a = self.shared.stats.usb_announced.lock().expect("usb announced");
             *a = if a.0 == self.serial { (a.0, a.1 + 1) } else { (self.serial, 1) };
@@ -1555,7 +1567,7 @@ mod tests {
         DeviceInfo, UsbClassCodes, UsbConfigInfo, UsbConnectionSpeed, UsbDeviceDescriptorInfo, UsbDeviceLocation, UsbInterfaceInfo,
         add_device_from_info,
     };
-    use ironrdp_rdpeusb::io::{IoControlCompletionResult, RequestId, TransferInCompletionResult, TransferOutCompletionResult};
+    use ironrdp_rdpeusb::io::{DeviceAnnounce, IoControlCompletionResult, RequestId, TransferInCompletionResult, TransferOutCompletionResult};
     use ironrdp_rdpeusb::pdu::caps::{Capability, RimExchangeCapabilityResponse};
     use ironrdp_rdpeusb::pdu::header::InterfaceId;
     use ironrdp_rdpeusb::pdu::notify::{ChannelCreated, Direction as NotifyDirection};
@@ -1597,9 +1609,10 @@ mod tests {
 
     impl UrbdrcDeviceServerBackend for Decide {
         fn add_device(&mut self, device: DeviceAnnounce) -> ironrdp_pdu::PduResult<()> {
-            let id = identity_from_announce(&device);
+            let announce = UsbDeviceAnnounce::from(device);
+            let id = identity_from_announce(&announce);
             let verdict = self.policy.check(&id);
-            let _ = self.verdicts.send((id, device.usb_device_caps.device_speed.to_u32(), verdict));
+            let _ = self.verdicts.send((id, rdpeusb_speed(announce.speed), verdict));
             Ok(())
         }
         fn device_text(&mut self, _t: DeviceText) {}
