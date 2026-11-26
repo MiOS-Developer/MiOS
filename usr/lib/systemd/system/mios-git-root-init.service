@@ -1,21 +1,15 @@
-# AI-hint: Systemd unit that executes /usr/libexec/mios/git-root-init.sh to initialize the root filesystem as a git working tree from a local Forgejo repository during first boot if /.git is missing.
+# AI-hint: Activate the verified local image Git seed and preserve root worktrees while wiring the configured local Forge remote.
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
-Description='MiOS' first-boot: init / as a git working tree of localhost:3000/<user>/mios.git
+Description=MiOS root source: activate verified image Git seed and local Forge remote
 Documentation=https://github.com/mios-dev/mios
-# Runs AFTER the operator's Forgejo admin user and the empty mios.git
-# repo are in place (mios-forge-firstboot.service drops the admin
-# password file and bootstraps the user). The script itself is
-# idempotent (/.git presence is the sentinel) and short-circuits if
-# Forgejo or the repo aren't reachable yet -- so re-running on every
-# boot is harmless.
+# The image provides the exact release objects locally. Existing worktrees,
+# history and remotes are preserved; an idempotent check adds the configured
+# Forge remote after firstboot has provisioned its repository.
 After=mios-forge.service mios-forge-firstboot.service network-online.target
 Wants=mios-forge.service network-online.target
-ConditionPathExists=!/.git
 ConditionPathExists=/usr/libexec/mios/git-root-init.sh
-# Skip on container-style hosts where the deployed root is itself a
-# nested mount (podman containers, build sandboxes); a real MiOS host
-# (bare-metal, Hyper-V, QEMU, WSL) gets the / it expects.
+# The helper validates image seed provenance and target topology before writing.
 
 [Service]
 Type=oneshot

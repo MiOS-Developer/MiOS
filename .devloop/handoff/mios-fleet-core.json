@@ -33,8 +33,7 @@
     "Canonical Sunshine wrapper and full image still need fresh build verification",
     "NVIDIA CDI requires hardware projection; generic default supports DRM without requesting absent NVIDIA devices",
     "B550 LUKS enrollment awaits local operator; no secret console capture",
-    "PS5 has custom kernel and known-problem Realtek USB2 BOT storage; preserve kernel and assess deployment constraint",
-    "Installed unit generator reports161 undeclared versus159 ceiling; run fresh canonical projection gate after consolidation rather than raise ceiling"
+    "PS5 has custom kernel and known-problem Realtek USB2 BOT storage; preserve kernel and assess deployment constraint"
   ],
   "primary_references": [
     "https://github.com/linux-application-whitelisting/fapolicyd/blob/main/doc/fapolicyd.rules.5",
@@ -78,14 +77,28 @@
       "live_install": "pending release"
     },
     "unit_projection": {
-      "fresh_source_tool": "mios-unit-gen from470f2b6f",
-      "result": "pass",
-      "declared": 105,
-      "faithful": 55,
-      "registered_legacy_drift": 50,
-      "undeclared": 159,
-      "ceiling": 159,
-      "note": "Promoted existing WSL early and Flatpak export units into SSOT; removed obsolete agent-pipe drift registration. Existing legacy debt remains explicitly tracked."
+      "system_units": 264,
+      "user_units": 34,
+      "faithful": 298,
+      "drift": 0,
+      "undeclared": 0,
+      "missing": 0,
+      "imported_system": 209,
+      "imported_user": 19,
+      "retired_drift": 50,
+      "ceilings": 0,
+      "stack_1_registry_port": 5000,
+      "stack_1_rpc_port": 18550,
+      "functional_corrections": [
+        "RPC shader cache writable under strict protection",
+        "finetune cache declared using CacheDirectory",
+        "registry listener and mapped port derive from the same SSOT value",
+        "local image Git seed activation and preserved Forge remote wiring"
+      ],
+      "pending": [
+        "full image build",
+        "live fleet installation and runtime checks"
+      ]
     }
   },
   "followup_changes": [
