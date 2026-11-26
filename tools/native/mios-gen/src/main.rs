@@ -1113,6 +1113,87 @@ fn resolve_root(cli_root: Option<PathBuf>) -> PathBuf {
     PathBuf::from(".")
 }
 
+// Runtime callbacks can start in any pane directory. Keep explicit build/test roots,
+// prefer an actual checkout, and otherwise resolve the installed SSOT at /.
+fn tmux_os_root(
+    cli_root: Option<PathBuf>,
+    drift_root: Option<&str>,
+    env_root: Option<&str>,
+    cwd: &Path,
+    installed: &Path,
+) -> PathBuf {
+    if let Some(root) = cli_root {
+        return root;
+    }
+    for root in [drift_root, env_root].into_iter().flatten() {
+        if !root.trim().is_empty() {
+            return PathBuf::from(root.trim());
+        }
+    }
+    if cwd.join("usr/share/mios/mios.toml").is_file() {
+        cwd.to_owned()
+    } else if installed.join("usr/share/mios/mios.toml").is_file() {
+        installed.to_owned()
+    } else {
+        cwd.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tmux_root_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_roots_win_without_requiring_an_existing_ssot() {
+        let absent = Path::new("/absent-fixture");
+        assert_eq!(
+            tmux_os_root(
+                Some("cli".into()),
+                Some("drift"),
+                Some("env"),
+                absent,
+                absent
+            ),
+            PathBuf::from("cli")
+        );
+        assert_eq!(
+            tmux_os_root(None, Some(" drift "), Some("env"), absent, absent),
+            PathBuf::from("drift")
+        );
+        assert_eq!(
+            tmux_os_root(None, Some("  "), Some(" env "), absent, absent),
+            PathBuf::from("env")
+        );
+    }
+
+    #[test]
+    fn installed_runtime_is_used_outside_a_checkout_and_checkout_wins() {
+        let fixture = tempfile::tempdir().unwrap();
+        let cwd = fixture.path().join("pane");
+        let installed = fixture.path().join("installed");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(installed.join("usr/share/mios")).unwrap();
+        std::fs::write(installed.join("usr/share/mios/mios.toml"), "").unwrap();
+        assert_eq!(
+            tmux_os_root(None, None, Some(""), &cwd, &installed),
+            installed
+        );
+        std::fs::create_dir_all(cwd.join("usr/share/mios")).unwrap();
+        std::fs::write(cwd.join("usr/share/mios/mios.toml"), "").unwrap();
+        assert_eq!(tmux_os_root(None, None, None, &cwd, &installed), cwd);
+    }
+
+    #[test]
+    fn no_ssot_keeps_cwd_for_the_existing_missing_config_error() {
+        let fixture = tempfile::tempdir().unwrap();
+        let missing = fixture.path().join("missing");
+        assert_eq!(
+            tmux_os_root(None, Some(" "), None, fixture.path(), &missing),
+            fixture.path()
+        );
+    }
+}
+
 fn run_cosign_policy(root: &Path, check_mode: bool) -> Result<(), (String, i32)> {
     let vendor = mios_resolver::layers::resolve_tier_dirs(Some(root)).0;
     if !vendor.is_file() {
@@ -1781,7 +1862,13 @@ fn main() -> ExitCode {
             };
         }
         Commands::TmuxOs { root, args } => {
-            let root = resolve_root(root);
+            let root = tmux_os_root(
+                root,
+                env::var("MIOS_DRIFT_ROOT").ok().as_deref(),
+                env::var("MIOS_ROOT").ok().as_deref(),
+                Path::new("."),
+                Path::new("/"),
+            );
             return match tmux_os::run(&root, &args) {
                 Ok(code) => ExitCode::from(code),
                 Err(error) => {

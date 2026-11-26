@@ -1,8 +1,7 @@
 {
   "containers.containerCommand": "podman",
-  "containers.environment": {
-    "DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock"
-  },
+  "dev.containers.dockerPath": "podman",
+  "dev.containers.dockerComposePath": "podman-compose",
   "workbench.colorTheme": "MiOS-Dev",
   "workbench.experimental.modernUI": true,
   "window.density.layout": "compact",
