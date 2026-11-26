@@ -942,10 +942,12 @@ fn deployment_fetch_never_runs_repository_maintenance() {
     ] {
         command(&["git", "-C", root, "config", k, v]);
     }
+    // `git repack` skips unreachable objects, so write one pack per object.
     for i in 0..3 {
+        use std::io::Write as _;
         let object = f.base.join(format!("loose-{i}"));
         fs::write(&object, format!("loose object {i}\n")).unwrap();
-        command(&[
+        let oid = command(&[
             "git",
             "-C",
             root,
@@ -953,7 +955,18 @@ fn deployment_fetch_never_runs_repository_maintenance() {
             "-w",
             object.to_str().unwrap(),
         ]);
-        command(&["git", "-C", root, "repack", "-q"]);
+        let mut pack = Command::new("git")
+            .args(["-C", root, "pack-objects", "-q", ".git/objects/pack/pack"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        pack.stdin
+            .take()
+            .unwrap()
+            .write_all(oid.as_bytes())
+            .unwrap();
+        assert!(pack.wait().unwrap().success());
     }
     let packs = |root: &str| -> u64 {
         command(&["git", "-C", root, "count-objects", "-v"])
