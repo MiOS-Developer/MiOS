@@ -43,11 +43,11 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Note |
 |---|---:|---|
 | Runs on | MiOS-DEV VM / WSL | Bare metal is **untried**; blade/mesh/vfio behaviour is design, not observation. |
-| Tracked files | 4,416 | The reading surface. |
+| Tracked files | 4,418 | The reading surface. |
 | Tracked size | 700 MB | Two vendored assets are most of it. |
-| Shell / Python / PowerShell / Rust | 71k / 369k / 41k / 338k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
+| Shell / Python / PowerShell / Rust | 71k / 369k / 41k / 339k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
 | Drift checks | 246 | Falsifiability audited per check, not assumed. |
-| Units reproducing from SSOT | 299 faithful of 299 | 0 registered as drifting: the largest hole in part 1 of the thesis. |
+| Units reproducing from SSOT | 301 faithful of 301 | 0 registered as drifting: the largest hole in part 1 of the thesis. |
 <!-- ROADMAP_METRICS_END -->
 
 ### The four open campaigns

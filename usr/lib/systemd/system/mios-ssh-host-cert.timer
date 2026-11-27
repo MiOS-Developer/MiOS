@@ -1,0 +1,11 @@
+# AI-hint: Systemd timer that renews the node's SSH host certificate before [ssh.host_ca].renew_before_s.
+# AI-related: /usr/lib/systemd/system/mios-ssh-host-cert.timer, /usr/lib/systemd/system/mios-ssh-host-cert.service, /usr/share/mios/mios.toml
+[Unit]
+Description='MiOS' SSH host certificate renewal schedule
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=12h
+
+[Install]
+WantedBy=timers.target

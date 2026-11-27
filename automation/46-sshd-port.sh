@@ -38,6 +38,17 @@ printf '%s\n' "$_login" > "${_principals}/${_login}"
 chmod 0644 /usr/lib/ssh/sshd_config.d/20-mios-user-ca.conf "${_principals}/${_login}"
 mios_ok "sshd trusts the [ssh.ca] user CA for ${_login} only"
 
+install -d -m 0755 /etc/ssh/ssh_config.d
+_host_cert="${MIOS_SSH_HOST_CA_HOST_CERT_FILE:-/etc/ssh/ssh_host_ed25519_key-cert.pub}"
+_host_cert_dropin="${MIOS_SSH_HOST_CA_SSHD_DROPIN:-/etc/ssh/sshd_config.d/25-mios-host-cert.conf}"
+if [[ -s "$_host_cert" ]]; then
+    printf 'HostCertificate %s\n' "$_host_cert" > "$_host_cert_dropin"
+    chmod 0644 "$_host_cert_dropin"
+    mios_ok "sshd presents host certificate ${_host_cert}"
+else
+    rm -f "$_host_cert_dropin"
+fi
+
 if command -v sshd >/dev/null 2>&1; then
     sshd -t 2>/dev/null \
         && mios_ok "Sshd config valid; admin sshd will bind ${MIOS_PORTS_SSH}" \

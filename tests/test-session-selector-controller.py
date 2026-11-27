@@ -229,6 +229,7 @@ def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
         copy_executable(miosd, root, '/bin/miosd')
         copy_executable(shutil.which('sh'), root, '/bin/sh')
         shutil.copy2(ROOT / 'usr/share/mios/mios.toml', root / 'usr/share/mios/mios.toml')
+        shutil.copy2(ROOT / 'usr/share/mios/referenced_names.txt', root / 'usr/share/mios/referenced_names.txt')
         (root / 'etc/passwd').write_text(f'fixture:x:{uid}:{gid}:fixture:/fixture:/bin/sh\n')
         argv = fixture / 'argv'
         fake = root / TERMINAL.lstrip('/')

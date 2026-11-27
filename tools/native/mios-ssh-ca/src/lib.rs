@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 /// The one route this signer serves.
 pub const ROUTE: &str = "/v1/ssh/certificates";
+pub const HOST_ROUTE: &str = "/v1/ssh/host-certificates";
 
 /// The SSOT values the signer runs on. Every field comes from the vendor and
 /// host tiers ([ssh.ca], [ssh].user, [ports].ssh_ca); nothing is compiled in.
@@ -33,6 +34,23 @@ pub struct Config {
     /// Client side: the Blades' sshd port ([ports].ssh) and [ssh].host pattern.
     pub ssh_port: u16,
     pub ssh_host: String,
+    pub host_ca: HostCaConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct HostCaConfig {
+    pub enabled: bool,
+    pub signer: String,
+    pub public_key: String,
+    pub key_file: PathBuf,
+    pub host_key_file: PathBuf,
+    pub host_cert_file: PathBuf,
+    pub sshd_dropin: PathBuf,
+    pub hostname_glob: String,
+    pub trusted_tags: Vec<String>,
+    pub validity_s: u64,
+    pub renew_before_s: u64,
+    pub limits: Limits,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -127,6 +145,63 @@ pub fn config_from(doc: &toml::Value, env_port: Option<String>) -> Result<Config
         renew_before_s: req_pos(doc, ca, "renew_before_s")?,
         ssh_port,
         ssh_host,
+        host_ca: host_ca_from(doc)?,
+    })
+}
+
+fn host_ca_from(doc: &toml::Value) -> Result<HostCaConfig, String> {
+    let hca = "ssh.host_ca";
+    let enabled = req(doc, hca, "enabled")?
+        .as_bool()
+        .ok_or("[ssh.host_ca].enabled must be a boolean")?;
+    let trusted_tags = req(doc, hca, "trusted_tags")?
+        .as_array()
+        .ok_or("[ssh.host_ca].trusted_tags must be an array")?
+        .iter()
+        .map(|t| {
+            t.as_str()
+                .filter(|s| s.starts_with("tag:") && s.len() > 4)
+                .map(str::to_string)
+                .ok_or("[ssh.host_ca].trusted_tags entries must be \"tag:<name>\" strings")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let abs_path = |key: &str| -> Result<PathBuf, String> {
+        let p = PathBuf::from(req_str(doc, hca, key)?);
+        if !p.is_absolute() {
+            return Err(format!("[{hca}].{key} must be an absolute path"));
+        }
+        Ok(p)
+    };
+    let key_file = abs_path("key_file")?;
+    let host_key_file = abs_path("host_key_file")?;
+    let host_cert_file = abs_path("host_cert_file")?;
+    let sshd_dropin = abs_path("sshd_dropin")?;
+    let public_key = req_str(doc, hca, "public_key")?.trim().to_string();
+    if !public_key.is_empty() {
+        check_key_line(&public_key)
+            .map_err(|e| format!("[ssh.host_ca].public_key: {}", e.message))?;
+    }
+    let hostname_glob = req_str(doc, hca, "hostname_glob")?;
+    if hostname_glob.is_empty() {
+        return Err("[ssh.host_ca].hostname_glob is empty".into());
+    }
+    Ok(HostCaConfig {
+        enabled,
+        signer: req_str(doc, hca, "signer")?,
+        public_key,
+        key_file,
+        host_key_file,
+        host_cert_file,
+        sshd_dropin,
+        hostname_glob,
+        trusted_tags,
+        validity_s: req_pos(doc, hca, "validity_s")?,
+        renew_before_s: req_pos(doc, hca, "renew_before_s")?,
+        limits: Limits {
+            max_header_bytes: req_pos(doc, hca, "max_header_bytes")? as usize,
+            max_body_bytes: req_pos(doc, hca, "max_body_bytes")? as usize,
+            read_timeout: Duration::from_secs(req_pos(doc, hca, "read_timeout_s")?),
+        },
     })
 }
 
@@ -202,6 +277,8 @@ pub fn valid_label(label: &str) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Peer {
     pub name: String,
+    pub fqdn: String,
+    pub ips: Vec<String>,
     pub user_id: i64,
     pub tags: Vec<String>,
     pub shared: bool,
@@ -209,7 +286,22 @@ pub struct Peer {
 
 pub fn parse_whois(doc: &Value) -> Result<Peer, String> {
     let node = doc.get("Node").ok_or("whois has no Node")?;
-    let name = first_label(node.get("Name").and_then(Value::as_str).unwrap_or(""));
+    let raw_name = node.get("Name").and_then(Value::as_str).unwrap_or("");
+    let name = first_label(raw_name);
+    let fqdn = raw_name.trim().trim_end_matches('.').to_ascii_lowercase();
+    let ips = node
+        .get("Addresses")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|cidr| cidr.split('/').next())
+                .map(str::trim)
+                .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let user_id = node
         .get("User")
         .and_then(Value::as_i64)
@@ -227,10 +319,37 @@ pub fn parse_whois(doc: &Value) -> Result<Peer, String> {
     let shared = node.get("Sharer").and_then(Value::as_i64).unwrap_or(0) != 0;
     Ok(Peer {
         name,
+        fqdn,
+        ips,
         user_id,
         tags,
         shared,
     })
+}
+
+/// Derive SSH host-certificate principals strictly from server-side tailscale whois data.
+pub fn host_principals(peer: &Peer) -> Result<Vec<String>, Refusal> {
+    if !valid_label(&peer.name) {
+        return Err(Refusal::InvalidNodeName);
+    }
+    let mut out = vec![peer.name.clone()];
+    if !peer.fqdn.is_empty()
+        && peer.fqdn != peer.name
+        && peer.fqdn.len() <= 253
+        && peer
+            .fqdn
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+        && !out.contains(&peer.fqdn)
+    {
+        out.push(peer.fqdn.clone());
+    }
+    for ip in &peer.ips {
+        if ip.parse::<std::net::IpAddr>().is_ok() && !out.contains(ip) {
+            out.push(ip.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// This node's (MagicDNS first label, tailnet user id) from `tailscale status --json`.
@@ -553,7 +672,11 @@ pub fn check_key_line(line: &str) -> Result<(), ApiError> {
 /// Reserve the next certificate serial: read, increment and durably write it
 /// back BEFORE signing, so a crash can skip a serial but never reuse one.
 pub fn next_serial(state_dir: &Path) -> Result<u64, String> {
-    let path = state_dir.join("serial");
+    next_serial_file(state_dir, "serial")
+}
+
+pub fn next_serial_file(state_dir: &Path, filename: &str) -> Result<u64, String> {
+    let path = state_dir.join(filename);
     let last = match std::fs::read_to_string(&path) {
         Ok(text) => text.trim().parse::<u64>().map_err(|_| {
             format!(
@@ -565,7 +688,7 @@ pub fn next_serial(state_dir: &Path) -> Result<u64, String> {
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let next = last.checked_add(1).ok_or("serial space exhausted")?;
-    let tmp = state_dir.join("serial.tmp");
+    let tmp = state_dir.join(format!("{filename}.tmp"));
     {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         writeln!(f, "{next}").map_err(|e| e.to_string())?;
@@ -649,6 +772,7 @@ impl Tailscale {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CertInfo {
     pub user_cert: bool,
+    pub host_cert: bool,
     pub public_key_fp: String,
     pub signing_ca_fp: String,
     pub key_id: String,
@@ -729,6 +853,7 @@ pub fn parse_cert_listing(text: &str) -> Result<CertInfo, String> {
     };
     Ok(CertInfo {
         user_cert: kind.ends_with(" user certificate"),
+        host_cert: kind.ends_with(" host certificate"),
         public_key_fp: fingerprint_token(&public)
             .ok_or_else(|| missing("public key fingerprint"))?,
         signing_ca_fp: fingerprint_token(&ca).ok_or_else(|| missing("CA fingerprint"))?,
@@ -775,6 +900,32 @@ pub fn check_issued(
     Ok(())
 }
 
+pub fn check_host_cert(
+    info: &CertInfo,
+    own_fp: &str,
+    ca_fp: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    if !info.host_cert {
+        return Err("the signer did not return a host certificate".into());
+    }
+    if info.public_key_fp != own_fp {
+        return Err("the host certificate is for a different public key".into());
+    }
+    if info.principals.is_empty() {
+        return Err("the host certificate carries no principals".into());
+    }
+    if let Some(ca) = ca_fp {
+        if info.signing_ca_fp != ca {
+            return Err("the host certificate is not signed by [ssh.host_ca].public_key".into());
+        }
+    }
+    if info.valid_to <= now {
+        return Err("the host certificate is already expired".into());
+    }
+    Ok(())
+}
+
 /// Renew when there is no usable certificate or less than `renew_before_s` remains.
 pub fn needs_renewal(valid_to: Option<i64>, now: i64, renew_before_s: u64) -> bool {
     match valid_to {
@@ -784,11 +935,15 @@ pub fn needs_renewal(valid_to: Option<i64>, now: i64, renew_before_s: u64) -> bo
 }
 
 /// The request line and headers for one POST; `host` is the signer's name.
-pub fn render_request(host: &str, body: &str) -> String {
+pub fn render_route_request(route: &str, host: &str, body: &str) -> String {
     format!(
-        "POST {ROUTE} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {route} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+pub fn render_request(host: &str, body: &str) -> String {
+    render_route_request(ROUTE, host, body)
 }
 
 /// (status, JSON body) of a response no larger than `max` bytes.
@@ -932,6 +1087,8 @@ mod tests {
     fn peer(name: &str, user: i64, tags: &[&str]) -> Peer {
         Peer {
             name: name.into(),
+            fqdn: String::new(),
+            ips: Vec::new(),
             user_id: user,
             tags: tags.iter().map(|t| t.to_string()).collect(),
             shared: false,
@@ -1027,10 +1184,20 @@ mod tests {
 
     #[test]
     fn whois_and_status_parse() {
-        let w = json!({"Node": {"Name": "Mios-Cloud-1.tail1.ts.net.", "User": 42, "Tags": ["tag:mios"]}});
+        let w = json!({"Node": {"Name": "Mios-Cloud-1.tail1.ts.net.", "Addresses": ["100.71.193.10/32"], "User": 42, "Tags": ["tag:mios"]}});
+        let parsed = parse_whois(&w).unwrap();
+        assert_eq!(parsed.name, "mios-cloud-1");
+        assert_eq!(parsed.fqdn, "mios-cloud-1.tail1.ts.net");
+        assert_eq!(parsed.ips, vec!["100.71.193.10".to_string()]);
+        assert_eq!(parsed.user_id, 42);
+        assert_eq!(parsed.tags, vec!["tag:mios".to_string()]);
         assert_eq!(
-            parse_whois(&w).unwrap(),
-            peer("mios-cloud-1", 42, &["tag:mios"])
+            host_principals(&parsed).unwrap(),
+            vec![
+                "mios-cloud-1".to_string(),
+                "mios-cloud-1.tail1.ts.net".to_string(),
+                "100.71.193.10".to_string()
+            ]
         );
         let shared = json!({"Node": {"Name": "mios-cloud-1.x.", "User": 42, "Sharer": 5}});
         assert!(parse_whois(&shared).unwrap().shared);
@@ -1199,6 +1366,23 @@ mod tests {
             validity_s = 28800
             hostname_glob = "mios-cloud*"
             trusted_tags = ["tag:mios"]
+            max_header_bytes = 8192
+            max_body_bytes = 16384
+            read_timeout_s = 10
+            [ssh.host_ca]
+            enabled = false
+            signer = "mios"
+            public_key = ""
+            key_file = "/var/lib/mios/ssh-ca/mios-host-ca"
+            host_key_file = "/etc/ssh/ssh_host_ed25519_key.pub"
+            host_cert_file = "/etc/ssh/ssh_host_ed25519_key-cert.pub"
+            sshd_dropin = "/etc/ssh/sshd_config.d/25-mios-host-cert.conf"
+            known_hosts_file = "/etc/ssh/ssh_known_hosts"
+            ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
+            hostname_glob = "*"
+            trusted_tags = ["tag:mios"]
+            validity_s = 604800
+            renew_before_s = 86400
             max_header_bytes = 8192
             max_body_bytes = 16384
             read_timeout_s = 10

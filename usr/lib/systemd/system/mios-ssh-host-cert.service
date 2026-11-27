@@ -1,0 +1,33 @@
+# AI-hint: Requests and installs the node's SSH host certificate (/etc/ssh/ssh_host_ed25519_key-cert.pub + /etc/ssh/sshd_config.d/25-mios-host-cert.conf) from [ssh.host_ca].signer over tailscale nc when [ssh.host_ca].enabled is true; exits 0 when disabled.
+# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-ssh-host-cert.timer, mios-ssh-ca.service, tailscaled.service
+[Unit]
+Description='MiOS' SSH host certificate enrollment and renewal
+Documentation=file:///usr/libexec/mios/mios-ssh-ca
+After=tailscaled.service
+After=network-online.target
+After=sshd.service
+Wants=network-online.target
+ConditionPathExists=/usr/bin/tailscale
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-ssh-ca host-cert --quiet --reload-sshd
+MemoryMax=64M
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+ReadWritePaths=/etc/ssh
+
+[Install]
+WantedBy=multi-user.target

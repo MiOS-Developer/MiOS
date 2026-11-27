@@ -70,6 +70,10 @@ struct Config {
     root: PathBuf,
     menu: MenuConfig,
     discovery_timeout_ms: u64,
+    known_hosts_file: Option<String>,
+    host_ca_enabled: bool,
+    node_port: u16,
+    require_node_probe: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -91,6 +95,8 @@ struct PeerConfig {
     ssh_port: Option<u16>,
     #[serde(default)]
     inventory_program: Option<String>,
+    #[serde(default)]
+    host_key_alias: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -376,6 +382,11 @@ fn config(root: &Path) -> Result<Config, String> {
             || peer.inventory_program.as_ref().is_some_and(|program| {
                 !Path::new(program).is_absolute() || program.chars().any(char::is_control)
             })
+            || peer.host_key_alias.as_ref().is_some_and(|alias| {
+                alias.is_empty()
+                    || alias.starts_with('-')
+                    || alias.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            })
         {
             return Err("terminal.sessions.peers needs unique node names, valid identities and absolute inventory programs".into());
         }
@@ -425,6 +436,41 @@ fn config(root: &Path) -> Result<Config, String> {
         hidden: mios_unit_gen::tmux_os::hidden_session_prefixes(&v)?,
         apps,
         console,
+        known_hosts_file: {
+            let kh = v
+                .get("terminal")
+                .and_then(|t| t.get("sessions"))
+                .and_then(|s| s.get("known_hosts_file"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if let Some(ref p) = kh {
+                if !Path::new(p).is_absolute() || p.chars().any(char::is_control) {
+                    return Err("terminal.sessions.known_hosts_file must be an absolute path".into());
+                }
+            }
+            kh
+        },
+        host_ca_enabled: v
+            .get("ssh")
+            .and_then(|s| s.get("host_ca"))
+            .and_then(|h| h.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        node_port: v
+            .get("ports")
+            .and_then(|p| p.get("node"))
+            .and_then(Value::as_integer)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p > 0)
+            .unwrap_or(8650),
+        require_node_probe: v
+            .get("terminal")
+            .and_then(|t| t.get("sessions"))
+            .and_then(|s| s.get("require_node_probe"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     })
 }
 
@@ -587,8 +633,23 @@ fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
             "IdentitiesOnly=yes".into(),
         ]);
     }
+    if let Some(path) = c.known_hosts_file.as_deref().filter(|p| !p.is_empty()) {
+        args.extend(["-o".into(), format!("GlobalKnownHostsFile={path}")]);
+    }
     if let Some(path) = peer.and_then(|p| p.known_hosts_file.as_deref()) {
         args.extend(["-o".into(), format!("UserKnownHostsFile={path}")]);
+    }
+    if let Some(alias) = peer.and_then(|p| p.host_key_alias.as_deref()) {
+        args.extend(["-o".into(), format!("HostKeyAlias={alias}")]);
+    } else if peer.is_none()
+        && c.host_ca_enabled
+        && !name.is_empty()
+        && !name.starts_with('-')
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        args.extend(["-o".into(), format!("HostKeyAlias={name}")]);
     }
     args.extend([
         "-o".into(),
@@ -940,28 +1001,122 @@ fn peer_name(dns_name: &str, host_name: &str) -> String {
         .to_owned()
 }
 
-/// Tailnet MiOS nodes, every query concurrent and finished (or killed) by `deadline`.
-fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
-    let status = run_bounded(
-        Command::new("tailscale").args(["status", "--json"]),
-        deadline.min(Instant::now() + TAILSCALE_DEADLINE),
-    );
-    let peers: Vec<serde_json::Value> = status
+const MIOS_NODE_MAGIC: u16 = 0x4D49;
+const MIOS_NODE_VERSION: u8 = 0x01;
+const MIOS_NODE_HEADER_SIZE: usize = 16;
+const MIOS_NODE_STATE_SYNC: u8 = 0x05;
+const MIOS_NODE_STATE_ACK: u8 = 0x06;
+const MIOS_NODE_EMPTY_SYNC: &[u8] = br#"{"vector_clock":{"clocks":{}},"mutations":[]}"#;
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+fn encode_state_sync_probe() -> Vec<u8> {
+    let payload = MIOS_NODE_EMPTY_SYNC;
+    let mut buf = vec![0u8; MIOS_NODE_HEADER_SIZE + payload.len()];
+    buf[0..2].copy_from_slice(&MIOS_NODE_MAGIC.to_be_bytes());
+    buf[2] = MIOS_NODE_VERSION;
+    buf[3] = MIOS_NODE_STATE_SYNC;
+    buf[4..8].copy_from_slice(&0u32.to_be_bytes());
+    buf[8..12].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    buf[12..16].copy_from_slice(&crc32_ieee(payload).to_be_bytes());
+    buf[MIOS_NODE_HEADER_SIZE..].copy_from_slice(payload);
+    buf
+}
+
+fn decode_state_ack_probe(buf: &[u8]) -> bool {
+    if buf.len() < MIOS_NODE_HEADER_SIZE {
+        return false;
+    }
+    if u16::from_be_bytes([buf[0], buf[1]]) != MIOS_NODE_MAGIC
+        || buf[2] != MIOS_NODE_VERSION
+        || buf[3] != MIOS_NODE_STATE_ACK
+    {
+        return false;
+    }
+    let payload_len = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
+    if buf.len() < MIOS_NODE_HEADER_SIZE.saturating_add(payload_len) {
+        return false;
+    }
+    let checksum = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]);
+    let payload = &buf[MIOS_NODE_HEADER_SIZE..MIOS_NODE_HEADER_SIZE + payload_len];
+    if crc32_ieee(payload) != checksum {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(payload)
         .ok()
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .is_some_and(|doc| {
+            doc.get("node_id").and_then(|v| v.as_u64()).is_some()
+                && doc.get("applied_count").and_then(|v| v.as_u64()).is_some()
+        })
+}
+
+fn probe_mios_node_udp(address: &str, port: u16, deadline: Instant) -> bool {
+    use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+
+    let Ok(mut addrs) = (address, port).to_socket_addrs() else {
+        return false;
+    };
+    let Some(target) = addrs.next() else {
+        return false;
+    };
+    let bind_addr: SocketAddr = if target.is_ipv4() {
+        ([0, 0, 0, 0], 0).into()
+    } else {
+        ([0u16; 8], 0).into()
+    };
+    let Ok(sock) = UdpSocket::bind(bind_addr) else {
+        return false;
+    };
+    let frame = encode_state_sync_probe();
+    let mut buf = [0u8; 2048];
+    for _attempt in 0..2 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let step = remaining.min(Duration::from_millis(400));
+        if sock.set_read_timeout(Some(step)).is_err() {
+            return false;
+        }
+        if sock.send_to(&frame, target).is_err() {
+            return false;
+        }
+        if let Ok((n, _)) = sock.recv_from(&mut buf) {
+            return decode_state_ack_probe(&buf[..n]);
+        }
+    }
+    false
+}
+
+/// Parse `tailscale status --json` and return `(Node, configured)` candidates.
+/// Unconfigured (`routes.is_empty()`) offline peers are dropped immediately;
+/// configured `[[terminal.sessions.peers]]` are preserved regardless of online state.
+fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, bool)> {
+    let peers: Vec<serde_json::Value> = serde_json::from_slice::<serde_json::Value>(status_stdout)
+        .ok()
         .and_then(|j| j.get("Peer").and_then(|p| p.as_object().cloned()))
         .map(|m| m.into_iter().map(|(_, p)| p).collect())
         .unwrap_or_default();
     let field =
         |p: &serde_json::Value, k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-    let mut remote: Vec<Node> = peers
+    let mut remote: Vec<(Node, bool)> = peers
         .iter()
         .flat_map(|peer| {
             let name = peer_name(&field(peer, "DNSName"), &field(peer, "HostName"));
             let routes: Vec<_> = c.peers.iter().filter(|route| route.node == name).collect();
-            if routes.is_empty()
-                && !(c.node_os.iter().any(|os| *os == field(peer, "OS"))
-                    && glob(&c.node_glob, &field(peer, "HostName")))
+            let online = peer
+                .get("Online")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let configured = !routes.is_empty();
+            if !configured
+                && (!online
+                    || !(c.node_os.iter().any(|os| *os == field(peer, "OS"))
+                        && glob(&c.node_glob, &field(peer, "HostName"))))
             {
                 return Vec::new();
             }
@@ -985,16 +1140,18 @@ fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
             };
             names
                 .into_iter()
-                .map(|name| Node {
-                    name,
-                    address: address.clone(),
-                    local: false,
-                    online: peer
-                        .get("Online")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false),
-                    error: None,
-                    sessions: Vec::new(),
+                .map(|name| {
+                    (
+                        Node {
+                            name,
+                            address: address.clone(),
+                            local: false,
+                            online,
+                            error: None,
+                            sessions: Vec::new(),
+                        },
+                        configured,
+                    )
                 })
                 .collect::<Vec<_>>()
         })
@@ -1006,27 +1163,72 @@ fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
             continue;
         };
         let name = route.label.as_ref().unwrap_or(&route.node);
-        if !remote.iter().any(|node| &node.name == name) {
-            remote.push(Node {
-                name: name.clone(),
-                address: address.clone(),
-                local: false,
-                online: true,
-                error: None,
-                sessions: Vec::new(),
-            });
+        if !remote.iter().any(|(node, _)| &node.name == name) {
+            remote.push((
+                Node {
+                    name: name.clone(),
+                    address: address.clone(),
+                    local: false,
+                    online: true,
+                    error: None,
+                    sessions: Vec::new(),
+                },
+                true,
+            ));
         }
     }
+    remote
+}
+
+fn query_candidate_nodes<P, Q>(
+    c: &Config,
+    candidates: Vec<(Node, bool)>,
+    deadline: Instant,
+    probe_fn: P,
+    query_fn: Q,
+) -> Vec<Node>
+where
+    P: Fn(&str, u16, Instant) -> bool + Sync,
+    Q: Fn(&Config, &Node, Instant) -> Result<Vec<Session>, String> + Sync,
+{
+    let mut slots: Vec<(Node, bool, bool)> = candidates
+        .into_iter()
+        .map(|(node, configured)| (node, configured, true))
+        .collect();
     std::thread::scope(|s| {
-        for node in remote.iter_mut().filter(|n| n.online) {
-            s.spawn(move || match remote_sessions(c, node, deadline) {
-                Ok(list) => node.sessions = list,
-                Err(e) => node.error = Some(e),
+        for (node, configured, keep) in slots.iter_mut() {
+            if !node.online {
+                continue;
+            }
+            s.spawn(|| {
+                if !*configured && c.require_node_probe && !probe_fn(&node.address, c.node_port, deadline) {
+                    *keep = false;
+                    return;
+                }
+                match query_fn(c, node, deadline) {
+                    Ok(list) => node.sessions = list,
+                    Err(e) => node.error = Some(e),
+                }
             });
         }
     });
+    let mut remote: Vec<Node> = slots
+        .into_iter()
+        .filter_map(|(node, _, keep)| keep.then_some(node))
+        .collect();
     remote.sort_by(|a, b| b.online.cmp(&a.online).then(a.name.cmp(&b.name)));
     remote
+}
+
+/// Tailnet MiOS nodes, every query concurrent and finished (or killed) by `deadline`.
+fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
+    let status = run_bounded(
+        Command::new("tailscale").args(["status", "--json"]),
+        deadline.min(Instant::now() + TAILSCALE_DEADLINE),
+    );
+    let stdout = status.map(|o| o.stdout).unwrap_or_default();
+    let candidates = collect_tailscale_candidates(c, &stdout);
+    query_candidate_nodes(c, candidates, deadline, probe_mios_node_udp, remote_sessions)
 }
 
 /// Query the tailnet on a worker thread; the selector polls the receiver between frames.
@@ -3196,6 +3398,10 @@ mod tests {
             console: false,
             root: PathBuf::from("/"),
             discovery_timeout_ms: 15000,
+            known_hosts_file: None,
+            host_ca_enabled: false,
+            node_port: 8650,
+            require_node_probe: true,
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -3704,5 +3910,218 @@ mod tests {
         assert!(t.iter().any(
             |r| matches!(&r.0, Some(Choice::NewNested { socket, .. }) if socket == "mios-nested-p1")
         ));
+    }
+
+    #[test]
+    fn ssh_args_includes_global_known_hosts_file_and_optional_host_key_alias_preserving_strict_yes() {
+        let mut c = cfg(3);
+        c.known_hosts_file = Some("/etc/ssh/ssh_known_hosts".into());
+        c.host_ca_enabled = false;
+        c.peers = vec![PeerConfig {
+            node: "mios-ps5".into(),
+            host_key_alias: Some("mios-ps5-alias".into()),
+            ..PeerConfig::default()
+        }];
+
+        let configured = ssh_args(&c, "100.71.193.10", "mios-ps5");
+        assert!(configured.iter().any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
+        assert!(configured.iter().any(|a| a == "HostKeyAlias=mios-ps5-alias"));
+        assert!(configured.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+        assert!(!configured.iter().any(|a| a.contains("StrictHostKeyChecking=no")));
+
+        // Unconfigured peer without host_ca_enabled gets no HostKeyAlias.
+        let raw_peer = ssh_args(&c, "100.71.193.11", "other-node");
+        assert!(raw_peer.iter().any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
+        assert!(!raw_peer.iter().any(|a| a.starts_with("HostKeyAlias=")));
+        assert!(raw_peer.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+
+        // Unconfigured peer with host_ca_enabled gets HostKeyAlias=<name>.
+        c.host_ca_enabled = true;
+        let ca_peer = ssh_args(&c, "100.71.193.11", "other-node");
+        assert!(ca_peer.iter().any(|a| a == "HostKeyAlias=other-node"));
+        assert!(ca_peer.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+    }
+
+    #[test]
+    fn parse_tailscale_peers_drops_offline_unconfigured_peers_and_keeps_configured_offline_peers() {
+        let mut c = cfg(3);
+        c.peers = vec![PeerConfig {
+            node: "mios-1".into(),
+            label: Some("mios-1 Â· Windows".into()),
+            ..PeerConfig::default()
+        }];
+        let status = serde_json::json!({
+            "Peer": {
+                "p1": {
+                    "DNSName": "codex-environment-1.taildd86d0.ts.net.",
+                    "HostName": "codex-environment",
+                    "OS": "linux",
+                    "Online": false,
+                    "Tags": ["tag:mios"],
+                    "TailscaleIPs": ["100.64.0.10"]
+                },
+                "p2": {
+                    "DNSName": "mios-full.taildd86d0.ts.net.",
+                    "HostName": "mios-full",
+                    "OS": "linux",
+                    "Online": false,
+                    "Tags": ["tag:mios-full"],
+                    "TailscaleIPs": ["100.64.0.11"]
+                },
+                "p3": {
+                    "DNSName": "mios-ps5.taildd86d0.ts.net.",
+                    "HostName": "mios-ps5",
+                    "OS": "linux",
+                    "Online": true,
+                    "TailscaleIPs": ["100.71.193.10"]
+                },
+                "p4": {
+                    "DNSName": "kvm-492c.taildd86d0.ts.net.",
+                    "HostName": "kvm-492c",
+                    "OS": "linux",
+                    "Online": true,
+                    "TailscaleIPs": ["100.75.227.36"]
+                },
+                "p5": {
+                    "DNSName": "mios-1.taildd86d0.ts.net.",
+                    "HostName": "mios-1",
+                    "OS": "windows",
+                    "Online": false,
+                    "TailscaleIPs": ["100.125.31.103"]
+                }
+            }
+        });
+        let candidates = collect_tailscale_candidates(&c, status.to_string().as_bytes());
+        let names: Vec<(&str, bool, bool)> = candidates
+            .iter()
+            .map(|(n, conf)| (n.name.as_str(), n.online, *conf))
+            .collect();
+        assert!(!names.iter().any(|(n, _, _)| n.contains("codex-environment")));
+        assert!(!names.iter().any(|(n, _, _)| *n == "mios-full"));
+        assert!(names.contains(&("mios-ps5", true, false)));
+        assert!(names.contains(&("kvm-492c", true, false)));
+        assert!(names.contains(&("mios-1 Â· Windows", false, true)));
+    }
+
+    #[test]
+    fn mios_node_udp_probe_accepts_valid_state_ack_and_rejects_timeout_or_garbage() {
+        use std::net::UdpSocket;
+
+        // 1. Valid StateAck responder
+        let good_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let good_port = good_sock.local_addr().unwrap().port();
+        let good_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (n, src) = good_sock.recv_from(&mut buf).unwrap();
+            assert!(n >= MIOS_NODE_HEADER_SIZE);
+            assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), MIOS_NODE_MAGIC);
+            assert_eq!(buf[2], MIOS_NODE_VERSION);
+            assert_eq!(buf[3], MIOS_NODE_STATE_SYNC);
+            let payload = br#"{"node_id":101,"applied_count":0}"#;
+            let mut reply = vec![0u8; MIOS_NODE_HEADER_SIZE + payload.len()];
+            reply[0..2].copy_from_slice(&MIOS_NODE_MAGIC.to_be_bytes());
+            reply[2] = MIOS_NODE_VERSION;
+            reply[3] = MIOS_NODE_STATE_ACK;
+            reply[4..8].copy_from_slice(&101u32.to_be_bytes());
+            reply[8..12].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+            reply[12..16].copy_from_slice(&crc32_ieee(payload).to_be_bytes());
+            reply[MIOS_NODE_HEADER_SIZE..].copy_from_slice(payload);
+            good_sock.send_to(&reply, src).unwrap();
+        });
+        assert!(probe_mios_node_udp(
+            "127.0.0.1",
+            good_port,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        good_thread.join().unwrap();
+
+        // 2. Garbage responder
+        let bad_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let bad_port = bad_sock.local_addr().unwrap().port();
+        let bad_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (_n, src) = bad_sock.recv_from(&mut buf).unwrap();
+            bad_sock.send_to(b"not-mios-node", src).unwrap();
+        });
+        assert!(!probe_mios_node_udp(
+            "127.0.0.1",
+            bad_port,
+            Instant::now() + Duration::from_secs(1)
+        ));
+        bad_thread.join().unwrap();
+
+        // 3. Silent socket timeout
+        let silent_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent_sock.local_addr().unwrap().port();
+        assert!(!probe_mios_node_udp(
+            "127.0.0.1",
+            silent_port,
+            Instant::now() + Duration::from_millis(120)
+        ));
+    }
+
+    #[test]
+    fn filter_discovered_non_mios_peers_keeps_configured_errors_and_drops_unconfigured_non_mios() {
+        let c = cfg(3);
+        let candidates = vec![
+            (
+                Node {
+                    name: "kvm-492c".into(),
+                    address: "100.75.227.36".into(),
+                    local: false,
+                    online: true,
+                    error: None,
+                    sessions: Vec::new(),
+                },
+                false,
+            ),
+            (
+                Node {
+                    name: "mios-ps5".into(),
+                    address: "100.71.193.10".into(),
+                    local: false,
+                    online: true,
+                    error: None,
+                    sessions: Vec::new(),
+                },
+                false,
+            ),
+            (
+                Node {
+                    name: "mios-1 Â· Windows".into(),
+                    address: "100.125.31.103".into(),
+                    local: false,
+                    online: true,
+                    error: None,
+                    sessions: Vec::new(),
+                },
+                true,
+            ),
+        ];
+        let result = query_candidate_nodes(
+            &c,
+            candidates,
+            Instant::now() + Duration::from_secs(2),
+            |addr, _port, _deadline| addr == "100.71.193.10",
+            |_c, node, _deadline| {
+                if node.name == "mios-ps5" {
+                    Ok(vec![Session {
+                        name: "tmux-os".into(),
+                        windows: 1,
+                        attached: false,
+                        socket: None,
+                        target: None,
+                        unavailable: None,
+                    }])
+                } else {
+                    Err("Host key verification failed.".into())
+                }
+            },
+        );
+        assert!(!result.iter().any(|n| n.name == "kvm-492c"));
+        let ps5 = result.iter().find(|n| n.name == "mios-ps5").unwrap();
+        assert_eq!(ps5.sessions.len(), 1);
+        let win = result.iter().find(|n| n.name == "mios-1 Â· Windows").unwrap();
+        assert_eq!(win.error.as_deref(), Some("Host key verification failed."));
     }
 }

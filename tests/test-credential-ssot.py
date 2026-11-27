@@ -1279,6 +1279,122 @@ class TestSshCa(unittest.TestCase):
         self.assertFalse([k for k in tier.get("values", []) + tier.get("lines", []) if k.startswith("ssh.")])
 
 
+class TestSshHostTrust(unittest.TestCase):
+    """ssh_host_trust projects [ssh.host_ca] (@cert-authority) and [[ssh.mesh.hosts]] into
+    /etc/ssh/ssh_known_hosts + /etc/ssh/ssh_config.d/40-mios-mesh.conf strictly from vendor+host tiers."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="mios-ssh-host-trust-")
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        self.known_hosts = os.path.join(self.d, "ssh_known_hosts")
+        self.ssh_config = os.path.join(self.d, "ssh_config.d", "40-mios-mesh.conf")
+        self.ca, self.host_key = _fixture_pubkeys(2)
+
+    def _view(self, *, vendor="", host="", op=""):
+        fx = _OpFixture(host_frag=f'[identity]\nusername = "{OP_USER}"\n' + host,
+                        op_toml=f'[identity]\ndefault_password = "{OP_PASS}"\n' + op, vendor_extra=vendor)
+        self.addCleanup(fx.cleanup)
+        return fx.view()[0]
+
+    def _tables(self, *, enabled=True, ca_key=None, hosts=None):
+        ca_key = self.ca if ca_key is None else ca_key
+        lines = [
+            "[ssh.host_ca]",
+            f"enabled = {'true' if enabled else 'false'}",
+            f"public_key = {json.dumps(ca_key)}",
+            'hostname_glob = "*.tail.ts.net,mios-*"',
+            f'known_hosts_file = "{self.known_hosts}"',
+            f'ssh_config_dropin = "{self.ssh_config}"',
+            "[ssh.mesh]",
+            f'known_hosts_file = "{self.known_hosts}"',
+            f'ssh_config_dropin = "{self.ssh_config}"',
+        ]
+        if hosts:
+            for pats, port, pub in hosts:
+                lines += [
+                    "[[ssh.mesh.hosts]]",
+                    f"patterns = {pats!r}".replace("'", '"'),
+                    f"port = {port}",
+                    f"public_key = {json.dumps(pub)}",
+                ]
+        else:
+            lines.append("hosts = []")
+        return "\n".join(lines) + "\n"
+
+    def test_vendor_or_host_ca_and_mesh_hosts_project_known_hosts_and_ssh_config(self):
+        data = self._view(vendor=self._tables(hosts=[(["100.71.193.10"], 8100, self.host_key)]))
+        self.assertEqual(mc._apply_ssh_host_trust(data), "changed")
+        self.assertEqual(os.stat(self.known_hosts).st_mode & 0o777, 0o644)
+        self.assertEqual(os.stat(self.ssh_config).st_mode & 0o777, 0o644)
+        with open(self.known_hosts, encoding="utf-8") as fh:
+            kh = fh.read()
+        self.assertIn(f"@cert-authority *.tail.ts.net,mios-* {self.ca}", kh)
+        self.assertIn(f"[100.71.193.10]:8100 {self.host_key}", kh)
+        with open(self.ssh_config, encoding="utf-8") as fh:
+            cfg = fh.read()
+        self.assertIn(f"GlobalKnownHostsFile {self.known_hosts}", cfg)
+        self.assertIn("StrictHostKeyChecking yes", cfg)
+        self.assertNotIn("StrictHostKeyChecking no", cfg)
+        self.assertEqual(mc._apply_ssh_host_trust(data), "unchanged")
+        self.assertEqual(mc._apply_ssh_host_trust(data, check=True), "unchanged")
+        with open(self.ssh_config, "w", encoding="utf-8") as fh:
+            fh.write("Host *\n    StrictHostKeyChecking yes\n")
+        self.assertEqual(mc._apply_ssh_host_trust(data, check=True), "drift")
+
+    def test_preserves_admin_known_hosts_entries_and_removes_block_when_empty(self):
+        with open(self.known_hosts, "w", encoding="utf-8") as fh:
+            fh.write("admin.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdmin\n")
+        data = self._view(host=self._tables(enabled=False, hosts=[(["100.125.31.103"], 22, self.host_key)]))
+        self.assertEqual(mc._apply_ssh_host_trust(data), "changed")
+        with open(self.known_hosts, encoding="utf-8") as fh:
+            kh = fh.read()
+        self.assertIn("admin.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdmin", kh)
+        self.assertIn(f"100.125.31.103 {self.host_key}", kh)
+
+        empty = self._view(vendor=self._tables(enabled=False, ca_key="", hosts=[]))
+        self.assertEqual(mc._apply_ssh_host_trust(empty), "changed (no mesh host trust)")
+        with open(self.known_hosts, encoding="utf-8") as fh:
+            kh_after = fh.read()
+        self.assertEqual(kh_after, "admin.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdmin\n")
+        self.assertFalse(os.path.exists(self.ssh_config))
+
+    def test_operator_tier_cannot_plant_host_ca_or_mesh_hosts(self):
+        base = self._tables(enabled=False, ca_key="", hosts=[])
+        hostile = self._tables(enabled=True, ca_key=self.ca, hosts=[(["100.1.2.3"], 8100, self.host_key)])
+        data = self._view(vendor=base, op=hostile)
+        self.assertEqual(mc._apply_ssh_host_trust(data), "unchanged")
+        self.assertFalse(os.path.exists(self.known_hosts))
+        self.assertFalse(os.path.exists(self.ssh_config))
+
+    def test_invalid_key_cert_or_symlink_refuses_without_mutation(self):
+        cert = TestSshCa._real_certificate(self)
+        for bad in (cert, "ssh-ed25519 not-a-key", f"{self.ca}\n{self.host_key}"):
+            with self.subTest(bad=bad[:40]):
+                data = self._view(vendor=self._tables(enabled=True, ca_key=bad))
+                with self.assertRaises(mc.CredentialError):
+                    mc._apply_ssh_host_trust(data)
+                self.assertFalse(os.path.exists(self.known_hosts))
+        target = os.path.join(self.d, "target")
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("untouched\n")
+        os.symlink(target, self.known_hosts)
+        state = mc._apply_ssh_host_trust(self._view(vendor=self._tables()))
+        self.assertTrue(state.startswith("failed ("), state)
+        with open(target, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "untouched\n")
+
+    def test_vendor_ssot_wires_ssh_host_trust_and_defaults_disabled(self):
+        import tomllib
+        with open(os.path.join(ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            doc = tomllib.load(fh)
+        self.assertIn("ssh_host_trust", doc["security"]["credential_apply"]["surfaces"])
+        host_ca = doc["ssh"]["host_ca"]
+        self.assertEqual((host_ca["enabled"], host_ca["public_key"]), (False, ""))
+        self.assertEqual(doc["ssh"]["mesh"]["hosts"], [])
+        tier = doc["security"]["operator_tier"]
+        self.assertFalse([k for k in tier.get("values", []) + tier.get("lines", []) if k.startswith("ssh.")])
+
+
 class TestSshdPolicy(unittest.TestCase):
     """The vendor sshd drop-ins are one policy (operator decision 2026-11-19: hardened, TCP
     forwarding kept) and the build routes Fedora's sshd to them. sshd keeps the FIRST value per
