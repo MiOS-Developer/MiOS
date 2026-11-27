@@ -46,7 +46,7 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | Tracked files | 4,418 | The reading surface. |
 | Tracked size | 700 MB | Two vendored assets are most of it. |
 | Shell / Python / PowerShell / Rust | 71k / 369k / 41k / 339k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
-| Drift checks | 246 | Falsifiability audited per check, not assumed. |
+| Drift checks | 247 | Falsifiability audited per check, not assumed. |
 | Units reproducing from SSOT | 301 faithful of 301 | 0 registered as drifting: the largest hole in part 1 of the thesis. |
 <!-- ROADMAP_METRICS_END -->
 
