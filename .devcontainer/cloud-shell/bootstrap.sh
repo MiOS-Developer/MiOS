@@ -5,7 +5,10 @@
 #
 # Every environment runs the SAME image: .devcontainer/Containerfile is FROM
 # [image].ref and adds only container wiring, so building it is a pull of the
-# MiOS image plus one small layer. The container's user, workspace, env, mounts,
+# MiOS image plus one small layer. A store too small for the full image but big
+# enough for the core profile ([image].core_ref, the same pipeline run under
+# [profiles.core]) gets that instead: the preflight chooses, records the choice
+# in $STATE/image.ref, and every later mode (pull, up, enter, status) reads it. The container's user, workspace, env, mounts,
 # privilege and lifecycle are read from the devcontainer.json (never restated):
 # the main one, or with --builder the artifact-builder one (privileged, with its
 # own container store, for `podman build` of MiOS and disk artifacts).
@@ -13,8 +16,8 @@
 #   bootstrap.sh up [--builder]        preflight, pull, build, start, lifecycle
 #   bootstrap.sh enter [CMD...]        run CMD (or a login shell) in it, same $PWD
 #   bootstrap.sh status                image, pull progress and container readiness
-#   bootstrap.sh preflight [--builder] free space in the container store vs the SSOT
-#   bootstrap.sh pull [--background]   pull [image].ref
+#   bootstrap.sh preflight [--builder] free space in the container store vs the SSOT; picks full or core
+#   bootstrap.sh pull [--background]   pull the image the preflight chose ([image].ref or core_ref)
 #   bootstrap.sh overlay [--apply]     the [deployment.cloud] drop-in (print or write)
 #   bootstrap.sh install               Google / Oracle Cloud Shell launcher
 #   bootstrap.sh tailnet               this host's own tailnet node (userspace, mesh only)
@@ -145,20 +148,57 @@ platform_hint() {
     fi
 }
 
+# The image this host runs: what the preflight recorded, else [image].ref. The
+# record outlives the setup script, so pull, up, enter and status agree with it.
+selected_ref() {
+    if [[ -f "$STATE/image.ref" ]]; then cat "$STATE/image.ref"; else need image ref; fi
+}
+
+# The profile an image ref is: "core" for [image].core_ref, "full" otherwise.
+ref_profile() { [[ "$1" == "$(need image core_ref)" ]] && echo core || echo full; }
+
 # Free space in the container store against [deployment.cloud] (pull, plus a
 # nested build with --builder). An image already present needs no pull space.
+# The full image ([image].ref) needs min_free_gb; a store below that but at or
+# above core_min_free_gb gets the core profile ([image].core_ref) instead: the
+# same pipeline's smaller image, with everything beyond the core degrading open
+# at runtime. Below both the preflight fails, naming both numbers. The chosen
+# ref lands in $STATE/image.ref; the verdict in $STATE/preflight.failed (removed
+# when it passes), so `status` -- and the `mios-dev` wrapper -- can say which
+# image this host runs, or why none arrived, long after this script has exited.
 preflight() {
-    local ref want store free
-    ref="$(need image ref)"
-    want=0
-    image_present "$ref" || want="$(need deployment.cloud min_free_gb)"
-    [[ "$BUILDER" == 1 ]] && want=$((want + $(need deployment.cloud build_free_gb)))
+    local full core ref want want_full want_core build store free why
+    full="$(need image ref)"; core="$(need image core_ref)"
+    build=0; [[ "$BUILDER" == 1 ]] && build="$(need deployment.cloud build_free_gb)"
     store="$(store_path)" || die "$RT cannot report its storage path"
     free=$(( $(free_kb "$store") / 1048576 ))
-    if (( free < want )); then
-        die "${free} GB free in ${store} (the ${RT} store), ${want} GB needed for ${ref}$([[ "$BUILDER" == 1 ]] && echo ' and a nested build') ([deployment.cloud].min_free_gb$([[ "$BUILDER" == 1 ]] && echo ' + build_free_gb')). $(platform_hint)"
+    install -d -m 0755 "$STATE"
+    if image_present "$full"; then
+        ref="$full"; want="$build"
+    elif image_present "$core"; then
+        ref="$core"; want="$build"
+    else
+        want_full=$(( $(need deployment.cloud min_free_gb) + build ))
+        want_core=$(( $(need deployment.cloud core_min_free_gb) + build ))
+        if (( free >= want_full )); then
+            ref="$full"; want="$want_full"
+        elif (( free >= want_core )); then
+            ref="$core"; want="$want_core"
+            log "preflight: ${free} GB free in ${store} holds the core profile (${want_core} GB), not the full image (${want_full} GB): choosing ${core}"
+        else
+            why="${free} GB free in ${store} (the ${RT} store), ${want_full} GB needed for ${full}$([[ "$BUILDER" == 1 ]] && echo ' and a nested build') ([deployment.cloud].min_free_gb$([[ "$BUILDER" == 1 ]] && echo ' + build_free_gb')), ${want_core} GB for the core profile ${core} ([deployment.cloud].core_min_free_gb). $(platform_hint)"
+            printf '%s\n' "$why" > "$STATE/preflight.failed"
+            die "$why"
+        fi
     fi
-    log "preflight: ${free} GB free in ${store}, ${want} GB needed"
+    if (( free < want )); then
+        why="${free} GB free in ${store} (the ${RT} store), ${want} GB needed for a nested build beside ${ref} ([deployment.cloud].build_free_gb). $(platform_hint)"
+        printf '%s\n' "$why" > "$STATE/preflight.failed"
+        die "$why"
+    fi
+    printf '%s\n' "$ref" > "$STATE/image.ref"
+    rm -f "$STATE/preflight.failed"
+    log "preflight: ${free} GB free in ${store}, ${want} GB needed; image: ${ref} (the $(ref_profile "$ref") profile)"
 }
 
 pull_running() { [[ -f "$STATE/pull.pid" ]] && kill -0 "$(cat "$STATE/pull.pid")" 2>/dev/null; }
@@ -167,11 +207,11 @@ pull_running() { [[ -f "$STATE/pull.pid" ]] && kill -0 "$(cat "$STATE/pull.pid")
 # space recorded so `status` can report progress after this script has exited.
 pull_image() {
     local ref store
-    ref="$(need image ref)"
+    ref="$(selected_ref)"
     image_present "$ref" && { log "$ref is already in the $RT store"; return 0; }
     install -d -m 0755 "$STATE"
     if [[ "${1:-}" != --background ]]; then
-        log "pulling $ref (about 23 GB compressed)"
+        log "pulling $ref (the $(ref_profile "$ref") profile)"
         "$RT" pull "$ref"
         return
     fi
@@ -188,31 +228,39 @@ pull_image() {
 
 container_name() { basename "$(need image dev_local_tag)" | cut -d: -f1; }
 
-# 0 ready, 3 not yet (pulling or not started), 1 failed.
+# 0 ready, 3 not yet (pulling or not started), 1 failed (the pull, or the preflight
+# that stopped it: this host cannot hold the image until the recorded cause is gone).
+# Every line names the image this host runs and its profile (full or core).
 status() {
-    local ref dev name started kb store
-    ref="$(need image ref)"; dev="$(need image dev_local_tag)"; name="$(container_name)"
+    local ref dev name started kb store shown
+    ref="$(selected_ref)"; dev="$(need image dev_local_tag)"; name="$(container_name)"
+    shown="${ref} (the $(ref_profile "$ref") profile)"
     if ! image_present "$ref"; then
         if pull_running; then
             read -r started kb store < "$STATE/pull.start"
-            printf 'MiOS image %s: pulling for %s min, %s GB written to %s so far (log %s)\n' "$ref" \
+            printf 'MiOS image %s: pulling for %s min, %s GB written to %s so far (log %s)\n' "$shown" \
                 $(( ($(date +%s) - started) / 60 )) $(( (kb - $(free_kb "$store")) / 1048576 )) "$store" "$STATE/pull.log"
             return 3
         fi
         if [[ -f "$STATE/pull.rc" && "$(cat "$STATE/pull.rc")" != 0 ]]; then
-            printf 'MiOS image %s: the pull failed (exit %s):\n' "$ref" "$(cat "$STATE/pull.rc")"
+            printf 'MiOS image %s: the pull failed (exit %s):\n' "$shown" "$(cat "$STATE/pull.rc")"
             tail -n 5 "$STATE/pull.log" 2>/dev/null
             return 1
         fi
-        printf 'MiOS image %s is not pulled; run: bash %s up\n' "$ref" "$SELF"
+        if [[ -f "$STATE/preflight.failed" ]]; then
+            printf 'MiOS image %s is not pulled: the preflight failed: %s\nWhen that is fixed, run: bash %s up\n' \
+                "$shown" "$(cat "$STATE/preflight.failed")" "$SELF"
+            return 1
+        fi
+        printf 'MiOS image %s is not pulled; run: bash %s up\n' "$shown" "$SELF"
         return 3
     fi
     if [[ "$("$RT" container inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" == true ]]; then
-        printf 'ready: container %s runs %s (from %s)\n' "$name" "$dev" "$ref"
+        printf 'ready: container %s runs %s (from %s)\n' "$name" "$dev" "$shown"
         [[ -f "$STATE/lifecycle.failed" ]] && printf 'lifecycle: %s\n' "$(cat "$STATE/lifecycle.failed")"
         return 0
     fi
-    printf 'MiOS image %s is present; container %s is not running: bash %s up\n' "$ref" "$name" "$SELF"
+    printf 'MiOS image %s is present; container %s is not running: bash %s up\n' "$shown" "$name" "$SELF"
     return 3
 }
 
@@ -275,12 +323,13 @@ ca_bundle() {
 up() {
     local ref dev name user wsf wsroot primary uid gid repo src ca line target canonical selected_image container_image
     require_root_checkout; select_runtime; select_config
-    ref="$(need image ref)"; dev="$(need image dev_local_tag)"; name="$(container_name)"
+    dev="$(need image dev_local_tag)"; name="$(container_name)"
     user="$(dc_user)"; wsf="$(dc_json workspaceFolder)"
     canonical="$(ssot --vendor identity username)"
     [[ -n "$user" && "$user" != root && -n "$wsf" ]] || die "$CONFIG needs a non-root build.args.MIOS_IDENTITY_USERNAME and workspaceFolder"
     [[ "$user" == "$canonical" ]] || die "$CONFIG build.args.MIOS_IDENTITY_USERNAME differs from [identity].username; re-project the devcontainer before rebuilding"
     preflight
+    ref="$(selected_ref)"
     pull_image
     "$RT" build --build-arg "MIOS_IMAGE_REF=$ref" --build-arg "MIOS_IDENTITY_USERNAME=$user" \
         -f "$ROOT/.devcontainer/Containerfile" -t "$dev" "$ROOT/.devcontainer" >&2
@@ -380,7 +429,7 @@ enter() {
     require_root_checkout; select_runtime; select_config
     status >/dev/null || rc=$?
     if [[ $rc -ne 0 ]]; then
-        image_present "$(need image ref)" || { status; exit 3; }
+        image_present "$(selected_ref)" || { status; exit 3; }
         log "the MiOS image is in; bringing the devcontainer up (the first time runs its lifecycle)"
         ( up ) >&2 || true
         status >/dev/null || { status; exit 3; }
@@ -401,6 +450,8 @@ enter() {
     local tty=(-i); [[ -t 0 && -t 1 ]] && tty=(-it)
     exec "$RT" exec "${tty[@]}" -u "$(dc_user)" -w "$wd" "$name" "$@"
 }
+
+wrapper_path() { printf '%s\n' "${MIOS_DEPLOYMENT_CLOUD_WRAPPER:-$(need deployment.cloud wrapper)}"; }
 
 write_wrapper() {  # $1 = install path: a `mios-dev` that enters this checkout's container
     local tmp="$1.new.$$"
@@ -549,6 +600,11 @@ ssh_cert() {
 # Claude Code cloud (claude-code-cloud.sh): the setup script must finish in about
 # five minutes, so it only provisions and starts the pull; the first `mios-dev`
 # reports progress until the image is in, then brings the container up.
+# Degrades open: the wrapper is installed BEFORE anything that can fail, so a
+# session whose disk cannot hold the image (the preflight) still has a `mios-dev`
+# whose `status` names the cause. Measured: with the wrapper written last, a
+# failed preflight left no `mios-dev` at all and the session read as having no
+# MiOS and no container runtime.
 claude_code() {
     require_root_checkout
     install_podman
@@ -556,6 +612,7 @@ claude_code() {
     BUILDER="${MIOS_DEPLOYMENT_CLOUD_BUILDER:-$(need deployment.cloud builder)}"; select_config
     install -d -m 0755 "$STATE"
     printf '%s\n' "$ROOT" > "$STATE/source-root"
+    write_wrapper "$(wrapper_path)"
     # A subshell: a node that cannot join (no API token saved yet) never stops the setup.
     ( tailnet ) || log "tailnet not joined; every session start retries it (bootstrap.sh tailnet)"
     # The certificate may need a build of mios-ssh-ca: in the background, off the setup budget.
@@ -563,9 +620,12 @@ claude_code() {
         setsid nohup bash "$SELF" ssh-cert >> "$STATE/ssh-cert.log" 2>&1 < /dev/null &
         log "ssh-cert started in the background (log: $STATE/ssh-cert.log)"
     fi
-    preflight
-    pull_image --background
-    write_wrapper /usr/local/bin/mios-dev
+    # A subshell: a failed preflight is recorded for `status`, and the setup goes on.
+    if ( preflight ); then
+        pull_image --background
+    else
+        log "the MiOS image is not pulled on this host; the cause is kept for: mios-dev status"
+    fi
     status || true
 }
 
@@ -580,7 +640,7 @@ codex() {
             select_runtime; select_config
             install -d -m 0755 "$STATE"; printf '%s\n' "$ROOT" > "$STATE/source-root"
             up
-            write_wrapper /usr/local/bin/mios-dev
+            write_wrapper "$(wrapper_path)"
             codex check ;;
         start)
             select_runtime; select_config; up
@@ -704,27 +764,27 @@ systemctl reboot
 SH
     )"
     bash -n <<<"$rebase" || die "generated rebase script does not parse"
-    MIOS_IGN_SPEC="$spec" MIOS_IGN_USER="$user" MIOS_IGN_KEYS="$keys" MIOS_IGN_TSKEY="$tskey" \
-    MIOS_IGN_NODEKEY="$nodekey" MIOS_IGN_STAMP="$stamp" MIOS_IGN_REBASE="$rebase" \
-    MIOS_IGN_CLOUD_DROPIN="$cloud_dropin" MIOS_IGN_CLOUD="$cloud" \
-    MIOS_IGN_GCE_DROPIN="$gce_dropin" MIOS_IGN_GCE="$gce" python3 - <<'PY'
+    IGN_SPEC="$spec" IGN_USER="$user" IGN_KEYS="$keys" IGN_TSKEY="$tskey" \
+    IGN_NODEKEY="$nodekey" IGN_STAMP="$stamp" IGN_REBASE="$rebase" \
+    IGN_CLOUD_DROPIN="$cloud_dropin" IGN_CLOUD="$cloud" \
+    IGN_GCE_DROPIN="$gce_dropin" IGN_GCE="$gce" python3 - <<'PY'
 import base64, json, os, sys
 E = os.environ
 def data(text, mode, path):
     return {"path": path, "mode": mode, "overwrite": True,
             "contents": {"source": "data:;base64," + base64.b64encode(text.encode()).decode()}}
 keys = []
-if E["MIOS_IGN_KEYS"]:
-    with open(E["MIOS_IGN_KEYS"], encoding="utf-8") as f:
+if E["IGN_KEYS"]:
+    with open(E["IGN_KEYS"], encoding="utf-8") as f:
         keys = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
     for k in keys:
         if not k.startswith(("ssh-", "ecdsa-", "sk-")) or len(k.split()) < 2:
             sys.exit("ssh_authorized_keys_file holds a line that is not a public key")
-files = [data(E["MIOS_IGN_CLOUD"] + "\n", 0o644, E["MIOS_IGN_CLOUD_DROPIN"]),
-         data(E["MIOS_IGN_GCE"] + "\n", 0o644, E["MIOS_IGN_GCE_DROPIN"]),
-         data(E["MIOS_IGN_REBASE"] + "\n", 0o755, "/etc/mios-cloud/rebase.sh")]
+files = [data(E["IGN_CLOUD"] + "\n", 0o644, E["IGN_CLOUD_DROPIN"]),
+         data(E["IGN_GCE"] + "\n", 0o644, E["IGN_GCE_DROPIN"]),
+         data(E["IGN_REBASE"] + "\n", 0o755, "/etc/mios-cloud/rebase.sh")]
 dirs = [{"path": "/etc/mios-cloud", "mode": 0o755}]
-node_key = E["MIOS_IGN_NODEKEY"]
+node_key = E["IGN_NODEKEY"]
 units = [
     {"name": "zincati.service", "mask": True},
     {"name": "mios-cloud-rebase.service", "enabled": True, "contents": "\n".join([
@@ -732,7 +792,7 @@ units = [
         "Description=Switch this node to the MiOS image and reboot into it",
         "Wants=network-online.target",
         "After=network-online.target",
-        "ConditionPathExists=!" + E["MIOS_IGN_STAMP"],
+        "ConditionPathExists=!" + E["IGN_STAMP"],
         "StartLimitIntervalSec=0",
         "[Service]",
         "Type=oneshot",
@@ -755,8 +815,8 @@ units = [
         "[Install]",
         "WantedBy=multi-user.target", ""])},
 ]
-if E["MIOS_IGN_TSKEY"]:
-    with open(E["MIOS_IGN_TSKEY"], encoding="utf-8") as f:
+if E["IGN_TSKEY"]:
+    with open(E["IGN_TSKEY"], encoding="utf-8") as f:
         key = f.read().strip()
     if not key.startswith("tskey-") or any(c.isspace() for c in key):
         sys.exit("tailscale_auth_key_file does not hold one tskey- pre-auth key")
@@ -773,10 +833,10 @@ if E["MIOS_IGN_TSKEY"]:
         " | grep -Eq \"\\\"BackendState\\\": *\\\"Running\\\"\" && rm -f -- " + node_key + " || :'",
         "[Install]",
         "WantedBy=mios-tailscale-sync.service", ""])})
-user = {"name": E["MIOS_IGN_USER"]}
+user = {"name": E["IGN_USER"]}
 if keys:
     user["sshAuthorizedKeys"] = keys
-doc = {"ignition": {"version": E["MIOS_IGN_SPEC"]},
+doc = {"ignition": {"version": E["IGN_SPEC"]},
        "passwd": {"users": [user]},
        "storage": {"directories": dirs, "files": files},
        "systemd": {"units": units}}

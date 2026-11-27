@@ -213,7 +213,7 @@ class PluginHostTests(unittest.TestCase):
         self.assertIn("            s.paneFade          = paneMin >= 1.0f ? 1.0f : (float)MiosLamp::wobblePaneFade(dev, paneMin, 2.0);\n", src)
         self.assertIn("            w->presentation().alpha(Desktop::View::WINDOW_ALPHA_LAYOUT)->setValueAndWarp(s.paneFade);\n", src)
         self.assertIn("g_cfg.flipY, g_cfg.paneFade})", src)
-        self.assertIn("        const float gain = 1.0f / std::max(s.paneFade, 0.05f);", src)
+        self.assertIn("        const float gain = 1.0f / std::max(s->paneFade, 0.05f);", src)
         self.assertNotIn("const float gain = 1.0f;", src)
         self.assertIn("            glUniform1f(g_locGain, gain);", src)
         self.assertNotIn("glUniform1f(g_locGain, 1.0f);", src)

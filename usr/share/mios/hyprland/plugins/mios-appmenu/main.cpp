@@ -1,4 +1,4 @@
-// AI-hint: mios-appmenu -- the KDE appmenu Wayland protocol (org_kde_kwin_appmenu_manager v2) for Hyprland 0.56 (MiOS
+// AI-hint: mios-appmenu -- the KDE appmenu Wayland protocol (org_kde_kwin_appmenu_manager v2) for Hyprland 0.57 (MiOS
 // original source; [desktop.hyprland.mios-appmenu]). Hyprland has no global-menu protocol, so Wayland-native toolkits
 // that announce their menubar per surface -- Qt 6 (QDBusMenuBar), Gecko (widget.gtk.global-menu.wayland), Chromium
 // and Electron (ozone/wayland DbusAppmenu) -- either never export it or leave miosd guessing which window a
@@ -20,8 +20,6 @@
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
-#include <hyprland/src/desktop/view/window/WindowBackend.hpp>
-#include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
 
 extern "C" {
 #include "appmenu-server-protocol.h"
@@ -84,9 +82,9 @@ namespace {
     }
 
     void post(const std::string& address, const std::string& service, const std::string& path) {
-        if (g_exiting || !IPC::Socket2::sock() || address.empty())
+        if (g_exiting || address.empty() || !IPC::Socket2::sock())
             return;
-        IPC::Socket2::sock()->postEvent(IPC::Socket2::SEvent{.event = "miosappmenu", .data = std::format("{},{},{}", address, service, path)});
+        IPC::Socket2::sock()->postEvent({.event = "miosappmenu", .data = std::format("{},{},{}", address, service, path)});
     }
 
     // Announce an entry when its surface belongs to a mapped window (again after a remap or a new address).
@@ -201,7 +199,7 @@ namespace {
     }
 
     IPC::Socket1::SResponse hyprctl(const IPC::Socket1::SRequest&) {
-        return IPC::Socket1::SResponse{tableJson()};
+        return tableJson();
     }
 }
 

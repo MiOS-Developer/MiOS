@@ -1586,6 +1586,11 @@ desc   = "MiOS Uninterruptible Power Supply"
 # bus-power budget. That warns; it fails when the disk carries a critical role.
 [hardware.storage_link]
 critical_roles = ["root", "swap", "journal"]
+# false: no USB mass-storage device (bulk-only or UAS) is runtime-suspended, so a
+# USB disk under root, swap or the journal is never put to sleep under load.
+# Rendered by `mios-gen render-usb-storage` into
+# usr/lib/udev/rules.d/99-mios-usb-storage-power.rules. true keeps the kernel default.
+usb_storage_autosuspend = false
 # USB-to-NVMe bridges by idVendor:idProduct, with the smartctl -d type that
 # reaches the SSD's NVMe SMART log through them.
 nvme_bridges = [
@@ -3405,6 +3410,15 @@ alternate_screen = "always"
 [agent_cli.interaction.clients.codex.values.mcp_servers.mios-control]
 required = true
 startup_timeout_sec = 10
+# The opencode client takes a git snapshot of its whole working directory before every step. Launched from a
+# Windows drive mount or another large non-repo tree, one snapshot runs for hours and the prompt never reaches
+# MIOS_AI_ENDPOINT. Version control stays the repo's job; an operator re-enables snapshots (and the client's
+# undo) with snapshot = true under this table in the user tier.
+[agent_cli.interaction.clients.opencode]
+path = ".config/opencode/opencode.json"
+format = "json"
+[agent_cli.interaction.clients.opencode.values]
+snapshot = false
 
 [agent_cli.zcode]
 version = "3.15.1"
@@ -6790,6 +6804,7 @@ stream_to_reasoning = false
 stream_path = "/var/lib/mios/hermes-tail/frontier/frontier.jsonl"
 
 [agent_pipe]
+stream_keepalive_s = 15  # SSE comments keep clients connected during routing and model waits.
 tool_loop_limit = 20
 reflexion_limit = 2
 tool_max_iters = 15
@@ -7549,6 +7564,12 @@ description = "adw-gtk3 theme extension (light variant, kept for apps that auto-
 
 [image]
 ref            = "ghcr.io/mios-developer/mios:latest"
+# The core profile ([profiles.core]) of the SAME pipeline run, published by CI's
+# build-core job beside `ref`. A cloud host whose container store is below
+# [deployment.cloud].min_free_gb but at or above core_min_free_gb runs this
+# instead of `ref` (.devcontainer/cloud-shell/bootstrap.sh preflight); its
+# devcontainer is built FROM it unchanged. Design: docs/research/spike-core-image-profile-cloud.md.
+core_ref       = "ghcr.io/mios-developer/mios:core"
 branch         = "main"
 # Base OCI image. The script auto-picks NVIDIA vs non-NVIDIA at install
 # time based on detected GPU; both variants are listed here so operators
@@ -7622,11 +7643,22 @@ builder         = 1
 source_ref      = "main"
 setup_budget_s  = 240
 dropin        = "/etc/mios/mios.d/50-cloud.toml"
+# The `mios-dev` command the cloud setups install: it enters the devcontainer, and
+# until the image is in it reports why not (bootstrap.sh status). Installed FIRST,
+# before the disk preflight, so a host that cannot hold the image still has it.
+wrapper       = "/usr/local/bin/mios-dev"
 # Free space the container store needs before pulling [image].ref: ~23 GB of
 # compressed layers unpack to ~49 GB, with headroom. A nested `podman build` of the
 # root Containerfile with MIOS_BAKE_BOUND_IMAGES=0 (the CI validation build) needs
 # build_free_gb more; the full bake with bound images needs a self-managed host.
 min_free_gb   = 80
+# Below min_free_gb the preflight falls back to the core profile ([image].core_ref)
+# when the store holds at least this much: the base image (2.5 GB compressed) plus
+# the core sections' RPMs (912 MiB download, measured 2026-11-21 on fedora-bootc:44),
+# the native catalog and the Rust toolchain, no bound images. An estimate from
+# measured parts until CI's first core bake is measured; the preflight reads it,
+# so correcting it is an SSOT edit. A Claude Code cloud VM measured 57 GB free.
+core_min_free_gb = 25
 build_free_gb = 50
 
 [deployment.cloud.overlay.ai]
@@ -9081,7 +9113,7 @@ editors = [
   ["satty", "--filename", "{file}", "--output-filename", "{out}", "--copy-command", "wl-copy", "--early-exit", "--actions-on-enter", "save-to-clipboard"],
   ["swappy", "-f", "{file}", "-o", "{out}"],
 ]
-satty_repository = "https://github.com/Satty-org/Satty"   # latest release asset satty-<arch>-unknown-linux-gnu.tar.gz, GitHub digest-verified
+satty_repository = "https://github.com/Satty-org/Satty"   # latest release asset satty-<arch>-unknown-linux-gnu.tar.gz, GitHub digest-verified; [build.pins.satty] is the fallback
 open_command = ["xdg-open"]
 shell_ipc = ["quickshell", "ipc", "--path", "/usr/share/mios/quickshell/Config.qml", "--any-display", "call"]
 slurp = ["slurp", "-d", "-f", "%x %y %w %h"]
@@ -9322,7 +9354,7 @@ containerfile_dir = "/usr/share/mios/shaderglass/winecap-build"
 base_image = "registry.fedoraproject.org/fedora:{fedora_release}"   # {fedora_release} = the Fedora release this host is built on (os-release PLATFORM_ID platform:f<N>; MiOS rebrands VERSION_ID to its own version): the library links the ABI it is loaded with
 packages = ["wine-devel", "pipewire-devel", "glib2-devel", "gcc", "gcc-c++", "make", "pkgconf-pkg-config"]   # winegcc drives g++ even for C (upstream's builder installs g++ too)
 work_root = "/var/lib/mios-build/shaderglass"   # clone, staged tree, image store; $XDG_CACHE_HOME/mios/shaderglass when not writable
-heavy_lock = "/home/mios/mios-desktop-work-1/heavy.lock"   # MIOS_HEAVY_LOCK overrides it for one run
+heavy_lock = "/home/mios/mios-desktop-work-1/heavy.lock"   # HEAVY_LOCK overrides it for one run
 scope_memory_max = "4G"
 container_memory = "3g"
 container_cpus = 4
@@ -10816,6 +10848,54 @@ searxng = "master"
 ventulusd = "latest"   # MIT fan daemon; newest upstream release tag at bake time (forge releases/latest, else
                        # [build.float] git shapes); MiOS patches that no longer apply fail the bake
 
+# Release assets the bake proves without the GitHub REST API (Law 12 BAKE-NOT-FETCH).
+# The bake still floats to the newest release (git ls-remote, no REST quota); when
+# that IS the pinned version the pinned sha256 proves the download (or the vendored
+# copy) and no API call is made. A newer release needs GitHub's published digest,
+# read with the build's github_token secret when one is mounted; when upstream
+# answers empty the bake falls back to this pin by name (MIOS-PIN-FALLBACK), and a
+# release with neither a digest nor a pin fails by name (MIOS-PIN-MISSING).
+# Refreshed by `just refresh-pins` (mios-bake-plan refresh-pins), never at build time.
+# `repository` (owner/name) or `repository_from` (the SSOT key that already names it);
+# `version_from` names an SSOT ref whose tag is the release (else the newest release);
+# asset `name` may carry {version}; asset tables are keyed by `uname -m` or noarch.
+[build.pins.bibata]
+repository_from = "theme.cursor_linux.source_repo"   # [theme.cursor_linux].theme, read by automation/57-gnome.sh
+tag_prefix = "v"
+version    = "2.0.7"
+
+[build.pins.bibata.assets.noarch]
+name     = "Bibata-Modern-Classic.tar.xz"
+sha256   = "7d3495864e5bbef02f5e77de760b2905903b63c71495a78ef6306d19a3b556d8"
+vendored = "/usr/share/mios/vendored/cursors/bibata.tar.xz"   # baked offline when its sha256 matches
+
+[build.pins.code_server]
+repository   = "coder/code-server"      # read by automation/59-tools.sh
+version_from = "image.sidecars.code_server"   # the bake follows that ref's tag; refresh-pins keeps version equal to it
+tag_prefix   = "v"
+version      = "4.139.1"
+
+[build.pins.code_server.assets.x86_64]
+name   = "code-server-{version}-amd64.rpm"
+sha256 = "e0153c46676e0fc8d789a362b7e64508f99001f63c35521789d0d063ef5d933d"
+
+[build.pins.code_server.assets.aarch64]
+name   = "code-server-{version}-arm64.rpm"
+sha256 = "34e38458bfad5dd68dce20aa3b5d7b89dd9632ac516e109c21fa0ebbb5fca95e"
+
+[build.pins.satty]
+repository_from = "desktop.screenshot.satty_repository"   # mios-shot's editor, read by automation/59-tools.sh
+tag_prefix = "v"
+version    = "0.23.0"
+
+[build.pins.satty.assets.x86_64]
+name   = "satty-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "96bb0951186a86544d6815db88d89895a0f90927431b0a54dbc3d2da2785c1c2"
+
+[build.pins.satty.assets.aarch64]
+name   = "satty-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "b810ec7513f330be1062c39fbe612da767d90afa202396b193d8860ace51c7e7"
+
 [build.bake]
 runner_disk_budget_gb = 40
 # Read-only bootc image store for logically bound Quadlets only.
@@ -12247,7 +12327,8 @@ size                = 24   # x11/Xwayland renders cursors at literal px; 16 read
 # Upstream source for the cursor theme. Read by automation/57-gnome.sh
 # (build seeds /usr/share/icons) AND mios-cursor-ensure (runtime self-heal
 # into ~/.local/share/icons when /usr lacks it -- /usr is RO on bootc).
-# archive defaults to "<theme>.tar.xz" off the latest GitHub release tag.
+# archive defaults to "<theme>.tar.xz" off the latest GitHub release tag;
+# [build.pins.bibata] pins the release the build proves offline.
 source_repo         = "ful1e5/Bibata_Cursor"
 
 [theme.font]
@@ -13626,13 +13707,18 @@ mios-adguard          = true
 mios-radosgw          = true
 
 [env]
+# Build-time inputs read verbatim by automation/lib/upstream-latest.sh and the bake steps.
+MIOS_URL_VENTULUSD = "https://github.com/Plan-B-Development/ventulusd.git"
+MIOS_URL_IRONRDP = "https://github.com/Devolutions/IronRDP.git"
+MIOS_GITHUB_API = "https://api.github.com"
+MIOS_SBOM_DIR = "/usr/share/mios/artifacts/sbom"
+MIOS_UL_RETRY_DELAY = "8"   # seconds; clone attempt N waits N times this
+MIOS_PYPI_JSON = "https://pypi.org/pypi"   # PyPI JSON API base for usr/share/mios/piper/install-piper.py
+MIOS_EMBED_BACKFILL_BUDGET_S = "90"   # wall-clock seconds one mios-embed-backfill run may spend
 MIOS_URL_TERRA_REPO = "https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo"
 MIOS_URL_UBLUE_REPO = "https://copr.fedorainfracloud.org/coprs/ublue-os/packages/repo/fedora-${FEDORA_VERSION}/ublue-os-packages-fedora-${FEDORA_VERSION}.repo"
 MIOS_URL_TAILSCALE_REPO = "https://pkgs.tailscale.com/stable/fedora/tailscale.repo"
 MIOS_URL_CROWDSEC_REPO = "https://packagecloud.io/crowdsec/crowdsec/config_file.repo?os=fedora&dist=${FEDORA_VERSION}&source=script"
-MIOS_URL_BIBATA_API = "https://api.github.com/repos/ful1e5/Bibata_Cursor/releases/latest"
-MIOS_URL_BIBATA_DL = "https://github.com/ful1e5/Bibata_Cursor/releases/download/v{}/Bibata-Modern-Classic.tar.xz"
-MIOS_URL_BIBATA_SUM = "https://github.com/ful1e5/Bibata_Cursor/releases/download/v{}/sha256-{}.txt"
 
 [finetune]
 enable          = true
@@ -14823,9 +14909,9 @@ EnvironmentFile = "/etc/mios/install.env"
 Group = "${MIOS_GUACAMOLE_GID:-810}"
 Image = "${MIOS_GUACAMOLE_IMAGE:-docker.io/guacamole/guacamole:latest}"
 Label = [
-  "org.opencontainers.image.url=http://localhost:${MIOS_PORT_GUACAMOLE_WEB:-8220}/guacamole/",
+  "org.opencontainers.image.url=http://localhost:${MIOS_PORTS_GUACAMOLE_WEB:-8220}/guacamole/",
   "org.opencontainers.image.documentation=https://guacamole.apache.org/doc/",
-  "io.podman_desktop.openInBrowser=http://localhost:${MIOS_PORT_GUACAMOLE_WEB:-8220}/guacamole/"
+  "io.podman_desktop.openInBrowser=http://localhost:${MIOS_PORTS_GUACAMOLE_WEB:-8220}/guacamole/"
 ]
 Pod = "mios-system.pod"
 User = "${MIOS_GUACAMOLE_UID:-810}"
@@ -15743,7 +15829,10 @@ seat_side = [
   "mios-agent-pipe",            # the local front door; MIOS_AI_ENDPOINT points it at a blade
   "mios-ai-legacy-forward",     # compatibility listener for the same local front door
   "hermes-dashboard",           # browser UI
-  "mios-hermes-browser",        # CDP browser the agent tools drive
+  # CDP browser the agent tools drive. A seat runs it; a Blade (service-plane
+  # without agent-browser) does not -- `mios-hermes-browser allowed` is its
+  # ExecCondition and gates `ensure`, so agent tools cannot start it there either.
+  "mios-hermes-browser",
   "mios-hermes-tail",           # journal tail into the UI
   "mios-ttyd-bash",             # browser pty
   "mios-ttyd-powershell",       # browser pty
@@ -15905,7 +15994,11 @@ hybrid     = ["gpu-serving", "controller", "service-plane"]
 compute    = ["gpu-serving", "service-plane"]
 controller = ["controller", "service-plane"]
 headless   = ["service-plane"]
-desktop    = ["service-plane"]
+# agent-browser: the headless ChromeDev (CDP) the Hermes agent tools drive. A seat
+# (no capabilities) runs it; among Blades only a desktop grants it, and any other
+# Blade that should keep it adds FEATURES=agent-browser to /etc/mios/role.conf
+# (or mios.features= on the kernel command line).
+desktop    = ["service-plane", "agent-browser"]
 endpoint   = []
 # Cluster roles. They already shipped mios-k3s-master.target / mios-ha-node.target
 # and role-apply already selected them from a `k3s*`/`ha*` glob -- but they were
@@ -15963,7 +16056,7 @@ mios-enforcer                  = ["service-plane"]   # Tetragon egress quarantin
 # Native (non-Quadlet) long-running units. Same rule: a seat offloads them.
 hermes-worker                  = ["service-plane"]
 mios-searxng                   = ["service-plane"]
-mios-hermes-browser-worker     = ["service-plane"]
+mios-hermes-browser-worker     = ["service-plane", "agent-browser"]
 k3s                            = ["service-plane"]
 mios-account-sync              = ["service-plane"]
 mios-agent-share               = ["service-plane"]   # the inter-agent share: work-side, a seat offloads it
@@ -17992,7 +18085,7 @@ container_memory_swap = "14g"
 container_cpus = 8
 nice = 10
 ionice_class = 3
-heavy_lock = "/home/mios/mios-desktop-work-1/heavy.lock"   # MIOS_HEAVY_LOCK overrides it for one run
+heavy_lock = "/home/mios/mios-desktop-work-1/heavy.lock"   # HEAVY_LOCK overrides it for one run
 work_root = "/var/lib/mios-build/portal"         # project, engine, objdir, ~/.mozbuild, npm cache, image store
 artifact_root = "/var/lib/mios-build/artifacts/mios-portal"  # <ts>/ tarball + manifest.json + logs
 min_free_gb = 40                       # refuse to start (or continue) below this much free space
@@ -18501,6 +18594,8 @@ unit = [
     "tests/test-postcheck-kargs.sh",
     "tests/test-bake-user-unit-check.sh",
     "tests/test-ai-tag-loader.py",
+    "tests/test-hermes-browser-launch.py",
+    "tests/test-agent-browser-capability.py",
     "tests/test-postcheck-unit-execs.sh",
     "tests/test-chrony-ptp-dropin.sh",
     "tests/test-blade-port-wiring.py",
@@ -19124,17 +19219,21 @@ default = "full"
 [profiles.core]
 floor            = true
 summary          = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs"
+# Published as [image].core_ref; the cloud kind takes it where the store cannot
+# hold the full image ([deployment.cloud].core_min_free_gb).
+targets          = ["cloud"]
 package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "utils", "ai", "critical"]
 phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme",
                     "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
                     "render-ports", "services", "mios-dropin-fanout", "tools", "finalize",
                     "cleanup", "ssot-lint", "drift-checks", "postcheck"]
 
-# Every image kind is the full image: a devcontainer, Codespace or cloud
-# environment runs [image].ref itself (.devcontainer/Containerfile adds only
-# container wiring), so no kind gets a subset. A cloud deployment skips runtime
-# model pulls and desktop installs by configuration ([deployment.cloud]), not by
-# a different build.
+# Every image kind is the full image by default: a devcontainer, Codespace or
+# cloud environment runs [image].ref itself (.devcontainer/Containerfile adds
+# only container wiring). The one exception is a cloud store too small for it,
+# which runs the core profile's image of the SAME pipeline ([image].core_ref);
+# the rest degrades open. A cloud deployment skips runtime model pulls and
+# desktop installs by configuration ([deployment.cloud]), not by a different build.
 [profiles.full]
 summary = "every enabled section and every registered phase"
 all     = true
@@ -19616,6 +19715,9 @@ copy = ["etc/wsl.conf", "usr/lib/wsl.conf"]
 [[generation.sync.steps]]
 id = "llamacpp.light-tiers"
 calls = [{ tool = "mios-gen", args = ["light-tiers", "--root", "{root}"] }]
+[[generation.sync.steps]]
+id = "udev.usb-storage"
+calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "quadlets.projection"
 calls = [{ tool = "mios-gen", args = ["pod-quadlets", "--root", "{root}"] }]
@@ -22553,6 +22655,7 @@ comment_4 = "\n# HEADLESS (operator 2026-05-31 \"fix the browser/CDP crash\"): t
 comment_5 = "\n# Make the persistent profile dir on first start (idempotent). chmod\n# 0700 so only mios-hermes can read sensitive cookies / session state."
 StateDirectory = 'mios/hermes-browser/profile'
 StateDirectoryMode = '0700'
+ExecCondition = '/usr/libexec/mios/mios-hermes-browser allowed'
 comment_6 = "\n# Use the PERSISTENT `start` path, not the default `ensure`: `ensure`\n# backgrounds Chrome and EXITS once CDP responds, but Type=simple then treats\n# that exit as \"service stopped\" and tears down the cgroup -- killing the very\n# Chrome it just launched (operator 2026-05-22: \"DevTools listening\" appeared\n# then the service went inactive). `start` exec's ChromeDev in the foreground\n# so it IS the main process and stays up; the agent's pre-flight\n# `mios-hermes-browser ensure` then just sees CDP already up."
 ExecStart = '/usr/libexec/mios/mios-hermes-browser start'
 comment_7 = "# Disable the GTK accessibility D-Bus bridge (org.a11y.Bus) -- it's absent in\n# the transient dbus-run-session and Chrome's attempts to reach it spam the\n# log; harmless to skip for an agent-driven browser."
