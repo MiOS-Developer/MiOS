@@ -237,6 +237,9 @@ _mios_input MIOS_PORTS_OPENCODE_GATEWAY MIOS_PORT_OPENCODE_GATEWAY MIOS_OPENCODE
 : "${MIOS_AGENT_CLI_INTERACTION_CLIENTS_GEMINI_FORMAT:=json}"
 : "${MIOS_AGENT_CLI_INTERACTION_CLIENTS_GEMINI_PATH:=.gemini/settings.json}"
 : "${MIOS_AGENT_CLI_INTERACTION_CLIENTS_GEMINI_VALUES_UI_USEALTERNATEBUFFER:=true}"
+: "${MIOS_AGENT_CLI_INTERACTION_CLIENTS_OPENCODE_FORMAT:=json}"
+: "${MIOS_AGENT_CLI_INTERACTION_CLIENTS_OPENCODE_PATH:=.config/opencode/opencode.json}"
+: "${MIOS_AGENT_CLI_INTERACTION_CLIENTS_OPENCODE_VALUES_SNAPSHOT:=false}"
 : "${MIOS_AGENT_CLI_INTERACTION_ENABLED:=true}"
 : "${MIOS_AGENT_CLI_LINUX_PREFIX:=/usr/lib/mios/agent-cli}"
 : "${MIOS_AGENT_CLI_NODE_MIN_MAJOR:=22}"
@@ -288,6 +291,7 @@ _mios_input MIOS_SERVICES_AGENT_PIPE_GID MIOS_AGENT_PIPE_GID || { return 1 2>/de
 : "${MIOS_AGENT_PIPE_REFLEXION_ENABLE:=true}"
 : "${MIOS_AGENT_PIPE_REFLEXION_LIMIT:=2}"
 : "${MIOS_AGENT_PIPE_REPLAN_MAX:=5}"
+: "${MIOS_AGENT_PIPE_STREAM_KEEPALIVE_S:=15}"
 _mios_input MIOS_PORTS_LLM_LIGHT MIOS_PORT_LLM_LIGHT MIOS_LLM_LIGHT_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_LLM_LIGHT:=8500}"
 [ -n "${MIOS_AGENT_PIPE_TOOL_BACKEND+x}" ] || MIOS_AGENT_PIPE_TOOL_BACKEND='http://localhost:'"${MIOS_PORTS_LLM_LIGHT:-}"'/v1'
@@ -475,7 +479,7 @@ _mios_input MIOS_AUTH_SSH_KEY_ACTION MIOS_SSH_KEY_ACTION || { return 1 2>/dev/nu
 : "${MIOS_BLADES_TYPICAL_NODES:=3}"
 : "${MIOS_BLADE_ARCHETYPES_COMPUTE:=gpu-serving,service-plane}"
 : "${MIOS_BLADE_ARCHETYPES_CONTROLLER:=controller,service-plane}"
-: "${MIOS_BLADE_ARCHETYPES_DESKTOP:=service-plane}"
+: "${MIOS_BLADE_ARCHETYPES_DESKTOP:=service-plane,agent-browser}"
 : "${MIOS_BLADE_ARCHETYPES_HA_NODE:=controller,service-plane}"
 : "${MIOS_BLADE_ARCHETYPES_HEADLESS:=service-plane}"
 : "${MIOS_BLADE_ARCHETYPES_HYBRID:=gpu-serving,controller,service-plane}"
@@ -570,7 +574,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_GUACAMOLE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_GUACD:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_HEADSCALE:=service-plane}"
-: "${MIOS_BLADE_REQUIRES_MIOS_HERMES_BROWSER_WORKER:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_HERMES_BROWSER_WORKER:=service-plane,agent-browser}"
 : "${MIOS_BLADE_REQUIRES_MIOS_K3S:=controller,service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_K3S_MASTER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_HEAVY:=gpu-serving,service-plane}"
@@ -580,7 +584,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MCP:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MDNS_MESH:=service-plane}"
-: "${MIOS_BLADE_REQUIRES_MIOS_NODE_CONTAINER:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_NODE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OPENCODE_GATEWAY:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OPEN_WEBUI:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OTELCOL:=service-plane}"
@@ -723,17 +727,18 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_AI_RAM_FLOOR_GB:=12}"
 : "${MIOS_BUILD_ARTIFACTS_OUTPUT_DIR:=build}"
 : "${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE:=/usr/lib/bootc/storage}"
-: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/lmsysorg/sglang:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,docker.io/vllm/vllm-openai:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:latest,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
+: "${MIOS_BUILD_BAKE_CORE:=localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,code.forgejo.org/forgejo/runner:latest,codeberg.org/forgejo/forgejo:17.0.1,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,docker.io/lizardbyte/sunshine:latest-ubuntu-26.10,docker.io/lmsysorg/sglang:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,docker.io/vllm/vllm-openai:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,ghcr.io/mios-dev/mios-node:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:latest,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_MICRO:=Resident miniature model OCI artifact deferred to firstboot}"
+: "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_NODE:=Edge micro-node image deferred to firstboot}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_SGLANG:=Heavy GPU inference image (~20GB)}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_VLLM:=Heavy GPU inference image (~27GB)}"
-: "${MIOS_BUILD_BAKE_FIRSTBOOT_TOKENS:=vllm,sglang,crawl4ai,firecrawl,mios-micro}"
+: "${MIOS_BUILD_BAKE_FIRSTBOOT_TOKENS:=vllm,sglang,crawl4ai,firecrawl,mios-node,mios-micro}"
 : "${MIOS_BUILD_BAKE_GROUPS:=sys,cuda,heavy,extra}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA:=cuda}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY:=open-webui,ceph}"
-: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node,mios-forge}"
+: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper}"
 : "${MIOS_BUILD_BAKE_REFS_HYPRLAND:=main}"
 : "${MIOS_BUILD_BAKE_REFS_LOOKINGGLASS:=latest}"
 : "${MIOS_BUILD_BAKE_REFS_QUICKSHELL:=latest}"
@@ -801,14 +806,35 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_NATIVE_WINDOWS_DRIVER:=cargo-xwin}"
 : "${MIOS_BUILD_NATIVE_WINDOWS_DRIVER_VERSION:=0.23.1}"
 : "${MIOS_BUILD_NATIVE_WINDOWS_LINKER:=lld-link}"
-: "${MIOS_BUILD_NATIVE_WINDOWS_ONLY:=mios-launch}"
+: "${MIOS_BUILD_NATIVE_WINDOWS_ONLY:=mios-launch,mios-wallpaperd}"
 : "${MIOS_BUILD_NATIVE_WINDOWS_RUSTFLAGS:=-C,target-feature=+crt-static}"
-: "${MIOS_BUILD_NATIVE_WINDOWS_SHARED:=mios-wallpaperd,generate-names-registry,mios-ai-config,mios-aiplane-lint,mios-bake-plan,mios-browser,mios-comment-lex,mios-drift-runner,mios-edge-status,mios-hardcode-lint,mios-render-quadlets,mios-resolver,mios-size-ceiling,mios-ssot-lint,mios-task,mios-mons,mios-toml-get,mios-template-compile,mios-template-conform,mios-toolchain-pin,mios-unit-gen,mios-version-check,xtask,mios-gate,mios-probe,miosd,mios-install,mios-gen,mios-agent-relay,mios-node}"
+: "${MIOS_BUILD_NATIVE_WINDOWS_SHARED:=generate-names-registry,mios-ai-config,mios-aiplane-lint,mios-bake-plan,mios-browser,mios-comment-lex,mios-drift-runner,mios-edge-status,mios-hardcode-lint,mios-render-quadlets,mios-resolver,mios-size-ceiling,mios-ssot-lint,mios-task,mios-mons,mios-toml-get,mios-template-compile,mios-template-conform,mios-toolchain-pin,mios-unit-gen,mios-version-check,xtask,mios-gate,mios-probe,miosd,mios-install,mios-gen,mios-agent-relay,mios-node}"
 : "${MIOS_BUILD_NATIVE_WINDOWS_SYSTEM_DLLS:=kernel32.dll,ntdll.dll,bcrypt.dll,advapi32.dll,user32.dll,gdi32.dll,dwmapi.dll,ole32.dll,oleaut32.dll,shell32.dll,shlwapi.dll,comctl32.dll,comdlg32.dll,ws2_32.dll,userenv.dll,iphlpapi.dll,secur32.dll,crypt32.dll,winmm.dll,version.dll,uxtheme.dll,windowscodecs.dll,dwrite.dll,dxgi.dll,d2d1.dll,d3d11.dll,propsys.dll,msvcrt.dll,ucrtbase.dll,api-ms-win-core-synch-l1-2-0.dll,bcryptprimitives.dll,wtsapi32.dll}"
 : "${MIOS_BUILD_NATIVE_WINDOWS_TARGET:=x86_64-pc-windows-msvc}"
 : "${MIOS_BUILD_NATIVE_WORKSPACES:=tools/native,src/mios-rs}"
 [ -n "${MIOS_BUILD_PHASES_LIST+x}" ] || MIOS_BUILD_PHASES_LIST='{ apply_class = "containerfile", fatal = true, name = "system-files-overlay", ordinal = "01", script = "01-system-files-overlay.sh" },{ apply_class = "universal", fatal = true, name = "materialize-build-ctx", ordinal = "02", script = "02-materialize-build-ctx.sh" },{ apply_class = "universal", fatal = true, name = "local-rpm-mirror", ordinal = "04", script = "04-local-rpm-mirror.sh" },{ apply_class = "universal", fatal = true, name = "repos", ordinal = "05", script = "05-repos.sh" },{ apply_class = "universal", fatal = true, name = "enable-external-repos", ordinal = "06", script = "06-enable-external-repos.sh" },{ apply_class = "universal", fatal = true, name = "kernel", ordinal = "07", script = "07-kernel.sh" },{ apply_class = "universal", fatal = true, name = "locale-theme", ordinal = "10", script = "10-locale-theme.sh" },{ apply_class = "universal", fatal = true, name = "user", ordinal = "11", script = "11-user.sh" },{ apply_class = "universal", fatal = true, name = "hostname", ordinal = "12", script = "12-hostname.sh" },{ apply_class = "universal", fatal = false, name = "accounts-db", ordinal = "13", script = "13-accounts-db.sh" },{ apply_class = "universal", fatal = false, name = "podman-machine-compat", ordinal = "14", script = "14-podman-machine-compat.sh" },{ apply_class = "universal", fatal = false, name = "freeipa-client", ordinal = "15", script = "15-freeipa-client.sh" },{ apply_class = "universal", fatal = true, name = "hardware", ordinal = "20", script = "20-hardware.sh" },{ apply_class = "universal", fatal = true, name = "virt", ordinal = "21", script = "21-virt.sh" },{ apply_class = "universal", fatal = false, name = "akmod-guards", ordinal = "22", script = "22-akmod-guards.sh" },{ apply_class = "universal", fatal = true, name = "gpu-passthrough", ordinal = "23", script = "23-gpu-passthrough.sh" },{ apply_class = "universal", fatal = true, name = "cpu-affinity", ordinal = "24", script = "24-cpu-affinity.sh" },{ apply_class = "universal", fatal = true, name = "gpu-cdi-toolkits", ordinal = "25", script = "25-gpu-cdi-toolkits.sh" },{ apply_class = "universal", fatal = true, name = "nvidia-cdi-refresh", ordinal = "26", script = "26-nvidia-cdi-refresh.sh" },{ apply_class = "universal", fatal = false, name = "vm-gating", ordinal = "27", script = "27-vm-gating.sh" },{ apply_class = "universal", fatal = false, name = "kdump-config", ordinal = "28", script = "28-kdump-config.sh" },{ apply_class = "universal", fatal = true, name = "dns-config", ordinal = "30", script = "30-dns-config.sh" },{ apply_class = "universal", fatal = true, name = "subuid-alloc", ordinal = "31", script = "31-subuid-alloc.sh" },{ apply_class = "universal", fatal = true, name = "generate-quadlets", ordinal = "33", script = "33-generate-quadlets.sh" },{ apply_class = "universal", fatal = true, name = "render-quadlets", ordinal = "34", script = "34-render-quadlets.sh" },{ apply_class = "universal", fatal = true, name = "render-ports", ordinal = "35", script = "35-render-ports.sh" },{ apply_class = "universal", fatal = false, name = "ceph-k3s", ordinal = "36", script = "36-ceph-k3s.sh" },{ apply_class = "universal", fatal = false, name = "k3s-selinux", ordinal = "37", script = "37-k3s-selinux.sh" },{ apply_class = "universal", fatal = true, name = "selinux", ordinal = "38", script = "38-selinux.sh" },{ apply_class = "universal", fatal = false, name = "moby-engine", ordinal = "39", script = "39-moby-engine.sh" },{ apply_class = "universal", fatal = true, name = "fapolicyd-trust", ordinal = "40", script = "40-fapolicyd-trust.sh" },{ apply_class = "universal", fatal = true, name = "services", ordinal = "41", script = "41-services.sh" },{ apply_class = "universal", fatal = true, name = "chrony-render", native = "chrony", ordinal = "42", script = "42-chrony-render.sh" },{ apply_class = "universal", fatal = true, name = "nut-render", native = "nut", ordinal = "43", script = "43-nut-render.sh" },{ apply_class = "universal", fatal = true, name = "firewall-ports", ordinal = "44", script = "44-firewall-ports.sh" },{ apply_class = "universal", fatal = true, name = "firewall", ordinal = "45", script = "45-firewall.sh" },{ apply_class = "universal", fatal = true, name = "sshd-port", ordinal = "46", script = "46-sshd-port.sh" },{ apply_class = "universal", fatal = true, name = "init-service", ordinal = "47", script = "47-init-service.sh" },{ apply_class = "universal", fatal = true, name = "mios-dropin-fanout", ordinal = "48", script = "48-mios-dropin-fanout.sh" },{ apply_class = "universal", fatal = true, name = "cosign-policy", ordinal = "49", script = "49-cosign-policy.sh" },{ apply_class = "universal", fatal = false, name = "uupd-installer", ordinal = "50", script = "50-uupd-installer.sh" },{ apply_class = "universal", fatal = true, name = "hardening", ordinal = "51", script = "51-hardening.sh" },{ apply_class = "universal", fatal = true, name = "apply-boot-fixes", ordinal = "52", script = "52-apply-boot-fixes.sh" },{ apply_class = "universal", fatal = false, name = "enable-log-copy-service", ordinal = "53", script = "53-enable-log-copy-service.sh" },{ apply_class = "universal", fatal = true, name = "native-build", ordinal = "55", script = "55-native-build.sh" },{ apply_class = "universal", fatal = true, name = "fonts", ordinal = "56", script = "56-fonts.sh" },{ apply_class = "universal", fatal = true, name = "bake-coderun-sandbox", ordinal = "54", script = "54-bake-coderun-sandbox.sh" },{ apply_class = "universal", fatal = false, name = "gnome", ordinal = "57", script = "57-gnome.sh" },{ apply_class = "universal", fatal = false, name = "gnome-remote-desktop", ordinal = "58", script = "58-gnome-remote-desktop.sh" },{ apply_class = "universal", fatal = true, name = "tools", ordinal = "59", script = "59-tools.sh" },{ apply_class = "universal", fatal = true, name = "flatpak-env", ordinal = "60", script = "60-flatpak-env.sh" },{ apply_class = "universal", fatal = true, name = "flatpak-bake", ordinal = "61", script = "61-flatpak-bake.sh" },{ apply_class = "universal", fatal = false, name = "oh-my-posh", ordinal = "62", script = "62-oh-my-posh.sh" },{ apply_class = "universal", fatal = false, name = "bake-fan-control", ordinal = "64", script = "64-bake-fan-control.sh" },{ apply_class = "universal", fatal = true, name = "bake-hyprland", ordinal = "65", script = "65-bake-hyprland.sh" },{ apply_class = "universal", fatal = true, name = "bake-quickshell", ordinal = "66", script = "66-bake-quickshell.sh" },{ apply_class = "universal", fatal = true, name = "bake-portal", ordinal = "67", script = "67-bake-portal.sh" },{ apply_class = "universal", fatal = false, name = "bake-kvmfr", ordinal = "68", script = "68-bake-kvmfr.sh" },{ apply_class = "universal", fatal = false, name = "bake-lookingglass-client", ordinal = "69", script = "69-bake-lookingglass-client.sh" },{ apply_class = "universal", fatal = false, name = "bake-wayvnc-upstream", ordinal = "70", script = "70-bake-wayvnc-upstream.sh" },{ apply_class = "universal", fatal = false, name = "bake-rdp-server", ordinal = "71", script = "71-bake-rdp-server.sh" },{ apply_class = "universal", fatal = true, name = "hermes-agent", ordinal = "72", script = "72-hermes-agent.sh" },{ apply_class = "universal", fatal = true, name = "model-prep", ordinal = "73", script = "73-model-prep.sh" },{ apply_class = "universal", fatal = true, name = "kargs-render", ordinal = "75", script = "75-kargs-render.sh" },{ apply_class = "universal", fatal = false, name = "uki-render", ordinal = "76", script = "76-uki-render.sh" },{ apply_class = "universal", fatal = true, name = "composefs-verity", ordinal = "77", script = "77-composefs-verity.sh" },{ apply_class = "universal", fatal = true, name = "greenboot", ordinal = "78", script = "78-greenboot.sh" },{ apply_class = "universal", fatal = true, name = "boot-config", ordinal = "79", script = "79-boot-config.sh" },{ apply_class = "universal", fatal = true, name = "distribution", ordinal = "80", script = "80-distribution.sh" },{ apply_class = "universal", fatal = true, name = "bake-plan", ordinal = "85", script = "85-bake-plan.sh" },{ apply_class = "universal", fatal = true, name = "oscap-compliance", ordinal = "86", script = "86-oscap-compliance.sh" },{ apply_class = "universal", fatal = true, name = "finalize", ordinal = "88", script = "88-finalize.sh" },{ apply_class = "universal", fatal = true, name = "generate-sbom", ordinal = "90", script = "90-generate-sbom.sh" },{ apply_class = "universal", fatal = false, name = "strip-build-toolchain", ordinal = "91", script = "91-strip-build-toolchain.sh" },{ apply_class = "universal", fatal = false, name = "export-sbom", ordinal = "92", script = "92-export-sbom.sh" },{ apply_class = "bake-only", fatal = false, name = "composefs-seal", ordinal = "93", script = "93-composefs-seal.sh" },{ apply_class = "universal", fatal = true, name = "cleanup", ordinal = "94", script = "94-cleanup.sh" },{ apply_class = "containerfile", fatal = true, name = "ssot-lint", ordinal = "97", script = "97-ssot-lint.sh" },{ apply_class = "containerfile", fatal = true, name = "drift-checks", ordinal = "98", script = "98-drift-checks.sh" },{ apply_class = "containerfile", fatal = true, name = "postcheck", ordinal = "99", script = "99-postcheck.sh" }'
 : "${MIOS_BUILD_PHASES_MAX_UNREGISTERED:=0}"
+: "${MIOS_BUILD_PINS_BIBATA_ASSETS_NOARCH_NAME:=Bibata-Modern-Classic.tar.xz}"
+: "${MIOS_BUILD_PINS_BIBATA_ASSETS_NOARCH_SHA256:=7d3495864e5bbef02f5e77de760b2905903b63c71495a78ef6306d19a3b556d8}"
+: "${MIOS_BUILD_PINS_BIBATA_ASSETS_NOARCH_VENDORED:=/usr/share/mios/vendored/cursors/bibata.tar.xz}"
+: "${MIOS_BUILD_PINS_BIBATA_REPOSITORY_FROM:=theme.cursor_linux.source_repo}"
+: "${MIOS_BUILD_PINS_BIBATA_TAG_PREFIX:=v}"
+: "${MIOS_BUILD_PINS_BIBATA_VERSION:=2.0.7}"
+[ -n "${MIOS_BUILD_PINS_CODE_SERVER_ASSETS_AARCH64_NAME+x}" ] || MIOS_BUILD_PINS_CODE_SERVER_ASSETS_AARCH64_NAME='code-server-{version}-arm64.rpm'
+: "${MIOS_BUILD_PINS_CODE_SERVER_ASSETS_AARCH64_SHA256:=34e38458bfad5dd68dce20aa3b5d7b89dd9632ac516e109c21fa0ebbb5fca95e}"
+[ -n "${MIOS_BUILD_PINS_CODE_SERVER_ASSETS_X86_64_NAME+x}" ] || MIOS_BUILD_PINS_CODE_SERVER_ASSETS_X86_64_NAME='code-server-{version}-amd64.rpm'
+: "${MIOS_BUILD_PINS_CODE_SERVER_ASSETS_X86_64_SHA256:=e0153c46676e0fc8d789a362b7e64508f99001f63c35521789d0d063ef5d933d}"
+: "${MIOS_BUILD_PINS_CODE_SERVER_REPOSITORY:=coder/code-server}"
+: "${MIOS_BUILD_PINS_CODE_SERVER_TAG_PREFIX:=v}"
+: "${MIOS_BUILD_PINS_CODE_SERVER_VERSION:=4.139.1}"
+: "${MIOS_BUILD_PINS_CODE_SERVER_VERSION_FROM:=image.sidecars.code_server}"
+: "${MIOS_BUILD_PINS_SATTY_ASSETS_AARCH64_NAME:=satty-aarch64-unknown-linux-gnu.tar.gz}"
+: "${MIOS_BUILD_PINS_SATTY_ASSETS_AARCH64_SHA256:=b810ec7513f330be1062c39fbe612da767d90afa202396b193d8860ace51c7e7}"
+: "${MIOS_BUILD_PINS_SATTY_ASSETS_X86_64_NAME:=satty-x86_64-unknown-linux-gnu.tar.gz}"
+: "${MIOS_BUILD_PINS_SATTY_ASSETS_X86_64_SHA256:=96bb0951186a86544d6815db88d89895a0f90927431b0a54dbc3d2da2785c1c2}"
+: "${MIOS_BUILD_PINS_SATTY_REPOSITORY_FROM:=desktop.screenshot.satty_repository}"
+: "${MIOS_BUILD_PINS_SATTY_TAG_PREFIX:=v}"
+: "${MIOS_BUILD_PINS_SATTY_VERSION:=0.23.0}"
 : "${MIOS_BUILD_QUADLET_RENDER_DIRS:=/etc/containers/systemd,/etc/containers/systemd/users,/usr/share/containers/systemd,/usr/share/containers/systemd/users,/etc/mios,/usr/share/mios/kb,/usr/lib/systemd/system/cockpit.socket.d,/usr/lib/systemd/system,/usr/lib/systemd/user,/etc/systemd/system,/etc/systemd/user}"
 : "${MIOS_BUILD_QUADLET_RENDER_EXTENSIONS:=container,network,volume,pod,image,build,toml,json,conf,service,socket}"
 : "${MIOS_BUILD_QUADLET_RENDER_MAX_DEPTH:=2}"
@@ -816,14 +842,6 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:=78}"
 _mios_input MIOS_BUILD_RECHUNK_MAX_LAYERS MIOS_RECHUNK_MAX_LAYERS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_BUILD_RECHUNK_MAX_LAYERS:=67}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_AUTHORITY:=MiOS Local Fleet Build (RPM signing authority)}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_CREATED_EPOCH:=1795723169}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_DIRECTORY:=/usr/share/mios/artifacts/rpm}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_EXPIRES_EPOCH:=1890331169}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_FINGERPRINT:=E5B8385CD6A025201853C747FF2E42DEC89D62B1}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_PACKAGES:=hyprland,mios-tuigreet}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_PUBLIC_KEY:=/usr/share/mios/pki/mios-local-fleet-rpm.asc}"
-: "${MIOS_BUILD_RPM_ARTIFACTS_SECRET_NAME:=mios_rpm_signing_key}"
 : "${MIOS_BUILD_TOOLCHAIN_CARGO_HOME:=/usr/lib/mios/cargo}"
 : "${MIOS_BUILD_TOOLCHAIN_CHANNEL:=stable}"
 : "${MIOS_BUILD_TOOLCHAIN_COMPONENTS:=clippy,rustfmt}"
@@ -957,10 +975,10 @@ _mios_input MIOS_PATHS_CODEMODE_WORKSPACE_ROOT MIOS_CODEMODE_WORKSPACE_ROOT || {
 : "${MIOS_PATHS_CODEMODE_WORKSPACE_ROOT:=/var/lib/mios/codemode}"
 [ -n "${MIOS_CODEMODE_WORKSPACE_ROOT+x}" ] || MIOS_CODEMODE_WORKSPACE_ROOT="${MIOS_PATHS_CODEMODE_WORKSPACE_ROOT:-}"
 _mios_input MIOS_PATHS_CODERUN_SNAPSHOTS_ROOT MIOS_CODERUN_SNAPSHOTS_ROOT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PATHS_CODERUN_SNAPSHOTS_ROOT:=~/.coderun-snapshots}"
+: "${MIOS_PATHS_CODERUN_SNAPSHOTS_ROOT:=/var/home/mios/.coderun-snapshots}"
 [ -n "${MIOS_CODERUN_SNAPSHOTS_ROOT+x}" ] || MIOS_CODERUN_SNAPSHOTS_ROOT="${MIOS_PATHS_CODERUN_SNAPSHOTS_ROOT:-}"
 _mios_input MIOS_PATHS_CODERUN_WORKSPACE_ROOT MIOS_CODERUN_WORKSPACE_ROOT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PATHS_CODERUN_WORKSPACE_ROOT:=~/coderuns}"
+: "${MIOS_PATHS_CODERUN_WORKSPACE_ROOT:=/var/home/mios/coderuns}"
 [ -n "${MIOS_CODERUN_WORKSPACE_ROOT+x}" ] || MIOS_CODERUN_WORKSPACE_ROOT="${MIOS_PATHS_CODERUN_WORKSPACE_ROOT:-}"
 : "${MIOS_CODE_SERVER_IMAGE:=ghcr.io/coder/code-server:4.139.1}"
 _mios_input MIOS_PORTS_CODE_SERVER MIOS_PORT_CODE_SERVER MIOS_CODE_SERVER_PORT || { return 1 2>/dev/null || exit 1; }
@@ -1252,6 +1270,7 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 [ -n "${MIOS_DEFAULT_USER+x}" ] || MIOS_DEFAULT_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_DEPLOYMENT_CLOUD_BUILDER:=1}"
 : "${MIOS_DEPLOYMENT_CLOUD_BUILD_FREE_GB:=50}"
+: "${MIOS_DEPLOYMENT_CLOUD_CORE_MIN_FREE_GB:=25}"
 : "${MIOS_DEPLOYMENT_CLOUD_DROPIN:=/etc/mios/mios.d/50-cloud.toml}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_AUTH_FILE:=/etc/ostree/auth.json}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_BOOT_DISK_GB:=250}"
@@ -1291,6 +1310,7 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 [ -n "${MIOS_DEPLOYMENT_CLOUD_TAILNET_APT_KEYRING+x}" ] || MIOS_DEPLOYMENT_CLOUD_TAILNET_APT_KEYRING='https://pkgs.tailscale.com/stable/{id}/{codename}.noarmor.gpg'
 [ -n "${MIOS_DEPLOYMENT_CLOUD_TAILNET_APT_LIST+x}" ] || MIOS_DEPLOYMENT_CLOUD_TAILNET_APT_LIST='https://pkgs.tailscale.com/stable/{id}/{codename}.tailscale-keyring.list'
 : "${MIOS_DEPLOYMENT_CLOUD_TAILNET_DNF_REPO:=https://pkgs.tailscale.com/stable/fedora/tailscale.repo}"
+: "${MIOS_DEPLOYMENT_CLOUD_WRAPPER:=/usr/local/bin/mios-dev}"
 : "${MIOS_DEPLOYMENT_TARGET_AMI:=false}"
 : "${MIOS_DEPLOYMENT_TARGET_ANACONDA_ISO:=true}"
 : "${MIOS_DEPLOYMENT_TARGET_GCE:=false}"
@@ -1599,7 +1619,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_AQ_DRM_DEVICES:=/dev/dri/igpu}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_GTK_MODULES:=unity-gtk-module}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_QPA_PLATFORM:=wayland;xcb}"
-: "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_QPA_PLATFORMTHEME:=qt5ct}"
+: "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_QPA_PLATFORMTHEME:=qt6ct}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_QT_WAYLAND_DISABLE_WINDOWDECORATION:=1}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_WLR_DRM_DEVICES:=/dev/dri/igpu}"
 : "${MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_XDG_CURRENT_DESKTOP:=Hyprland}"
@@ -1749,9 +1769,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_ENABLED:=true}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_EXCLUDE_NAMESPACES:=mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_LIVE_RESAMPLE:=true}"
-: "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_POPUPS_ENABLED:=true}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_SKIP_OPAQUE_WINDOWS:=false}"
-: "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_SUBSURFACES_ENABLED:=true}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_ENABLED:=true}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_HYPRLAND_REPOSITORY:=https://github.com/hyprwm/Hyprland.git}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_HYPRLAND_VERSION:=0.57.2}"
@@ -2684,6 +2702,17 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_ENHANCED_SESSION_ENABLED:=true}"
 : "${MIOS_ENHANCED_SESSION_PORT:=13389}"
 : "${MIOS_ENHANCED_SESSION_RESOLUTION:=auto}"
+: "${MIOS_ENV_MIOS_EMBED_BACKFILL_BUDGET_S:=90}"
+: "${MIOS_ENV_MIOS_GITHUB_API:=https://api.github.com}"
+: "${MIOS_ENV_MIOS_PYPI_JSON:=https://pypi.org/pypi}"
+: "${MIOS_ENV_MIOS_SBOM_DIR:=/usr/share/mios/artifacts/sbom}"
+: "${MIOS_ENV_MIOS_UL_RETRY_DELAY:=8}"
+[ -n "${MIOS_ENV_MIOS_URL_CROWDSEC_REPO+x}" ] || MIOS_ENV_MIOS_URL_CROWDSEC_REPO='https://packagecloud.io/crowdsec/crowdsec/config_file.repo?os=fedora&dist=${FEDORA_VERSION}&source=script'
+: "${MIOS_ENV_MIOS_URL_IRONRDP:=https://github.com/Devolutions/IronRDP.git}"
+: "${MIOS_ENV_MIOS_URL_TAILSCALE_REPO:=https://pkgs.tailscale.com/stable/fedora/tailscale.repo}"
+: "${MIOS_ENV_MIOS_URL_TERRA_REPO:=https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo}"
+[ -n "${MIOS_ENV_MIOS_URL_UBLUE_REPO+x}" ] || MIOS_ENV_MIOS_URL_UBLUE_REPO='https://copr.fedorainfracloud.org/coprs/ublue-os/packages/repo/fedora-${FEDORA_VERSION}/ublue-os-packages-fedora-${FEDORA_VERSION}.repo'
+: "${MIOS_ENV_MIOS_URL_VENTULUSD:=https://github.com/Plan-B-Development/ventulusd.git}"
 _mios_input MIOS_PATHS_ETC_DIR MIOS_ETC_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_ETC_DIR:=/etc/mios}"
 [ -n "${MIOS_ETC_DIR+x}" ] || MIOS_ETC_DIR="${MIOS_PATHS_ETC_DIR:-}"
@@ -2908,63 +2937,29 @@ _mios_input MIOS_SERVICES_FORGE_ADMIN_USER MIOS_FORGE_ADMIN_USER || { return 1 2
 _mios_input MIOS_SERVICES_FORGE_APP_INI MIOS_FORGE_APP_INI || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_APP_INI:=/data/gitea/conf/app.ini}"
 [ -n "${MIOS_FORGE_APP_INI+x}" ] || MIOS_FORGE_APP_INI="${MIOS_SERVICES_FORGE_APP_INI:-}"
-_mios_input MIOS_SERVICES_FORGE_BASE_IMAGE MIOS_FORGE_BASE_IMAGE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_BASE_IMAGE:=codeberg.org/forgejo/forgejo:latest}"
-[ -n "${MIOS_FORGE_BASE_IMAGE+x}" ] || MIOS_FORGE_BASE_IMAGE="${MIOS_SERVICES_FORGE_BASE_IMAGE:-}"
-_mios_input MIOS_SERVICES_FORGE_BUILDER_IMAGE MIOS_FORGE_BUILDER_IMAGE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_BUILDER_IMAGE:=docker.io/library/golang:alpine}"
-[ -n "${MIOS_FORGE_BUILDER_IMAGE+x}" ] || MIOS_FORGE_BUILDER_IMAGE="${MIOS_SERVICES_FORGE_BUILDER_IMAGE:-}"
-_mios_input MIOS_SERVICES_FORGE_BUILD_JOBS MIOS_FORGE_BUILD_JOBS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_BUILD_JOBS:=1}"
-[ -n "${MIOS_FORGE_BUILD_JOBS+x}" ] || MIOS_FORGE_BUILD_JOBS="${MIOS_SERVICES_FORGE_BUILD_JOBS:-}"
-_mios_input MIOS_SERVICES_FORGE_BUILD_MEMORY MIOS_FORGE_BUILD_MEMORY || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_BUILD_MEMORY:=2g}"
-[ -n "${MIOS_FORGE_BUILD_MEMORY+x}" ] || MIOS_FORGE_BUILD_MEMORY="${MIOS_SERVICES_FORGE_BUILD_MEMORY:-}"
-_mios_input MIOS_SERVICES_FORGE_DATABASE_PATH MIOS_FORGE_DATABASE_PATH || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_DATABASE_PATH:=/data/forgejo.db}"
-[ -n "${MIOS_FORGE_DATABASE_PATH+x}" ] || MIOS_FORGE_DATABASE_PATH="${MIOS_SERVICES_FORGE_DATABASE_PATH:-}"
 _mios_input MIOS_SERVICES_FORGE_GID MIOS_FORGE_GID || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_GID:=816}"
 [ -n "${MIOS_FORGE_GID+x}" ] || MIOS_FORGE_GID="${MIOS_SERVICES_FORGE_GID:-}"
 _mios_input MIOS_SERVICES_FORGE_GIT_TIMEOUT_S MIOS_FORGE_GIT_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S:=3600}"
 [ -n "${MIOS_FORGE_GIT_TIMEOUT_S+x}" ] || MIOS_FORGE_GIT_TIMEOUT_S="${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S:-}"
-_mios_input MIOS_SERVICES_FORGE_GO_MEMORY_LIMIT MIOS_FORGE_GO_MEMORY_LIMIT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_GO_MEMORY_LIMIT:=1400MiB}"
-[ -n "${MIOS_FORGE_GO_MEMORY_LIMIT+x}" ] || MIOS_FORGE_GO_MEMORY_LIMIT="${MIOS_SERVICES_FORGE_GO_MEMORY_LIMIT:-}"
 _mios_input MIOS_SERVICES_FORGE_HOME MIOS_FORGE_HOME || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_HOME:=/data/gitea}"
 [ -n "${MIOS_FORGE_HOME+x}" ] || MIOS_FORGE_HOME="${MIOS_SERVICES_FORGE_HOME:-}"
 _mios_input MIOS_PORTS_FORGE_HTTP MIOS_PORT_FORGE_HTTP MIOS_FORGE_HTTP_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_FORGE_HTTP:=8400}"
 [ -n "${MIOS_FORGE_HTTP_PORT+x}" ] || MIOS_FORGE_HTTP_PORT="${MIOS_PORTS_FORGE_HTTP:-}"
-: "${MIOS_FORGE_IMAGE:=localhost/mios-forge:latest}"
-_mios_input MIOS_SERVICES_FORGE_INITIAL_BRANCH MIOS_FORGE_INITIAL_BRANCH || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_INITIAL_BRANCH:=main}"
-[ -n "${MIOS_FORGE_INITIAL_BRANCH+x}" ] || MIOS_FORGE_INITIAL_BRANCH="${MIOS_SERVICES_FORGE_INITIAL_BRANCH:-}"
+_mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_VERSIONS_FORGEJO:=17.0.1}"
+[ -n "${MIOS_FORGE_IMAGE+x}" ] || MIOS_FORGE_IMAGE='codeberg.org/forgejo/forgejo:'"${MIOS_VERSIONS_FORGEJO:-}"
 _mios_input MIOS_SERVICES_FORGE_INITIAL_REPO MIOS_FORGE_INITIAL_REPO || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_INITIAL_REPO:=mios}"
 [ -n "${MIOS_FORGE_INITIAL_REPO+x}" ] || MIOS_FORGE_INITIAL_REPO="${MIOS_SERVICES_FORGE_INITIAL_REPO:-}"
-_mios_input MIOS_SERVICES_FORGE_INITIAL_REPO_PRIVATE MIOS_FORGE_INITIAL_REPO_PRIVATE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_INITIAL_REPO_PRIVATE:=true}"
-[ -n "${MIOS_FORGE_INITIAL_REPO_PRIVATE+x}" ] || MIOS_FORGE_INITIAL_REPO_PRIVATE="${MIOS_SERVICES_FORGE_INITIAL_REPO_PRIVATE:-}"
 _mios_input MIOS_SERVICES_FORGE_READY_TIMEOUT_S MIOS_FORGE_READY_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_READY_TIMEOUT_S:=300}"
 [ -n "${MIOS_FORGE_READY_TIMEOUT_S+x}" ] || MIOS_FORGE_READY_TIMEOUT_S="${MIOS_SERVICES_FORGE_READY_TIMEOUT_S:-}"
-_mios_input MIOS_SERVICES_FORGE_ROOT_PATH MIOS_FORGE_ROOT_PATH || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_ROOT_PATH:=/}"
-[ -n "${MIOS_FORGE_ROOT_PATH+x}" ] || MIOS_FORGE_ROOT_PATH="${MIOS_SERVICES_FORGE_ROOT_PATH:-}"
-_mios_input MIOS_SERVICES_FORGE_ROOT_REMOTE MIOS_FORGE_ROOT_REMOTE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_ROOT_REMOTE:=forge}"
-[ -n "${MIOS_FORGE_ROOT_REMOTE+x}" ] || MIOS_FORGE_ROOT_REMOTE="${MIOS_SERVICES_FORGE_ROOT_REMOTE:-}"
 : "${MIOS_FORGE_RUNNER_IMAGE:=code.forgejo.org/forgejo/runner:latest}"
 : "${MIOS_FORGE_RUNNER_VERSION:=latest}"
-_mios_input MIOS_SERVICES_FORGE_SOURCE_SEED_DIR MIOS_FORGE_SOURCE_SEED_DIR || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_SOURCE_SEED_DIR:=/usr/share/mios/source}"
-[ -n "${MIOS_FORGE_SOURCE_SEED_DIR+x}" ] || MIOS_FORGE_SOURCE_SEED_DIR="${MIOS_SERVICES_FORGE_SOURCE_SEED_DIR:-}"
-_mios_input MIOS_SERVICES_FORGE_SOURCE_URL MIOS_FORGE_SOURCE_URL || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_FORGE_SOURCE_URL:=https://codeberg.org/forgejo/forgejo.git}"
-[ -n "${MIOS_FORGE_SOURCE_URL+x}" ] || MIOS_FORGE_SOURCE_URL="${MIOS_SERVICES_FORGE_SOURCE_URL:-}"
 _mios_input MIOS_PORTS_FORGE_SSH MIOS_PORT_FORGE_SSH MIOS_FORGE_SSH_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_FORGE_SSH:=8410}"
 [ -n "${MIOS_FORGE_SSH_PORT+x}" ] || MIOS_FORGE_SSH_PORT="${MIOS_PORTS_FORGE_SSH:-}"
@@ -2977,7 +2972,7 @@ _mios_input MIOS_URLS_FORGE MIOS_FORGE_URL || { return 1 2>/dev/null || exit 1; 
 _mios_input MIOS_SERVICES_FORGE_USER MIOS_FORGE_USER || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_FORGE_USER:=mios-forge}"
 [ -n "${MIOS_FORGE_USER+x}" ] || MIOS_FORGE_USER="${MIOS_SERVICES_FORGE_USER:-}"
-: "${MIOS_FORGE_VERSION:=latest}"
+[ -n "${MIOS_FORGE_VERSION+x}" ] || MIOS_FORGE_VERSION="${MIOS_VERSIONS_FORGEJO:-}"
 _mios_input MIOS_FS_WATCHER_WATCH_DIRS MIOS_FS_WATCHER_DIRS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_FS_WATCHER_WATCH_DIRS:=/var/lib/mios/hermes-tail,/var/lib/mios/delegation-prefilter,/var/lib/mios/log-watcher,/var/lib/mios/daemon,/var/lib/mios/scratch,/var/lib/mios/agent-nudger,/var/lib/mios/cron-director,/var/lib/mios/ai/scratch}"
 [ -n "${MIOS_FS_WATCHER_DIRS+x}" ] || MIOS_FS_WATCHER_DIRS="${MIOS_FS_WATCHER_WATCH_DIRS:-}"
@@ -3052,6 +3047,7 @@ _mios_input MIOS_PORTS_GUACD MIOS_PORT_GUACD MIOS_GUACD_PORT || { return 1 2>/de
 : "${MIOS_HARDWARE_RAS_CORRECTED_WARN_PER_BOOT:=1}"
 : "${MIOS_HARDWARE_STORAGE_LINK_CRITICAL_ROLES:=root,swap,journal}"
 [ -n "${MIOS_HARDWARE_STORAGE_LINK_NVME_BRIDGES+x}" ] || MIOS_HARDWARE_STORAGE_LINK_NVME_BRIDGES='{ id = "0bda:9210", name = "Realtek RTL9210", smartctl = "sntrealtek" },{ id = "174c:2362", name = "ASMedia ASM2362", smartctl = "sntasmedia" },{ id = "152d:0583", name = "JMicron JMS583", smartctl = "sntjmicron" }'
+: "${MIOS_HARDWARE_STORAGE_LINK_USB_STORAGE_AUTOSUSPEND:=false}"
 : "${MIOS_HEADSCALE_CONFIG_PATH:=/etc/headscale/config.yaml}"
 : "${MIOS_HEADSCALE_DB_PATH:=/var/lib/headscale/db.sqlite}"
 : "${MIOS_HEADSCALE_ENABLED:=false}"
@@ -3775,9 +3771,6 @@ _mios_input MIOS_PATHS_LAUNCHER_SOCKET MIOS_LAUNCHER_SOCKET || { return 1 2>/dev
 _mios_input MIOS_ROUTING_LAUNCH_FILLER_PHRASES MIOS_LAUNCH_FILLER_PHRASES || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_ROUTING_LAUNCH_FILLER_PHRASES:=for me please,on my desktop,on the desktop,right now,real quick,thank you,for me,please,thanks,now}"
 [ -n "${MIOS_LAUNCH_FILLER_PHRASES+x}" ] || MIOS_LAUNCH_FILLER_PHRASES="${MIOS_ROUTING_LAUNCH_FILLER_PHRASES:-}"
-_mios_input MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES MIOS_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES+x}" ] || MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES='explain,what is,what does,what'"'"'s,mean,means,meaning,define,definition,how does,how to'
-[ -n "${MIOS_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES+x}" ] || MIOS_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES="${MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES:-}"
 _mios_input MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES MIOS_LAUNCH_FOLLOWUP_PHRASES || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES+x}" ] || MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES='didn'"'"'t launch,did not launch,didn'"'"'t open,did not open,didn'"'"'t start,did not start,didn'"'"'t come up,did not come up,didn'"'"'t work,did not work,wouldn'"'"'t open,would not open,no window,nothing happened,nothing opened,never opened,never launched,not opening,not launching,isn'"'"'t open,is not open,isn'"'"'t running,is not running,won'"'"'t open,won'"'"'t launch,doesn'"'"'t open,does not open,failed to open,failed to launch'
 [ -n "${MIOS_LAUNCH_FOLLOWUP_PHRASES+x}" ] || MIOS_LAUNCH_FOLLOWUP_PHRASES="${MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES:-}"
@@ -3854,7 +3847,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=54941}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=80483}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=3250}"
-: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=701}"
+: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=699}"
 : "${MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES:=usr/lib/mios/agent-pipe/,usr/lib/mios/agents/}"
 : "${MIOS_LEGIBILITY_TRACKED_MB_HEADROOM:=1}"
 _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null || exit 1; }
@@ -3934,7 +3927,7 @@ _mios_input MIOS_URLS_LOCAL_FORGE_REPO MIOS_LOCAL_FORGE_REPO || { return 1 2>/de
 [ -n "${MIOS_LOCAL_FORGE_REPO+x}" ] || MIOS_LOCAL_FORGE_REPO="${MIOS_URLS_LOCAL_FORGE_REPO:-}"
 : "${MIOS_LOCAL_TAG:=localhost/mios:latest}"
 _mios_input MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES MIOS_LOCATION_SENSITIVE_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES:=weather,forecast,near me,nearby,near here,around here,local news,local weather,local forecast,local events,local time,local traffic,local restaurants,my area,things to do,restaurants,closest store,closest restaurant,closest hospital,closest pharmacy,directions to}"
+: "${MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES:=weather,forecast,near me,nearby,near here,around here,local news,local,my area,things to do,restaurants,closest,directions to}"
 [ -n "${MIOS_LOCATION_SENSITIVE_PHRASES+x}" ] || MIOS_LOCATION_SENSITIVE_PHRASES="${MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES:-}"
 : "${MIOS_LOGGING_PIPELINE_BATCH_SIZE:=50}"
 : "${MIOS_LOGGING_PIPELINE_EMBEDDING_DIM:=768}"
@@ -4147,10 +4140,6 @@ _mios_input MIOS_NETWORK_QUADLET_SUBNET MIOS_QUADLET_SUBNET || { return 1 2>/dev
 : "${MIOS_NODES_LOCAL_LLAMASWAP_HEALTH_GATE:=true}"
 : "${MIOS_NODES_LOCAL_LLAMASWAP_LANE:=cpu}"
 : "${MIOS_NODES_LOCAL_LLAMASWAP_MODEL:=mios-agent-cpu}"
-: "${MIOS_NODE_ID:=machine}"
-_mios_input MIOS_SERVICES_NODE_IMAGE MIOS_NODE_IMAGE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_NODE_IMAGE:=localhost/mios-node:latest}"
-[ -n "${MIOS_NODE_IMAGE+x}" ] || MIOS_NODE_IMAGE="${MIOS_SERVICES_NODE_IMAGE:-}"
 [ -n "${MIOS_NODE_PORT+x}" ] || MIOS_NODE_PORT="${MIOS_PORTS_NODE:-}"
 : "${MIOS_OBSERVABILITY_CHANNELS_CONTENT:=content}"
 : "${MIOS_OBSERVABILITY_CHANNELS_PLAN:=reasoning}"
@@ -4324,8 +4313,6 @@ _mios_input MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR MIOS_VAR_CREDENTIAL_APPLY_DIR ||
 [ -n "${MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR+x}" ] || MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR="${MIOS_VAR_DIR:-}"'/credential-apply'
 _mios_input MIOS_PATHS_VAR_MCP_DIR MIOS_VAR_MCP_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_VAR_MCP_DIR+x}" ] || MIOS_PATHS_VAR_MCP_DIR="${MIOS_VAR_DIR:-}"'/mcp'
-_mios_input MIOS_PATHS_VAR_ROOT_GIT_DIR MIOS_VAR_ROOT_GIT_DIR || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_PATHS_VAR_ROOT_GIT_DIR+x}" ] || MIOS_PATHS_VAR_ROOT_GIT_DIR="${MIOS_VAR_DIR:-}"'/root-git'
 _mios_input MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR MIOS_VAR_TAILSCALE_SYNC_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR+x}" ] || MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR="${MIOS_VAR_DIR:-}"'/tailscale-sync'
 _mios_input MIOS_PATHS_WSL_FIRSTBOOT_DONE MIOS_WSLBOOT_DONE || { return 1 2>/dev/null || exit 1; }
@@ -4563,7 +4550,6 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_FORGE_BASE:=8400}"
 : "${MIOS_PORTS_CATEGORIES_FORGE_DOC:=Source forge and CI (Forgejo web + git-over-ssh).}"
 : "${MIOS_PORTS_CATEGORIES_FORGE_MEMBERS:=forge_http,forge_ssh}"
-: "${MIOS_PORTS_CATEGORIES_FORGE_PINNED_REGISTRY:=5000}"
 : "${MIOS_PORTS_CATEGORIES_FORGE_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_BASE:=8500}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_DOC:=Model-serving lanes. Ordered cheapest-to-heaviest: always-on llama.cpp, CPU lane, then the GATED dGPU lane. The empty slot (8530) is the retired second heavy lane, folded into llm_heavy as an engine choice; it stays empty so the iGPU lanes keep their ports.}"
@@ -4605,8 +4591,6 @@ _mios_input MIOS_PORTS_RDP MIOS_PORT_RDP MIOS_RDP_PORT || { return 1 2>/dev/null
 : "${MIOS_PORTS_RDP:=8300}"
 _mios_input MIOS_PORTS_REDIS MIOS_PORT_REDIS MIOS_REDIS_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_REDIS:=8565}"
-_mios_input MIOS_PORTS_REGISTRY MIOS_PORT_REGISTRY MIOS_REGISTRY_PORT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PORTS_REGISTRY:=5000}"
 _mios_input MIOS_PORTS_RPC_IGPU MIOS_PORT_RPC_IGPU MIOS_RPC_IGPU_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_RPC_IGPU:=8550}"
 _mios_input MIOS_PORTS_SSH MIOS_PORT_SSH || { return 1 2>/dev/null || exit 1; }
@@ -4675,7 +4659,6 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_RADOSGW+x}" ] || MIOS_PORT_RADOSGW="${MIOS_PORTS_RADOSGW:-}"
 [ -n "${MIOS_PORT_RDP+x}" ] || MIOS_PORT_RDP="${MIOS_PORTS_RDP:-}"
 [ -n "${MIOS_PORT_REDIS+x}" ] || MIOS_PORT_REDIS="${MIOS_PORTS_REDIS:-}"
-[ -n "${MIOS_PORT_REGISTRY+x}" ] || MIOS_PORT_REGISTRY="${MIOS_PORTS_REGISTRY:-}"
 [ -n "${MIOS_PORT_RPC_IGPU+x}" ] || MIOS_PORT_RPC_IGPU="${MIOS_PORTS_RPC_IGPU:-}"
 [ -n "${MIOS_PORT_SEARXNG+x}" ] || MIOS_PORT_SEARXNG="${MIOS_PORTS_SEARXNG:-}"
 [ -n "${MIOS_PORT_SSH+x}" ] || MIOS_PORT_SSH="${MIOS_PORTS_SSH:-}"
@@ -4719,6 +4702,7 @@ _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CON
 : "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,utils,ai,critical}"
 : "${MIOS_PROFILES_CORE_PHASES:=system-files-overlay,materialize-build-ctx,repos,locale-theme,user,hostname,subuid-alloc,generate-quadlets,render-quadlets,render-ports,services,mios-dropin-fanout,tools,finalize,cleanup,ssot-lint,drift-checks,postcheck}"
 : "${MIOS_PROFILES_CORE_SUMMARY:=the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs}"
+: "${MIOS_PROFILES_CORE_TARGETS:=cloud}"
 : "${MIOS_PROFILES_DEFAULT:=full}"
 : "${MIOS_PROFILES_FULL_ALL:=true}"
 : "${MIOS_PROFILES_FULL_SUMMARY:=every enabled section and every registered phase}"
@@ -4777,7 +4761,7 @@ _mios_input MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE MIOS_QUADLET_DEV_NETWORK_MODE 
 [ -n "${MIOS_RECHUNK_MAX_LAYERS+x}" ] || MIOS_RECHUNK_MAX_LAYERS="${MIOS_BUILD_RECHUNK_MAX_LAYERS:-}"
 [ -n "${MIOS_REDIS_PORT+x}" ] || MIOS_REDIS_PORT="${MIOS_PORTS_REDIS:-}"
 : "${MIOS_REFACTOR_MAX_LINES:=800}"
-[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 688, path = "mios_pipe/federation/http_caps.py" },{ lines = 871, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 1275, path = "mios_pipe/routing/portal.py" },{ lines = 1071, path = "mios_pipe/routing/refine.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 909, path = "mios_pipe/routing/web_research.py" }'
+[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 688, path = "mios_pipe/federation/http_caps.py" },{ lines = 871, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 1296, path = "mios_pipe/routing/portal.py" },{ lines = 1071, path = "mios_pipe/routing/refine.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 909, path = "mios_pipe/routing/web_research.py" }'
 : "${MIOS_REFACTOR_SUBMODULE_ROOTS:=mios_pipe/}"
 : "${MIOS_REFINE_BYPASS_CHARS:=24}"
 : "${MIOS_REFINE_CHAT_CHARS:=40}"
@@ -4792,7 +4776,6 @@ _mios_input MIOS_REFINE_TIMEOUT_SECONDS MIOS_REFINE_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_REFINE_TIMEOUT_SECONDS:=45}"
 [ -n "${MIOS_REFINE_TIMEOUT_S+x}" ] || MIOS_REFINE_TIMEOUT_S="${MIOS_REFINE_TIMEOUT_SECONDS:-}"
 [ -n "${MIOS_REFLECT_JUDGE_EXAMPLES+x}" ] || MIOS_REFLECT_JUDGE_EXAMPLES='a punt, refusal, '"'"'I cannot'"'"', or '"'"'where to look'"'"''
-[ -n "${MIOS_REGISTRY_PORT+x}" ] || MIOS_REGISTRY_PORT="${MIOS_PORTS_REGISTRY:-}"
 : "${MIOS_RELIABILITY_GATE_ENABLED:=false}"
 : "${MIOS_RELIABILITY_PASS_AND_K_COUNT:=3}"
 : "${MIOS_RELIABILITY_PASS_AND_K_DGM_COUNT:=5}"
@@ -5123,16 +5106,7 @@ _mios_input MIOS_SERVICES_SEARXNG_USER MIOS_SEARXNG_USER || { return 1 2>/dev/nu
 _mios_input MIOS_VERITY_SENTENCE_ABBREVIATIONS MIOS_SENTENCE_ABBREVIATIONS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_VERITY_SENTENCE_ABBREVIATIONS:=approx.,Approx.,e.g.,i.e.,vs.,etc.,U.S.,U.K.,a.m.,p.m.,No.,Inc.,Co.,Ltd.,St.,Mt.}"
 [ -n "${MIOS_SENTENCE_ABBREVIATIONS+x}" ] || MIOS_SENTENCE_ABBREVIATIONS="${MIOS_VERITY_SENTENCE_ABBREVIATIONS:-}"
-: "${MIOS_SERVICES_FORGE_IMAGE:=localhost/mios-forge:latest}"
 : "${MIOS_SERVICES_PGVECTOR_USER:=mios-pgvector}"
-_mios_input MIOS_SERVICES_SUNSHINE_BASE MIOS_SUNSHINE_BASE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_SUNSHINE_BASE:=docker.io/lizardbyte/sunshine:latest-ubuntu-26.10}"
-_mios_input MIOS_SERVICES_SUNSHINE_CDI_VENDORS MIOS_SUNSHINE_CDI_VENDORS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_SUNSHINE_CDI_VENDORS:=nvidia}"
-_mios_input MIOS_SERVICES_SUNSHINE_IMAGE MIOS_SUNSHINE_IMAGE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_SUNSHINE_IMAGE:=localhost/mios-sunshine:latest}"
-_mios_input MIOS_SERVICES_SUNSHINE_RUNTIME_PACKAGES MIOS_SUNSHINE_RUNTIME_PACKAGES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_SERVICES_SUNSHINE_RUNTIME_PACKAGES:=pipewire curl libpipewire-0.3-common libpipewire-0.3-modules libavahi-client3 qt6-wayland}"
 _mios_input MIOS_SERVICES_WEBTOOLS_GID MIOS_WEBTOOLS_GID || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_WEBTOOLS_GID:=824}"
 _mios_input MIOS_SERVICES_WEBTOOLS_UID MIOS_WEBTOOLS_UID || { return 1 2>/dev/null || exit 1; }
@@ -5287,25 +5261,8 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SSH_CA_TRUSTED_TAGS:=tag:mios}"
 : "${MIOS_SSH_CA_VALIDITY_S:=28800}"
 : "${MIOS_SSH_HOST:=mios-*}"
-: "${MIOS_SSH_HOST_CA_ENABLED:=false}"
-: "${MIOS_SSH_HOST_CA_HOSTNAME_GLOB:=*}"
-: "${MIOS_SSH_HOST_CA_HOST_CERT_FILE:=/etc/ssh/ssh_host_ed25519_key-cert.pub}"
-: "${MIOS_SSH_HOST_CA_HOST_KEY_FILE:=/etc/ssh/ssh_host_ed25519_key.pub}"
-: "${MIOS_SSH_HOST_CA_KEY_FILE:=/var/lib/mios/ssh-ca/mios-host-ca}"
-: "${MIOS_SSH_HOST_CA_KNOWN_HOSTS_FILE:=/etc/ssh/ssh_known_hosts}"
-: "${MIOS_SSH_HOST_CA_MAX_BODY_BYTES:=16384}"
-: "${MIOS_SSH_HOST_CA_MAX_HEADER_BYTES:=8192}"
-: "${MIOS_SSH_HOST_CA_READ_TIMEOUT_S:=10}"
-: "${MIOS_SSH_HOST_CA_RENEW_BEFORE_S:=86400}"
-: "${MIOS_SSH_HOST_CA_SIGNER:=mios}"
-: "${MIOS_SSH_HOST_CA_SSHD_DROPIN:=/etc/ssh/sshd_config.d/25-mios-host-cert.conf}"
-: "${MIOS_SSH_HOST_CA_SSH_CONFIG_DROPIN:=/etc/ssh/ssh_config.d/40-mios-mesh.conf}"
-: "${MIOS_SSH_HOST_CA_TRUSTED_TAGS:=tag:mios}"
-: "${MIOS_SSH_HOST_CA_VALIDITY_S:=604800}"
 : "${MIOS_SSH_IDENTITY_FILE:=~/.ssh/agent_ssh_key}"
 [ -n "${MIOS_SSH_KEY_ACTION+x}" ] || MIOS_SSH_KEY_ACTION="${MIOS_AUTH_SSH_KEY_ACTION:-}"
-: "${MIOS_SSH_MESH_KNOWN_HOSTS_FILE:=/etc/ssh/ssh_known_hosts}"
-: "${MIOS_SSH_MESH_SSH_CONFIG_DROPIN:=/etc/ssh/ssh_config.d/40-mios-mesh.conf}"
 : "${MIOS_SSH_PORT:=2222}"
 : "${MIOS_SSH_USER:=agent}"
 : "${MIOS_SSH_WINDOWS_ASSET:=OpenSSH-Win64.zip}"
@@ -5347,10 +5304,6 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_STORAGE_S3_GATEWAY_DATA_DIR:=/var/lib/mios/radosgw}"
 : "${MIOS_STORAGE_S3_GATEWAY_ENABLE:=true}"
 : "${MIOS_STORAGE_S3_GATEWAY_PORT_KEY:=radosgw}"
-[ -n "${MIOS_SUNSHINE_BASE+x}" ] || MIOS_SUNSHINE_BASE="${MIOS_SERVICES_SUNSHINE_BASE:-}"
-[ -n "${MIOS_SUNSHINE_CDI_VENDORS+x}" ] || MIOS_SUNSHINE_CDI_VENDORS="${MIOS_SERVICES_SUNSHINE_CDI_VENDORS:-}"
-[ -n "${MIOS_SUNSHINE_IMAGE+x}" ] || MIOS_SUNSHINE_IMAGE="${MIOS_SERVICES_SUNSHINE_IMAGE:-}"
-[ -n "${MIOS_SUNSHINE_RUNTIME_PACKAGES+x}" ] || MIOS_SUNSHINE_RUNTIME_PACKAGES="${MIOS_SERVICES_SUNSHINE_RUNTIME_PACKAGES:-}"
 : "${MIOS_SYSTEM_MEMORY_ADMISSION_MIN_AVAILABLE_MB:=12288}"
 : "${MIOS_SYSTEM_MEMORY_ADMISSION_POLL_MS:=2000}"
 : "${MIOS_SYSTEM_MEMORY_ADMISSION_WAIT_TIMEOUT_S:=1800}"
@@ -5402,7 +5355,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_PROTO:=tcp}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_UPSTREAM:=forge_ssh}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,ws:/v1/events/ws,ws:/portal/term/0}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_CREDENTIAL:=portal}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR:=true}"
@@ -5743,7 +5696,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TERMINAL_REMOTE_LOGIN_PAM_ENVIRONMENT:=/usr/share/mios/pam/remote-login.conf}"
 : "${MIOS_TERMINAL_REMOTE_LOGIN_PAM_SERVICE:=mios-remote-login}"
 : "${MIOS_TERMINAL_REMOTE_LOGIN_RUNUSER:=/usr/bin/runuser}"
-: "${MIOS_TERMINAL_REMOTE_LOGIN_SESSION_COMMAND:=/usr/bin/miosd,sessions,--root,/}"
+: "${MIOS_TERMINAL_REMOTE_LOGIN_SESSION_COMMAND:=/usr/bin/miosd,desktop,--root,/}"
 : "${MIOS_TERMINAL_REMOTE_LOGIN_STARTUP_TIMEOUT_MS:=10000}"
 : "${MIOS_TERMINAL_REMOTE_LOGIN_STATE_DIRECTORY:=/run/mios-remote-login}"
 : "${MIOS_TERMINAL_REMOTE_LOGIN_SUDO:=/usr/bin/sudo}"
@@ -5754,21 +5707,18 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TERMINAL_ROWS:=20}"
 : "${MIOS_TERMINAL_SCROLLBACK_ROWS:=9000}"
 : "${MIOS_TERMINAL_SESSIONS_HIDDEN_SESSION_PREFIXES:=mios-float-}"
-: "${MIOS_TERMINAL_SESSIONS_KNOWN_HOSTS_FILE:=/etc/ssh/ssh_known_hosts}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_APPS_TITLE:=Global apps}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_INVENTORY_PROGRAM:=mios-gen}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_LAUNCH_PROGRAM:=/usr/libexec/mios/mios-launch}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_PROBE_PROGRAM:=/usr/libexec/mios/mios-computer-use}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_SYSTEMS_TITLE:=Systems and sessions}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_TABS:=Apps,Systems,All}"
-: "${MIOS_TERMINAL_SESSIONS_MENU_TITLE:=MiOS Session Selector}"
+: "${MIOS_TERMINAL_SESSIONS_MENU_TITLE:=MiOS systems and global apps}"
 : "${MIOS_TERMINAL_SESSIONS_NEW_SESSION_NAME:=tmux-os}"
 : "${MIOS_TERMINAL_SESSIONS_NODE_HOST_GLOB:=*}"
 : "${MIOS_TERMINAL_SESSIONS_NODE_OS:=linux}"
-: "${MIOS_TERMINAL_SESSIONS_PROGRAM:=/usr/bin/miosd}"
-: "${MIOS_TERMINAL_SESSIONS_REQUIRE_NODE_PROBE:=true}"
 : "${MIOS_TERMINAL_SESSIONS_SELECTOR:=true}"
-: "${MIOS_TERMINAL_SESSIONS_SSH_PORT:=8100}"
+: "${MIOS_TERMINAL_SESSIONS_SSH_PORT:=22}"
 : "${MIOS_TERMINAL_SESSIONS_SSH_TIMEOUT_S:=3}"
 : "${MIOS_TERMINAL_SOCKET_ROOT:=/tmp}"
 : "${MIOS_TERMINAL_STARTUP_AUTO_ATTACH:=true}"
@@ -5826,20 +5776,12 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UKI_VERITY_UKI_BUILD:=false}"
 [ -n "${MIOS_UKI_VERITY_BUILD+x}" ] || MIOS_UKI_VERITY_BUILD="${MIOS_UKI_VERITY_UKI_BUILD:-}"
 [ -n "${MIOS_UNBOUND_PORT+x}" ] || MIOS_UNBOUND_PORT="${MIOS_PORTS_UNBOUND:-}"
-: "${MIOS_UNIT_PROJECTION_DOC:=All shipped system and user units are declared in SSOT and generated by mios-unit-gen. Projection checks require every declaration and artifact to match exactly, with zero undeclared units and zero registered drift. Correct the declaration and regenerate when changing a unit; do not raise these ceilings.}"
-: "${MIOS_UNIT_PROJECTION_MAX_DRIFT:=0}"
-: "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=0}"
-: "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=0}"
-: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-ai-legacy-forward.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service}"
-: "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_BAT_MIN_PERCENT:=20}"
-: "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_CPU_MAX_PERCENT:=50}"
-: "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_ENABLE:=true}"
-: "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_MEM_MAX_PERCENT:=90}"
-: "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_NET_MAX_BYTES:=700000}"
-: "${MIOS_UPDATES_UUPD_MODULES_BREW_DISABLE:=true}"
-: "${MIOS_UPDATES_UUPD_MODULES_DISTROBOX_DISABLE:=false}"
-: "${MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE:=false}"
-: "${MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE:=false}"
+[ -n "${MIOS_UNIT_PROJECTION_DOC+x}" ] || MIOS_UNIT_PROJECTION_DOC='[units.*] is the SOURCE and usr/lib/systemd/system is the DERIVED artifact (Law 8), but the declarations went stale while nothing compared them: mios-unit-gen --check rendered into memory, printed PASSED and returned, and its golden test diffed the unit tree against tests/golden/, a byte copy of that same tree. This register lists every unit [units.*] declares whose rendering no longer matches the file it ships. It only shrinks -- tools/native/mios-unit-gen/tests/projection.rs fails an entry that has stopped drifting as loudly as one that starts, so the count cannot be padded. Draining an entry: `mios-unit-gen --render <unit> | diff - usr/lib/systemd/system/<unit>`, then correct [units.*] (the file on disk is what boots, so it wins). A unit absent from BOTH this register and [units.*] is not covered at all -- 52 of the tree'"'"'s 120 units are in that state, which is the larger debt behind task_267.'
+: "${MIOS_UNIT_PROJECTION_DRIFT:=hermes-worker-firstboot.service,hermes-worker.path,hermes-worker.service,mios-account-sync.service,mios-additionalimagestores-perms.path,mios-adguard-firstboot.service,mios-agent-pipe.service,mios-agents.service,mios-ai-firstboot.timer,mios-aios-refresh.timer,mios-bound-images-firstboot.service,mios-ceph-bootstrap.service,mios-daemon.service,mios-dashboard-issue.timer,mios-desktop.target,mios-embed-backfill.service,mios-embed-backfill.timer,mios-finetune-serve.service,mios-firewall-ports.service,mios-firstboot.target,mios-forge-firstboot.service,mios-forgejo-runner-firstboot.service,mios-gpu-amd.service,mios-gpu-detect.service,mios-gpu-intel.service,mios-gpu-nvidia.service,mios-gpu-nvidia.service.d/10-cycle-fix.conf,mios-gpu-pv-detect.service,mios-gpu-status.service,mios-ha-node.target,mios-headless.target,mios-hermes-browser-worker.service,mios-hermes-browser.service,mios-hermes-firstboot.service,mios-hybrid.target,mios-k3s-master.target,mios-k3s-worker.target,mios-libexec-perms.path,mios-mcp.service,mios-opencode-gateway.service,mios-pgvector-backup.service,mios-pgvector-backup.timer,mios-podman-gc.service,mios-policy-arbiter.service,mios-shell-session-gc.service,mios-skills-miner.timer,mios-suggestion-refresh.timer,mios-sys-env-refresh.timer,mios-userdb-render.service,mios-webtools-firstboot.service,mios-wsl-firstboot.service,mios-wsl-flatpak-export-sync.path}"
+: "${MIOS_UNIT_PROJECTION_MAX_DRIFT:=52}"
+: "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=159}"
+: "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=19}"
+: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service}"
 : "${MIOS_URLS_BOOTSTRAP_REPO:=https://github.com/mios-developer/mios-bootstrap.git}"
 : "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,prefilter,pxe_hub_api,radosgw,rdp,redis,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
@@ -5856,57 +5798,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_APPMENU_SERVICE_UNIT_DOCUMENTATION:=file:///usr/share/doc/mios/manual/root.md}"
 : "${MIOS_USER_UNITS_MIOS_APPMENU_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_APPMENU_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_INSTALL_WANTEDBY:=graphical-session.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_COMMENT_1='# Run on the SHARED agent venv interpreter (fastapi/uvicorn/httpx already
-# installed there -- the SAME interpreter the agent-pipe uses). The cu-server
-# only needs fastapi+uvicorn; the actual desktop ops shell out to
-# mios-computer-use (system python3 with gi/evdev), so the venv stays minimal.
-# Falls back to a dnf python3-fastapi/python3-uvicorn + /usr/bin/python3 deploy
-# by editing this line.'
-[ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_COMMENT_2+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_COMMENT_2='# Tunables (SSOT: mios.toml [computer_use]; override here via drop-in):
-#   Environment=MIOS_CU_SERVER_PORT=11438
-#   Environment=MIOS_CU_BIND_ADDRESS=127.0.0.1
-#   Environment=MIOS_CU_INPUT_BACKEND=auto       # auto | portal | uinput
-#   Environment=MIOS_CU_CAPTURE_BACKEND=auto
-# Hardening: needs session D-Bus + portal + (optional) /dev/uinput, so kept
-# light. Tighten per-deployment once the backend is pinned.'
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_ENVIRONMENT:=PYTHONUNBUFFERED=1}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_EXECSTART:=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-computer-use-server}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_NONEWPRIVILEGES:=true}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_RESTARTSEC:=3s}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_TYPE:=simple}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_AFTER:=graphical-session.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_1='# /usr/lib/systemd/user/mios-computer-use-server.service
-#
-# MiOS computer-use server -- the dual MCP + A2A + HTTP-executor surface for
-# THIS desktop, so the central agent-pipe CONSUMES this machine'"'"'s Wayland
-# session as a federated capability (full MCP AND A2A).
-#
-# WHY A USER SERVICE: driving the local desktop needs the user'"'"'s GRAPHICAL
-# SESSION -- the session D-Bus (DBUS_SESSION_BUS_ADDRESS), WAYLAND_DISPLAY, the
-# RemoteDesktop/Screenshot portal, and the AT-SPI a11y bus. Those live in
-# user@$UID.service, not the system manager. The agent-pipe (a SYSTEM service,
-# user mios-ai) reaches this over loopback/tailnet HTTP -- that hop IS the
-# system<->session bridge (no /dev/uinput or Wayland socket has to cross into a
-# container). On bare-metal MiOS, gnome-session activates graphical-session.target;
-# on WSLg, mios-wsl-graphical-session.service does -- either way this starts with
-# the desktop and stays inert on a headless node.
-#
-# SECURITY: binds 127.0.0.1 by default (loopback-only). Expose to the tailnet by
-# setting [computer_use].bind_address in your /etc/mios overlay AND firewalling
-# the port to the tailnet (mios_tailscale pattern). There is no auth on this
-# port yet -> never bind a public interface; require A2A passport signing at the
-# pipe for cross-host delegation. Every write-class op (click/type/key) runs
-# through mios-computer-use, which honours the DoD/approval gate.
-#
-# uinput backend (compositor-agnostic fallback) needs the user in the `input`
-# group + the uinput uaccess udev rule; the default `portal` backend on
-# GNOME/KDE needs neither. Off-switch: `systemctl --user disable --now
-# mios-computer-use-server` or set [computer_use].bind_address = "".'
-[ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' computer-use server (dual MCP + A2A + executor for this desktop)'
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/mios-computer-use-server}"
-: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_PARTOF:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_AFTER:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_BINDSTO:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_DESCRIPTION:=MiOS graphical user session}"
@@ -5938,15 +5829,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_GAMEPAD_HYPR3D_SERVICE_UNIT_AFTER:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_GAMEPAD_HYPR3D_SERVICE_UNIT_DESCRIPTION:=MiOS universal USB/Bluetooth gamepad daemon for Hypr3D}"
 : "${MIOS_USER_UNITS_MIOS_GAMEPAD_HYPR3D_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_INSTALL_WANTEDBY:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-hardware-fallback evaluate}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_SERVICE_RESTARTSEC:=5s}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_SERVICE_TYPE:=simple}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_UNIT_AFTER:=graphical-session.target pipewire.service}"
-[ -n "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' Automated Network and Audio Fallback Manager'
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_UNIT_DOCUMENTATION:=file:///usr/share/doc/mios/manual/ch77-hardware-fallback.md}"
-: "${MIOS_USER_UNITS_MIOS_HARDWARE_FALLBACK_SERVICE_UNIT_PARTOF:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_INPUTD_SERVICE_INSTALL_WANTEDBY:=default.target}"
 : "${MIOS_USER_UNITS_MIOS_INPUTD_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-inputd serve}"
 : "${MIOS_USER_UNITS_MIOS_INPUTD_SERVICE_SERVICE_EXECSTARTPRE:=/usr/libexec/mios/mios-inputd check}"
@@ -5963,33 +5845,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_INPUTD_SERVICE_UNIT_DESCRIPTION:=MiOS native global input controller bridge}"
 : "${MIOS_USER_UNITS_MIOS_INPUTD_SERVICE_UNIT_STARTLIMITBURST:=5}"
 : "${MIOS_USER_UNITS_MIOS_INPUTD_SERVICE_UNIT_STARTLIMITINTERVALSEC:=60}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_INSTALL_WANTEDBY:=default.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_SERVICE_COMMENT_1='# Resolve [identity].default_password from the layered mios.toml
-# overlay (~/.config -> /etc -> /usr/share). Pipe it as stdin to
-# gnome-keyring-daemon --login --daemonize. Daemon unlocks (or
-# creates) the login keyring with that password, registers on the
-# session bus, and exits to background. Apps that call libsecret
-# afterwards talk to it via xdg-dbus-proxy / host dbus.
-#
-# Why a wrapper instead of inline: gnome-keyring-daemon expects the
-# password on stdin; systemd ExecStart can'"'"'t easily provide a
-# password via pipe without a wrapper script.'
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_SERVICE_COMMENT_2:=# Daemon manages its own lifecycle; we just kick it off.}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-keyring-autounlock}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_SERVICE_REMAINAFTEREXIT:=yes}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_SERVICE_TYPE:=forking}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_AFTER:=dbus.socket}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_BEFORE:=graphical-session.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_COMMENT_1='# Run BEFORE any app would try to access secrets. graphical-session
-# fires the moment WSLg'"'"'s gnome-session-equivalent starts; we hook
-# pre-graphical-session so the daemon is up + unlocked the instant
-# the operator can launch anything.'
-[ -n "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_COMMENT_2+x}" ] || MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_COMMENT_2='# If the daemon is already running (eg. via dbus-activation), let
-# --replace evict it.'
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_CONDITIONPATHEXISTS:=/usr/bin/gnome-keyring-daemon}"
-[ -n "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' gnome-keyring auto-unlock with mios.toml password'
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_DOCUMENTATION:=man:gnome-keyring-daemon(1)}"
-: "${MIOS_USER_UNITS_MIOS_KEYRING_AUTOUNLOCK_SERVICE_UNIT_PARTOF:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_INSTALL_WANTEDBY:=default.target}"
 [ -n "${MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_SERVICE_COMMENT_1='# mios-launch + the verbs it shells to (flatpak-launch, mios-gui, mios-os-control)
 # live in /usr/libexec/mios, which is NOT on the default systemd-user PATH -- so the
@@ -6029,20 +5884,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_UNIT_CONDITIONUSER+x}" ] || MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_UNIT_CONDITIONUSER="${MIOS_REMOTE_RDP_OPERATOR_UID:-}"
 [ -n "${MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' launcher broker (operator-side)'
 : "${MIOS_USER_UNITS_MIOS_LAUNCHER_SERVICE_UNIT_DOCUMENTATION:=man:mios-launcher-daemon}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-pip-gravity}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_EXECSTARTPRE:=/usr/libexec/mios/mios-pip-gravity check}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_LOCKPERSONALITY:=yes}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_NONEWPRIVILEGES:=yes}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_RESTARTSEC:=3}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_RESTRICTSUIDSGID:=yes}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_TYPE:=simple}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_UMASK:=0077}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_UNIT_AFTER:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/libexec/mios/mios-pip-gravity}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_UNIT_DESCRIPTION:=MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap)}"
-: "${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_PLACEMENT_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_PLACEMENT_SERVICE_SERVICE_EXECSTART:=/usr/bin/miosd placement serve}"
 : "${MIOS_USER_UNITS_MIOS_PLACEMENT_SERVICE_SERVICE_RESTART:=on-failure}"
@@ -6112,47 +5953,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_SERVICE_TYPE:=exec}"
 : "${MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_UNIT_CONDITIONGROUP:=mios-ai}"
 : "${MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_UNIT_DESCRIPTION:=MiOS agent relay observation for the Portal status view}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_SERVICE_ENVIRONMENT:=PYTHONUNBUFFERED=1}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-steam-notify-bridge}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_SERVICE_KILLMODE:=process}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_SERVICE_RESTARTSEC:=2}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_SERVICE_TYPE:=exec}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_AFTER:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_DESCRIPTION:=MiOS Steam Notification Bridge}"
-: "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_INSTALL_WANTEDBY:=graphical-session.target default.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_COMMENT_1='# Optional user tunables:
-#   Environment=MIOS_WAKEWORD_THRESHOLD=0.60
-#   Environment=MIOS_VAD_THRESHOLD=0.50
-#   Environment=MIOS_WAKEWORD_MODEL="Hey MiOS"'
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_ENVIRONMENT:=PYTHONUNBUFFERED=1}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_EXECSTART:=/usr/bin/python3 -u /usr/libexec/mios/audio/wakeword.py --daemon}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_NONEWPRIVILEGES:=true}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_PROTECTHOME:=read-only}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_PROTECTSYSTEM:=strict}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_READWRITEPATHS:=%t %h/.config/mios}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_RESTARTSEC:=3s}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_SERVICE_TYPE:=simple}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_UNIT_AFTER:=pipewire.service sound.target graphical-session.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_UNIT_COMMENT_1='# /usr/lib/systemd/user/mios-wakeword.service
-#
-# MiOS Three-Stage Acoustic Wake-Word service -- manages continuous low-overhead
-# hands-free voice trigger detection on the user'"'"'s audio input device.
-#
-# ARCHITECTURE:
-# Audio frames pass through RNNoise (denoiser) -> Silero VAD (speech detection) ->
-# OpenWakeWord (phrase matcher). When the user speaks the wake phrase ("Hey MiOS"),
-# it activates the downstream streaming STT session without high idle CPU or GPU load.
-#
-# RUNTIME:
-# Runs as an unprivileged user service within user@$UID.service with access to
-# PipeWire / PulseAudio session endpoints.'
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_UNIT_DESCRIPTION:=MiOS Three-Stage Acoustic Wake-Word Daemon}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/audio/wakeword.py}"
-: "${MIOS_USER_UNITS_MIOS_WAKEWORD_SERVICE_UNIT_PARTOF:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_SERVICE_EXECSTART:=/usr/bin/mios-wallpaperd host}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_SERVICE_RESTART:=on-failure}"
@@ -6162,159 +5962,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_DESCRIPTION:=MiOS shared Windows and Linux living wallpaper}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_INSTALL_WANTEDBY:=default.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_COMMENT_1='# WSLg env values are stable; pass them so the importer'"'"'s defaults are exact even
-# when this unit'"'"'s own env wasn'"'"'t populated by a login shell.'
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_ENVIRONMENT:=DISPLAY=:0,WAYLAND_DISPLAY=wayland-0,PULSE_SERVER=unix:/mnt/wslg/PulseServer}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-wslg-env-import}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_REMAINAFTEREXIT:=yes}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_TYPE:=oneshot}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_AFTER:=basic.target}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_BEFORE:=mios-launcher.service}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_COMMENT_1='# /usr/lib/systemd/user/mios-wslg-env.service
-#
-# Closes microsoft/WSL#12436 on MiOS: the `systemd --user` manager has no
-# DISPLAY/WAYLAND_DISPLAY (WSLg injects those only into login shells via
-# /etc/profile.d), so --user services and flatpak'"'"'s transient --user scopes launch
-# GUIs with no display and die "Gtk-WARNING: Failed to open display". This oneshot
-# pushes the WSLg display env into the user manager + the dbus activation env at
-# session start, the same thing an interactive GNOME/KDE session does after the
-# compositor comes up. Required for the launcher broker (mios-launcher.service) to
-# surface visible windows -- without it, `flatpak run epiphany` from the broker
-# never appears even though the compositor + sockets are healthy.'
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_CONDITIONVIRTUALIZATION:=wsl}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_DESCRIPTION:=Import WSLg display environment into the systemd --user manager}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_DOCUMENTATION:=https://github.com/microsoft/WSL/issues/12436}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_INSTALL_WANTEDBY:=default.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_1='# XDG_SESSION_CLASS=user is required by localsearch-3 (the renamed
-# tracker3 indexer) and several other GNOME services that gate on
-# being a real "user" session. WSLg has no display manager to set
-# it; without it, dbus activation of org.freedesktop.Tracker3.Miner.Files
-# fails with "unit failed", nautilus then crashes on the SPARQL
-# backend ServiceUnknown error -> GLib G_IS_OBJECT assertion.
-# Operator-confirmed 2026-05-10 via journalctl --user -u
-# localsearch-3.service: "skipped, unmet condition check
-# ConditionEnvironment=XDG_SESSION_CLASS=user".  Force-setting it
-# here unblocks the whole chain.'
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_2+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_2='# XDG_DATA_DIRS must include flatpak'"'"'s exports/share dirs so WSLg'"'"'s
-# app-list-monitor sees the flatpak .desktop files and registers them
-# as native Windows Start Menu entries via the RDP-RAIL bridge.
-# Without this, only system /usr/share/applications/*.desktop are
-# discovered -- every installed flatpak (Epiphany, Nautilus, gnome-
-# software, etc.) is invisible to Windows. Operator-flagged
-# 2026-05-10 "flatpak apps no longer showing in windows as native apps."
-# Order: ~/.local first (per-user installs), then /var/lib (system-wide
-# installs), then standard /usr/local/share + /usr/share.'
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART:=/usr/bin/systemctl --user set-environment XDG_SESSION_CLASS=user}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART_2:=/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=/var/home/mios/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share,/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER,/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_REMAINAFTEREXIT:=yes}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_TYPE:=oneshot}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_AFTER:=basic.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_1='
-# WSLg-only. xdg-desktop-portal-gnome (and most graphical-session.target
-# children) require XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY / DISPLAY /
-# XDG_SESSION_TYPE to be present in the systemd user-bus environment.
-# WSLg sets them in the operator'"'"'s login shell via /etc/profile.d/
-# wslg.sh + WSLENV, but they NEVER reach systemd-user automatically
-# (different env-passing path).
-#
-# Per Arch wiki XDG Desktop Portal + GNOME Discourse "Start a systemd
-# user service with graphical session in GNOME 40", the canonical
-# remediation is a oneshot that runs:
-#
-#   systemctl --user import-environment <vars...>
-#   dbus-update-activation-environment --systemd <vars...>
-#
-# at user-bus startup. After this, every dbus-activated service that
-# d-bus launches (including the portal frontends + backends) sees the
-# WSLg env.'
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY:=/mnt/wslg}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES:=no}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"': import WSLg env into systemd user-bus + dbus activation'
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DOCUMENTATION:=https://github.com/mios-dev/MiOS,https://wiki.archlinux.org/title/XDG_Desktop_Portal}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_INSTALL_WANTEDBY:=graphical-session.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_COMMENT_1='# Heal failures are not session-fatal -- log + continue, the next
-# tick or the agent'"'"'s pre-launch heal will try again.'
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-wsl-flatpak-heal}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_SUCCESSEXITSTATUS:=0 1}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_TYPE:=oneshot}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_UNIT_CONDITIONPATHEXISTS:=/usr/libexec/mios/mios-wsl-flatpak-heal}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' WSL2g flatpak portal heal -- restart inactive portals'
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/mios-wsl-flatpak-heal}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_INSTALL_WANTEDBY:=timers.target}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_TIMER_ACCURACYSEC:=30s}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_TIMER_ONACTIVESEC:=30s}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_TIMER_ONUNITACTIVESEC:=5min}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_TIMER_PERSISTENT:=true}"
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_TIMER_UNIT:=mios-wsl-flatpak-heal.service}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_UNIT_DESCRIPTION=''"'"'MiOS'"'"' WSL2g flatpak portal heal cadence'
-: "${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_TIMER_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/mios-wsl-flatpak-heal}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_INSTALL_WANTEDBY:=default.target}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_SERVICE_EXECSTART:=/bin/true}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_SERVICE_REMAINAFTEREXIT:=yes}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_SERVICE_TYPE:=oneshot}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_AFTER:=basic.target,mios-wsl-env-import.service}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_AFTER_2:=graphical-session.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_COMMENT_1='
-# WSLg-only. On bare-metal MiOS the GNOME session manager
-# (gnome-session.service) is the canonical activator of
-# graphical-session.target -- we don'"'"'t want to fight that here.
-# On WSLg there is NO gnome-session (WSLg'"'"'s compositor is the
-# Wayland server, NOT a GNOME shell), so graphical-session.target
-# never activates and every BindsTo=graphical-session.target unit
-# fails -- including xdg-desktop-portal-gnome -> a "Dependency
-# failed" cascade to xdg-desktop-portal -> nautilus / epiphany /
-# gnome-software / every flatpak that touches a portal break.
-#
-# Canonical fix per upstream conventions (Sway/Hyprland model,
-# Arch waybar wiki, systemd.io/DESKTOP_ENVIRONMENTS): a oneshot
-# user unit with Wants=graphical-session.target and
-# WantedBy=default.target. Dependency-driven activation pulls in
-# graphical-session.target legitimately -- RefuseManualStart=yes
-# only blocks `systemctl start graphical-session.target`, not
-# Wants= dependency activation.
-#
-# Env-import precondition: xdg-desktop-portal-gnome refuses to
-# operate without XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY /
-# DISPLAY / XDG_SESSION_TYPE in the systemd-user environment.
-# WSLg sets them in the login shell only, so we run
-# mios-wsl-env-import.service first to push them into systemd
-# user-bus + dbus activation environment.'
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_CONDITIONPATHISDIRECTORY:=/mnt/wslg}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_DEFAULTDEPENDENCIES:=no}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"': pull in graphical-session.target on WSLg'
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_DOCUMENTATION:=https://github.com/mios-dev/MiOS,https://systemd.io/DESKTOP_ENVIRONMENTS/}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_REQUIRES:=mios-wsl-env-import.service}"
-: "${MIOS_USER_UNITS_MIOS_WSL_GRAPHICAL_SESSION_SERVICE_UNIT_WANTS:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_INSTALL_WANTEDBY:=default.target}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_COMMENT_1='# The script'"'"'s loop body is a registry read + (rare) gsettings write;
-# memory and CPU footprint are trivial. Cap them so a runaway can'"'"'t
-# eat the user session.'
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_CPUQUOTA:=10%}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/wsl-theme-bridge.sh}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_MEMORYMAX:=64M}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_RESTARTSEC:=10}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_TYPE:=simple}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_COMMENT_1='# WSL-only. On bare metal / Hyper-V / QEMU MiOS hosts the Windows
-# registry isn'"'"'t reachable and the Wayland compositor is GNOME'"'"'s own,
-# so theme propagation happens through the regular xdg-desktop-portal
-# path -- no bridge needed (or possible).'
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_CONDITIONPATHISDIRECTORY:=/mnt/wslg}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_CONDITIONVIRTUALIZATION:=wsl}"
-[ -n "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' WSL theme bridge (Windows light/dark -> GNOME color-scheme)'
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_DOCUMENTATION:=https://github.com/mios-dev/MiOS}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTARTSEC:=2s}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_PARTOF:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_STARTLIMITINTERVALSEC:=0}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_RESTART:=always}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_RESTARTSEC:=1}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_SERVICE_D_10_MIOS_CONF_UNIT_AFTER:=xdg-desktop-portal-hyprland.service}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_SERVICE_D_10_MIOS_CONF_UNIT_PARTOF:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_SERVICE_D_10_MIOS_CONF_UNIT_WANTS:=xdg-desktop-portal-hyprland.service}"
-: "${MIOS_USER_UNITS_XDG_DOCUMENT_PORTAL_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_RESTART:=on-failure}"
-: "${MIOS_USER_UNITS_XDG_DOCUMENT_PORTAL_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_RESTARTSEC:=1}"
 [ -n "${MIOS_USR_DIR+x}" ] || MIOS_USR_DIR="${MIOS_PATHS_USR_DIR:-}"
 : "${MIOS_VALKEY_IMAGE:=docker.io/valkey/valkey:latest}"
 : "${MIOS_VALKEY_VERSION:=latest}"
@@ -6383,13 +6030,10 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_VAR_CACHE_DIR+x}" ] || MIOS_VAR_CACHE_DIR="${MIOS_PATHS_VAR_CACHE_DIR:-}"
 [ -n "${MIOS_VAR_CREDENTIAL_APPLY_DIR+x}" ] || MIOS_VAR_CREDENTIAL_APPLY_DIR="${MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR:-}"
 [ -n "${MIOS_VAR_MCP_DIR+x}" ] || MIOS_VAR_MCP_DIR="${MIOS_PATHS_VAR_MCP_DIR:-}"
-[ -n "${MIOS_VAR_ROOT_GIT_DIR+x}" ] || MIOS_VAR_ROOT_GIT_DIR="${MIOS_PATHS_VAR_ROOT_GIT_DIR:-}"
 [ -n "${MIOS_VAR_TAILSCALE_SYNC_DIR+x}" ] || MIOS_VAR_TAILSCALE_SYNC_DIR="${MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR:-}"
 [ -n "${MIOS_VERB_EMBED_MODEL+x}" ] || MIOS_VERB_EMBED_MODEL="${MIOS_AI_EMBED_MODEL:-}"
 _mios_input MIOS_VERSIONS_FEDORA MIOS_VERSION_FEDORA || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_VERSIONS_FEDORA:=45}"
-_mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_VERSIONS_FORGEJO:=latest}"
 [ -n "${MIOS_VERSION_CEPH+x}" ] || MIOS_VERSION_CEPH="${MIOS_VERSIONS_CEPH:-}"
 [ -n "${MIOS_VERSION_FEDORA+x}" ] || MIOS_VERSION_FEDORA="${MIOS_VERSIONS_FEDORA:-}"
 [ -n "${MIOS_VERSION_FORGEJO+x}" ] || MIOS_VERSION_FORGEJO="${MIOS_VERSIONS_FORGEJO:-}"

@@ -1,4 +1,4 @@
-// AI-hint: Magic lamp for Hyprland 0.56 (MiOS original source; part of mios-wobbly.so, the one MiOS mesh backend).
+// AI-hint: Magic lamp for Hyprland 0.57 (MiOS original source; part of mios-wobbly.so, the one MiOS mesh backend).
 // minimize: the window bends into a genie tube and flows into its dock icon (lampmath.hpp), then moves silently to
 // `minimized_workspace`; restore: moved back (workspace, floating geometry, focus) and played in reverse out of the
 // dock; launch: a window mapping within launch_timeout_ms of a dock launch of its app grows out of that icon.
@@ -20,7 +20,6 @@
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowEffectsController.hpp>
 #include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
-#include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
@@ -31,7 +30,6 @@
 #include <hyprland/src/desktop/rule/windowRule/WindowRuleApplicator.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
-#include <hyprland/src/render/Context.hpp>
 #include <hyprland/src/render/gl/GLFramebuffer.hpp>
 #include <hyprland/src/render/transformer/Transformer.hpp>
 #include <hyprland/src/render/transformer/TransformerList.hpp>
@@ -131,10 +129,9 @@ namespace {
         PHLMONITORREF        preMinMonitor;
         std::vector<SSiblingSnapshot> siblings;
         std::optional<CBox>  geometryTo;
-        // filled by preWindowRender for the frame being drawn
-        bool                 drawnValid = false;
-        CBox                 drawnBox; // monitor-local logical
-        PHLMONITORREF        drawnMonitor;
+        // the mesh extent of this frame relative to the window box (onRenderPre), for transformedExtents
+        bool                 extValid = false;
+        CBox                 extRel;
     };
 
     struct SMinimized {
@@ -268,17 +265,21 @@ namespace {
             return {};
         if (const auto id = ws->numberedID(); id && *id > 0)
             return std::to_string(*id);
-        const auto name = ws->displayName();
-        const bool safe = !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_' || c == '.'; });
+        // 0.57: a named workspace has no numeric id; its addressable name is what "name:<n>" resolves to
+        const auto& name = ws->addressableName();
+        const bool  safe = !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_' || c == '.'; });
         return safe ? "name:" + name : std::string{};
     }
     bool onMinimizedWs(const PHLWINDOW& w) {
         return w && w->m_workspace && w->m_workspace->type() == Workspace::eWorkspaceType::SPECIAL && w->m_workspace->addressableName() == minimizedWs();
     }
+    bool pinned(const PHLWINDOW& w) {
+        return !!(w->m_state & Desktop::View::WINDOW_STATE_PINNED);
+    }
     CBox windowBoxGlobal(const PHLWINDOW& w) {
         CBox       box = w->getFullWindowBoundingBox();
         const auto ws  = w->m_workspace;
-        box.translate((!!(w->m_state & Desktop::View::WINDOW_STATE_PINNED) || !ws ? Vector2D{} : ws->m_renderOffset->value()) + w->presentation().floatingOffset());
+        box.translate((pinned(w) || !ws ? Vector2D{} : ws->m_renderOffset->value()) + w->presentation().floatingOffset());
         return box;
     }
     std::string dispatch(const std::string& lua) {
@@ -343,13 +344,13 @@ namespace {
         glGenVertexArrays(1, &g_vao);
         glGenBuffers(1, &g_vbo);
         glBindVertexArray(g_vao);
-        Render::GL::g_pHyprOpenGL->bindArrayBuffer(g_vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
         glBindVertexArray((GLuint)prevVAO);
-        Render::GL::g_pHyprOpenGL->bindArrayBuffer((GLuint)prevAB);
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevAB);
 
         glGenSamplers(1, &g_sampler);
         glSamplerParameteri(g_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -359,84 +360,57 @@ namespace {
         return true;
     }
 
+    // Hyprland 0.57 owns the window's transformers and drops every inactive one (removeInactive): active exactly while
+    // the lamp has it attached; the extent is the genie mesh (window box to icon), so the output canvas holds it.
     class CLampTransformer : public Render::IWindowTransformer {
       public:
         explicit CLampTransformer(PHLWINDOWREF w) : m_window(w) {}
-        ~CLampTransformer() override = default;
+
+        SLamp* state() const {
+            const auto it = g_lamps.find(m_window.get());
+            return it == g_lamps.end() ? nullptr : it->second.get();
+        }
 
         bool active() const override {
-            return m_active;
+            const auto s = state();
+            return !g_exiting && s && s->attached;
         }
 
+        // currentBox: the monitor-local logical box Hyprland draws the window at (the 0.56 drawnBox).
         CBox transformedExtents(const CBox& currentBox) const override {
-            if (!m_active)
+            const auto s = state();
+            if (!s || !s->attached || !s->extValid)
                 return currentBox;
-            const auto it = g_lamps.find(m_window.get());
-            if (it == g_lamps.end())
-                return currentBox;
-            const auto& s   = *it->second;
-            const auto  mon = s.drawnMonitor.lock();
-            if (!mon)
-                return currentBox;
-            const SRect win  = rectOf(currentBox);
-            const SRect icon = {s.target.x - mon->m_position.x, s.target.y - mon->m_position.y, s.target.w, s.target.h};
-            const SRect winG = {win.x + mon->m_position.x, win.y + mon->m_position.y, win.w, win.h};
-            const auto  prm  = meshParams();
-            static std::vector<SVertex> mesh;
-            if (!buildMesh(win, icon, chooseEdge(winG, s.target, s.edgeHint), s.t, prm, mesh))
-                return currentBox;
-            const SRect b = meshBounds(mesh);
-            return CBox{b.x, b.y, b.w, b.h}.expand(6);
-        }
-
-        CBox sourceBoxForOutput(const CBox& outputBox, const CBox& inputBox) const override {
-            return outputBox.empty() ? CBox{} : inputBox;
+            return CBox{currentBox.x + s->extRel.x, currentBox.y + s->extRel.y, s->extRel.w, s->extRel.h};
         }
 
         void preWindowRender(Render::CRenderContext& ctx, CSurfacePassElement::SRenderData* rd) override {
-            const auto it = g_lamps.find(m_window.get());
-            if (it == g_lamps.end())
-                return;
-            auto&      s   = *it->second;
-            const auto w   = m_window.lock();
-            const auto mon = rd ? rd->pMonitor.lock() : nullptr;
-            s.drawnValid   = false;
-            if (!w || !mon || ctx.m_renderingSnapshot)
-                return;
-            const auto ws  = w->m_workspace;
-            CBox       box = w->getFullWindowBoundingBox();
-            box.translate((!!(w->m_state & Desktop::View::WINDOW_STATE_PINNED) || !ws ? Vector2D{} : ws->m_renderOffset->value()) + w->presentation().floatingOffset() - mon->m_position);
-            s.drawnBox     = box;
-            s.drawnMonitor = mon;
-            s.drawnValid   = true;
-            s.lastDrawn    = Clock::now();
+            const auto s = state();
+            if (s && !ctx.m_renderingSnapshot && rd && rd->pMonitor)
+                s->lastDrawn = Clock::now();
         }
 
         Render::SWindowTransformBuffer transform(Render::CRenderContext& ctx, const Render::SWindowTransformBuffer& in, const Render::SWindowTransformContext& context) override;
 
         PHLWINDOWREF m_window;
-        bool         m_active = true;
     };
 
     Render::SWindowTransformBuffer CLampTransformer::transform(Render::CRenderContext& ctx, const Render::SWindowTransformBuffer& in, const Render::SWindowTransformContext& context) {
-        if (!in.framebuffer || g_exiting)
+        if (!in.framebuffer || g_exiting || context.standalone || context.renderingSnapshot)
             return in;
-        const auto it = g_lamps.find(m_window.get());
-        if (it == g_lamps.end())
+        const auto sp = state();
+        if (!sp)
             return in;
-        auto&      s   = *it->second;
+        auto&      s   = *sp;
         const auto mon = context.monitor.lock();
-        if (!s.drawnValid || !mon || s.drawnMonitor.lock() != mon || context.standalone || context.renderingSnapshot || mon->m_transform != WL_OUTPUT_TRANSFORM_NORMAL)
+        if (!mon || mon->m_transform != WL_OUTPUT_TRANSFORM_NORMAL)
             return in;
         const auto inTex = in.framebuffer->getTexture();
         if (!inTex || !inTex->m_texID || inTex->m_size.x < 1 || inTex->m_size.y < 1)
             return in;
-        const double scale        = mon->m_scale;
-        const CBox   OUTPUTCANVAS = Render::pixelBoxForLogical(context.outputBox.copy().expand(1.0 / scale), scale);
-        if (OUTPUTCANVAS.empty())
-            return in;
-        const int fw = (int)OUTPUTCANVAS.w, fh = (int)OUTPUTCANVAS.h;
-        if (fw < 1 || fh < 1 || fw > 16384 || fh > 16384 || !ensureGL())
+        const float scale  = mon->m_scale;
+        const CBox  canvas = Render::pixelBoxForLogical(context.outputBox.copy().expand(1.0 / scale), scale);
+        if (canvas.empty() || canvas.w > 16384 || canvas.h > 16384 || !ensureGL())
             return in;
 
         const SRect win  = rectOf(context.currentBox);
@@ -447,21 +421,26 @@ namespace {
         if (!buildMesh(win, icon, chooseEdge(winG, s.target, s.edgeHint), s.t, prm, mesh))
             return in;
 
-        const auto OUT   = g_pHyprRenderer->getWorkBuffer(ctx, OUTPUTCANVAS.size());
-        auto*      glOut = dynamic_cast<Render::GL::CGLFramebuffer*>(OUT.get());
-        if (!OUT || !glOut || !glOut->getFBID())
-            return {.framebuffer = in.framebuffer, .box = in.box, .success = false};
+        // the output canvas: a work buffer of the monitor's pool (content and blur matte each take one)
+        const auto out   = g_pHyprRenderer->getWorkBuffer(ctx, canvas.size());
+        auto*      glOut = out ? dynamic_cast<Render::GL::CGLFramebuffer*>(out.get()) : nullptr;
+        if (!glOut || !out->isAllocated() || !out->getTexture())
+            return in;
+        const int fw = (int)out->getTexture()->m_size.x, fh = (int)out->getTexture()->m_size.y;
+        if (fw < 1 || fh < 1)
+            return in;
+        const Vector2D inOrigin = in.box.pos(), inSize = inTex->m_size, outOrigin = canvas.pos();
 
-        const int C = prm.cols, R = prm.rows;
+        const int   C = prm.cols, R = prm.rows;
         static std::vector<float> tris;
         tris.clear();
         tris.reserve((size_t)C * R * 6 * 4);
         auto put = [&](int i, int j) {
             const auto& v = mesh[(size_t)j * (C + 1) + i];
-            tris.push_back((float)((v.x * scale - OUTPUTCANVAS.x) / fw) * 2.f - 1.f);
-            tris.push_back((float)((v.y * scale - OUTPUTCANVAS.y) / fh) * 2.f - 1.f);
-            tris.push_back((float)(((win.x + v.u * win.w) * scale - in.box.x) / inTex->m_size.x));
-            tris.push_back((float)(((win.y + v.v * win.h) * scale - in.box.y) / inTex->m_size.y));
+            tris.push_back((float)((v.x * scale - outOrigin.x) / fw) * 2.f - 1.f);
+            tris.push_back((float)((v.y * scale - outOrigin.y) / fh) * 2.f - 1.f);
+            tris.push_back((float)(((win.x + v.u * win.w) * scale - inOrigin.x) / inSize.x));
+            tris.push_back((float)(((win.y + v.v * win.h) * scale - inOrigin.y) / inSize.y));
         };
         for (int j = 0; j < R; ++j)
             for (int i = 0; i < C; ++i) {
@@ -471,31 +450,34 @@ namespace {
         const float gain  = (float)(1.0 / paneFade(s.t, paneMin()));
         const float alpha = (float)contentAlpha(s.t);
 
-        Render::GL::CFramebufferBindingGuard bindings{g_pHyprRenderer->glBackend()};
-        GLint                                prevProg = 0, prevVAO = 0, prevAB = 0, prevActive = 0, prevTex = 0, prevSampler = 0;
-        GLfloat                              cc[4] = {0, 0, 0, 0};
+        GLint   prevProg = 0, prevVAO = 0, prevAB = 0, prevActive = 0, prevTex = 0, prevSampler = 0, prevDraw = 0, prevRead = 0;
+        GLint   vp[4] = {0, 0, 0, 0};
+        GLfloat cc[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVAO);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevAB);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+        glGetIntegerv(GL_VIEWPORT, vp);
         glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
-        auto& gl = Render::GL::g_pHyprOpenGL;
-        gl->setActiveTexture(GL_TEXTURE0);
+        glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glGetIntegerv(GL_SAMPLER_BINDING, &prevSampler);
         const bool scissor = glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE;
         const bool blendOn = glIsEnabled(GL_BLEND) == GL_TRUE;
 
+        auto& gl = Render::GL::g_pHyprOpenGL;
         gl->setCapStatus(GL_SCISSOR_TEST, false);
         gl->blend(false);
-        gl->bindFramebuffer(GL_FRAMEBUFFER, glOut->getFBID());
+        glBindFramebuffer(GL_FRAMEBUFFER, glOut->getFBID());
         gl->setViewport(0, 0, fw, fh);
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
 
         glUseProgram(g_prog);
         glBindVertexArray(g_vao);
-        gl->bindArrayBuffer(g_vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
         glBufferData(GL_ARRAY_BUFFER, tris.size() * sizeof(float), tris.data(), GL_STREAM_DRAW);
         glBindTexture(GL_TEXTURE_2D, inTex->m_texID);
         glBindSampler(0, g_sampler);
@@ -506,11 +488,14 @@ namespace {
 
         glBindSampler(0, (GLuint)prevSampler);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
-        gl->setActiveTexture((GLenum)prevActive);
-        gl->bindArrayBuffer((GLuint)prevAB);
+        glActiveTexture((GLenum)prevActive);
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevAB);
         glBindVertexArray((GLuint)prevVAO);
         glUseProgram((GLuint)prevProg);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDraw);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevRead);
         glClearColor(cc[0], cc[1], cc[2], cc[3]);
+        gl->setViewport(vp[0], vp[1], vp[2], vp[3]);
         gl->setCapStatus(GL_SCISSOR_TEST, scissor);
         gl->blend(blendOn);
 
@@ -518,7 +503,7 @@ namespace {
         h          = MiosFxStats::fnv(&gain, sizeof(gain), h);
         h          = MiosFxStats::fnv(&alpha, sizeof(alpha), h);
         MiosFxStats::draw(MiosFxStats::LAMP, mon->m_name, mon->m_refreshRate, h, MiosFxStats::nowMs(), s.modelMs);
-        return {.framebuffer = OUT, .box = OUTPUTCANVAS};
+        return {.framebuffer = out, .box = canvas};
     }
 
     // ---- state ------------------------------------------------------------------------------------------------
@@ -530,43 +515,44 @@ namespace {
         s.tagged = on;
         if (w->m_ruleApplicator->m_tagKeeper.applyTag((on ? "+" : "-") + tag)) {
             w->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_TAG);
-            w->presentation().updateDecorations();
+            w->presentation().refreshValues(); // 0.56 updateDecorationValues; what the 0.57 tag action calls
         }
     }
 
     void attach(SLamp& s, const PHLWINDOW& w) {
         if (s.attached)
             return;
-        w->effects().transformers()->emplace<CLampTransformer>(s.window);
-        s.attached = true;
+        s.attached = true; // a detached transformer the list has not dropped yet becomes active again
+        if (!w->effects().transformers()->get<CLampTransformer>())
+            w->effects().transformers()->emplace<CLampTransformer>(s.window);
     }
 
     void detach(SLamp& s, const PHLWINDOW& w) {
         if (w) {
-            if (auto* tr = w->effects().transformers()->get<CLampTransformer>())
-                tr->m_active = false;
+            s.attached = false; // inactive: the transformer list drops it
             w->effects().transformers()->removeInactive();
             if (s.lastExt.w > 0)
                 g_pHyprRenderer->damageBox(s.lastExt);
             g_pHyprRenderer->damageWindow(w);
         }
-        s.attached   = false;
-        s.drawnValid = false;
-        s.lastExt    = {};
+        s.attached = false;
+        s.extValid = false;
+        s.lastExt  = {};
     }
 
     // Window alphas while the lamp owns the window: the rigid glass pane fades out with the layout alpha (the content
     // is compensated in the shader); Hyprland's own fade-in / workspace fades must not play on top of the lamp.
     void applyAlphas(const SLamp& s, const PHLWINDOW& w) {
         using namespace Desktop::View;
-        w->presentation().alpha(WINDOW_ALPHA_LAYOUT)->setValueAndWarp((float)paneFade(s.t, paneMin()));
-        if (s.kind == eKind::OPEN && w->presentation().alpha(WINDOW_ALPHA_FADE)->value() < 1.f)
-            w->presentation().alpha(WINDOW_ALPHA_FADE)->setValueAndWarp(1.f);
+        auto& p = w->presentation();
+        p.alpha(WINDOW_ALPHA_LAYOUT)->setValueAndWarp((float)paneFade(s.t, paneMin()));
+        if (s.kind == eKind::OPEN && p.alpha(WINDOW_ALPHA_FADE)->value() < 1.f)
+            p.alpha(WINDOW_ALPHA_FADE)->setValueAndWarp(1.f);
         if (s.kind == eKind::RESTORE) {
-            if (w->presentation().alpha(WINDOW_ALPHA_MOVE_FROM_WORKSPACE)->value() < 1.f)
-                w->presentation().alpha(WINDOW_ALPHA_MOVE_FROM_WORKSPACE)->setValueAndWarp(1.f);
-            if (w->presentation().alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->value() < 1.f)
-                w->presentation().alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->setValueAndWarp(1.f);
+            if (p.alpha(WINDOW_ALPHA_MOVE_FROM_WORKSPACE)->value() < 1.f)
+                p.alpha(WINDOW_ALPHA_MOVE_FROM_WORKSPACE)->setValueAndWarp(1.f);
+            if (p.alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->value() < 1.f)
+                p.alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->setValueAndWarp(1.f);
         }
     }
 
@@ -1595,8 +1581,8 @@ namespace {
         return out + "]}";
     }
 
-    IPC::Socket1::SResponse hyprctl(const IPC::Socket1::SRequest& req) {
-        std::string_view rest{req.command};
+    IPC::Socket1::SResponse hyprctl(const IPC::Socket1::SRequest& request) {
+        std::string_view rest{request.command};
         if (rest.starts_with("mios-lamp"))
             rest.remove_prefix(9);
         while (!rest.empty() && rest.front() == ' ')
@@ -1619,7 +1605,7 @@ namespace {
         }
         if (cmd == "minimize" || cmd == "restore" || cmd == "toggle") {
             const auto r = runKind(cmd == "minimize" ? 0 : cmd == "restore" ? 1 : 2, arg.empty() ? std::nullopt : std::optional<std::string>(arg));
-            return r.success ? "ok" : r.error;
+            return r.success ? std::string{"ok"} : r.error;
         }
         return "usage: hyprctl mios-lamp status | stats [reset|raw] | minimize|restore|toggle [window selector]";
     }
@@ -1659,6 +1645,8 @@ namespace MiosLampFx {
                 continue;
             const SRect b   = meshBounds(mesh);
             CBox        ext = CBox{b.x, b.y, b.w, b.h}.expand(6);
+            s.extRel        = CBox{ext.x - win.x, ext.y - win.y, ext.w, ext.h};
+            s.extValid      = true;
             const SRect u   = unite(rectOf(ext), rectOf(s.lastExt));
             g_pHyprRenderer->damageBox(CBox{u.x, u.y, u.w, u.h});
             s.lastExt = ext;
@@ -1790,6 +1778,10 @@ namespace MiosLampFx {
         for (auto& [raw, s] : g_lamps)
             finish(*s);
         g_lamps.clear();
+        // every lamp transformer is inactive now (g_exiting); none may outlive the code it runs
+        for (const auto& w : Desktop::windowState()->windows())
+            if (w && w->effects().transformers()->get<CLampTransformer>())
+                w->effects().transformers()->removeInactive();
         if (g_cmd)
             HyprlandAPI::unregisterHyprCtlCommand(PH, g_cmd);
         g_cmd.reset();

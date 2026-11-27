@@ -276,14 +276,14 @@ pub fn probe_vhci(sys: &Path) -> VhciProbe {
     }
 }
 
-/// Map semantic upstream USB speed to the RDPEUSB v1 speed code.
+/// Announced bus speed -> its MS-RDPEUSB 2.2.11 `DeviceIsHighSpeed` value (FULL = 0, HIGH = 1), the
+/// speed this module reports and admits. The announce facade yields only Full or High (an unknown
+/// wire value already arrives as High); any other speed has no RDPEUSB encoding and maps to a value
+/// `vhci_speed` rejects, so admission refuses it.
 pub fn rdpeusb_speed(speed: UsbSpeed) -> u32 {
     match speed {
         UsbSpeed::Full => 0,
         UsbSpeed::High => 1,
-        UsbSpeed::Low => 2,
-        UsbSpeed::Super => 3,
-        UsbSpeed::SuperPlus => 4,
         _ => u32::MAX,
     }
 }
@@ -1609,6 +1609,7 @@ mod tests {
 
     impl UrbdrcDeviceServerBackend for Decide {
         fn add_device(&mut self, device: DeviceAnnounce) -> ironrdp_pdu::PduResult<()> {
+            // The same conversion the upstream USB redirection server applies before device_added.
             let announce = UsbDeviceAnnounce::from(device);
             let id = identity_from_announce(&announce);
             let verdict = self.policy.check(&id);
@@ -1659,6 +1660,24 @@ mod tests {
         assert_eq!(speed, 1, "high-speed announce");
         assert_eq!(vhci_speed(speed), Some(3));
         assert!(verdict.is_ok() && !retracted);
+    }
+
+    #[test]
+    fn urbdrc_full_speed_announce_keeps_the_rdpeusb_full_speed_value() {
+        let mut info = device_info(0x1234, 0xabcd, 0x08, false);
+        info.speed = UsbConnectionSpeed::Full;
+        let (_, speed, verdict, _) = urbdrc_add(policy(&["1234:abcd"], &["class:03"]), &info);
+        assert_eq!(speed, 0, "full-speed announce");
+        assert_eq!(vhci_speed(speed), Some(2));
+        assert!(verdict.is_ok());
+    }
+
+    #[test]
+    fn announced_speed_maps_to_the_rdpeusb_wire_value() {
+        assert_eq!((rdpeusb_speed(UsbSpeed::Full), rdpeusb_speed(UsbSpeed::High)), (0, 1));
+        for other in [UsbSpeed::Low, UsbSpeed::Super, UsbSpeed::SuperPlus] {
+            assert_eq!(vhci_speed(rdpeusb_speed(other)), None, "{other:?} has no RDPEUSB encoding and is refused");
+        }
     }
 
     #[test]
