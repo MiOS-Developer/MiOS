@@ -317,7 +317,7 @@ def bake_password_hash(env: dict | None = None) -> str:
 # code takes from that tier only [security.operator_tier] (mios_toml.operator_view).
 
 SURFACES = ("portal", "forge", "code_server", "ttyd", "owui", "shadow")
-KEY_SURFACES = ("ssh", "ssh_ca")      # public-key material, not a password: _apply_ssh_keys/_ssh_ca
+KEY_SURFACES = ("ssh", "ssh_ca", "ssh_host_trust")  # public-key material, not a password
 RANDOM_OPT_IN = "__random__"          # explicit opt-in to a generated value (owui only)
 _RANDOM_OK = ("owui",)
 _SURFACE_ENV = {"forge": "MIOS_FORGE_ADMIN_PASSWORD", "owui": "MIOS_OWUI_ADMIN_PASSWORD",
@@ -1539,6 +1539,161 @@ def _apply_ssh_ca(data: dict, *, check: bool = False) -> str:
     return "changed"
 
 
+_KNOWN_HOSTS_BEGIN = "# >>> mios-credential ssh_host_trust: managed from [ssh.host_ca] and [ssh.mesh]; edits here are replaced"
+_KNOWN_HOSTS_END = "# <<< mios-credential ssh_host_trust"
+
+
+def _validate_ssh_pubkey(key: str, label: str) -> str:
+    if (
+        not key
+        or "\n" in key
+        or "\r" in key
+        or any(ord(c) < 32 or ord(c) == 127 for c in key)
+        or key.split()[0].endswith("-cert-v01@openssh.com")
+    ):
+        raise CredentialError(f"{label} must be one plain SSH public key on one line")
+    keygen = shutil.which("ssh-keygen")
+    if not keygen:
+        raise CredentialError(f"ssh-keygen is required to validate {label}")
+    res = subprocess.run([keygen, "-l", "-f", "-"], input=key + "\n", capture_output=True,
+                         text=True, timeout=30, check=False)
+    if res.returncode != 0 or "-CERT)" in res.stdout:
+        raise CredentialError(f"{label} is not a plain SSH public key")
+    return key
+
+
+def _known_hosts_merged(current: str, entries: list[str]) -> str | None:
+    out, inside = [], False
+    for line in current.splitlines():
+        if line == _KNOWN_HOSTS_BEGIN and not inside:
+            inside = True
+        elif line == _KNOWN_HOSTS_END and inside:
+            inside = False
+        elif not inside:
+            out.append(line)
+    if inside:
+        return None
+    while out and not out[-1].strip():
+        out.pop()
+    if entries:
+        out += ([""] if out else []) + [_KNOWN_HOSTS_BEGIN, *entries, _KNOWN_HOSTS_END]
+    return "\n".join(out) + "\n" if out else ""
+
+
+def _ssh_host_trust_entries(data: dict) -> tuple[str, str, list[str]]:
+    host_ca = _sect(data, "ssh.host_ca")
+    mesh = _sect(data, "ssh.mesh")
+    known_hosts_file = _s(mesh.get("known_hosts_file") or host_ca.get("known_hosts_file") or "/etc/ssh/ssh_known_hosts").strip()
+    ssh_config_dropin = _s(mesh.get("ssh_config_dropin") or host_ca.get("ssh_config_dropin") or "/etc/ssh/ssh_config.d/40-mios-mesh.conf").strip()
+    for path_label, path_val in (("[ssh.mesh].known_hosts_file", known_hosts_file),
+                                 ("[ssh.mesh].ssh_config_dropin", ssh_config_dropin)):
+        if (
+            not os.path.isabs(path_val)
+            or os.path.basename(path_val) in ("", ".", "..")
+            or any(ord(c) < 32 or ord(c) == 127 for c in path_val)
+        ):
+            raise CredentialError(f"{path_label} must be an absolute file path")
+    entries: list[str] = []
+    if host_ca.get("enabled") is True:
+        ca_pub = _s(host_ca.get("public_key")).strip()
+        if ca_pub:
+            ca_pub = _validate_ssh_pubkey(ca_pub, "[ssh.host_ca].public_key")
+            patterns = _s(host_ca.get("hostname_glob") or "*").strip()
+            if not patterns or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in patterns):
+                raise CredentialError("[ssh.host_ca].hostname_glob must be a non-empty host pattern")
+            entries.append(f"@cert-authority {patterns} {ca_pub}")
+    hosts = mesh.get("hosts") or []
+    if not isinstance(hosts, list):
+        raise CredentialError("[ssh.mesh].hosts must be an array of tables")
+    for idx, item in enumerate(hosts):
+        if not isinstance(item, dict):
+            raise CredentialError(f"[ssh.mesh].hosts[{idx}] must be a table")
+        raw_patterns = item.get("patterns")
+        if isinstance(raw_patterns, list):
+            pat_list = [_s(p).strip() for p in raw_patterns]
+        elif isinstance(raw_patterns, str):
+            pat_list = [p.strip() for p in raw_patterns.split(",")]
+        else:
+            raise CredentialError(f"[ssh.mesh].hosts[{idx}].patterns must be a string or list")
+        if not pat_list or any(
+            not p or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in p)
+            for p in pat_list
+        ):
+            raise CredentialError(f"[ssh.mesh].hosts[{idx}].patterns contains an invalid pattern")
+        port = item.get("port")
+        if port is not None:
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                raise CredentialError(f"[ssh.mesh].hosts[{idx}].port must be a valid TCP port")
+            if port != 22:
+                pat_list = [f"[{p}]:{port}" if not p.startswith("[") else p for p in pat_list]
+        pub = _validate_ssh_pubkey(_s(item.get("public_key")).strip(), f"[ssh.mesh].hosts[{idx}].public_key")
+        entries.append(f"{','.join(pat_list)} {pub}")
+    return known_hosts_file, ssh_config_dropin, entries
+
+
+def _read_regular_text(path: str) -> tuple[bool, str | None]:
+    import stat  # noqa: PLC0415
+
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return True, None
+    if not stat.S_ISREG(st.st_mode):
+        return False, None
+    with open(path, encoding="utf-8") as fh:
+        return True, fh.read()
+
+
+def _write_atomic_0644(path: str, content: str) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, mode=0o755, exist_ok=True)
+    tmp = path + ".mios-credential.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        os.fchmod(fh.fileno(), 0o644)
+        fh.write(content)
+    os.replace(tmp, path)
+
+
+def _apply_ssh_host_trust(data: dict, *, check: bool = False) -> str:
+    known_hosts_file, ssh_config_dropin, entries = _ssh_host_trust_entries(data)
+    ok_kh, cur_kh = _read_regular_text(known_hosts_file)
+    if not ok_kh:
+        return "failed ([ssh.mesh].known_hosts_file is not a regular file; nothing was changed)"
+    ok_cfg, cur_cfg = _read_regular_text(ssh_config_dropin)
+    if not ok_cfg:
+        return "failed ([ssh.mesh].ssh_config_dropin is not a regular file; nothing was changed)"
+    want_kh = _known_hosts_merged(cur_kh or "", entries)
+    if want_kh is None:
+        return "failed (unterminated mios-credential block in ssh_known_hosts; nothing was changed)"
+    want_cfg = (
+        "# Generated by mios-credential apply ssh_host_trust: global mesh host-key trust.\n"
+        "Host *\n"
+        f"    GlobalKnownHostsFile {known_hosts_file}\n"
+        "    StrictHostKeyChecking yes\n"
+    ) if entries else ""
+    kh_matches = (cur_kh is None and want_kh == "") or (cur_kh == want_kh)
+    cfg_matches = (cur_cfg is None and want_cfg == "") or (cur_cfg == want_cfg)
+    if kh_matches and cfg_matches:
+        return "unchanged"
+    if check:
+        return "drift"
+    if not kh_matches:
+        if want_kh == "":
+            if cur_kh is not None:
+                os.unlink(known_hosts_file)
+        else:
+            _write_atomic_0644(known_hosts_file, want_kh)
+    if not cfg_matches:
+        if want_cfg == "":
+            if cur_cfg is not None:
+                os.unlink(ssh_config_dropin)
+        else:
+            _write_atomic_0644(ssh_config_dropin, want_cfg)
+    return "changed" if entries else "changed (no mesh host trust)"
+
+
 _APPLY = {"portal": _apply_portal, "forge": _apply_forge, "code_server": _apply_code_server,
           "ttyd": _apply_ttyd, "owui": _apply_owui, "shadow": _apply_shadow}
 _RESTART_KEYS = {"portal": ("agent_pipe",), "code_server": ("code_server",),
@@ -2018,7 +2173,8 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
         if surface in KEY_SURFACES:
             try:
                 state = (_apply_ssh_keys(data, taken, check=check) if surface == "ssh"
-                         else _apply_ssh_ca(data, check=check))
+                         else _apply_ssh_ca(data, check=check) if surface == "ssh_ca"
+                         else _apply_ssh_host_trust(data, check=check))
             except CredentialError as exc:
                 state = f"failed ({exc})"
             except (OSError, subprocess.SubprocessError) as exc:

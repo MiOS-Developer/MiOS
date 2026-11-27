@@ -188,6 +188,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-skills-miner.timer` | `usr/lib/systemd/system` | MiOS' Phase C.2 skill-miner cadence (sequential pattern mining) |
 | `mios-sriov-init.service` | `usr/lib/systemd/system` | MiOS' Universal SR-IOV Initialization |
 | `mios-ssh-ca.service` | `usr/lib/systemd/system` | MiOS' user SSH CA signer (tailnet-only [ssh].user certificates for verified cloud nodes) |
+| `mios-ssh-host-cert.service` | `usr/lib/systemd/system` | MiOS' SSH host certificate enrollment and renewal |
+| `mios-ssh-host-cert.timer` | `usr/lib/systemd/system` | MiOS' SSH host certificate renewal schedule |
 | `mios-status-agents.service` | `usr/lib/systemd/user` | MiOS agent relay observation for the Portal status view |
 | `mios-steam-bridge.service` | `usr/lib/systemd/user` | MiOS Steam Notification Bridge |
 | `mios-storage-link.service` | `usr/lib/systemd/system` | MiOS' USB storage link check |
@@ -243,5 +245,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (235 unit(s)) -->
+<!-- derived from tracked unit files (237 unit(s)) -->
 <!-- /MIOS-GEN:units -->

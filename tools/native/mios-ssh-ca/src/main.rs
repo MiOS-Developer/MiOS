@@ -7,8 +7,9 @@
 mod request;
 
 use mios_ssh_ca::{
-    authorize, load_config, next_serial, parse_request_body, parse_self, parse_whois, read_body,
-    read_head, run_bounded, ApiError, Config, Tailscale, ROUTE,
+    authorize, host_principals, load_config, next_serial, next_serial_file, parse_request_body,
+    parse_self, parse_whois, read_body, read_head, run_bounded, ApiError, Config, Tailscale,
+    HOST_ROUTE, ROUTE,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -18,7 +19,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str =
-    "usage: mios-ssh-ca [--root DIR] <init|pubkey|serve|request --dir DIR [--socket PATH] [--force] [--quiet]>";
+    "usage: mios-ssh-ca [--root DIR] <init|pubkey|init-host|pubkey-host|serve|request --dir DIR [--socket PATH] [--force] [--quiet]|host-cert [--socket PATH] [--force] [--quiet] [--reload-sshd]>";
 
 fn main() -> ExitCode {
     match run() {
@@ -43,18 +44,24 @@ fn run() -> Result<(), String> {
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.into());
     };
-    if command != "request" && !rest.is_empty() {
+    if !matches!(command.as_str(), "request" | "host-cert") && !rest.is_empty() {
         return Err(USAGE.into());
     }
     let cfg = load_config(root.as_deref())?;
     match command.as_str() {
         "init" => init(&cfg),
         "pubkey" => pubkey(&cfg),
+        "init-host" => init_host(&cfg),
+        "pubkey-host" => pubkey_host(&cfg),
         "serve" => serve(&cfg),
         "request" => request::run(
             &cfg,
             root.as_deref(),
             &request::Options::parse(rest).ok_or(USAGE)?,
+        ),
+        "host-cert" => request::run_host(
+            &cfg,
+            &request::HostOptions::parse(rest).ok_or(USAGE)?,
         ),
         _ => Err(USAGE.into()),
     }
@@ -70,6 +77,17 @@ fn keygen_timeout(cfg: &Config) -> Duration {
 fn init(cfg: &Config) -> Result<(), String> {
     let key = &cfg.key_file;
     let comment = format!("mios-user-ca@{}", cfg.signer);
+    if generate_key(key, &comment, keygen_timeout(cfg))? {
+        println!("mios-ssh-ca: created {}", key.display());
+    } else {
+        println!("mios-ssh-ca: {} exists; left untouched", key.display());
+    }
+    Ok(())
+}
+
+fn init_host(cfg: &Config) -> Result<(), String> {
+    let key = &cfg.host_ca.key_file;
+    let comment = format!("mios-host-ca@{}", cfg.host_ca.signer);
     if generate_key(key, &comment, keygen_timeout(cfg))? {
         println!("mios-ssh-ca: created {}", key.display());
     } else {
@@ -107,18 +125,18 @@ pub(crate) fn generate_key(key: &Path, comment: &str, timeout: Duration) -> Resu
     }
 }
 
-fn pubkey(cfg: &Config) -> Result<(), String> {
+fn pubkey_of(key_file: &Path, init_cmd: &str, timeout: Duration) -> Result<(), String> {
     let out = run_bounded(
         Command::new("ssh-keygen")
             .arg("-y")
             .arg("-f")
-            .arg(&cfg.key_file),
-        keygen_timeout(cfg),
+            .arg(key_file),
+        timeout,
     )
     .map_err(|e| {
         format!(
-            "{}: {e} (run `mios-ssh-ca init` first)",
-            cfg.key_file.display()
+            "cannot read {} ({e}); run `mios-ssh-ca {init_cmd}` first",
+            key_file.display()
         )
     })?;
     let line = String::from_utf8_lossy(&out);
@@ -126,26 +144,41 @@ fn pubkey(cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
+fn pubkey(cfg: &Config) -> Result<(), String> {
+    pubkey_of(&cfg.key_file, "init", keygen_timeout(cfg))
+}
+
+fn pubkey_host(cfg: &Config) -> Result<(), String> {
+    pubkey_of(&cfg.host_ca.key_file, "init-host", cfg.host_ca.limits.read_timeout)
+}
+
 fn serve(cfg: &Config) -> Result<(), String> {
-    if !cfg.enabled {
-        eprintln!("mios-ssh-ca: [ssh.ca].enabled is false; not serving");
+    if !cfg.enabled && !cfg.host_ca.enabled {
+        eprintln!("mios-ssh-ca: [ssh.ca].enabled and [ssh.host_ca].enabled are false; not serving");
         return Ok(());
     }
     let ts = Tailscale {
-        timeout: cfg.limits.read_timeout,
+        timeout: cfg.limits.read_timeout.max(cfg.host_ca.limits.read_timeout),
     };
     let (me, self_user) = parse_self(&ts.status()?)?;
-    if !me.eq_ignore_ascii_case(&cfg.signer) {
+    let serve_user = cfg.enabled && me.eq_ignore_ascii_case(&cfg.signer);
+    let serve_host = cfg.host_ca.enabled && me.eq_ignore_ascii_case(&cfg.host_ca.signer);
+    if !serve_user && !serve_host {
         eprintln!(
-            "mios-ssh-ca: this node is {me:?}, not the signer {:?}; not serving",
-            cfg.signer
+            "mios-ssh-ca: this node is {me:?}, not the signer; not serving",
         );
         return Ok(());
     }
-    if !cfg.key_file.is_file() {
+    if serve_user && !cfg.key_file.is_file() {
         return Err(format!(
             "{} is absent; run `mios-ssh-ca init` on the signer",
             cfg.key_file.display()
+        ));
+    }
+    if serve_host && !cfg.host_ca.key_file.is_file() {
+        return Err(format!(
+            "{} is absent; run `mios-ssh-ca init-host` on the signer",
+            cfg.host_ca.key_file.display()
         ));
     }
     let ip = ts.ipv4()?;
@@ -154,7 +187,12 @@ fn serve(cfg: &Config) -> Result<(), String> {
     let bound = listener
         .local_addr()
         .map_err(|e| format!("bind {ip}:{}: {e}", cfg.port))?;
-    eprintln!("mios-ssh-ca: serving {ROUTE} on {bound}");
+    if serve_user {
+        eprintln!("mios-ssh-ca: serving {ROUTE} on {bound}");
+    }
+    if serve_host {
+        eprintln!("mios-ssh-ca: serving {HOST_ROUTE} on {bound}");
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => handle(stream, cfg, &ts, self_user),
@@ -207,18 +245,27 @@ fn issue(
     self_user: i64,
     node: &mut Option<String>,
 ) -> Result<(Value, String), ApiError> {
+    let max_head = cfg
+        .limits
+        .max_header_bytes
+        .max(cfg.host_ca.limits.max_header_bytes);
+    let max_timeout = cfg.limits.read_timeout.max(cfg.host_ca.limits.read_timeout);
     let mut reader = DeadlineReader {
         stream,
-        deadline: Instant::now() + cfg.limits.read_timeout,
+        deadline: Instant::now() + max_timeout,
     };
-    let head = read_head(&mut reader, cfg.limits.max_header_bytes)?;
-    if head.path != ROUTE {
-        return Err(ApiError::new(
-            404,
-            "not_found",
-            format!("only {ROUTE} is served"),
-        ));
-    }
+    let head = read_head(&mut reader, max_head)?;
+    let is_host = match head.path.as_str() {
+        p if p == ROUTE && cfg.enabled => false,
+        p if p == HOST_ROUTE && cfg.host_ca.enabled => true,
+        _ => {
+            return Err(ApiError::new(
+                404,
+                "not_found",
+                "unknown certificate endpoint",
+            ));
+        }
+    };
     if head.method != "POST" {
         return Err(ApiError::new(405, "method_not_allowed", "use POST"));
     }
@@ -242,8 +289,25 @@ fn issue(
     if mios_ssh_ca::valid_label(&peer.name) {
         *node = Some(peer.name.clone());
     }
-    authorize(&peer, self_user, &cfg.hostname_glob, &cfg.trusted_tags)?;
-    let body = read_body(&mut reader, &head, cfg.limits.max_body_bytes)?;
+    let (glob, tags, max_body, key_file, validity_s) = if is_host {
+        (
+            &cfg.host_ca.hostname_glob,
+            &cfg.host_ca.trusted_tags,
+            cfg.host_ca.limits.max_body_bytes,
+            &cfg.host_ca.key_file,
+            cfg.host_ca.validity_s,
+        )
+    } else {
+        (
+            &cfg.hostname_glob,
+            &cfg.trusted_tags,
+            cfg.limits.max_body_bytes,
+            &cfg.key_file,
+            cfg.validity_s,
+        )
+    };
+    authorize(&peer, self_user, glob, tags)?;
+    let body = read_body(&mut reader, &head, max_body)?;
     let key = parse_request_body(&body)?;
 
     let work = tempfile::Builder::new()
@@ -255,26 +319,45 @@ fn issue(
         .map_err(|_| ApiError::new(500, "server_error", "could not stage the key"))?;
     accepted_key(&key_path, cfg)?;
 
-    let state_dir = cfg.key_file.parent().unwrap_or(Path::new("/"));
-    let serial = next_serial(state_dir).map_err(|e| {
-        eprintln!("mios-ssh-ca: serial: {e}");
-        ApiError::new(500, "server_error", "the serial could not be reserved")
-    })?;
-    let key_id = format!("{}-{serial}", peer.name);
+    let state_dir = key_file.parent().unwrap_or(Path::new("/"));
     let issued_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let certificate = sign(cfg, &key_path, &key_id, serial)?;
-    Ok((
-        json!({
-            "certificate": certificate,
-            "principals": [cfg.principal],
-            "valid_before": issued_at + cfg.validity_s,
-            "key_id": key_id,
-        }),
-        key_id,
-    ))
+    if is_host {
+        let principals = host_principals(&peer)?;
+        let serial = next_serial_file(state_dir, "host-serial").map_err(|e| {
+            eprintln!("mios-ssh-ca: host-serial: {e}");
+            ApiError::new(500, "server_error", "the serial could not be reserved")
+        })?;
+        let key_id = format!("{}-host-{serial}", peer.name);
+        let certificate = sign_host(cfg, &key_path, &key_id, &principals, serial)?;
+        Ok((
+            json!({
+                "certificate": certificate,
+                "principals": principals,
+                "valid_before": issued_at + validity_s,
+                "key_id": key_id,
+            }),
+            key_id,
+        ))
+    } else {
+        let serial = next_serial(state_dir).map_err(|e| {
+            eprintln!("mios-ssh-ca: serial: {e}");
+            ApiError::new(500, "server_error", "the serial could not be reserved")
+        })?;
+        let key_id = format!("{}-{serial}", peer.name);
+        let certificate = sign(cfg, &key_path, &key_id, serial)?;
+        Ok((
+            json!({
+                "certificate": certificate,
+                "principals": [cfg.principal],
+                "valid_before": issued_at + validity_s,
+                "key_id": key_id,
+            }),
+            key_id,
+        ))
+    }
 }
 
 /// ssh-keygen must read the line as a plain public key, not a certificate.
@@ -298,6 +381,38 @@ fn accepted_key(path: &Path, cfg: &Config) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+fn sign_host(
+    cfg: &Config,
+    key_path: &Path,
+    key_id: &str,
+    principals: &[String],
+    serial: u64,
+) -> Result<String, ApiError> {
+    let failed = |e: String| {
+        eprintln!("mios-ssh-ca: host signing failed: {e}");
+        ApiError::new(500, "server_error", "the host certificate could not be signed")
+    };
+    let joined = principals.join(",");
+    run_bounded(
+        Command::new("ssh-keygen")
+            .arg("-q")
+            .arg("-s")
+            .arg(&cfg.host_ca.key_file)
+            .arg("-h")
+            .args(["-I", key_id, "-n", &joined])
+            .arg("-V")
+            .arg(format!("+{}s", cfg.host_ca.validity_s))
+            .arg("-z")
+            .arg(serial.to_string())
+            .arg(key_path),
+        cfg.host_ca.limits.read_timeout,
+    )
+    .map_err(failed)?;
+    let cert_path = key_path.with_file_name("key-cert.pub");
+    let cert = std::fs::read_to_string(&cert_path).map_err(|e| failed(e.to_string()))?;
+    Ok(cert.trim().to_string())
 }
 
 fn sign(cfg: &Config, key_path: &Path, key_id: &str, serial: u64) -> Result<String, ApiError> {

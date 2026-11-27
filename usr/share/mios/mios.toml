@@ -292,6 +292,48 @@ ReadWritePaths = "/var/lib/mios/ssh-ca"
 [units."mios-ssh-ca.service".Install]
 WantedBy = "multi-user.target"
 
+[units."mios-ssh-host-cert.service".Unit]
+comment = "# AI-hint: Requests and installs the node's SSH host certificate (/etc/ssh/ssh_host_ed25519_key-cert.pub + /etc/ssh/sshd_config.d/25-mios-host-cert.conf) from [ssh.host_ca].signer over tailscale nc when [ssh.host_ca].enabled is true; exits 0 when disabled.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-ssh-host-cert.timer, mios-ssh-ca.service, tailscaled.service"
+Description = "'MiOS' SSH host certificate enrollment and renewal"
+Documentation = "file:///usr/libexec/mios/mios-ssh-ca"
+After = ["tailscaled.service", "network-online.target", "sshd.service"]
+Wants = ["network-online.target"]
+ConditionPathExists = "/usr/bin/tailscale"
+
+[units."mios-ssh-host-cert.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-ssh-ca host-cert --quiet --reload-sshd"
+MemoryMax = "64M"
+UMask = "0022"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateDevices = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+RestrictAddressFamilies = "AF_INET AF_INET6 AF_UNIX"
+RestrictNamespaces = "yes"
+RestrictRealtime = "yes"
+LockPersonality = "yes"
+CapabilityBoundingSet = ""
+ReadWritePaths = "/etc/ssh"
+
+[units."mios-ssh-host-cert.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-ssh-host-cert.timer".Unit]
+comment = "# AI-hint: Systemd timer that renews the node's SSH host certificate before [ssh.host_ca].renew_before_s.\n# AI-related: /usr/lib/systemd/system/mios-ssh-host-cert.timer, /usr/lib/systemd/system/mios-ssh-host-cert.service, /usr/share/mios/mios.toml"
+Description = "'MiOS' SSH host certificate renewal schedule"
+
+[units."mios-ssh-host-cert.timer".Timer]
+OnBootSec = "1min"
+OnUnitActiveSec = "12h"
+
+[units."mios-ssh-host-cert.timer".Install]
+WantedBy = "timers.target"
+
 [units."mios-agent-share.service".Unit]
 comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_tailscale_sync.py, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
 Description = "'MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)"
@@ -2068,7 +2110,7 @@ paths = [
 # block of the login's authorized_keys equal to the operator tier's [auth].existing_ssh_key;
 # ssh_ca keeps [ssh.ca].ca_file equal to the vendor/host [ssh.ca].public_key (or removes it).
 [security.credential_apply]
-surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca"]
+surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
 
@@ -11448,9 +11490,11 @@ selector         = true        # false = attach [keybindings].terminal_session d
 new_session_name = "tmux-os"   # bare sessions: tmux-os, tmux-os-2, tmux-os-3, ...
 node_os          = ["linux"]   # tailnet peers with these OS values are queried as MiOS nodes
 node_host_glob   = "*"         # tailnet HostName filter for nodes
-ssh_user         = ""          # empty = the local login user (owner of the remote human socket)
-ssh_port         = 22
-ssh_timeout_s    = 3
+ssh_user           = ""          # empty = the local login user (owner of the remote human socket)
+ssh_port           = 8100
+ssh_timeout_s      = 3
+known_hosts_file   = "/etc/ssh/ssh_known_hosts"
+require_node_probe = true
 # Internal sessions the selector, choose-tree pickers and session cycling never list. Must include
 # [keybindings.tmux.float].session_prefix; "mios-workspace-" (agent worker parking) is always hidden as well.
 hidden_session_prefixes = ["mios-float-"]
@@ -16409,6 +16453,33 @@ max_header_bytes = 8192
 max_body_bytes   = 16384
 read_timeout_s   = 10
 renew_before_s   = 3600
+
+# The MiOS host SSH CA. Mirrors [ssh.ca] for SSH host certificates (-h), signing
+# each node's host ed25519 key with server-side tailscale whois principals (DNSName,
+# short label, and Tailscale IPs) so StrictHostKeyChecking=yes succeeds across the mesh.
+[ssh.host_ca]
+enabled           = false
+signer            = "mios"
+public_key        = ""
+key_file          = "/var/lib/mios/ssh-ca/mios-host-ca"
+host_key_file     = "/etc/ssh/ssh_host_ed25519_key.pub"
+host_cert_file    = "/etc/ssh/ssh_host_ed25519_key-cert.pub"
+sshd_dropin       = "/etc/ssh/sshd_config.d/25-mios-host-cert.conf"
+known_hosts_file  = "/etc/ssh/ssh_known_hosts"
+ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
+hostname_glob     = "*"
+trusted_tags      = ["tag:mios"]
+validity_s        = 604800
+renew_before_s    = 86400
+max_header_bytes  = 8192
+max_body_bytes    = 16384
+read_timeout_s    = 10
+
+# Fleet-projected SSH host trust anchors ([ssh.mesh].hosts entries come from host/fleet SSOT).
+[ssh.mesh]
+known_hosts_file  = "/etc/ssh/ssh_known_hosts"
+ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
+hosts             = []
 
 
 # Windows uses the same [ports].ssh value as the Linux service.

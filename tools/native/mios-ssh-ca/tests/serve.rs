@@ -125,9 +125,28 @@ impl Fixture {
     }
 
     fn whois(&self, name: &str, user: i64, tags: &[&str]) {
-        let doc = json!({"Node": {"Name": format!("{name}.tail0.ts.net."), "User": user, "Tags": tags},
-                         "UserProfile": {"ID": user}});
+        self.whois_with_ips(name, user, tags, &[]);
+    }
+
+    fn whois_with_ips(&self, name: &str, user: i64, tags: &[&str], ips: &[&str]) {
+        let doc = json!({
+            "Node": {
+                "Name": format!("{name}.tail0.ts.net."),
+                "Addresses": ips,
+                "User": user,
+                "Tags": tags
+            },
+            "UserProfile": {"ID": user}
+        });
         std::fs::write(self.dir.path().join("whois.json"), doc.to_string()).unwrap();
+    }
+
+    fn write_host_toml(&self, content: &str) {
+        std::fs::write(self.dir.path().join("root/etc/mios/mios.toml"), content).unwrap();
+    }
+
+    fn host_key_file(&self) -> PathBuf {
+        self.dir.path().join("state/mios-host-ca")
     }
 
     fn command(&self, sub: &str) -> Command {
@@ -186,7 +205,7 @@ impl Fixture {
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
-        let marker = "serving /v1/ssh/certificates on 127.0.0.1:";
+        let marker = " on 127.0.0.1:";
         let port = loop {
             let text = std::fs::read_to_string(&log).unwrap();
             if let Some(port) = text
@@ -867,4 +886,119 @@ fn a_cloud_node_installs_nothing_it_should_not_trust() {
         .collect();
     names.sort();
     assert_eq!(names, ["id_ed25519", "id_ed25519-cert.pub", "ssh_config"]);
+}
+
+
+#[test]
+fn host_certificates_use_whois_principals_and_sign_with_host_flag() {
+    let f = Fixture::new("");
+    let ssh_dir = f.dir.path().join("etc-ssh");
+    std::fs::create_dir_all(ssh_dir.join("sshd_config.d")).unwrap();
+    let host_key_pub = ssh_dir.join("ssh_host_ed25519_key.pub");
+    let publine = keygen(f.dir.path(), "host-key");
+    std::fs::write(&host_key_pub, format!("{publine}\n")).unwrap();
+    let host_cert_file = ssh_dir.join("ssh_host_ed25519_key-cert.pub");
+    let sshd_dropin = ssh_dir.join("sshd_config.d/25-mios-host-cert.conf");
+
+    let cfg_toml = format!(
+        "[ssh.ca]\nenabled = false\nkey_file = \"{}\"\n[ssh.host_ca]\nenabled = true\nsigner = \"mios\"\nkey_file = \"{}\"\nhost_key_file = \"{}\"\nhost_cert_file = \"{}\"\nsshd_dropin = \"{}\"\n",
+        f.key_file().display(),
+        f.host_key_file().display(),
+        host_key_pub.display(),
+        host_cert_file.display(),
+        sshd_dropin.display(),
+    );
+    f.write_host_toml(&cfg_toml);
+    assert!(f.run("init-host").status.success());
+    let ca_pub = String::from_utf8(f.run("pubkey-host").stdout).unwrap();
+    assert!(ca_pub.trim().starts_with("ssh-ed25519 "));
+
+    let _server = f.serve();
+    f.whois_with_ips("mios-ps5", OWNER, &[], &["100.64.0.114/32"]);
+
+    let body = json!({
+        "public_key": publine,
+        "principals": ["evil.example.com"]
+    })
+    .to_string();
+    let (status, reply) = raw(
+        f.port(),
+        format!(
+            "POST /v1/ssh/host-certificates HTTP/1.1\r\nHost: mios\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(reply["error"]["code"], "unknown_field");
+
+    let mut cfg_pinned = cfg_toml.clone();
+    cfg_pinned.push_str(&format!("public_key = \"{}\"\n", ca_pub.trim()));
+    f.write_host_toml(&cfg_pinned);
+    let sock = f.dir.path().join("ts.sock");
+    let out = f.run_with("host-cert", &["--socket", sock.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let cert_text = std::fs::read_to_string(&host_cert_file).unwrap();
+    let listed = inspect(f.dir.path(), cert_text.trim());
+    assert!(listed.contains("host certificate"), "{listed}");
+    assert_eq!(
+        block(&listed, "Principals:"),
+        vec![
+            "mios-ps5".to_string(),
+            "mios-ps5.tail0.ts.net".to_string(),
+            "100.64.0.114".to_string()
+        ]
+    );
+    assert_eq!(block(&listed, "Serial:"), vec!["1"]);
+    assert_eq!(
+        std::fs::read_to_string(&sshd_dropin).unwrap(),
+        format!("HostCertificate {}\n", host_cert_file.display())
+    );
+    assert_eq!(
+        std::fs::metadata(&host_cert_file).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(
+        std::fs::metadata(&sshd_dropin).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[test]
+fn host_certificate_refuses_untrusted_node_and_client_rejects_wrong_ca() {
+    let f = Fixture::new("");
+    let ssh_dir = f.dir.path().join("etc-ssh");
+    std::fs::create_dir_all(ssh_dir.join("sshd_config.d")).unwrap();
+    let host_key_pub = ssh_dir.join("ssh_host_ed25519_key.pub");
+    let publine = keygen(f.dir.path(), "host-key");
+    std::fs::write(&host_key_pub, format!("{publine}\n")).unwrap();
+    let host_cert_file = ssh_dir.join("ssh_host_ed25519_key-cert.pub");
+    let sshd_dropin = ssh_dir.join("sshd_config.d/25-mios-host-cert.conf");
+
+    let cfg_toml = format!(
+        "[ssh.ca]\nenabled = false\nkey_file = \"{}\"\n[ssh.host_ca]\nenabled = true\nsigner = \"mios\"\nkey_file = \"{}\"\nhost_key_file = \"{}\"\nhost_cert_file = \"{}\"\nsshd_dropin = \"{}\"\n",
+        f.key_file().display(),
+        f.host_key_file().display(),
+        host_key_pub.display(),
+        host_cert_file.display(),
+        sshd_dropin.display(),
+    );
+    f.write_host_toml(&cfg_toml);
+    assert!(f.run("init-host").status.success());
+    let _server = f.serve();
+
+    f.whois_with_ips("rogue-node", FOREIGN, &[], &["100.64.0.116/32"]);
+    let out = f.run("host-cert");
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("403 owner_not_trusted"), "{}", stderr(&out));
+    assert!(!host_cert_file.exists());
+    assert!(!sshd_dropin.exists());
+
+    let other_ca = keygen(f.dir.path(), "other-host-ca");
+    f.whois_with_ips("mios-ps5", OWNER, &[], &["100.64.0.114/32"]);
+    f.write_host_toml(&format!("{cfg_toml}public_key = \"{other_ca}\"\n"));
+    let out = f.run("host-cert");
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("not signed by [ssh.host_ca].public_key"), "{}", stderr(&out));
+    assert!(!host_cert_file.exists());
 }

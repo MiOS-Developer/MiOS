@@ -4,8 +4,9 @@
 
 use crate::generate_key;
 use mios_ssh_ca::{
-    check_issued, fingerprint_token, needs_renewal, parse_cert_listing, parse_http_response,
-    render_request, render_ssh_config, renew_invocation, run_bounded, Config, CARRIED_ENV,
+    check_host_cert, check_issued, check_key_line, fingerprint_token, needs_renewal,
+    parse_cert_listing, parse_http_response, render_request, render_route_request,
+    render_ssh_config, renew_invocation, run_bounded, Config, Limits, CARRIED_ENV, HOST_ROUTE,
 };
 use serde_json::json;
 use std::io::{Read, Write};
@@ -22,8 +23,37 @@ pub struct Options {
     pub quiet: bool,
 }
 
+pub(crate) struct HostOptions {
+    pub socket: Option<PathBuf>,
+    pub force: bool,
+    pub quiet: bool,
+    pub reload_sshd: bool,
+}
+
+impl HostOptions {
+    pub fn parse(args: &[String]) -> Option<Self> {
+        let mut o = HostOptions {
+            socket: None,
+            force: false,
+            quiet: false,
+            reload_sshd: false,
+        };
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--socket" => o.socket = Some(PathBuf::from(it.next()?)),
+                "--force" => o.force = true,
+                "--quiet" => o.quiet = true,
+                "--reload-sshd" => o.reload_sshd = true,
+                _ => return None,
+            }
+        }
+        Some(o)
+    }
+}
+
 impl Options {
-    pub fn parse(args: &[String]) -> Option<Options> {
+    pub fn parse(args: &[String]) -> Option<Self> {
         let (mut dir, mut socket, mut force, mut quiet) = (None, None, false, false);
         let mut it = args.iter();
         while let Some(a) = it.next() {
@@ -196,25 +226,35 @@ fn installed_until(
 /// the reply is in (the signer closes after one response); the whole exchange
 /// is bounded in time and size.
 fn exchange(cfg: &Config, socket: Option<&Path>, request: &str) -> Result<Vec<u8>, String> {
+    exchange_to(&cfg.signer, cfg.port, &cfg.limits, socket, request)
+}
+
+fn exchange_to(
+    signer: &str,
+    port: u16,
+    limits: &Limits,
+    socket: Option<&Path>,
+    request: &str,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("tailscale");
     if let Some(s) = socket {
         cmd.arg(format!("--socket={}", s.display()));
     }
-    cmd.args(["nc", &cfg.signer, &cfg.port.to_string()])
+    cmd.args(["nc", signer, &port.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("tailscale nc: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("tailscale nc: no stdin")?;
     let mut stdout = child.stdout.take().ok_or("tailscale nc: no stdout")?;
-    let limit = cfg.limits.max_header_bytes + cfg.limits.max_body_bytes;
+    let limit = limits.max_header_bytes + limits.max_body_bytes;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let deadline = Instant::now() + cfg.limits.read_timeout;
+    let deadline = Instant::now() + limits.read_timeout;
     let sent = stdin
         .write_all(request.as_bytes())
         .and_then(|_| stdin.flush());
@@ -222,15 +262,123 @@ fn exchange(cfg: &Config, socket: Option<&Path>, request: &str) -> Result<Vec<u8
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
-    sent.map_err(|e| format!("tailscale nc to {}: {e}", cfg.signer))?;
-    let raw = reply.map_err(|_| format!("no reply from {}:{} in time", cfg.signer, cfg.port))?;
+    sent.map_err(|e| format!("tailscale nc to {signer}: {e}"))?;
+    let raw = reply.map_err(|_| format!("no reply from {signer}:{port} in time"))?;
     if raw.is_empty() {
-        return Err(format!(
-            "{}:{} closed without a reply",
-            cfg.signer, cfg.port
-        ));
+        return Err(format!("{signer}:{port} closed without a reply"));
     }
     Ok(raw)
+}
+
+pub(crate) fn run_host(cfg: &Config, opts: &HostOptions) -> Result<(), String> {
+    if !cfg.host_ca.enabled {
+        if !opts.quiet {
+            eprintln!("mios-ssh-ca: [ssh.host_ca].enabled is false; nothing to do");
+        }
+        return Ok(());
+    }
+    let host_key_path = &cfg.host_ca.host_key_file;
+    let raw_key = std::fs::read_to_string(host_key_path)
+        .map_err(|e| format!("{}: {e}", host_key_path.display()))?;
+    let mut fields = raw_key.split_whitespace();
+    let public = match (fields.next(), fields.next()) {
+        (Some(kind), Some(blob)) => format!("{kind} {blob}"),
+        _ => return Err(format!("{}: no SSH public key found", host_key_path.display())),
+    };
+    check_key_line(&public).map_err(|e| format!("{}: {}", host_key_path.display(), e.message))?;
+
+    let timeout = cfg.host_ca.limits.read_timeout;
+    let own_fp = fingerprint(&public, timeout)?;
+    let ca_fp = match cfg.host_ca.public_key.as_str() {
+        "" => None,
+        ca => Some(fingerprint(ca, timeout)?),
+    };
+    let now = now();
+    let cert_path = &cfg.host_ca.host_cert_file;
+    let dropin_path = &cfg.host_ca.sshd_dropin;
+    let want_dropin = format!("HostCertificate {}\n", cert_path.display());
+
+    let current = listing(cert_path, timeout)
+        .ok()
+        .filter(|info| check_host_cert(info, &own_fp, ca_fp.as_deref(), now).is_ok())
+        .map(|info| info.valid_to);
+    if !opts.force && !needs_renewal(current, now, cfg.host_ca.renew_before_s) {
+        if std::fs::read_to_string(dropin_path).ok().as_deref() != Some(want_dropin.as_str()) {
+            if let Some(parent) = dropin_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            write_atomic(dropin_path, want_dropin.as_bytes(), 0o644)?;
+        }
+        if !opts.quiet {
+            eprintln!(
+                "mios-ssh-ca: {} is valid for {} s more; not renewed",
+                cert_path.display(),
+                current.unwrap_or(now) - now
+            );
+        }
+        return Ok(());
+    }
+
+    let body = json!({ "public_key": public }).to_string();
+    let raw = exchange_to(
+        &cfg.host_ca.signer,
+        cfg.port,
+        &cfg.host_ca.limits,
+        opts.socket.as_deref(),
+        &render_route_request(HOST_ROUTE, &cfg.host_ca.signer, &body),
+    )?;
+    let limit = cfg.host_ca.limits.max_header_bytes + cfg.host_ca.limits.max_body_bytes;
+    let (status, reply) = parse_http_response(&raw, limit)?;
+    if status != 200 {
+        let e = &reply["error"];
+        return Err(format!(
+            "the signer refused ({status} {}): {}",
+            e["code"].as_str().unwrap_or("?"),
+            e["message"].as_str().unwrap_or("no message")
+        ));
+    }
+    let line = reply["certificate"]
+        .as_str()
+        .filter(|l| !l.is_empty() && !l.chars().any(|c| c.is_control()))
+        .ok_or("the signer's reply carries no one-line certificate")?;
+
+    let cert_dir = cert_path.parent().ok_or("host_cert_file has no parent directory")?;
+    std::fs::create_dir_all(cert_dir).map_err(|e| format!("{}: {e}", cert_dir.display()))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".host-cert-")
+        .suffix(".pub")
+        .tempfile_in(cert_dir)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(staged.path(), format!("{line}\n")).map_err(|e| e.to_string())?;
+    let info = listing(staged.path(), timeout)
+        .map_err(|e| format!("the signer's host certificate: {e}"))?;
+    check_host_cert(&info, &own_fp, ca_fp.as_deref(), now)
+        .map_err(|e| format!("refusing to install the signer's host certificate: {e}"))?;
+    std::fs::set_permissions(staged.path(), std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| e.to_string())?;
+    staged
+        .persist(cert_path)
+        .map_err(|e| format!("{}: {}", cert_path.display(), e.error))?;
+
+    if let Some(parent) = dropin_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    write_atomic(dropin_path, want_dropin.as_bytes(), 0o644)?;
+
+    if opts.reload_sshd {
+        let _ = Command::new("systemctl")
+            .args(["try-reload-or-restart", "sshd"])
+            .status();
+    }
+    if !opts.quiet {
+        eprintln!(
+            "mios-ssh-ca: installed {} ({}), valid until {}",
+            cert_path.display(),
+            info.key_id,
+            info.valid_to
+        );
+    }
+    Ok(())
 }
 
 /// Verify the returned certificate with ssh-keygen before it replaces the

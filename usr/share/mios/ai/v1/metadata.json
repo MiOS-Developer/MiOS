@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4416,
-  "total_metadata_entries": 3536,
-  "total_hints": 3530,
+  "total_files_scanned": 4418,
+  "total_metadata_entries": 3538,
+  "total_hints": 3532,
   "total_functions_indexed": 2327,
-  "total_related_links": 7206,
+  "total_related_links": 7214,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -24333,6 +24333,34 @@
         "/usr/lib/mios/mios_credentials.py",
         "mios-credential-apply.service",
         "tailscaled.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-ssh-host-cert.service",
+      "hint": "Requests and installs the node's SSH host certificate (/etc/ssh/ssh_host_ed25519_key-cert.pub + /etc/ssh/sshd_config.d/25-mios-host-cert.conf) from [ssh.host_ca].signer over tailscale nc when [ssh.host_ca].enabled is true; exits 0 when disabled.",
+      "related": [
+        "/usr/libexec/mios/mios-ssh-ca",
+        "/usr/share/mios/mios.toml",
+        "mios-ssh-host-cert.timer",
+        "mios-ssh-ca.service",
+        "tailscaled.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-ssh-host-cert.timer",
+      "hint": "Systemd timer that renews the node's SSH host certificate before [ssh.host_ca].renew_before_s.",
+      "related": [
+        "/usr/lib/systemd/system/mios-ssh-host-cert.timer",
+        "/usr/lib/systemd/system/mios-ssh-host-cert.service",
+        "/usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
