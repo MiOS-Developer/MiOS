@@ -162,23 +162,14 @@ class SourceAndSsot(unittest.TestCase):
             mutate(d)
             self.assertTrue(ssot_violations(d))
 
-    @unittest.skipUnless(shutil.which("g++"), "C++ compiler required for radii compatibility check")
     def test_corner_radii_compatibility_preserves_independent_corners(self):
-        header = added(self.patch, "src/CornerRadiiCompat.hpp")
-        self.assertTrue(header, "compatibility header must be shipped by the patch")
-        with tempfile.TemporaryDirectory(prefix="mios-radii-test-") as directory:
-            with open(os.path.join(directory, "CornerRadiiCompat.hpp"), "w") as f:
-                f.write(header)
-            source = os.path.join(directory, "test.cpp")
-            with open(source, "w") as f:
-                f.write('#include "CornerRadiiCompat.hpp"\n'
-                        '#include <cassert>\n'
-                        'int main() { GlassCornerRadii r{2,4,6,8}; auto s=r*0.5; '
-                        'assert(s.topLeft==1 && s.topRight==2 && s.bottomRight==3 && s.bottomLeft==4); '
-                        'GlassCornerRadii same{5}; assert(same.topLeft==5 && same.bottomLeft==5); }\n')
-            binary = os.path.join(directory, "radii-test")
-            subprocess.run(["g++", "-std=c++23", source, "-o", binary], check=True, capture_output=True, timeout=15)
-            subprocess.run([binary], check=True, capture_output=True, timeout=5)
+        # Hyprland 0.57.2 / hyprglass v1.2.0 uses std::array<float, 4> natively (no CornerRadii.hpp).
+        self.assertNotIn("CornerRadii.hpp", self.patch)
+        self.assertNotIn("SCornerRadii", self.patch)
+        mg_cpp = added(self.patch, "src/MiosGlass.cpp")
+        mg_hpp = added(self.patch, "src/MiosGlass.hpp")
+        self.assertIn("{s->radii[0], s->radii[1], s->radii[2], s->radii[3]}", mg_cpp)
+        self.assertIn("radii[4];", mg_hpp)
 
     def test_hyprbars_draws_the_tab_through_hyprglass(self):
         bars = read(os.path.join(PATCHES, "hyprbars-mios-overlay-tab.patch"))

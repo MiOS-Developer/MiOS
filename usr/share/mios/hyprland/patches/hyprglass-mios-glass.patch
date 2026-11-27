@@ -11,41 +11,8 @@ index 782817a..e81c88e 100644
  OBJ = $(SOURCES:.cpp=.o)
  HEADERS = $(wildcard src/*.hpp)
  
-diff --git a/src/CornerRadiiCompat.hpp b/src/CornerRadiiCompat.hpp
-new file mode 100644
-index 0000000..215ea4e
---- /dev/null
-+++ b/src/CornerRadiiCompat.hpp
-@@ -0,0 +1,27 @@
-+#pragma once
-+
-+// Hyprglass upstream now carries per-corner radii. Preserve that API on new
-+// compositor SDKs while supporting the shipped uniform-radius 0.57 SDK.
-+#if __has_include(<hyprland/src/helpers/math/CornerRadii.hpp>)
-+#include <hyprland/src/helpers/math/CornerRadii.hpp>
-+using GlassCornerRadii = Math::SCornerRadii;
-+inline GlassCornerRadii nativeGlassRounding(const GlassCornerRadii& radii) {
-+    return radii;
-+}
-+#else
-+struct GlassCornerRadii {
-+    float topLeft = 0, topRight = 0, bottomRight = 0, bottomLeft = 0;
-+    constexpr GlassCornerRadii() = default;
-+    constexpr GlassCornerRadii(float radius)
-+        : topLeft(radius), topRight(radius), bottomRight(radius), bottomLeft(radius) {}
-+    constexpr GlassCornerRadii(float tl, float tr, float br, float bl)
-+        : topLeft(tl), topRight(tr), bottomRight(br), bottomLeft(bl) {}
-+    constexpr GlassCornerRadii operator*(double scale) const {
-+        return {static_cast<float>(topLeft * scale), static_cast<float>(topRight * scale),
-+                static_cast<float>(bottomRight * scale), static_cast<float>(bottomLeft * scale)};
-+    }
-+};
-+inline int nativeGlassRounding(const GlassCornerRadii& radii) {
-+    return static_cast<int>(radii.topLeft);
-+}
-+#endif
 diff --git a/src/Diagnostics.cpp b/src/Diagnostics.cpp
-index 597dcc2..7ce3ef7 100644
+index 54b48f9..fda651e 100644
 --- a/src/Diagnostics.cpp
 +++ b/src/Diagnostics.cpp
 @@ -370,6 +370,86 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
@@ -154,19 +121,10 @@ index 597dcc2..7ce3ef7 100644
      });
  }
 diff --git a/src/GlassDecoration.cpp b/src/GlassDecoration.cpp
-index 09c9c59..6ae1cc8 100644
+index 3c7f573..c046622 100644
 --- a/src/GlassDecoration.cpp
 +++ b/src/GlassDecoration.cpp
-@@ -21,7 +21,7 @@
- #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
- #include <hyprland/src/render/OpenGL.hpp>
- #include <hyprland/src/render/Renderer.hpp>
--#include <hyprland/src/helpers/math/CornerRadii.hpp>
-+#include "CornerRadiiCompat.hpp"
- 
- CGlassDecoration::CGlassDecoration(PHLWINDOW window)
-     : IHyprWindowDecoration(window), m_window(window) {
-@@ -280,12 +280,20 @@ void CGlassDecoration::queueGlassPass(Render::CRenderContext& ctx, float alpha,
+@@ -279,12 +279,20 @@ void CGlassDecoration::queueGlassPass(Render::CRenderContext& ctx, float alpha,
          data.queueIndex  = m_glassQueueIndex;
      }
  
@@ -192,7 +150,7 @@ index 09c9c59..6ae1cc8 100644
  }
  
  // Render-order fingerprint: fold this window's identity/geometry/alpha into
-@@ -477,11 +485,11 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
+@@ -476,11 +484,11 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
      return false;
  }
  
@@ -206,7 +164,7 @@ index 09c9c59..6ae1cc8 100644
          return;
  
      auto& shaderManager = g_pGlobalState->shaderManager;
-@@ -502,7 +510,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -501,7 +509,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
      if (!optBox)
          return;
  
@@ -215,16 +173,7 @@ index 09c9c59..6ae1cc8 100644
          Diagnostics::recordWindowGlassDraw(monitor->m_id);
  
      const CBox windowBox = *optBox;
-@@ -521,7 +529,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
-     // Hyprland renders internal-fullscreen windows unrounded (dontRound), we need to
-     // match, or the glass would show rounded gaps at the screen corners
-     const bool fsUnrounded = Fullscreen::controller()->getFullscreenModes(window).internal == Fullscreen::FSMODE_FULLSCREEN;
--    auto cornerRadii    = fsUnrounded ? Math::SCornerRadii(0.0f) : window->presentation().rounding() * monitorScale;
-+    auto cornerRadii    = fsUnrounded ? GlassCornerRadii(0.0f) : window->presentation().rounding() * monitorScale;
-     float roundingPower = window->presentation().roundingPower();
- 
-     // Resolved here, not inside the cache branch below, so it stays fresh on a
-@@ -571,7 +579,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -570,7 +578,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
  
      const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
  
@@ -238,7 +187,7 @@ index 09c9c59..6ae1cc8 100644
          // Background unchanged since the last real sample — reuse it, skip
          // the most expensive GPU work (blit + blur passes) entirely.
          Diagnostics::recordWindowCacheHit(monitorId);
-@@ -678,6 +691,19 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -677,6 +690,19 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
          }
      }
  
@@ -257,7 +206,7 @@ index 09c9c59..6ae1cc8 100644
 +
      GlassRenderer::applyGlassEffect(ctx, m_sampleFramebuffer, source,
                                       windowBox, glassAlpha,
-                                      cornerRadii,
+                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
 diff --git a/src/GlassDecoration.hpp b/src/GlassDecoration.hpp
 index c03c1b7..90b1747 100644
 --- a/src/GlassDecoration.hpp
@@ -280,28 +229,6 @@ index c03c1b7..90b1747 100644
      [[nodiscard]] bool        isThemeDark() const { return resolveThemeIsDark(); }
      [[nodiscard]] std::string presetName() const { return resolvePresetName(); }
  
-diff --git a/src/GlassLayerSurface.cpp b/src/GlassLayerSurface.cpp
-index a5df56c..f4fc94a 100644
---- a/src/GlassLayerSurface.cpp
-+++ b/src/GlassLayerSurface.cpp
-@@ -15,7 +15,7 @@
- #include <hyprland/src/protocols/LayerShell.hpp>
- #include <hyprland/src/render/OpenGL.hpp>
- #include <hyprland/src/render/Renderer.hpp>
--#include <hyprland/src/helpers/math/CornerRadii.hpp>
-+#include "CornerRadiiCompat.hpp"
- #include <hyprutils/math/Misc.hpp>
- 
- CGlassLayerSurface::CGlassLayerSurface(PHLLS layerSurface, WP<Desktop::View::CPopup> popup)
-@@ -825,7 +825,7 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
-     GlassRenderer::applyGlassEffect(ctx,
-                                      m_sampleFramebuffer, target,
-                                      box, alpha,
--                                     Math::SCornerRadii(cornerRadius),
-+                                     GlassCornerRadii(cornerRadius),
-                                      roundingPower, m_sampleMap, resolveContext,
-                                      &maskInfo);
- }
 diff --git a/src/GlassPassElement.cpp b/src/GlassPassElement.cpp
 index 3d72a01..7940095 100644
 --- a/src/GlassPassElement.cpp
@@ -343,33 +270,12 @@ index 762701d..6858e81 100644
  
      explicit CGlassPassElement(const SGlassPassData& data);
 diff --git a/src/GlassRenderer.cpp b/src/GlassRenderer.cpp
-index cfe1960..54d2893 100644
+index 0a3a19e..39bbaaf 100644
 --- a/src/GlassRenderer.cpp
 +++ b/src/GlassRenderer.cpp
-@@ -203,7 +203,7 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
- }
- 
- void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer, PHLWINDOW window,
--                      PHLMONITOR monitor, const CBox& box, const SSampleMap& map, float amount, const Math::SCornerRadii& cornerRadii, float roundingPower) {
-+                      PHLMONITOR monitor, const CBox& box, const SSampleMap& map, float amount, const GlassCornerRadii& cornerRadii, float roundingPower) {
-     if (amount <= 0.0f || !sampleFramebuffer || !window || !monitor)
-         return;
- 
-@@ -315,7 +315,7 @@ void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& samp
-                 .box           = map.toSample(framebufferBox),
-                 .a             = amount,
-                 .damage        = fullDamage,
--                .round         = mainSurface ? cornerRadii * map.scaleX : Math::SCornerRadii(),
-+                .round         = nativeGlassRounding(mainSurface ? cornerRadii * map.scaleX : GlassCornerRadii()),
-                 .roundingPower = roundingPower,
-                 .allowCustomUV = customUV,
-                 .surface       = surface,
-@@ -477,10 +477,12 @@ static constexpr int CONTOUR_TEXTURE_UNIT = 3; // layers only, so never at the s
- void applyGlassEffect(Render::CRenderContext& ctx,
-                        SP<Render::IFramebuffer> sampleFramebuffer, SP<Render::IFramebuffer> targetFramebuffer,
+@@ -479,8 +479,10 @@ void applyGlassEffect(Render::CRenderContext& ctx,
                         const CBox& box,
--                       float alpha, const Math::SCornerRadii& radii, float roundingPower,
-+                       float alpha, const GlassCornerRadii& radii, float roundingPower,
+                        float alpha, const std::array<float, 4>& radii, float roundingPower,
                         const SSampleMap& sampleMap, const SResolveContext& resolveContext,
 -                       const SMaskInfo* mask, float focusLight, const SFrostInput* frost) {
 -    if (!sampleFramebuffer || !targetFramebuffer)
@@ -425,12 +331,10 @@ index cfe1960..54d2893 100644
      glUniform3f(uniforms.tintColor,
          static_cast<float>((tintColorValue >> 24) & 0xFF) / 255.0f,
          static_cast<float>((tintColorValue >> 16) & 0xFF) / 255.0f,
-@@ -707,14 +716,29 @@ void applyGlassEffect(Render::CRenderContext& ctx,
- 
-     glUniform4f(uniforms.radii, radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft);
+@@ -708,13 +717,28 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+     glUniform4f(uniforms.radii, radii[0], radii[1], radii[2], radii[3]);
      shader->setUniformFloat(SHADER_ROUNDING_POWER, safeRoundingPower);
--  
-+
+ 
 +    // MiOS: set every draw (the program's uniforms persist across the window, layer and item draws)
 +    static const SMiosGlassOptions NONE;
 +    const SMiosGlassOptions&       o = mios ? *mios : NONE;
@@ -459,28 +363,10 @@ index cfe1960..54d2893 100644
      g_pHyprOpenGL->scissor(ctx, nullptr);
  }
 diff --git a/src/GlassRenderer.hpp b/src/GlassRenderer.hpp
-index ef6e6c6..5e41a48 100644
+index ac21660..b4789f7 100644
 --- a/src/GlassRenderer.hpp
 +++ b/src/GlassRenderer.hpp
-@@ -8,7 +8,7 @@
- #include <GLES3/gl32.h>
- #include <hyprland/src/desktop/DesktopTypes.hpp>
- #include <hyprland/src/render/Framebuffer.hpp>
--#include <hyprland/src/helpers/math/CornerRadii.hpp>
-+#include "CornerRadiiCompat.hpp"
- #include <hyprutils/math/Box.hpp>
- #include <hyprutils/math/Region.hpp>
- #include <hyprutils/math/Vector2D.hpp>
-@@ -172,7 +172,7 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
- // blur that follows works on a mix of the desktop and the window's own content.
- // box and map: the framebuffer-space box sampleBackground() was given and the map it wrote.
- void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer, PHLWINDOW window,
--                      PHLMONITOR monitor, const CBox& box, const SSampleMap& map, float amount, const Math::SCornerRadii& cornerRadii, float roundingPower);
-+                      PHLMONITOR monitor, const CBox& box, const SSampleMap& map, float amount, const GlassCornerRadii& cornerRadii, float roundingPower);
- 
- // callerFramebuffer is re-bound after the blur ping-pong; the viewport is
- // restored from its size so it always matches the re-bound framebuffer.
-@@ -208,14 +208,29 @@ struct SFrostInput {
+@@ -207,6 +207,20 @@ struct SFrostInput {
  // its fade). Only the active window's glass passes one above 0.
  //
  // frost: windows only, null when the glass is not frosted right now (see SFrostInput).
@@ -501,76 +387,15 @@ index ef6e6c6..5e41a48 100644
  //
  // box: the drawn quad in framebuffer pixels. The glass's up is the screen's up as the
  // user sees it, whatever the monitor's transform.
- void applyGlassEffect(Render::CRenderContext& ctx,
-                        SP<Render::IFramebuffer> sampleFramebuffer, SP<Render::IFramebuffer> targetFramebuffer,
+@@ -215,6 +229,7 @@ void applyGlassEffect(Render::CRenderContext& ctx,
                         const CBox& box,
--                       float alpha, const Math::SCornerRadii& radii, float roundingPower,
-+                       float alpha, const GlassCornerRadii& radii, float roundingPower,
+                        float alpha, const std::array<float, 4>& radii, float roundingPower,
                         const SSampleMap& sampleMap, const SResolveContext& resolveContext,
 -                       const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr);
 +                       const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr,
 +                       const SMiosGlassOptions* mios = nullptr);
  
  } // namespace GlassRenderer
-diff --git a/src/GlassSubsurfaceState.cpp b/src/GlassSubsurfaceState.cpp
-index 6efc92a..6ad93cb 100644
---- a/src/GlassSubsurfaceState.cpp
-+++ b/src/GlassSubsurfaceState.cpp
-@@ -9,12 +9,12 @@
- #include <hyprland/src/render/OpenGL.hpp>
- #include <hyprland/src/render/Renderer.hpp>
- #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
--#include <hyprland/src/helpers/math/CornerRadii.hpp>
-+#include "CornerRadiiCompat.hpp"
- 
- // CSS border-radius overlap rule: if two radii sharing an edge would sum to
- // more than that edge's length, every radius (not just that pair) shrinks by
- // the smallest offending edge's own ratio, keeping all four in proportion.
--static void clampRadiiToBox(Math::SCornerRadii& radii, float width, float height) {
-+static void clampRadiiToBox(GlassCornerRadii& radii, float width, float height) {
-     float      ratio     = 1.0f;
-     const auto shrinkFor = [&](float a, float b, float edge) {
-         if (a + b > edge && a + b > 0.0f)
-@@ -269,7 +269,7 @@ void CGlassSubsurfaceState::compositeAndRestore(Render::CRenderContext& ctx, PHL
-     // that box; >= 0 = the exact logical px, scaled by monitor scale like
-     // every other logical-px size). EXPLICIT and INHERIT_WINDOW override the
-     // box and radii below with the client's own hint.
--    Math::SCornerRadii radii;
-+    GlassCornerRadii radii;
-     bool                 haveGlassBox = false;
- 
-     const auto surface = m_surface.lock();
-@@ -320,7 +320,7 @@ void CGlassSubsurfaceState::compositeAndRestore(Render::CRenderContext& ctx, PHL
-             const float configuredRadius = config.subsurfacesRadius ? static_cast<float>(**config.subsurfacesRadius) : -1.0f;
-             const float radius = configuredRadius < 0.0f ? static_cast<float>(std::min(glassExtents.w, glassExtents.h)) / 2.0f :
-                                                              configuredRadius * static_cast<float>(monitor->m_scale);
--            radii = Math::SCornerRadii(radius);
-+            radii = GlassCornerRadii(radius);
-         }
-         // else: extents degenerate (shouldn't happen — the hook bails on an empty
-         // region before this state is ever touched) — leave the sentinel default,
-diff --git a/src/GlassSubsurfaceState.hpp b/src/GlassSubsurfaceState.hpp
-index d3b0fe1..1c755f3 100644
---- a/src/GlassSubsurfaceState.hpp
-+++ b/src/GlassSubsurfaceState.hpp
-@@ -68,7 +68,7 @@ class CGlassSubsurfaceState {
-     [[nodiscard]] bool         hasDrawnOnce() const { return m_hasDrawnOnce; }
-     [[nodiscard]] const std::string& lastMonitorName() const { return m_lastMonitorName; }
-     [[nodiscard]] const CBox&        lastGlassBox() const { return m_lastGlassBox; }
--    [[nodiscard]] const Math::SCornerRadii& lastRadii() const { return m_lastRadii; }
-+    [[nodiscard]] const GlassCornerRadii& lastRadii() const { return m_lastRadii; }
-     [[nodiscard]] float              lastRoundingPower() const { return m_lastRoundingPower; }
-     [[nodiscard]] const std::string& lastResolvedPreset() const { return m_lastResolvedPreset; }
-     [[nodiscard]] const SPresetHintOutcome&  lastPresetHint() const { return m_lastPresetHint; }
-@@ -101,7 +101,7 @@ class CGlassSubsurfaceState {
-     bool                m_hasDrawnOnce = false;
-     std::string         m_lastMonitorName;
-     CBox                m_lastGlassBox;
--    Math::SCornerRadii  m_lastRadii;
-+    GlassCornerRadii  m_lastRadii;
-     float               m_lastRoundingPower = 2.0f;
-     std::string         m_lastResolvedPreset;
-     SPresetHintOutcome  m_lastPresetHint;
 diff --git a/src/Globals.hpp b/src/Globals.hpp
 index 7bea61b..07ec01c 100644
 --- a/src/Globals.hpp
@@ -593,47 +418,12 @@ index 7bea61b..07ec01c 100644
      CShaderManager                    shaderManager;
      SPluginConfig                     config;
  
-diff --git a/src/ItemHints.cpp b/src/ItemHints.cpp
-index b42290c..153faf4 100644
---- a/src/ItemHints.cpp
-+++ b/src/ItemHints.cpp
-@@ -205,7 +205,7 @@ std::optional<SItemHints> ItemHints::forSurface(CWLSurfaceResource* surface) {
-     hints.y      = state.y;
-     hints.width  = state.width;
-     hints.height = state.height;
--    hints.radii  = Math::SCornerRadii(state.radii[0], state.radii[1], state.radii[2], state.radii[3]);
-+    hints.radii  = GlassCornerRadii(state.radii[0], state.radii[1], state.radii[2], state.radii[3]);
- 
-     return hints;
- }
-diff --git a/src/ItemHints.hpp b/src/ItemHints.hpp
-index 7f3342e..c5563c4 100644
---- a/src/ItemHints.hpp
-+++ b/src/ItemHints.hpp
-@@ -4,7 +4,7 @@
- #include <cstdint>
- #include <optional>
- #include <string>
--#include <hyprland/src/helpers/math/CornerRadii.hpp>
-+#include "CornerRadiiCompat.hpp"
- 
- class CWLSurfaceResource;
- 
-@@ -19,7 +19,7 @@ struct SItemHints {
-     std::string        preset; // empty = no preset hint
-     eItemShapeMode     shapeMode = eItemShapeMode::NONE;
-     double             x = 0.0, y = 0.0, width = 0.0, height = 0.0; // surface-local logical px, EXPLICIT only
--    Math::SCornerRadii radii{};
-+    GlassCornerRadii radii{};
- };
- 
- namespace ItemHints {
 diff --git a/src/MiosGlass.cpp b/src/MiosGlass.cpp
 new file mode 100644
-index 0000000..cecf438
+index 0000000..243e518
 --- /dev/null
 +++ b/src/MiosGlass.cpp
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,246 @@
 +// MiOS: edge pass + shaped glass for hyprbars. See MiosGlass.hpp.
 +#include "MiosGlass.hpp"
 +#include "BuiltInPresets.hpp"
@@ -647,6 +437,7 @@ index 0000000..cecf438
 +#include <cmath>
 +#include <GLES3/gl32.h>
 +#include <hyprland/src/desktop/view/window/Window.hpp>
++#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 +#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 +#include <hyprland/src/render/OpenGL.hpp>
 +#include <hyprland/src/render/Renderer.hpp>
@@ -704,12 +495,13 @@ index 0000000..cecf438
 +    auto optBox = WindowGeometry::computeWindowBox(window, monitor);
 +    if (!optBox || optBox->w < 2 || optBox->h < 2)
 +        return;
-+    CBox windowBox    = *optBox;
++    // render space: the pass is drawn unrotated, whatever the monitor's transform
++    const CBox windowBox = *optBox;
 +
 +    const auto&           config = g_pGlobalState->config;
-+    const SResolveContext resolveContext    = {glass->presetName(), glass->isThemeDark(), config, g_pGlobalState->customPresets};
++    const SResolveContext resolve = {glass->presetName(), glass->isThemeDark(), config, g_pGlobalState->customPresets};
 +    const float           scale  = monitor->m_scale > 0.0f ? monitor->m_scale : 1.0f;
-+    const GlassCornerRadii radii = window->presentation().rounding() * scale;
++    const float           radius = window->presentation().rounding() * scale;
 +
 +    // the window's fade (open/close, workspace switch), not its active/inactive opacity: the edge sits over the
 +    // content at full strength whatever the content's own opacity
@@ -725,8 +517,9 @@ index 0000000..cecf438
 +    if (config.edgePassWidth && **config.edgePassWidth > 0.0)
 +        options.bezelPx = static_cast<float>(**config.edgePassWidth) * scale;
 +
-+    GlassRenderer::applyGlassEffect(ctx, nullptr, target, windowBox, alpha, radii, window->presentation().roundingPower(), GlassRenderer::SSampleMap{},
-+                                    resolveContext, nullptr, 0.0f, nullptr, &options);
++    // no sample: the edge pass reads no backdrop, so the identity map is never sampled through
++    GlassRenderer::applyGlassEffect(ctx, nullptr, target, windowBox, alpha, {radius, radius, radius, radius}, window->presentation().roundingPower(),
++                                    GlassRenderer::SSampleMap{}, resolve, nullptr, 0.0f, nullptr, &options);
 +}
 +
 +eDecorationType CGlassEdgeDecoration::getDecorationType() {
@@ -818,7 +611,7 @@ index 0000000..cecf438
 +    const float blurStrength  = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
 +    const int   downscale     = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
 +
-+    auto&    sample = g_pGlobalState->miosShapeSamples[s->key];
++    auto&                     sample = g_pGlobalState->miosShapeSamples[s->key];
 +    GlassRenderer::SSampleMap sampleMap;
 +    if (s->backdropFbo == 0)
 +        GlassRenderer::sampleBackground(ctx, sample, source, box, sampleMap, downscale);
@@ -838,7 +631,7 @@ index 0000000..cecf438
 +        sampleMap = map;
 +        // The caller already captured its full padded rectangle, including
 +        // off-screen portions. Do not apply monitor-clipping offsets again.
-+        sampleMap.uvScale = {box.w / map.fullWidth, box.h / map.fullHeight};
++        sampleMap.uvScale  = {box.w / map.fullWidth, box.h / map.fullHeight};
 +        sampleMap.uvOffset = {static_cast<double>(PAD) / map.fullWidth, static_cast<double>(PAD) / map.fullHeight};
 +        const int off = s->backdropPad - PAD;
 +        g_pHyprOpenGL->setCapStatus(GL_SCISSOR_TEST, false);
@@ -879,7 +672,7 @@ index 0000000..cecf438
 +}
 diff --git a/src/MiosGlass.hpp b/src/MiosGlass.hpp
 new file mode 100644
-index 0000000..fa336e5
+index 0000000..da0103f
 --- /dev/null
 +++ b/src/MiosGlass.hpp
 @@ -0,0 +1,91 @@
@@ -940,7 +733,7 @@ index 0000000..fa336e5
 +
 +    [[nodiscard]] SDecorationPositioningInfo getPositioningInfo() override;
 +    void                                     onPositioningReply(const SDecorationPositioningReply& reply) override;
-+    void                                     draw(Render::CRenderContext& ctx, PHLMONITOR monitor, float const& alpha, const Render::SWindowRenderPresentation& presentation) override;
++    void                                     draw(Render::CRenderContext& ctx, PHLMONITOR monitor, float const& alpha, const Render::SWindowRenderPresentation&) override;
 +    [[nodiscard]] eDecorationType            getDecorationType() override;
 +    void                                     updateWindow(PHLWINDOW window) override;
 +    void                                     damageEntire() override;
@@ -952,7 +745,7 @@ index 0000000..fa336e5
 +    [[nodiscard]] bool      ownsWindow(const PHLWINDOW& window) const { return m_window == window; }
 +    void                    renderPass(Render::CRenderContext& ctx, PHLMONITOR monitor);
 +
-+    // Weak reference to the shared decoration owned by Hyprland.
++    // Weak over the SP Hyprland holds (added with addWindowDecoration), like CGlassDecoration::m_self.
 +    WP<CGlassEdgeDecoration> m_self;
 +
 +  private:
