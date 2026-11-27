@@ -98,6 +98,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf,sharing=locked \
+    --mount=type=cache,target=/var/tmp/mios-bakescratch \
     --mount=type=secret,id=mios_user_password_hash,required=false \
     --mount=type=secret,id=mios_github_token,required=false \
     --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \
