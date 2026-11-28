@@ -1,3 +1,5 @@
+# AI-hint: Systemd service running the optional Open Terminal backend as the operator account, so Open WebUI reaches a native operator shell through mios-open-terminal-shell.
+# AI-related: /usr/libexec/mios/mios-open-terminal-shell, mios-operator-identity.service, usr/share/mios/mios.toml [open_terminal]
 [Unit]
 Description=MiOS Open Terminal (operator shell)
 After=network.target
@@ -63,6 +65,14 @@ MemoryMax=512M
 CPUAccounting=yes
 CPUQuota=100%
 TasksMax=64
+# Hardening, as for the ttyd operator shells: no privilege gain, a read-only system and
+# private /tmp; the operator's home and the temp trees stay writable so the shell works.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/home /home /tmp /var/tmp
 
 [Install]
 WantedBy=multi-user.target

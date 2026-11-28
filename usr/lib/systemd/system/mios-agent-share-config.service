@@ -1,3 +1,5 @@
+# AI-hint: Systemd oneshot that projects the nonsecret agent-share settings from the SSOT into a runtime credential file before mios-agent-share starts.
+# AI-related: /usr/libexec/mios/mios-tailscale-sync, mios-agent-share.service
 [Unit]
 Description='MiOS' nonsecret agent-share SSOT projection
 Before=mios-agent-share.service

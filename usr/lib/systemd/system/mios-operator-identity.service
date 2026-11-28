@@ -1,5 +1,5 @@
 # AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.
-# AI-related: usr/share/mios/mios.toml [identity] and the operator units' Service.User, tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md
+# AI-related: usr/share/mios/mios.toml [identity], tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md
 [Unit]
 Description=MiOS protected host identity projection for operator services
 After=local-fs.target
