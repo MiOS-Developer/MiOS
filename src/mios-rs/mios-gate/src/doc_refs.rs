@@ -111,6 +111,12 @@ fn corpus(root: &Path) -> Option<Vec<String>> {
                 let base = f.rsplit('/').next().unwrap_or(f);
                 !SKIP_BASENAME.contains(&base)
             })
+            // A tracked symlink (usr/lib/bootc/bound-images.d) names an image-root
+            // path that need not exist on the checking host; the file it points at
+            // is tracked itself and read under its own path.
+            .filter(|f| {
+                !std::fs::symlink_metadata(root.join(f)).is_ok_and(|m| m.file_type().is_symlink())
+            })
             .map(|f| f.to_string())
             .collect(),
     )
