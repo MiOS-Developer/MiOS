@@ -286,7 +286,7 @@ impl Floor {
 
     /// None when the weights meet the floor, else why they do not.
     pub fn quant_violation(&self, file: &str, f: &Facts) -> Option<String> {
-        if self.native.iter().any(|n| *n == f.quant) {
+        if self.native.contains(&f.quant) {
             return None;
         }
         let need = self.required_rank(f);
@@ -1538,7 +1538,10 @@ mod tier_tests {
             Some("b".into())
         );
         // Only the heavy lane's own GGUF fits: still served, the lane keeps tools.
-        assert_eq!(name(&[c.clone()], Some(&heavy), ""), Some("c".into()));
+        assert_eq!(
+            name(std::slice::from_ref(&c), Some(&heavy), ""),
+            Some("c".into())
+        );
         // A pin wins over the mix.
         assert_eq!(name(&all, Some(&heavy), "b"), Some("b".into()));
         // A row too big for the budget is never the mix's answer.
