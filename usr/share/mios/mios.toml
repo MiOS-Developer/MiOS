@@ -461,7 +461,7 @@ comment = "# AI-hint: Native Cockpit proxy for the configured public and discove
 Description = "'MiOS' Cockpit Link Proxy Service"
 After = "network.target cockpit.socket mios-cockpit-link.socket mios-selinux-init.service"
 Requires = "cockpit.socket mios-cockpit-link.socket mios-selinux-init.service"
-ConditionVirtualization = "!container"
+ConditionVirtualization = ["|!container", "|wsl"]
 
 [units."mios-cockpit-link.service".Service]
 ExecStart = "/usr/lib/systemd/systemd-socket-proxyd ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}"
@@ -478,7 +478,7 @@ WantedBy = "multi-user.target"
 [units."mios-cockpit-link.socket".Unit]
 comment = "# AI-hint: Native Cockpit public and discovery listeners projected from the canonical ports.\n# AI-related: usr/lib/systemd/system/mios-cockpit-link.service"
 Description = "'MiOS' Cockpit Link Proxy Socket"
-ConditionVirtualization = "!container"
+ConditionVirtualization = ["|!container", "|wsl"]
 After = "mios-selinux-init.service"
 Requires = "mios-selinux-init.service"
 
@@ -15438,7 +15438,7 @@ RestartSec = "10"
 
 [containers.mios-guacamole.Unit]
 After = "network-online.target mios-pgvector.service"
-ConditionVirtualization = "!container"
+ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' Apache Guacamole Web"
 Wants = "network-online.target mios-pgvector.service"
 
@@ -15461,7 +15461,7 @@ RestartSec = "10"
 
 [containers.mios-guacd.Unit]
 After = "network-online.target mios-webtools-firstboot.service"
-ConditionVirtualization = "!container"
+ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' Apache Guacamole Daemon"
 Wants = "network-online.target"
 

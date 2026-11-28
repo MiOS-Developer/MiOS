@@ -4,7 +4,8 @@
 Description='MiOS' Cockpit Link Proxy Service
 After=network.target cockpit.socket mios-cockpit-link.socket mios-selinux-init.service
 Requires=cockpit.socket mios-cockpit-link.socket mios-selinux-init.service
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 
 [Service]
 ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:9090
