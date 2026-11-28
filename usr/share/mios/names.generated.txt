@@ -5930,6 +5930,8 @@ units.mios-finetune-serve.service.Unit.Wants  MIOS_UNITS_MIOS_FINETUNE_SERVE_SER
 units.mios-finetune-serve.service.Unit.comment_1  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_UNIT_COMMENT_1
 units.mios-finetune-serve.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_UNIT_CONDITIONPATHEXISTS
 units.mios-finetune-serve.service.Unit.Requires  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_UNIT_REQUIRES
+units.mios-finetune-serve.service.Unit.StartLimitIntervalSec  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_UNIT_STARTLIMITINTERVALSEC
+units.mios-finetune-serve.service.Unit.StartLimitBurst  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_UNIT_STARTLIMITBURST
 units.mios-finetune-serve.service.Service.Type  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_SERVICE_TYPE
 units.mios-finetune-serve.service.Service.CacheDirectory  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_SERVICE_CACHEDIRECTORY
 units.mios-finetune-serve.service.Service.User  MIOS_UNITS_MIOS_FINETUNE_SERVE_SERVICE_SERVICE_USER
@@ -12339,6 +12341,8 @@ blade.requires.mios-headscale  MIOS_BLADE_REQUIRES_MIOS_HEADSCALE
 blade.requires.mios-guacamole  MIOS_BLADE_REQUIRES_MIOS_GUACAMOLE
 blade.requires.mios-guacd  MIOS_BLADE_REQUIRES_MIOS_GUACD
 blade.requires.mios-node-container  MIOS_BLADE_REQUIRES_MIOS_NODE_CONTAINER
+blade.requires.mios-node  MIOS_BLADE_REQUIRES_MIOS_NODE
+blade.requires.mios-open-terminal  MIOS_BLADE_REQUIRES_MIOS_OPEN_TERMINAL
 blade.requires.mios-k3s  MIOS_BLADE_REQUIRES_MIOS_K3S
 blade.requires.mios-llm-light  MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT
 blade.requires.llama-rpc-server  MIOS_BLADE_REQUIRES_LLAMA_RPC_SERVER
