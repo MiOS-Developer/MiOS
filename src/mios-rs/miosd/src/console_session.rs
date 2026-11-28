@@ -1,7 +1,7 @@
 // AI-hint: Authenticated greetd PAM session handoff of an actual controlling Linux VT, so unprivileged GPM clients can connect; restore only this session's witnessed ownership on logout.
 // AI-related: etc/pam.d/greetd, usr/share/mios/mios.toml [terminal.console_login], tools/native/mios-inputd/src/console.rs
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
@@ -218,6 +218,48 @@ fn state_directory(root: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "missing [terminal.console_login].state_directory".into())
 }
 
+fn lookup_uid(user: &CStr) -> Result<u32, String> {
+    const MAX_NSS_BUF: usize = 1024 * 1024;
+    // SAFETY: sysconf(_SC_GETPW_R_SIZE_MAX) is thread-safe and side-effect free.
+    let hint = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
+    let initial = usize::try_from(hint)
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(16_384)
+        .clamp(4096, MAX_NSS_BUF);
+    let mut buf = vec![0u8; initial];
+    loop {
+        // SAFETY: `pw` is zeroed and `result` is null before each reentrant `getpwnam_r` call;
+        // `buf` outlives `pw`.
+        unsafe {
+            let mut pw: libc::passwd = std::mem::zeroed();
+            let mut result = std::ptr::null_mut();
+            let rc = libc::getpwnam_r(
+                user.as_ptr(),
+                &mut pw,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::EINTR {
+                continue;
+            }
+            if rc == libc::ERANGE {
+                if buf.len() >= MAX_NSS_BUF {
+                    return Err("PAM account buffer limit exceeded".into());
+                }
+                let next = buf.len().saturating_mul(2).min(MAX_NSS_BUF);
+                buf.resize(next, 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() {
+                return Err("PAM account does not exist".into());
+            }
+            return Ok(pw.pw_uid);
+        }
+    }
+}
+
 pub fn run() -> Result<(), String> {
     if std::env::var("PAM_SERVICE").ok().as_deref() != Some("greetd") {
         return Ok(());
@@ -233,11 +275,7 @@ pub fn run() -> Result<(), String> {
     let vt = vt_number(&std::env::var("PAM_TTY").map_err(|_| "missing PAM terminal")?)?;
     let user = CString::new(std::env::var("PAM_USER").map_err(|_| "missing PAM user")?)
         .map_err(|_| "invalid PAM user")?;
-    let account = unsafe { libc::getpwnam(user.as_ptr()) };
-    if account.is_null() {
-        return Err("PAM account does not exist".into());
-    }
-    let uid = unsafe { (*account).pw_uid };
+    let uid = lookup_uid(&user)?;
     // pam_exec calls setsid() before exec: its child deliberately has no
     // controlling tty. Authenticate the direct PAM caller, not the child SID.
     let parent = unsafe { libc::getppid() };

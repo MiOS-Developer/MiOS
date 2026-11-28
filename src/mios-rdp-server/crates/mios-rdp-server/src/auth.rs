@@ -158,41 +158,109 @@ fn group_authorizes_user(uid: u32, gid: u32, group_gid: u32, listed_member: bool
     uid >= 1000 && (gid == group_gid || listed_member)
 }
 
-/// Re-verify on auto-reconnect that `username` exists, has `uid >= 1000`, and is a member of `group_name`.
-pub fn check_user_authorized(username: &str, group_name: &str) -> bool {
-    let Ok(c_user) = std::ffi::CString::new(username) else {
-        return false;
-    };
-    let Ok(c_group) = std::ffi::CString::new(group_name) else {
-        return false;
-    };
-    // SAFETY: NSS getpwnam / getgrnam lookups; results are inspected before returning.
-    unsafe {
-        let pwd = libc::getpwnam(c_user.as_ptr());
-        if pwd.is_null() {
-            return false;
-        }
-        let (uid, gid) = ((*pwd).pw_uid, (*pwd).pw_gid);
-        if uid < 1000 {
-            return false;
-        }
-        let grp = libc::getgrnam(c_group.as_ptr());
-        if grp.is_null() {
-            return false;
-        }
-        if group_authorizes_user(uid, gid, (*grp).gr_gid, false) {
-            return true;
-        }
-        let mut gr_mem = (*grp).gr_mem;
-        while !gr_mem.is_null() && !(*gr_mem).is_null() {
-            let member = std::ffi::CStr::from_ptr(*gr_mem);
-            if member.to_bytes() == username.as_bytes() {
-                return group_authorizes_user(uid, gid, (*grp).gr_gid, true);
+const MAX_NSS_BUF: usize = 1024 * 1024;
+
+fn nss_buf_hint(name: libc::c_int) -> usize {
+    // SAFETY: sysconf with a valid _SC_* constant is thread-safe and side-effect free.
+    let hint = unsafe { libc::sysconf(name) };
+    usize::try_from(hint)
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(16_384)
+        .clamp(4096, MAX_NSS_BUF)
+}
+
+fn lookup_user(username: &str) -> Option<(u32, u32)> {
+    let c_user = std::ffi::CString::new(username).ok()?;
+    let mut buf = vec![0u8; nss_buf_hint(libc::_SC_GETPW_R_SIZE_MAX)];
+    loop {
+        // SAFETY: `pwd` is zeroed and `result` is reset to null before each reentrant
+        // `getpwnam_r` call; `buf` backs any string fields in `pwd` for the duration.
+        unsafe {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut result = std::ptr::null_mut();
+            let rc = libc::getpwnam_r(
+                c_user.as_ptr(),
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::EINTR {
+                continue;
             }
-            gr_mem = gr_mem.add(1);
+            if rc == libc::ERANGE {
+                if buf.len() >= MAX_NSS_BUF {
+                    return None;
+                }
+                let next = buf.len().saturating_mul(2).min(MAX_NSS_BUF);
+                buf.resize(next, 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            return Some((pwd.pw_uid, pwd.pw_gid));
         }
     }
-    false
+}
+
+fn lookup_group_membership(group_name: &str, username: &[u8]) -> Option<(u32, bool)> {
+    let c_group = std::ffi::CString::new(group_name).ok()?;
+    let mut buf = vec![0u8; nss_buf_hint(libc::_SC_GETGR_R_SIZE_MAX)];
+    loop {
+        // SAFETY: `grp` is zeroed and `result` is reset to null before each reentrant
+        // `getgrnam_r` call; `buf` stays alive while inspecting `gr_mem`.
+        unsafe {
+            let mut grp: libc::group = std::mem::zeroed();
+            let mut result = std::ptr::null_mut();
+            let rc = libc::getgrnam_r(
+                c_group.as_ptr(),
+                &mut grp,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::EINTR {
+                continue;
+            }
+            if rc == libc::ERANGE {
+                if buf.len() >= MAX_NSS_BUF {
+                    return None;
+                }
+                let next = buf.len().saturating_mul(2).min(MAX_NSS_BUF);
+                buf.resize(next, 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            let mut listed = false;
+            let mut gr_mem = grp.gr_mem;
+            while !gr_mem.is_null() && !(*gr_mem).is_null() {
+                if std::ffi::CStr::from_ptr(*gr_mem).to_bytes() == username {
+                    listed = true;
+                    break;
+                }
+                gr_mem = gr_mem.add(1);
+            }
+            return Some((grp.gr_gid, listed));
+        }
+    }
+}
+
+/// Re-verify on auto-reconnect that `username` exists, has `uid >= 1000`, and is a member of `group_name`.
+pub fn check_user_authorized(username: &str, group_name: &str) -> bool {
+    let Some((uid, gid)) = lookup_user(username) else {
+        return false;
+    };
+    if uid < 1000 {
+        return false;
+    }
+    let Some((group_gid, listed_member)) = lookup_group_membership(group_name, username.as_bytes()) else {
+        return false;
+    };
+    group_authorizes_user(uid, gid, group_gid, listed_member)
 }
 
 /// Single-use ServerAutoReconnect cookie tracker: a cookie is valid for at most one reconnect
@@ -394,6 +462,24 @@ mod tests {
         assert!(!check_user_authorized("root", "no-such-group-mios"));
         assert!(!check_user_authorized("operator\0invalid", "mios-rdp"));
         assert!(!check_user_authorized("operator", "group\0invalid"));
+    }
+
+    #[test]
+    fn concurrent_user_authorization_lookups_are_thread_safe() {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..64 {
+                        assert!(!check_user_authorized("root", "root"));
+                        assert!(!check_user_authorized("nobody", "root"));
+                        assert!(!check_user_authorized("no-such-user-mios", "mios-rdp"));
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("auth NSS thread panicked");
+        }
     }
 
     #[test]

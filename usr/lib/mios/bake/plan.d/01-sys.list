@@ -1,2 +1,5 @@
+localhost/mios-forge:latest
+localhost/mios-node:latest
 localhost/mios-piper:latest
+localhost/mios-sunshine:latest
 localhost/mios-sys

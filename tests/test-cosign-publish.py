@@ -100,10 +100,9 @@ class TestCosignPublish(unittest.TestCase):
         content = _REGISTRY_SVC.read_text()
         for section in ("[Unit]", "[Service]", "[Install]"):
             self.assertIn(section, content)
-        self.assertIn("${MIOS_NETWORK_LOOPBACK:-127.0.0.1}", content)
-        self.assertIn("${MIOS_PORTS_REGISTRY:-5000}", content)
-        self.assertIn("${MIOS_PORTS_REGISTRY_INTERNAL:-5000}", content)
-        self.assertIn("docker.io/library/registry:2", content)
+        self.assertIn("Environment=MIOS_PORTS_REGISTRY=5000", content)
+        self.assertIn("127.0.0.1:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY}", content)
+        self.assertIn("docker.io/library/registry:3.1.2", content)
 
     def test_real_tool_sign_then_verify_provides_manifest_proof(self):
         self.install_cosign()

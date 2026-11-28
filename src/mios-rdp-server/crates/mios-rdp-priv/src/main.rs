@@ -90,34 +90,92 @@ fn log(msg: &str) {
     eprintln!("mios-rdp-priv: {msg}");
 }
 
+const MAX_NSS_BUF: usize = 1024 * 1024;
+
+fn nss_buf_hint(name: c_int) -> usize {
+    // SAFETY: sysconf with a valid _SC_* constant is thread-safe and side-effect free.
+    let hint = unsafe { libc::sysconf(name) };
+    usize::try_from(hint)
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(16_384)
+        .clamp(4096, MAX_NSS_BUF)
+}
+
 fn group_members(group: &str) -> Option<(u32, Vec<String>)> {
     let g = CString::new(group).ok()?;
-    // SAFETY: getgrnam returns static storage; copied out immediately (single-threaded process).
-    unsafe {
-        let gr = libc::getgrnam(g.as_ptr());
-        if gr.is_null() {
-            return None;
+    let mut buf = vec![0u8; nss_buf_hint(libc::_SC_GETGR_R_SIZE_MAX)];
+    loop {
+        // SAFETY: `gr` is zeroed and `result` is reset to null before each reentrant
+        // `getgrnam_r` call; `buf` stays alive while copying out `gr_mem`.
+        unsafe {
+            let mut gr: libc::group = std::mem::zeroed();
+            let mut result = std::ptr::null_mut();
+            let rc = libc::getgrnam_r(
+                g.as_ptr(),
+                &mut gr,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::EINTR {
+                continue;
+            }
+            if rc == libc::ERANGE {
+                if buf.len() >= MAX_NSS_BUF {
+                    return None;
+                }
+                let next = buf.len().saturating_mul(2).min(MAX_NSS_BUF);
+                buf.resize(next, 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            let mut members = Vec::new();
+            let mut p = gr.gr_mem;
+            while !p.is_null() && !(*p).is_null() {
+                members.push(CStr::from_ptr(*p).to_string_lossy().into_owned());
+                p = p.add(1);
+            }
+            return Some((gr.gr_gid, members));
         }
-        let mut members = Vec::new();
-        let mut p = (*gr).gr_mem;
-        while !p.is_null() && !(*p).is_null() {
-            members.push(CStr::from_ptr(*p).to_string_lossy().into_owned());
-            p = p.add(1);
-        }
-        Some(((*gr).gr_gid, members))
     }
 }
 
 /// (uid, primary gid) of a user.
 fn user_ids(user: &str) -> Option<(u32, u32)> {
     let u = CString::new(user).ok()?;
-    // SAFETY: getpwnam static storage, copied out immediately.
-    unsafe {
-        let pw = libc::getpwnam(u.as_ptr());
-        if pw.is_null() {
-            return None;
+    let mut buf = vec![0u8; nss_buf_hint(libc::_SC_GETPW_R_SIZE_MAX)];
+    loop {
+        // SAFETY: `pw` is zeroed and `result` is reset to null before each reentrant
+        // `getpwnam_r` call; `buf` backs any string fields in `pw` for the duration.
+        unsafe {
+            let mut pw: libc::passwd = std::mem::zeroed();
+            let mut result = std::ptr::null_mut();
+            let rc = libc::getpwnam_r(
+                u.as_ptr(),
+                &mut pw,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::EINTR {
+                continue;
+            }
+            if rc == libc::ERANGE {
+                if buf.len() >= MAX_NSS_BUF {
+                    return None;
+                }
+                let next = buf.len().saturating_mul(2).min(MAX_NSS_BUF);
+                buf.resize(next, 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            return Some((pw.pw_uid, pw.pw_gid));
         }
-        Some(((*pw).pw_uid, (*pw).pw_gid))
     }
 }
 
@@ -580,6 +638,25 @@ mod tests {
         if user_ids("nobody").is_some() && group_members(g).is_some() && in_group("nobody", g) {
             assert_eq!(decide("nobody", b"pw", g, &deny), Err("Authentication failure".into()));
             assert_eq!(decide("nobody", b"pw", g, &ok_pam), Ok(()));
+        }
+    }
+
+    #[test]
+    fn concurrent_nss_lookups_are_thread_safe() {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..64 {
+                        assert_eq!(decide("root", b"x", "root", &ok_pam), Err("root is never admitted".into()));
+                        assert_eq!(decide("nobody", b"x", "root", &ok_pam), Err("not a member of root".into()));
+                        assert!(user_ids("no-such-user-mios").is_none());
+                        assert!(group_members("no-such-group-mios").is_none());
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("NSS lookup thread panicked");
         }
     }
 
