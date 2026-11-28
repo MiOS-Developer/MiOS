@@ -12,15 +12,16 @@ Wants=network-online.target mios-agent-pipe.service mios-cdi-detect.service
 AutoUpdate=registry
 ContainerName=mios-open-webui
 Environment=OPENAI_API_BASE_URL=http://host.containers.internal:8700/v1
+Environment=ENABLE_OLLAMA_API=false
 Environment=OLLAMA_BASE_URL=http://host.containers.internal:8500
 Environment=WEBUI_NAME="MiOS AI"
 Environment=WEBUI_SECRET_KEY=mios-stable-secret-change-me
 Environment=ENABLE_SIGNUP=False
 Environment=DEFAULT_USER_ROLE=admin
-Environment=DEFAULT_MODELS=MiOS AI
+Environment=DEFAULT_MODELS=mios-ai
 Environment=PORT=8200
 Environment=ENABLE_WEB_SEARCH=True
-Environment=ENABLE_IMAGE_GENERATION=True
+Environment=ENABLE_IMAGE_GENERATION=False
 Environment=ENABLE_CODE_INTERPRETER=True
 Environment=ENABLE_API_KEYS=True
 Environment=ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=False
@@ -32,7 +33,7 @@ Environment=RAG_EMBEDDING_ENGINE=openai
 Environment=RAG_EMBEDDING_MODEL=nomic-embed-text
 Environment=RAG_OPENAI_API_BASE_URL=http://host.containers.internal:8500/v1
 Environment=RAG_OPENAI_API_KEY=sk-noop
-Environment=TASK_MODEL_EXTERNAL=hermes-agent
+Environment=TASK_MODEL_EXTERNAL=mios-ai
 Environment=ENABLE_TITLE_GENERATION=True
 Environment=ENABLE_TAGS_GENERATION=True
 Environment=ENABLE_FOLLOW_UP_GENERATION=True
@@ -45,6 +46,7 @@ EnvironmentFile=/etc/mios/hermes/api.env
 EnvironmentFile=/etc/mios/install.env
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=817
+GroupAdd=850
 Image=ghcr.io/open-webui/open-webui:main
 Label=org.opencontainers.image.title=mios-open-webui
 Label=org.opencontainers.image.url=http://localhost:8200/

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4425,
-  "total_metadata_entries": 3545,
-  "total_hints": 3539,
-  "total_functions_indexed": 2330,
-  "total_related_links": 7249,
+  "total_files_scanned": 4466,
+  "total_metadata_entries": 3566,
+  "total_hints": 3560,
+  "total_functions_indexed": 2364,
+  "total_related_links": 7302,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -408,6 +408,15 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": ".devloop/handoff/owui-preload-host/59-owui-preload-context.toml",
+      "hint": "Reviewed host-only OWUI automatic-context patch; exact upstream hash is pinned in the receipt.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -2364,12 +2373,29 @@
     },
     {
       "path": "automation/lib/tmux-desktop.sh",
-      "hint": "Fetch the pinned [keybindings.tmux.desktop.source] tarball, build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which verifies the digest, the patch and an admitted build context), and install the binary with its build receipt under an install root. The image bake (59-tools.sh) and CI's drift-gate job both run it.",
+      "hint": "Resolve the [keybindings.tmux.desktop.source] release (version \"latest\" floats to the newest upstream tmux release, proven by GitHub's published asset digest; a concrete version is proven by its pinned sha256), build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which re-verifies the digest, the patch and an admitted build context), install the binary with its build receipt under an install root, and record the resolved release as build output. The image bake (59-tools.sh) and CI's drift-gate job both run it.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
         "tools/native/mios-gen/src/tmux_desktop_build.rs",
+        "automation/lib/upstream-latest.sh",
         "automation/59-tools.sh",
         ".github/workflows/mios-ci.yml"
+      ],
+      "functions": [
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/lib/tmux-windows.sh",
+      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in MiOS-DEV: resolve the floating [keybindings.tmux.desktop.source] release and the libevent release of its .windows table (each proven by GitHub's published asset digest, or by a pinned sha256), then run `mios-gen build-tmux-desktop --target windows` (which re-verifies both, applies the desktop and Windows patches with --fuzz=0, builds with the [build.native.windows] toolchain and audits the DLL imports) and install tmux.exe with its build receipt under an install root.",
+      "related": [
+        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows]",
+        "tools/native/mios-gen/src/tmux_windows_build.rs",
+        "automation/lib/upstream-latest.sh",
+        "automation/lib/tmux-desktop.sh"
       ],
       "functions": [
         "main"
@@ -7722,7 +7748,7 @@
     },
     {
       "path": "tests/test-cpu-node-memory.py",
-      "hint": "Asserts the mios-cpu-node inference unit carries cgroup memory bounds from SSOT [llamacpp].cpu_node_memory_high/_max (percent of RAM, High below Max, Max below the whole box), so one CPU inference node cannot starve a small Blade into a freeze; its model file and context window are the SSOT cpu_node_model_file/cpu_node_context.",
+      "hint": "Asserts the mios-cpu-node inference unit carries cgroup memory bounds from SSOT [llamacpp].cpu_node_memory_high/_max (percent of RAM, High below Max, Max below the whole box), so one CPU inference node cannot starve a small Blade into a freeze; its model file, context window and symmetric K/V type are expanded at start from the lane's model tier (read after install.env), and every tier row's KV meets the tool-safe floor.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-cpu-node.container"
@@ -8444,6 +8470,20 @@
         "usr/share/mios/mios.toml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-heavy-resource-guard.py",
+      "hint": "Offline admission and runtime guard tests using the installed native resolver; all probes, sleeps and service actions are mocked.",
+      "related": [
+        "usr/libexec/mios/mios-heavy-resource-gate",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "HeavyResourceGuardTests"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -10268,6 +10308,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-owui-native-mcp.py",
+      "hint": "Offline tests for preserving Open WebUI tool connections, approval settings and canonical model attachment.",
+      "related": [
+        "usr/libexec/mios/mios-owui-install-tools",
+        "usr/share/mios/mios.toml [owui.native_mcp]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-pipe-endpoints.py",
       "hint": "Hermetic endpoint-resolution tests for the OWUI entry-point pipe.",
       "related": [],
@@ -10853,6 +10905,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-self-heal.py",
+      "hint": "Offline regressions for stale systemd failure recovery and bounded attempt accounting.",
+      "related": [
+        "usr/libexec/mios/ai/self_heal.py"
+      ],
+      "functions": [
+        "TestMiosSelfHealGuard",
+        "TestCircuitBreaker"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-self-replicate-build.py",
       "hint": "Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.",
       "related": [],
@@ -11049,7 +11115,7 @@
     },
     {
       "path": "tests/test-speculative-decoding-config.py",
-      "hint": "Automated unit test suite for WS-AI speculative decoding multi-model lane configuration.",
+      "hint": "Automated unit test suite for WS-AI speculative decoding multi-model lane configuration, and the light model map's invariants: unique served names, symmetric q8_0 KV on every chat entry, --jinja on every tool-calling entry.",
       "related": [
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
         "usr/share/containers/systemd/mios-llm-heavy.container"
@@ -11247,6 +11313,17 @@
         "usr/lib/systemd/oomd.conf.d/10-mios-oomd.conf",
         "usr/libexec/mios/kernel/oomd_psi.py",
         "tools/ci-suites.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-sysview-process.py",
+      "hint": "Offline process-list regressions: no shell/profile execution, argv-safe regex filtering, ordering and one bounded deadline.",
+      "related": [
+        "usr/libexec/mios/mios-sysview"
       ],
       "functions": [],
       "doc": null,
@@ -11584,7 +11661,7 @@
     },
     {
       "path": "tests/test-upstream-latest.sh",
-      "hint": "Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 57-gnome (Bibata), 59-tools (code-server, satty) and 64-bake-fan-control: mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, that a [build.pins] release bakes with no REST call, that a planted empty GitHub answer bakes the pin by name, that a release with no pin fails by name, and that a failed integrity check aborts without installing anything.",
+      "hint": "Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 57-gnome (Bibata), 59-tools (code-server, satty), 64-bake-fan-control and lib/tmux-desktop (MiOS-Tmux): mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, that a [build.pins] release bakes with no REST call, that a planted empty GitHub answer bakes the pin by name, that a release with no pin fails by name, and that a failed integrity check aborts without installing anything.",
       "related": [
         "automation/lib/upstream-latest.sh",
         "usr/share/mios/mios.toml",
@@ -11594,6 +11671,7 @@
         "automation/57-gnome.sh",
         "automation/59-tools.sh",
         "automation/64-bake-fan-control.sh",
+        "automation/lib/tmux-desktop.sh",
         "tools/native/mios-bake-plan/src/latest.rs"
       ],
       "functions": [],
@@ -12066,6 +12144,21 @@
       "doc": "usr/share/doc/mios/manual/tests.md, usr/share/doc/mios/manual/tests.md, PROJECT.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/test_open_terminal_image.py",
+      "hint": "Offline package-install contracts and portable Open Terminal image wiring.",
+      "related": [
+        "automation/59-tools.sh",
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-open-terminal-shell.rs"
+      ],
+      "functions": [
+        "OpenTerminalImageTests"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/wallpaper/WebCapture.qml",
@@ -12776,6 +12869,29 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-bake-plan/src/cache.rs",
+      "hint": "`mios-bake-plan cache key|restore|save`: the compiled-output cache of the slow from-source bakes ([build.bake_cache]). The key hashes every input, a restore proves every file first, and any fault is a miss, never a failed bake.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "automation/65-bake-hyprland.sh",
+        "automation/66-bake-quickshell.sh",
+        "automation/69-bake-lookingglass-client.sh",
+        ".github/workflows/mios-ci.yml"
+      ],
+      "functions": [
+        "dispatch",
+        "Config::load",
+        "material",
+        "key_of",
+        "save",
+        "restore",
+        "explain_miss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
       "has_shebang": false
     },
     {
@@ -13682,12 +13798,13 @@
     },
     {
       "path": "tools/native/mios-gen/src/light_tiers.rs",
-      "hint": "`mios-gen light-tiers` -- generates the CPU-tier llama-swap model map from the light lane's source map ([llamacpp].config): [llamacpp.light_cpu_tier].peer_model and its aliases move to a llama-swap peer on [ports].cpu_node (the resident mios-cpu-node), the entries in drop are removed, and every other model, group and top-level key is carried over unchanged. --check fails when the committed map is stale.",
+      "hint": "Model tiers of the inference lanes. `mios-gen light-tiers` generates the CPU-tier llama-swap model map from the light lane's source map ([llamacpp].config): [llamacpp.light_cpu_tier].peer_model and its aliases move to a llama-swap peer on [ports].cpu_node, the entries in drop are removed, everything else is carried over (--check fails when the committed map is stale). `mios-gen model-tier --lane heavy|cpu-node` measures the host (its spec'd RAM as MemTotal, dGPU VRAM, APU VRAM+GTT), picks the lane's [[llamacpp.tiers.<lane>]] row that fits its budget and writes it to the lane's EnvironmentFile; for [ai].heavy_engine = \"auto\" it detects the GPU ([llamacpp.heavy_auto]: NVIDIA -> CUDA, amdgpu render node -> Vulkan) and `--probe` exits 1 when there is none. `mios-gen tool-safe --check` fails when any lane, tier row or model-map entry is below the [llamacpp.tool_safe] floor.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
         "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml",
-        "tools/native/mios-gen/src/gpu_topology.rs"
+        "tools/native/mios-gen/src/gpu_topology.rs",
+        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md"
       ],
       "functions": [],
       "doc": null,
@@ -13896,14 +14013,16 @@
     },
     {
       "path": "tools/native/mios-gen/src/tmux_desktop_build.rs",
-      "hint": "Build verified upstream MiOS-Tmux source inside an admitted MiOS-DEV container, then atomically stage its binary and digest receipt.",
+      "hint": "Build verified upstream MiOS-Tmux source (the newest release resolved at bake, or a pinned one) inside an admitted build context, then atomically stage its binary and digest receipt.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
         "tools/patches/tmux-desktop.patch",
-        "tools/native/mios-gen/src/main.rs"
+        "tools/native/mios-gen/src/main.rs",
+        "automation/lib/upstream-latest.sh"
       ],
       "functions": [
         "run",
+        "source_plan",
         "container_name",
         "fresh_build_directory",
         "stage"
@@ -13926,6 +14045,25 @@
         "menu_argv",
         "tui_spec",
         "client_arg"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/tmux_windows_build.rs",
+      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in an admitted MiOS-DEV context: the floating tmux release with the desktop and Windows patches (--fuzz=0), a verified libevent release, clang-cl/lld-link against the cargo-xwin CRT/SDK with a static CRT, then audit the PE image and its DLL imports against [build.native.windows] and stage it with a digest receipt.",
+      "related": [
+        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows]",
+        "tools/patches/tmux-windows.patch",
+        "tools/native/mios-gen/src/tmux_desktop_build.rs",
+        "automation/lib/tmux-windows.sh"
+      ],
+      "functions": [
+        "run",
+        "libevent_plan",
+        "audit_image",
+        "strings"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -14920,6 +15058,22 @@
         "usr/share/mios/mios.toml [mons]"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-open-terminal-shell.rs",
+      "hint": "Native executable adapter for Open Terminal's single-executable SHELL contract.",
+      "related": [
+        "/usr/share/mios/templates/rust",
+        "[terminal.tuis]",
+        "[open_terminal.shell]",
+        "mios-bashrc"
+      ],
+      "functions": [
+        "main"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -16438,11 +16592,12 @@
     },
     {
       "path": "tools/test_routing_security.py",
-      "hint": "Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact.",
+      "hint": "Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact; pin the model router's advertised context to SSOT [routing].router_ctx.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py",
-        "usr/libexec/mios/mios-model-router"
+        "usr/libexec/mios/mios-model-router",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -16812,6 +16967,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/NetworkManager/conf.d/00-mios-wsl-unmanaged.conf",
+      "hint": "Keeps NetworkManager off loopback0, which WSL2 mirrored networking owns: NM managing it applies rand_mac.conf and breaks Windows<->WSL loopback. The name exists only under WSL mirrored mode, so on Blades this matches nothing.",
+      "related": [
+        "usr/lib/systemd/system/NetworkManager.service.d/10-mios-container-gate.conf",
+        "usr/lib/NetworkManager/conf.d/rand_mac.conf"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/conf.d.md",
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/NetworkManager/conf.d/22-wifi-mac-addr.conf",
@@ -21091,6 +21258,18 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py",
+      "hint": "Offline contract tests for pinned OWUI preload patch and actual gateway message repair.",
+      "related": [
+        "usr/share/mios/open-webui/patches/preload-context.patch",
+        "mios_pipe/routing/vision_context.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/owui-preload-context.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_owui.py",
       "hint": "Standalone assert-script unit test for mios_owui (OWUI RAG/task-template scaffold stripper). Pure stdlib, no server.py/DB/pytest.",
       "related": [],
@@ -23778,6 +23957,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-heavy-engine.service",
+      "hint": "Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.",
+      "related": [
+        "tools/native/mios-gen/src/gpu_topology.rs",
+        "usr/share/containers/systemd/mios-llm-heavy.container"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-hermes-browser-worker.service",
       "hint": "Systemd unit for a SECOND headless ChromeDev flatpak providing a dedicated CDP endpoint at 127.0.0.1:9223 (own profile dir profile-w2) for the Hermes WORKER (:8643), so the worker's browser_* tool loop never stomps the primary...",
       "related": [],
@@ -24027,6 +24218,15 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-model-router.service",
+      "hint": "Loopback model router on [ports].model_router: one OpenAI-compatible /v1 front door that fails over and fans out across the local inference lanes (light, cpu, igpu, heavy).",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -24706,6 +24906,15 @@
     {
       "path": "usr/lib/systemd/system/mios-wsl-early.service",
       "hint": "Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-wsl-firewall-loopback.service",
+      "hint": "On WSL2 mirrored networking, binds loopback0 (the interface that carries only this Windows host's own traffic) to firewalld's trusted zone, as lo already is, so the host reaches every MiOS-DEV listener.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -26857,16 +27066,18 @@
     },
     {
       "path": "usr/libexec/mios/hermes-worker-firstboot",
-      "hint": "First-boot seeder for the non-thin Hermes WORKER (:8643). Ensures /var/lib/mios/hermes-worker/config.yaml exists from the vendor template /usr/share/mios/hermes/config-worker.yaml, owned by mios-ai. Copy-if-absent + heal-on-vendor-update; NEVER touches the primary `hermes` config /var/lib/mios/hermes/config.yaml (mios-hermes-firstboot owns/re-thins it every boot).",
+      "hint": "First-boot seeder for the Hermes worker: renders /var/lib/mios/hermes-worker/config.yaml from /usr/share/mios/hermes/config-worker.yaml, filling ${MIOS_PORTS_*} from install.env. Never touches the primary /var/lib/mios/hermes/config.yaml.",
       "related": [
         "/usr/share/mios/hermes/config-worker.yaml",
         "/var/lib/mios/hermes-worker/config.yaml",
+        "/etc/mios/install.env",
         "hermes-worker.service",
         "mios-hermes-firstboot",
         "mios-ai"
       ],
       "functions": [
-        "_log"
+        "_log",
+        "_render"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -27794,7 +28005,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-blade",
-      "hint": "The `mios blade` verb -- the day-2 face of the blade archetype (WS-BLADE). Writes the HOST tier (/etc/mios/role.conf) and re-runs role-apply, which detects the change and activates the new role target. Every argument is validated against the SSOT before it is written: an unknown archetype or an ungrantable capability is refused with the legal set, because both used to be accepted verbatim and produced a blade that silently started nothing.",
+      "hint": "The `mios blade` verb -- the day-2 face of the blade archetype (WS-BLADE). Writes the HOST tier (/etc/mios/role.conf) and re-runs role-apply, which detects the change and activates the new role target; `reapply` re-resolves in place (role-apply --no-start), the way a WSL guest newly handed a GPU reaches [blade].wsl_gpu_fallback. Every argument is validated against the SSOT before it is written: an unknown archetype or an ungrantable capability is refused with the legal set, because both used to be accepted verbatim and produced a blade that silently started nothing.",
       "related": [
         "usr/lib/mios/blade.sh",
         "usr/libexec/mios/role-apply",
@@ -27810,6 +28021,7 @@
         "_load_ssot",
         "_require_archetype",
         "_require_capability",
+        "_role_apply",
         "_set_conf_key"
       ],
       "doc": null,
@@ -29130,6 +29342,23 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-heavy-resource-gate",
+      "hint": "Existing WSL heavy guard, reading admission and running limits through the native layered SSOT resolver.",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2.dev_vm.heavy_resource_guard]",
+        "tests/test-heavy-resource-guard.py"
+      ],
+      "functions": [
+        "load_config",
+        "check_start",
+        "watch_running",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-hermes-browser",
       "hint": "Launches and manages the ChromeDev flatpak instance on port 9222, providing a dedicated, isolated profile for the Hermes-Agent to perform CDP-based browser actions like navigation and screenshots.",
       "related": [
@@ -29920,10 +30149,12 @@
     },
     {
       "path": "usr/libexec/mios/mios-owui-apply-system-prompt",
-      "hint": "Python script that synchronizes the Open WebUI database with the MiOS-managed system prompt for the \"MiOS-Agent\" model, ensuring the agent's persona and capabilities are correctly injected into the UI.",
+      "hint": "Creates or updates the native MiOS Open WebUI workspace model through its authenticated API, preserving legacy models, existing chats, and operator-customized prompts.",
       "related": [
-        "/usr/share/mios/open-webui/system-prompts/mios-agent.md",
-        "mios-agent"
+        "mios-owui-apply-knowledge",
+        "mios-owui-install-tools",
+        "mios-owui-install-computer-use",
+        "mios.toml [owui]"
       ],
       "functions": [],
       "doc": null,
@@ -29932,7 +30163,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-owui-apply-websearch",
-      "hint": "Configures Open WebUI's web-search feature by updating the webui.db SQLite database to enable search augmentation and point the search engine to the local SearXNG instance on the `searxng` port.",
+      "hint": "Configures Open WebUI web search through its authenticated admin API, deriving the SearXNG URL from native SSOT and preserving custom settings.",
       "related": [
         "mios-searxng",
         "mios-owui-apply-system-prompt"
@@ -30952,14 +31183,15 @@
     },
     {
       "path": "usr/libexec/mios/mios-tailscale-sync",
-      "hint": "Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies it owns and serves the read-only agent share (--share-serve).",
+      "hint": "Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies and the [tailscale.services.*] svc: named services it owns (advertise / drain / clear for failover across every matching host), prints the tailnet policy they need (--policy) and serves the read-only agent share (--share-serve).",
       "related": [
         "/usr/share/mios/mios.toml",
         "/etc/mios/mios.toml",
         "tailscaled.service",
         "mios-headscale",
         "mios-tailscale-sync.timer",
-        "test_mios_tailscale_sync.py"
+        "test_mios_tailscale_sync.py",
+        "usr/share/mios/windows/mios-tailscale-serve.ps1"
       ],
       "functions": [
         "_load_data",
@@ -30990,6 +31222,15 @@
         "legacy_ttyd_handler",
         "dropin_path",
         "forge_dropin",
+        "render_services",
+        "node_identity",
+        "selects",
+        "live_services",
+        "plan_services",
+        "svc_cmd",
+        "gate_service",
+        "sync_services",
+        "render_policy",
         "sync_serve",
         "share_serve"
       ],
@@ -31907,7 +32148,7 @@
     },
     {
       "path": "usr/libexec/mios/role-apply",
-      "hint": "Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed -- steady-state boots are fully declarative and the markers alone decide what runs.",
+      "hint": "Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs.",
       "related": [
         "/usr/lib/mios/paths.sh",
         "/usr/lib/mios/blade.sh",
@@ -32678,6 +32919,15 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
+      "hint": "Standalone unit test proving mios-daemon never enables or starts the gated heavy lane: it only reads SSOT [ai].heavy_engine (a declared [containers.mios-llm-heavy.engine.*] name) and logs a hint.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_daemon_launchclaim.py",
       "hint": "Standalone unit test for the mios-daemon launch-claim detector after the NO-HARDCODE cutover.",
       "related": [],
@@ -32815,6 +33065,15 @@
         "main"
       ],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_owui_websearch.py",
+      "hint": "Offline controls for authenticated Open WebUI web-search configuration, preserving custom values and handling schema/authentication failures without disclosing credentials.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -33957,7 +34216,8 @@
       ],
       "functions": [
         "_log",
-        "_repair_podman_subnet"
+        "_repair_podman_subnet",
+        "_owui_drive_dropin"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -35944,6 +36204,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/examples/open-terminal/mios-open-terminal-shell-config.host.rs",
+      "hint": "Generated native shell constants from merged SSOT; do not edit.",
+      "related": [
+        "[terminal.tuis] id=terminal-shell",
+        "[open_terminal.shell]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/finetune.md",
       "hint": "Documentation for the MiOS Fine-Tune subsystem, detailing the operator-gated pipeline that distils a strong local teacher model into a small, hardware-agnostic MiOS role model via LoRA/SFT, baking system behaviours (routing discipline, anti-fabrication) into the weights of the agent-pipe refiner instead of carrying them in long injected prompts.",
       "related": [
@@ -37023,7 +37295,7 @@
     },
     {
       "path": "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-      "hint": "Chapter 10: Local Inference Lanes and llama.cpp. Covers llama-swap model residency, explicit llama.cpp slot persistence and verified compute routing on the `llm_light` port. Maps GPU context management, prompt template bindings, and model formats. Documents model map configuration file and resource optimization strategies.",
+      "hint": "Chapter 10: Local Inference Lanes and llama.cpp. Covers llama-swap model residency, explicit llama.cpp slot persistence and verified compute routing on the `llm_light` port. Maps GPU context management, prompt template bindings, and model formats. Documents model map configuration file and resource optimization strategies, the tool-safe floor, the per-host model tiers each lane picks at start from the host's spec'd RAM, and the heavy engine detected per host.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -38605,6 +38877,33 @@
         "usr/share/mios/mios.toml [mons]",
         "task_3707",
         "task_3708"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/open-terminal.md",
+      "hint": "Portable Open Terminal image wiring, native shell adapter, and separate host provisioning.",
+      "related": [
+        "usr/share/mios/mios.toml [open_terminal]",
+        "automation/59-tools.sh",
+        "tools/native/mios-open-terminal-shell.rs",
+        ".devloop/handoff/mios-open-terminal-native.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/owui-preload-context.md",
+      "hint": "Source-only fix for automatic knowledge/memory preloads appearing after the current user request.",
+      "related": [
+        "usr/share/mios/open-webui/patches/preload-context.patch",
+        "usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py",
+        ".devloop/handoff/mios-owui-preload-context.json"
       ],
       "functions": [],
       "doc": null,
@@ -40868,8 +41167,9 @@
         "mios-mcp-server",
         "hermes-agent.service",
         "mios-hermes-browser-worker.service",
-        "localhost:8441",
-        "localhost:8450"
+        "hermes-worker-firstboot",
+        "MIOS_PORTS_LLM_LIGHT",
+        "MIOS_PORTS_LLM_HEAVY"
       ],
       "functions": [],
       "doc": null,

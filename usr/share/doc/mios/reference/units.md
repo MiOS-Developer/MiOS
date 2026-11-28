@@ -142,6 +142,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-node.service` | `usr/lib/systemd/system` | MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon |
 | `mios-oci-delta-apply.service` | `usr/lib/systemd/system` | MiOS OCI Delta Apply Service (GAP-5) |
 | `mios-offline-upgrade.service` | `usr/lib/systemd/system` | MiOS Offline Atomic OCI Upgrade Service |
+| `mios-open-terminal.service` | `usr/lib/systemd/system` | MiOS Open Terminal (operator shell) |
 | `mios-open-webui.container` | `usr/share/containers/systemd` | MiOS' Open WebUI |
 | `mios-opencode-gateway.service` | `usr/lib/systemd/system` | MiOS' OpenCode /v1 gateway (OpenAI adapter fronting the opencode CLI) |
 | `mios-operator-identity.service` | `usr/lib/systemd/system` | MiOS protected host identity projection for operator services |
@@ -248,5 +249,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (237 unit(s)) -->
+<!-- derived from tracked unit files (241 unit(s)) -->
 <!-- /MIOS-GEN:units -->

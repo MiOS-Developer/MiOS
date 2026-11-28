@@ -31,6 +31,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | desktop | rdp | 8300 |
 | desktop | ttyd_bash | 8310 |
 | desktop | ttyd_powershell | 8320 |
+| desktop | open_terminal | 8330 |
 | devtools | code_server | 8900 |
 | devtools | devpod_agent | 8910 |
 | edge | adguard_ui | 8050 |
