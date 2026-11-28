@@ -8,6 +8,8 @@ After=network-online.target mios-cdi-detect.service mios-light-backend.service m
 ConditionPathExists=/usr/share/mios/llamacpp/models/.ready
 Description='MiOS' LLM-Light (llama.cpp multi-model + KV-paging lane, served via the upstream llama-swap proxy, FOSS)
 Requires=mios-light-backend.service
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target
 
 [Container]
@@ -45,6 +47,7 @@ WantedBy=multi-user.target default.target
 [Service]
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
+ExecStartPre=/usr/bin/podman --storage-opt=additionalimagestore=/usr/lib/bootc/storage image exists ghcr.io/mios-dev/mios-micro:latest
 Restart=on-failure
-RestartSec=10s
+RestartSec=60s
 TimeoutStartSec=1800s
