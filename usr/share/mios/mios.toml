@@ -15286,6 +15286,10 @@ sample_interval_ms              = 2000
 # some avg10 percentages; each level clears clear_margin_pct below where it trips.
 warning_threshold               = 40.0
 critical_threshold              = 70.0
+# CPU PSI can reflect CFS quota stalls with idle host cores. Require aggregate
+# CPU busy percentage to corroborate CRITICAL CPU PSI; memory/IO stay independent.
+# Clears clear_margin_pct below this value; missing CPU counters retain PSI gating.
+cpu_busy_threshold_pct          = 90.0
 clear_margin_pct                = 10.0
 throttle_status                 = 429
 

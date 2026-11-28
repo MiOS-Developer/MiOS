@@ -5090,6 +5090,12 @@
         <input type="text" id="f-route-enable" data-key="routing.router_enable" data-type="bool" placeholder="true">
       </fieldset>
       <fieldset>
+        <legend>[psi] — CPU pressure admission</legend>
+        <label for="f-psi-cpu-busy">Host CPU use required before CPU pressure rejects requests (%)</label>
+        <input type="number" id="f-psi-cpu-busy" data-inherit="true" data-key="psi.cpu_busy_threshold_pct" data-type="float" min="1" max="100" step="1" placeholder="Inherit vendor">
+        <p>Memory and I/O pressure protection remains independent.</p>
+      </fieldset>
+      <fieldset>
         <legend>[routing.domains.web]</legend>
         <label for="f-rd-web-desc">desc</label>
         <input type="text" id="f-rd-web-desc" data-key="routing.domains.web.desc" placeholder="LOOK UP INFORMATION on the internet...">

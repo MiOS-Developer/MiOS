@@ -19,7 +19,9 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from typing import get_type_hints
 
@@ -391,6 +393,116 @@ class TestPsiAsyncLifecycle(unittest.TestCase):
             check("async: background sampler loop starts, samples, and stops cleanly", True)
 
         asyncio.run(_run_test())
+
+
+class TestCpuAdmission(unittest.TestCase):
+    """Quota stalls must not block idle host capacity or hide other pressure."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.proc = Path(self.directory.name)
+        self.counters = [0] * 10
+        self._write_stat()
+        self.sampler = PsiSampler(proc_dir=str(self.proc / "pressure"),
+                                  cpu_busy_threshold_pct=90.0)
+        for resource in ("cpu", "memory", "io"):
+            self.sampler.set_mock_pressure(resource, 0.0)
+        self.sampler.set_mock_pressure("cpu", 95.0)
+
+    def _write_stat(self) -> None:
+        (self.proc / "stat").write_text(
+            "cpu " + " ".join(map(str, self.counters)) + "\n", encoding="ascii")
+
+    def _advance(self, busy: int, idle: int, iowait: int = 0, guest: int = 0) -> PsiSample:
+        for index, value in ((0, busy), (3, idle), (4, iowait), (8, guest)):
+            self.counters[index] += value
+        self._write_stat()
+        return self.sampler.sample_once()
+
+    def test_quota_stalls_warn_without_shedding_idle_host(self) -> None:
+        callbacks = []
+        self.sampler.register_throttle_callback(lambda active, event: callbacks.append(active))
+        # Startup remains conservative until there is a valid counter interval.
+        self.assertTrue(self.sampler.sample_once().throttled)
+        sample = self._advance(536, 864)  # 5.36 busy cores out of 14.
+        self.assertAlmostEqual(sample.cpu_busy_pct, 100 * 536 / 1400)
+        self.assertEqual(sample.level, "WARNING")
+        self.assertFalse(sample.throttled)
+        self.assertFalse(sample.cpu_critical_eligible)
+        self.assertEqual(sample.cpu.some.avg10, 95.0)
+        self.assertEqual(sample.highest_avg10, 95.0)
+        self.assertEqual(sample.triggers[0].level, "WARNING")
+        self.assertEqual(callbacks, [True, False])
+        self.assertIsNone(self.sampler.get_shed_reason())
+        self.assertFalse(sample.to_dict()["cpu_critical_eligible"])
+
+    def test_actual_host_cpu_saturation_and_hysteresis_still_shed(self) -> None:
+        self.sampler.sample_once()
+        self.assertTrue(self._advance(95, 5).throttled)
+        self.assertTrue(self._advance(85, 15).throttled)
+        self.assertFalse(self._advance(80, 20).throttled)
+        self.assertFalse(self._advance(89, 11).throttled)
+        self.assertTrue(self._advance(90, 10).throttled)
+        self.assertIn("cpu", self.sampler.get_shed_reason())
+
+    def test_memory_and_io_remain_independent_and_retain_hysteresis(self) -> None:
+        for resource in ("memory", "io"):
+            with self.subTest(resource=resource):
+                self.sampler.sample_once()
+                self.sampler.set_mock_pressure(resource, 75.0)
+                sample = self._advance(10, 90)
+                self.assertTrue(sample.throttled)
+                self.assertFalse(sample.cpu_critical_eligible)
+                self.assertIn(resource, self.sampler.get_shed_reason())
+                self.sampler.set_mock_pressure(resource, 65.0)
+                self.assertTrue(self._advance(10, 90).throttled)
+                self.assertIn(f"held on {resource}", self.sampler.get_shed_reason())
+                self.sampler.set_mock_pressure(resource, 60.0)
+                self.assertFalse(self._advance(10, 90).throttled)
+                self.sampler.set_mock_pressure(resource, 0.0)
+
+    def test_missing_corrupt_reset_or_static_counters_cannot_relax_guard(self) -> None:
+        self.sampler.sample_once()
+        self.assertFalse(self._advance(10, 90).throttled)
+        for content in (None, "bad\n", "cpu -1 0 0 0 0 0 0 0\n",
+                        "cpu 0 0 0 0 0 0 0 0\n"):
+            with self.subTest(content=content):
+                if content is None:
+                    (self.proc / "stat").unlink()
+                else:
+                    (self.proc / "stat").write_text(content, encoding="ascii")
+                sample = self.sampler.sample_once()
+                self.assertIsNone(sample.cpu_busy_pct)
+                self.assertTrue(sample.throttled)
+        # A valid reset interval restores corroboration, then unchanged counters
+        # cannot be interpreted as fresh evidence of an idle host.
+        self.counters = [0] * 10
+        self._write_stat()
+        self.sampler.sample_once()
+        self.assertFalse(self._advance(10, 90).throttled)
+        self.assertTrue(self.sampler.sample_once().throttled)
+        self.counters = [0] * 10
+        self._write_stat()
+        self.assertTrue(self.sampler.sample_once().throttled)
+
+    def test_guest_is_not_double_counted_and_iowait_is_not_cpu_busy(self) -> None:
+        self.sampler.sample_once()
+        sample = self._advance(20, 30, iowait=50, guest=20)
+        self.assertEqual(sample.cpu_busy_pct, 20.0)
+        self.assertFalse(sample.throttled)
+
+    def test_cpu_busy_alone_does_not_change_psi_admission_contract(self) -> None:
+        self.sampler.set_mock_pressure("cpu", 20.0)
+        self.sampler.sample_once()
+        sample = self._advance(100, 0)
+        self.assertEqual(sample.level, "NORMAL")
+        self.assertFalse(sample.throttled)
+
+    def test_invalid_corroboration_threshold_is_rejected(self) -> None:
+        for threshold in (0, -1, 101, float("inf"), float("nan")):
+            with self.subTest(threshold=threshold), self.assertRaises(ValueError):
+                PsiSampler(cpu_busy_threshold_pct=threshold)
 
 
 class TestServerPsiIntegration(unittest.TestCase):
