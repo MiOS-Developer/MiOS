@@ -1700,17 +1700,391 @@ pub fn reconcile_light_backend(root: &Path, apply: bool, reload: bool) -> Result
     Ok(plan.to_json(changed))
 }
 
-/// Read-only admission for the canonical heavy llama.cpp engine. Reuse the
-/// kernel-bound CUDA validator, without writing or activating the light lane.
+/// The AMD device the heavy lane's Vulkan engine serves on: [llamacpp.heavy_vulkan].resource's
+/// PCI when set, else the first DRM device bound to one of its drivers that has a render node.
+pub fn heavy_vulkan_gpu(root: &Path, data: &Value, host: &Host) -> Result<Option<Gpu>, String> {
+    let vk = data
+        .get("llamacpp")
+        .and_then(|l| l.get("heavy_vulkan"))
+        .ok_or("missing [llamacpp.heavy_vulkan]")?;
+    let drivers = heavy_vulkan_drivers(vk)?;
+    let resource = vk.get("resource").and_then(Value::as_str).unwrap_or("");
+    let wanted = if resource.is_empty() {
+        None
+    } else {
+        Some(resource_pci(root, data, resource)?)
+    };
+    Ok(inventory(host).into_iter().find(|g| {
+        g.render.is_some()
+            && drivers.contains(&g.driver)
+            && wanted.as_ref().is_none_or(|pci| *pci == g.pci)
+    }))
+}
+
+fn heavy_vulkan_drivers(vk: &Value) -> Result<Vec<String>, String> {
+    vk.get("drivers")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or("llamacpp.heavy_vulkan.drivers must be a nonempty string array")?
+        .iter()
+        .map(|v| {
+            v.as_str().map(str::to_owned).ok_or_else(|| {
+                "llamacpp.heavy_vulkan.drivers must be a nonempty string array".to_string()
+            })
+        })
+        .collect()
+}
+
+/// The CUDA heavy engine's WSL transport ([llamacpp.heavy_wsl]): the paravirtual GPU
+/// node and the Windows driver store stand in for a PCI identity. Ported from the
+/// light lane's verified dxg checks (mios-wsl-light-cuda).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeavyWsl {
+    pub node: PathBuf,
+    pub lib_dir: PathBuf,
+    /// Relative to lib_dir.
+    pub libcuda: PathBuf,
+    pub cdi_dir: PathBuf,
+    /// The one CDI device name a WSL spec serves.
+    pub selector: String,
+    /// --n-gpu-layers on this transport (the GPU also drives the Windows desktop).
+    pub gpu_layers: String,
+}
+
+/// --n-gpu-layers: all, a positive count, or auto for llama.cpp's --fit sizing (b12602
+/// common/arg.cpp: -ngl/--gpu-layers/--n-gpu-layers take an exact number, auto or all).
+fn gpu_layers_value(table: &Value, key: &str, owner: &str) -> Result<String, String> {
+    let layers = table.get(key).and_then(Value::as_str).unwrap_or("");
+    let count = !layers.is_empty()
+        && layers.bytes().all(|c| c.is_ascii_digit())
+        && layers.parse::<u32>().is_ok_and(|n| n > 0);
+    if !matches!(layers, "auto" | "all") && !count {
+        return Err(format!(
+            "{owner}.{key} must be auto, all or a positive integer"
+        ));
+    }
+    Ok(layers.into())
+}
+
+fn wsl_rooted_path(table: &Value, key: &str) -> Result<PathBuf, String> {
+    let value = light_string(table, key)?;
+    let path = Path::new(value);
+    if !path.is_absolute()
+        || path == Path::new("/")
+        || !value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "llamacpp.heavy_wsl.{key} must be one absolute rooted path"
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// [llamacpp.heavy_wsl], validated: a node directly under /dev, rooted directories and a
+/// libcuda path that cannot leave lib_dir.
+pub fn heavy_wsl(data: &Value) -> Result<HeavyWsl, String> {
+    let wsl = data
+        .get("llamacpp")
+        .and_then(|l| l.get("heavy_wsl"))
+        .ok_or("missing [llamacpp.heavy_wsl]")?;
+    let node = wsl_rooted_path(wsl, "device_node")?;
+    if node.parent() != Some(Path::new("/dev")) {
+        return Err("llamacpp.heavy_wsl.device_node must be a node directly under /dev".into());
+    }
+    let lib_dir = wsl_rooted_path(wsl, "lib_dir")?;
+    let libcuda = PathBuf::from(light_string(wsl, "libcuda")?);
+    if !libcuda
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        || !libcuda
+            .to_string_lossy()
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+    {
+        return Err("llamacpp.heavy_wsl.libcuda must be a relative path inside lib_dir".into());
+    }
+    let cdi_dir = wsl_rooted_path(wsl, "cdi_dir")?;
+    let selector = light_string(wsl, "selector")?;
+    if !selector
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err("llamacpp.heavy_wsl.selector must be one CDI device name".into());
+    }
+    Ok(HeavyWsl {
+        node,
+        lib_dir,
+        libcuda,
+        cdi_dir,
+        selector: selector.into(),
+        gpu_layers: gpu_layers_value(wsl, "gpu_layers", "llamacpp.heavy_wsl")?,
+    })
+}
+
+/// Whether this root is a WSL guest by the transport's own node (present in any form:
+/// a forged one is then refused by the proof, never silently sent down the PCI path).
+pub fn heavy_wsl_present(root: &Path, wsl: &HeavyWsl) -> bool {
+    wsl.node
+        .strip_prefix("/")
+        .is_ok_and(|node| fs::symlink_metadata(root.join(node)).is_ok())
+}
+
+#[cfg(unix)]
+fn misc_major(devices: &str) -> Result<u32, String> {
+    let mut character = false;
+    for line in devices.lines().map(str::trim) {
+        match line {
+            "Character devices:" => character = true,
+            "Block devices:" => character = false,
+            _ if character => {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                if fields.len() == 2 && fields[1] == "misc" {
+                    return fields[0]
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| "invalid misc character major registration".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("misc character major is not registered".into())
+}
+
+/// A world read/write node needs no group; otherwise grant its group, never root's.
+#[cfg(unix)]
+fn dxg_access(node: &Path, mode: u32, gid: u32) -> Result<(String, Option<u32>), String> {
+    let path = node.display().to_string();
+    if mode & 0o006 == 0o006 {
+        Ok((path, None))
+    } else if mode & 0o060 == 0o060 && gid != 0 {
+        Ok((path, Some(gid)))
+    } else {
+        Err(format!(
+            "WSL GPU node {path} grants read/write to neither everyone nor a non-root group"
+        ))
+    }
+}
+
+/// Bind the node to the kernel's misc registration and libcuda to the driver store: a
+/// forged node, a stray library or a redirected store fails here.
+#[cfg(unix)]
+fn wsl_dxg_device(root: &Path, wsl: &HeavyWsl) -> Result<(String, Option<u32>), String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let rooted = |path: &Path| root.join(path.strip_prefix("/").unwrap_or(path));
+    let name = wsl
+        .node
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid WSL GPU node name")?;
+    let metadata = fs::metadata(rooted(&wsl.node))
+        .map_err(|e| format!("WSL GPU node {} is unavailable: {e}", wsl.node.display()))?;
+    if !metadata.file_type().is_char_device() {
+        return Err("WSL GPU node is not a character device".into());
+    }
+    let devices = fs::read_to_string(root.join("proc/devices"))
+        .map_err(|e| format!("kernel character registrations are unavailable: {e}"))?;
+    let kernel = fs::read_to_string(root.join("sys/class/misc").join(name).join("dev"))
+        .map_err(|e| format!("WSL GPU misc registration is unreadable: {e}"))?;
+    let (major, minor) = (
+        rustix::fs::major(metadata.rdev()),
+        rustix::fs::minor(metadata.rdev()),
+    );
+    if major != misc_major(&devices)? || kernel.trim() != format!("{major}:{minor}") {
+        return Err("WSL GPU node does not match its kernel misc registration".into());
+    }
+    let lib_dir = fs::canonicalize(rooted(&wsl.lib_dir))
+        .map_err(|e| format!("WSL driver library directory is unavailable: {e}"))?;
+    let libcuda = fs::canonicalize(lib_dir.join(&wsl.libcuda))
+        .map_err(|e| format!("WSL libcuda is unavailable: {e}"))?;
+    if !libcuda.starts_with(&lib_dir) {
+        return Err("WSL libcuda resolves outside the driver library directory".into());
+    }
+    let mut stream =
+        fs::File::open(&libcuda).map_err(|e| format!("WSL libcuda is unreadable: {e}"))?;
+    let mut magic = [0u8; 4];
+    if !stream.metadata().map_err(|e| e.to_string())?.is_file()
+        || stream.read_exact(&mut magic).is_err()
+        || &magic != b"\x7fELF"
+    {
+        return Err("WSL libcuda is not an ELF shared object".into());
+    }
+    dxg_access(&wsl.node, metadata.mode(), metadata.gid())
+}
+
+#[cfg(not(unix))]
+fn wsl_dxg_device(_root: &Path, wsl: &HeavyWsl) -> Result<(String, Option<u32>), String> {
+    Err(format!(
+        "WSL CUDA admission reads the {} node's Linux metadata, which needs a Unix host",
+        wsl.node.display()
+    ))
+}
+
+/// The host paths a CDI edit list names: deviceNodes (hostPath, else path) or mounts.
+fn cdi_host_paths<'a>(edits: &[Option<&'a Json>], list: &str) -> Vec<&'a str> {
+    edits
+        .iter()
+        .flatten()
+        .filter_map(|edit| edit.get(list).and_then(Json::as_array))
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .get("hostPath")
+                .or_else(|| entry.get("path"))
+                .and_then(Json::as_str)
+        })
+        .collect()
+}
+
+/// The one spec in cdi_dir, named in [gpu.cdi.nvidia].specs, that serves `selection`
+/// with the verified node and mounts the driver store. Podman resolves the same spec
+/// when it injects the unit's AddDevice.
+fn wsl_cdi_spec(
+    root: &Path,
+    data: &Value,
+    wsl: &HeavyWsl,
+    selection: &str,
+) -> Result<PathBuf, String> {
+    let (kind, name) = selection
+        .split_once('=')
+        .ok_or("invalid configured NVIDIA CDI selection")?;
+    if kind.is_empty()
+        || !kind
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c))
+        || name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+    {
+        return Err("invalid configured NVIDIA CDI selection".into());
+    }
+    let specs = data
+        .get("gpu")
+        .and_then(|g| g.get("cdi"))
+        .and_then(|c| c.get("nvidia"))
+        .and_then(|c| c.get("specs"))
+        .and_then(Value::as_array)
+        .ok_or("gpu.cdi.nvidia.specs must be a list of spec file names")?;
+    let dir = root.join(wsl.cdi_dir.strip_prefix("/").map_err(|e| e.to_string())?);
+    let mut served = Vec::new();
+    for spec in specs {
+        let file = spec
+            .as_str()
+            .filter(|f| {
+                !f.is_empty()
+                    && !f.starts_with('.')
+                    && f.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            })
+            .ok_or("gpu.cdi.nvidia.specs must name plain spec files")?;
+        let path = dir.join(file);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {}
+            Ok(_) => return Err(format!("refusing non-regular CDI spec {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "CDI spec {} is unreadable: {error}",
+                    path.display()
+                ))
+            }
+        }
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("CDI spec {} is unreadable: {e}", path.display()))?;
+        let document: Json = serde_yaml::from_str(&text)
+            .map_err(|e| format!("CDI spec {} does not parse: {e}", path.display()))?;
+        if document.get("kind").and_then(Json::as_str) != Some(kind) {
+            continue;
+        }
+        let devices: Vec<Json> = document
+            .get("devices")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|device| device.get("name").and_then(Json::as_str) == Some(name))
+            .cloned()
+            .collect();
+        match devices.len() {
+            0 => {}
+            1 => served.push((path, document, devices[0].clone())),
+            _ => {
+                return Err(format!(
+                    "CDI spec {} declares {selection} more than once",
+                    path.display()
+                ))
+            }
+        }
+    }
+    let (path, document, device) = match served.len() {
+        1 => served.remove(0),
+        0 => {
+            return Err(format!(
+                "no CDI spec in {} serves {selection}; mios-cdi-detect writes the WSL spec there (systemctl restart mios-cdi-detect)",
+                wsl.cdi_dir.display()
+            ))
+        }
+        _ => {
+            return Err(format!(
+                "several CDI specs in {} declare {selection}; podman refuses conflicting definitions",
+                wsl.cdi_dir.display()
+            ))
+        }
+    };
+    if document
+        .get("cdiVersion")
+        .and_then(Json::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(format!("CDI spec {} has no cdiVersion", path.display()));
+    }
+    let edits = [device.get("containerEdits"), document.get("containerEdits")];
+    let node = wsl.node.to_string_lossy().into_owned();
+    if !cdi_host_paths(&edits, "deviceNodes").contains(&node.as_str()) {
+        return Err(format!(
+            "CDI spec {} serves {selection} without {node}; it is not a WSL GPU spec",
+            path.display()
+        ));
+    }
+    let store = cdi_host_paths(&edits, "mounts").into_iter().any(|mount| {
+        let mount = Path::new(mount);
+        mount.starts_with(&wsl.lib_dir)
+            && !mount
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+    });
+    if !store {
+        return Err(format!(
+            "CDI spec {} does not mount the WSL driver store {}",
+            path.display(),
+            wsl.lib_dir.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// Read-only admission for the canonical heavy llama.cpp engines. CUDA reuses the
+/// kernel-bound CUDA validator; Vulkan reuses the light lane's render-node validator.
+/// On a WSL guest ([llamacpp.heavy_wsl].device_node exists) the PCI/UUID proof is
+/// replaced, never supplemented, by the dxg node, driver store and CDI spec proof.
+/// "auto" is admitted as the engine of the GPU kind it detects ([llamacpp.heavy_auto]).
+/// Neither writes or activates the light lane.
 pub fn heavy_backend_plan(root: &Path, data: &Value) -> Result<Json, String> {
-    if data
+    let configured = data
         .get("ai")
         .and_then(|v| v.get("heavy_engine"))
         .and_then(Value::as_str)
-        != Some("llamacpp")
-    {
-        return Err("heavy-backend requires ai.heavy_engine=llamacpp".into());
-    }
+        .unwrap_or("");
+    let (resolved, kind) = crate::light_tiers::resolve_heavy_engine(root, data)?.ok_or_else(|| {
+        format!("heavy-backend requires a llama.cpp heavy engine and a GPU it serves on (ai.heavy_engine is {configured:?})")
+    })?;
+    let engine = resolved.as_str();
     let llama = data.get("llamacpp").ok_or("missing [llamacpp]")?;
     for key in [
         "heavy_threads",
@@ -1742,11 +2116,12 @@ pub fn heavy_backend_plan(root: &Path, data: &Value) -> Result<Json, String> {
         );
     }
     let cache = light_string(llama, "heavy_cache_type")?;
-    if !matches!(
-        cache,
-        "f16" | "q8_0" | "q4_0" | "q4_1" | "q5_0" | "q5_1" | "iq4_nl"
-    ) {
-        return Err("heavy_cache_type must name a supported symmetric K/V type".into());
+    let floor = crate::light_tiers::Floor::from_ssot(data)?;
+    if !floor.chat_kv.iter().any(|kv| kv == cache) {
+        return Err(format!(
+            "heavy_cache_type {cache:?} is below the tool-safe KV floor {:?} ([llamacpp.tool_safe].chat_kv)",
+            floor.chat_kv
+        ));
     }
     let alias = data
         .get("nodes")
@@ -1794,6 +2169,79 @@ pub fn heavy_backend_plan(root: &Path, data: &Value) -> Result<Json, String> {
             return Err(format!("heavy cache/slot directory {} is missing; apply the declared tmpfiles configuration", directory.display()));
         }
     }
+    // --n-gpu-layers and the --fit margin (MiB, a positive 32-bit integer like the
+    // server's own int arguments); the WSL transport takes its own layer setting below.
+    let layers = gpu_layers_value(llama, "heavy_gpu_layers", "llamacpp")?;
+    let fit_target = light_batch_size(llama, "heavy_fit_target_mib")?;
+    if kind == crate::light_tiers::GpuKind::Vulkan {
+        // Fail closed: no eligible render node means no heavy lane; the CPU lanes keep serving.
+        let vk = llama
+            .get("heavy_vulkan")
+            .ok_or("missing [llamacpp.heavy_vulkan]")?;
+        let drivers = heavy_vulkan_drivers(vk)?;
+        let dri = root.join("dev/dri");
+        let sys = root.join("sys/class/drm");
+        let host = Host {
+            dri: &dri,
+            sys: &sys,
+        };
+        let gpu = heavy_vulkan_gpu(root, data, &host)?.ok_or(
+            "no render node on an eligible Vulkan driver ([llamacpp.heavy_vulkan].drivers): the heavy lane does not start",
+        )?;
+        let device = light_render_device(&gpu, &host, &drivers)?;
+        let node = device
+            .path
+            .strip_prefix(root)
+            .map_err(|_| "render node escapes the selected root")?;
+        let image_key = light_string(vk, "image_key")?;
+        let image = data
+            .get("image")
+            .and_then(|i| i.get("sidecars"))
+            .and_then(|s| s.get(image_key))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("image.sidecars.{image_key} is missing"))?;
+        return Ok(
+            json!({"engine":engine,"unit":"mios-llm-heavy.service","backend":"vulkan",
+            "device":"Vulkan0","gpu_layers":layers,"fit_target_mib":fit_target,"image":image,"pci":gpu.pci,"driver":gpu.driver,
+            "render_node":format!("/{}", node.display()),"device_gid":device.gid,"model":alias,
+            "weights":weights,"slots":slots,"context":llama["heavy_context"],
+            "threads":llama["heavy_threads"],"changed":false}),
+        );
+    }
+    // CUDA on a WSL guest: no PCI GPU and no /proc/driver/nvidia, so the dxg node, the
+    // driver store and the WSL CDI spec are the proof. The node's presence picks this
+    // path; a forged node fails the proof instead of falling back to PCI.
+    let wsl = heavy_wsl(data)?;
+    if heavy_wsl_present(root, &wsl) {
+        let selection = data
+            .get("gpu")
+            .and_then(|g| g.get("cdi"))
+            .and_then(|c| c.get("nvidia"))
+            .and_then(|c| c.get("device"))
+            .and_then(Value::as_str)
+            .ok_or("gpu.cdi.nvidia.device is missing")?;
+        if selection.split_once('=').map(|(_, name)| name) != Some(wsl.selector.as_str()) {
+            return Err(format!(
+                "on WSL gpu.cdi.nvidia.device must select {:?}, the one device a WSL CDI spec serves (it is {selection:?})",
+                wsl.selector
+            ));
+        }
+        let (node, gid) = wsl_dxg_device(root, &wsl)?;
+        let spec = wsl_cdi_spec(root, data, &wsl, selection)?;
+        let image = data
+            .get("image")
+            .and_then(|i| i.get("sidecars"))
+            .and_then(|s| s.get("llm_heavy_llamacpp"))
+            .and_then(Value::as_str)
+            .ok_or("image.sidecars.llm_heavy_llamacpp is missing")?;
+        return Ok(
+            json!({"engine":engine,"unit":"mios-llm-heavy.service","backend":"cuda","transport":"dxg",
+            "device":"CUDA0","gpu_layers":wsl.gpu_layers,"fit_target_mib":fit_target,"image":image,"resource":Json::Null,"pci":Json::Null,
+            "cdi_device":selection,"cdi_spec":spec,"device_node":node,"device_gid":gid,"model":alias,
+            "weights":weights,"slots":slots,"context":llama["heavy_context"],
+            "threads":llama["heavy_threads"],"changed":false}),
+        );
+    }
     let mut projected = data.clone();
     for (target, source) in [
         ("light_threads", "heavy_threads"),
@@ -1824,10 +2272,196 @@ pub fn heavy_backend_plan(root: &Path, data: &Value) -> Result<Json, String> {
     }
     Ok(
         json!({"engine":"llamacpp","unit":"mios-llm-heavy.service","backend":"cuda",
-        "device":"CUDA0","gpu_layers":"all","image":cfg.image,"resource":resource,"pci":pci,
+        "device":"CUDA0","gpu_layers":layers,"fit_target_mib":fit_target,"image":cfg.image,"resource":resource,"pci":pci,
         "cdi_device":cdi,"device_gid":gid,"model":alias,"weights":weights,"slots":slots,
         "context":llama["heavy_context"],"threads":llama["heavy_threads"],"changed":false}),
     )
+}
+
+/// `mios-gen model-tier --lane heavy --ensure-cdi`, before every start of the CUDA heavy
+/// engine: when no [gpu.cdi.nvidia].specs file is in [llamacpp.heavy_wsl].cdi_dir (a
+/// spec lost after boot), run their producer ([gpu.cdi.nvidia].producer) once. A present
+/// spec costs one lookup per name and no re-run; a host whose heavy engine is not CUDA is
+/// left alone. It proves nothing: the admission after it still fails closed on a bad spec.
+pub fn ensure_heavy_cdi(
+    root: &Path,
+    data: &Value,
+    run: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> Result<Json, String> {
+    match crate::light_tiers::resolve_heavy_engine(root, data)? {
+        Some((_, crate::light_tiers::GpuKind::Cuda)) => {}
+        _ => {
+            return Ok(
+                json!({"action":"none","reason":"the heavy engine is not CUDA on this host"}),
+            )
+        }
+    }
+    let wsl = heavy_wsl(data)?;
+    let nvidia = data
+        .get("gpu")
+        .and_then(|g| g.get("cdi"))
+        .and_then(|c| c.get("nvidia"))
+        .ok_or("missing [gpu.cdi.nvidia]")?;
+    let dir = root.join(wsl.cdi_dir.strip_prefix("/").map_err(|e| e.to_string())?);
+    let present = || -> Result<Option<PathBuf>, String> {
+        for spec in nvidia
+            .get("specs")
+            .and_then(Value::as_array)
+            .ok_or("gpu.cdi.nvidia.specs must be a list of spec file names")?
+        {
+            let file = spec
+                .as_str()
+                .filter(|f| {
+                    !f.is_empty()
+                        && !f.starts_with('.')
+                        && f.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                })
+                .ok_or("gpu.cdi.nvidia.specs must name plain spec files")?;
+            if fs::symlink_metadata(dir.join(file)).is_ok() {
+                return Ok(Some(dir.join(file)));
+            }
+        }
+        Ok(None)
+    };
+    if let Some(spec) = present()? {
+        return Ok(json!({"action":"none","spec":spec}));
+    }
+    let producer = light_string(nvidia, "producer")?;
+    let path = Path::new(producer);
+    if !path.is_absolute()
+        || !producer
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("gpu.cdi.nvidia.producer must be one absolute program path".into());
+    }
+    let rooted = root.join(path.strip_prefix("/").map_err(|e| e.to_string())?);
+    if !rooted.is_file() {
+        return Err(format!("CDI producer {producer} is missing"));
+    }
+    run(&rooted)?;
+    Ok(json!({"action":"regenerated","producer":producer,"spec":present()?}))
+}
+
+/// The first line of the heavy image drop-in: who owns it (an existing drop-in without it is
+/// never overwritten).
+const HEAVY_DROPIN_HEADER: &str = "# AI-hint: Native heavy engine image projection: the llama.cpp image of the GPU this host's heavy engine resolves to (mios-gen model-tier --image-dropin); never edit.";
+
+/// The heavy engine's Quadlet drop-in for this host: Image= of the GPU kind the engine resolves
+/// to (CUDA: image.sidecars.llm_heavy_llamacpp, Vulkan: [llamacpp.heavy_vulkan].image_key). The
+/// unit is bootc-bound, so its own Image= stays the concrete CUDA reference and a Vulkan host
+/// gets its image here. None: no llama.cpp heavy engine with a GPU on this host.
+pub fn heavy_image_dropin(root: &Path, data: &Value) -> Result<Option<LightBackendPlan>, String> {
+    let Some((engine, kind)) = crate::light_tiers::resolve_heavy_engine(root, data)? else {
+        return Ok(None);
+    };
+    let llama = data.get("llamacpp").ok_or("missing [llamacpp]")?;
+    let key = match kind {
+        crate::light_tiers::GpuKind::Cuda => "llm_heavy_llamacpp".to_string(),
+        crate::light_tiers::GpuKind::Vulkan => light_string(
+            llama
+                .get("heavy_vulkan")
+                .ok_or("missing [llamacpp.heavy_vulkan]")?,
+            "image_key",
+        )?
+        .to_string(),
+    };
+    let image = data
+        .get("image")
+        .and_then(|i| i.get("sidecars"))
+        .and_then(|s| s.get(&key))
+        .and_then(Value::as_str)
+        .filter(|i| {
+            !i.is_empty()
+                && i.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"/._-:@".contains(&c))
+        })
+        .ok_or_else(|| format!("image.sidecars.{key} is not a single OCI image reference"))?;
+    let policy = llama
+        .get("tier_policy")
+        .ok_or("missing [llamacpp.tier_policy]")?;
+    let dropin = PathBuf::from(light_string(policy, "heavy_dropin")?);
+    if dropin.parent()
+        != Some(Path::new(
+            "/etc/containers/systemd/mios-llm-heavy.container.d",
+        ))
+        || !dropin.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("30-")
+                && name.ends_with(".conf")
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+    {
+        return Err(
+            "llamacpp.tier_policy.heavy_dropin must be a 30-*.conf in the heavy container's /etc dropin directory"
+                .into(),
+        );
+    }
+    Ok(Some(LightBackendPlan {
+        backend: engine,
+        image: image.to_string(),
+        profile: None,
+        resource: None,
+        pci: None,
+        output: root.join(dropin.strip_prefix("/").map_err(|e| e.to_string())?),
+        contents: format!("{HEAVY_DROPIN_HEADER}\n[Container]\nImage={image}\n"),
+    }))
+}
+
+/// `mios-gen model-tier --lane heavy --image-dropin [--apply [--reload]]`, mios-heavy-engine.service:
+/// write the heavy image drop-in and reload systemd only when it changed, so the heavy start
+/// that follows runs the right image. A host without a GPU for the engine is left alone.
+pub fn run_heavy_image_dropin(root: &Path, apply: bool, reload: bool) -> Result<Json, String> {
+    if reload && (!apply || root != Path::new("/")) {
+        return Err("--reload requires --apply on the live root".into());
+    }
+    let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    let Some(plan) = heavy_image_dropin(root, &data)? else {
+        return Ok(
+            json!({"action":"none","reason":"no llama.cpp heavy engine with a GPU on this host"}),
+        );
+    };
+    let changed = if reload {
+        apply_light_with_reload(root, &plan, &mut || {
+            let status = std::process::Command::new("systemctl")
+                .arg("daemon-reload")
+                .status()
+                .map_err(|e| format!("cannot reload systemd: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("systemd daemon-reload failed: {status}"))
+            }
+        })?
+    } else {
+        apply && apply_light_backend(root, &plan)?
+    };
+    Ok(plan.to_json(changed))
+}
+
+/// [`ensure_heavy_cdi`] on the live root, running the producer as this (root) unit step.
+pub fn run_ensure_heavy_cdi(root: &Path) -> Result<Json, String> {
+    let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    let live = root == Path::new("/");
+    ensure_heavy_cdi(root, &data, &mut |producer| {
+        if !live {
+            return Err(format!("{} runs only on the live root", producer.display()));
+        }
+        let status = std::process::Command::new(producer)
+            .status()
+            .map_err(|e| format!("cannot run {}: {e}", producer.display()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{} failed: {status}", producer.display()))
+        }
+    })
 }
 
 pub fn report_heavy_backend(root: &Path) -> Result<Json, String> {
@@ -2363,8 +2997,14 @@ mod tests {
         data["llamacpp"]["heavy_gpu_resource"] = Value::String("accelerator".into());
         data["gpu"]["cdi"]["nvidia"]["device"] =
             Value::String("nvidia.com/gpu=GPU-11111111-2222-3333-4444-555555555555".into());
+        seed_heavy_payload(root.path(), &data);
+        (root, data)
+    }
+
+    /// The heavy GGUF and its declared cache/slot directories under a fixture root.
+    fn seed_heavy_payload(root: &Path, data: &Value) {
         let llama = &data["llamacpp"];
-        let models = root.path().join(
+        let models = root.join(
             llama["models_dir"]
                 .as_str()
                 .unwrap()
@@ -2376,7 +3016,7 @@ mod tests {
             b"GGUF\x03\0\0\0fixture",
         )
         .unwrap();
-        let slots = root.path().join(
+        let slots = root.join(
             llama["heavy_slot_dir"]
                 .as_str()
                 .unwrap()
@@ -2384,6 +3024,53 @@ mod tests {
         );
         fs::create_dir_all(slots.join("cache")).unwrap();
         fs::create_dir_all(slots.join("slots")).unwrap();
+    }
+
+    /// The spec mios-cdi-detect writes on a WSL host without nvidia-ctk (MiOS-DEV's
+    /// /run/cdi/wsl2-nvidia.yaml), read from the producer so the two cannot drift apart.
+    fn detect_wsl_spec() -> String {
+        let detect = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/libexec/mios/mios-cdi-detect"),
+        )
+        .unwrap();
+        let body = detect.split("<<'WSLCDI'\n").nth(1).unwrap();
+        format!("{}\n", body.split("\nWSLCDI\n").next().unwrap())
+    }
+
+    /// A WSL guest as MiOS-DEV has it: /dev/dxg (a harmless /dev/null inode standing in for
+    /// the 10:258 misc node), its misc registration, an ELF libcuda in the driver store and
+    /// the WSL CDI spec in /run/cdi -- and no PCI, DRM or /proc/driver/nvidia.
+    fn heavy_wsl_fixture() -> (tempfile::TempDir, Value) {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let rdev = fs::metadata("/dev/null").unwrap().rdev();
+        let (major, minor) = (rustix::fs::major(rdev), rustix::fs::minor(rdev));
+        fs::create_dir_all(r.join("dev")).unwrap();
+        symlink("/dev/null", r.join("dev/dxg")).unwrap();
+        fs::create_dir_all(r.join("proc")).unwrap();
+        fs::write(
+            r.join("proc/devices"),
+            format!("Character devices:\n{major} misc\n\nBlock devices:\n8 sd\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(r.join("sys/class/misc/dxg")).unwrap();
+        fs::write(
+            r.join("sys/class/misc/dxg/dev"),
+            format!("{major}:{minor}\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(r.join("usr/lib/wsl/lib")).unwrap();
+        fs::write(
+            r.join("usr/lib/wsl/lib/libcuda.so.1"),
+            b"\x7fELF\x02\x01\x01fixture",
+        )
+        .unwrap();
+        fs::create_dir_all(r.join("run/cdi")).unwrap();
+        fs::write(r.join("run/cdi/wsl2-nvidia.yaml"), detect_wsl_spec()).unwrap();
+        let mut data = ssot();
+        data["ai"]["heavy_engine"] = Value::String("auto".into());
+        seed_heavy_payload(r, &data);
         (root, data)
     }
 
@@ -2448,6 +3135,573 @@ mod tests {
         assert!(heavy_backend_plan(root.path(), &data)
             .unwrap_err()
             .contains("driver"));
+    }
+
+    #[test]
+    fn heavy_vulkan_picks_the_amd_render_node_and_never_the_nvidia_one() {
+        let d = fixture();
+        let (dri, sys) = fixture_host(d.path());
+        let host = Host {
+            dri: &dri,
+            sys: &sys,
+        };
+        let data = ssot();
+        let gpu = heavy_vulkan_gpu(d.path(), &data, &host).unwrap().unwrap();
+        assert_eq!(gpu.pci, "0000:7a:00.0");
+        assert_eq!(gpu.driver, "amdgpu");
+        assert!(gpu.render.as_ref().unwrap().ends_with("renderD128"));
+        let mut other = data.clone();
+        other["llamacpp"]["heavy_vulkan"]["drivers"] =
+            Value::Array(vec![Value::String("i915".into())]);
+        assert!(heavy_vulkan_gpu(d.path(), &other, &host).unwrap().is_none());
+    }
+
+    #[test]
+    fn heavy_vulkan_fails_closed_without_an_eligible_render_node() {
+        let (root, mut data) = heavy_cuda_fixture();
+        data["ai"]["heavy_engine"] = Value::String("llamacpp-vulkan".into());
+        let err = heavy_backend_plan(root.path(), &data).unwrap_err();
+        assert!(err.contains("does not start"), "{err}");
+    }
+
+    #[test]
+    fn heavy_admission_refuses_a_kv_cache_below_the_tool_safe_floor() {
+        let (root, mut data) = heavy_cuda_fixture();
+        data["llamacpp"]["heavy_cache_type"] = Value::String("q4_0".into());
+        let err = heavy_backend_plan(root.path(), &data).unwrap_err();
+        assert!(err.contains("tool-safe"), "{err}");
+    }
+
+    /// [ai].heavy_engine = "auto" on each host shape: no GPU, WSL dxg without and with the
+    /// Windows NVIDIA CUDA library, an AMD render node, a bare-metal NVIDIA driver too, a pin.
+    #[test]
+    fn auto_detects_cuda_vulkan_or_no_heavy_lane_and_a_pin_still_wins() {
+        use crate::light_tiers::GpuKind;
+        fn auto_on(root: &Path, data: &Value, dri: &Path, sys: &Path) -> Option<(String, GpuKind)> {
+            crate::light_tiers::resolve_heavy_engine_on(root, data, &Host { dri, sys }).unwrap()
+        }
+        fn want(engine: &str, kind: GpuKind) -> Option<(String, GpuKind)> {
+            Some((engine.to_string(), kind))
+        }
+        let mut data = ssot();
+        data["ai"]["heavy_engine"] = Value::String("auto".into());
+
+        // No GPU at all: no heavy lane (the unit's ExecCondition skips it).
+        let bare = tempfile::tempdir().unwrap();
+        let (dri, sys) = (
+            bare.path().join("dev/dri"),
+            bare.path().join("sys/class/drm"),
+        );
+        assert_eq!(auto_on(bare.path(), &data, &dri, &sys), None);
+        // WSL's dxg alone is any vendor's GPU (an AMD or Intel Windows host): still no CUDA.
+        fs::create_dir_all(bare.path().join("dev")).unwrap();
+        fs::write(bare.path().join("dev/dxg"), "").unwrap();
+        assert_eq!(auto_on(bare.path(), &data, &dri, &sys), None);
+        // WSL with the Windows NVIDIA driver's CUDA library: CUDA (the X570's MiOS-DEV).
+        fs::create_dir_all(bare.path().join("usr/lib/wsl/lib")).unwrap();
+        fs::write(bare.path().join("usr/lib/wsl/lib/libcuda.so.1"), "").unwrap();
+        assert_eq!(
+            auto_on(bare.path(), &data, &dri, &sys),
+            want("llamacpp", GpuKind::Cuda)
+        );
+
+        // An amdgpu render node and no NVIDIA driver (the PS5, the B550): Vulkan.
+        let d = fixture();
+        let (dri, sys) = fixture_host(d.path());
+        assert_eq!(
+            auto_on(d.path(), &data, &dri, &sys),
+            want("llamacpp-vulkan", GpuKind::Vulkan)
+        );
+        // The bare-metal NVIDIA driver loaded as well: CUDA, first in [llamacpp.heavy_auto].prefer.
+        fs::create_dir_all(d.path().join("dev")).unwrap();
+        fs::write(d.path().join("dev/nvidiactl"), "").unwrap();
+        assert_eq!(
+            auto_on(d.path(), &data, &dri, &sys),
+            want("llamacpp", GpuKind::Cuda)
+        );
+        let mut vulkan_first = data.clone();
+        vulkan_first["llamacpp"]["heavy_auto"]["prefer"] = Value::Array(vec![
+            Value::String("vulkan".into()),
+            Value::String("cuda".into()),
+        ]);
+        assert_eq!(
+            auto_on(d.path(), &vulkan_first, &dri, &sys),
+            want("llamacpp-vulkan", GpuKind::Vulkan)
+        );
+        // A host pin wins over detection; a vLLM/SGLang pin is not a llama.cpp lane.
+        let mut pinned = data.clone();
+        pinned["ai"]["heavy_engine"] = Value::String("llamacpp-vulkan".into());
+        assert_eq!(
+            auto_on(d.path(), &pinned, &dri, &sys),
+            want("llamacpp-vulkan", GpuKind::Vulkan)
+        );
+        pinned["ai"]["heavy_engine"] = Value::String("vllm".into());
+        assert_eq!(auto_on(d.path(), &pinned, &dri, &sys), None);
+        // A prefer entry that is not a GPU kind is an SSOT error, not a silent skip.
+        let mut bad = data.clone();
+        bad["llamacpp"]["heavy_auto"]["prefer"] = Value::Array(vec![Value::String("rocm".into())]);
+        assert!(crate::light_tiers::resolve_heavy_engine_on(
+            d.path(),
+            &bad,
+            &Host {
+                dri: &dri,
+                sys: &sys
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn heavy_wsl_admits_a_verified_dxg_host_without_pci() {
+        let (root, data) = heavy_wsl_fixture();
+        let r = root.path();
+        assert!(!r.join("sys/bus/pci").exists() && !r.join("proc/driver/nvidia").exists());
+        assert_eq!(
+            data["gpu"]["cdi"]["nvidia"]["device"].as_str(),
+            Some("nvidia.com/gpu=all")
+        );
+        let prior = data.clone();
+        for engine in ["auto", "llamacpp"] {
+            let mut d = data.clone();
+            d["ai"]["heavy_engine"] = Value::String(engine.into());
+            let result = heavy_backend_plan(r, &d).unwrap();
+            assert_eq!(result["engine"], "llamacpp", "{engine}");
+            assert_eq!(result["backend"], "cuda");
+            assert_eq!(result["transport"], "dxg");
+            assert_eq!(result["device"], "CUDA0");
+            assert_eq!(result["device_node"], "/dev/dxg");
+            // The WSL GPU also drives the Windows desktop: auto layers, --fit's margin free.
+            assert_eq!(result["gpu_layers"], "auto");
+            assert_eq!(result["fit_target_mib"], 1024);
+            assert_eq!(result["cdi_device"], "nvidia.com/gpu=all");
+            assert!(result["cdi_spec"]
+                .as_str()
+                .unwrap()
+                .ends_with("run/cdi/wsl2-nvidia.yaml"));
+            // /dev/null, like MiOS-DEV's dxg, is world read/write: no group to add.
+            assert!(result["device_gid"].is_null());
+            assert!(result["pci"].is_null() && result["resource"].is_null());
+            assert_eq!(
+                result["image"],
+                data["image"]["sidecars"]["llm_heavy_llamacpp"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+        assert_eq!(data, prior);
+        assert!(!r.join("etc").exists());
+        // The spec nvidia-ctk writes in WSL mode (node on the device, driver-store files
+        // mounted globally, JSON) serves the same device.
+        let ctk = json!({"cdiVersion":"0.5.0","kind":"nvidia.com/gpu",
+            "devices":[{"name":"all","containerEdits":{"deviceNodes":[{"path":"/dev/dxg"}]}}],
+            "containerEdits":{"mounts":[
+                {"hostPath":"/usr/lib/wsl/drivers/nv_dispi.inf_amd64_fixture/libcuda.so.1.1",
+                 "containerPath":"/usr/lib/wsl/drivers/nv_dispi.inf_amd64_fixture/libcuda.so.1.1",
+                 "options":["ro","nosuid","nodev","bind"]}]}});
+        fs::remove_file(r.join("run/cdi/wsl2-nvidia.yaml")).unwrap();
+        fs::write(r.join("run/cdi/nvidia-wsl.yaml"), ctk.to_string()).unwrap();
+        let result = heavy_backend_plan(r, &data).unwrap();
+        assert!(result["cdi_spec"]
+            .as_str()
+            .unwrap()
+            .ends_with("run/cdi/nvidia-wsl.yaml"));
+    }
+
+    #[test]
+    fn heavy_wsl_rejects_forged_node_driver_store_and_cdi_proofs() {
+        for fault in 0..17 {
+            let (root, data) = heavy_wsl_fixture();
+            heavy_backend_plan(root.path(), &data).unwrap();
+            let r = root.path();
+            let lib = r.join("usr/lib/wsl/lib/libcuda.so.1");
+            let spec = r.join("run/cdi/wsl2-nvidia.yaml");
+            let edit = |from: &str, to: &str| {
+                let text = fs::read_to_string(&spec).unwrap();
+                assert!(text.contains(from), "{from}");
+                fs::write(&spec, text.replace(from, to)).unwrap();
+            };
+            match fault {
+                // A forged node: a regular file, or one that is not the kernel's misc dxg.
+                0 => {
+                    fs::remove_file(r.join("dev/dxg")).unwrap();
+                    fs::write(r.join("dev/dxg"), "not a character node").unwrap();
+                }
+                1 => fs::write(r.join("proc/devices"), "Character devices:\n999 misc\n").unwrap(),
+                2 => fs::write(r.join("proc/devices"), "Character devices:\n1 mem\n").unwrap(),
+                3 => fs::write(r.join("sys/class/misc/dxg/dev"), "10:999\n").unwrap(),
+                4 => fs::remove_dir_all(r.join("sys/class/misc/dxg")).unwrap(),
+                // A missing or non-ELF libcuda, or one outside the driver store.
+                5 => fs::remove_file(&lib).unwrap(),
+                6 => fs::write(&lib, "#!/bin/sh\n").unwrap(),
+                7 => {
+                    fs::write(r.join("libcuda.so.1"), b"\x7fELF\x02\x01\x01outside").unwrap();
+                    fs::remove_file(&lib).unwrap();
+                    symlink(r.join("libcuda.so.1"), &lib).unwrap();
+                }
+                // A missing CDI spec (the post-boot loss seen on MiOS-DEV).
+                8 => fs::remove_file(&spec).unwrap(),
+                // A non-WSL spec: bare-metal nodes and libraries, no dxg.
+                9 => fs::write(
+                    &spec,
+                    "cdiVersion: \"0.6.0\"\nkind: nvidia.com/gpu\ndevices:\n  - name: all\n    containerEdits:\n      deviceNodes:\n        - path: /dev/nvidia0\n        - path: /dev/nvidiactl\n      mounts:\n        - hostPath: /usr/lib64/libcuda.so.1\n          containerPath: /usr/lib64/libcuda.so.1\n",
+                )
+                .unwrap(),
+                // dxg but no driver store mount, or a store mount that escapes it.
+                10 => edit("hostPath: /usr/lib/wsl", "hostPath: /opt/wsl"),
+                11 => edit("hostPath: /usr/lib/wsl", "hostPath: /usr/lib/wsl/../../etc"),
+                // A symlinked, duplicated, unparseable or other-vendor spec.
+                12 => {
+                    fs::rename(&spec, r.join("wsl2-nvidia.yaml")).unwrap();
+                    symlink(r.join("wsl2-nvidia.yaml"), &spec).unwrap();
+                }
+                13 => fs::copy(&spec, r.join("run/cdi/nvidia-wsl.yaml")).map(drop).unwrap(),
+                14 => fs::write(&spec, "cdiVersion: [unterminated\n").unwrap(),
+                15 => edit("kind: nvidia.com/gpu", "kind: amd.com/gpu"),
+                // The spec serves another device name, not the configured selector.
+                _ => edit("name: all", "name: \"0\""),
+            }
+            assert!(
+                heavy_backend_plan(root.path(), &data).is_err(),
+                "accepted WSL heavy proof fault {fault}"
+            );
+        }
+    }
+
+    #[test]
+    fn heavy_wsl_accepts_only_its_selector_and_only_listed_specs() {
+        let (root, data) = heavy_wsl_fixture();
+        for selection in [
+            "nvidia.com/gpu=0",
+            "nvidia.com/gpu=GPU-11111111-2222-3333-4444-555555555555",
+            "amd.com/gpu=all",
+            "nvidia.com/gpu",
+            "nvidia.com/gpu=all --privileged",
+            "=all",
+            "",
+        ] {
+            let mut invalid = data.clone();
+            invalid["gpu"]["cdi"]["nvidia"]["device"] = Value::String(selection.into());
+            assert!(
+                heavy_backend_plan(root.path(), &invalid).is_err(),
+                "accepted {selection:?}"
+            );
+        }
+        let mut unlisted = data.clone();
+        unlisted["gpu"]["cdi"]["nvidia"]["specs"] =
+            Value::Array(vec![Value::String("nvidia.yaml".into())]);
+        assert!(heavy_backend_plan(root.path(), &unlisted).is_err());
+        let mut escaping = data.clone();
+        escaping["gpu"]["cdi"]["nvidia"]["specs"] =
+            Value::Array(vec![Value::String("../cdi/wsl2-nvidia.yaml".into())]);
+        assert!(heavy_backend_plan(root.path(), &escaping).is_err());
+        for (key, value) in [
+            ("device_node", "/tmp/dxg"),
+            ("device_node", "/dev/../etc/dxg"),
+            ("lib_dir", "/"),
+            ("lib_dir", "usr/lib/wsl"),
+            ("libcuda", "../lib/libcuda.so.1"),
+            ("libcuda", "/usr/lib/wsl/lib/libcuda.so.1"),
+            ("cdi_dir", "run/cdi"),
+            ("selector", "all --privileged"),
+        ] {
+            let mut invalid = data.clone();
+            invalid["llamacpp"]["heavy_wsl"][key] = Value::String(value.into());
+            assert!(
+                heavy_backend_plan(root.path(), &invalid).is_err(),
+                "accepted heavy_wsl.{key}={value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_metal_heavy_cuda_admission_is_unchanged_by_the_wsl_transport() {
+        // No dxg node: the exact-UUID PCI proof, which still refuses the WSL selector.
+        let (root, data) = heavy_cuda_fixture();
+        let result = heavy_backend_plan(root.path(), &data).unwrap();
+        assert_eq!(result["pci"], "0000:09:00.0");
+        assert!(result.get("transport").is_none());
+        assert_eq!(result["gpu_layers"], "all");
+        assert_eq!(result["fit_target_mib"], 1024);
+        assert_eq!(
+            result["cdi_device"],
+            "nvidia.com/gpu=GPU-11111111-2222-3333-4444-555555555555"
+        );
+        let mut all = data.clone();
+        all["gpu"]["cdi"]["nvidia"]["device"] = Value::String("nvidia.com/gpu=all".into());
+        assert!(heavy_backend_plan(root.path(), &all).is_err());
+        // A forged dxg on bare metal takes the WSL proof and fails it; it never falls back.
+        fs::write(root.path().join("dev/dxg"), "forged").unwrap();
+        assert!(heavy_backend_plan(root.path(), &data).is_err());
+    }
+
+    #[test]
+    fn heavy_gpu_layers_and_fit_target_are_validated_on_every_transport() {
+        let (pci_root, pci) = heavy_cuda_fixture();
+        let (wsl_root, wsl) = heavy_wsl_fixture();
+        for layers in [
+            "0",
+            "-1",
+            "+4",
+            "",
+            "auto --device none",
+            "all\nAddDevice=/dev/kfd",
+        ] {
+            let mut invalid = pci.clone();
+            invalid["llamacpp"]["heavy_gpu_layers"] = Value::String(layers.into());
+            assert!(
+                heavy_backend_plan(pci_root.path(), &invalid).is_err(),
+                "accepted heavy_gpu_layers={layers:?}"
+            );
+            let mut invalid = wsl.clone();
+            invalid["llamacpp"]["heavy_wsl"]["gpu_layers"] = Value::String(layers.into());
+            assert!(
+                heavy_backend_plan(wsl_root.path(), &invalid).is_err(),
+                "accepted heavy_wsl.gpu_layers={layers:?}"
+            );
+        }
+        let mut integer = pci.clone();
+        integer["llamacpp"]["heavy_gpu_layers"] = Value::Integer(33);
+        assert!(heavy_backend_plan(pci_root.path(), &integer).is_err());
+        for layers in ["auto", "all", "33"] {
+            let mut valid = pci.clone();
+            valid["llamacpp"]["heavy_gpu_layers"] = Value::String(layers.into());
+            assert_eq!(
+                heavy_backend_plan(pci_root.path(), &valid).unwrap()["gpu_layers"],
+                layers
+            );
+            let mut valid = wsl.clone();
+            valid["llamacpp"]["heavy_wsl"]["gpu_layers"] = Value::String(layers.into());
+            assert_eq!(
+                heavy_backend_plan(wsl_root.path(), &valid).unwrap()["gpu_layers"],
+                layers
+            );
+        }
+        for target in [
+            Value::Integer(0),
+            Value::Integer(-1),
+            Value::Integer(i64::from(i32::MAX) + 1),
+            Value::String("1024".into()),
+        ] {
+            let mut invalid = wsl.clone();
+            invalid["llamacpp"]["heavy_fit_target_mib"] = target.clone();
+            assert!(
+                heavy_backend_plan(wsl_root.path(), &invalid).is_err(),
+                "accepted heavy_fit_target_mib={target:?}"
+            );
+        }
+        let mut margin = wsl.clone();
+        margin["llamacpp"]["heavy_fit_target_mib"] = Value::Integer(1536);
+        assert_eq!(
+            heavy_backend_plan(wsl_root.path(), &margin).unwrap()["fit_target_mib"],
+            1536
+        );
+    }
+
+    /// The verified WSL host plus the CDI producer program the unit's first step may run.
+    fn heavy_wsl_producer_fixture() -> (tempfile::TempDir, Value, PathBuf) {
+        let (root, data) = heavy_wsl_fixture();
+        let producer = root.path().join(
+            data["gpu"]["cdi"]["nvidia"]["producer"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches('/'),
+        );
+        fs::create_dir_all(producer.parent().unwrap()).unwrap();
+        fs::write(&producer, "#!/bin/sh\n").unwrap();
+        (root, data, producer)
+    }
+
+    #[test]
+    fn ensure_cdi_reruns_the_producer_only_when_no_listed_spec_is_present() {
+        let (root, data, producer) = heavy_wsl_producer_fixture();
+        let r = root.path();
+        let spec = r.join("run/cdi/wsl2-nvidia.yaml");
+        let mut runs: Vec<PathBuf> = Vec::new();
+        // A present spec costs no re-run.
+        let report = ensure_heavy_cdi(r, &data, &mut |p| {
+            runs.push(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(report["action"], "none");
+        assert!(runs.is_empty());
+        // A spec lost after boot: the producer runs once and writes it back, and the
+        // admission that follows passes again.
+        let text = fs::read_to_string(&spec).unwrap();
+        fs::remove_file(&spec).unwrap();
+        assert!(heavy_backend_plan(r, &data).is_err());
+        let report = ensure_heavy_cdi(r, &data, &mut |p| {
+            runs.push(p.to_path_buf());
+            fs::write(&spec, &text).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(report["action"], "regenerated");
+        assert_eq!(runs, vec![producer.clone()]);
+        assert!(report["spec"]
+            .as_str()
+            .unwrap()
+            .ends_with("run/cdi/wsl2-nvidia.yaml"));
+        heavy_backend_plan(r, &data).unwrap();
+        // The producer writes nothing usable: reported, and the admission still fails closed.
+        fs::remove_file(&spec).unwrap();
+        let report = ensure_heavy_cdi(r, &data, &mut |_| Ok(())).unwrap();
+        assert_eq!(report["action"], "regenerated");
+        assert!(report["spec"].is_null());
+        assert!(heavy_backend_plan(r, &data).is_err());
+        // A failing producer is an error (the unit's step ignores it; the admission decides).
+        assert!(ensure_heavy_cdi(r, &data, &mut |_| Err("exit 1".into())).is_err());
+        // A present but non-WSL spec is not re-run, and the admission refuses it.
+        fs::write(
+            &spec,
+            "cdiVersion: \"0.6.0\"\nkind: nvidia.com/gpu\ndevices:\n  - name: all\n    containerEdits:\n      deviceNodes:\n        - path: /dev/nvidia0\n",
+        )
+        .unwrap();
+        let mut reran = false;
+        let report = ensure_heavy_cdi(r, &data, &mut |_| {
+            reran = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(report["action"], "none");
+        assert!(!reran);
+        assert!(heavy_backend_plan(r, &data).is_err());
+    }
+
+    #[test]
+    fn ensure_cdi_leaves_non_cuda_hosts_alone_and_refuses_a_bad_producer() {
+        // No GPU, or only an AMD render node: the heavy engine is not CUDA, nothing runs.
+        let bare = tempfile::tempdir().unwrap();
+        let mut auto = ssot();
+        auto["ai"]["heavy_engine"] = Value::String("auto".into());
+        let d = rooted_fixture();
+        assert_eq!(
+            crate::light_tiers::resolve_heavy_engine(d.path(), &auto)
+                .unwrap()
+                .map(|(engine, _)| engine),
+            Some("llamacpp-vulkan".to_string())
+        );
+        for root in [bare.path(), d.path()] {
+            let report = ensure_heavy_cdi(root, &auto, &mut |_| {
+                panic!("ran the CDI producer on a host whose heavy engine is not CUDA")
+            })
+            .unwrap();
+            assert_eq!(report["action"], "none");
+        }
+        // A missing or malformed producer is refused before anything runs.
+        let (root, data, producer) = heavy_wsl_producer_fixture();
+        fs::remove_file(root.path().join("run/cdi/wsl2-nvidia.yaml")).unwrap();
+        let mut ran = false;
+        for value in [
+            "usr/libexec/mios/mios-cdi-detect",
+            "/usr/libexec/../bin/sh",
+            "/tmp/x; id",
+        ] {
+            let mut bad = data.clone();
+            bad["gpu"]["cdi"]["nvidia"]["producer"] = Value::String(value.into());
+            assert!(
+                ensure_heavy_cdi(root.path(), &bad, &mut |_| {
+                    ran = true;
+                    Ok(())
+                })
+                .is_err(),
+                "accepted producer {value:?}"
+            );
+        }
+        fs::remove_file(&producer).unwrap();
+        assert!(ensure_heavy_cdi(root.path(), &data, &mut |_| {
+            ran = true;
+            Ok(())
+        })
+        .is_err());
+        assert!(!ran);
+    }
+
+    /// [`fixture`] laid out at the root's own /dev/dri and /sys/class/drm, where the heavy
+    /// engine's detection looks on a live host.
+    fn rooted_fixture() -> tempfile::TempDir {
+        let d = fixture();
+        fs::create_dir_all(d.path().join("dev")).unwrap();
+        symlink(d.path().join("dri"), d.path().join("dev/dri")).unwrap();
+        fs::create_dir_all(d.path().join("sys/class")).unwrap();
+        symlink(d.path().join("sys"), d.path().join("sys/class/drm")).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_heavy_image_dropin_carries_the_detected_gpus_image() {
+        let mut data = ssot();
+        data["ai"]["heavy_engine"] = Value::String("auto".into());
+        let sidecar = |key: &str| data["image"]["sidecars"][key].as_str().unwrap().to_string();
+        // An amdgpu render node: the Vulkan image.
+        let d = rooted_fixture();
+        let plan = heavy_image_dropin(d.path(), &data).unwrap().unwrap();
+        let vulkan = sidecar(
+            data["llamacpp"]["heavy_vulkan"]["image_key"]
+                .as_str()
+                .unwrap(),
+        );
+        assert_eq!(plan.image, vulkan);
+        assert_eq!(plan.backend, "llamacpp-vulkan");
+        assert!(plan.contents.starts_with(HEAVY_DROPIN_HEADER));
+        assert!(plan
+            .contents
+            .ends_with(&format!("\n[Container]\nImage={vulkan}\n")));
+        assert!(plan.output.ends_with(
+            "etc/containers/systemd/mios-llm-heavy.container.d/30-mios-heavy-engine.conf"
+        ));
+        // Written once, then a no-op; a foreign drop-in at the path is never overwritten.
+        assert!(apply_light_backend(d.path(), &plan).unwrap());
+        assert!(!apply_light_backend(d.path(), &plan).unwrap());
+        fs::write(&plan.output, "[Container]\nImage=evil\n").unwrap();
+        assert!(apply_light_backend(d.path(), &plan).is_err());
+        // The bare-metal NVIDIA driver as well: the CUDA image, which the bound unit also names.
+        fs::create_dir_all(d.path().join("dev")).unwrap();
+        fs::write(d.path().join("dev/nvidiactl"), "").unwrap();
+        let plan = heavy_image_dropin(d.path(), &data).unwrap().unwrap();
+        assert_eq!(plan.image, sidecar("llm_heavy_llamacpp"));
+        // No GPU, or a vLLM pin: nothing to project.
+        let bare = tempfile::tempdir().unwrap();
+        assert!(heavy_image_dropin(bare.path(), &data).unwrap().is_none());
+        let mut vllm = data.clone();
+        vllm["ai"]["heavy_engine"] = Value::String("vllm".into());
+        assert!(heavy_image_dropin(d.path(), &vllm).unwrap().is_none());
+        // The drop-in path is the heavy container's own 30-*.conf, nothing else.
+        for path in [
+            "/etc/containers/systemd/mios-llm-light.container.d/30-x.conf",
+            "/etc/containers/systemd/mios-llm-heavy.container.d/10-x.conf",
+            "/etc/containers/systemd/mios-llm-heavy.container.d/30-x y.conf",
+        ] {
+            let mut bad = data.clone();
+            bad["llamacpp"]["tier_policy"]["heavy_dropin"] = Value::String(path.into());
+            assert!(heavy_image_dropin(d.path(), &bad).is_err(), "{path}");
+        }
+        assert!(run_heavy_image_dropin(d.path(), false, true).is_err());
+    }
+
+    #[test]
+    fn wsl_dxg_access_grants_a_group_only_when_needed_and_never_root() {
+        let node = Path::new("/dev/dxg");
+        assert_eq!(dxg_access(node, 0o20666, 0).unwrap().1, None);
+        assert_eq!(dxg_access(node, 0o20660, 44).unwrap().1, Some(44));
+        assert!(dxg_access(node, 0o20660, 0).is_err());
+        assert!(dxg_access(node, 0o20600, 44).is_err());
+    }
+
+    #[test]
+    fn auto_admits_the_detected_cuda_gpu_and_refuses_a_host_without_one() {
+        let (root, mut data) = heavy_cuda_fixture();
+        data["ai"]["heavy_engine"] = Value::String("auto".into());
+        let err = heavy_backend_plan(root.path(), &data).unwrap_err();
+        assert!(err.contains("a GPU it serves on"), "{err}");
+        fs::write(root.path().join("dev/nvidiactl"), "").unwrap();
+        let result = heavy_backend_plan(root.path(), &data).unwrap();
+        assert_eq!(result["engine"], "llamacpp");
+        assert_eq!(result["backend"], "cuda");
+        assert_eq!(result["device"], "CUDA0");
+        assert_eq!(
+            result["cdi_device"],
+            "nvidia.com/gpu=GPU-11111111-2222-3333-4444-555555555555"
+        );
     }
 
     fn cuda_fixture_plan(root: &Path, data: &Value) -> Result<LightBackendPlan, String> {
