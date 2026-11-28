@@ -790,28 +790,27 @@ disable = false
 [units."mios-account-sync.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-account-sync in daemon mode to keep local Linux accounts synchronized with PostgreSQL accounts and aliases.\n# AI-related: /usr/libexec/mios/mios-account-sync, mios-pgvector.service"
 Description = "'MiOS' live PostgreSQL-to-OS user account sync daemon"
-Documentation = "file:///usr/libexec/mios/mios-account-sync"
-After = "mios-pgvector.service"
-Requires = "mios-pgvector.service"
-StartLimitIntervalSec = "300"
-StartLimitBurst = "5"
+Documentation = 'file:///usr/libexec/mios/mios-account-sync'
+After = 'mios-pgvector.service'
+Requires = 'mios-pgvector.service'
+StartLimitIntervalSec = '300'
+StartLimitBurst = '5'
 
 [units."mios-account-sync.service".Service]
-Type = "simple"
-EnvironmentFile = "-/etc/mios/install.env"
-comment = "# Ensure postgres container is ready before launching the daemon"
+comment = '# Ensure postgres container is ready before launching the daemon'
+Type = 'simple'
+EnvironmentFile = '-/etc/mios/install.env'
 ExecStartPre = "/usr/libexec/mios/mios-pg-query -c 'SELECT 1'"
-ExecStart = "/usr/libexec/mios/mios-account-sync --daemon"
-Restart = "always"
-RestartSec = "10s"
-
-NoNewPrivileges = "yes"
-ProtectSystem = "full"
-ProtectHome = "read-only"
-PrivateTmp = "yes"
+ExecStart = '/usr/libexec/mios/mios-account-sync --daemon'
+Restart = 'always'
+RestartSec = '10s'
+NoNewPrivileges = 'yes'
+ProtectSystem = 'full'
+ProtectHome = 'read-only'
+PrivateTmp = 'yes'
 
 [units."mios-account-sync.service".Install]
-WantedBy = "multi-user.target"
+WantedBy = 'multi-user.target'
 
 
 [units."mios-node.service".Unit]
@@ -23861,13 +23860,13 @@ comment_1 = "# SSOT env: MIOS_PGVECTOR_USER / MIOS_PGVECTOR_DB / MIOS_PORTS_PGVE
 EnvironmentFile = '-/etc/mios/userenv.sh'
 comment_2 = '# Inline-default the knobs so the unit is correct even with no env file present.'
 Environment = ['MIOS_PGVECTOR_BACKUP_ENABLE=true', 'MIOS_PGVECTOR_BACKUP_DIR=/var/lib/mios/backups', 'MIOS_PGVECTOR_BACKUP_KEEP=7', 'MIOS_PGVECTOR_USER=mios', 'MIOS_PGVECTOR_DB=mios']
-comment_3 = "# SSOT [ports].pgvector: the pgvector container's postgres listens on 8432\n# (Exec=postgres -c port=${MIOS_PORTS_PGVECTOR}), NOT the standard 5432. The old\n# 5432 here was a stale postgres-default assumption that never matched."
+comment_3 = "# SSOT [ports].pgvector: the pgvector container's postgres listens on that\n# port (Exec=postgres -c port=...), NOT the standard 5432. The value renders from\n# [ports].pgvector, and the shell fallback below expands from it."
 "Environment#2" = 'MIOS_PORTS_PGVECTOR=8600'
 comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME\n# proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the\n# pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach\n# it (silent degrade). podman needs its runtime writable, so ProtectSystem=strict /\n# ReadWritePaths are dropped; keep the light hardening below."
 ProtectHome = 'true'
 PrivateTmp = 'true'
 comment_5 = "# Logical dump over loopback-trust, gzip'd + timestamped, then prune to the\n# newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0\n# (degrade-open): gate-off, missing client, or a dump error logs and succeeds."
-ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  PORT=\"$$MIOS_PORTS_PGVECTOR\"; [ -z \"$$PORT\" ] && PORT=\"8432\"; \\\n  USR=\"$$MIOS_PGVECTOR_USER\"; [ -z \"$$USR\" ] && USR=\"mios\"; \\\n  DB=\"$$MIOS_PGVECTOR_DB\"; [ -z \"$$DB\" ] && DB=\"mios\"; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  podman exec mios-pgvector pg_dump -h 127.0.0.1 -p \"$$PORT\" -U \"$$USR\" --no-password \"$$DB\" > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
+ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  PORT=\"$$MIOS_PORTS_PGVECTOR\"; [ -z \"$$PORT\" ] && PORT=\"${MIOS_PORTS_PGVECTOR}\"; \\\n  USR=\"$$MIOS_PGVECTOR_USER\"; [ -z \"$$USR\" ] && USR=\"mios\"; \\\n  DB=\"$$MIOS_PGVECTOR_DB\"; [ -z \"$$DB\" ] && DB=\"mios\"; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  podman exec mios-pgvector pg_dump -h 127.0.0.1 -p \"$$PORT\" -U \"$$USR\" --no-password \"$$DB\" > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
 
 [units."mios-pgvector-backup.service".Install]
 WantedBy = 'multi-user.target'
@@ -24280,7 +24279,7 @@ Type = 'oneshot'
 comment_1 = "# Probe the live environment (launchable apps + stack services + loaded models +\n# host HW) and UPSERT the shared `sys_env:current` row so EVERY agent reads a\n# current snapshot from the DB -- the env analogue of mios-podman-ps (dashboard)\n# and the daemon's directory_entry cache. Read-only probe; the only write is the\n# pgvector cache row. operator 2026-05-23: \"probe systems/environment live +\n# store/update a mios-sys-env database\".\n# systemd does NOT expand bash ${VAR:-default} in Environment= -- it passes the\n# LITERAL \"${VAR:-default}\" text, which mios-pg-query then int()s ->\n# ValueError -> \"pgvector upsert failed\" on every run. Source install.env instead\n# so MIOS_PORTS_PGVECTOR holds the real port; mios-pg-query reads it directly\n# (its own fallback is MIOS_PG_PORT or MIOS_PORTS_PGVECTOR or 5432)."
 EnvironmentFile = '-/etc/mios/install.env'
 comment_2 = "# R6: real readiness gate -- block ExecStart until pgvector actually answers so a\n# cold DB no longer produces a permanent 'failed' unit. NO `|| true`: this must\n# FAIL (and drive the bounded Restart below) until PG is up. ${MIOS_PORTS_PGVECTOR}\n# expands from the EnvironmentFile above; /usr/bin/pg_isready ships with the\n# postgresql client (absolute path -- PATH is not guaranteed in the unit context)."
-ExecStartPre = '/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p 8432 -U mios -d mios'
+ExecStartPre = '/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p ${MIOS_PORTS_PGVECTOR} -U mios -d mios'
 ExecStart = '/usr/libexec/mios/mios-sys-env refresh'
 comment_3 = "# R6: on-failure (the only Restart= allowed with Type=oneshot) waits out a cold\n# pgvector; StartLimit* in [Unit] caps the retries."
 Restart = 'on-failure'
@@ -24463,7 +24462,7 @@ Requires = 'mios-pgvector.service'
 [units."mios-userdb-render.service".Service]
 Type = 'oneshot'
 EnvironmentFile = '-/etc/mios/install.env'
-ExecStartPre = '-/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p 8432 -U mios -d mios'
+ExecStartPre = '-/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p ${MIOS_PORTS_PGVECTOR} -U mios -d mios'
 ExecStart = '/usr/libexec/mios/mios-userdb-render'
 RemainAfterExit = 'yes'
 
