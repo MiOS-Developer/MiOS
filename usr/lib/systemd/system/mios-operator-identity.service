@@ -3,7 +3,7 @@
 [Unit]
 Description=MiOS protected host identity projection for operator services
 After=local-fs.target
-Before=llama-rpc-server.service mios-finetune-serve.service mios-ttyd-bash.service mios-ttyd-powershell.service
+Before=llama-rpc-server.service mios-finetune-serve.service mios-open-terminal.service mios-ttyd-bash.service mios-ttyd-powershell.service
 
 [Service]
 Type=oneshot

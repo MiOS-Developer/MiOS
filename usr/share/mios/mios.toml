@@ -134,7 +134,6 @@ strict_no_write = [
   "mios-boot-display-report.service",
   "mios-cockpit-link.service",
   "mios-embed-backfill.service",
-  "mios-firewall-ports.service",
   "mios-node.service",
   "mios-policy-arbiter.service",
   "mios-ras-check.service",
@@ -25761,7 +25760,7 @@ RestartSec = '1'
 comment = "# AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.\n# AI-related: usr/share/mios/mios.toml [identity] and the operator units' Service.User, tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md"
 Description = "MiOS protected host identity projection for operator services"
 After = "local-fs.target"
-Before = "llama-rpc-server.service mios-finetune-serve.service mios-ttyd-bash.service mios-ttyd-powershell.service"
+Before = "llama-rpc-server.service mios-finetune-serve.service mios-open-terminal.service mios-ttyd-bash.service mios-ttyd-powershell.service"
 
 [units."mios-operator-identity.service".Service]
 Type = "oneshot"
@@ -25796,6 +25795,8 @@ environment = ["MIOS_SESSION_BARE=1", "MIOS_TMUX_HELPER=1"]
 [units."mios-open-terminal.service".Unit]
 Description = "MiOS Open Terminal (operator shell)"
 After = "network.target"
+comment_1 = "# User= is the operator account; its identity projection must exist first."
+Requires = "mios-operator-identity.service"
 ConditionPathExists = "/etc/mios/open-terminal/api.key"
 ConditionPathIsExecutable = ["/usr/lib/mios/open-terminal/.venv/bin/open-terminal", "/usr/libexec/mios/mios-open-terminal-shell"]
 StartLimitIntervalSec = 300

@@ -1,6 +1,8 @@
 [Unit]
 Description=MiOS Open Terminal (operator shell)
 After=network.target
+# User= is the operator account; its identity projection must exist first.
+Requires=mios-operator-identity.service
 ConditionPathExists=/etc/mios/open-terminal/api.key
 ConditionPathIsExecutable=/usr/lib/mios/open-terminal/.venv/bin/open-terminal
 ConditionPathIsExecutable=/usr/libexec/mios/mios-open-terminal-shell
