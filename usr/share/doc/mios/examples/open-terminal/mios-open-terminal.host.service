@@ -1,4 +1,4 @@
-# AI-hint: Example rendered host unit for the optional Open Terminal backend, for review beside 58-open-terminal.host.toml.
+# AI-hint: Example tracked host unit for the optional Open Terminal backend, for review beside 58-open-terminal.host.toml; the bake renders its ${MIOS_*} placeholders.
 # AI-related: usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml
 [Unit]
 After=network.target
@@ -43,7 +43,7 @@ Environment=OPEN_TERMINAL_ANTIGRAVITY_COMMAND=/usr/bin/false
 Environment=OPEN_TERMINAL_COPILOT_COMMAND=/usr/bin/false
 Environment=OPEN_TERMINAL_GOOSE_COMMAND=/usr/bin/false
 Environment=OPEN_TERMINAL_QWEN_COMMAND=/usr/bin/false
-ExecStart=/usr/lib/mios/open-terminal/.venv/bin/open-terminal run --isolated --host 127.0.0.1 --port 8330 --cors-allowed-origins http://127.0.0.1:8200,http://localhost:8200
+ExecStart=/usr/lib/mios/open-terminal/.venv/bin/open-terminal run --isolated --host ${MIOS_NETWORK_LOOPBACK:-required} --port ${MIOS_PORTS_OPEN_TERMINAL:-required} --cors-allowed-origins http://127.0.0.1:${MIOS_PORTS_OPEN_WEBUI:-required},http://localhost:${MIOS_PORTS_OPEN_WEBUI:-required}
 KillMode=control-group
 LoadCredential=api-key:/etc/mios/open-terminal/api.key
 MemoryAccounting=yes

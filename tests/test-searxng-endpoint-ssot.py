@@ -829,8 +829,18 @@ def launch_arm(env: dict[str, str]) -> subprocess.CompletedProcess:
 
 
 def apps_row(env: dict[str, str]) -> subprocess.CompletedProcess:
-    block = _snippet(os.path.join(_LIBEXEC, "mios-apps"), "# [urls].searxng from install.env", "fi",
-                     exact_end=True)
+    """mios-apps' searxng row, run as written: [urls] first, then the [ports] derivation, then the
+    named refusal. The block's own fixed paths are pointed at this stack (no live install.env,
+    and the tree's mios_toml), so the host it runs on cannot answer for the SSOT under test."""
+    path = os.path.join(_LIBEXEC, "mios-apps")
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    first = next(i for i, ln in enumerate(lines) if "# [urls].searxng from install.env" in ln)
+    refusal = next(i for i in range(first, len(lines)) if "searxng omitted" in lines[i])
+    last = next(i for i in range(refusal, len(lines)) if lines[i].strip() == "fi")
+    block = "\n".join(lines[first:last + 1])
+    block = block.replace("/etc/mios/install.env", os.path.join(env.get("HOME", "/nonexistent"), "absent-install.env"))
+    block = block.replace('sys.path.insert(0,"/usr/lib/mios")', "sys.path.insert(0," + repr(_LIB).replace("'", '"') + ")")
     script = ("set -euo pipefail\nemit() { printf 'EMIT %s|%s|%s\\n' \"$1\" \"$2\" \"$4\"; }\n"
               f"{block}\n")
     return run(["bash", "-c", script], env)
@@ -1175,14 +1185,23 @@ class TestDefaultConsumers(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(f"Environment=SEARXNG_URL=http://127.0.0.1:{self.P}",
                          got["hermes-worker.service"])
-        self.assertEqual(f'"{self.P}" \\', got["mios-firewall-ports.service"].strip())
+        # The firewall no longer carries a baked port list: it opens each [firewall].open_ports
+        # key from install.env at runtime, so nothing SearXNG-specific is left to bake.
+        self.assertEqual("", got["mios-firewall-ports.service"].strip())
+        self.assertIn("searxng", _vendor()["firewall"]["open_ports"])
 
     def test_unit_ssot_mirrors_have_no_fallback(self):
         units = _vendor()["units"]
-        hermes = units["hermes-worker.service"]["Service"]["Environment"]
-        self.assertIn("SEARXNG_URL=http://localhost:${MIOS_PORTS_SEARXNG}", hermes)
+        service = units["hermes-worker.service"]["Service"]
+        # A directive repeated after another key is declared as `Environment#<n>`.
+        hermes = [entry for key, value in service.items() if key.split("#")[0] == "Environment"
+                  for entry in (value if isinstance(value, list) else [value])]
+        self.assertIn("SEARXNG_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}", hermes)
+        self.assertFalse([entry for entry in hermes if "MIOS_PORTS_SEARXNG:-" in entry], hermes)
         fw = units["mios-firewall-ports.service"]["Service"]["ExecStart"]
-        self.assertIn('"${MIOS_PORTS_SEARXNG}"', fw)
+        # The port reaches firewalld by its [ports] key, resolved from install.env at runtime.
+        self.assertIn("MIOS_FIREWALL_OPEN_PORTS", fw)
+        self.assertIn('var="MIOS_PORTS_$${key^^}"', fw)
         self.assertNotIn("MIOS_PORTS_SEARXNG:-", fw)
 
     def test_gateway_agent(self):
@@ -1545,7 +1564,8 @@ class TestLayeredOverrides(Base):
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual(f"Environment=SEARXNG_URL=http://127.0.0.1:{want}",
                                  got["hermes-worker.service"], binary)
-                self.assertEqual(f'"{want}" \\', got["mios-firewall-ports.service"].strip(), binary)
+                # The firewall resolves its ports at runtime (test_the_firewall_matrix_* below).
+                self.assertEqual("", got["mios-firewall-ports.service"].strip(), binary)
 
     def test_the_firewall_matrix_follows_the_resolved_port(self):
         cases = (
