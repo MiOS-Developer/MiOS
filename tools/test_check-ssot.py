@@ -627,6 +627,27 @@ class tpb_TestRustLookups(unittest.TestCase):
         # integration test name no MIOS_PORT_ variable and are not consumers.
         self.assertEqual(found, {"consumer"})
 
+class tpb_TestPythonLookups(unittest.TestCase):
+    # The shape mios-tailscale-sync reads [ports].agent_share with.
+    CHAIN = '    "port": (base.get("ports") or {}).get("agent_share"),\n'
+
+    def test_a_chained_lookup_in_a_program_counts(self):
+        self.assertEqual(tpb_mod.pb_python_port_lookups(self.CHAIN), {"agent_share"})
+        self.assertEqual(tpb_mod.pb_python_port_lookups('d.get("ports", {}).get("redis")'), {"redis"})
+        self.assertEqual(tpb_mod.pb_python_port_lookups('d["ports"]["guacd"]'), {"guacd"})
+
+    def test_another_table_or_a_comment_binds_nothing(self):
+        # NEGATIVE: the key name alone, or a commented-out read, is not a consumer.
+        self.assertEqual(tpb_mod.pb_python_port_lookups(self.CHAIN.replace('"ports"', '"paths"')), set())
+        self.assertEqual(tpb_mod.pb_python_port_lookups("# " + self.CHAIN), set())
+
+    def test_only_shipped_programs_count(self):
+        self.assertTrue(tpb_mod.pb_is_python_program("usr/libexec/mios/x.py", ""))
+        self.assertTrue(tpb_mod.pb_is_python_program("usr/libexec/mios/mios-x", "#!/usr/bin/env python3\n"))
+        for rel in ("usr/libexec/mios/test_x.py", "tests/x.py", "tools/native/c/tests/x.py"):
+            self.assertFalse(tpb_mod.pb_is_python_program(rel, ""), rel)
+        self.assertFalse(tpb_mod.pb_is_python_program("usr/libexec/mios/mios-x", "#!/usr/bin/bash\n"))
+
 class tpb_TestSkipSurfaces(unittest.TestCase):
     def test_ssot_and_docs_cannot_prove_a_binding(self):
         # A port mentioned only where ports are DESCRIBED is still unbound.

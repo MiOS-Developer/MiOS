@@ -692,9 +692,30 @@ def pb_rust_port_lookups(body: str) -> set:
         found |= {k.group(1) for k in lookup.finditer(body, m.end())}
     return found
 
+# The Python form of the same direct read, in a program (not a test): a [ports] lookup
+# chained in one expression -- `(base.get("ports") or {}).get("key")`,
+# `x.get("ports", {}).get("key")` or `x["ports"]["key"]`. mios-tailscale-sync reads
+# [ports].agent_share this way. Comment lines bind nothing.
+pb__PY_CHAIN = re.compile(
+    r"""\.get\(\s*["']ports["']\s*(?:,\s*\{\}\s*)?\)(?:\s*or\s*\{\}\s*\))?\s*\.get\(\s*["']([a-z0-9_]+)["']"""
+    r"""|\[\s*["']ports["']\s*\]\s*\[\s*["']([a-z0-9_]+)["']\s*\]""")
+
+def pb_is_python_program(rel: str, body: str) -> bool:
+    """A shipped Python program: *.py or a python shebang, and not a test."""
+    base = os.path.basename(rel)
+    if base.startswith("test_") or base.startswith("test-") or rel.startswith("tests/") or "/tests/" in "/" + rel:
+        return False
+    return rel.endswith(".py") or (body.startswith("#!") and "python" in body.split("\n", 1)[0])
+
+def pb_python_port_lookups(body: str) -> set:
+    """[ports] keys a Python program reads by name in one chained expression."""
+    code = "\n".join(l for l in body.split("\n") if not l.lstrip().startswith("#"))
+    return {m.group(1) or m.group(2) for m in pb__PY_CHAIN.finditer(code)}
+
 def pb_referenced_ports(root: str, keys: set) -> set:
     """Port keys whose MIOS_PORT_<KEY> appears in a file that could bind or dial
-    it, or that a Rust consumer reads from the [ports] table directly."""
+    it, or that a Rust consumer or a Python program reads from the [ports] table
+    directly."""
     wanted = {k.upper(): k for k in keys}
     pattern = re.compile(r"\bMIOS_(?:PORTS?)_([A-Z0-9_]+)\b")
     found = set()
@@ -711,6 +732,8 @@ def pb_referenced_ports(root: str, keys: set) -> set:
                 found.add(key)
         if rel.endswith(".rs") and "/tests/" not in "/" + rel:
             found |= pb_rust_port_lookups(body) & keys
+        elif pb_is_python_program(rel, body):
+            found |= pb_python_port_lookups(body) & keys
     return found
 
 def pb_classify(data: dict, referenced: set) -> list:

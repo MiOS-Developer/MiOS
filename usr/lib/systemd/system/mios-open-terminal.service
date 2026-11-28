@@ -16,6 +16,7 @@ UMask=0077
 LoadCredential=api-key:/etc/mios/open-terminal/api.key
 StateDirectory=mios/open-terminal
 StateDirectoryMode=0700
+Environment=MIOS_PORTS_OPEN_TERMINAL=8330
 Environment=SHELL=/usr/libexec/mios/mios-open-terminal-shell
 Environment=MIOS_SESSION_BARE=1
 Environment=PATH=/usr/libexec/mios:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin
@@ -50,7 +51,7 @@ Environment=OPEN_TERMINAL_ANTIGRAVITY_COMMAND=/usr/bin/false
 Environment=OPEN_TERMINAL_COPILOT_COMMAND=/usr/bin/false
 Environment=OPEN_TERMINAL_GOOSE_COMMAND=/usr/bin/false
 Environment=OPEN_TERMINAL_QWEN_COMMAND=/usr/bin/false
-ExecStart=/usr/lib/mios/open-terminal/.venv/bin/open-terminal run --isolated --host 127.0.0.1 --port 8330 --cors-allowed-origins http://127.0.0.1:8200,http://localhost:8200
+ExecStart=/usr/lib/mios/open-terminal/.venv/bin/open-terminal run --isolated --host 127.0.0.1 --port ${MIOS_PORTS_OPEN_TERMINAL} --cors-allowed-origins http://127.0.0.1:8200,http://localhost:8200
 Restart=no
 TimeoutStopSec=10
 KillMode=control-group
