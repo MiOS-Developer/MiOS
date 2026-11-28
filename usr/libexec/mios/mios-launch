@@ -790,10 +790,10 @@ case "$NAME" in
 esac
 
 if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 2>&1; then
-    for _wt in "$NAME"; do
-        [ -z "$_wt" ] && continue
-        echo "Mios-launch: Windows precedence -> mios-windows launch '$_wt'" >&2
-        if _windows_output="$(mios-windows launch "$_wt" "$@")"; then
+    # Only the resolved name is offered to Windows, never its original spelling first.
+    if [ -n "$NAME" ]; then
+        echo "Mios-launch: Windows precedence -> mios-windows launch '$NAME'" >&2
+        if _windows_output="$(mios-windows launch "$NAME" "$@")"; then
             printf '%s\n' "$_windows_output"
             exit 0
         else
@@ -804,8 +804,7 @@ if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 
                 exit "$_windows_rc"
             fi
         fi
-        [ "$NAME" = "$_ORIG_NAME" ] && break
-    done
+    fi
 fi
 
 if command -v mios-everything >/dev/null 2>&1; then
