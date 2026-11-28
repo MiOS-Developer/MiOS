@@ -100,9 +100,21 @@ class TestCosignPublish(unittest.TestCase):
         content = _REGISTRY_SVC.read_text()
         for section in ("[Unit]", "[Service]", "[Install]"):
             self.assertIn(section, content)
-        self.assertIn("Environment=MIOS_PORTS_REGISTRY=5000", content)
-        self.assertIn("127.0.0.1:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY}", content)
+        # Rendered from [units."mios-registry.service"]: the loopback address is
+        # resolved at render (a missing value must never publish on every
+        # interface); the ports expand at start from install.env. The host port is
+        # [ports].registry; the registry listens on [ports].registry_internal.
+        import tomllib
+        with open(_ROOT / "usr/share/mios/mios.toml", "rb") as fh:
+            ssot = tomllib.load(fh)
+        bind = "%s:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY_INTERNAL}" % ssot["network"]["loopback"]
+        self.assertIn("-p " + bind, content)
+        self.assertIn("REGISTRY_HTTP_ADDR=0.0.0.0:${MIOS_PORTS_REGISTRY_INTERNAL}", content)
+        self.assertIn("EnvironmentFile=-/etc/mios/install.env", content)
+        self.assertNotIn(":-", content.split("ExecStart=", 1)[1].split("\n\n", 1)[0])
+        # The baked core image ([build.bake].core), found by mios-bake-plan in this unit.
         self.assertIn("docker.io/library/registry:3.1.2", content)
+        self.assertIn("docker.io/library/registry:3.1.2", ssot["build"]["bake"]["core"])
 
     def test_real_tool_sign_then_verify_provides_manifest_proof(self):
         self.install_cosign()
