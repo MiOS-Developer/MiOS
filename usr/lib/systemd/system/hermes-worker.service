@@ -4,7 +4,7 @@
 # /usr/lib/systemd/system/hermes-worker.service
 #
 # The MiOS Hermes gateway. It is the DISPATCH target of [agents.hermes].endpoint
-# and does its own heavy-lane inference, so it never relays back to agent-pipe.
+# and does its own inference on the light lane, so it never relays back to agent-pipe.
 #   * API_SERVER_PORT is the LOAD-BEARING bind var; PORT is inert in this Hermes
 #     build (no PORT->API_SERVER_PORT bridge). Both carry the `hermes` port key.
 #   * SEPARATE HERMES_HOME=/var/lib/mios/hermes-worker => its own gateway.pid /
@@ -19,10 +19,15 @@ Documentation=https://github.com/NousResearch/hermes-agent
 # R8: dropped After=mios-ai-firstboot.service -- the worker rides the venv + its own
 # provisioner (hermes-worker-firstboot) + the inference lanes, NOT the boot-time
 # GGUF/vLLM fetch owned by mios-ai-firstboot.
+# The heavy lane is ordering only: Wants= would start mios-llm-heavy even though
+# it is preset-disabled; its own enablement gates it ([ai].heavy_engine picks the engine).
 After=network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service
-Wants=network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service
-# Skip cleanly if the direct install didn't land.
+Wants=network-online.target mios-llm-light.service hermes-worker-firstboot.service
+# Skip cleanly if the direct install didn't land. bin/hermes survives a venv whose
+# packages never landed (an editable install whose source tree is gone), so
+# require hermes_cli itself in site-packages too.
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes
+ConditionPathExistsGlob=/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli
 
 [Service]
 Type=simple
@@ -42,13 +47,12 @@ Environment=FIRECRAWL_API_URL=http://127.0.0.1:8820
 Environment=PORT=8720
 Environment=API_SERVER_PORT=8720
 # Backend hint (the seeded config.yaml base_url wins at runtime; kept in sync).
-# This gateway does its OWN inference on the heavy lane (port key `vllm`).
-Environment=HERMES_BACKEND_BASE_URL=http://127.0.0.1:8520
-# COMPLETION CAP (operator 2026-06-19 P1 fix): mios-heavy max_model_len=65536; with
-# NO cap hermes lets the completion default to the full 65536, so input+completion
-# overflows -> HTTP 400 "token count exceeds maximum context". Cap the per-call
-# output so input has room (8192 leaves ~57k for input; enough for the reasoning
-# model's reasoning_content + answer). HERMES_MAX_TOKENS wins over model.max_tokens.
+# This gateway does its OWN inference on the light lane (port key `llm_light`).
+Environment=HERMES_BACKEND_BASE_URL=http://127.0.0.1:8500/v1
+# COMPLETION CAP: with NO cap hermes lets the completion default to the full
+# context, so input+completion overflows -> HTTP 400 "token count exceeds maximum
+# context". Cap the per-call output so input has room. HERMES_MAX_TOKENS wins over
+# model.max_tokens.
 Environment=HERMES_MAX_TOKENS=8192
 # Dedicated CDP browser for the worker (own port + own profile) so it never
 # stomps the primary :9222 browser. Matches browser.cdp_url in the worker config.

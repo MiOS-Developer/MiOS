@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
-# AI-hint: First-boot seeder for the non-thin Hermes WORKER (:8643). Ensures /var/lib/mios/hermes-worker/config.yaml exists from the vendor template /usr/share/mios/hermes/config-worker.yaml, owned by mios-ai. Copy-if-absent + heal-on-vendor-update; NEVER touches the primary `hermes` config /var/lib/mios/hermes/config.yaml (mios-hermes-firstboot owns/re-thins it every boot).
-# AI-related: /usr/share/mios/hermes/config-worker.yaml, /var/lib/mios/hermes-worker/config.yaml, hermes-worker.service, mios-hermes-firstboot, mios-ai
-# AI-functions: _log
+# AI-hint: First-boot seeder for the Hermes worker: renders /var/lib/mios/hermes-worker/config.yaml from /usr/share/mios/hermes/config-worker.yaml, filling ${MIOS_PORTS_*} from install.env. Never touches the primary /var/lib/mios/hermes/config.yaml.
+# AI-related: /usr/share/mios/hermes/config-worker.yaml, /var/lib/mios/hermes-worker/config.yaml, /etc/mios/install.env, hermes-worker.service, mios-hermes-firstboot, mios-ai
+# AI-functions: _log, _render
 set -euo pipefail
 
 VENDOR_CFG="/usr/share/mios/hermes/config-worker.yaml"
 WORKER_HOME="/var/lib/mios/hermes-worker"
 WORKER_CFG="${WORKER_HOME}/config.yaml"
+ENV_FILE="${MIOS_INSTALL_ENV:-/etc/mios/install.env}"
 
 _log() { logger -t hermes-worker-firstboot "$*" 2>/dev/null || true; echo "[hermes-worker-firstboot] $*" >&2; }
+
+# An unset ${MIOS_PORTS_<KEY>} keeps its placeholder and is logged, never guessed.
+_render() {
+    local out="$1" body key val
+    body="$(cat "$VENDOR_CFG")"
+    for key in $(grep -o '\${MIOS_PORTS_[A-Z0-9_]*}' "$VENDOR_CFG" | tr -d '${}' | sort -u); do
+        val="$(grep "^${key}=" "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '\r\n ')" || val=""
+        if [[ -z "$val" ]]; then
+            _log "WARN: ${key} is not set in ${ENV_FILE}; its placeholder stays in ${out}"
+            continue
+        fi
+        body="${body//\$\{${key}\}/${val}}"
+    done
+    printf '%s\n' "$body" > "$out"
+}
 
 install -d -o mios-ai -g mios-ai -m 0700 "$WORKER_HOME" 2>/dev/null || mkdir -p "$WORKER_HOME"
 
@@ -18,10 +34,10 @@ if [[ ! -r "$VENDOR_CFG" ]]; then
 fi
 
 if [[ ! -f "$WORKER_CFG" ]]; then
-    cp -f "$VENDOR_CFG" "$WORKER_CFG"
-    _log "seeded $WORKER_CFG from $VENDOR_CFG (non-thin worker, model=mios-heavy @ :8520)"
+    _render "$WORKER_CFG"
+    _log "seeded $WORKER_CFG from $VENDOR_CFG (non-thin worker on the light lane)"
 elif [[ "$VENDOR_CFG" -nt "$WORKER_CFG" ]]; then
-    cp -f "$VENDOR_CFG" "$WORKER_CFG"
+    _render "$WORKER_CFG"
     _log "re-seeded $WORKER_CFG -- vendor template is newer (schema heal)"
 else
     _log "$WORKER_CFG already current -- not overwriting"
