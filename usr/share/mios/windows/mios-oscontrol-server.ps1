@@ -382,8 +382,11 @@ function Get-MiosWindowReadback([IntPtr]$Hwnd) {
 
 function Invoke-WindowOp($op, $hwnd, $title, $x, $y, $w, $h, $state, $monitor = -1) {
     $WM_CLOSE = 0x0010
-    $targets = Resolve-TargetWindows $hwnd $title
-    if (-not $targets -or $targets.Count -eq 0) {
+    # @() keeps a single match an array: PowerShell unrolls a one-element return
+    # to the bare window hashtable, whose .Count is its key count, so the final
+    # done-vs-targets check below failed every single-window op that succeeded.
+    $targets = @(Resolve-TargetWindows $hwnd $title)
+    if ($targets.Count -eq 0) {
         return @{ ok = $false; op = $op; count = 0; matched = @();
                   error = "no visible window matches" }
     }
@@ -885,6 +888,68 @@ function Resolve-EditElement($hwnd) {
     return $null
 }
 
+# A UIA SetValue that left the control's text exactly as it was has been
+# silently dropped: Chromium/Electron contenteditable editors expose a writable
+# ValuePattern, accept SetValue, and ignore it. Only that case is retried as
+# keystrokes; a changed-but-wrong value is reported, never typed a second time.
+function Test-MiosSetValueDropped($Before, $After, $Text) {
+    if ("$Text" -eq '') { return $false }
+    if (($null -ne $After) -and "$After".Contains("$Text")) { return $false }
+    return ("$After" -eq "$Before")
+}
+
+# Send literal text as keystrokes to the foreground control. Returns $null on
+# success, or the failed type verdict when input injection is blocked.
+function Send-MiosKeystrokes($Text) {
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+    $escaped = ("$Text" -replace '([+\^%~(){}\[\]])', '{$1}')
+    Start-Sleep -Milliseconds 250
+    try {
+        [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    } catch {
+        $msg = "$($_.Exception.Message)"
+        $detail = if ($msg -match 'Access is denied') {
+            'input injection blocked -- the interactive desktop session is likely DISCONNECTED/locked, or an ELEVATED window holds the foreground (UIPI). Reconnect the session (or run the executor elevated) to enable typing.'
+        } else { $msg }
+        return @{ ok = $false; verified = $false; op = 'type'; method = 'keystroke';
+                  reason = 'input_injection_blocked'; detail = $detail;
+                  error = $msg; chars = "$Text".Length }
+    }
+    Start-Sleep -Milliseconds 400
+    return $null
+}
+
+# The control that already holds keyboard focus inside the target window, when
+# it takes text. Moving focus to the first editable descendant instead would
+# pull the caret out of the field a prior click selected (in a web view the
+# first editable descendant is usually the document root).
+function Get-MiosFocusedEditIn($hwnd) {
+    if (-not $script:UIA_OK) { return $null }
+    try {
+        $win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
+        $fe = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -eq $win -or $null -eq $fe) { return $null }
+        if ($fe.Current.ProcessId -ne $win.Current.ProcessId) { return $null }
+        if ([System.Windows.Automation.Automation]::Compare($fe, $win)) { return $null }
+        $vp = $null
+        if ($fe.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            if (-not $vp.Current.IsReadOnly) { return @{ el = $fe; vp = $vp; type = 'value' } }
+        }
+        $tp = $null
+        if ($fe.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) {
+            return @{ el = $fe; tp = $tp; type = 'text' }
+        }
+    } catch { }
+    return $null
+}
+
+function Read-MiosTargetText($Target) {
+    try {
+        if ($Target.type -eq 'value') { return $Target.vp.Current.Value }
+        return $Target.tp.DocumentRange.GetText(4096)
+    } catch { return $null }
+}
+
 function Invoke-TypeText($text, $hwnd = $null) {
     $t = "$text"
     $titleBefore = Get-FgTitleRaw
@@ -892,24 +957,30 @@ function Invoke-TypeText($text, $hwnd = $null) {
     $method = 'none'
 
     if ($null -ne $hwnd -and $hwnd -ne 0) {
-        $target = Resolve-EditElement $hwnd
-        if ($null -eq $target) {
-            return @{ ok = $false; verified = $false; op = 'type'; method = 'none';
-                      reason = 'no_edit_control_in_target';
-                      detail = "No editable UIA control found in target window (hwnd=$hwnd)";
-                      chars = $t.Length }
-        }
-
         try {
             $h = [IntPtr]$hwnd
             [void][OSCW32]::ShowWindow($h, 9)                 # SW_RESTORE
             [void][OSCW32]::AllowSetForegroundWindow(-1)      # ASFW_ANY
             [void][OSCW32]::SetForegroundWindow($h)
             Start-Sleep -Milliseconds 120
-            $target.el.SetFocus()
-            Start-Sleep -Milliseconds 120
         } catch {}
 
+        $target = Get-MiosFocusedEditIn $hwnd
+        if ($null -eq $target) {
+            $target = Resolve-EditElement $hwnd
+            if ($null -eq $target) {
+                return @{ ok = $false; verified = $false; op = 'type'; method = 'none';
+                          reason = 'no_edit_control_in_target';
+                          detail = "No editable UIA control found in target window (hwnd=$hwnd)";
+                          chars = $t.Length }
+            }
+            try {
+                $target.el.SetFocus()
+                Start-Sleep -Milliseconds 120
+            } catch {}
+        }
+
+        $targetBefore = Read-MiosTargetText $target
         if ($target.type -eq 'value') {
             try {
                 $target.vp.SetValue($t)
@@ -918,36 +989,18 @@ function Invoke-TypeText($text, $hwnd = $null) {
             } catch {
                 $method = 'none'
             }
+            if ($method -eq 'uia_setvalue' -and (Test-MiosSetValueDropped $targetBefore (Read-MiosTargetText $target) $t)) {
+                $method = 'none'
+            }
         }
 
         if ($method -eq 'none') {
-            Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-            $escaped = ($t -replace '([+\^%~(){}\[\]])', '{$1}')
-            Start-Sleep -Milliseconds 250
-            try {
-                [System.Windows.Forms.SendKeys]::SendWait($escaped)
-                $method = 'keystroke'
-            } catch {
-                $msg = "$($_.Exception.Message)"
-                $detail = if ($msg -match 'Access is denied') {
-                    'input injection blocked -- the interactive desktop session is likely DISCONNECTED/locked, or an ELEVATED window holds the foreground (UIPI). Reconnect the session (or run the executor elevated) to enable typing.'
-                } else { $msg }
-                return @{ ok = $false; verified = $false; op = 'type'; method = 'keystroke';
-                          reason = 'input_injection_blocked'; detail = $detail;
-                          error = $msg; chars = $t.Length }
-            }
-            Start-Sleep -Milliseconds 400
+            $blocked = Send-MiosKeystrokes $t
+            if ($null -ne $blocked) { return $blocked }
+            $method = 'keystroke'
         }
 
-        $valAfter = $null
-        try {
-            if ($target.type -eq 'value') {
-                $valAfter = $target.vp.Current.Value
-            } else {
-                $valAfter = $target.tp.DocumentRange.GetText(4096)
-            }
-        } catch {}
-
+        $valAfter = Read-MiosTargetText $target
         $titleAfter = Get-FgTitleRaw
         $verified = $false
         $reason = 'text_not_delivered'
@@ -973,24 +1026,14 @@ function Invoke-TypeText($text, $hwnd = $null) {
             $method = 'uia_setvalue'
             Start-Sleep -Milliseconds 120
         } catch { $method = 'none' }
+        if ($method -eq 'uia_setvalue' -and (Test-MiosSetValueDropped $valBefore (Get-FocusedTextRaw) $t)) {
+            $method = 'none'
+        }
     }
     if ($method -ne 'uia_setvalue') {
-        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-        $escaped = ($t -replace '([+\^%~(){}\[\]])', '{$1}')
-        Start-Sleep -Milliseconds 250
-        try {
-            [System.Windows.Forms.SendKeys]::SendWait($escaped)
-            $method = 'keystroke'
-        } catch {
-            $msg = "$($_.Exception.Message)"
-            $detail = if ($msg -match 'Access is denied') {
-                'input injection blocked -- the interactive desktop session is likely DISCONNECTED/locked, or an ELEVATED window holds the foreground (UIPI). Reconnect the session (or run the executor elevated) to enable typing.'
-            } else { $msg }
-            return @{ ok = $false; verified = $false; op = 'type'; method = 'keystroke';
-                      reason = 'input_injection_blocked'; detail = $detail;
-                      error = $msg; chars = $t.Length }
-        }
-        Start-Sleep -Milliseconds 400
+        $blocked = Send-MiosKeystrokes $t
+        if ($null -ne $blocked) { return $blocked }
+        $method = 'keystroke'
     }
 
     $titleAfter = Get-FgTitleRaw

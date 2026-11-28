@@ -28,6 +28,29 @@ Describe "MiOS.Win.psm1 Module" {
     }
 }
 
+Describe 'MiOS OS-control executor verdicts' {
+    BeforeAll {
+        $source = Join-Path $PSScriptRoot '../../usr/share/mios/windows/mios-oscontrol-server.ps1'
+        $script:oscAst = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
+        $droppedAst = $script:oscAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-MiosSetValueDropped' }, $true)
+        . ([scriptblock]::Create($droppedAst.Extent.Text))
+    }
+    It 'keeps a single matched window an array for the done-vs-targets verdict' {
+        $windowOp = $script:oscAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-WindowOp' }, $true)
+        $assign = $windowOp.Body.Find({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$targets' }, $true)
+        $wrapped = ($assign.Right -is [System.Management.Automation.Language.CommandExpressionAst]) -and
+            ($assign.Right.Expression -is [System.Management.Automation.Language.ArrayExpressionAst])
+        $wrapped | Should -Be $true
+    }
+    It 'retries a dropped SetValue as keystrokes only when the text is unchanged' {
+        Test-MiosSetValueDropped "`n" "`n" 'hello' | Should -Be $true
+        Test-MiosSetValueDropped '' $null 'hello' | Should -Be $true
+        Test-MiosSetValueDropped '' 'hello' 'hello' | Should -Be $false
+        Test-MiosSetValueDropped '' 'hel' 'hello' | Should -Be $false
+        Test-MiosSetValueDropped 'x' 'x' '' | Should -Be $false
+    }
+}
+
 Describe 'MiOS mirrored-network route detection' {
     BeforeAll {
         $source = Join-Path $PSScriptRoot '../../usr/share/mios/windows/mios-native-client-setup.ps1'
