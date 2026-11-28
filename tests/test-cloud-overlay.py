@@ -221,8 +221,13 @@ class TestOverlayRender(Harness):
 
 
 class TestFirstbootPulls(Harness):
-    def ai_firstboot(self):
+    def ai_firstboot(self, engine=None):
         self.configure_models()
+        if engine is not None:
+            # Whether a safetensors snapshot is pulled follows [ai].heavy_engine, so a case
+            # that depends on it names the engine instead of inheriting the vendor's.
+            _write(os.path.join(self.dropins, "20-fixture-heavy-engine.toml"),
+                   f'[ai]\nheavy_engine = "{engine}"\n')
         fetcher = self.copy("usr/libexec/mios/mios-models-firstboot",
                             [("/var/lib/mios", self.state)])
         venv = os.path.join(self.tmp, "venv")
@@ -244,7 +249,7 @@ class TestFirstbootPulls(Harness):
         return subprocess.run(["bash", script], capture_output=True, text=True, env=env, timeout=120)
 
     def test_without_overlay_ai_firstboot_pulls(self):
-        r = self.ai_firstboot()
+        r = self.ai_firstboot(engine="vllm")
         calls = self.calls()
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertIn(f"/api/models/{MODEL_REPO}/revision/main", calls, r.stdout + r.stderr)
@@ -256,6 +261,42 @@ class TestFirstbootPulls(Harness):
         self.assertNotIn("No module named", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.state, ".ai-firstboot-done")),
                          "the stubbed unavailable database must not retire firstboot")
+
+    def assert_ggufs_without_a_snapshot(self, engine):
+        # A GGUF engine serves the verified local fleet: the GGUFs and bound images still
+        # come down, the stale safetensors repository in MIOS_VLLM_BAKE_MODEL never does.
+        r = self.ai_firstboot(engine=engine)
+        calls = self.calls()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn(f"/api/models/{MODEL_REPO}/revision/main", calls, r.stdout + r.stderr)
+        self.assertIn(f"/resolve/{MODEL_COMMIT}/{MODEL_FILE}", calls)
+        self.assert_verified_model()
+        self.assertNotIn("venv-python3", calls, f"heavy_engine = {engine} pulled a safetensors snapshot")
+        self.assertNotIn("Fetching vLLM model weights", r.stdout + r.stderr)
+        self.assertIn("pull docker.io/example/inference:latest", calls)
+        self.assertNotIn("pull localhost/", calls)
+
+    def test_auto_engine_pulls_the_ggufs_and_no_snapshot(self):
+        self.assert_ggufs_without_a_snapshot("auto")
+
+    def test_llamacpp_engine_pulls_the_ggufs_and_no_snapshot(self):
+        self.assert_ggufs_without_a_snapshot("llamacpp")
+
+    def test_llamacpp_vulkan_engine_pulls_the_ggufs_and_no_snapshot(self):
+        self.assert_ggufs_without_a_snapshot("llamacpp-vulkan")
+
+    def test_without_overlay_ai_firstboot_pulls_what_the_vendor_engine_serves(self):
+        with open(SSOT, "rb") as fh:
+            engine = tomllib.load(fh)["ai"]["heavy_engine"]
+        r = self.ai_firstboot()
+        calls = self.calls()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assert_verified_model()
+        self.assertIn("pull docker.io/example/inference:latest", calls)
+        if engine in ("vllm", "sglang"):
+            self.assertIn("venv-python3 - example/model", calls)
+        else:
+            self.assertNotIn("venv-python3", calls, f"vendor heavy_engine = {engine}")
 
     def test_ai_firstboot_restarts_only_what_it_provisioned(self):
         # The first run fetches the models, so it restarts the light lane but not the
