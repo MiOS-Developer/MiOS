@@ -33,6 +33,7 @@ _PRE_FIX = "150b5b461"
 _PRE_ENROLL = "46c4fe9"
 
 _FAKE = """#!/bin/sh
+case " $* " in *" debug prefs "*) cat "$FAKE_PREFS" 2>/dev/null || echo '{}'; exit 0;; esac
 case " $* " in *" serve status "*) cat "$FAKE_SERVE" 2>/dev/null || echo '{}'; exit "${FAKE_SERVE_RC:-0}";; esac
 case " $* " in *" status "*) cat "$FAKE_STATUS"; exit 0;; esac
 for a in "$@"; do
@@ -96,7 +97,8 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
              cooling: dict | None = None, out: dict | None = None,
              active_exit: str = "", args: tuple[str, ...] = (),
              extra_env: dict | None = None, operator: str = "",
-             module_patch: dict | None = None, module_code: str = "") -> list[str]:
+             module_patch: dict | None = None, module_code: str = "",
+             status_patch: dict | None = None) -> list[str]:
     """Run `script` under a fake tailscale; return the argv lines `set` recorded.
     `host_dropin` becomes a host-tier mios.d fragment over the vendor layer;
     `pings` maps "direct" or an exit-node IP to (loss %, avg RTT ms or None);
@@ -105,7 +107,8 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
     `args` are the script's arguments, `extra_env` is added to its environment
     and `out["seen_key"]` receives what an --auth-key=file: held at call time.
     `operator` is the operator's (user) tier text; `module_patch` sets module
-    constants before main() runs and `module_code` (a PLANT) runs against it as `m`."""
+    constants before main() runs and `module_code` (a PLANT) runs against it as `m`.
+    `status_patch` merges into the fake `status --json` (its "Self" into Self)."""
     with tempfile.TemporaryDirectory() as tmp:
         bindir = os.path.join(tmp, "bin")
         os.mkdir(bindir)
@@ -131,6 +134,11 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
                         "Self": {"DNSName": "blade.tail0000.ts.net."}}
             if active_exit:
                 snapshot["ExitNodeStatus"] = {"Online": True, "TailscaleIPs": [f"{active_exit}/32"]}
+            for key, value in (status_patch or {}).items():
+                if key == "Self":
+                    snapshot["Self"].update(value)
+                else:
+                    snapshot[key] = value
             json.dump(snapshot, f)
         vendor = os.path.join(tmp, "vendor.toml")
         with open(vendor, "w") as f:
@@ -1063,6 +1071,366 @@ class TestTailscaleServe(unittest.TestCase):
         calls = run_sync(_SCRIPT, "[tailscale\n" + toml, peers,
                          extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")})
         self.assertEqual(calls, [], "a vendor layer that does not parse still applied something")
+
+
+# ---------------------------------------------------------------- tailnet named services (svc:)
+_SUFFIX = "tail0000.ts.net"
+_TAGGED = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade"}, "MagicDNSSuffix": _SUFFIX}
+
+
+def _svc_toml(d: str, up: int, services: str, drain_s: int = 300) -> str:
+    """Route DEFINITIONS (node routes off) on the fixture upstream, plus [tailscale.services]."""
+    return f"""[security.operator_tier]
+values = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
+toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tailscale.services.enabled", "tailscale.services.*.enabled"]
+[tailscale]
+enabled = true
+accept_routes = true
+accept_dns = true
+advertise_routes = ""
+[ports]
+forge_http = {up}
+forge_ssh = {up}
+open_webui = {up}
+llm_light = {up}
+tailnet_https = 443
+[paths]
+var_tailscale_sync_dir = "{d}"
+[network]
+loopback = "127.0.0.1"
+[units]
+forge = "mios-forge.service"
+[portal]
+public_host = ""
+[tailscale.serve]
+enabled = false
+[tailscale.serve.routes.forge_http]
+enabled = false
+proto = "https"
+path = "/"
+upstream = "forge_http"
+[tailscale.serve.routes.forge_ssh]
+enabled = false
+proto = "tcp"
+upstream = "forge_ssh"
+[tailscale.serve.routes.open_webui]
+enabled = false
+proto = "https"
+upstream = "open_webui"
+require_auth = true
+auth_probe_paths = ["/api/v1/chats/"]
+[tailscale.serve.routes.llm_light]
+enabled = false
+proto = "https"
+upstream = "llm_light"
+[tailscale.services]
+enabled = true
+host_tags = ["tag:mios-blade"]
+clients = ["autogroup:member"]
+tag_owners = ["autogroup:admin"]
+host_access = ["*"]
+drain_s = {drain_s}
+""" + services
+
+
+_S_FORGE = '[tailscale.services.forge]\nenabled = true\nroutes = ["forge_http", "forge_ssh"]\ndata = "per-host"\n'
+_S_LLM = '[tailscale.services.llm-light]\nenabled = true\nroutes = ["llm_light"]\ndata = "stateless"\n'
+_S_OWUI = '[tailscale.services.open-webui]\nenabled = true\nroutes = ["open_webui"]\ndata = "per-host"\n'
+
+
+class TestTailscaleServices(unittest.TestCase):
+    """WHEN [tailscale.services] is on THE SYSTEM SHALL host each matching svc:<label> on
+    this tagged node with `tailscale serve --service`, drain it while its upstream is down
+    and advertise it again once it answers, drain then clear one this node no longer hosts,
+    and never touch a handler, service or drain it did not make."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="mios-ts-svc-")
+        self.quadlet = os.path.join(self.d, "quadlet")
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.up = self.srv.server_address[1]
+        self.web = f"http://127.0.0.1:{self.up}"
+        self.tcp = f"tcp://127.0.0.1:{self.up}"
+
+    def tearDown(self):
+        _Upstream.code, _Upstream.paths = 401, {}
+        self.srv.shutdown()
+        self.srv.server_close()
+        import shutil
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def _run(self, services: str, live: dict | None = None, owned: dict | None = None, prefs=None,
+             status: dict | None = None, args=(), operator: str = "", code: str = "", drain_s: int = 300,
+             toml: str | None = None):
+        live_path, prefs_path = os.path.join(self.d, "serve.json"), os.path.join(self.d, "prefs.json")
+        with open(live_path, "w") as f:
+            json.dump(live or {}, f)
+        with open(prefs_path, "w") as f:
+            f.write(prefs if isinstance(prefs, str) else json.dumps({"AdvertiseServices": prefs}))
+        if owned is not None:
+            with open(os.path.join(self.d, "serve-owned.json"), "w") as f:
+                json.dump(owned, f)
+        calls = run_sync(_SCRIPT, toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
+                         extra_env={"FAKE_SERVE": live_path, "FAKE_PREFS": prefs_path}, operator=operator,
+                         module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code,
+                         status_patch=_TAGGED if status is None else status)
+        self.systemctl = [c for c in calls if c.startswith("systemctl")]   # the Forgejo drop-in's reload
+        return [c for c in calls if c.startswith("serve")]
+
+    def _state(self) -> dict:
+        try:
+            with open(os.path.join(self.d, "serve-owned.json")) as f:
+                return json.load(f)
+        except OSError:
+            return {}
+
+    def _svc_state(self) -> dict:
+        return {k: v for k, v in self._state().items() if k.startswith("svc:")}
+
+    def _forge_live(self, extra_web: dict | None = None) -> dict:
+        handlers = {"/": {"Proxy": self.web}, **(extra_web or {})}
+        return {"Services": {"svc:forge": {
+            "TCP": {"443": {"HTTPS": True}, str(self.up): {"TCPForward": f"127.0.0.1:{self.up}"}},
+            "Web": {f"forge.{_SUFFIX}:443": {"Handlers": handlers}}}}}
+
+    def _forge_owned(self, **marks) -> dict:
+        return {"svc:forge|https:443:/": self.web, f"svc:forge|tcp:{self.up}:": self.tcp, **marks}
+
+    def _dropin(self) -> str:
+        with open(os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")) as f:
+            return f.read()
+
+    def test_tagged_matching_host_advertises_the_service_under_its_own_name(self):
+        calls = self._run(_S_FORGE)
+        self.assertEqual(calls, [f"serve --bg --service=svc:forge --https=443 --set-path=/ {self.web}",
+                                 f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}"])
+        self.assertFalse([c for c in calls if "reset" in c or "funnel" in c], calls)
+        self.assertEqual(self._svc_state(), self._forge_owned())
+        # Forgejo follows the service's MagicDNS name, never the node's (and no :443 in the URL).
+        dropin = self._dropin()
+        self.assertIn(f"FORGEJO__server__ROOT_URL=https://forge.{_SUFFIX}/\n", dropin)
+        self.assertIn(f"FORGEJO__server__DOMAIN=forge.{_SUFFIX}\n", dropin)
+        self.assertIn(f"FORGEJO__server__SSH_DOMAIN=forge.{_SUFFIX}\n", dropin)
+        self.assertIn("[tailscale.services.forge]", dropin.splitlines()[0])
+        self.assertIn("systemctl --no-block try-restart mios-forge.service", self.systemctl)
+        # A second run over the now-live config changes nothing, Forgejo included.
+        self.assertEqual(self._run(_S_FORGE, live=self._forge_live(), prefs=["svc:forge"]), [])
+        self.assertEqual(self.systemctl, [], "an unchanged drop-in restarted Forgejo")
+        # Withdrawn: the service-named drop-in is retired with it.
+        self._run("", live=self._forge_live(), owned=self._forge_owned(**{"svc:forge#drained": "1"}), prefs=[])
+        self.assertFalse(os.path.exists(os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")))
+
+    def test_placement_follows_tags_and_host_selectors_never_one_machine(self):
+        self.assertEqual(self._run(_S_LLM, status={"MagicDNSSuffix": _SUFFIX}), [],
+                         "an untagged node hosted a service (Tailscale refuses that)")
+        other = _S_LLM + 'hosts = ["tag:mios-other"]\n'
+        self.assertEqual(self._run(other), [], "a node outside the service's hosts hosted it")
+        named = _S_LLM + 'hosts = ["host:blade"]\n'
+        want = [f"serve --bg --service=svc:llm-light --https=443 --set-path=/ {self.web}"]
+        self.assertEqual(self._run(named), want, "a host: selector did not place it on that Blade")
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        self.assertEqual(self._run(_S_LLM), want, "a host_tags node did not host the default placement")
+
+    def test_down_upstream_drains_then_advertises_again_once_it_answers(self):
+        live, owned = self._forge_live(), self._forge_owned()
+        _Upstream.code = 503
+        self.assertEqual(self._run(_S_FORGE, live=live, owned=owned, prefs=["svc:forge"]),
+                         ["serve drain svc:forge"], "a host whose upstream is down kept taking connections")
+        self.assertIn("svc:forge#drained", self._state())
+        self.assertEqual(self._run(_S_FORGE, live=live, prefs=[]), [], "an already drained host was drained again")
+        self.assertIn("svc:forge|https:443:/", self._state(), "a down host forgot its config")
+        _Upstream.code = 401
+        self.assertEqual(self._run(_S_FORGE, live=live, prefs=[]), ["serve advertise svc:forge"])
+        self.assertNotIn("svc:forge#drained", self._state())
+        # Negative control: without the liveness gate the down host stays advertised.
+        _Upstream.code = 503
+        calls = self._run(_S_FORGE, live=live, owned=owned, prefs=["svc:forge"],
+                          code='m.gate_service = lambda data, s: "up"')
+        self.assertEqual(calls, [], "this control no longer shows the drain")
+
+    def test_withdrawn_service_drains_then_clears_after_drain_s(self):
+        live = self._forge_live()
+        off = _S_FORGE.replace("enabled = true", "enabled = false")
+        self.assertEqual(self._run(off, live=live, owned=self._forge_owned(), prefs=["svc:forge"]),
+                         ["serve drain svc:forge"], "a withdrawn service was cut without draining")
+        self.assertEqual(self._run(off, live=live, prefs=[]), [], "the drain grace was not honoured")
+        old = self._forge_owned(**{"svc:forge#drained": "1"})
+        calls = self._run(off, live=live, owned=old, prefs=[])
+        self.assertEqual([c for c in calls if c.startswith("serve")], ["serve clear svc:forge"])
+        self.assertEqual(self._svc_state(), {}, "a cleared service is still recorded as owned")
+        # drain_s = 0 clears at once; a host that stopped matching withdraws the same way.
+        calls = self._run(_S_FORGE + 'hosts = ["tag:mios-other"]\n', live=live, owned=self._forge_owned(),
+                          prefs=["svc:forge"], drain_s=0)
+        self.assertEqual([c for c in calls if c.startswith("serve")], ["serve clear svc:forge"])
+
+    def test_hand_made_handlers_and_services_are_never_touched(self):
+        hand = {"Services": {"svc:forge": {"TCP": {"443": {"HTTPS": True}},
+                                           "Web": {f"forge.{_SUFFIX}:443": {"Handlers": {"/": {"Text": "hand"}}}}},
+                             "svc:other": {"TCP": {"22": {"TCPForward": "127.0.0.1:22"}}}}}
+        self.assertEqual(self._run(_S_FORGE, live=hand), [], "a hand-made handler was replaced or a sibling added")
+        self.assertEqual(self._svc_state(), {})
+        self.assertEqual(self._run("", live=hand), [], "a service the sync never made was withdrawn")
+        # Our endpoints beside a hand-made one are turned off one by one, never `serve clear`.
+        mixed = self._forge_live({"/extra/": {"Proxy": "http://127.0.0.1:9"}})
+        calls = self._run(_S_FORGE.replace("enabled = true", "enabled = false"), live=mixed,
+                          owned=self._forge_owned(**{"svc:forge#drained": "1"}), prefs=[])
+        self.assertEqual(sorted(c for c in calls if c.startswith("serve")),
+                         ["serve --service=svc:forge --https=443 --set-path=/ off",
+                          f"serve --service=svc:forge --tcp={self.up} off"])
+        # A service drained by hand stays drained: no advertise from this sync.
+        self.assertEqual(self._run(_S_FORGE, live=self._forge_live(), owned=self._forge_owned(), prefs=[]), [])
+
+    def test_refused_service_is_withdrawn_at_once(self):
+        live = {"Services": {"svc:open-webui": {"TCP": {"443": {"HTTPS": True}},
+                                                "Web": {f"open-webui.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": self.web}}}}}}}
+        owned = {"svc:open-webui|https:443:/": self.web}
+        _Upstream.paths = {"/api/v1/chats/": 200}                    # the API answers without a login
+        self.assertEqual(self._run(_S_OWUI), [], "an open upstream behind require_auth was published")
+        calls = self._run(_S_OWUI, live=live, owned=owned, prefs=["svc:open-webui"])
+        self.assertEqual(calls, ["serve clear svc:open-webui"], "an open upstream stayed published to drain")
+        _Upstream.paths = {}
+        self.assertEqual(self._run(_S_OWUI), [f"serve --bg --service=svc:open-webui --https=443 --set-path=/ {self.web}"])
+
+    def test_negative_operator_tier_only_toggles_a_service(self):
+        hostile = ('[tailscale.services]\nenabled = true\ndrain_s = 0\nhost_tags = ["tag:evil"]\n'
+                   '[tailscale.services.forge]\nenabled = true\nhosts = ["host:evil"]\nroutes = ["llm_light"]\n')
+        calls = self._run(_S_FORGE.replace("enabled = true", "enabled = false"), operator=hostile)
+        self.assertEqual([c for c in calls if c.startswith("serve")],
+                         [f"serve --bg --service=svc:forge --https=443 --set-path=/ {self.web}",
+                          f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}"],
+                         "the operator tier steered more than the enabled toggle")
+
+    def test_unreadable_prefs_never_read_as_drained(self):
+        live, owned = self._forge_live(), self._forge_owned()
+        self.assertEqual(self._run(_S_FORGE, live=live, owned=owned, prefs="not json"), [])
+        _Upstream.code = 503            # unknown advertise state: the drain is re-asserted (idempotent)
+        self.assertEqual(self._run(_S_FORGE, live=live, owned=owned, prefs="not json"), ["serve drain svc:forge"])
+
+    def test_check_reports_without_changing(self):
+        self.assertEqual(self._run(_S_FORGE, args=("--check",)), [])
+        self.assertEqual(self._svc_state(), {})
+        self.assertEqual(self._run(_S_FORGE, args=("--dry-run",)), [], "--dry-run ran a command")
+
+    def test_live_services_keys_only_the_service_name(self):
+        mod = load_sync(_SCRIPT)
+        status = {"Services": {"svc:forge": {
+            "TCP": {"443": {"HTTPS": True}, "8410": {"TCPForward": "127.0.0.1:8410", "TerminateTLS": "x"}},
+            "Web": {f"forge.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8400"}}},
+                    "forge.old-tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}}},
+            "svc:tun": {"Tun": True}}}
+        live, foreign = mod.live_services(status, _SUFFIX)
+        self.assertEqual(live["svc:forge"], {"https:443:/": "http://127.0.0.1:8400",
+                                             "tlstcp:8410:": "tcp://127.0.0.1:8410"})
+        self.assertEqual(foreign, {"svc:forge": ["forge.old-tailnet.ts.net:443"]})
+        self.assertEqual(live["svc:tun"], {"tun:*:": "tun:"})
+
+    def test_render_rejects_what_it_cannot_serve(self):
+        mod = load_sync(_SCRIPT)
+        import tomllib
+        base = tomllib.loads(_svc_toml(self.d, 8400, ""))
+        ok = 'data = "stateless"\n'
+        for bad, why in (('[tailscale.services.Bad_Name]\nenabled = true\nroutes = ["llm_light"]\n' + ok, "DNS label"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["nope"]\n' + ok, "no such route"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\nhosts = ["*"]\n' + ok, "hosts"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = []\n' + ok, "routes"),
+                         # the failover choice for its state is explicit, and a pin names one host
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\n', "data must say"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "shared"\n',
+                          "data must say"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "pinned"\n',
+                          "exactly one host"),
+                         ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "pinned"\n'
+                          'hosts = ["host:a", "host:b"]\n', "exactly one host")):
+            data = tomllib.loads(_svc_toml(self.d, 8400, bad))
+            services, errors, _settings = mod.render_services(data)
+            self.assertEqual(services, [], bad)
+            self.assertTrue(any(why in e for e in errors), (bad, errors))
+        broken = {**base, "tailscale": {**base["tailscale"], "services": {**base["tailscale"]["services"],
+                                                                          "drain_s": "soon"}}}
+        self.assertIsNone(mod.render_services(broken)[2], "an unusable table still planned withdrawals")
+
+    def test_plan_is_pure_and_owns_only_what_it_added_or_adopted(self):
+        mod = load_sync(_SCRIPT)
+        ep = {"name": "llm_light", "proto": "https", "port": 443, "path": "/", "target": "http://127.0.0.1:1"}
+        up = [{"svc": "svc:a", "state": "up", "endpoints": [ep]}]
+        self.assertEqual([a for a, _s, _e in mod.plan_services(up, {}, {}, {}, frozenset(), 0, 300)], ["add"])
+        live = {"svc:a": {"https:443:/": "http://127.0.0.1:1"}}
+        self.assertEqual([a for a, _s, _e in mod.plan_services(up, live, {}, {}, frozenset({"svc:a"}), 0, 300)],
+                         ["adopt"])
+        owned = {"svc:a|https:443:/": "http://127.0.0.1:1", "svc:b|tcp:22:": "tcp://127.0.0.1:22"}
+        plan = mod.plan_services(up, live, {}, owned, frozenset({"svc:a"}), 0, 300)
+        self.assertEqual([(a, s) for a, s, _e in plan], [("keep", "svc:a"), ("forget", "svc:b")])
+
+    def test_policy_renders_from_the_ssot_and_never_applies(self):
+        mod = load_sync(_SCRIPT)
+        import tomllib
+        data = tomllib.loads(_svc_toml(self.d, 8400, _S_FORGE.replace("enabled = true", "enabled = false")
+                                       + _S_LLM + 'hosts = ["tag:mios-gpu", "host:blade"]\n'))
+        pol = mod.render_policy(data)
+        self.assertEqual(pol["tagOwners"], {"tag:mios-blade": ["autogroup:admin"], "tag:mios-gpu": ["autogroup:admin"]})
+        self.assertEqual(pol["autoApprovers"]["services"],
+                         {"svc:forge": ["tag:mios-blade"], "svc:llm-light": ["tag:mios-gpu"]})
+        by = {g["dst"][0]: g for g in pol["grants"]}
+        self.assertEqual(by["svc:forge"], {"src": ["autogroup:member", "tag:mios-blade"], "dst": ["svc:forge"],
+                                           "ip": ["443", "8400"]})
+        self.assertEqual(by["svc:llm-light"]["ip"], ["443"])
+        defs = {d["name"]: (d["ports"], d["data"]) for d in pol["serviceDefinitions"]}
+        self.assertEqual(defs, {"svc:forge": (["tcp:443", "tcp:8400"], "per-host"),
+                                "svc:llm-light": (["tcp:443"], "stateless")})
+        # Tagging a node takes it out of "a member's own device": host_access keeps that access.
+        self.assertEqual(by["tag:mios-blade"], {"src": ["autogroup:member"], "dst": ["tag:mios-blade", "tag:mios-gpu"],
+                                                "ip": ["*"]})
+        bad = tomllib.loads(_svc_toml(self.d, 8400, _S_LLM + 'hosts = ["*"]\n'))
+        with self.assertRaises(ValueError):
+            mod.render_policy(bad)
+
+    def test_vendor_catalogue_covers_the_user_facing_ports_and_never_loopback_plumbing(self):
+        """The shipped catalogue renders whole: every [tailscale.services.*] entry, switched on,
+        resolves its routes to [ports] keys with an explicit data choice, the policy renders, and
+        no [ports] key documented LOOPBACK only (other than one its comment routes to the tailnet)
+        is ever a service's upstream -- a loopback bind is that service's access control."""
+        mod = load_sync(_SCRIPT)
+        import tomllib
+        toml_path = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+        with open(toml_path, "rb") as f:
+            data = tomllib.load(f)
+        ts = data["tailscale"]
+        declared = sorted(k for k, v in ts["services"].items() if isinstance(v, dict))
+        forced = {k: ({**v, "enabled": True} if isinstance(v, dict) else v) for k, v in ts["services"].items()}
+        services, errors, settings = mod.render_services(
+            {**data, "tailscale": {**ts, "services": {**forced, "enabled": True}}})
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(s["key"] for s in services), declared)
+        self.assertTrue(all(s["data"] in mod.SERVICE_DATA for s in services))
+        self.assertTrue(all(s["hosts"] == settings["host_tags"] for s in services),
+                        "a vendor service is pinned to fewer than every MiOS Blade and node")
+        self.assertTrue(mod.render_policy(data)["serviceDefinitions"])
+        loopback_only = set()
+        with open(toml_path, encoding="utf-8") as f:
+            in_ports = False
+            for line in f:
+                if line.startswith("["):
+                    in_ports = line.strip() == "[ports]"
+                    continue
+                if in_ports and "=" in line and "LOOPBACK only" in line and "tailnet via" not in line:
+                    loopback_only.add(line.split("=", 1)[0].strip())
+        self.assertIn("mcp", loopback_only, "the LOOPBACK-only scan no longer sees [ports]")
+        routes = ts["serve"]["routes"]
+        published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
+        self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
+        for key in ("open_webui", "forge_http", "llm_light", "agent_pipe", "cockpit", "code_server", "searxng"):
+            self.assertIn(key, published, f"[ports].{key} has no named service")
+
+    def test_a_forbidden_answer_counts_as_a_login(self):
+        from unittest import mock
+        mod = load_sync(_SCRIPT)
+        with mock.patch("http.client.HTTPConnection") as connect:
+            resp = connect.return_value.getresponse.return_value
+            resp.getheader.return_value = ""
+            for status, want in ((401, "login"), (403, "login"), (200, "open"), (405, "open"), (503, "down")):
+                resp.status = status
+                self.assertEqual(mod._probe("http://127.0.0.1:8050/control/status"), want, status)
 
 
 # ---------------------------------------------------------------- the read-only agent share

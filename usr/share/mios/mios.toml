@@ -211,6 +211,8 @@ Description = "'MiOS' Tailscale SSOT sync and exit-node failover"
 After = ["tailscaled.service", "network-online.target"]
 Wants = ["network-online.target"]
 ConditionPathExists = "/usr/bin/tailscale"
+comment1 = "# An image without the helper skips the unit (a clean \"condition failed\") instead of\n# failing 203/EXEC on every timer tick."
+ConditionFileIsExecutable = "/usr/libexec/mios/mios-tailscale-sync"
 
 [units."mios-tailscale-sync.service".Service]
 Type = "oneshot"
@@ -348,6 +350,8 @@ Description = "'MiOS' read-only inter-agent share (loopback static server behind
 Documentation = "file:///usr/libexec/mios/mios-tailscale-sync"
 After = "local-fs.target systemd-tmpfiles-setup.service mios-agent-share-config.service"
 Requires = "mios-agent-share-config.service"
+comment1 = "# The server IS mios-tailscale-sync: an image without it skips the unit (condition failed)\n# instead of crash-looping 203/EXEC every RestartSec."
+ConditionFileIsExecutable = "/usr/libexec/mios/mios-tailscale-sync"
 
 [units."mios-agent-share.service".Service]
 Type = "simple"
@@ -2172,7 +2176,7 @@ retry_backoff_max_s = 86400
 [security.operator_tier]
 values  = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
 lines   = ["auth.existing_ssh_key"]
-toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "network.vpn.killswitch"]
+toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tailscale.services.enabled", "tailscale.services.*.enabled", "network.vpn.killswitch"]
 
 [security.nohc_allowlist]
 # SSOT Allowlist for legitimate exceptions to the ports/IPs hardcode check (task_126).
@@ -11760,6 +11764,295 @@ path = "/"
 upstream = "ttyd_bash"
 require_auth = true
 credential = "ttyd"
+
+# Open WebUI's SPA shell is public by design, so the gate probes its API instead: every
+# path must ask for the OWUI login (ENABLE_SIGNUP=False -- accounts are the operator's).
+[tailscale.serve.routes.open_webui]
+enabled = false
+proto = "https"
+upstream = "open_webui"
+require_auth = true
+auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
+
+# The primary inference lane's OpenAI-compatible /v1. It has no login of its own: the
+# tailnet grant for svc:llm-light (clients + host tags, mios-tailscale-sync --policy) is
+# its only gate, which is what lets one Blade's agents fail over to another's lane.
+[tailscale.serve.routes.llm_light]
+enabled = false
+proto = "https"
+upstream = "llm_light"
+require_auth = false
+
+# The rest of the user-facing [ports] surface, as definitions [tailscale.services.*] carry.
+# Loopback-only plumbing (prefilter, arbiter, mcp, model_router, daemon_agent,
+# opencode_gateway, oscontrol, crawl4ai, firecrawl, redis, guacd, chrome_cdp*) is never
+# published: its loopback bind IS its access control. A login a probe cannot prove
+# (401 / 403 / a login redirect) refuses the route, so a guessed probe fails closed.
+[tailscale.serve.routes.llm_heavy]
+enabled = false
+proto = "https"
+upstream = "llm_heavy"
+require_auth = false
+
+[tailscale.serve.routes.cpu_node]
+enabled = false
+proto = "https"
+upstream = "cpu_node"
+require_auth = false
+
+# The agent gateway drives tools: published only while its /v1 asks for a key.
+[tailscale.serve.routes.hermes]
+enabled = false
+proto = "https"
+upstream = "hermes"
+require_auth = true
+auth_probe_paths = ["/v1/models", "/v1/chat/completions"]
+
+[tailscale.serve.routes.hermes_dashboard]
+enabled = false
+proto = "https"
+upstream = "hermes_dashboard"
+require_auth = true
+
+# cockpit-ws answers /cockpit/login 401 without credentials ([cockpit] AllowUnencrypted, so
+# the proxy speaks plain HTTP). Its websocket checks Origin: add the service's
+# https://cockpit.<tailnet>.ts.net to [cockpit] Origins before switching it on.
+[tailscale.serve.routes.cockpit]
+enabled = false
+proto = "https"
+upstream = "cockpit"
+require_auth = true
+auth_probe_paths = ["/cockpit/login"]
+
+[tailscale.serve.routes.guacamole]
+enabled = false
+proto = "https"
+upstream = "guacamole_web"
+require_auth = true
+auth_probe_paths = ["/guacamole/api/session/data/postgresql/users"]
+
+[tailscale.serve.routes.adguard]
+enabled = false
+proto = "https"
+upstream = "adguard_ui"
+require_auth = true
+auth_probe_paths = ["/", "/control/status"]
+
+# A dashboard that serves TLS (Ceph's default) never answers this plain-HTTP proxy: it stays down.
+[tailscale.serve.routes.ceph_dashboard]
+enabled = false
+proto = "https"
+upstream = "ceph_dashboard"
+require_auth = true
+auth_probe_paths = ["/api/summary"]
+
+# S3: every request is signed, so the object gateway is its own gate.
+[tailscale.serve.routes.radosgw]
+enabled = false
+proto = "https"
+upstream = "radosgw"
+require_auth = false
+
+[tailscale.serve.routes.otelcol_ui]
+enabled = false
+proto = "https"
+upstream = "otelcol_ui"
+require_auth = false
+
+[tailscale.serve.routes.searxng]
+enabled = false
+proto = "https"
+upstream = "searxng"
+require_auth = false
+
+[tailscale.serve.routes.whisper]
+enabled = false
+proto = "https"
+upstream = "whisper"
+require_auth = false
+
+[tailscale.serve.routes.piper]
+enabled = false
+proto = "https"
+upstream = "piper"
+require_auth = false
+
+[tailscale.serve.routes.ttyd_powershell]
+enabled = false
+proto = "https"
+upstream = "ttyd_powershell"
+require_auth = true
+credential = "ttyd"
+
+# TLS, client-certificate and protocol logins of their own: forwarded as raw TCP.
+[tailscale.serve.routes.k3s_api]
+enabled = false
+proto = "tcp"
+upstream = "k3s_api"
+
+[tailscale.serve.routes.pgvector]
+enabled = false
+proto = "tcp"
+upstream = "pgvector"
+
+[tailscale.serve.routes.rdp]
+enabled = false
+proto = "tcp"
+upstream = "rdp"
+
+# Tailscale Services: [tailscale.services.<label>] is the tailnet-wide named service
+# svc:<label> -- its own TailVIP and MagicDNS name <label>.<tailnet>.ts.net, the <label>
+# being the table key (a lowercase DNS label). `routes` names the [tailscale.serve.routes.*]
+# definitions it carries (their proto, [ports] upstream, path and login rules; the route's
+# own `enabled` is the node-name route and independent of the service): https endpoints
+# listen on [ports].tailnet_https under their path, tcp ones on their upstream's port.
+# `hosts` says which nodes may host it -- tag:<role> (a Tailscale tag every node of that
+# role carries) or host:<node> (one Blade) -- defaulting to host_tags, i.e. every MiOS Blade
+# and node. mios-tailscale-sync on EVERY matching node whose upstreams answer advertises it
+# with `tailscale serve --service=svc:<label>`, so any Blade or node that runs a service can
+# host it and the tailnet fails over between the ones that are up; a host whose upstream
+# stops answering drains (open connections finish) and advertises again once it answers; a
+# host that no longer matches drains, then clears drain_s later. Tailscale requires a
+# TAGGED host.
+#
+# `data` is the explicit failover choice for the service's state, required on every entry:
+#   stateless  -- any host is interchangeable (inference lanes, search, speech);
+#   replicated -- its hosts share one replicated backend (Ceph for the dashboard and S3);
+#   per-host   -- each host serves its own copy (Forgejo repos, Open WebUI chats, the
+#                 pgvector agent store, shells, desktops), so a client that fails over
+#                 lands on another host's data; the sync says so when it publishes one.
+#                 Make it "replicated" once that data replicates (the Ceph lane,
+#                 mios-forge-mirror, [blade.reconcile]), or
+#   pinned     -- exactly one host: set hosts = ["host:<blade>"] in /etc/mios/mios.toml.
+#
+# `clients` (default the table's) is who the tailnet grant lets reach it; host_access is
+# what the rendered policy grants `clients` on every host tag, so tagging a node keeps the
+# direct access a member had to it. `mios-tailscale-sync --policy` prints the tagOwners /
+# autoApprovers.services / grants / service definitions these need, for the operator to
+# apply in the admin console. Only the enabled toggles follow the operator tier.
+[tailscale.services]
+enabled     = false
+host_tags   = ["tag:mios-blade", "tag:mios-dev"]
+clients     = ["autogroup:member"]
+tag_owners  = ["autogroup:admin"]
+host_access = ["*"]
+drain_s     = 300
+
+[tailscale.services.portal]
+enabled = false
+routes  = ["portal", "agent_share"]
+data    = "per-host"
+
+[tailscale.services.forge]
+enabled = false
+routes  = ["forge_http", "forge_ssh"]
+data    = "per-host"
+
+[tailscale.services.open-webui]
+enabled = false
+routes  = ["open_webui"]
+data    = "per-host"
+
+[tailscale.services.llm-light]
+enabled = false
+routes  = ["llm_light"]
+data    = "stateless"
+
+[tailscale.services.llm-heavy]
+enabled = false
+routes  = ["llm_heavy"]
+data    = "stateless"
+
+[tailscale.services.cpu-node]
+enabled = false
+routes  = ["cpu_node"]
+data    = "stateless"
+
+[tailscale.services.hermes]
+enabled = false
+routes  = ["hermes"]
+data    = "per-host"
+
+[tailscale.services.hermes-dashboard]
+enabled = false
+routes  = ["hermes_dashboard"]
+data    = "per-host"
+
+[tailscale.services.code-server]
+enabled = false
+routes  = ["code_server"]
+data    = "per-host"
+
+[tailscale.services.ttyd]
+enabled = false
+routes  = ["ttyd_bash"]
+data    = "per-host"
+
+[tailscale.services.ttyd-powershell]
+enabled = false
+routes  = ["ttyd_powershell"]
+data    = "per-host"
+
+[tailscale.services.cockpit]
+enabled = false
+routes  = ["cockpit"]
+data    = "per-host"
+
+[tailscale.services.guacamole]
+enabled = false
+routes  = ["guacamole"]
+data    = "per-host"
+
+[tailscale.services.adguard]
+enabled = false
+routes  = ["adguard"]
+data    = "per-host"
+
+[tailscale.services.ceph-dashboard]
+enabled = false
+routes  = ["ceph_dashboard"]
+data    = "replicated"
+
+[tailscale.services.radosgw]
+enabled = false
+routes  = ["radosgw"]
+data    = "replicated"
+
+# Each k3s server is its own cluster until servers join ([blades.hazards] k3s-multi-server).
+[tailscale.services.k3s]
+enabled = false
+routes  = ["k3s_api"]
+data    = "per-host"
+
+[tailscale.services.pgvector]
+enabled = false
+routes  = ["pgvector"]
+data    = "per-host"
+
+[tailscale.services.rdp]
+enabled = false
+routes  = ["rdp"]
+data    = "per-host"
+
+[tailscale.services.searxng]
+enabled = false
+routes  = ["searxng"]
+data    = "stateless"
+
+[tailscale.services.whisper]
+enabled = false
+routes  = ["whisper"]
+data    = "stateless"
+
+[tailscale.services.piper]
+enabled = false
+routes  = ["piper"]
+data    = "stateless"
+
+[tailscale.services.otelcol]
+enabled = false
+routes  = ["otelcol_ui"]
+data    = "per-host"
 
 # Per-vendor enable gate for the [gpu.cdi.<vendor>] wiring above. false here
 # keeps a vendor's CDI spec on disk but stops mios-gpu-passthrough from wiring
