@@ -35,13 +35,6 @@ Describe 'MiOS OS-control executor verdicts' {
         $droppedAst = $script:oscAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-MiosSetValueDropped' }, $true)
         . ([scriptblock]::Create($droppedAst.Extent.Text))
     }
-    It 'keeps a single matched window an array for the done-vs-targets verdict' {
-        $windowOp = $script:oscAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-WindowOp' }, $true)
-        $assign = $windowOp.Body.Find({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$targets' }, $true)
-        $wrapped = ($assign.Right -is [System.Management.Automation.Language.CommandExpressionAst]) -and
-            ($assign.Right.Expression -is [System.Management.Automation.Language.ArrayExpressionAst])
-        $wrapped | Should -Be $true
-    }
     It 'retries a dropped SetValue as keystrokes only when the text is unchanged' {
         Test-MiosSetValueDropped "`n" "`n" 'hello' | Should -Be $true
         Test-MiosSetValueDropped '' $null 'hello' | Should -Be $true
@@ -113,5 +106,42 @@ Describe 'MiOS OS-control SSOT port projection' {
             $payload | Set-Content -LiteralPath $path
             { Read-MiosOscontrolPort $path } | Should -Throw
         }
+    }
+}
+
+Describe 'MiOS OS-control window-op verdict' {
+    BeforeAll {
+        $source = Join-Path $PSScriptRoot '../../usr/share/mios/windows/mios-oscontrol-server.ps1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
+        $functionAst = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-WindowOp' }, $true)
+        . ([scriptblock]::Create($functionAst.Extent.Text))
+        # Private stand-ins: no window is touched. A close posts nothing real and every readback verifies.
+        if (-not ('OSCW32' -as [type])) {
+            Add-Type -TypeDefinition 'public static class OSCW32 { public static bool PostMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l) { return true; } }'
+        }
+        function Get-MiosWindowReadback($p) { @{ hwnd = [int64]$p } }
+        function Test-MiosWindowReadback($op, $actual, $expected) { $true }
+    }
+    It 'confirms a verified operation on exactly one matching window' {
+        # A function that returns one element unrolls it to a scalar hashtable at the call site.
+        function Resolve-TargetWindows($hwnd, $title) { return @(@{ hwnd = 101; title = 'One'; proc = 'one' }) }
+        $result = Invoke-WindowOp 'close' 101 '' 0 0 0 0 '' -1
+        $result.count | Should -Be 1
+        $result.ok | Should -BeTrue
+        $result.reason | Should -Be 'readback confirmed'
+    }
+    It 'confirms every window when several match' {
+        function Resolve-TargetWindows($hwnd, $title) {
+            return @(@{ hwnd = 101; title = 'One'; proc = 'one' }, @{ hwnd = 102; title = 'Two'; proc = 'two' })
+        }
+        $result = Invoke-WindowOp 'close' 0 'o' 0 0 0 0 '' -1
+        $result.count | Should -Be 2
+        $result.ok | Should -BeTrue
+    }
+    It 'reports no match without a verdict' {
+        function Resolve-TargetWindows($hwnd, $title) { return @() }
+        $result = Invoke-WindowOp 'close' 0 'absent' 0 0 0 0 '' -1
+        $result.ok | Should -BeFalse
+        $result.error | Should -Be 'no visible window matches'
     }
 }
