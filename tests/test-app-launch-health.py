@@ -703,4 +703,182 @@ class PreflightAlreadyRunningTests(unittest.TestCase):
         self.assertEqual(res3.stdout.strip(), "")
 
 
+class WindowsLaunchFailureBoundaryTests(unittest.TestCase):
+    """Run actual shell branches with private fixtures; never launch an app."""
+    def setUp(self):
+        import shlex
+        self.temp = tempfile.TemporaryDirectory(prefix='mios-launch-boundary-')
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        root = Path(os.environ.get('MIOS_LAUNCH_TEST_ROOT', str(ROOT)))
+        self.launch = (root/'usr/libexec/mios/mios-launch').read_text()
+        self.windows = (root/'usr/libexec/mios/mios-windows').read_text()
+        self.calls = self.base/'calls.jsonl'
+        self.bin = self.base/'bin'; self.bin.mkdir()
+        self.lib = self.base/'lib'; self.lib.mkdir()
+        self.env = {'PATH': str(self.bin)+':/usr/bin:/bin', 'HOME': str(self.base),
+                    'CALLS': str(self.calls), 'PYTHONDONTWRITEBYTECODE': '1'}
+        stub = self.bin/'mios-windows'
+        stub.write_text('''#!/usr/bin/python3
+import json,os,sys
+with open(os.environ['CALLS'],'a') as out:out.write(json.dumps(sys.argv[1:])+'\\n')
+raise SystemExit(0 if '://' in sys.argv[2] else int(os.environ['WINDOWS_RC']))
+''')
+        stub.chmod(0o755)
+        marker = self.base/'cmd.exe'; marker.touch()
+        # The top-level Windows precedence block (column 0); the scheme branches above it
+        # carry their own indented copies of the same guard.
+        start = self.launch.index('\nif [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows') + 1
+        end = self.launch.index('\nif command -v mios-everything', start)
+        precedence = self.launch[start:end].replace('/mnt/c/Windows/System32/cmd.exe', str(marker))
+        start = self.launch.index('_GAMES_CACHE=')
+        end = self.launch.index('\ncase "$NAME" in', start)
+        self.games = self.base/'games.cache'
+        games = self.launch[start:end].replace('/var/lib/mios/agent-env/windows-games.cache', str(self.games))
+        self.harness = self.base/'launcher.sh'
+        self.harness.write_text('set -euo pipefail\n_ORIG_NAME="$1"; NAME="$2"; shift 2\n'+precedence+games+'\nprintf "NO_MATCH\\n"\n')
+        start = self.windows.index('_mios_launch_via_executor()')
+        end = self.windows.index('\n_mios_arm_autocenter()', start)
+        self.executor = self.base/'executor.sh'
+        self.executor.write_text('set -euo pipefail\n_mios_client_lib='+shlex.quote(str(self.lib))+'''
+_mios_executor_endpoint() { [ "${FAIL_AT:-}" != endpoint ] || return 1; printf 'http://executor.invalid'; }
+'''+self.windows[start:end]+'''\n_mios_launch_via_executor "$@"
+printf 'DISPATCH_RETURNED_SUCCESS\\n'
+''')
+        (self.lib/'mios_oscontrol_client.py').write_text('''import json,os,urllib.error
+def request_json(url,**kwargs):
+    with open(os.environ['CALLS'],'a') as out:out.write(json.dumps({'url':url,**kwargs})+'\\n')
+    if url.endswith('/'+os.environ.get('FAIL_AT','')):raise urllib.error.URLError('private transport fixture')
+    return {'ok':True,'launched':True}
+def request_launch(url,**kwargs):
+    request_json(url,**kwargs)
+    confirmed=os.environ.get('PARTIAL')!='1'
+    return {'fired':True,'launched':confirmed,'dispatched':True,'confirmed':confirmed,
+            'status':'confirmed' if confirmed else 'dispatched_unconfirmed'}
+''')
+
+    def call_log(self):
+        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def run_launcher(self, status, original='Steam', alias='steam'):
+        self.games.write_text('Steamworks Common Redistributables|steam://rungameid/228980\n')
+        return subprocess.run(['/bin/bash',str(self.harness),original,alias],
+            env={**self.env,'WINDOWS_RC':str(status)},capture_output=True,text=True,timeout=5)
+
+    def test_selected_steam_transport_failure_cannot_retry_alias_or_unrelated_game(self):
+        result = self.run_launcher(69)
+        self.assertEqual(result.returncode,69,result.stderr)
+        self.assertEqual(self.call_log(),[['launch','steam']])
+        self.assertIn('refusing alternate application',result.stderr)
+        self.assertNotIn('228980',result.stdout+result.stderr)
+
+    def test_successful_exact_target_does_not_fall_through(self):
+        result = self.run_launcher(0)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.call_log(),[['launch','steam']])
+
+    def test_unresolved_name_remains_eligible_for_exact_game_discovery(self):
+        result = self.run_launcher(1,'Steamworks Common Redistributables','Steamworks Common Redistributables')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.call_log(),[['launch','Steamworks Common Redistributables'],['launch','steam://rungameid/228980']])
+
+    def test_unresolved_steam_cannot_select_steamworks_by_substring(self):
+        result=self.run_launcher(1)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout,'NO_MATCH\n')
+        self.assertEqual(self.call_log(),[['launch','steam']])
+        self.assertNotIn('228980',result.stderr)
+
+    def test_endpoint_health_and_dispatch_failures_have_terminal_status(self):
+        for phase in ('endpoint','health','launch'):
+            with self.subTest(phase=phase):
+                self.calls.unlink(missing_ok=True)
+                result = subprocess.run(['/bin/bash',str(self.executor),'Steam','--fixture'],
+                    env={**self.env,'FAIL_AT':phase},capture_output=True,text=True,timeout=5)
+                self.assertEqual(result.returncode,69,result.stderr)
+                self.assertNotIn('DISPATCH_RETURNED_SUCCESS',result.stdout)
+                self.assertEqual([item['url'].rsplit('/',1)[-1] for item in self.call_log()],
+                    [] if phase=='endpoint' else ['health'] if phase=='health' else ['health','launch'])
+
+    def test_confirmed_executor_success_is_preserved(self):
+        result = subprocess.run(['/bin/bash',str(self.executor),'Steam','--fixture'],
+            env=self.env,capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'],'confirmed')
+        self.assertNotIn('DISPATCH_RETURNED_SUCCESS',result.stdout)
+        self.assertEqual(self.call_log()[1]['data']['app'],'Steam')
+        self.assertEqual(self.call_log()[1]['data']['args'],'--fixture')
+
+    def test_unconfirmed_dispatch_keeps_receipt_and_terminal_exit(self):
+        result = subprocess.run(['/bin/bash',str(self.executor),'Steam'],
+            env={**self.env,'PARTIAL':'1'},capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,69,result.stderr)
+        receipt=json.loads(result.stdout)
+        self.assertTrue(receipt['dispatched'])
+        self.assertFalse(receipt['confirmed'])
+        self.assertEqual(receipt['status'],'dispatched_unconfirmed')
+        self.assertEqual(len(self.call_log()),2)
+
+    def test_transport_failure_keeps_unknown_distinct_from_not_dispatched(self):
+        result = subprocess.run(['/bin/bash',str(self.executor),'Steam'],
+            env={**self.env,'FAIL_AT':'launch'},capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,69,result.stderr)
+        receipt=json.loads(result.stdout)
+        self.assertIsNone(receipt['dispatched'])
+        self.assertEqual(receipt['status'],'unknown')
+        self.assertNotIn('private transport fixture',result.stdout+result.stderr)
+
+    def launch_case(self, resolved_by_cache):
+        """mios-windows `launch` up to the post-resolution autocenter, with private stand-ins:
+        the executor records the target it is handed and reports a selected-target failure."""
+        start=self.windows.index('    launch)\n')+len('    launch)\n')
+        end=self.windows.index('\n        _mios_arm_autocenter',start)
+        cache = "printf '%s|%s' 'Steam' 'C:\\Fixture\\steam.exe'" if resolved_by_cache else 'return 1'
+        script=('set -euo pipefail\n'
+                '_is_protocol_uri() { return 1; }\n_norm_dashes() { printf "%s" "$1"; }\n'
+                '_win_cache_resolve() { '+cache+'; }\n_startapps_resolve() { return 1; }\n'
+                '_app_paths_resolve() { return 1; }\n_start_menu_resolve() { return 1; }\n'
+                '_mios_launch_via_executor() { printf "%s\\n" "$1"; exit 69; }\n')
+        script+=self.windows[start:end]+'\nprintf "LOCAL_RESOLUTION_EXHAUSTED\\n"\n'
+        return subprocess.run(['/bin/bash','-c',script,'fixture','Steam'],
+            env=self.env,capture_output=True,text=True,timeout=5)
+
+    def test_bare_name_resolves_locally_before_the_broker(self):
+        # Local first (operator decision): the broker receives the locally resolved target,
+        # never the bare name, and a selected target's failure stays terminal (no retry).
+        result=self.launch_case(resolved_by_cache=True)
+        self.assertEqual(result.returncode,69,result.stderr)
+        self.assertEqual(result.stdout,'C:\\Fixture\\steam.exe\n')
+
+    def test_unresolvable_bare_name_never_reaches_the_broker(self):
+        # With no local resolution the launch is a typed miss (exit 1) that returns control to
+        # mios-launch's discovery; nothing was dispatched.
+        result=self.launch_case(resolved_by_cache=False)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertNotIn('Steam\n',result.stdout)
+        self.assertIn("unknown app 'Steam'",result.stderr)
+
+    def test_configured_native_alias_runs_before_windows_precedence(self):
+        start=self.launch.index('# An explicit native alias is authoritative')
+        end=self.launch.index('\nif command -v mios-everything',start)
+        script='set -euo pipefail\nNAME=mios-portal; _ORIG_NAME=browser\n'+self.launch[start:end]
+        script+='\nprintf "FALLBACK_REACHED\\n"\n'
+        stub=self.bin/'mios-portal'
+        stub.write_text('#!/bin/bash\nprintf "NATIVE_PORTAL\\n"\n');stub.chmod(0o755)
+        result=subprocess.run(['/bin/bash','-c',script],env=self.env,
+            capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout,'NATIVE_PORTAL\n')
+        self.assertEqual(self.call_log(),[])
+
+    def test_resolved_but_missing_executable_is_terminal(self):
+        import shlex
+        start = self.windows.index('        if [ ! -e "$target" ]; then')
+        end = self.windows.index('\n        _mios_arm_autocenter',start)
+        script = 'set -euo pipefail\ntarget='+shlex.quote(str(self.base/'missing.exe'))+'\n'+self.windows[start:end]
+        result = subprocess.run(['/bin/bash','-c',script],env=self.env,capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,69,result.stderr)
+        self.assertEqual(self.call_log(),[])
+
+
 if __name__=='__main__':unittest.main()

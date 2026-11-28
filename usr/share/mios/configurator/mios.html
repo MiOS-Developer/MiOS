@@ -5043,6 +5043,15 @@
         <input type="text" id="f-os-catprio" data-key="os_control.launch_category_priority" data-array="csv" placeholder="linux-flatpak,linux-rpm-gui,linux-cli,windows-app,windows-gui">
         <label for="f-os-exec">executor_endpoint (remote interactive-session executor; set in /etc/mios)</label>
         <input type="text" id="f-os-exec" data-key="os_control.executor_endpoint" placeholder="(empty — e.g. http://&lt;host&gt;:11437)">
+        <label for="f-os-transport">Executor connection</label>
+        <select id="f-os-transport" data-key="os_control.executor_transport">
+          <option value="http">Direct HTTP</option>
+          <option value="windows-interop">Windows loopback through WSL</option>
+        </select>
+        <p class="hint">Choose Windows loopback when the executor runs on the Windows host and listens only on localhost.</p>
+        <label for="f-os-interop-user">Windows interop Linux account (optional)</label>
+        <input type="text" id="f-os-interop-user" data-key="os_control.windows_interop_user" placeholder="(empty — current account; auto — the drvfs owner)">
+        <p class="hint">A caller that can run powershell.exe runs it directly. Otherwise name an existing non-root account, or auto for the account that owns the WSL drvfs mount; the caller must already have permission to run as it without a password prompt.</p>
       </fieldset>
       <fieldset>
         <legend>[computer_use] — Linux/Wayland desktop drive</legend>

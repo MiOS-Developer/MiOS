@@ -779,8 +779,18 @@ if [ -n "$_override_cmd" ]; then
     exec $_override_cmd "$@"
 fi
 
+# An explicit native alias is authoritative (for example browser -> mios-portal).
+# Do not offer its generic original spelling to another desktop first.
+case "$NAME" in
+    mios-*)
+        if command -v "$NAME" >/dev/null 2>&1; then
+            exec "$NAME" "$@"
+        fi
+        ;;
+esac
+
 if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 2>&1; then
-    for _wt in "$_ORIG_NAME" "$NAME"; do
+    for _wt in "$NAME"; do
         [ -z "$_wt" ] && continue
         echo "Mios-launch: Windows precedence -> mios-windows launch '$_wt'" >&2
         if _windows_output="$(mios-windows launch "$_wt" "$@")"; then
@@ -823,21 +833,12 @@ def norm_dashes(s):
     return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
 def delim_tokens(s):
     return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
-def camel_tokens(s):
-    out = []
-    for part in re.split(r"[^A-Za-z0-9]+", norm_dashes(s)):
-        if not part:
-            continue
-        out.append(part.lower())
-        sp = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part)
-        sp = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", sp)
-        for sub in sp.split():
-            sl = sub.lower()
-            if sl and sl not in out:
-                out.append(sl)
-    return out
-def token_matches(qt, tt):
-    return bool(qt and tt) and all(any(nt == q or (len(q) >= 2 and nt.startswith(q)) for nt in tt) for q in qt)
+def same_name(qt, gname):
+    # Whole-name equality after dash, delimiter and camel-case normalisation. A query is
+    # never a prefix or a subset of a different title ("Steam" is not "Steamworks ...").
+    split = [w.lower() for p in re.split(r"[^A-Za-z0-9]+", norm_dashes(gname)) if p
+             for w in re.sub(r"([A-Z])([A-Z][a-z])", r" ", re.sub(r"([a-z0-9])([A-Z])", r" ", p)).split()]
+    return bool(qt) and ("".join(qt) == "".join(delim_tokens(gname)) or qt == split)
 
 q_raw = norm_dashes(sys.argv[1]).strip().lower()
 qt = delim_tokens(q_raw)
@@ -850,7 +851,7 @@ with open(sys.argv[2], encoding="utf-8", errors="replace") as fh:
             continue
         gname, gcmd = parts[0], parts[1]
         gn_norm = norm_dashes(gname).lower()
-        if gn_norm == q_raw or delim_tokens(gname) == qt or token_matches(qt, camel_tokens(gname)):
+        if gn_norm == q_raw or same_name(qt, gname):
             print(f"{gname}|{gcmd}")
 PYEOF
 )"
