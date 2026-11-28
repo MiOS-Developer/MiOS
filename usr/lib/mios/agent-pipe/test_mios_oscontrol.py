@@ -453,8 +453,11 @@ class ClientContracts(unittest.TestCase):
         self.config.return_value["os_control"].update(
             executor_transport="windows-interop", windows_interop_user="fixture_actor")
         payload = {"app": "é🪷'; $(Get-Item env:PATH); `\n", "args": "a\\b"}
-        with patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991)) as lookup, \
+        # The caller cannot run the drvfs binary itself and the named account can, so the actor runs it.
+        with patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991, pw_name="fixture_actor")) as lookup, \
                 patch.object(client.os, "geteuid", return_value=2000), \
+                patch.object(client.os, "access", return_value=False), \
+                patch.object(client, "_account_can_execute", return_value=True), \
                 patch.dict(os.environ, {"MIOS_WINDOWS_PWSH": "/mnt/c/Program Files/PowerShell/pwsh.exe"}), \
                 patch.object(client.subprocess, "run", return_value=self.interop_response({"launched": True})) as run, \
                 patch.object(client.urllib.request, "urlopen", side_effect=AssertionError("Linux HTTP used")):
@@ -478,8 +481,9 @@ class ClientContracts(unittest.TestCase):
         for user in ("", "fixture_actor"):
             self.config.return_value["os_control"]["windows_interop_user"] = user
             with self.subTest(user=user), \
-                    patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991)) as lookup, \
+                    patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991, pw_name="fixture_actor")) as lookup, \
                     patch.object(client.os, "geteuid", return_value=1991), \
+                    patch.object(client.os, "access", return_value=False), \
                     patch.object(client.subprocess, "run", return_value=self.interop_response({"ok": True})) as run:
                 client.request_json("http://localhost/health", required="ok")
             self.assertNotEqual(run.call_args.args[0][0], "sudo")
@@ -502,7 +506,8 @@ class ClientContracts(unittest.TestCase):
             self.config.return_value["os_control"]["windows_interop_user"] = user
             with self.subTest(user=user), \
                     patch("pwd.getpwnam", side_effect=KeyError("private account lookup") if user == "missing_account"
-                          else None, return_value=types.SimpleNamespace(pw_uid=0)), \
+                          else None, return_value=types.SimpleNamespace(pw_uid=0, pw_name="root")), \
+                    patch.object(client.os, "access", return_value=False), \
                     patch.object(client.subprocess, "run") as run, \
                     patch.object(client.urllib.request, "urlopen") as http, self.assertRaises(ValueError) as error:
                 client.request_json("http://localhost/health")
@@ -520,8 +525,10 @@ class ClientContracts(unittest.TestCase):
                       self.interop_response({"ok": True}),
                       self.interop_response({"launched": True, "verified": False})):
             with self.subTest(reply=reply), \
-                    patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991)), \
+                    patch("pwd.getpwnam", return_value=types.SimpleNamespace(pw_uid=1991, pw_name="fixture_actor")), \
                     patch.object(client.os, "geteuid", return_value=2000), \
+                    patch.object(client.os, "access", return_value=False), \
+                    patch.object(client, "_account_can_execute", return_value=True), \
                     patch.object(client.subprocess, "run", return_value=reply) as run, \
                     patch.object(client.urllib.request, "urlopen") as http, self.assertRaises(ValueError) as error:
                 client.request_json("http://localhost/launch", "POST", {"app": "fixture"}, required="launched")

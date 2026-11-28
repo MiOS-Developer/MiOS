@@ -726,7 +726,9 @@ raise SystemExit(0 if '://' in sys.argv[2] else int(os.environ['WINDOWS_RC']))
 ''')
         stub.chmod(0o755)
         marker = self.base/'cmd.exe'; marker.touch()
-        start = self.launch.index('if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows')
+        # The top-level Windows precedence block (column 0); the scheme branches above it
+        # carry their own indented copies of the same guard.
+        start = self.launch.index('\nif [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows') + 1
         end = self.launch.index('\nif command -v mios-everything', start)
         precedence = self.launch[start:end].replace('/mnt/c/Windows/System32/cmd.exe', str(marker))
         start = self.launch.index('_GAMES_CACHE=')
@@ -826,15 +828,35 @@ def request_launch(url,**kwargs):
         self.assertEqual(receipt['status'],'unknown')
         self.assertNotIn('private transport fixture',result.stdout+result.stderr)
 
-    def test_bare_name_goes_to_broker_before_any_local_resolution(self):
+    def launch_case(self, resolved_by_cache):
+        """mios-windows `launch` up to the post-resolution autocenter, with private stand-ins:
+        the executor records the target it is handed and reports a selected-target failure."""
         start=self.windows.index('    launch)\n')+len('    launch)\n')
-        end=self.windows.index('        _build_uri_center_ps()',start)
-        script='set -euo pipefail\n_mios_launch_via_executor() { printf "%s\\n" "$1"; exit 69; }\n'
-        script+=self.windows[start:end]+'\nprintf "LOCAL_RESOLUTION_REACHED\\n"\n'
-        result=subprocess.run(['/bin/bash','-c',script,'fixture','Steam'],
+        end=self.windows.index('\n        _mios_arm_autocenter',start)
+        cache = "printf '%s|%s' 'Steam' 'C:\\Fixture\\steam.exe'" if resolved_by_cache else 'return 1'
+        script=('set -euo pipefail\n'
+                '_is_protocol_uri() { return 1; }\n_norm_dashes() { printf "%s" "$1"; }\n'
+                '_win_cache_resolve() { '+cache+'; }\n_startapps_resolve() { return 1; }\n'
+                '_app_paths_resolve() { return 1; }\n_start_menu_resolve() { return 1; }\n'
+                '_mios_launch_via_executor() { printf "%s\\n" "$1"; exit 69; }\n')
+        script+=self.windows[start:end]+'\nprintf "LOCAL_RESOLUTION_EXHAUSTED\\n"\n'
+        return subprocess.run(['/bin/bash','-c',script,'fixture','Steam'],
             env=self.env,capture_output=True,text=True,timeout=5)
+
+    def test_bare_name_resolves_locally_before_the_broker(self):
+        # Local first (operator decision): the broker receives the locally resolved target,
+        # never the bare name, and a selected target's failure stays terminal (no retry).
+        result=self.launch_case(resolved_by_cache=True)
         self.assertEqual(result.returncode,69,result.stderr)
-        self.assertEqual(result.stdout,'Steam\n')
+        self.assertEqual(result.stdout,'C:\\Fixture\\steam.exe\n')
+
+    def test_unresolvable_bare_name_never_reaches_the_broker(self):
+        # With no local resolution the launch is a typed miss (exit 1) that returns control to
+        # mios-launch's discovery; nothing was dispatched.
+        result=self.launch_case(resolved_by_cache=False)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertNotIn('Steam\n',result.stdout)
+        self.assertIn("unknown app 'Steam'",result.stderr)
 
     def test_configured_native_alias_runs_before_windows_precedence(self):
         start=self.launch.index('# An explicit native alias is authoritative')
