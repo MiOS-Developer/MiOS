@@ -36,7 +36,7 @@ ImportCredential=mios.ttyd.password
 ImportCredential=mios.ttyd.user
 EnvironmentFile=-/etc/mios/agent-pipe.env
 EnvironmentFile=-/etc/mios/install.env
-Environment=MIOS_PORTS_AGENT_PIPE=8700
+Environment=MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}
 Environment=MIOS_AGENT_PIPE_BACKEND_LIGHT=1
 Environment=MIOS_AI_MODEL=granite4.1:8b
 Environment=MIOS_NO_TOOL_CHOICE_HINTS=11436

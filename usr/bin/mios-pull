@@ -108,6 +108,16 @@ if [[ "$SKIP_BOOTSTRAP" != "1" ]]; then
     fi
 fi
 
+# Tracked units and Quadlets carry ${MIOS_*} placeholders that the image bake
+# substitutes (34-render-quadlets). A git-root host gets no bake, so the same
+# renderer runs here, from this host's layered SSOT, before systemd reloads.
+# Not optional: a unit left with a placeholder hands the daemon the literal.
+if [[ -f /automation/34-render-quadlets.sh ]]; then
+    say "rendering unit and Quadlet placeholders from the SSOT ..."
+    bash /automation/34-render-quadlets.sh 2>&1 | tail -3
+    [[ "${PIPESTATUS[0]}" -eq 0 ]] || die "34-render-quadlets.sh failed; units still carry \${MIOS_*} placeholders"
+fi
+
 if [[ "$SKIP_AUTOMATION" != "1" ]]; then
     for script in /automation/56-fonts.sh /automation/62-oh-my-posh.sh; do
         if [[ -x "$script" ]]; then

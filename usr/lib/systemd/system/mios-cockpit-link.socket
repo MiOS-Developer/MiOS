@@ -8,8 +8,8 @@ After=mios-selinux-init.service
 Requires=mios-selinux-init.service
 
 [Socket]
-ListenStream=0.0.0.0:8110
-ListenStream=0.0.0.0:8120
+ListenStream=0.0.0.0:${MIOS_PORTS_COCKPIT}
+ListenStream=0.0.0.0:${MIOS_PORTS_COCKPIT_LINK}
 BindIPv6Only=both
 
 [Install]

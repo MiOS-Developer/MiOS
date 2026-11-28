@@ -23,7 +23,7 @@ PrivateTmp=yes
 ExecStartPre=-/usr/bin/podman rm -f mios-registry
 ExecStart=/usr/bin/podman run --name mios-registry --rm \
     --env OTEL_TRACES_EXPORTER=none --env REGISTRY_HTTP_ADDR=0.0.0.0:${MIOS_PORTS_REGISTRY_INTERNAL} \
-    -p 127.0.0.1:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY_INTERNAL} \
+    -p ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY_INTERNAL} \
     -v /var/lib/mios/registry:/var/lib/registry:Z \
     docker.io/library/registry:3.1.2
 ExecStop=/usr/bin/podman stop -t 10 mios-registry

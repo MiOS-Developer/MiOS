@@ -1021,7 +1021,20 @@ pub struct PrivilegedUnitsRoster {
 /// on an Exec*= line stays: that is a runtime reference systemd expands from
 /// the unit's environment. A name the SSOT does not declare is left as written,
 /// and `unexpandable_placeholders` turns what survives into a gate failure.
-fn resolve_port_placeholders(key: &str, value: &str, ssot: Option<&toml::Value>) -> String {
+///
+/// `keep_bake` is the tracked projection's mode: `MIOS_PORTS_*`, `MIOS_PORT_*`
+/// and `MIOS_NETWORK_*` stay as written, exactly as main ships them, because
+/// the bake renderer (automation/34-render-quadlets.sh, mios-render-quadlets)
+/// substitutes them in the image and mios-pull runs the same renderer on a
+/// git-root host, both from the layered SSOT of the host being built. Only the
+/// account names (`MIOS_IDENTITY_USERNAME`, `MIOS_REMOTE_RDP_OPERATOR_UID`) are
+/// still resolved into the tracked file.
+fn resolve_port_placeholders(
+    key: &str,
+    value: &str,
+    ssot: Option<&toml::Value>,
+    keep_bake: bool,
+) -> String {
     let Some(ssot) = ssot else {
         return value.to_owned();
     };
@@ -1049,6 +1062,13 @@ fn resolve_port_placeholders(key: &str, value: &str, ssot: Option<&toml::Value>)
             let username = ssot.get("identity")?.get("username")?.as_str()?;
             return (!username.trim().is_empty() && !username.chars().any(char::is_control))
                 .then(|| username.to_owned());
+        }
+        if keep_bake
+            && (name.starts_with("MIOS_PORTS_")
+                || name.starts_with("MIOS_PORT_")
+                || name.starts_with("MIOS_NETWORK_"))
+        {
+            return None;
         }
         if let Some(k) = name
             .strip_prefix("MIOS_PORTS_")
@@ -1160,6 +1180,18 @@ fn directive_name(key: &str) -> &str {
 /// Render units from SSOT TOML string. Returns map of relative path -> rendered content.
 /// Render unprivileged session units through the same canonical systemd renderer.
 pub fn render_user_units(ssot_toml: &str) -> Result<BTreeMap<String, String>, UnitGenError> {
+    render_user_units_mode(ssot_toml, false)
+}
+
+/// The tracked projection of `[user_units.*]`: bake-time placeholders kept.
+pub fn project_user_units(ssot_toml: &str) -> Result<BTreeMap<String, String>, UnitGenError> {
+    render_user_units_mode(ssot_toml, true)
+}
+
+fn render_user_units_mode(
+    ssot_toml: &str,
+    keep_bake: bool,
+) -> Result<BTreeMap<String, String>, UnitGenError> {
     let mut doc: toml::Value = toml::from_str(ssot_toml)?;
     let users = doc
         .get("user_units")
@@ -1168,10 +1200,28 @@ pub fn render_user_units(ssot_toml: &str) -> Result<BTreeMap<String, String>, Un
     doc.as_table_mut()
         .ok_or_else(|| UnitGenError::GoldenMaster("SSOT must be a table".into()))?
         .insert("units".into(), users);
-    render_units(&toml::to_string(&doc).map_err(|e| UnitGenError::GoldenMaster(e.to_string()))?)
+    render_units_mode(
+        &toml::to_string(&doc).map_err(|e| UnitGenError::GoldenMaster(e.to_string()))?,
+        keep_bake,
+    )
 }
 
+/// Every placeholder systemd cannot expand resolved from the SSOT: what a unit
+/// is once installed (`--render`, the bake, and the UNEXPANDABLE gate).
 pub fn render_units(ssot_toml: &str) -> Result<BTreeMap<String, String>, UnitGenError> {
+    render_units_mode(ssot_toml, false)
+}
+
+/// What the tree tracks (`--write`, `--check`): port and network placeholders
+/// stay for the bake renderer, as on main; see `resolve_port_placeholders`.
+pub fn project_units(ssot_toml: &str) -> Result<BTreeMap<String, String>, UnitGenError> {
+    render_units_mode(ssot_toml, true)
+}
+
+fn render_units_mode(
+    ssot_toml: &str,
+    keep_bake: bool,
+) -> Result<BTreeMap<String, String>, UnitGenError> {
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
@@ -1253,13 +1303,14 @@ pub fn render_units(ssot_toml: &str) -> Result<BTreeMap<String, String>, UnitGen
                             existing_keys.insert(k, v);
                             match v {
                                 toml::Value::String(s) => {
-                                    let s = resolve_port_placeholders(k, s, ports);
+                                    let s = resolve_port_placeholders(k, s, ports, keep_bake);
                                     out.push_str(&format!("{}={}\n", k, s));
                                 }
                                 toml::Value::Array(arr) => {
                                     for item in arr {
                                         if let Some(s) = item.as_str() {
-                                            let s = resolve_port_placeholders(k, s, ports);
+                                            let s =
+                                                resolve_port_placeholders(k, s, ports, keep_bake);
                                             out.push_str(&format!("{}={}\n", k, s));
                                         }
                                     }
@@ -1464,9 +1515,9 @@ pub fn projection_ceiling(ssot_toml: &str, key: &str) -> Result<Option<usize>, U
 pub fn write_projection(root: &Path, user: bool) -> Result<Vec<String>, UnitGenError> {
     let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml"))?;
     let rendered = if user {
-        render_user_units(&ssot)?
+        project_user_units(&ssot)?
     } else {
-        render_units(&ssot)?
+        project_units(&ssot)?
     };
     let register = if user {
         Vec::new()
@@ -1724,12 +1775,14 @@ pub fn import_unit(
     }
     let ssot: toml::Value = toml::from_str(ssot_toml)?;
     let tbl = doc.as_table_mut().expect("checked above");
-    for t in ["ports", "network"] {
+    // Whatever the tracked projection resolves (the account names); port and
+    // network placeholders stay for the bake renderer, so they are no rewrite.
+    for t in ["ports", "network", "identity", "remote"] {
         if let Some(v) = ssot.get(t) {
             tbl.insert(t.into(), v.clone());
         }
     }
-    let resolved = render_units(&toml::to_string(&doc).map_err(|e| fail(e.to_string()))?)?;
+    let resolved = project_units(&toml::to_string(&doc).map_err(|e| fail(e.to_string()))?)?;
     let changes = resolved.get(name).is_none_or(|r| normalize(r) != want);
     Ok((out, changes))
 }
@@ -1755,9 +1808,9 @@ pub fn project_user(root: &Path) -> Result<Projection, UnitGenError> {
 fn project_scope(root: &Path, user: bool) -> Result<Projection, UnitGenError> {
     let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml"))?;
     let rendered = if user {
-        render_user_units(&ssot)?
+        project_user_units(&ssot)?
     } else {
-        render_units(&ssot)?
+        project_units(&ssot)?
     };
     let unit_dir = root.join(if user {
         "usr/lib/systemd/user"
@@ -2166,6 +2219,8 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
                 "{bad:?}"
             );
         }
+        // A port placeholder is the tracked form (the bake renderer resolves it),
+        // so importing it is no rewrite ...
         let (_, changes) = import_unit(
             "[ports]\nhermes = 8720\n",
             "units",
@@ -2174,8 +2229,60 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
         )
         .unwrap();
         assert!(
+            !changes,
+            "a bake-time port placeholder must stay as the tracked form"
+        );
+        // ... while an account placeholder the projection resolves is one.
+        let (_, changes) = import_unit(
+            "[identity]\nusername = \"operator\"\n",
+            "units",
+            "p.service",
+            "[Service]\nUser=${MIOS_IDENTITY_USERNAME}\n",
+        )
+        .unwrap();
+        assert!(
             changes,
             "a resolving placeholder must be reported as a rewrite"
+        );
+    }
+
+    /// The tracked projection keeps the bake-time placeholders that the
+    /// installed render resolves.
+    #[test]
+    fn test_projection_keeps_bake_placeholders_that_the_render_resolves() {
+        let ssot = r#"
+[ports]
+node = 8650
+[network]
+loopback = "127.0.0.1"
+[identity]
+username = "operator"
+
+[units."x.service".Service]
+User = "${MIOS_IDENTITY_USERNAME}"
+Environment = ["A=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_NODE}/v1"]
+ExecStart = "/usr/bin/x --port ${MIOS_PORTS_NODE}"
+"#;
+        let tracked = &project_units(ssot).unwrap()["x.service"];
+        assert!(tracked.contains("User=operator\n"), "{tracked}");
+        assert!(
+            tracked.contains(
+                "Environment=A=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_NODE}/v1\n"
+            ),
+            "{tracked}"
+        );
+        let installed = &render_units(ssot).unwrap()["x.service"];
+        assert!(
+            installed.contains("Environment=A=http://127.0.0.1:8650/v1\n"),
+            "{installed}"
+        );
+        assert!(
+            installed.contains("ExecStart=/usr/bin/x --port ${MIOS_PORTS_NODE}\n"),
+            "{installed}"
+        );
+        assert!(
+            unexpandable_placeholders(installed).is_empty(),
+            "{installed}"
         );
     }
 
