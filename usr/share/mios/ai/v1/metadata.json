@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4389,
-  "total_metadata_entries": 3515,
-  "total_hints": 3509,
-  "total_functions_indexed": 2299,
-  "total_related_links": 7159,
+  "total_files_scanned": 4393,
+  "total_metadata_entries": 3521,
+  "total_hints": 3515,
+  "total_functions_indexed": 2302,
+  "total_related_links": 7190,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1641,7 +1641,7 @@
     },
     {
       "path": "automation/59-tools.sh",
-      "hint": "Sets executable permissions for the core mios- CLI tools, bakes the SSOT-selected (\":latest\" resolved at build time) native code-server with its verified workbench patches and the latest digest-verified Satty release (mios-shot's annotation editor), and installs auxiliary scripts like mios-toggle-headless.",
+      "hint": "Sets executable permissions for the core mios- CLI tools, bakes the SSOT-selected native code-server (its [build.pins.code_server] digest, no REST call) with its verified workbench patches and the newest digest-verified Satty release (mios-shot's annotation editor, falling back to [build.pins.satty] by name when GitHub answers empty), and installs auxiliary scripts like mios-toggle-headless.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -1759,7 +1759,7 @@
     },
     {
       "path": "automation/71-bake-rdp-server.sh",
-      "hint": "Builds the MiOS native RDP server (src/mios-rdp-server: mios-rdp-server + mios-rdp-priv) against IronRDP's default-branch HEAD, resolved now and never pinned (the resolved commit, the generated Cargo.lock hash and the enabled features are build output in /usr/libexec/mios/rdp-native/build.json and the SBOM), and installs it to /usr/libexec/mios/rdp-native/. Documented static-policy exceptions (rdp-native-design.md 12): both binaries are x86_64-unknown-linux-gnu, dynamically linked (E1 mios-rdp-server: libEGL/libgbm/libxkbcommon + dlopen of the Cisco libopenh264; E2 mios-rdp-priv: libpam). If the build fails nothing is installed (image) or the last good binary stays (MIOS_RDP_DESTDIR host/dev builds), and [remote.rdp].server = \"native\" falls back to xrdp.",
+      "hint": "Builds the MiOS native RDP server (src/mios-rdp-server: mios-rdp-server + mios-rdp-priv) against IronRDP's default-branch HEAD, resolved now and never pinned (the resolved commit, the generated Cargo.lock hash and the enabled features are build output in /usr/libexec/mios/rdp-native/build.json and the SBOM), and installs it to /usr/libexec/mios/rdp-native/. Documented static-policy exceptions (rdp-native-design.md 12): both binaries are x86_64-unknown-linux-gnu, dynamically linked (E1 mios-rdp-server: libEGL/libgbm/libxkbcommon + dlopen of the Cisco libopenh264; E2 mios-rdp-priv: libpam). If the build fails nothing is installed (image) or the last good binary stays (RDP_DESTDIR host/dev builds), and [remote.rdp].server = \"native\" falls back to xrdp.",
       "related": [
         "/usr/libexec/mios/mios-rdp",
         "/usr/lib/systemd/user/mios-rdp-native.service",
@@ -2380,11 +2380,13 @@
     },
     {
       "path": "automation/lib/upstream-latest.sh",
-      "hint": "Build-time \"latest\" resolution for upstream inputs: picks the newest upstream release (mios-bake-plan latest-git / git ls-remote), downloads only what an upstream-published checksum proves (GitHub release asset digest, a release checksums file, or the advertised git object id), aborts the build on any mismatch, and records the resolved version + sha256 as build output (version manifest + SBOM binaries.tsv), never in the SSOT.",
+      "hint": "Build-time \"latest\" resolution for upstream inputs: picks the newest upstream release (mios-bake-plan latest-git / git ls-remote), downloads only what an upstream-published checksum or an SSOT [build.pins] digest proves (GitHub release asset digest, a release checksums file, the advertised git object id), reads the GitHub API through scurl (the mios_github_token build secret when one is mounted), falls back to the [build.pins] release by name (MIOS-PIN-FALLBACK) when upstream answers empty, aborts the build on any mismatch, and records the resolved version + sha256 as build output (version manifest + SBOM binaries.tsv).",
       "related": [
+        "usr/share/mios/mios.toml",
         "automation/25-gpu-cdi-toolkits.sh",
         "automation/49-cosign-policy.sh",
         "automation/56-fonts.sh",
+        "automation/57-gnome.sh",
         "automation/59-tools.sh",
         "automation/64-bake-fan-control.sh",
         "tools/native/mios-bake-plan/src/latest.rs",
@@ -3479,6 +3481,26 @@
       "path": "docs/research/spike-artifact-publisher-oci-and-training-data.md",
       "hint": "Research spike on artifact publisher contracts for OCI images and AI training-data bundles.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "docs/research/spike-core-image-profile-cloud.md",
+      "hint": "Research spike deciding what the MiOS core image profile contains, measuring its size budget against a Claude Code cloud VM's container store, and recording the pipeline, preflight and gate work that ships it.",
+      "related": [
+        "usr/share/mios/mios.toml ([profiles.core] [image].core_ref [deployment.cloud].core_min_free_gb)",
+        "Containerfile",
+        "automation/build.sh",
+        "automation/88-finalize.sh",
+        ".devcontainer/cloud-shell/bootstrap.sh",
+        "src/mios-rs/mios-gate/src/profiles.rs",
+        ".github/workflows/mios-ci.yml",
+        "tests/test-cloud-overlay.py",
+        "tests/drift-gate-negatives.sh",
+        "usr/share/doc/mios/adr/0025-core-image-profile.md"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -4923,15 +4945,19 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/profiles.rs",
-      "hint": "Asserts mios.toml [profiles] (ADR-0025) is closed: every profile resolves without a cycle, names only registered phases and real [packages] sections, contains the one floor = true profile, and every profile's targets is a list of image kinds.",
+      "hint": "Asserts mios.toml [profiles] (ADR-0025) is closed: every profile resolves without a cycle, names only registered phases and real [packages] sections, contains the one floor = true profile, every profile's targets is a list of image kinds, and every package the floor declares (its sections' pkgs plus their requires_sections closure) is one every other profile's image installs -- so the core image ([image].core_ref) is a subset of the full one.",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-rs/mios-build/src/lib.rs",
+        "automation/lib/packages.sh",
         "automation/98-drift-checks.sh",
         "tests/drift-gate-negatives.sh"
       ],
       "functions": [
-        "check"
+        "check",
+        "Sections::closure",
+        "declared_packages",
+        "installed_packages"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -6623,7 +6649,7 @@
     },
     {
       "path": "tests/powershell/LanPortProxy.Tests.ps1",
-      "hint": "Pester unit tests for usr/libexec/mios/Setup-MiOSLanPortProxy.ps1: verifies AST-lifted Phase 4 SSOT alignment, operator-layer confinement, retired-port cleanup, convergence, unelevated UAC relaunch, and planted-defect detection with all Windows/WSL side effects stubbed in TestDrive.",
+      "hint": "Pester unit tests for usr/libexec/mios/Setup-MiOSLanPortProxy.ps1: it runs build-mios.ps1 Phase 4's own Invoke-MiosLanExposure as the operator (drift first, then Phase 4's digest-checked UAC worker, never a relaunch of itself), confines the operator layer, cleans retired ports through a delete-only request, converges with Phase 4, and every planted defect is caught; all Windows/WSL side effects are stubbed in TestDrive.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -6943,6 +6969,20 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-agent-browser-capability.py",
+      "hint": "Asserts the agent browser stays off a Blade unless it has the agent-browser capability: only the desktop archetype grants it, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/dropins/blade-agent-browser.conf",
+        "usr/libexec/mios/mios-hermes-browser",
+        "usr/libexec/mios/mios-cdp-fetch"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -7536,6 +7576,7 @@
         "/usr/libexec/mios/mios-vscode-custom-css",
         "/.devcontainer/Containerfile",
         "/automation/59-tools.sh",
+        "/automation/lib/upstream-latest.sh",
         "/automation/55-native-build.sh",
         "/tools/ci-suites.py",
         "/.devcontainer/setup-devcontainer.sh",
@@ -7665,7 +7706,7 @@
     },
     {
       "path": "tests/test-cpu-node-memory.py",
-      "hint": "Asserts the mios-cpu-node inference unit carries cgroup memory bounds from SSOT [llamacpp].cpu_node_memory_high/_max (percent of RAM, High below Max, Max below the whole box), so one CPU inference node cannot starve a small Blade into a freeze; its model file, context window and symmetric K/V type are expanded at start from the lane's model tier (read after install.env), and every tier row's KV meets the tool-safe floor.",
+      "hint": "Asserts the mios-cpu-node inference unit carries cgroup memory bounds from SSOT [llamacpp].cpu_node_memory_high/_max (percent of RAM, High below Max, Max below the whole box), so one CPU inference node cannot starve a small Blade into a freeze; its model file and context window are the SSOT cpu_node_model_file/cpu_node_context.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-cpu-node.container"
@@ -8387,6 +8428,19 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hermes-browser-launch.py",
+      "hint": "Runs mios-hermes-browser start against a stub session-bus wrapper and asserts the argv it execs: flatpak run with --no-documents-portal (the portal's FUSE mount at $XDG_RUNTIME_DIR/doc cannot succeed under NoNewPrivileges), the profile and runtime dirs shared, the app id, and headless CDP on 127.0.0.1.",
+      "related": [
+        "usr/libexec/mios/mios-hermes-browser",
+        "usr/lib/systemd/system/mios-hermes-browser.service",
+        "usr/lib/systemd/system/mios-hermes-browser-worker.service"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -10978,7 +11032,7 @@
     },
     {
       "path": "tests/test-speculative-decoding-config.py",
-      "hint": "Automated unit test suite for WS-AI speculative decoding multi-model lane configuration, and the light model map's invariants: unique served names, symmetric q8_0 KV on every chat entry, --jinja on every tool-calling entry.",
+      "hint": "Automated unit test suite for WS-AI speculative decoding multi-model lane configuration.",
       "related": [
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
         "usr/share/containers/systemd/mios-llm-heavy.container"
@@ -11513,12 +11567,14 @@
     },
     {
       "path": "tests/test-upstream-latest.sh",
-      "hint": "Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 59-tools (code-server) and 64-bake-fan-control: mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, and that a failed integrity check aborts without installing anything.",
+      "hint": "Hermetic two-sided tests for build-time latest resolution (automation/lib/upstream-latest.sh) and its consumers 25-gpu-cdi-toolkits, 49-cosign-policy, 56-fonts, 57-gnome (Bibata), 59-tools (code-server, satty) and 64-bake-fan-control: mocked forge (fake curl + file:// git remotes) inside a user+net+mount namespace, so no network is reachable; proves the newest release is resolved and recorded as build output, that a [build.pins] release bakes with no REST call, that a planted empty GitHub answer bakes the pin by name, that a release with no pin fails by name, and that a failed integrity check aborts without installing anything.",
       "related": [
         "automation/lib/upstream-latest.sh",
+        "usr/share/mios/mios.toml",
         "automation/25-gpu-cdi-toolkits.sh",
         "automation/49-cosign-policy.sh",
         "automation/56-fonts.sh",
+        "automation/57-gnome.sh",
         "automation/59-tools.sh",
         "automation/64-bake-fan-control.sh",
         "tools/native/mios-bake-plan/src/latest.rs"
@@ -12697,7 +12753,8 @@
       "related": [
         "tools/native/Cargo.toml",
         "usr/share/mios/mios.toml",
-        "automation/85-bake-plan.sh"
+        "automation/85-bake-plan.sh",
+        "automation/lib/upstream-latest.sh"
       ],
       "functions": [],
       "doc": null,
@@ -12715,8 +12772,24 @@
     },
     {
       "path": "tools/native/mios-bake-plan/src/main.rs",
-      "hint": "Rust bake-plan generator (task_1190 / Law 14). Projects plan.d/*.list and bound-images.tsv from mios.toml SSOT, and resolves floating refs at bake time (latest-image / latest-git).",
+      "hint": "Rust bake-plan generator (task_1190 / Law 14). Projects plan.d/*.list and bound-images.tsv from mios.toml SSOT, and resolves floating refs at bake time (latest-image / latest-git); `refresh-pins` refreshes the [build.pins] digests off the build path.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-bake-plan/src/pins.rs",
+      "hint": "`mios-bake-plan refresh-pins [--check]` refreshes the [build.pins] SSOT digests the image bake proves release assets with (automation/lib/upstream-latest.sh mios_pinned_asset): newest release or the release an SSOT ref names, each asset downloaded and sha256-hashed, cross-checked against GitHub's published digest when GH_TOKEN/GITHUB_TOKEN is set, the vendored copy rewritten. Network-bound and operator-run (`just refresh-pins`), never at build time (Law 12 BAKE-NOT-FETCH).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "automation/lib/upstream-latest.sh",
+        "automation/57-gnome.sh",
+        "automation/59-tools.sh",
+        "Justfile",
+        "tools/native/mios-bake-plan/src/latest.rs"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "slash",
@@ -13592,13 +13665,12 @@
     },
     {
       "path": "tools/native/mios-gen/src/light_tiers.rs",
-      "hint": "Model tiers of the inference lanes. `mios-gen light-tiers` generates the CPU-tier llama-swap model map from the light lane's source map ([llamacpp].config): [llamacpp.light_cpu_tier].peer_model and its aliases move to a llama-swap peer on [ports].cpu_node, the entries in drop are removed, everything else is carried over (--check fails when the committed map is stale). `mios-gen model-tier --lane heavy|cpu-node` measures the host (its spec'd RAM as MemTotal, dGPU VRAM, APU VRAM+GTT), picks the lane's [[llamacpp.tiers.<lane>]] row that fits its budget and writes it to the lane's EnvironmentFile; for [ai].heavy_engine = \"auto\" it detects the GPU ([llamacpp.heavy_auto]: NVIDIA -> CUDA, amdgpu render node -> Vulkan) and `--probe` exits 1 when there is none. `mios-gen tool-safe --check` fails when any lane, tier row or model-map entry is below the [llamacpp.tool_safe] floor.",
+      "hint": "`mios-gen light-tiers` -- generates the CPU-tier llama-swap model map from the light lane's source map ([llamacpp].config): [llamacpp.light_cpu_tier].peer_model and its aliases move to a llama-swap peer on [ports].cpu_node (the resident mios-cpu-node), the entries in drop are removed, and every other model, group and top-level key is carried over unchanged. --check fails when the committed map is stale.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
         "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml",
-        "tools/native/mios-gen/src/gpu_topology.rs",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md"
+        "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
       "doc": null,
@@ -13825,6 +13897,19 @@
         "build_rpm",
         "vendor_inventory"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/usb_storage.rs",
+      "hint": "`mios-gen render-usb-storage` -- renders usr/lib/udev/rules.d/99-mios-usb-storage-power.rules from [hardware.storage_link].usb_storage_autosuspend: false keeps every USB mass-storage device (BOT or UAS interface) at power/control=on so the disk under root, swap or the journal is never runtime-suspended; true renders a rule file with no rule. --check fails on a stale or hand-edited rule file.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules",
+        "src/mios-rs/mios-probe/src/storage.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -16253,12 +16338,11 @@
     },
     {
       "path": "tools/test_routing_security.py",
-      "hint": "Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact; pin the model router's advertised context to SSOT [routing].router_ctx.",
+      "hint": "Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py",
-        "usr/libexec/mios/mios-model-router",
-        "usr/share/mios/mios.toml"
+        "usr/libexec/mios/mios-model-router"
       ],
       "functions": [],
       "doc": null,
@@ -21221,7 +21305,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_sse.py",
-      "hint": "Standalone assert-script unit test for mios_sse (refactor WS R2 leaf extraction). Pure stdlib, no server.py/DB/pytest/FastAPI.",
+      "hint": "SSE primitive and real-ASGI deferred-stream tests; no live model or database.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
@@ -23477,18 +23561,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/system/mios-heavy-engine.service",
-      "hint": "Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.",
-      "related": [
-        "tools/native/mios-gen/src/gpu_topology.rs",
-        "usr/share/containers/systemd/mios-llm-heavy.container"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/system/mios-hermes-browser-worker.service",
       "hint": "Systemd unit for a SECOND headless ChromeDev flatpak providing a dedicated CDP endpoint at 127.0.0.1:9223 (own profile dir profile-w2) for the Hermes WORKER (:8643), so the worker's browser_* tool loop never stomps the primary...",
       "related": [],
@@ -25261,6 +25333,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules",
+      "hint": "GENERATED by `mios-gen render-usb-storage` from mios.toml [hardware.storage_link].usb_storage_autosuspend -- do not edit; edit the SSOT.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/usb_storage.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/usbguard/usbguard-daemon.conf",
       "hint": "Configures the usbguard daemon to manage USB device authorization, defining policy enforcement for existing/new devices, rule file paths, and audit logging for the MiOS security subsystem.",
       "related": [],
@@ -25456,7 +25540,7 @@
     },
     {
       "path": "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1",
-      "hint": "Re-applies MiOS-DEV's Windows-host LAN exposure on demand, exactly as build-mios.ps1 Phase 4 does: it lifts that script's own [firewall.windows] exposure plan, Defender-rule and portproxy steps out of the build-mios.ps1 beside it and runs them, after removing what older releases left on retired ports.",
+      "hint": "Re-applies MiOS-DEV's Windows-host LAN exposure on demand by running build-mios.ps1 Phase 4's own entry point, Invoke-MiosLanExposure, from the build-mios.ps1 beside it: run as the operator, it measures drift and asks UAC only for Phase 4's worker, then removes what older releases left on retired ports.",
       "related": [
         "build-mios.ps1",
         "/usr/share/mios/mios.toml",
@@ -34637,7 +34721,7 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0025-core-image-profile.md",
-      "hint": "ADR-0025 declares the core MiOS profile once in mios.toml [profiles]; every image kind (OCI, WSL2, devcontainer, cloud projection, Codespace) is the root pipeline run under a profile, and the devcontainer uses the native Dev Containers pattern: devcontainer.json builds the root Containerfile (MiOS) or pulls the CI dev image (mirrors).",
+      "hint": "ADR-0025 declares the core MiOS profile once in mios.toml [profiles] and selects phases and package sections by profile; as amended (A1), every image kind is the full image and the devcontainer is .devcontainer/Containerfile FROM [image].ref plus account wiring, so there is no dev profile.",
       "related": [
         "usr/share/mios/mios.toml ([profiles] [packages.devcontainer] [build.phases] [variants.entries.mios-dev] [bootstrap.sync])",
         "Containerfile",
@@ -36636,7 +36720,7 @@
     },
     {
       "path": "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-      "hint": "Chapter 10: Local Inference Lanes and llama.cpp. Covers llama-swap model residency, explicit llama.cpp slot persistence and verified compute routing on the `llm_light` port. Maps GPU context management, prompt template bindings, and model formats. Documents model map configuration file and resource optimization strategies, the tool-safe floor, the per-host model tiers each lane picks at start from the host's spec'd RAM, and the heavy engine detected per host.",
+      "hint": "Chapter 10: Local Inference Lanes and llama.cpp. Covers llama-swap model residency, explicit llama.cpp slot persistence and verified compute routing on the `llm_light` port. Maps GPU context management, prompt template bindings, and model formats. Documents model map configuration file and resource optimization strategies.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -40250,6 +40334,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/dropins/blade-agent-browser.conf",
+      "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/dropins/blade-controller.conf",
       "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
       "related": [],
@@ -40798,7 +40891,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp",
-      "hint": "mios-appmenu -- the KDE appmenu Wayland protocol (org_kde_kwin_appmenu_manager v2) for Hyprland 0.56 (MiOS",
+      "hint": "mios-appmenu -- the KDE appmenu Wayland protocol (org_kde_kwin_appmenu_manager v2) for Hyprland 0.57 (MiOS",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-appmenu/appmenu.xml",
         "usr/share/mios/hyprland/plugins/mios-appmenu/Makefile"
@@ -40847,7 +40940,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
-      "hint": "mios-pacing -- a per-output compositor frame cap for Hyprland 0.56 (MiOS original source; [desktop.framerate]).",
+      "hint": "mios-pacing -- a per-output compositor frame cap for Hyprland 0.57 (MiOS original source; [desktop.framerate]).",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
@@ -40924,7 +41017,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp",
-      "hint": "Magic lamp for Hyprland 0.56 (MiOS original source; part of mios-wobbly.so, the one MiOS mesh backend).",
+      "hint": "Magic lamp for Hyprland 0.57 (MiOS original source; part of mios-wobbly.so, the one MiOS mesh backend).",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-wobbly/lamp.hpp",
         "usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp",
@@ -40964,7 +41057,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/plugins/mios-wobbly/main.cpp",
-      "hint": "mios-wobbly -- Compiz-style wobbly windows for Hyprland 0.56 (MiOS original source).",
+      "hint": "mios-wobbly -- Compiz-style wobbly windows for Hyprland 0.57 (MiOS original source).",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-wobbly/Makefile",
         "usr/share/mios/hyprland/plugins/mios-wobbly/wobble_model.hpp",
