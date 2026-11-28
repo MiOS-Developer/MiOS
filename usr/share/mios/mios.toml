@@ -22474,7 +22474,7 @@ Group = 'mios-ai'
 comment_1 = "# SEPARATE HERMES_HOME + HOME => fully isolated pid/lock/state/DBs/config AND a\n# distinct $HOME/XDG so the discord scope-lock dir (derived from $HOME) can\n# never collide with another instance's. Discord is off here regardless."
 Environment = ['HOME=/var/lib/mios/hermes-worker', 'HERMES_HOME=/var/lib/mios/hermes-worker']
 comment_2 = '# Retrieval endpoints (same as the primary -- retrieval, not inference, Law 5).'
-"Environment#2" = ['SEARXNG_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}', 'MIOS_CRAWL_SERVICE_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CRAWL4AI:-8810}', 'FIRECRAWL_API_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_FIRECRAWL:-8820}']
+"Environment#2" = ['SEARXNG_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}', 'MIOS_CRAWL_SERVICE_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CRAWL4AI}', 'FIRECRAWL_API_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_FIRECRAWL}']
 comment_3 = "# BIND: API_SERVER_PORT is the load-bearing var. PORT is set for parity/docs but\n# is INERT in this Hermes build (no PORT->API_SERVER_PORT bridge exists)."
 "Environment#3" = ['PORT=${MIOS_PORTS_HERMES:-8720}', 'API_SERVER_PORT=${MIOS_PORTS_HERMES:-8720}']
 comment_4 = "# Backend hint (the seeded config.yaml base_url wins at runtime; kept in sync).\n# This gateway does its OWN inference on the light lane (port key `llm_light`)."

@@ -89,7 +89,8 @@ WIN_ENTRIES = {
     "setup": (WIN_HELPERS["setup"], []),
     "heal": (WIN_HELPERS["heal"], []),
     "tailscale": (WIN_HELPERS["tailscale"], [("Method", "String", "'tcp'"), ("DryRun", "SwitchParameter", None),
-                                            ("Off", "SwitchParameter", None)]),
+                                            ("Off", "SwitchParameter", None),
+                                            ("IncludeServices", "SwitchParameter", None)]),
     "build-mios": ("build-mios.ps1", None),
 }
 _COMMON_PS1 = "installation/mios-common.ps1"
@@ -218,6 +219,11 @@ class Stack:
         root = os.path.join(self.tmp, name)
         os.makedirs(os.path.join(root, "usr", "share", "mios"), exist_ok=True)
         shutil.copyfile(self.vendor, os.path.join(root, "usr", "share", "mios", "mios.toml"))
+        # The pod renderer resolves a Quadlet's GroupAdd host group ("host:mios-ai") from the
+        # tree's own sysusers.d, so the scratch tree carries the shipped declarations.
+        sysusers = os.path.join(_ROOT, "usr", "lib", "sysusers.d")
+        if os.path.isdir(sysusers):
+            shutil.copytree(sysusers, os.path.join(root, "usr", "lib", "sysusers.d"), dirs_exist_ok=True)
         return root
 
 
@@ -1477,7 +1483,8 @@ class TestWindowsEntryPoints(Base):
         dry = windows_entry(self, rel, {"DryRun": True})
         self.assertEqual("", dry["err"], dry)
         self.assertEqual([self.P], unsupported_notes(dry))
-        self.assertEqual(["tailscale.exe serve status"],
+        # The svc: planner (mios-tailscale-services) reads the live serve config first; both are reads.
+        self.assertEqual(["tailscale.exe serve status --json", "tailscale.exe serve status"],
                          [x for x in dry["external"] if x.startswith("tailscale.exe serve")])
         live = windows_entry(self, rel)
         self.assertEqual("", live["err"], live)
