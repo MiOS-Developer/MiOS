@@ -4120,7 +4120,9 @@ def check_secret_handling() -> int:
     import os, sys, re
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
-    key_regex = re.compile(r'-----BEGIN (?:RSA|OPENSSH|EC|PGP|PRIVATE)[A-Z ]*KEY[A-Z ]*-----\r?\n(?:[^\n]*\r?\n){0,6}?[A-Za-z0-9+/=]{40,}')  # task_965: a PEM header is not a key
+    # task_965: a PEM header is not a key. A PUBLIC block (a shipped PGP or RSA
+    # verification key) is published on purpose and is not a secret shape.
+    key_regex = re.compile(r'-----BEGIN (?![A-Z ]*PUBLIC)(?:RSA|OPENSSH|EC|PGP|PRIVATE)[A-Z ]*KEY[A-Z ]*-----\r?\n(?:[^\n]*\r?\n){0,6}?[A-Za-z0-9+/=]{40,}')
     conn_regex = re.compile(r'(?:postgres|mysql|mongodb|redis)://[a-zA-Z0-9_-]+:[^@\s\"\'`]{4,}@')
     token_regex = re.compile(r'\b(?:AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36}|glpat-[a-zA-Z0-9_-]{20})\b')
 

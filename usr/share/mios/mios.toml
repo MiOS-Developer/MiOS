@@ -16217,7 +16217,7 @@ Description = "'MiOS' swarm worker %i (single-model llama-server, FOSS)"
 Wants = "network-online.target"
 
 [containers.mios-node-container.Container]
-ContainerName = "mios-node"
+ContainerName = "mios-node-container"
 Environment = [
   "MIOS_NODE_ID=${MIOS_NODE_ID}",
   "MIOS_PORTS_NODE=${MIOS_PORTS_NODE}",
@@ -16241,7 +16241,9 @@ Restart = "always"
 
 [containers.mios-node-container.Unit]
 Conflicts = "mios-node.service"
-After = "network-online.target"
+# Image=localhost/: ordered behind the firstboot that guarantees local images
+# are present, like every other local-image system Quadlet (check_dag_integrity).
+After = "network-online.target mios-webtools-firstboot.service"
 Description = "'MiOS' Distributed Edge Micro-Node Quadlet Service"
 Wants = "network-online.target"
 
@@ -20072,6 +20074,12 @@ unit = [
     "tests/test-ui-margin-unify-live.py",
     "tests/test-notifications-glass-unify.py",
     "tests/test-owui-live-tools.py",
+    "tests/test-heavy-resource-guard.py",
+    "tests/test-model-router-disconnect.py",
+    "tests/test-owui-native-mcp.py",
+    "tests/test-owui-tool-visibility.py",
+    "tests/test-self-heal.py",
+    "tests/test-sysview-process.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -22168,6 +22176,7 @@ id = "machine"
 image = "localhost/mios-node:latest"
 
 [units."mios-agent-share-config.service".Unit]
+comment = "# AI-hint: Systemd oneshot that projects the nonsecret agent-share settings from the SSOT into a runtime credential file before mios-agent-share starts.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, mios-agent-share.service"
 Description = "'MiOS' nonsecret agent-share SSOT projection"
 Before = "mios-agent-share.service"
 
@@ -25757,7 +25766,7 @@ Restart = 'on-failure'
 RestartSec = '1'
 
 [units."mios-operator-identity.service".Unit]
-comment = "# AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.\n# AI-related: usr/share/mios/mios.toml [identity] and the operator units' Service.User, tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md"
+comment = "# AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.\n# AI-related: usr/share/mios/mios.toml [identity], tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md"
 Description = "MiOS protected host identity projection for operator services"
 After = "local-fs.target"
 Before = "llama-rpc-server.service mios-finetune-serve.service mios-open-terminal.service mios-ttyd-bash.service mios-ttyd-powershell.service"
@@ -25793,6 +25802,7 @@ interactive = true
 environment = ["MIOS_SESSION_BARE=1", "MIOS_TMUX_HELPER=1"]
 
 [units."mios-open-terminal.service".Unit]
+comment = "# AI-hint: Systemd service running the optional Open Terminal backend as the operator account, so Open WebUI reaches a native operator shell through mios-open-terminal-shell.\n# AI-related: /usr/libexec/mios/mios-open-terminal-shell, mios-operator-identity.service, usr/share/mios/mios.toml [open_terminal]"
 Description = "MiOS Open Terminal (operator shell)"
 After = "network.target"
 comment_1 = "# User= is the operator account; its identity projection must exist first."

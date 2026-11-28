@@ -39,8 +39,14 @@ const EXEMPT_VALUE: [&str; 11] = [
     "0.0.0", "0.0.1", "0.8.3", "0.2.4", "0.5.0", "0.6.0", "0.6.15", "0.80.0", "0.9.6", "0.0.76",
     "0.1.0",
 ];
-/// Lines whose version is documented as an upstream fallback, not ours.
-const EXEMPT_LINE: [&str; 2] = ["INTEL_SG_FALLBACK_TAG", "Upstream v0.15.0"];
+/// Lines whose version is documented as an upstream fallback, not ours. A CMake
+/// `CMAKE_SYSTEM_VERSION` names the Windows SDK platform a vendored build
+/// targets (tools/patches/tmux-windows.patch), never this project's release.
+const EXEMPT_LINE: [&str; 3] = [
+    "INTEL_SG_FALLBACK_TAG",
+    "Upstream v0.15.0",
+    "set(CMAKE_SYSTEM_VERSION ",
+];
 
 fn cannot_run(why: &str) -> Report {
     Report {

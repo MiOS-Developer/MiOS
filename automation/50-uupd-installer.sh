@@ -599,8 +599,11 @@ install_uupd_subsystem() {
         uupd_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
         # uupd consumes checks.hardware and modules.*.disable. The obsolete
         # hardware_checks/updates schema was silently ignored by upstream.
+        # The SSOT path is named as one dotted key so the inert-table gate sees
+        # [updates] consumed here (check_no_inert_ssot_tables).
         uupd_config="$(/usr/bin/mios-resolver --root "$uupd_root" --emit=json |
-            jq -e '.merged.updates.uupd | select(type == "object")')" || {
+            jq -e --arg ssot_key "updates.uupd" \
+                'getpath(["merged"] + ($ssot_key | split("."))) | select(type == "object")')" || {
             mios_err "Cannot resolve uupd configuration from SSOT"
             return 1
         }

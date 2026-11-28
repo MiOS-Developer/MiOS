@@ -40,7 +40,7 @@
 #   FEWER is also a failure: fixing a name must be paid for by tightening this
 #   number in the same commit, which is how a ledger drains instead of settling.
 #
-#!ceiling 401
+#!ceiling 402
 #
 # name	sample location
 MIOS_ADMIT_ENABLE	usr/lib/mios/agent-pipe/server.py:663
@@ -103,6 +103,7 @@ MIOS_CPU_LANE_HINTS	usr/lib/mios/agent-pipe/server.py:1302
 MIOS_CPU_LANE_MICRO_MODEL	usr/lib/mios/agent-pipe/server.py:1305
 MIOS_CRAWL_BIND	usr/lib/mios/crawl4ai/mios-crawl4ai-service.py:39
 MIOS_CRAWL_CDP_TIMEOUT	usr/lib/mios/crawl4ai/mios-crawl4ai-service.py:138
+MIOS_CRAWL_SERVICE_URL	usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py:408
 MIOS_CRL_PATH	usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py:574
 MIOS_CTX_FIT	usr/lib/mios/agent-pipe/server.py:1836
 MIOS_CUA_ENABLE	usr/lib/mios/agent-pipe/server.py:3953

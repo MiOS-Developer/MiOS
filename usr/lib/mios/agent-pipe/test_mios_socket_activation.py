@@ -2,7 +2,7 @@
 # AI-related: /usr/lib/mios/agent-pipe/server.py
 # AI-functions: functions, worker, SocketActivation
 from __future__ import annotations
-import ast,asyncio,http.client,json,logging,os,pathlib,socket,subprocess,sys,tempfile,time,unittest
+import ast,asyncio,http.client,json,logging,os,pathlib,shutil,socket,subprocess,sys,tempfile,time,unittest
 from typing import Any,Optional
 ROOT=pathlib.Path(__file__).parent
 SOURCE=ROOT/"server.py"
@@ -26,7 +26,8 @@ def worker(case):
         return s
     if case in ("valid","invalid_second","http"):
         sockets=[stream(),socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)]
-        uds=str(pathlib.Path(tempfile.mkdtemp(prefix="mios-socket-"))/"pipe.sock")
+        tmp=tempfile.mkdtemp(prefix="mios-socket-")
+        uds=str(pathlib.Path(tmp)/"pipe.sock")
         sockets[1].bind(uds)
         if case!="invalid_second": sockets[1].listen()
     elif case=="file":
@@ -79,7 +80,7 @@ def worker(case):
     elif original_fds:
         assert all(os.fstat(fd) for fd in original_fds),"validation stole original descriptor"
     if case in ("valid","invalid_second","http"):
-        os.unlink(uds);pathlib.Path(uds).parent.rmdir()
+        shutil.rmtree(tmp)
 class SocketActivation(unittest.TestCase):
     def test_protocol_and_negative_controls(self):
         cases=("absent","zero","foreign","missing_pid","malformed_pid","malformed_fds","negative","closed","file","datagram","unlistening","invalid_second","valid")
@@ -113,8 +114,7 @@ class SocketActivation(unittest.TestCase):
             p.terminate()
             _,err=p.communicate(timeout=5)
             self.assertIn(p.returncode,(0,-15),err)
-            pathlib.Path(spec["uds"]).unlink(missing_ok=True)
-            pathlib.Path(spec["uds"]).parent.rmdir()
+            shutil.rmtree(pathlib.Path(spec["uds"]).parent,ignore_errors=True)
 if __name__=="__main__":
     if len(sys.argv)>1 and sys.argv[1]=="worker":worker(sys.argv[2])
     else:unittest.main(verbosity=2)

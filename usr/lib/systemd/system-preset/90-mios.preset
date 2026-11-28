@@ -170,6 +170,8 @@ disable mios-llm-heavy.service
 # Static oneshot the heavy unit Requires before each start (its image drop-in); never on its own.
 disable mios-heavy-engine.service
 disable mios-llm-worker@.service
+# Explicit container alternative to the native mios-node.service (they Conflict); never on by default.
+disable mios-node-container.service
 disable mios-radosgw.service
 # Forge bootstrap: admin user + initial repo + runner registration token
 # all minted on first boot. mios-forgejo-runner reads the token and
@@ -270,6 +272,9 @@ disable ceph-osd@.service
 enable fapolicyd.service
 disable tailscaled.service
 disable mios-pxe-hub.service
+# Optional Open Terminal backend: the image installs it but never starts it; the
+# operator enables it once /etc/mios/open-terminal/api.key is provisioned.
+disable mios-open-terminal.service
 disable waydroid-container.service
 disable smb.service
 disable nmb.service
@@ -380,6 +385,9 @@ disable mios-ras-check.service
 disable mios-podman-gc.service
 enable mios-tailscale-sync.timer
 disable mios-tailscale-sync.service
+# Static oneshots their consumers Require before each start; never on their own.
+disable mios-agent-share-config.service
+disable mios-operator-identity.service
 enable mios-podman-ps.timer
 disable mios-podman-ps.service
 enable mios-shell-session-gc.timer

@@ -1,3 +1,5 @@
+# AI-hint: Example host-tier overlay for the optional Open Terminal backend (port, native shell selection and operator unit), reviewed before it is merged into the native SSOT.
+# AI-related: usr/share/mios/mios.toml [open_terminal], tools/native/mios-open-terminal-shell.rs
 # Candidate only: merge with native SSOT and project using installed mios-gen.
 # MemoryMax includes PTY and execute children. It is not a daemon-only limit.
 # No automatic restart: an OOM should not create a resource restart loop.
