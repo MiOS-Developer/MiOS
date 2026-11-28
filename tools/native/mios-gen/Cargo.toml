@@ -7,6 +7,11 @@ version.workspace = true
 edition.workspace = true
 description = "MiOS SSOT projector verbs (ADR-0021 gen category)"
 
+# The PTY adapter shares the native resolver; no separate runtime interpreter.
+[[bin]]
+name = "mios-open-terminal-shell"
+path = "../mios-open-terminal-shell.rs"
+
 [dependencies]
 clap = { workspace = true }
 flate2 = { workspace = true }

@@ -40,6 +40,76 @@ done
 mios_log "Install and bake code-server"
 _src="$(cd "${SCRIPT_DIR}/.." && pwd)"
 _toml_get() { MIOS_TOML_ROOT="$_src" "${MIOS_TOML_GET:-$_src/usr/libexec/mios/mios-toml-get}" --vendor "$@"; }
+
+# BEGIN MIOS OPEN TERMINAL INSTALL
+# This optional backend has its own reviewed CPython/platform artifact closure.
+# No service is started, and no credential or Open WebUI database is changed.
+mios_install_open_terminal() {
+    local enabled arch python venv version artifacts tools_lock temporary
+    # General sync does not rewrite every service. Project only this owned unit
+    # from the same build input so changed identity/ports cannot leave stale bytes.
+    temporary="$(mktemp)"
+    if ! mios-unit-gen --root "$_src" --render mios-open-terminal.service >"$temporary"; then
+        rm -f -- "$temporary"; return 1
+    fi
+    if ! install -D -m 0644 "$temporary" /usr/lib/systemd/system/mios-open-terminal.service; then
+        rm -f -- "$temporary"; return 1
+    fi
+    rm -f -- "$temporary"
+    enabled="$(_toml_get open_terminal.install enable)"
+    case "$enabled" in
+        false) mios_log "Open Terminal image install disabled"; return 0 ;;
+        true) ;;
+        *) mios_err "open_terminal.install.enable must be boolean"; return 1 ;;
+    esac
+    arch="$(_toml_get open_terminal.install architecture)"
+    if [[ "$(uname -m)" != "$arch" ]]; then
+        mios_warn "Open Terminal artifact lock is unavailable for this architecture; optional backend omitted"
+        return 0
+    fi
+    python="$(_toml_get open_terminal.install python)"
+    venv="/usr/lib/mios/open-terminal/.venv"
+    version="$(_toml_get open_terminal version)"
+    artifacts="$_src$(_toml_get open_terminal.install artifact_lock)"
+    tools_lock="$_src$(_toml_get open_terminal.install build_tools)"
+    [[ ! -e "$venv" && ! -L "$venv" ]] || {
+        mios_err "Open Terminal venv already exists; refusing to overwrite it"; return 1;
+    }
+    [[ -r "$artifacts" && -r "$tools_lock" ]] || {
+        mios_err "Open Terminal reviewed artifact locks are missing"; return 1;
+    }
+    "$python" -c 'import sys; assert sys.version_info[:2] == (3, 13), "artifact lock requires CPython 3.13"'
+    temporary="$(mktemp)"
+    # Convert the reviewed build-tools manifest to pip's hash-locked input.
+    if ! "$python" - "$tools_lock" >"$temporary" <<'PY'
+import json
+import re
+import sys
+from urllib.parse import urlsplit
+rows = json.load(open(sys.argv[1], encoding="utf-8"))
+assert rows, "empty build tool lock"
+for row in rows:
+    assert re.fullmatch(r"[a-zA-Z0-9_.-]+", row["name"])
+    assert re.fullmatch(r"[a-f0-9]{64}", row["sha256"])
+    url = urlsplit(row["url"])
+    assert url.scheme == "https" and url.netloc == "files.pythonhosted.org"
+    assert not url.query and not url.fragment and not any(c.isspace() for c in row["url"])
+    print(f'{row["name"]} @ {row["url"]} --hash=sha256:{row["sha256"]}')
+PY
+    then rm -f -- "$temporary"; return 1; fi
+    local rc=0
+    "$python" -m venv "$venv" &&
+        "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --no-compile -r "$temporary" &&
+        "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --no-build-isolation --no-compile -r "$artifacts" &&
+        "$venv/bin/python" -m pip --isolated check &&
+        "$venv/bin/python" -c 'import importlib.metadata,sys; assert importlib.metadata.version("open-terminal") == sys.argv[1]' "$version" || rc=$?
+    rm -f -- "$temporary"
+    (( rc == 0 )) || { mios_err "Open Terminal pinned install failed"; return "$rc"; }
+    mios_ok "Open Terminal ${version} baked; host credential and admin connection still require provisioning"
+}
+mios_install_open_terminal
+# END MIOS OPEN TERMINAL INSTALL
+
 # shellcheck source=automation/lib/upstream-latest.sh
 source "${SCRIPT_DIR}/lib/upstream-latest.sh"
 # _cs_fetch_rpm IMAGE DIR: fetch the RPM of the release IMAGE names (":latest" ->

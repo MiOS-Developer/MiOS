@@ -1,0 +1,98 @@
+{
+  "task": "Open Terminal portable image integration",
+  "base_commit": "d2880a39d36b930391ba27a1c155f9b972bf901d",
+  "source_only": true,
+  "validation": {
+    "created_utc": "2026-11-22T04:16:59.441391+00:00",
+    "worktree": "/mnt/c/Users/user/src/mios-open-terminal-image",
+    "no_build_install_download_or_activation": true,
+    "checks": [
+      {
+        "name": "offline-tests",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/offline-tests.log"
+      },
+      {
+        "name": "bash-syntax",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/bash-syntax.log"
+      },
+      {
+        "name": "rustfmt",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/rustfmt.log"
+      },
+      {
+        "name": "mios-proof-a",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/mios-proof-a.log"
+      },
+      {
+        "name": "mios-proof-a-systemd-verify",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/mios-proof-a-systemd-verify.log"
+      },
+      {
+        "name": "mios-proof-b",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/mios-proof-b.log"
+      },
+      {
+        "name": "mios-proof-b-systemd-verify",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/mios-proof-b-systemd-verify.log"
+      },
+      {
+        "name": "vendor-unit",
+        "exit": 0,
+        "log": "/var/tmp/mios-open-terminal-image-proof/vendor-unit.log"
+      },
+      {
+        "name": "negative-without-required-hashes",
+        "exit": 1,
+        "log": "/var/tmp/mios-open-terminal-image-proof/negative-without-required-hashes.log"
+      }
+    ],
+    "unit_projection": [
+      {
+        "username": "mios-proof-a",
+        "terminal_port": 18330,
+        "owui_port": 18200,
+        "sha256": "18cfe8449aaae57b25321c8124c8823b0be9edca7e8a00a1ee2ed8ce377cb7fa",
+        "systemd_verify_exit": 0
+      },
+      {
+        "username": "mios-proof-b",
+        "terminal_port": 28330,
+        "owui_port": 28200,
+        "sha256": "2aa7c2d903aa3201b77bc6d56d900457b6de06ad1eba30fb434f48651dde061a",
+        "systemd_verify_exit": 0
+      }
+    ],
+    "vendor_unit_sha256": "3ed69ddc6300231a750ec72ba27903e04a348c8abc13e2369e7149105df85e84",
+    "negative_control_detected": true,
+    "runtime_rust_tests": "3 prepared; not compiled or run (source-only scope)",
+    "image_bake": "not run",
+    "actual_backend_install": "not run; installer commands mocked",
+    "live_services_changed": false,
+    "result": "offline_source_checks_passed"
+  },
+  "source_sha256": {
+    "automation/59-tools.sh": "aa64629e563155781fd3b729c739d5f3d7b774079eec6176a690486b1d39bdd8",
+    "tests/test_open_terminal_image.py": "10127a583e6b7d8d42cdd217fd8134ecdd08811835f5231b269fc0f59974e97e",
+    "tools/native/mios-gen/Cargo.toml": "49d6a9c535e32d234e53d68556a4acca62c00f0394eba2c5c1f33d5754bb4178",
+    "tools/native/mios-open-terminal-shell.rs": "e56a10d3ac3cd1572bf4682549fce65a193b1d7714b2f073d92db05b9c7b2060",
+    "usr/lib/systemd/system/mios-open-terminal.service": "3ed69ddc6300231a750ec72ba27903e04a348c8abc13e2369e7149105df85e84",
+    "usr/share/doc/mios/open-terminal.md": "8c644b5bcef209232543aa4fea6f92ebbc2e6da8edd9a3b53b730e8e5cebd400",
+    "usr/share/mios/configurator/mios.html": "dfb311642f35c357e2496e0d9c7866efd903711593fb80dde3bfdcb2b6d4101d",
+    "usr/share/mios/mios.toml": "ec44fcac5d66fdb18856763f7d79a3ca02d3f50d0a5be6550f9246ce18096acb"
+  },
+  "preservation": "Original d2880a39 worktree and live installation unchanged; exact host artifacts moved to documentation examples.",
+  "remaining": [
+    "Compile the resolver-backed adapter and run its three Rust tests with the declared native toolchain.",
+    "Run a fresh-image package install/bake on supported CPython 3.13 x86_64; current installer tests use shell stubs.",
+    "Re-run actual PTY acceptance for the new binary before deploying it.",
+    "Provision per-host credentials and admin connection separately; no credentials or database changes in image artifacts."
+  ],
+  "next_owner_action": "Review and integrate this source-only commit, then perform bounded native and image validation when resources permit. Keep the already-tested host adapter until new runtime proof succeeds."
+}

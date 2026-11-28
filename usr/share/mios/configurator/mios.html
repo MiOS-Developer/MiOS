@@ -2929,6 +2929,33 @@
 </details>
 
 <details class="section">
+  <summary>Open Terminal · native operator shell</summary>
+  <div class="section-body">
+    <p>The image installer uses an isolated, hash-pinned Python environment. Each host must provision its private credential and admin-only Open WebUI connection before starting the service. Unsupported architectures omit the optional backend.</p>
+    <div class="grid"><fieldset><legend>Image and shell configuration</legend>
+      <label for="f-open_terminal-install-enable">Include backend in image</label>
+      <input type="checkbox" id="f-open_terminal-install-enable" data-key="open_terminal.install.enable" data-type="bool">
+      <label for="f-open_terminal-version">Reviewed backend version</label>
+      <input type="text" id="f-open_terminal-version" data-key="open_terminal.version">
+      <label for="f-open_terminal-install-architecture">Artifact lock architecture</label>
+      <input type="text" id="f-open_terminal-install-architecture" data-key="open_terminal.install.architecture">
+      <label for="f-open_terminal-install-python">CPython 3.13 executable</label>
+      <input type="text" id="f-open_terminal-install-python" data-key="open_terminal.install.python">
+      <label for="f-open_terminal-install-artifact_lock">Runtime artifact lock</label>
+      <input type="text" id="f-open_terminal-install-artifact_lock" data-key="open_terminal.install.artifact_lock">
+      <label for="f-open_terminal-install-build_tools">Build tool lock</label>
+      <input type="text" id="f-open_terminal-install-build_tools" data-key="open_terminal.install.build_tools">
+      <label for="f-open_terminal-shell-native_tui">Native terminal catalog entry</label>
+      <input type="text" id="f-open_terminal-shell-native_tui" data-key="open_terminal.shell.native_tui">
+      <label for="f-open_terminal-shell-interactive">Interactive shell</label>
+      <input type="checkbox" id="f-open_terminal-shell-interactive" data-key="open_terminal.shell.interactive" data-type="bool">
+      <label for="f-open_terminal-shell-environment">Shell environment entries</label>
+      <textarea id="f-open_terminal-shell-environment" data-key="open_terminal.shell.environment" data-type="json-array"></textarea>
+    </fieldset></div>
+  </div>
+</details>
+
+<details class="section">
   <summary>Ports · LAN-reachable services <span class="phase-badge">Phase 9-10 · Deploy → Boot</span></summary>
   <div class="section-body">
     <p style="color: var(--muted); font-size: 12px; margin: 0 0 12px;">
@@ -2967,6 +2994,8 @@
         <label>Native tool connection name<input type="text" data-key="owui.native_mcp.name"></label>
         <label>Native tool connection description<input type="text" data-key="owui.native_mcp.description"></label>
         <label>Native MCP loopback URL<input type="text" data-key="owui.native_mcp.url"></label>
+        <label for="f-port-open-terminal">open_terminal (authenticated native terminal, loopback only)</label>
+        <input type="text" id="f-port-open-terminal" data-key="ports.open_terminal" data-type="int" placeholder="8330">
         <label for="f-port-cockpit">cockpit (host web console)</label>
         <input type="text" id="f-port-cockpit" data-key="ports.cockpit" data-type="int" placeholder="8110">
         <label for="f-port-cockpit-link">cockpit_link (native web-console discovery listener)</label>
