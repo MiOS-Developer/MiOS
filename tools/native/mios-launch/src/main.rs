@@ -497,7 +497,11 @@ mod desktop {
                 config,
                 &config_path.to_string_lossy(),
             )?;
-            let executable = text(&config["terminal"]["windows"], "executable")?;
+            let executable = mios_service_core::launcher::host_tmux_executable(
+                config,
+                std::env::var_os("LOCALAPPDATA").map(PathBuf::from).as_deref(),
+            )?;
+            let executable = executable.to_str().ok_or("Non-UTF-8 tmux executable path")?;
             if stage_only {
                 return Ok(());
             }
@@ -515,7 +519,7 @@ mod desktop {
                     eprintln!("{warning}");
                 }
             }
-            let status = Command::new(text(&config["terminal"]["windows"], "executable")?)
+            let status = Command::new(executable)
                 .args(arguments)
                 .env("MIOS_HOST_TMUX", "1")
                 .status()

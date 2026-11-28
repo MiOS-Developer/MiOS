@@ -1331,7 +1331,7 @@ mios-rdp-priv   = ["libpam.so.0", "libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64
 [[build.native.linux.exceptions]]
 scope = "usr/libexec/mios"
 owner = "keybindings.tmux.desktop.source"
-reason = "Accepted C95 upstream tmux 3.7c C backend plus the pinned MiOS desktop patch, outside the MiOS Rust workspaces. This exact runtime-accepted build uses Fedora libevent, terminfo and libc. Upstream supports static builds; sealed musl libevent and ncurses archives plus static-PIE validation remain a follow-up target. This exception does not apply to MiOS native Rust binaries."
+reason = "Accepted C95 upstream tmux C backend (the newest release, resolved and digest-verified at bake) plus the MiOS desktop patch, outside the MiOS Rust workspaces. This exact runtime-accepted build uses Fedora libevent, terminfo and libc. Upstream supports static builds; sealed musl libevent and ncurses archives plus static-PIE validation remain a follow-up target. This exception does not apply to MiOS native Rust binaries."
 binaries = ["mios-tmux"]
 [build.native.linux.exceptions.allowed_needed]
 "mios-tmux" = ["libtinfo.so.6", "libevent_core-2.1.so.7", "libm.so.6", "libresolv.so.2", "libc.so.6"]
@@ -3833,9 +3833,14 @@ min_canvas_rows_source = "keybindings.tmux.desktop.min_rows" # reserve the lower
 enabled = true # uses existing [mcp.tmux.workspace.layout] roles/shares and compact thresholds
 
 [keybindings.tmux.desktop.source]
-version = "3.7c"
-url = "https://github.com/tmux/tmux/releases/download/3.7c/tmux-3.7c.tar.gz"
-sha256 = "7c60cae9a0e25288e2e24750aafc9e8800fc7fd4555e447e1b29ee4201cfb3bf"
+# MiOS-Tmux floats: "latest" resolves at every bake to the newest upstream release (the forge's
+# releases/latest, then [build.float]), whose tag must match release_shape, and only GitHub's
+# published asset digest admits the tarball (automation/lib/upstream-latest.sh). The build receipt
+# and SBOM record the resolved version and sha256; nothing is written back here. A concrete version
+# pins it instead and then needs sha256. A MiOS patch that stops applying (--fuzz=0) fails the bake.
+version = "latest"
+url = "https://github.com/tmux/tmux/releases/download/{version}/tmux-{version}.tar.gz"
+release_shape = '^[0-9]+\.[0-9]+[a-z]?$'   # 3.8, 3.8a; never -rc or next-* tags
 patch = "tools/patches/tmux-desktop.patch"
 # Where `mios-gen build-tmux-desktop` may build: the podman-MiOS-DEV container (by its actual name),
 # the OCI image bake (buildah's working container; automation/59-tools.sh) and CI's drift-gate job,
@@ -3843,6 +3848,22 @@ patch = "tools/patches/tmux-desktop.patch"
 admit = ["podman-MiOS-DEV", "image-bake", "drift-gate"]
 configure_args = ["--prefix=/usr", "--libexecdir=/usr/libexec/mios", "--enable-sixel", "--disable-systemd", "--disable-utempter", "--disable-utf8proc", "--disable-jemalloc"]
 make_jobs = 2
+
+# The native Windows MiOS-Tmux (tmux.exe), cross-built in MiOS-DEV by automation/lib/tmux-windows.sh:
+# the same floating release and patch above, then this Windows layer (--fuzz=0), for
+# [build.native.windows].target with its linker and a static CRT, against a libevent release that
+# floats the same way. Every DLL import must be in [build.native.windows].system_dlls.
+[keybindings.tmux.desktop.source.windows]
+patch = "tools/patches/tmux-windows.patch"
+binary = "/usr/share/mios/windows/bin/mios-tmux.exe"   # staged under the install root; installed per [terminal.windows].mios_tmux
+libevent_version = "latest"
+libevent_url = "https://github.com/libevent/libevent/releases/download/{version}/libevent-{bare}.tar.gz"   # {bare}: the tag without release-
+libevent_release_shape = '^release-[0-9]+\.[0-9]+\.[0-9]+-stable$'
+libevent_cmake_args = ["-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DEVENT__LIBRARY_TYPE=STATIC", "-DEVENT__MSVC_STATIC_RUNTIME=ON", "-DEVENT__DISABLE_OPENSSL=ON", "-DEVENT__DISABLE_MBEDTLS=ON", "-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_REGRESS=ON", "-DEVENT__DISABLE_SAMPLES=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_DEBUG_MODE=ON"]
+# The upstream sources pass libevent callbacks taking int fds and use one implicit declaration;
+# MSVC only warns there and so does clang-cl with these (a Windows handle fits 32 bits).
+c_flags = ["-Wno-error=incompatible-function-pointer-types", "-Wno-error=implicit-function-declaration", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types"]
+cmake_jobs = 4
 
 [keybindings.tmux.desktop.labels]
 apps = "Apps"
@@ -12375,7 +12396,8 @@ argv = ["fastfetch"]
 [terminal.windows]
 command_timeout_ms = 3000 # bounded control clients; never kill an existing tmux server
 backend = "native-tmux"
-executable = "tmux.exe"
+executable = "tmux.exe"   # fallback: a tmux found on PATH
+mios_tmux = 'MiOS\bin\mios-tmux.exe'   # the native MiOS-Tmux, under %LOCALAPPDATA%; preferred whenever it is installed
 socket_name = "mios-windows"
 glyph_mode = "auto" # nerd only after the native client font is verified; ascii is always safe
 session_name = "MiOS-WIN"
@@ -12837,7 +12859,7 @@ pkgs = ["rpm-build", "gcc", "glibc-devel", "binutils", "curl", "git", "tar", "gz
 # leaving only the patched binary and its runtime libraries (libevent, ncurses-libs via tmux).
 [packages.tmux-desktop-build]
 enable = true
-pkgs = ["gcc", "make", "libevent-devel", "ncurses-devel", "bison", "pkgconf-pkg-config", "patch", "binutils", "curl", "tar", "gzip"]
+pkgs = ["gcc", "make", "libevent-devel", "ncurses-devel", "bison", "pkgconf-pkg-config", "patch", "binutils", "curl", "tar", "gzip", "jq", "git"]  # jq/git: the bake-time release resolution (upstream-latest.sh)
 
 [theme.cursor_windows]
 base_size           = 24

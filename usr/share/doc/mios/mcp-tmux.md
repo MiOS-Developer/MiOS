@@ -345,10 +345,20 @@ viewports; ordinary pane-relative mouse formats retain their existing meaning.
 
 ### Backend build and verification
 
+MiOS-Tmux floats on the newest upstream tmux release. With
+`[keybindings.tmux.desktop.source].version = "latest"`,
+`automation/lib/tmux-desktop.sh` resolves that release at every bake (the
+forge's releases/latest), requires its tag to match `release_shape`, and
+downloads the tarball only against GitHub's published asset digest. A concrete
+version pins the release and its `sha256` instead. The resolved version and
+digest go into the build receipt and the SBOM, never back into the SSOT.
+
 `mios-gen build-tmux-desktop` verifies the supplied source archive against
-`[keybindings.tmux.desktop.source]`, applies the declared patch, builds in a
-fresh private directory and stages the configured binary with a digest receipt.
-Run it inside an admitted MiOS-DEV container under the shared native build lock;
+that resolution (`--source-version`, `--source-sha256`) and
+`[keybindings.tmux.desktop.source]`, applies the declared patch with
+`--fuzz=0` (a patch that no longer applies fails the bake), builds in a fresh
+private directory and stages the configured binary with a digest receipt.
+Run it in an admitted build context (`admit`) under the shared native build lock;
 the host wrapper supplies the inspected container identity. Source, patch,
 toolchain and runtime-library provenance accompany the artifact. Replacing a
 backend file leaves an existing server's loaded executable unchanged; deployment
