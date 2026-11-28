@@ -111,7 +111,13 @@ def source_files(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
         for filename in filenames:
             if os.path.splitext(filename)[1].lower() in _SCAN_EXT:
-                yield os.path.join(dirpath, filename)
+                path = os.path.join(dirpath, filename)
+                # A tracked symlink (usr/lib/bootc/bound-images.d) names an image-root
+                # path that need not exist on the checking host; its target is scanned
+                # where it is tracked.
+                if os.path.islink(path):
+                    continue
+                yield path
 
 
 def main():

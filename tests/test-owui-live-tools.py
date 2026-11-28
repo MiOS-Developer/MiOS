@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# AI-hint: Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.
+# AI-related: usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-apps
 """Unit tests for MiOS Open WebUI live tool fixes:
 - _broker_send fail-closed behavior on socket.timeout and empty reply
   (both mios_verbs.py and mios_computer_use.py)
@@ -90,6 +92,8 @@ class _UnixFakeBroker:
         self._dir.cleanup()
 
 
+# The broker is a private AF_UNIX fake in a temporary directory; no live service is reached.
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the fake broker needs AF_UNIX sockets")
 class BrokerSendTests(unittest.TestCase):
     def _assert_both(self, handler, *, capture: bool, timeout: float, check):
         for label, mod in (("mios_verbs", VERBS), ("mios_computer_use", CU_TOOL)):

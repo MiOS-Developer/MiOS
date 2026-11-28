@@ -1,3 +1,5 @@
+# AI-hint: Example rendered host unit for the optional Open Terminal backend, for review beside 58-open-terminal.host.toml.
+# AI-related: usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml
 [Unit]
 After=network.target
 Description=MiOS Open Terminal (operator shell)

@@ -1,3 +1,5 @@
+# AI-hint: Reviewed top-level Open Terminal Python pins; requirements-artifacts.lock carries the hashed closure that must name the same set.
+# AI-related: usr/share/mios/open-terminal/requirements-artifacts.lock, automation/59-tools.sh
 aiofiles==25.1.0
 annotated-doc==0.0.7
 annotated-types==0.8.0

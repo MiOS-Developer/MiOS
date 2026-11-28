@@ -88,6 +88,8 @@ class SocketActivation(unittest.TestCase):
             with self.subTest(case=case):
                 p=subprocess.run([sys.executable,__file__,"worker",case],capture_output=True,text=True,timeout=10)
                 self.assertEqual(p.returncode,0,p.stderr)
+    # The private loopback/UNIX listeners need the server's uvicorn; nothing outside the test is reached.
+    @unittest.skipUnless(__import__("importlib.util").util.find_spec("uvicorn"),"uvicorn is not installed")
     def test_http_tcp_and_unix_peercred(self):
         p=subprocess.Popen([sys.executable,__file__,"worker","http"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:

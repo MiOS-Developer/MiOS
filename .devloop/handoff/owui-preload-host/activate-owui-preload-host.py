@@ -1,3 +1,5 @@
+# AI-hint: Recorded host-only activation script for the Open WebUI preload-context trial; dry-run by default and never restarts compute.
+# AI-related: .devloop/handoff/owui-preload-host/stage-owui-preload-host.py, .devloop/handoff/owui-preload-host/receipt.json
 """Pinned host-only OWUI module trial. Dry-run by default; never restarts compute."""
 import argparse, ast, hashlib, json, os, secrets, shlex, shutil, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -45,10 +47,16 @@ def database_snapshot():
             result[table]=sorted(rows,key=lambda row:json.dumps(row,sort_keys=True))
         return result
     finally: db.close()
+def owui_base():
+    # The loopback Open WebUI port comes from the layered SSOT [ports].open_webui, never a literal.
+    sys.path.insert(0,'/usr/lib/mios');import mios_toml
+    port=mios_toml.load_merged().get('ports',{}).get('open_webui')
+    if type(port) is not int or not 0<port<65536: raise SystemExit('SSOT ports.open_webui is not a valid TCP port')
+    return f'http://127.0.0.1:{port}'
 def request(path,token=None,payload=None):
     headers={'Content-Type':'application/json'}
     if token: headers['Authorization']='Bearer '+token
-    with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8200'+path,
+    with urllib.request.urlopen(urllib.request.Request(owui_base()+path,
             data=None if payload is None else json.dumps(payload).encode(),headers=headers),timeout=8) as response:
         return json.load(response)
 def verify_model():

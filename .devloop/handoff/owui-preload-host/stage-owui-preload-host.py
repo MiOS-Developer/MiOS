@@ -1,3 +1,5 @@
+# AI-hint: Recorded staging script for the Open WebUI preload-context trial: projects one module mount and image pin into a private stage.
+# AI-related: .devloop/handoff/owui-preload-host/activate-owui-preload-host.py, .devloop/handoff/owui-preload-host/59-owui-preload-context.toml
 """Private, source-only native projection of one OWUI module mount and image pin."""
 import ast, hashlib, json, os, re, shutil, subprocess, tempfile, tomllib
 from pathlib import Path

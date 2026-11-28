@@ -1,3 +1,5 @@
+# AI-hint: Hermetic contracts for Open WebUI native tool visibility managed from explicit host policy; no service, credential or tool run.
+# AI-related: usr/share/mios/mios.toml [owui]
 """Hermetic native config API contracts; no service, credentials or tool execution."""
 import contextlib
 import copy

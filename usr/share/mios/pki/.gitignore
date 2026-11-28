@@ -1,3 +1,4 @@
+# AI-hint: Keeps only the published fleet RPM signing public key tracked here; private keys never enter the tree.
 *
 !.gitignore
 !mios-local-fleet-rpm.asc

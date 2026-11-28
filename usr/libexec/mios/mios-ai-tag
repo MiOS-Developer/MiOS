@@ -54,8 +54,9 @@ SKIP_DIR = re.compile(
     r"dist|assets|\.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|target|"
     r"base-qwen[^/]*|\.idea|\.vscode-test|finetune/venv|\.gemini|\.rustup|"
     r"\.tmp\.driveupload|tr_clone|tr_remote|shellcheck-v[0-9.]+|"
-    # agent-harness prompts
+    # agent-harness prompts, including the Open WebUI system prompt shipped verbatim
     r"\.agents|\.claude/commands|\.github/agents|commands/(claude|codex|copilot|spark)|"
+    r"usr/share/mios/open-webui/system-prompts|"
     # vendored upstream, applied migrations, template-compiler snapshots,
     # verbatim reference snippets
     r"usr/share/mios/(vendored|extensions|postgres/migrations)|tests/templates/golden|"

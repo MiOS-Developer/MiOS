@@ -1,3 +1,5 @@
+# AI-hint: Hermetic regressions for the model router: a client disconnect cancels upstream inference and upstream ownership is kept.
+# AI-related: usr/libexec/mios/mios-model-router
 """ASGI disconnect and upstream-ownership regressions; no live model requests."""
 import asyncio
 import importlib.machinery
