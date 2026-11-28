@@ -16287,6 +16287,8 @@ EnvironmentFile = [
 ]
 Image = "${MIOS_OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 Group = "${MIOS_SERVICES_OPEN_WEBUI_GID:-817}"
+# Resolve the host broker group from canonical sysusers identities at projection.
+GroupAdd = ["host:mios-ai"]
 Label = [
   "org.opencontainers.image.title=mios-open-webui",
   "org.opencontainers.image.url=http://localhost:${MIOS_PORTS_OPEN_WEBUI:-8200}/",
