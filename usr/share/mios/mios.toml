@@ -3787,6 +3787,7 @@ shell_title    = " float "
 shell_status   = "off"         # status line inside the float shell: off saves phone rows
 session_prefix = "mios-float-" # one hidden session per parent session: prefix + the parent's session id digits
 min_version    = "3.7"         # native floats are emitted only under %if for tmux at or above this version
+version_message = "Floating panes need a newer tmux: prefix ? lists every key"  # what the menu row shows on a tmux below min_version
 new_note       = "New floating pane (keeps the directory)"
 toggle_note    = "Show or hide the float shell"
 lift_note      = "Float the pane, or dock a floating pane"

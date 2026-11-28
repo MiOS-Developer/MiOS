@@ -1177,6 +1177,7 @@ keybindings.tmux.float.shell_title  MIOS_KEYBINDINGS_TMUX_FLOAT_SHELL_TITLE
 keybindings.tmux.float.shell_status  MIOS_KEYBINDINGS_TMUX_FLOAT_SHELL_STATUS
 keybindings.tmux.float.session_prefix  MIOS_KEYBINDINGS_TMUX_FLOAT_SESSION_PREFIX
 keybindings.tmux.float.min_version  MIOS_KEYBINDINGS_TMUX_FLOAT_MIN_VERSION
+keybindings.tmux.float.version_message  MIOS_KEYBINDINGS_TMUX_FLOAT_VERSION_MESSAGE
 keybindings.tmux.float.new_note  MIOS_KEYBINDINGS_TMUX_FLOAT_NEW_NOTE
 keybindings.tmux.float.toggle_note  MIOS_KEYBINDINGS_TMUX_FLOAT_TOGGLE_NOTE
 keybindings.tmux.float.lift_note  MIOS_KEYBINDINGS_TMUX_FLOAT_LIFT_NOTE
