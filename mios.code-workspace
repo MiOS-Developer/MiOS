@@ -19,9 +19,6 @@
   ],
   "settings": {
     "containers.containerCommand": "podman",
-    "containers.environment": {
-      "DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock"
-    },
     "remote.extensionKind": {
       "be5invis.vscode-custom-css": [
         "ui"
@@ -167,6 +164,8 @@
       "**/var/log/journal/**": true,
       "**/tmp/**": true,
       "**/.git/objects/**": true
-    }
+    },
+    "dev.containers.dockerPath": "podman",
+    "dev.containers.dockerComposePath": "podman-compose"
   }
 }

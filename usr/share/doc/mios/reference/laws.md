@@ -46,6 +46,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | `mios-webtools-redis.container` | see `[security.privileged_quadlets]` |
 | `mios-llm-heavy.container` | see `[security.privileged_quadlets]` |
 | `mios-coderun-sandbox@.container` | see `[security.privileged_quadlets]` |
+| `mios-microvm-krun@.container` | see `[security.privileged_quadlets]` |
 
 <!-- derived from usr/share/mios/mios.toml [security.privileged_quadlets].root -->
 <!-- /MIOS-GEN:root-exceptions -->

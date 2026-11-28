@@ -19,6 +19,8 @@ pointed at a port nobody listens on.
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 import os
 import re
 import shutil
@@ -272,6 +274,222 @@ class TestFirstbootSeedersTwoSided(unittest.TestCase):
         errs = check_ai_firstboot(planted, self.scratch)
         self.assertIn("ai-firstboot wrote its done-sentinel although database seeding was skipped", errs)
 
+
+
+class TestScopedStartupMigrations(unittest.TestCase):
+    def run_migration(self, home):
+        text = _read(os.path.join(_HERE,"mios-agents-firstboot.sh"))
+        body = text.split("repair_code_server_last_opened() {",1)[1].split("# The same layered-loader",1)[0]
+        return subprocess.run(["bash","-c","repair_code_server_last_opened() {"+body+'\nAGENTS_HOME="$1"; log() { :; }; repair_code_server_last_opened',"fixture",home],capture_output=True,text=True,timeout=10)
+
+    def prepare_home(self, root):
+        home=os.path.join(root,"home");state=os.path.join(home,".local/share/code-server")
+        os.makedirs(state,mode=0o700)
+        path=os.path.join(state,"coder.json")
+        _write(path,'{"query":{"folder":"/home/coder","other":"preserved"},"extra":7}')
+        os.chmod(path,0o640)
+        if os.geteuid()==0:
+            for directory,dirs,files in os.walk(home):
+                os.chown(directory,65534,65534)
+                for name in files:os.chown(os.path.join(directory,name),65534,65534)
+        return home,path
+
+    def test_stale_folder_migration_is_idempotent_and_preserves_user_state(self):
+        import json,stat
+        with tempfile.TemporaryDirectory(prefix="mios-folder-migration-") as root:
+            home,path=self.prepare_home(root)
+            result=self.run_migration(home);self.assertEqual(result.returncode,0,result.stderr)
+            value=json.loads(_read(path));self.assertEqual(value,{"query":{"folder":"/mnt/mios-root","other":"preserved"},"extra":7})
+            before=os.stat(path);self.assertEqual(stat.S_IMODE(before.st_mode),0o640)
+            self.assertEqual(before.st_uid,os.stat(home).st_uid)
+            self.assertEqual(self.run_migration(home).returncode,0)
+            self.assertEqual(os.stat(path).st_mtime_ns,before.st_mtime_ns)
+
+    def test_symlinked_file_or_parent_and_hardlinks_are_refused(self):
+        for kind in ("file","parent","hardlink"):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory(prefix="mios-folder-negative-") as root:
+                home,path=self.prepare_home(root)
+                outside=os.path.join(root,"outside");_write(outside,"untouched")
+                if kind=="file":os.unlink(path);os.symlink(outside,path)
+                elif kind=="parent":
+                    shutil.rmtree(os.path.join(home,".local"));os.symlink(root,os.path.join(home,".local"))
+                else:os.link(path,outside+".linked")
+                before=_read(outside)
+                self.assertNotEqual(self.run_migration(home).returncode,0)
+                self.assertEqual(_read(outside),before)
+
+    def test_wsl_marker_never_follows_a_link_or_truncates_existing_data(self):
+        text=_read(os.path.join(_HERE,"wsl-early"));body=text.split("_mark_wsl() {",1)[1].split("\nif [[ ! -f /proc/",1)[0]
+        with tempfile.TemporaryDirectory(prefix="mios-wsl-marker-") as root:
+            marker=os.path.join(root,"marker");target=os.path.join(root,"target")
+            def run():return subprocess.run(["bash","-c","_mark_wsl() {"+body+'\n_mark_wsl "$1"',"fixture",marker],capture_output=True,text=True)
+            self.assertEqual(run().returncode,0);_write(marker,"keep")
+            self.assertEqual(run().returncode,0);self.assertEqual(_read(marker),"keep")
+            os.unlink(marker);_write(target,"untouched");os.symlink(target,marker)
+            self.assertNotEqual(run().returncode,0);self.assertEqual(_read(target),"untouched")
+
+
+class TestRootGitImageActivation(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(prefix="mios-root-git-fixture-")
+        self.base=Path(self.temp.name);self.root=self.base/"root";self.root.mkdir()
+        self.store=self.base/"persistent"/"root-git";self.source=self.base/"source";self.source.mkdir()
+        self.repo=self.base/"repo";self.repo.mkdir()
+        self.git(self.repo,"init","-q","--initial-branch=main")
+        (self.repo/"tracked").write_text("source\n")
+        self.git(self.repo,"add","tracked")
+        self.git(self.repo,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","seed")
+        self.commit=self.git(self.repo,"rev-parse","HEAD").stdout.strip()
+        self.tree=self.git(self.repo,"rev-parse","HEAD^{tree}").stdout.strip()
+        self.seed=self.source/"git-seed";(self.seed/"objects/pack").mkdir(parents=True);(self.seed/"refs/heads").mkdir(parents=True)
+        result=self.git(self.repo,"-c","pack.writeReverseIndex=false","pack-objects",str(self.seed/"objects/pack/pack"),"--revs",input=self.commit+"\n")
+        name="pack-"+result.stdout.strip()
+        (self.seed/"HEAD").write_text("ref: refs/heads/main\n")
+        for rel in ("refs/heads/main","shallow"):(self.seed/rel).write_text(self.commit+"\n")
+        for path in self.seed.rglob("*"):path.chmod(0o755 if path.is_dir() else 0o644)
+        self.marker="gitdir: "+str(self.store)+"\n"
+        self.receipt={"schema":1,"commit":self.commit,"tree":self.tree,"pack_sha256":{name+ext:hashlib.sha256((self.seed/"objects/pack"/(name+ext)).read_bytes()).hexdigest() for ext in (".pack",".idx")},"root_git":{"metadata_path":str(self.store),"gitfile_sha256":hashlib.sha256(self.marker.encode()).hexdigest(),"gitfile_installed":True}}
+        self.write_receipt();(self.root/".git").write_text(self.marker)
+        (self.root/"tracked").write_text("installed binary preserved\n");(self.root/"local").write_text("local state\n")
+        self.program=_read(os.path.join(_HERE,"git-root-init.sh")).split("<<'PYROOT'\n",1)[1].split("\nPYROOT",1)[0]
+
+    def tearDown(self):self.temp.cleanup()
+    def git(self, root, *args, **kwargs):
+        return subprocess.run(["git","-c","safe.directory="+str(root),"-C",str(root),*args],capture_output=True,text=True,check=True,timeout=20,**kwargs)
+    def write_receipt(self):(self.source/"revision.json").write_text(json.dumps(self.receipt))
+    def run_helper(self):
+        return subprocess.run([sys.executable,"-c",self.program,str(self.root),str(self.store),str(self.source),"forge","fixture","mios","127.0.0.1","8317"],capture_output=True,text=True,timeout=30)
+    def assert_failed_preserved(self):
+        before={p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()}
+        result=self.run_helper();self.assertNotEqual(result.returncode,0,result.stdout)
+        self.assertEqual(before,{p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()})
+        self.assertFalse(self.store.exists());self.assertFalse(list(self.store.parent.glob(".mios-root-git-*")))
+
+    def test_exact_image_pointer_activates_without_checkout_and_is_idempotent(self):
+        before=(self.root/"tracked").read_bytes();result=self.run_helper();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.git(self.root,"rev-parse","HEAD").stdout.strip(),self.commit)
+        self.assertEqual(self.git(self.root,"show","HEAD:tracked").stdout,"source\n")
+        self.assertEqual((self.root/"tracked").read_bytes(),before);self.assertEqual((self.root/"local").read_text(),"local state\n")
+        index=(self.store/"index").read_bytes();config=(self.store/"config").read_bytes()
+        self.assertEqual(self.run_helper().returncode,0);self.assertEqual((self.store/"index").read_bytes(),index);self.assertEqual((self.store/"config").read_bytes(),config)
+        self.assertEqual(self.git(self.root,"remote","get-url","forge").stdout.strip(),"http://127.0.0.1:8317/fixture/mios.git")
+
+    def test_mutable_root_missing_pointer_uses_same_verified_seed(self):
+        (self.root/".git").unlink();result=self.run_helper();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual((self.root/".git").read_text(),self.marker)
+
+    def test_existing_dirty_repository_origin_index_and_history_survive(self):
+        (self.root/".git").unlink();shutil.copytree(self.repo/".git",self.root/".git")
+        self.git(self.root,"remote","add","origin","https://example.invalid/operator/original.git")
+        self.git(self.root,"add","tracked")
+        before=(self.root/".git/index").read_bytes();head=self.git(self.root,"rev-parse","HEAD").stdout
+        shutil.rmtree(self.source)
+        result=self.run_helper();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual((self.root/".git/index").read_bytes(),before);self.assertEqual(self.git(self.root,"rev-parse","HEAD").stdout,head)
+        self.assertEqual(self.git(self.root,"remote","get-url","origin").stdout.strip(),"https://example.invalid/operator/original.git")
+        self.assertFalse(self.store.exists())
+
+    def test_existing_arbitrary_gitfile_and_remote_conflict_are_preserved(self):
+        (self.root/".git").write_text("gitdir: "+str(self.repo/".git")+"\n")
+        self.git(self.root,"remote","add","forge","https://example.invalid/existing.git")
+        before=(self.repo/".git/config").read_bytes();result=self.run_helper()
+        self.assertNotEqual(result.returncode,0);self.assertEqual((self.repo/".git/config").read_bytes(),before)
+        self.assertFalse(self.store.exists())
+
+    def test_unrelated_push_url_is_never_replaced(self):
+        self.assertEqual(self.run_helper().returncode,0)
+        self.git(self.root,"config","remote.forge.pushurl","https://example.invalid/preserve.git")
+        before=(self.store/"config").read_bytes();self.assertNotEqual(self.run_helper().returncode,0)
+        self.assertEqual((self.store/"config").read_bytes(),before)
+
+    def test_corrupt_pack_and_forged_provenance_fail_before_publication(self):
+        for defect in ("digest","commit","tree","marker","installed","extra-dir","link"):
+            with self.subTest(defect=defect):
+                original=json.loads(json.dumps(self.receipt))
+                extra=None
+                if defect=="digest":self.receipt["pack_sha256"][next(iter(self.receipt["pack_sha256"]))]="0"*64
+                elif defect in ("commit","tree"):self.receipt[defect]="0"*40
+                elif defect=="marker":self.receipt["root_git"]["gitfile_sha256"]="0"*64
+                elif defect=="installed":self.receipt["root_git"]["gitfile_installed"]=False
+                elif defect=="extra-dir":extra=self.seed/"hooks";extra.mkdir()
+                else:extra=self.seed/"config";extra.symlink_to(self.repo/".git/config")
+                self.write_receipt();self.assert_failed_preserved()
+                if extra is not None:extra.unlink() if extra.is_symlink() else extra.rmdir()
+                self.receipt=original;self.write_receipt()
+
+    def test_unprotected_source_ancestor_is_rejected(self):
+        self.base.chmod(0o777)
+        try:self.assert_failed_preserved()
+        finally:self.base.chmod(0o700)
+
+    def test_existing_store_without_image_pointer_is_not_adopted(self):
+        (self.root/".git").unlink();self.store.mkdir(parents=True);(self.store/"local").write_text("preserve")
+        self.assertNotEqual(self.run_helper().returncode,0);self.assertFalse((self.root/".git").exists());self.assertEqual((self.store/"local").read_text(),"preserve")
+
+
+@unittest.skipUnless(os.geteuid()==0,"protected firstboot fixture requires root ownership")
+class TestForgeFirstbootContract(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(prefix="mios-forge-firstboot-fixture-");self.base=Path(self.temp.name)
+        self.bin=self.base/"bin";self.bin.mkdir();self.sentinel=self.base/"state/done";self.runner=self.base/"forge/runner-token";self.calls=self.base/"calls"
+        self.token="synthetic-fixture-registration-0123456789"
+        values={"services.forge.admin_user":"fixture","ports.forge_http":"8317","network.loopback":"127.0.0.1","services.forge.initial_repo":"mios","units.forge":"mios-forge.service","units.forge_runner":"mios-forgejo-runner.service","services.forge.home":"/data/git","services.forge.app_ini":"/data/forgejo/conf/app.ini","services.forge.runner_instance_url":""}
+        cred=self.bin/"credential"
+        cred.write_text("#!/usr/bin/python3\nimport json,os,sys\nv="+repr(values)+"\nif sys.argv[1]=='get': print(v[sys.argv[2]])\nelse: sys.exit(int(os.environ.get('FIXTURE_CRED_FAIL','0')))\n");cred.chmod(0o755)
+        for name,body in {"logger":"exit 0", "systemctl":'printf "%s\\n" "$*" >> "$FIXTURE_CALLS"',"podman":'printf "%s\\n" "$FIXTURE_TOKEN"'}.items():
+            p=self.bin/name;p.write_text("#!/bin/bash\n"+body+"\n");p.chmod(0o755)
+        self.script=_read(os.path.join(_HERE,"forge-firstboot.sh")).replace("/usr/libexec/mios/mios-credential",str(cred)).replace("/var/lib/mios/forge/.firstboot-done",str(self.sentinel)).replace("/etc/mios/forge",str(self.base/"forge")).replace("-g mios-forge","-g root")
+        self.env=_clean_env(PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token)
+    def tearDown(self):self.temp.cleanup()
+    def run_script(self):return subprocess.run(["bash","-c",self.script],capture_output=True,text=True,timeout=15,env=self.env)
+    def test_verified_bootstrap_private_runner_and_nonblocking_activation(self):
+        result=self.run_script();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue(self.sentinel.exists());self.assertEqual(self.runner.stat().st_mode&0o777,0o600)
+        self.assertIn(self.token,self.runner.read_text());self.assertNotIn(self.token,result.stdout+result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(),["start --no-block mios-forgejo-runner.service","start --no-block mios-git-root-init.service"])
+        previous=self.runner.read_bytes();self.sentinel.unlink();self.env["FIXTURE_TOKEN"]="invalid"
+        self.assertEqual(self.run_script().returncode,0);self.assertEqual(self.runner.read_bytes(),previous)
+    def test_failed_credentials_never_register_or_mark_complete(self):
+        self.env["FIXTURE_CRED_FAIL"]="1";result=self.run_script()
+        self.assertNotEqual(result.returncode,0);self.assertFalse(self.sentinel.exists());self.assertFalse(self.runner.exists());self.assertFalse(self.calls.exists())
+    def test_existing_link_conflict_or_duplicate_runner_values_fail_closed(self):
+        self.runner.parent.mkdir();outside=self.base/"outside";outside.write_text("preserve")
+        self.runner.symlink_to(outside);self.assertNotEqual(self.run_script().returncode,0);self.assertEqual(outside.read_text(),"preserve")
+        self.runner.unlink();self.runner.write_text("FORGEJO_RUNNER_REGISTRATION_TOKEN="+self.token+"\nFORGEJO_INSTANCE_URL=http://127.0.0.1:8317/\nFORGEJO_INSTANCE_URL=http://other.invalid/\n");self.runner.chmod(0o600)
+        before=self.runner.read_bytes();self.assertNotEqual(self.run_script().returncode,0);self.assertEqual(self.runner.read_bytes(),before);self.assertFalse(self.sentinel.exists())
+
+
+class TestForgeBuildProvenance(unittest.TestCase):
+    def run_recipe(self, version="17.0.2", source="v17.0.2", digest="sha256:"+"a"*64):
+        text=_read(os.path.join(_HERE,"57-mios-sys-build.sh"))
+        body=text.split("# Resolve latest stable once;",1)[1].split("# Update bound-images SBOM",1)[0]
+        # Stop at the end of the scoped build call, before unrelated image inspection.
+        body=body.split('SBOM_DIR=',1)[0]
+        body=body.split("\n",1)[1]
+        body=body.replace("/usr/bin/mios-bake-plan","fixture_latest").replace("sha256sum /usr/share/mios/forge/password-stdin.patch","sha256sum "+os.path.join(_ROOT,"usr/share/mios/forge/password-stdin.patch"))
+        pre=r"""set -euo pipefail
+log() { printf '%s\n' "$*"; }
+fixture_latest() { if [[ "$1" == latest-git ]]; then printf '%s\n' "$TEST_REF"; else printf '%s\n' "$2"; fi; }
+skopeo() { if [[ "$*" == *org.opencontainers.image.version* ]]; then printf '%s\n' "$TEST_VERSION"; else printf '%s\n' "$TEST_DIGEST"; fi; }
+git() { printf '%s\trefs/tags/%s\n' 1111111111111111111111111111111111111111 "$TEST_REF"; }
+build_image_with_retry() { printf 'BUILD'; printf ' <%s>' "$@"; printf '\n'; }
+_forge_source=https://example.invalid/forge.git
+_forge_base=example.invalid/forge:latest
+_forge_builder=example.invalid/go:alpine
+_forge_image=localhost/mios-forge:latest
+_forge_jobs=1
+_forge_memory=2g
+_forge_go_memory=1400MiB
+"""
+        return subprocess.run(["bash","-c",pre+body],capture_output=True,text=True,timeout=10,env=_clean_env(TEST_REF=source,TEST_VERSION=version,TEST_DIGEST=digest))
+    def test_matching_release_builds_with_immutable_inputs_and_limits(self):
+        result=self.run_recipe();self.assertEqual(result.returncode,0,result.stderr)
+        for required in ("BUILD <localhost/mios-forge:latest>","@sha256:"+"a"*64,"SOURCE_REF=v17.0.2","SOURCE_COMMIT="+"1"*40,"--cpu-quota=100000","--memory=2g","GO_MEMORY_LIMIT=1400MiB"):
+            self.assertIn(required,result.stdout)
+    def test_mismatched_or_nonstable_release_and_invalid_digest_never_build(self):
+        for kwargs in ({"version":"17.0.1"},{"source":"v18.0.0-rc1"},{"digest":"latest"}):
+            with self.subTest(kwargs=kwargs):
+                result=self.run_recipe(**kwargs);self.assertNotEqual(result.returncode,0);self.assertNotIn("BUILD",result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

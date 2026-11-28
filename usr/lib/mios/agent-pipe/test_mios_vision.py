@@ -832,6 +832,405 @@ def test_custom_namespace_real_httpx_contract():
     asyncio.run(exercise())
 
 
+def test_client_tools_temporal_lead_usage_and_temperature() -> None:
+    import datetime as _dt
+    today = _dt.datetime.now().astimezone().strftime("%Y-%m-%d")
+    year = _dt.datetime.now().astimezone().strftime("%Y")
+
+    # 1. Temporal grounding is prepended at the top and resolves leftover tokens
+    injected = mios_vision._client_tools_inject_identity([
+        {"role": "system", "content": "Today: {{CURRENT_DATE}}"},
+        {"role": "user", "content": "what date is it?"},
+    ])
+    sys_msg = injected[0]["content"]
+    assert today in sys_msg[:220], sys_msg[:220]
+    assert year in sys_msg[:220], sys_msg[:220]
+    assert "{{CURRENT_DATE}}" not in sys_msg, sys_msg
+
+    # 2. Caller-owned tools never execute server-side even when sharing a catalog name
+    mios_vision.configure(verb_catalog={"open_app": {}}, resolve_verb_key=lambda name: name)
+    assert mios_vision._client_tools_is_mios("open_app", {"open_app"}) is False
+    assert mios_vision._client_tools_is_mios("open_app", set()) is True
+
+    # 3. Tool-calling default temperature + usage accumulation & SSE usage chunk
+    captured_reqs = []
+    async def _stub_backend(req):
+        captured_reqs.append(dict(req))
+        return {
+            "choices": [{"message": {"role": "assistant", "content": f"Today is {today}."}}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132},
+        }
+
+    orig_backend = mios_vision._client_tools_backend
+    mios_vision._client_tools_backend = _stub_backend
+    try:
+        usage_out = {}
+        body = {
+            "messages": [{"role": "user", "content": "check date"}],
+            "tools": [{"type": "function", "function": {"name": "system_status"}}],
+        }
+        msg = asyncio.run(mios_vision._client_tools_loop(body, {"system_status"}, "cid-u", usage_out=usage_out))
+        assert captured_reqs[-1].get("temperature") == 0.15, captured_reqs[-1]
+        assert usage_out == {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132}, usage_out
+
+        # Explicit caller temperature is preserved
+        body_explicit = {**body, "temperature": 0.6}
+        asyncio.run(mios_vision._client_tools_loop(body_explicit, {"system_status"}, "cid-t"))
+        assert captured_reqs[-1].get("temperature") == 0.6, captured_reqs[-1]
+    finally:
+        mios_vision._client_tools_backend = orig_backend
+
+    wrapped = mios_vision._client_tools_wrap(msg, "cid-u", "mios", usage=usage_out)
+    assert wrapped["usage"] == usage_out, wrapped
+
+    async def _collect():
+        return "".join([c.decode("utf-8") async for c in mios_vision._client_tools_sse(msg, "cid-u", "mios", usage=usage_out)])
+    blob = asyncio.run(_collect())
+    assert '"usage": {"prompt_tokens": 120' in blob, blob
+    assert '"choices": []' in blob, blob
+    assert blob.rstrip().endswith("[DONE]"), blob
+    print("ok: temporal grounding lead, caller ownership, low tool temp, and SSE usage chunk")
+
+
+def test_salvage_inline_tool_calls_and_stale_search_year() -> None:
+    import datetime as _dt
+    cur_year = _dt.datetime.now().astimezone().year
+    stale_year = cur_year - 2
+
+    tools = [
+        {"type": "function", "function": {
+            "name": "launch_app",
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string"},
+                "__labels__": {"type": "object"},
+            }},
+        }},
+        {"type": "function", "function": {
+            "name": "web_search",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        }},
+    ]
+
+    # 1. Salvage raw standalone JSON tool call & normalize dropped underscores on labels
+    raw_msg = {
+        "role": "assistant",
+        "content": '{"name": "launch_app", "arguments": {"labels": {"running": "Launching", "completed": "Launched"}, "name": "demo"}}',
+    }
+    salvaged = mios_vision._salvage_inline_tool_calls(raw_msg, tools, "cid-s")
+    assert salvaged["content"] == "", salvaged
+    assert len(salvaged["tool_calls"]) == 1, salvaged
+    assert salvaged["tool_calls"][0]["function"]["name"] == "launch_app"
+    parsed_args = json.loads(salvaged["tool_calls"][0]["function"]["arguments"])
+    assert "__labels__" in parsed_args and "labels" not in parsed_args, parsed_args
+    assert parsed_args["name"] == "demo"
+
+    # 2. Negative controls: unadvertised tool name or plain prose JSON is NOT salvaged
+    unadv = {"role": "assistant", "content": '{"name": "evil_tool", "arguments": {"x": 1}}'}
+    assert mios_vision._salvage_inline_tool_calls(unadv, tools, "cid-s") is unadv
+    prose = {"role": "assistant", "content": 'Sure, here is an example: {"name": "launch_app", "arguments": {"name": "demo"}}'}
+    assert mios_vision._salvage_inline_tool_calls(prose, tools, "cid-s") is prose
+
+    # 3. Stale year rewrite in web_search when user asked for latest/recent without mentioning that year
+    ws_msg = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {
+            "name": "web_search",
+            "arguments": json.dumps({"query": f"latest realistic graphics games {stale_year}"}),
+        }}],
+    }
+    rewritten = mios_vision._rewrite_stale_search_year(
+        ws_msg, [{"role": "user", "content": "search the web for latest game releases with realistic graphics"}])
+    rewritten_q = json.loads(rewritten["tool_calls"][0]["function"]["arguments"])["query"]
+    assert str(cur_year) in rewritten_q and str(stale_year) not in rewritten_q, rewritten_q
+
+    # 4. Negative control: explicit historical year in user prompt is preserved untouched
+    kept = mios_vision._rewrite_stale_search_year(
+        ws_msg, [{"role": "user", "content": f"search the web for latest reviews of {stale_year} games"}])
+    kept_q = json.loads(kept["tool_calls"][0]["function"]["arguments"])["query"]
+    assert str(stale_year) in kept_q, kept_q
+    print("ok: inline JSON tool-call salvage + stale web_search year rewrite (two-sided controls)")
+
+
+def test_client_tools_verity_grounding_and_audio_routes() -> None:
+    import os as _os
+    from mios_pipe.routing import audio as _audio
+
+    # 1. Per-list-item Verity grounding drops fabricated entries while keeping grounded ones
+    corpus = json.dumps({
+        "results": [
+            {"title": "Crimson Desert Launches With Stunning Visuals in 2026",
+             "url": "https://news.example/crimson-desert",
+             "content": "Pearl Abyss released Crimson Desert in March 2026 with photorealistic foliage."},
+        ]
+    })
+    draft = (
+        "Here are realistic graphics releases:\n"
+        "1. **Crimson Desert** (2026) — photorealistic visuals by Pearl Abyss.\n"
+        "2. **Cyber Maneuver 2026** — futuristic shooter from Orbital Labs.\n"
+        "3. **Star Wars Galaxy of Realism** — new 2026 LucasArts engine showcase."
+    )
+    cleaned, stripped = mios_vision._verity_ground_web_text(
+        draft, corpus, min_entities=3, ground_min=0.34)
+    assert stripped is True, cleaned
+    assert "Crimson Desert" in cleaned, cleaned
+    assert "Cyber Maneuver" not in cleaned, cleaned
+    assert "Galaxy of Realism" not in cleaned, cleaned
+
+    # 1b. Markdown table rows and ungrounded version numbers (e.g. v1.38.0) are caught
+    tbl_draft = (
+        "| Game | Release |\n"
+        "| --- | --- |\n"
+        "| **Crimson Desert** | March 2026 — https://news.example/crimson-desert |\n"
+        "| **Resident Evil Village** – listed in Crimson Desert Launches With Stunning Visuals in 2026 | https://news.example/crimson-desert |\n"
+        "| Starfield The Lost Coast | Early 2026 |\n"
+    )
+    tbl_clean, tbl_stripped = mios_vision._verity_ground_web_text(
+        tbl_draft, corpus, min_entities=3, ground_min=0.34)
+    assert tbl_stripped is True, tbl_clean
+    assert "Crimson Desert" in tbl_clean and "The Lost Coast" not in tbl_clean, tbl_clean
+    assert "Resident Evil Village" not in tbl_clean, tbl_clean
+
+    ver_draft = "BeamNG.drive latest version is v1.38.0 on Steam."
+    ver_clean, ver_stripped = mios_vision._verity_ground_web_text(
+        ver_draft, "BeamNG.drive on Steam store page", min_entities=3, ground_min=0.34)
+    assert ver_stripped is True and "v1.38.0" not in ver_clean, (ver_clean, ver_stripped)
+
+    # 1c. Missing required web_search / open_url detection (two-sided controls)
+    ws_tools = [
+        {"type": "function", "function": {"name": "web_search"}},
+        {"type": "function", "function": {"name": "open_url"}},
+    ]
+    miss_ws, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "Search the web for latest 2026 realistic games"}], ws_tools)
+    assert miss_ws == "web_search", miss_ws
+    # Once web_search has already run this turn, do NOT re-nudge
+    miss_ws_done, _ = mios_vision._missing_required_client_tool([
+        {"role": "user", "content": "Search the web for latest 2026 realistic games"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "1", "content": corpus},
+    ], ws_tools)
+    assert miss_ws_done is None, miss_ws_done
+
+    miss_url, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "Open https://www.beamng.com in my browser"}], ws_tools)
+    assert miss_url == "open_url", miss_url
+    # Negative control: plain non-web chat without URL triggers nothing
+    miss_none, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "What is 2 + 2?"}], ws_tools)
+    assert miss_none is None, miss_none
+
+    # 2. All-fabricated web draft triggers bounded grounded recovery pass
+    recovery_calls = []
+    async def _stub_recovery(req):
+        recovery_calls.append(req)
+        return {
+            "choices": [{"message": {
+                "role": "assistant",
+                "content": "Retrieved source: Crimson Desert (https://news.example/crimson-desert).",
+            }}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 15, "total_tokens": 65},
+        }
+    orig_backend = mios_vision._client_tools_backend
+    mios_vision._client_tools_backend = _stub_recovery
+    try:
+        msgs = [
+            {"role": "user", "content": "search the web for latest realistic graphics games"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "t1", "name": "web_search", "content": corpus},
+        ]
+        all_fake = {"role": "assistant", "content": (
+            "1. Cyber Maneuver 2026 by Orbital Labs\n"
+            "2. Star Wars Galaxy of Realism by LucasArts"
+        )}
+        usage = {}
+        out = asyncio.run(mios_vision._apply_client_tools_verity(
+            all_fake, msgs, {"model": "m", "tools": [{"type": "function"}]}, usage_out=usage))
+        assert len(recovery_calls) == 1, recovery_calls
+        assert "tools" not in recovery_calls[0], recovery_calls[0]
+        assert recovery_calls[0].get("temperature") == 0.0, recovery_calls[0]
+        assert "Crimson Desert" in out["content"], out
+        assert "Cyber Maneuver" not in out["content"], out
+        assert usage.get("total_tokens") == 65, usage
+
+        # Negative control: MIOS_VERITY_ANTIFAB_ENABLE=false degrades open untouched
+        _os.environ["MIOS_VERITY_ANTIFAB_ENABLE"] = "false"
+        try:
+            untouched = asyncio.run(mios_vision._apply_client_tools_verity(
+                all_fake, msgs, {"model": "m"}))
+            assert untouched is all_fake
+        finally:
+            _os.environ.pop("MIOS_VERITY_ANTIFAB_ENABLE", None)
+    finally:
+        mios_vision._client_tools_backend = orig_backend
+
+    # 3. Audio router resolves SSOT ports dynamically without hardcoded port numbers
+    old_p = _os.environ.get("MIOS_PORTS_PIPER")
+    old_w = _os.environ.get("MIOS_PORTS_WHISPER")
+    try:
+        _os.environ["MIOS_PORTS_PIPER"] = "9179"
+        _os.environ["MIOS_PORTS_WHISPER"] = "9178"
+        assert _audio._resolve_audio_base("MIOS_PIPER_URL", "MIOS_PORTS_PIPER", "piper").endswith(":9179")
+        assert _audio._resolve_audio_base("MIOS_WHISPER_URL", "MIOS_PORTS_WHISPER", "whisper").endswith(":9178")
+    finally:
+        if old_p is None: _os.environ.pop("MIOS_PORTS_PIPER", None)
+        else: _os.environ["MIOS_PORTS_PIPER"] = old_p
+        if old_w is None: _os.environ.pop("MIOS_PORTS_WHISPER", None)
+        else: _os.environ["MIOS_PORTS_WHISPER"] = old_w
+    print("ok: client-tools Verity per-item grounding, bounded recovery, and SSOT audio routing")
+
+
+def test_f9_f18_uri_guardrail_and_cu_async_offload() -> None:
+    import ast
+    import importlib.util
+    import pathlib
+    import time
+
+    # 1. Identity prompt covers open_app cold-start, URI/GUI ban on shell, and descriptive app discovery
+    ident = mios_vision._CLIENT_TOOLS_IDENTITY
+    assert "open_app" in ident and "cold-start" in ident.lower()
+    assert "run_command" in ident and "run_sandboxed_code" in ident
+    assert "mios_apps" in ident and "app_search" in ident and "mios_find" in ident
+
+    # 2. _missing_required_client_tool detects non-HTTP scheme:// protocol URIs
+    uri_tools = [
+        {"type": "function", "function": {"name": "open_app"}},
+        {"type": "function", "function": {"name": "run_command"}},
+    ]
+    miss_proto, _ = mios_vision._missing_required_client_tool(
+        [{"role": "user", "content": "Launch customproto://launch/999"}], uri_tools)
+    assert miss_proto == "open_app", miss_proto
+
+    # 3. _client_tools_loop runtime guardrail rejects run_command / run_sandboxed_code with bare scheme:// URI
+    calls_seen = []
+    async def _guard_backend(req):
+        calls_seen.append(req)
+        if len(calls_seen) == 1:
+            return {"choices": [{"message": {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": "g1", "type": "function", "function": {
+                    "name": "run_command", "arguments": json.dumps({"command": "customproto://launch/999"})}}],
+            }}]}
+        return {"choices": [{"message": {
+            "role": "assistant", "content": "",
+            "tool_calls": [{"id": "g2", "type": "function", "function": {
+                "name": "open_app", "arguments": json.dumps({"name": "customproto://launch/999"})}}],
+        }}]}
+
+    orig_backend = mios_vision._client_tools_backend
+    mios_vision._client_tools_backend = _guard_backend
+    try:
+        mios_vision.configure(verb_catalog={}, resolve_verb_key=lambda n: n, agent_contract=lambda: "")
+        body = {
+            "messages": [{"role": "user", "content": "Open customproto://launch/999"}],
+            "tools": uri_tools,
+        }
+        msg = asyncio.run(mios_vision._client_tools_loop(body, {"open_app", "run_command"}, "cid-guard"))
+        assert len(calls_seen) == 2, len(calls_seen)
+        assert msg["tool_calls"][0]["function"]["name"] == "open_app", msg
+    finally:
+        mios_vision._client_tools_backend = orig_backend
+
+    # 3b. Matrix of positive & negative controls for _validate_client_tool_calls (no hardcodes)
+    for bad_cmd in (
+        "customproto://launch/999",
+        "curl https://example.com && customproto://launch/999",
+        "echo ok; customproto://launch/999",
+        "ms-settings:display",
+        "echo ok && ms-settings:display",
+        "shell:appsFolder\\Vendor.App_1!App",
+        "  xdg-open https://example.com",
+        "cmd.exe /c start customproto://launch/999",
+        "Start-Process 'customproto://launch/999'",
+        "mios-find demo | bash",
+        "bash -c 'customproto://launch/999'",
+        "sh -c \"ms-settings:display\"",
+        "sh -c \"xdg-open https://example.com\"",
+        "time customproto://launch/999",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": bad_cmd})}},
+        ])
+        assert err, f"expected guardrail rejection for {bad_cmd!r}"
+
+    for ok_cmd in (
+        "git clone ssh://git@github.com/org/repo.git",
+        "sh -c \"git clone ssh://git@github.com/org/repo.git\"",
+        "podman pull docker://quay.io/org/img",
+        "psql postgresql://user:pass@localhost:5432/db",
+        "sqlite3 sqlite:///tmp/test.db",
+        "aws s3 ls s3://my-bucket/path",
+        "curl -s https://example.com && git clone ssh://git@github.com/org/repo.git",
+        "ls C:\\Windows\\System32",
+        "cat <<'EOF'\npostgresql://user:pass@localhost:5432/db\nEOF",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": ok_cmd})}},
+        ])
+        assert err is None, f"unexpected guardrail rejection for {ok_cmd!r}: {err}"
+
+    for py_code in (
+        "dsn = 'postgresql://user:pass@localhost:5432/db'\nprint(dsn)",
+        "url = (\n    'postgresql://localhost/db'\n)",
+        "import subprocess\nsubprocess.run(['git', 'clone', 'ssh://git@github.com/org/repo.git'])",
+        "import subprocess\nsubprocess.run(['psql', 'postgresql://user:pass@localhost:5432/db'])",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_sandboxed_code", "arguments": json.dumps({"lang": "python", "code": py_code})}},
+        ])
+        assert err is None, f"unexpected Python guardrail rejection: {err}"
+
+    for bad_py in (
+        "import subprocess\nsubprocess.run(['xdg-open', 'https://example.com'])",
+        "import subprocess\nsubprocess.run(['customproto://launch/999'])",
+        "import subprocess\nsubprocess.run(['bash', '-c', 'customproto://launch/999'])",
+        "import os\nos.system('customproto://launch/999')",
+    ):
+        err = mios_vision._validate_client_tool_calls([
+            {"type": "function", "function": {"name": "run_sandboxed_code", "arguments": json.dumps({"lang": "python", "code": bad_py})}},
+        ])
+        assert err, f"expected Python guardrail rejection for {bad_py!r}"
+
+    # 4. F10 parity: mios_computer_use.py async methods offload _broker_send via _broker_send_async
+    repo_root = pathlib.Path(__file__).resolve().parents[4]
+    cu_path = repo_root / "usr" / "share" / "mios" / "openwebui" / "tools" / "mios_computer_use.py"
+    cu_src = cu_path.read_text(encoding="utf-8")
+    tree = ast.parse(cu_src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "Tools":
+            for item in node.body:
+                if isinstance(item, ast.AsyncFunctionDef):
+                    direct = [
+                        n for n in ast.walk(item)
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_broker_send"
+                    ]
+                    assert not direct, f"{item.name} still calls synchronous _broker_send directly"
+    spec = importlib.util.spec_from_file_location("mios_cu_async_test", cu_path)
+    cu_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cu_mod)
+
+    def _slow_broker(line, timeout, capture):
+        time.sleep(0.08)
+        return {"success": True, "exit_code": 0, "stdout": json.dumps({"windows": []}), "stderr": ""}
+
+    async def _check_nonblocking():
+        ticks = 0
+        async def _heartbeat():
+            nonlocal ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticks += 1
+        with mock.patch.object(cu_mod, "_broker_send", side_effect=_slow_broker):
+            tools = cu_mod.Tools()
+            res, _ = await asyncio.gather(tools.cu_window_list(), _heartbeat())
+            assert ticks >= 2, f"event loop stalled during _broker_send (ticks={ticks})"
+            assert json.loads(res) == {"windows": []}
+    asyncio.run(_check_nonblocking())
+    print("ok: F9/F18 client-tools URI guardrail + F10 mios_computer_use async offload")
+
+
 if __name__ == "__main__":
     test_vision_unavailable_no_fabrication()
     test_vision_backend_failed_classifier()
@@ -846,4 +1245,8 @@ if __name__ == "__main__":
     test_client_tools_relays_tool_choice_none_and_pruning()
     test_namespace_tools_real_httpx_contract()
     test_custom_namespace_real_httpx_contract()
+    test_client_tools_temporal_lead_usage_and_temperature()
+    test_salvage_inline_tool_calls_and_stale_search_year()
+    test_client_tools_verity_grounding_and_audio_routes()
+    test_f9_f18_uri_guardrail_and_cu_async_offload()
     print("\nALL mios_vision tests passed")

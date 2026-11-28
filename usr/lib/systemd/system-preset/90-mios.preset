@@ -325,6 +325,7 @@ enable mios-secret-init.service
 enable mios-self-heal.service
 # User SSH CA signer: exits 0 (inactive) unless [ssh.ca].enabled and this node is [ssh.ca].signer.
 enable mios-ssh-ca.service
+enable mios-ssh-host-cert.service
 enable mios-sync-theme.service
 enable mios-thermald.service
 enable mios-ttyd-bash.service
@@ -351,6 +352,7 @@ disable mios-ceph-snap.service
 enable mios-cephfs-quota.timer
 disable mios-cephfs-quota.service
 enable mios-credential-apply.timer
+enable mios-ssh-host-cert.timer
 enable mios-doc-distill.timer
 disable mios-doc-distill.service
 enable mios-embed-backfill.timer

@@ -1176,6 +1176,79 @@ def _share_defaults() -> tuple[str, str]:
     return root, str(route.get("path") or "/")
 
 
+
+def _validate_share_config(value: dict) -> dict:
+    import ipaddress
+    if not isinstance(value, dict) or set(value) != {"root", "prefix", "bind", "port"}:
+        raise ValueError("share projection has an invalid schema")
+    if not isinstance(value["root"], str) or not os.path.isabs(value["root"]) or "\x00" in value["root"]:
+        raise ValueError("share root must be an absolute path")
+    if not isinstance(value["prefix"], str) or not value["prefix"].startswith("/") or "\x00" in value["prefix"]:
+        raise ValueError("share prefix must be an absolute URL path")
+    if not isinstance(value["bind"], str) or not ipaddress.ip_address(value["bind"]).is_loopback:
+        raise ValueError("share listener must remain loopback-only")
+    if type(value["port"]) is not int or not 1 <= value["port"] <= 65535:
+        raise ValueError("share port must be a valid TCP port")
+    return value
+
+
+def _share_projection() -> dict:
+    # Privileged preparation reads every host layer; no unreadable secret-bearing
+    # fragment is silently skipped. Only this explicit nonsecret allowlist leaves it.
+    base = mios_toml.derive_ports(mios_toml.base_view())
+    root = mios_toml.expand_refs(base, str((base.get("paths") or {}).get("srv_agent_share_dir") or ""))
+    route = (((base.get("tailscale") or {}).get("serve") or {}).get("routes") or {}).get("agent_share") or {}
+    return _validate_share_config({
+        "root": root, "prefix": str(route.get("path") or "/"),
+        "bind": str((base.get("network") or {}).get("loopback") or ""),
+        "port": (base.get("ports") or {}).get("agent_share"),
+    })
+
+
+def _write_share_projection(path: str) -> None:
+    import stat
+    payload = json.dumps(_share_projection(), sort_keys=True) + "\n"
+    parent, name = os.path.split(os.path.abspath(path))
+    if not name or name in {".", ".."}:
+        raise ValueError("invalid projection destination")
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    tempname = None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise ValueError("share projection requires a private owned directory")
+        # dir_fd makes publication independent of subsequent pathname changes;
+        # O_EXCL and O_NOFOLLOW prevent existing files or links from being opened.
+        tempname = ".share-" + os.urandom(12).hex()
+        out = os.open(tempname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(out, "w") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tempname, name, src_dir_fd=fd, dst_dir_fd=fd)
+        tempname = None
+        os.fsync(fd)
+    finally:
+        if tempname:
+            os.unlink(tempname, dir_fd=fd)
+        os.close(fd)
+
+
+def _read_share_projection(path: str) -> dict:
+    import stat
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            raise ValueError("invalid share projection file")
+        with os.fdopen(fd, "r") as stream:
+            fd = -1
+            return _validate_share_config(json.load(stream))
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _arg(name: str, default: str = "") -> str:
     for i, a in enumerate(sys.argv):
         if a == name and i + 1 < len(sys.argv):
@@ -1193,7 +1266,22 @@ def main() -> int:
     if "--status" in sys.argv:
         print(json.dumps(get_status(), indent=2))
         return 0
+    if "--share-project" in sys.argv:
+        try:
+            _write_share_projection(_arg("--share-project"))
+            return 0
+        except (OSError, ValueError, mios_toml.LayerError) as exc:
+            _log(f"share: cannot prepare configuration: {exc}")
+            return 3
     if "--share-serve" in sys.argv:
+        config = _arg("--share-config")
+        if config:
+            try:
+                settings = _read_share_projection(config)
+            except (OSError, ValueError) as exc:
+                _log(f"share: invalid prepared configuration -- not serving: {exc}")
+                return 3
+            return share_serve(settings["root"], settings["bind"], settings["port"], settings["prefix"])
         root, prefix = _arg("--root"), _arg("--prefix")
         if not (root and prefix):
             try:

@@ -24,6 +24,12 @@ umask 0077
 # shellcheck disable=SC1090  # $CONF is a runtime path, not a tracked file
 . "$CONF"
 
+# Honor the generated SSOT opt-in before reading enrollment credentials.
+if [[ "${MIOS_IPA_ENABLED:-false}" != "true" ]]; then
+    _log "FreeIPA enrollment disabled in configuration"
+    exit 0
+fi
+
 # MIOS_IPA_PRINCIPAL and MIOS_IPA_PASSWORD were required here and are emitted
 # by nothing; the projection writes MIOS_IPA_ENROLL_PRINCIPAL (task_990).
 for v in MIOS_IPA_REALM MIOS_IPA_DOMAIN MIOS_IPA_SERVER MIOS_IPA_ENROLL_PRINCIPAL; do

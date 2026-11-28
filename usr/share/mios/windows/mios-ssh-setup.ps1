@@ -11,7 +11,9 @@ param(
     [string]$StageOnlyProvenancePath,
     # MiOS-Xbox: use the inbox OpenSSH.Server Feature on Demand (baked offline into the image) instead of
     # downloading a release; nothing in this mode touches the network.
-    [switch]$InboxOpenSsh
+    [switch]$InboxOpenSsh,
+    [string]$HostCertPath,
+    [string]$KnownHostsPath
 )
 $ErrorActionPreference='Stop'
 function Test-SHA256Integrity {
@@ -104,9 +106,30 @@ try {
         "Port $($settings.port)", "ListenAddress $($cfg.listen_address)",
         "HostKey $($hostKey.Replace('\','/'))", 'PubkeyAuthentication yes',
         'PasswordAuthentication no', 'KbdInteractiveAuthentication no',
-        "AuthorizedKeysFile $keyPath", 'LogLevel VERBOSE',
-        "Subsystem sftp $((Join-Path $install 'sftp-server.exe').Replace('\','/'))"
+        'AuthorizedKeysFile .ssh/authorized_keys', 'LogLevel VERBOSE',
+        "Subsystem sftp $((Join-Path $install 'sftp-server.exe').Replace('\','/'))",
+        # Standard accounts use their own profile; only administrators use the
+        # SYSTEM/Administrators-protected key file. Authentication remains public-key-only.
+        'Match Group administrators',
+        "    AuthorizedKeysFile $keyPath",
+        'Match all'
     )
+    $effectiveHostCert=if($HostCertPath){$HostCertPath}elseif($settings.PSObject.Properties['host_cert_path'] -and $settings.host_cert_path){$settings.host_cert_path}else{Join-Path $configDir 'ssh_host_ed25519_key-cert.pub'}
+    if($effectiveHostCert -and (Test-Path -LiteralPath $effectiveHostCert -PathType Leaf)){
+        $certLeaf=Join-Path $configDir 'ssh_host_ed25519_key-cert.pub'
+        if($effectiveHostCert -ne $certLeaf){Copy-Item -LiteralPath $effectiveHostCert -Destination $certLeaf -Force}
+        & icacls.exe $certLeaf /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' '*S-1-5-11:(R)' | Out-Null
+        $lines=@($lines[0..2])+@("HostCertificate $($certLeaf.Replace('\','/'))")+$lines[3..($lines.Length-1)]
+    }
+    $effectiveKnownHosts=if($KnownHostsPath){$KnownHostsPath}elseif($settings.PSObject.Properties['mesh_known_hosts'] -and $settings.mesh_known_hosts){$settings.mesh_known_hosts}else{$null}
+    if($effectiveKnownHosts -and (Test-Path -LiteralPath $effectiveKnownHosts -PathType Leaf)){
+        $pdSsh=Join-Path $env:ProgramData 'ssh'
+        New-Item -ItemType Directory -Force -Path $pdSsh | Out-Null
+        $globalKh=Join-Path $pdSsh 'ssh_known_hosts'
+        Copy-Item -LiteralPath $effectiveKnownHosts -Destination $globalKh -Force
+        & icacls.exe $globalKh /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' '*S-1-5-11:(R)' | Out-Null
+        if($LASTEXITCODE -ne 0){throw 'Cannot set global ssh_known_hosts permissions'}
+    }
     [IO.File]::WriteAllLines($sshConfig,$lines,(New-Object Text.UTF8Encoding($false)))
     & $exe -t -f $sshConfig
     if($LASTEXITCODE -ne 0){throw 'SSH rejected the SSOT configuration'}

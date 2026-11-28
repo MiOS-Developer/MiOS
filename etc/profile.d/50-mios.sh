@@ -2,6 +2,16 @@
 # AI-hint: Consolidated profile.d initialization for sh/bash (folded per ADR-0030 task_3659).
 # AI-doc: usr/share/doc/mios/manual/root.md
 
+# Runtime env overrides are emitted verbatim; old MIOS_ENV_MIOS_* names were
+# recursive copies of those same canonical values, not independent settings.
+# Discard only that obsolete projection before any startup subprocess is made.
+if [ -n "${BASH_VERSION:-}" ]; then
+    for _mios_recursive_export in ${!MIOS_ENV_MIOS_@}; do
+        unset "$_mios_recursive_export"
+    done
+    unset _mios_recursive_export
+fi
+
 # ============================================================================
 # Preserve the device order chosen by an explicit graphical session.
 # Shell initialization supplies the legacy default only when no selection exists.
@@ -628,7 +638,7 @@ case "$-" in
             for _ue in /usr/lib/mios/userenv.sh /usr/share/mios/tools/lib/userenv.sh; do
                 if [ -r "$_ue" ]; then
                     # shellcheck source=usr/lib/mios/userenv.sh
-                    . "$_ue"
+                    MIOS_USERENV_SCOPE=login . "$_ue"
                     break
                 fi
             done
@@ -669,7 +679,7 @@ _orig_gm="${MIOS_AI_GATEWAY_MODEL:-}"
 for _ue in /usr/lib/mios/userenv.sh /usr/share/mios/tools/lib/userenv.sh; do
     if [ -r "$_ue" ]; then
         # shellcheck source=usr/lib/mios/userenv.sh
-        . "$_ue"
+        MIOS_USERENV_SCOPE=login . "$_ue"
         break
     fi
 done

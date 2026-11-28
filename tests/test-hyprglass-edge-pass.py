@@ -12,7 +12,7 @@
 #      OWN test windows -- never the live desktop): every visible window's top/side edge band brightens with
 #      edge_pass on vs 0, its interior does not, and a window tagged hyprglass_disabled loses it (the check catches
 #      an excluded window).
-# AI-related: usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/hyprland/patches/hyprbars-overlay.patch,
+# AI-related: usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/hyprland/patches/hyprbars-mios-overlay-tab.patch,
 # usr/share/mios/mios.toml [desktop.hyprland.hyprglass] [desktop.hyprland.hyprbars] [desktop.mobile.remote_effects],
 # tools/native/mios-gen/src/render.rs (HYPRGLASS_MIOS_KEYS, HYPRBARS_MIOS_KEYS)
 """Edge pass / unified glass tests."""
@@ -76,6 +76,16 @@ def edge_violations(patch: str) -> list[str]:
     return errors
 
 
+def shaped_coverage_violations(shader: str) -> list[str]:
+    """Normal window masks must not clip the control tab's shoulder/tail."""
+    errors = []
+    if "if (shapeMode == 0 && hasMask)" not in shader:
+        errors.append("normal window mask is applied to shaped controls")
+    if "if (shapeMode == 0 && cornerSdf > 0.0) discard;" not in shader:
+        errors.append("normal window outline clips shaped control coverage")
+    return errors
+
+
 def ssot_violations(data: dict) -> list[str]:
     errors = []
     h = data["desktop"]["hyprland"]
@@ -125,6 +135,17 @@ class SourceAndSsot(unittest.TestCase):
         nogate = self.patch.replace("glass->edgeEnabled()", "glass->isGlassEnabled()")
         self.assertTrue(edge_violations(nogate))
 
+    def test_shaped_controls_keep_the_ps5_reference_coverage(self):
+        shader = added(self.patch, "src/Shaders.hpp")
+        self.assertEqual(shaped_coverage_violations(shader), [])
+        for before, after in (
+            ("if (shapeMode == 0 && hasMask)", "if (hasMask)"),
+            ("if (shapeMode == 0 && cornerSdf > 0.0) discard;", "if (cornerSdf > 0.0) discard;"),
+        ):
+            broken = shader.replace(before, after)
+            self.assertNotEqual(shader, broken)
+            self.assertTrue(shaped_coverage_violations(broken))
+
     def test_ssot_turns_it_on_with_one_glass(self):
         self.assertEqual(ssot_violations(self.data), [])
 
@@ -141,8 +162,17 @@ class SourceAndSsot(unittest.TestCase):
             mutate(d)
             self.assertTrue(ssot_violations(d))
 
+    def test_corner_radii_compatibility_preserves_independent_corners(self):
+        # Hyprland 0.57.2 / hyprglass v1.2.0 uses std::array<float, 4> natively (no CornerRadii.hpp).
+        self.assertNotIn("CornerRadii.hpp", self.patch)
+        self.assertNotIn("SCornerRadii", self.patch)
+        mg_cpp = added(self.patch, "src/MiosGlass.cpp")
+        mg_hpp = added(self.patch, "src/MiosGlass.hpp")
+        self.assertIn("{s->radii[0], s->radii[1], s->radii[2], s->radii[3]}", mg_cpp)
+        self.assertIn("radii[4];", mg_hpp)
+
     def test_hyprbars_draws_the_tab_through_hyprglass(self):
-        bars = read(os.path.join(PATCHES, "hyprbars-overlay.patch"))
+        bars = read(os.path.join(PATCHES, "hyprbars-mios-overlay-tab.patch"))
         code = added(bars, "hyprbars/barDeco.cpp")
         for needle in ("mios_hyprglass_draw_shape_v1", "RTLD_NOLOAD", "s.shape       = 1", "drawGlassButton(", "hyprglassRelease("):
             self.assertIn(needle, code)
@@ -177,6 +207,15 @@ class BuiltPlugins(unittest.TestCase):
         blob = self.strings(path)
         for needle in ("plugin:hyprglass:edge_pass", "plugin:hyprglass:edge_pass_width", "mios_hyprglass_draw_shape_v1", "HyprGlassEdge", "plugin:hyprglass:fade_gamma"):
             self.assertTrue(needle in blob, f"{path} lacks {needle}: not built from the MiOS hyprglass patches")
+
+    def test_compiled_shaped_controls_keep_reference_coverage(self):
+        path = plugin("hyprglass")
+        if not path:
+            self.skipTest("no hyprglass.so built or installed")
+        shaders = [value for value in self.strings(path).split("\\0")
+                   if "void main()" in value and "float tabLight" in value]
+        self.assertEqual(len(shaders), 1, "expected the complete optical shader literal")
+        self.assertEqual(shaped_coverage_violations(shaders[0]), [])
 
     def test_hyprbars_resolves_hyprglass(self):
         path = plugin("hyprbars")

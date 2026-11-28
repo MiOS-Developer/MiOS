@@ -45,7 +45,7 @@ while [ "$#" -gt 0 ]; do
         *)         if [ -z "$URL" ]; then URL="$1"; elif [ -z "$OVERRIDE" ]; then OVERRIDE="$1"; fi; shift ;;
     esac
 done
-[ -n "$URL" ] || { echo "Mios-open-url: missing <url>" >&2; exit 64; }
+[ -n "$(printf '%s' "$URL" | tr -d '[:space:]')" ] || { echo "Mios-open-url: missing <url>" >&2; exit 64; }
 EFF_MODE="$MODE"
 if [ "$PRIVATE" = 1 ]; then EFF_MODE="private"; fi
 if [ "$REUSE" = 0 ] && [ "$EFF_MODE" = "tab" ]; then EFF_MODE="new-window"; fi
@@ -53,11 +53,11 @@ case "$(printf '%s' "$OVERRIDE" | tr '[:upper:]' '[:lower:]' | tr -d ' ')" in
     default|operatordefault|systemdefault|system|none) OVERRIDE="" ;;
 esac
 
-case "$URL" in
+_scheme_norm="$(printf '%s' "$URL" | tr -d '[:cntrl:][:space:]' | tr '[:upper:]' '[:lower:]')"
+case "$_scheme_norm" in
+    javascript:*|vbscript:*|data:*) echo "Mios-open-url: refused unsafe URL scheme" >&2; exit 64 ;;
     http://*|https://*|file://*|about:*|chrome://*) : ;;
-    *)
-        echo "[mios-open-url] WARN: '$URL' doesn't look like a URL; passing as-is" >&2
-        ;;
+    *) echo "[mios-open-url] WARN: '$URL' doesn't look like a URL; passing as-is" >&2 ;;
 esac
 
 _resolve_browser_chain() {
@@ -190,6 +190,51 @@ fi
 
 set +e   # the verification path catches its own rcs; set -e here
 
+_to_windows_url() {
+    local u="$1"
+    case "$u" in
+        http://*|https://*|about:*|chrome://*|edge://*|ms-settings:*|mailto:*)
+            printf '%s\n' "$u"
+            ;;
+        file:///*)
+            local p="${u#file://}"
+            wslpath -w "$p" 2>/dev/null || printf '%s\n' "$u"
+            ;;
+        /*)
+            wslpath -w "$u" 2>/dev/null || printf '%s\n' "$u"
+            ;;
+        *)
+            printf '%s\n' "$u"
+            ;;
+    esac
+}
+
+_win_open_url() {
+    local raw_url="$1"
+    local win_url
+    win_url="$(_to_windows_url "$raw_url")"
+    if command -v mios-windows >/dev/null 2>&1; then
+        local _out _rc=0
+        _out="$(mios-windows launch "$win_url" 2>/dev/null)" || _rc=$?
+        # rc=0 (confirmed window) or rc=69 with dispatched=true (new tab in existing browser)
+        if [ "$_rc" -eq 0 ] || printf '%s' "$_out" | grep -q '"dispatched"[[:space:]]*:[[:space:]]*true'; then
+            return 0
+        fi
+    fi
+    if [ -n "$_cmd_bin" ] && [ -x "$_cmd_bin" ]; then
+        if command -v setsid >/dev/null 2>&1; then
+            setsid "$_cmd_bin" /c start "" "$win_url" </dev/null >/dev/null 2>&1 &
+        else
+            "$_cmd_bin" /c start "" "$win_url" </dev/null >/dev/null 2>&1 &
+        fi
+        return 0
+    fi
+    if command -v mios-windows >/dev/null 2>&1; then
+        mios-windows cmd "start \"\" \"$win_url\"" </dev/null >/dev/null 2>&1 && return 0
+    fi
+    return 127
+}
+
 _LAST_TARGET=""
 _LAST_RC=0
 while IFS= read -r TARGET; do
@@ -281,31 +326,27 @@ PYEOF
         _cmd_bin="$(command -v cmd.exe 2>/dev/null || true)"
         [ -n "$_cmd_bin" ] || [ ! -x "/mnt/c/Windows/System32/cmd.exe" ] || _cmd_bin="/mnt/c/Windows/System32/cmd.exe"
         if [ "$TARGET" = "cmd.exe" ] || [ "$TARGET" = "explorer.exe" ]; then
-            WIN_URL=$(wslpath -w "$URL" 2>/dev/null || echo "$URL")
-            echo "[mios-open-url] trying Windows handler: $TARGET '$WIN_URL'" >&2
-            if [ -n "$_cmd_bin" ]; then
-                "$_cmd_bin" /c start "" "$WIN_URL" < /dev/null > /dev/null 2>&1 &
-                _launch_rc=$?
+            echo "[mios-open-url] trying Windows handler: $TARGET '$URL'" >&2
+            if _win_open_url "$URL"; then
+                _launch_rc=0
                 _used_windows_fallback=1
             else
                 _launch_rc=127
+                _used_windows_fallback=0
             fi
         else
-            mios-gui "$TARGET" "${_FLAGS[@]}" "$URL"
+            if command -v timeout >/dev/null 2>&1; then
+                timeout 15 mios-gui "$TARGET" "${_FLAGS[@]}" "$URL"
+            else
+                mios-gui "$TARGET" "${_FLAGS[@]}" "$URL"
+            fi
             _launch_rc=$?
             _used_windows_fallback=0
             if [ "$_launch_rc" -ne 0 ]; then
-                echo "[mios-open-url] mios-gui $TARGET failed; trying Windows fallback via host handler" >&2
-                if [ -n "$_cmd_bin" ]; then
-                    WIN_URL=$(wslpath -w "$URL" 2>/dev/null || echo "$URL")
-                    "$_cmd_bin" /c start "" "$WIN_URL" < /dev/null > /dev/null 2>&1 &
-                    _launch_rc=$?
+                echo "[mios-open-url] mios-gui $TARGET failed (rc=$_launch_rc); trying Windows fallback via host handler" >&2
+                if _win_open_url "$URL"; then
+                    _launch_rc=0
                     _used_windows_fallback=1
-                elif command -v mios-windows >/dev/null 2>&1; then
-                    if mios-windows cmd "start \"\" \"$URL\"" >/dev/null 2>&1; then
-                        _launch_rc=0
-                        _used_windows_fallback=1
-                    fi
                 fi
             fi
         fi

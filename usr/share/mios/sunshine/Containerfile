@@ -1,0 +1,10 @@
+# AI-hint: Complete Sunshine portal/PipeWire client runtime from SSOT build inputs.
+# AI-related: usr/share/mios/mios.toml [services.sunshine], usr/libexec/mios/57-mios-sys-build.sh
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG MIOS_SERVICES_SUNSHINE_PACKAGES
+USER root
+RUN test -n "${MIOS_SERVICES_SUNSHINE_PACKAGES}" && \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${MIOS_SERVICES_SUNSHINE_PACKAGES} && \
+    rm -rf /var/lib/apt/lists/*
+LABEL org.opencontainers.image.title="MiOS Sunshine"

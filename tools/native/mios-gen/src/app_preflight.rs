@@ -37,6 +37,8 @@ struct Policy {
     application_dirs: Vec<String>,
     #[serde(skip)]
     flatpak_launchers: std::collections::BTreeMap<String, FlatpakLauncher>,
+    #[serde(skip)]
+    environment_unset: Vec<std::ffi::OsString>,
 }
 impl Policy {
     fn read(root: &Path) -> Result<Self, String> {
@@ -98,6 +100,14 @@ impl Policy {
             return Err("Desktop scope slice must end in .slice".into());
         }
         p.flatpak_launchers = flatpak_launchers(&ssot);
+        p.environment_unset = mios_resolver::emit_shell::application_unset_names(
+            &ssot,
+            &root.join("usr/share/mios/referenced_names.txt"),
+            env::vars_os(),
+        )?;
+        // This private scope receipt is consumed here, never application input.
+        p.environment_unset
+            .push("MIOS_DESKTOP_DISPATCH_TARGET".into());
         Ok(p)
     }
 }
@@ -181,8 +191,7 @@ fn bounded(
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut command = Command::new(program);
     if program == policy.flatpak_program {
-        for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("MIOS_"))
-        {
+        for key in &policy.environment_unset {
             command.env_remove(key);
         }
     }
@@ -651,7 +660,42 @@ fn catalog_entries(policy: &Policy, home: Option<&Path>) -> Result<Vec<Value>, S
             a["id"].as_str().unwrap_or("").to_owned(),
         )
     });
-    Ok(apps)
+    // One row per visible name. Several desktop files can carry the same Name:
+    // an SSOT launcher beside its Flatpak export, a vendor's development
+    // variant beside its primary file, or two distinct tools. Listing every
+    // file shows the same row twice, so each name keeps its best entry only.
+    // Launching still resolves an explicit desktop ID, so a hidden twin stays
+    // reachable.
+    let mut unique: std::collections::BTreeMap<String, (CatalogueRank, Value)> =
+        std::collections::BTreeMap::new();
+    for app in apps {
+        let key = app["name"].as_str().unwrap_or("").trim().to_lowercase();
+        let rank = catalogue_rank(policy, &app);
+        match unique.get(&key) {
+            Some((kept, _)) if *kept <= rank => continue,
+            _ => {}
+        }
+        unique.insert(key, (rank, app));
+    }
+    Ok(unique.into_values().map(|(_, app)| app).collect())
+}
+
+/// Ordering among desktop entries that share a Name; the lowest wins.
+type CatalogueRank = (bool, bool, bool, String);
+
+fn catalogue_rank(policy: &Policy, app: &Value) -> CatalogueRank {
+    let id = app["id"].as_str().unwrap_or("");
+    let path = app["desktop_file"].as_str().unwrap_or("");
+    (
+        // An entry that cannot run never hides its working twin.
+        app["available"].as_bool() == Some(false),
+        // The launcher the SSOT declares outranks the Flatpak export of the
+        // same application.
+        !policy.flatpak_launchers.contains_key(id),
+        // A tool MiOS ships outranks a same-named desktop one.
+        !(path.contains("/share/mios/") || id.starts_with("mios-")),
+        id.to_owned(),
+    )
 }
 
 pub fn catalog(root: &Path) -> Result<(), String> {
@@ -1123,12 +1167,10 @@ fn check(
         }
     }
     let unset_environment: Vec<_> = if app.is_some() && desktop.is_some() {
-        env::vars_os()
-            .filter_map(|(key, _)| {
-                key.into_string()
-                    .ok()
-                    .filter(|key| key.starts_with("MIOS_"))
-            })
+        policy
+            .environment_unset
+            .iter()
+            .filter_map(|key| key.to_str())
             .collect()
     } else {
         vec![]
@@ -1460,7 +1502,7 @@ fn dispatch_exec(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("MIOS_")) {
+    for key in &policy.environment_unset {
         command.env_remove(key);
     }
     if let Some(directory) = fields.get("Path").filter(|s| !s.is_empty()) {
@@ -1507,7 +1549,7 @@ fn dispatch_activation(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("MIOS_")) {
+    for key in &policy.environment_unset {
         command.env_remove(key);
     }
     let mut child = command
@@ -1684,6 +1726,7 @@ mod tests {
             terminal_command: vec!["true".into()],
             application_dirs: vec!["/usr/share/applications".into()],
             flatpak_launchers: Default::default(),
+            environment_unset: Default::default(),
         }
     }
 
@@ -1904,6 +1947,90 @@ mod tests {
         );
         let found = resolve_desktop(&p, "mios-test-native", None).unwrap();
         assert_eq!(found["desktop_id"], "mios-test-native");
+    }
+
+    /// Desktop IDs the catalogue keeps for the fixture files it creates, in
+    /// catalogue order. The catalogue always merges the host's own
+    /// `XDG_DATA_DIRS` application directories, so only files written under
+    /// `directory` are looked at.
+    fn fixture_ids(directory: &Path, apps: &[Value]) -> Vec<String> {
+        let prefix = directory.to_string_lossy();
+        apps.iter()
+            .filter(|app| {
+                app["desktop_file"]
+                    .as_str()
+                    .is_some_and(|path| path.starts_with(prefix.as_ref()))
+            })
+            .map(|app| app["id"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    /// Desktop IDs the catalogue keeps, in order, for `(id, Name, extra)`
+    /// desktop files.
+    fn catalogue_ids(entries: &[(&str, &str, &str)]) -> Vec<String> {
+        let t = tempfile::tempdir().unwrap();
+        for (id, name, extra) in entries {
+            fs::write(
+                t.path().join(format!("{id}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n{extra}"),
+            )
+            .unwrap();
+        }
+        let mut p = policy();
+        p.application_dirs = vec![t.path().display().to_string()];
+        let apps = catalog_entries(&p, None).unwrap();
+        fixture_ids(t.path(), &apps)
+    }
+
+    #[test]
+    fn catalog_lists_one_row_per_name_and_keeps_the_runnable_entry() {
+        const SHARED: &str = "Shared Name";
+        // An entry whose executable is missing never hides its working twin.
+        assert_eq!(
+            catalogue_ids(&[
+                ("aaa-missing", SHARED, "TryExec=/mios-fixture-absent\n"),
+                ("zzz-runnable", SHARED, ""),
+            ]),
+            ["zzz-runnable"]
+        );
+        // A vendor's development variant never shadows its primary launcher.
+        assert_eq!(
+            catalogue_ids(&[
+                ("mobi.phosh.MobileSettings", SHARED, ""),
+                ("mobi.phosh.MobileSettings.nobuiltins", SHARED, ""),
+            ]),
+            ["mobi.phosh.MobileSettings"]
+        );
+        // A tool MiOS ships outranks a same-named desktop one, whatever the IDs.
+        assert_eq!(
+            catalogue_ids(&[("aaa-desktop-tool", SHARED, ""), ("mios-shot", SHARED, "")]),
+            ["mios-shot"]
+        );
+        // Names that differ only by case or surrounding space are one row.
+        assert_eq!(
+            catalogue_ids(&[
+                ("aaa-lower", SHARED, ""),
+                ("zzz-upper", "  SHARED name  ", "")
+            ]),
+            ["aaa-lower"]
+        );
+        // Distinct names are never collapsed.
+        assert_eq!(
+            catalogue_ids(&[("two", "Two", ""), ("one", "One", "")]),
+            ["one", "two"]
+        );
+    }
+
+    #[test]
+    fn catalog_keeps_the_ssot_launcher_over_its_flatpak_export_twin() {
+        let (dir, p) = flatpak_registry_fixture();
+        let apps = catalog_entries(&p, None).unwrap();
+        assert_eq!(fixture_ids(dir.path(), &apps), ["mios-browser"]);
+        // The export twin stays launchable through its explicit desktop ID.
+        assert_eq!(
+            resolve_desktop(&p, "org.example.Browser", None).unwrap()["desktop_id"],
+            "org.example.Browser"
+        );
     }
 
     fn inventory_listener(

@@ -20,7 +20,7 @@
 # (/usr/share|/etc/containers/systemd/) only a SYSTEM unit was generated
 # and `systemctl --user` reported "unit not found" -> run_sandboxed_code
 # failed with a sandbox/permission error. The mios-ai service account also
-# needs linger + a subuid/subgid range (UserNS=keep-id) -- both provisioned
+# needs linger + a subuid/subgid range (default rootless user namespace) -- both provisioned
 # by mios-ai-firstboot.
 #
 # Operator directive 2026-05-16: "MiOS-Agents live on the local MiOS
@@ -50,25 +50,13 @@ After=network-online.target
 Image=localhost/mios-coderun-sandbox:latest
 ContainerName=mios-coderun-sandbox-%i
 
-# UNPRIVILEGED-QUADLETS (Law 6). UserNS=keep-id already pins the
-# container "root" to whatever UID the unit runs as -- but the
-# postcheck Law-6 validator REQUIRES an explicit User= directive on
-# every Quadlet (no exceptions outside the documented allowlist:
-# mios-ceph, mios-k3s). Set User=root because:
-#   * the sandbox spawns container PID-1 as "root" inside the user
-#     namespace (which keep-id maps to the host invoker, NOT real
-#     uid 0); the inside-container root has NO host privileges
-#   * the sandbox's whole defense-in-depth (Network=none, ReadOnly,
-#     DropCapability=ALL, seccomp, Landlock) assumes container-root
-#   * setting it to anything else breaks the keep-id mapping
-# This satisfies the Law-6 grep while preserving the sandbox's
-# rootless-on-the-host posture.
+# Rootless Podman maps container UID 0 to the invoking host user by default.
+# keep-id instead maps that host user to the same nonzero container UID; do
+# not confuse the two. User=root here has no host-root privileges.
 User=root
-
-# UserNS=keep-id: container "root" is the host UID running this unit.
-# Files written to bind-mounted /work appear as the operator's UID
-# on the host -- no chown dance after the run.
-UserNS=keep-id
+RunInit=true
+StopSignal=SIGTERM
+StopTimeout=3
 
 # Network=none -- HARD network deny at the namespace level. Combined
 # with the seccomp socket(AF_INET) ERRNO rule, the sandbox cannot
@@ -106,17 +94,11 @@ SecurityLabelType=container_t
 # clone3 -> ENOSYS; escalation syscalls -> ENOSYS).
 SeccompProfile=/etc/mios/containers/coderun-seccomp.json
 
-# Workspace bind mount, with per-instance SELinux label (:Z). The
-# path is template-substituted: %i is the systemd instance specifier,
-# used as both the run id AND the workspace directory name under
-# /var/home/mios/coderuns/. (Operators wanting a different layout
-# edit this Volume= line; future iteration reads from mios.toml
-# [paths.coderun_workspace_root] per TOML-first invariant.)
-Volume=/var/home/mios/coderuns/%i:/work:Z
-
-# Unix socket for caller <-> sandbox RPC if running an in-container
-# exec-server instead of `podman exec` from outside. %t = XDG_RUNTIME_DIR.
-Volume=%t/mios-coderun-%i.sock:/run/coderun.sock
+# Default per-user workspace, matching [paths].coderun_workspace_root.
+# mios-coderun-session projects an instance-only runtime drop-in from the
+# merged SSOT when starting a session, including custom operator paths.
+Volume=%h/coderuns/%i:/work:Z
+Volume=%t/mios-coderun-%i.sock:/run/coderun.sock:Z
 
 # Resource caps. Per the FS+OS Control guide §5 cgroups v2 section.
 PodmanArgs=--cpus=4 \
@@ -131,7 +113,8 @@ PodmanArgs=--cpus=4 \
 Restart=on-failure
 RestartSec=2s
 TimeoutStartSec=30
-TimeoutStopSec=10
+TimeoutStopSec=20
+SuccessExitStatus=143
 
 [Install]
 WantedBy=default.target

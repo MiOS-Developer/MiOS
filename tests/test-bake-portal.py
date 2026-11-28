@@ -150,6 +150,70 @@ class TestBakePortal(unittest.TestCase):
              "--out", output or os.path.join(self.f.path, ".staged-portal")],
             env=self.f.env(), capture_output=True, text=True, timeout=180)
 
+
+    def just_stage(self, recipe="build", explicit=True):
+        with open(os.path.join(REPO, "Justfile"), encoding="utf-8") as source:
+            text = source.read()
+        body = text.split("\n" + recipe + ":", 1)[1].split("\n\n", 1)[0]
+        start = body.index('    _portal_run=')
+        end = body.index("    export MIOS_USER_PASSWORD_HASH;", start)
+        stage = body[start:end].replace("\\\n", "")
+        # Success is observed before the recipe-owned EXIT trap removes its
+        # own minimal context. No container build is invoked by this fixture.
+        stage += ('\ntest -s .staged-portal/manifest.json && '
+                  'test ! -e .staged-portal/build.log && '
+                  'printf verified > stage-observed\n')
+        env = self.f.env()
+        if explicit:
+            env["MIOS_PORTAL_ARTIFACT_DIR"] = self.f.run_dir
+        else:
+            env.pop("MIOS_PORTAL_ARTIFACT_DIR", None)
+            getter = os.path.join(self.f.root, "usr/libexec/mios/mios-toml-get")
+            with open(getter, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\n[ "$*" = "desktop.portal.builder artifact_root" ] || exit 2\n'
+                         'printf "%s\\n" ' + __import__("shlex").quote(os.path.dirname(self.f.run_dir)) + '\n')
+            os.chmod(getter, 0o700)
+            env["_MIOS_VENDOR"] = os.path.join(self.f.root, "usr/share/mios/mios.toml")
+        return subprocess.run(["bash", "-eu", "-c", stage], cwd=self.f.root, env=env,
+                              text=True, capture_output=True, timeout=20)
+
+    def test_just_recipes_stage_verified_explicit_run_and_clean_only_their_context(self):
+        for recipe in ("build", "build-logged", "build-verbose"):
+            with self.subTest(recipe=recipe):
+                result = self.just_stage(recipe)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(os.path.isfile(os.path.join(self.f.root, "stage-observed")))
+                self.assertFalse(os.path.lexists(os.path.join(self.f.root, ".staged-portal")))
+
+    def test_just_stage_resolves_artifact_root_from_ssot(self):
+        result = self.just_stage(explicit=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.f.root, "stage-observed")))
+
+    def test_just_stage_rejects_tampering_before_container_work(self):
+        with open(os.path.join(self.f.run_dir, "manifest.json"), encoding="utf-8") as fh:
+            package = json.load(fh)["package"]["file"]
+        with open(os.path.join(self.f.run_dir, package), "ab") as fh:
+            fh.write(b"tampered")
+        for recipe in ("build", "build-logged", "build-verbose"):
+            result = self.just_stage(recipe)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("sha256 mismatch", result.stderr)
+            self.assertFalse(os.path.exists(os.path.join(self.f.root, "stage-observed")))
+            self.assertFalse(os.path.lexists(os.path.join(self.f.root, ".staged-portal")))
+
+    def test_just_stage_preserves_a_preexisting_context(self):
+        target = os.path.join(self.f.root, ".staged-portal")
+        os.mkdir(target)
+        canary = os.path.join(target, "operator-owned")
+        with open(canary, "w", encoding="utf-8") as fh:
+            fh.write("preserved")
+        result = self.just_stage()
+        self.assertNotEqual(result.returncode, 0)
+        with open(canary, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "preserved")
+        self.assertFalse(os.path.exists(os.path.join(self.f.root, "stage-observed")))
+
     def test_image_consumer_provisions_icon_verification_dependency(self):
         # The off-image builder having Pillow cannot satisfy the image consumer.
         # Containerfile installs self-build before phase 67 verifies its artifact.

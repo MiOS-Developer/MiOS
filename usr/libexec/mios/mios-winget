@@ -50,10 +50,16 @@ _emit_json_error() {
         "$(printf '%s' "$reason" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
 }
 
-WINGET="$(_find_winget)" || {
-    _emit_json_error "${1:-help}" "winget.exe not found on this host"
-    exit 1
-}
+WINGET="$(_find_winget || true)"
+_WINGET_VIA_INTEROP=0
+if [[ -z "$WINGET" ]]; then
+    if command -v mios-windows >/dev/null 2>&1 || [[ -x /usr/libexec/mios/mios-windows ]]; then
+        _WINGET_VIA_INTEROP=1
+    else
+        _emit_json_error "${1:-help}" "winget.exe not found on this host"
+        exit 1
+    fi
+fi
 
 if [[ "$#" -lt 1 ]] || [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]] \
         || [[ "$1" == "help" ]]; then
@@ -69,7 +75,22 @@ _run_winget() {
     err_file="$(mktemp -t mios-wg-err-XXXXXX)"
     trap 'rm -f "$out_file" "$err_file"' RETURN
     local rc=0
-    "$WINGET" "$@" >"$out_file" 2>"$err_file" || rc=$?
+    if [[ "$_WINGET_VIA_INTEROP" -eq 1 ]]; then
+        local _mw _cmdline
+        _mw="$(command -v mios-windows 2>/dev/null || echo /usr/libexec/mios/mios-windows)"
+        # Package arguments are data, never cmd.exe source (list2cmdline does
+        # not escape cmd metacharacters such as &). Decode one JSON argv in
+        # PowerShell and splat it directly into the native package executable.
+        _cmdline="$(python3 - "$@" <<'PYWINGET'
+import base64, json, sys
+payload = base64.b64encode(json.dumps(sys.argv[1:]).encode("utf-8")).decode("ascii")
+print("$miosArgs = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + payload + "')) | ConvertFrom-Json); & winget.exe @miosArgs; exit $LASTEXITCODE")
+PYWINGET
+)"
+        "$_mw" ps "$_cmdline" >"$out_file" 2>"$err_file" || rc=$?
+    else
+        "$WINGET" "$@" >"$out_file" 2>"$err_file" || rc=$?
+    fi
     sed -i 's/\r$//' "$out_file" "$err_file" 2>/dev/null || true
     for f in "$out_file" "$err_file"; do
         size="$(wc -c <"$f")"

@@ -18,12 +18,17 @@ must be named by the literal check.
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
 import sys
 import tomllib
 import unittest
+import tempfile
+import types
+from pathlib import Path
+from unittest.mock import Mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
@@ -110,6 +115,47 @@ class TestMcpPort(unittest.TestCase):
         table = dict(self.data["units"]["mios-mcp.service"]["Service"], Environment="MIOS_PORTS_MCP=8770")
         self.assertEqual(unit_port_literals(planted, table),
                          ["MIOS_PORTS_MCP=8770", "[units] MIOS_PORTS_MCP=8770"])
+
+
+class TestMcpSdkEntrypoint(unittest.TestCase):
+    """A venv symlink is a different Python environment even with one ELF target."""
+    @staticmethod
+    def bootstrap(sdk_python, current_python, sdk_version):
+        server = Path(_ROOT) / "usr/libexec/mios/mios-mcp-server"
+        tree = ast.parse(server.read_text())
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        start = next(i for i, node in enumerate(main.body)
+                     if isinstance(node, ast.Try) and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'version' and call.args and isinstance(call.args[0], ast.Constant) and call.args[0].value == 'mcp' for call in ast.walk(node)))
+        end = next(i for i in range(start + 1, len(main.body))
+                   if isinstance(main.body[i], ast.If) and any(isinstance(n, ast.Raise) for n in ast.walk(main.body[i])))
+        code = compile(ast.Module(body=main.body[start:end + 1], type_ignores=[]), str(server), "exec")
+        executed = Mock(side_effect=RuntimeError("selected-sdk-entrypoint"))
+        namespace = {"os": types.SimpleNamespace(path=os.path, environ={"MIOS_MCP_PYTHON": str(sdk_python)}, execv=executed),
+                     "sys": types.SimpleNamespace(executable=str(current_python), argv=[str(server), "--tmux-only"]),
+                     "version": lambda package: sdk_version, "__file__": str(server)}
+        return code, namespace, executed
+
+    def test_venv_symlink_reexecutes_even_with_same_real_interpreter(self):
+        with tempfile.TemporaryDirectory(prefix="mios-sdk-entrypoint-") as folder:
+            venv_python = Path(folder) / "python3"
+            venv_python.symlink_to(sys.executable)
+            self.assertEqual(os.path.realpath(venv_python), os.path.realpath(sys.executable))
+            code, namespace, executed = self.bootstrap(venv_python, sys.executable, "1.0.0")
+            with self.assertRaisesRegex(RuntimeError, "selected-sdk-entrypoint"):
+                exec(code, namespace)
+            self.assertEqual(executed.call_args.args[0], str(venv_python))
+            self.assertEqual(executed.call_args.args[1][-1], "--tmux-only")
+
+    def test_selected_environment_with_old_sdk_stops_instead_of_looping(self):
+        code, namespace, executed = self.bootstrap(sys.executable, sys.executable, "1.0.0")
+        with self.assertRaisesRegex(SystemExit, "SDK 2.x"):
+            exec(code, namespace)
+        executed.assert_not_called()
+
+    def test_current_sdk_does_not_restart(self):
+        code, namespace, executed = self.bootstrap(sys.executable, sys.executable, "2.3.0")
+        exec(code, namespace)
+        executed.assert_not_called()
 
 
 if __name__ == "__main__":

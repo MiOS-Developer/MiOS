@@ -27,11 +27,12 @@ _mios_load_unified() {
     if [[ "$_use_rust" -eq 1 ]]; then
         # xtrace off: the ~200KB export block truncates the image build log.
         local _xt=""; case "$-" in *x*) _xt=1; set +x ;; esac
-        local _r="" _native_exports=""
+        local _r="" _native_exports="" _emit="shell"
+        [[ "${MIOS_USERENV_SCOPE:-full}" != login ]] || _emit="login-shell"
         command -v mios-resolver >/dev/null 2>&1 && _r=mios-resolver
         [[ -z "$_r" && -x /usr/libexec/mios/mios-resolver ]] && _r=/usr/libexec/mios/mios-resolver
         if [[ -n "$_r" ]]; then
-            if ! _native_exports=$("$_r" --emit=shell); then
+            if ! _native_exports=$("$_r" --emit="$_emit"); then
                 [[ -z "$_xt" ]] || set -x
                 return 1
             fi
@@ -45,6 +46,11 @@ _mios_load_unified() {
             return 1
         fi
         [[ -z "$_xt" ]] || set -x
+    fi
+
+    if [[ "${MIOS_USERENV_SCOPE:-full}" == login ]]; then
+        printf '[mios-resolver] login environment requires the native runtime projection\n' >&2
+        return 1
     fi
 
     # 2. Daemon resolver fallback

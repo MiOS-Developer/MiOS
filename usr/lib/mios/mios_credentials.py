@@ -33,7 +33,9 @@ MIOS_TTYD_AUTH_PASS, else a secret generated once), delivered by root through th
 
 from __future__ import annotations
 
+import configparser
 import os
+import stat
 import shutil
 import subprocess
 import sys
@@ -315,7 +317,7 @@ def bake_password_hash(env: dict | None = None) -> str:
 # code takes from that tier only [security.operator_tier] (mios_toml.operator_view).
 
 SURFACES = ("portal", "forge", "code_server", "ttyd", "owui", "shadow")
-KEY_SURFACES = ("ssh", "ssh_ca")      # public-key material, not a password: _apply_ssh_keys/_ssh_ca
+KEY_SURFACES = ("ssh", "ssh_ca", "ssh_host_trust")  # public-key material, not a password
 RANDOM_OPT_IN = "__random__"          # explicit opt-in to a generated value (owui only)
 _RANDOM_OK = ("owui",)
 _SURFACE_ENV = {"forge": "MIOS_FORGE_ADMIN_PASSWORD", "owui": "MIOS_OWUI_ADMIN_PASSWORD",
@@ -704,30 +706,6 @@ class Ledger:
     def has(self, surface: str) -> bool:
         return surface in self._load()
 
-    def _initial_path(self, surface: str) -> str:
-        return os.path.join(self.dir, f"{surface}.initial")
-
-    def initial(self, surface: str) -> str:
-        """The throwaway password a first boot created the surface's admin with
-        (<dir>/<surface>.initial, 0600 root), or "" once it has been replaced."""
-        try:
-            with open(self._initial_path(surface), encoding="utf-8") as fh:
-                return fh.read()
-        except FileNotFoundError:
-            return ""
-
-    def set_initial(self, surface: str, value: str) -> None:
-        if self.readonly:
-            raise CredentialError("refusing to write a read-only credential ledger")
-        self._load()
-        _atomic(self._initial_path(surface), value, 0o600)
-
-    def clear_initial(self, surface: str) -> None:
-        try:
-            os.unlink(self._initial_path(surface))
-        except FileNotFoundError:
-            pass
-
     def operator_set(self, surface: str) -> bool:
         """True when the value this surface last received was operator-set (its user tier,
         secrets.env or the environment), not a vendor/host default."""
@@ -868,38 +846,148 @@ def _forge_sweep(base: str, user: str, secret: str) -> int:
     return n
 
 
-def _forge_adopt(base: str, user: str, secret: str, initial: str, ledger) -> str:
-    """First boot: forge-firstboot.sh created the admin with a throwaway password and handed
-    it over stdin. Set the operator credential through the admin API, authenticated with the
-    throwaway by basic auth (no token is minted, so a refusal strands nothing), prove the new
-    login, then forget the throwaway. A refusal keeps it, so a corrected value is adopted on
-    the next run."""
+def _forge_cli(data, args: list[str], *, secret: str | None = None):
+    """The local admin CLI, with secret input confined to its inherited stdin."""
+    import re
+    unit = _s(_sect(data, "units").get("forge"))
+    home = _s(_sect(data, "services.forge").get("home"))
+    ini = _s(_sect(data, "services.forge").get("app_ini"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.service", unit) or not all(os.path.isabs(x) for x in (home, ini)):
+        raise CredentialError("MiOS SSOT: Forgejo container/config identity is invalid")
+    command = ["podman", "exec"] + (["--interactive"] if secret is not None else [])
+    command += ["-e", "HOME=" + home, "--", unit[:-8], "forgejo", "--config", ini, *args]
+    return _run(command, stdin=None if secret is None else secret + "\n" + secret + "\n", timeout=60)
+
+
+def _forge_cli_account_id(data, user: str) -> int | None:
+    result = _forge_cli(data, ["admin", "user", "list"])
+    if result.returncode:
+        raise CredentialError("Forgejo account inventory failed; no account was changed")
+    rows = result.stdout.splitlines()
+    if not any(row.split()[:2] == ["ID", "Username"] for row in rows):
+        raise CredentialError("Forgejo account inventory format was not recognized")
+    found = []
+    for row in rows:
+        fields = row.split()
+        if len(fields) >= 2 and fields[1].casefold() == user.casefold():
+            if not fields[0].isdigit() or int(fields[0]) <= 0:
+                raise CredentialError("Forgejo account identity was not recognized")
+            found.append(int(fields[0]))
+    if len(found) > 1:
+        raise CredentialError("Forgejo account identity was ambiguous")
+    return found[0] if found else None
+
+
+def _forge_storage_id(data) -> str:
+    """A recreated persistent database invalidates prior account ownership."""
+    import re
+    unit = _s(_sect(data, "units").get("forge"))
+    path = _s(_sect(data, "services.forge").get("database_path"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.service", unit) or not os.path.isabs(path):
+        raise CredentialError("MiOS SSOT: Forgejo database identity is incomplete")
+    result = _run(["podman", "exec", "--", unit[:-8], "stat", "-Lc", "%d:%i", path], timeout=30)
+    identity = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r"[0-9]+:[1-9][0-9]*", identity):
+        raise CredentialError("Forgejo persistent database identity could not be verified")
+    return identity
+
+
+def _forge_receipt(data, ctx, base: str, user: str, account_id: int | None = None) -> dict | None:
+    """Remember a verified account ID, never a password or token.
+
+    Password rotation requires this protected, authenticated provenance. A new
+    database or an unrelated account with the same name cannot be adopted.
+    """
+    import json as _json
+    import hmac
+    ledger = ctx["ledger"]
+    storage = _forge_storage_id(data)
+    fd = os.open(ledger.dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise CredentialError("Forgejo account provenance directory is not private")
+        if account_id is None:
+            raw = _read_at(fd, "forge-account.json", "Forgejo account provenance", max_bytes=16384)
+            if not raw:
+                return None
+            try:
+                value = _json.loads(raw)
+                identity = int(value["id"])
+                expected = ledger.fingerprint("forge-account", base + "\0" + user + "\0" + storage, str(identity))
+                valid = (identity > 0 and value["base"] == base and value["user"] == user and value.get("storage") == storage
+                         and hmac.compare_digest(str(value["proof"]), expected))
+            except (ValueError, TypeError, KeyError):
+                valid = False
+            if not valid:
+                raise CredentialError("Forgejo account provenance does not match this configured account")
+            return value
+        value = {"base": base, "user": user, "id": account_id, "storage": storage,
+                 "proof": ledger.fingerprint("forge-account", base + "\0" + user + "\0" + storage, str(account_id))}
+        _write_at(fd, "forge-account.json", _json.dumps(value, sort_keys=True) + "\n", 0o600)
+        return value
+    finally:
+        os.close(fd)
+
+
+def _forge_write_password(data, user: str, secret: str, *, create: bool) -> None:
+    action = "create" if create else "change-password"
+    probe = _forge_cli(data, ["admin", "user", action, "--help"])
+    if probe.returncode or "--password-stdin" not in probe.stdout:
+        raise CredentialError("Forgejo image lacks verified stdin-password support; no account was changed")
+    args = ["admin", "user", action, "--username", user, "--password-stdin", "--must-change-password=false"]
+    if create:
+        email = _s(_sect(data, "identity").get("email")).strip()
+        if not email or any(ord(c) < 32 for c in email):
+            raise CredentialError("MiOS SSOT: [identity].email is required for Forgejo bootstrap")
+        args += ["--email", email, "--admin"]
+    result = _forge_cli(data, args, secret=secret)
+    if result.returncode:
+        # Upstream diagnostics may echo rejected input. Never forward them.
+        raise CredentialError(f"Forgejo {action} failed (exit {result.returncode}); check password policy and container logs")
+
+
+def _forge_initial_repo(data, base: str, user: str, secret: str, ctx) -> bool:
     import urllib.parse
-    st, _ = _http("GET", f"{base}/api/v1/user", basic=(user, initial))
-    if st != 200:
-        ledger.clear_initial("forge")
-        return (f"failed (the first-boot password was rejected with HTTP {st} and is discarded; set the "
-                "Forgejo admin password to the mios.html credential with `forgejo admin user change-password`)")
-    st, _ = _http("PATCH", f"{base}/api/v1/admin/users/{urllib.parse.quote(user)}", basic=(user, initial),
-                  body={"login_name": user, "source_id": 0, "password": secret, "must_change_password": False})
-    if st != 200:
-        return (f"failed (Forgejo refused the operator credential with HTTP {st}, e.g. below its password "
-                "policy; the first-boot password is kept, so a corrected value in mios.html is adopted next run)")
-    st, _ = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
-    if st != 200:
-        return f"failed (Forgejo took the operator credential but its login returned HTTP {st})"
-    ledger.clear_initial("forge")
-    return "changed"
+    forge = _sect(data, "services.forge")
+    repo = _s(forge.get("initial_repo")).strip()
+    branch = _s(forge.get("initial_branch")).strip()
+    private = forge.get("initial_repo_private")
+    if not repo or any(c in repo for c in "/\\") or not branch or not isinstance(private, bool):
+        raise CredentialError("MiOS SSOT: Forgejo initial repository/branch/privacy is incomplete")
+    url = f"{base}/api/v1/repos/{urllib.parse.quote(user, safe='')}/{urllib.parse.quote(repo, safe='')}"
+    status, value = _http("GET", url, basic=(user, secret))
+    created = False
+    if status == 404:
+        status, _ = _http("POST", f"{base}/api/v1/user/repos", basic=(user, secret),
+                          body={"name": repo, "description": "MiOS deployed root (reviewed source history).",
+                                "private": private, "auto_init": False, "default_branch": branch})
+        if status not in (201, 409):
+            raise CredentialError(f"Forgejo initial repository creation failed (HTTP {status})")
+        created = status == 201
+        status, value = _http("GET", url, basic=(user, secret))
+    if (status != 200 or not isinstance(value, dict)
+            or str(value.get("name", "")).casefold() != repo.casefold()
+            or str((value.get("owner") or {}).get("login", "")).casefold() != user.casefold()
+            or (value.get("permissions") or {}).get("push") is not True
+            or value.get("archived") is True):
+        raise CredentialError(f"Forgejo initial repository verification failed (HTTP {status})")
+    ctx["notes"].append("forge: initial repository " + ("created and verified" if created else "verified; existing content preserved"))
+    return created
 
 
-def _apply_forge(data, user, secret, ctx):
-    """Require an operator-set credential that authenticates to Forgejo. The one exception
-    is first boot: while the throwaway password forge-firstboot.sh created the admin with is
-    on file, a rejected login is answered by _forge_adopt. Nothing ever mints a token. The
-    first accepted login also creates [services.forge].initial_repo."""
+def _reconcile_forge(data, user, secret, ctx):
+    """Bootstrap absent accounts directly from operator SSOT through stdin.
+
+    Existing accounts must authenticate or match a previously verified private
+    receipt before rotation. No CLI access token, unknown-password adoption,
+    direct database write, or source publication is part of reconciliation.
+    """
     import time as _time
     if not ctx["operator_set"]:
         ctx["no_record"] = True
+        if ctx.get("explicit_bootstrap"):
+            return "failed (Forgejo bootstrap requires an operator-set credential)"
         return "skipped (no operator-set credential: the Forgejo admin keeps its own password)"
     if ctx["fp_same"] and not ctx["verify"] and not ctx["bootstrap"]:
         return "unchanged"
@@ -913,31 +1001,41 @@ def _apply_forge(data, user, secret, ctx):
         _time.sleep(2)
     if status != 200:
         ctx["no_record"] = True
-        return "skipped (forge not reachable)"
-    status, _ = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
+        return "failed (forge not reachable for bootstrap)" if ctx.get("explicit_bootstrap") else "skipped (forge not reachable)"
+    status, identity = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
     changed = False
-    initial = ctx["ledger"].initial("forge") if status == 401 else ""
-    if initial:
-        adopted = _forge_adopt(base, user, secret, initial, ctx["ledger"])
-        if adopted != "changed":
-            return adopted
-        status, changed = 200, True
-    if status != 200:
-        # Keep no_record false so failures use the normal durable retry backoff.
-        detail = f"HTTP {status}" if status else "connection unavailable"
-        return (f"failed (Forgejo credential authentication returned {detail}; check the configured "
-                "login and Forgejo password policy; automatic password adoption is disabled)")
+    if status == 401:
+        current_id = _forge_cli_account_id(data, user)
+        if current_id is None:
+            if not ctx["bootstrap"]:
+                return "failed (Forgejo account missing; explicit bootstrap is required)"
+            _forge_write_password(data, user, secret, create=True)
+        else:
+            receipt = _forge_receipt(data, ctx, base, user)
+            if not receipt or receipt["id"] != current_id:
+                return "failed (Forgejo credential rejected and account provenance is absent or changed; existing account preserved)"
+            _forge_write_password(data, user, secret, create=False)
+        changed = True
+        status, identity = _http("GET", f"{base}/api/v1/user", basic=(user, secret))
+    if (status != 200 or not isinstance(identity, dict) or type(identity.get("id")) is not int
+            or identity["id"] <= 0 or str(identity.get("login", "")).casefold() != user.casefold()
+            or identity.get("is_admin") is not True):
+        return f"failed (Forgejo configured admin verification failed; HTTP {status})"
+    _forge_receipt(data, ctx, base, user, identity["id"])
     swept = _forge_sweep(base, user, secret)
     if swept:
         ctx["notes"].append(f"forge: revoked {swept} {TOKEN_PREFIX}* token(s)")
     if ctx["bootstrap"]:
-        repo = _s(forge.get("initial_repo")).strip()
-        if repo:
-            st, _ = _http("POST", f"{base}/api/v1/user/repos", basic=(user, secret),
-                          body={"name": repo, "description": "MiOS deployed root (live working tree of /).",
-                                "private": False, "auto_init": False, "default_branch": "main"})
-            ctx["notes"].append(f"forge: initial repo {repo}: " + {201: "created", 409: "exists"}.get(st, f"HTTP {st}"))
+        changed = _forge_initial_repo(data, base, user, secret, ctx) or changed
     return "changed" if changed else "unchanged"
+
+
+def _apply_forge(data, user, secret, ctx):
+    try:
+        return _reconcile_forge(data, user, secret, ctx)
+    except CredentialError as exc:
+        # Keep ordinary surface failure bookkeeping/backoff for bootstrap errors.
+        return f"failed ({exc})"
 
 
 _ARGON2 = {"t": 3, "m": 65536, "p": 4, "salt": 16, "len": 32}   # argon2-cffi's RFC 9106 low-memory profile
@@ -1096,6 +1194,61 @@ def _apply_owui(data, user, secret, ctx):
 
 
 SHADOW_FILE = "/etc/shadow"
+WSL_CONF_FILE = "/etc/wsl.conf"
+
+
+def _is_wsl() -> bool:
+    try:
+        with open("/proc/sys/kernel/osrelease", encoding="ascii") as fh:
+            return "microsoft" in fh.read().lower()
+    except OSError:
+        return False
+
+
+def _wsl_default_user(wsl_conf: str | None = None, *, getpw=None):
+    """Only the protected WSL default interactive account aliases the operator.
+
+    A user-writable file, link, system account or non-WSL host grants nothing.
+    """
+    import pwd
+    if not _is_wsl():
+        return None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(wsl_conf or WSL_CONF_FILE, flags)
+        try:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != 0
+                    or st.st_mode & 0o022 or st.st_size > 65536):
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                raw = fh.read(65537)
+            if len(raw) > 65536:
+                return None
+        finally:
+            os.close(fd)
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(raw.decode("utf-8"))
+        name = cp.get("user", "default", fallback="").strip()
+        if not name or any(c.isspace() or ord(c) < 32 or c in ":/\\" for c in name):
+            return None
+        pw = (getpw or pwd.getpwnam)(name)
+    except (OSError, UnicodeError, configparser.Error, ValueError, KeyError):
+        return None
+    if (pw.pw_uid < 1000 or not os.path.isabs(pw.pw_dir)
+            or os.path.basename(pw.pw_shell) in ("false", "nologin") or not pw.pw_shell):
+        return None
+    return name, pw.pw_dir, int(pw.pw_uid), int(pw.pw_gid)
+
+
+def _shadow_targets(user: str) -> list[str]:
+    import pwd
+    try:
+        pwd.getpwnam(user)
+    except KeyError:
+        return [user]
+    account = _wsl_default_user()
+    return [user] + ([account[0]] if account and account[0] != user else [])
 
 
 def _shadow_accepts(user: str, secret: str) -> bool:
@@ -1123,13 +1276,18 @@ def _shadow_accepts(user: str, secret: str) -> bool:
 
 
 def _apply_shadow(data, user, secret, ctx):
-    """The Linux login (Cockpit, sudo, xrdp) of [identity].username follows the operator's
-    credential -- only one the operator set: a vendor/host default never rotates it. A
-    login that already accepts the credential is left as it is ('unchanged')."""
+    """Project an operator-set credential to the SSOT login and protected WSL default.
+
+    Vendor/host defaults never rotate either account. A login that already accepts
+    the operator credential is left unchanged.
+    """
     if not ctx["operator_set"]:
         ctx["no_record"] = True
         return "skipped (no operator-set credential: the image's login is kept)"
-    if ctx["fp_same"] or _shadow_accepts(user, secret):
+    if ctx["fp_same"]:
+        return "unchanged"
+    need = [name for name in _shadow_targets(user) if not _shadow_accepts(name, secret)]
+    if not need:
         return "unchanged"
     if ctx["check"]:
         return "drift"
@@ -1137,8 +1295,11 @@ def _apply_shadow(data, user, secret, ctx):
     h = (res.stdout or "").strip()
     if res.returncode != 0 or not h.startswith("$6$"):
         return "failed (openssl passwd -6)"
-    res = _run(["chpasswd", "-e"], stdin=f"{user}:{h}\n")
-    return "changed" if res.returncode == 0 else f"failed (chpasswd exit {res.returncode})"
+    for target in need:
+        res = _run(["chpasswd", "-e"], stdin=f"{target}:{h}\n")
+        if res.returncode != 0:
+            return f"failed (chpasswd exit {res.returncode})"
+    return "changed"
 
 
 SSH_KEYS_KEY = "auth.existing_ssh_key"
@@ -1208,51 +1369,110 @@ def _as_account(uid: int, gid: int, fn) -> int:
     return os.waitstatus_to_exitcode(status)
 
 
-def _apply_ssh_keys(data: dict, taken, *, check: bool = False, account=None) -> str:
-    """The SSOT login's ~/.ssh/authorized_keys carries exactly the operator tier's keys in one
-    managed block; lines outside it are the login's own and stay. Removing a key from mios.html
-    removes it here (revocation). `account` = (home, uid, gid), else vendor/host
-    [identity].username's. Logs never carry key material."""
-    keys = _ssh_keys(data, taken)
-    if account is None:
-        import pwd  # noqa: PLC0415
-
-        import mios_toml  # noqa: PLC0415
+def _apply_ssh_account(home: str, uid: int, gid: int, keys: list, *, check=False) -> int:
+    """Repair only .ssh metadata; never change a home or follow its links."""
+    path = os.path.join(home, ".ssh", "authorized_keys")
+    if not keys and not os.path.lexists(os.path.join(home, ".ssh")):
+        return _SSH_UNCHANGED
+    fds, repairs = [], []
+    try:
+        hfd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fds.append(hfd)
+        hst = os.fstat(hfd)
+        if hst.st_uid != uid or hst.st_mode & 0o022:
+            raise CredentialError("refusing SSH projection: account home owner/mode needs administrator repair")
         try:
-            username, home, uid = mios_toml.operator_account(data)
-        except mios_toml.LayerError as exc:
-            raise CredentialError(f"MiOS SSOT: {exc}") from None
-        account = (home, uid, pwd.getpwnam(username).pw_gid)
-    home, uid, gid = account
-    ssh_dir = os.path.join(home, ".ssh")
-    path = os.path.join(ssh_dir, "authorized_keys")
-
-    def reconcile() -> int:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                current = fh.read()
+            dfd = os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
         except FileNotFoundError:
+            dfd = -1
+        if dfd >= 0:
+            fds.append(dfd)
+            st = os.fstat(dfd)
+            if st.st_uid not in (0, uid):
+                raise CredentialError("refusing SSH directory owned by another account")
+            if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o700):
+                repairs.append((dfd, 0o700))
+            try:
+                fd = os.open("authorized_keys", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            except FileNotFoundError:
+                fd = -1
+            if fd >= 0:
+                fds.append(fd)
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid not in (0, uid):
+                    raise CredentialError("refusing SSH keys: not a regular singly linked account file")
+                if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600):
+                    repairs.append((fd, 0o600))
+            current = _read_at(dfd, "authorized_keys", path, max_bytes=4 * 1024 * 1024) or ""
+        else:
             current = ""
         merged = _ssh_merged(current, keys)
         if merged is None:
             return _SSH_UNTERMINATED
-        if merged == current:
-            return _SSH_UNCHANGED
         if check:
-            return _SSH_DRIFT
-        os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
-        tmp = path + ".mios-credential.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(merged)
-        os.replace(tmp, path)
-        return _SSH_CHANGED
+            return _SSH_DRIFT if repairs or merged != current else _SSH_UNCHANGED
+        for fd, mode in repairs:
+            st = os.fstat(fd)
+            if (st.st_uid, st.st_gid) != (uid, gid):
+                os.fchown(fd, uid, gid)
+            os.fchmod(fd, mode)
+    except (OSError, CredentialError):
+        return 99
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+    def reconcile() -> int:
+        # Privilege drop remains mandatory even after metadata repair. A concurrent
+        # user rename cannot redirect a root read/write into an unrelated path.
+        dfd = _dir_chain(home, (".ssh",), create=bool(merged))
+        try:
+            current = _read_at(dfd, "authorized_keys", path, max_bytes=4 * 1024 * 1024) or ""
+            updated = _ssh_merged(current, keys)
+            if updated is None:
+                return _SSH_UNTERMINATED
+            if updated == current:
+                return _SSH_UNCHANGED
+            _write_at(dfd, "authorized_keys", updated, 0o600)
+            return _SSH_CHANGED
+        finally:
+            if dfd >= 0:
+                os.close(dfd)
 
     code = _as_account(uid, gid, reconcile)
+    return _SSH_CHANGED if code == _SSH_UNCHANGED and repairs else code
+
+
+def _apply_ssh_keys(data: dict, taken, *, check: bool = False, account=None) -> str:
+    """Project operator keys to the SSOT login and protected WSL default login.
+
+    Each account retains its unmanaged keys. Metadata repair never changes homes,
+    authorizes vendor keys, follows links, or writes key content with root privileges.
+    """
+    keys = _ssh_keys(data, taken)
+    if account is None:
+        import pwd
+        import mios_toml
+        try:
+            username, home, uid = mios_toml.operator_account(data)
+        except mios_toml.LayerError as exc:
+            raise CredentialError(f"MiOS SSOT: {exc}") from None
+        accounts = [(home, uid, pwd.getpwnam(username).pw_gid)]
+        wsl = _wsl_default_user()
+        if wsl and wsl[0] != username and (wsl[1], wsl[2]) != (home, uid):
+            accounts.append((wsl[1], wsl[2], wsl[3]))
+    else:
+        accounts = [account]
     states = {_SSH_UNCHANGED: "unchanged", _SSH_CHANGED: "changed", _SSH_DRIFT: "drift",
               _SSH_UNTERMINATED: "failed (authorized_keys has a managed block with no end marker; "
                                  "fix it by hand, nothing was changed)"}
-    return states.get(code, f"failed (writing authorized_keys as the login exited {code})")
+    codes = []
+    for acc in accounts:
+        code = _apply_ssh_account(*acc, keys, check=check)
+        if code not in (_SSH_UNCHANGED, _SSH_CHANGED, _SSH_DRIFT):
+            return states.get(code, "failed (SSH account path, ownership or write was refused)")
+        codes.append(code)
+    return "drift" if _SSH_DRIFT in codes else "changed" if _SSH_CHANGED in codes else "unchanged"
 
 
 def _ssh_ca_key(data: dict) -> str:
@@ -1317,6 +1537,161 @@ def _apply_ssh_ca(data: dict, *, check: bool = False) -> str:
         fh.write(want)
     os.replace(tmp, path)
     return "changed"
+
+
+_KNOWN_HOSTS_BEGIN = "# >>> mios-credential ssh_host_trust: managed from [ssh.host_ca] and [ssh.mesh]; edits here are replaced"
+_KNOWN_HOSTS_END = "# <<< mios-credential ssh_host_trust"
+
+
+def _validate_ssh_pubkey(key: str, label: str) -> str:
+    if (
+        not key
+        or "\n" in key
+        or "\r" in key
+        or any(ord(c) < 32 or ord(c) == 127 for c in key)
+        or key.split()[0].endswith("-cert-v01@openssh.com")
+    ):
+        raise CredentialError(f"{label} must be one plain SSH public key on one line")
+    keygen = shutil.which("ssh-keygen")
+    if not keygen:
+        raise CredentialError(f"ssh-keygen is required to validate {label}")
+    res = subprocess.run([keygen, "-l", "-f", "-"], input=key + "\n", capture_output=True,
+                         text=True, timeout=30, check=False)
+    if res.returncode != 0 or "-CERT)" in res.stdout:
+        raise CredentialError(f"{label} is not a plain SSH public key")
+    return key
+
+
+def _known_hosts_merged(current: str, entries: list[str]) -> str | None:
+    out, inside = [], False
+    for line in current.splitlines():
+        if line == _KNOWN_HOSTS_BEGIN and not inside:
+            inside = True
+        elif line == _KNOWN_HOSTS_END and inside:
+            inside = False
+        elif not inside:
+            out.append(line)
+    if inside:
+        return None
+    while out and not out[-1].strip():
+        out.pop()
+    if entries:
+        out += ([""] if out else []) + [_KNOWN_HOSTS_BEGIN, *entries, _KNOWN_HOSTS_END]
+    return "\n".join(out) + "\n" if out else ""
+
+
+def _ssh_host_trust_entries(data: dict) -> tuple[str, str, list[str]]:
+    host_ca = _sect(data, "ssh.host_ca")
+    mesh = _sect(data, "ssh.mesh")
+    known_hosts_file = _s(mesh.get("known_hosts_file") or host_ca.get("known_hosts_file") or "/etc/ssh/ssh_known_hosts").strip()
+    ssh_config_dropin = _s(mesh.get("ssh_config_dropin") or host_ca.get("ssh_config_dropin") or "/etc/ssh/ssh_config.d/40-mios-mesh.conf").strip()
+    for path_label, path_val in (("[ssh.mesh].known_hosts_file", known_hosts_file),
+                                 ("[ssh.mesh].ssh_config_dropin", ssh_config_dropin)):
+        if (
+            not os.path.isabs(path_val)
+            or os.path.basename(path_val) in ("", ".", "..")
+            or any(ord(c) < 32 or ord(c) == 127 for c in path_val)
+        ):
+            raise CredentialError(f"{path_label} must be an absolute file path")
+    entries: list[str] = []
+    if host_ca.get("enabled") is True:
+        ca_pub = _s(host_ca.get("public_key")).strip()
+        if ca_pub:
+            ca_pub = _validate_ssh_pubkey(ca_pub, "[ssh.host_ca].public_key")
+            patterns = _s(host_ca.get("hostname_glob") or "*").strip()
+            if not patterns or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in patterns):
+                raise CredentialError("[ssh.host_ca].hostname_glob must be a non-empty host pattern")
+            entries.append(f"@cert-authority {patterns} {ca_pub}")
+    hosts = mesh.get("hosts") or []
+    if not isinstance(hosts, list):
+        raise CredentialError("[ssh.mesh].hosts must be an array of tables")
+    for idx, item in enumerate(hosts):
+        if not isinstance(item, dict):
+            raise CredentialError(f"[ssh.mesh].hosts[{idx}] must be a table")
+        raw_patterns = item.get("patterns")
+        if isinstance(raw_patterns, list):
+            pat_list = [_s(p).strip() for p in raw_patterns]
+        elif isinstance(raw_patterns, str):
+            pat_list = [p.strip() for p in raw_patterns.split(",")]
+        else:
+            raise CredentialError(f"[ssh.mesh].hosts[{idx}].patterns must be a string or list")
+        if not pat_list or any(
+            not p or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in p)
+            for p in pat_list
+        ):
+            raise CredentialError(f"[ssh.mesh].hosts[{idx}].patterns contains an invalid pattern")
+        port = item.get("port")
+        if port is not None:
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                raise CredentialError(f"[ssh.mesh].hosts[{idx}].port must be a valid TCP port")
+            if port != 22:
+                pat_list = [f"[{p}]:{port}" if not p.startswith("[") else p for p in pat_list]
+        pub = _validate_ssh_pubkey(_s(item.get("public_key")).strip(), f"[ssh.mesh].hosts[{idx}].public_key")
+        entries.append(f"{','.join(pat_list)} {pub}")
+    return known_hosts_file, ssh_config_dropin, entries
+
+
+def _read_regular_text(path: str) -> tuple[bool, str | None]:
+    import stat  # noqa: PLC0415
+
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return True, None
+    if not stat.S_ISREG(st.st_mode):
+        return False, None
+    with open(path, encoding="utf-8") as fh:
+        return True, fh.read()
+
+
+def _write_atomic_0644(path: str, content: str) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, mode=0o755, exist_ok=True)
+    tmp = path + ".mios-credential.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        os.fchmod(fh.fileno(), 0o644)
+        fh.write(content)
+    os.replace(tmp, path)
+
+
+def _apply_ssh_host_trust(data: dict, *, check: bool = False) -> str:
+    known_hosts_file, ssh_config_dropin, entries = _ssh_host_trust_entries(data)
+    ok_kh, cur_kh = _read_regular_text(known_hosts_file)
+    if not ok_kh:
+        return "failed ([ssh.mesh].known_hosts_file is not a regular file; nothing was changed)"
+    ok_cfg, cur_cfg = _read_regular_text(ssh_config_dropin)
+    if not ok_cfg:
+        return "failed ([ssh.mesh].ssh_config_dropin is not a regular file; nothing was changed)"
+    want_kh = _known_hosts_merged(cur_kh or "", entries)
+    if want_kh is None:
+        return "failed (unterminated mios-credential block in ssh_known_hosts; nothing was changed)"
+    want_cfg = (
+        "# Generated by mios-credential apply ssh_host_trust: global mesh host-key trust.\n"
+        "Host *\n"
+        f"    GlobalKnownHostsFile {known_hosts_file}\n"
+        "    StrictHostKeyChecking yes\n"
+    ) if entries else ""
+    kh_matches = (cur_kh is None and want_kh == "") or (cur_kh == want_kh)
+    cfg_matches = (cur_cfg is None and want_cfg == "") or (cur_cfg == want_cfg)
+    if kh_matches and cfg_matches:
+        return "unchanged"
+    if check:
+        return "drift"
+    if not kh_matches:
+        if want_kh == "":
+            if cur_kh is not None:
+                os.unlink(known_hosts_file)
+        else:
+            _write_atomic_0644(known_hosts_file, want_kh)
+    if not cfg_matches:
+        if want_cfg == "":
+            if cur_cfg is not None:
+                os.unlink(ssh_config_dropin)
+        else:
+            _write_atomic_0644(ssh_config_dropin, want_cfg)
+    return "changed" if entries else "changed (no mesh host trust)"
 
 
 _APPLY = {"portal": _apply_portal, "forge": _apply_forge, "code_server": _apply_code_server,
@@ -1744,7 +2119,7 @@ def _vendor_tier() -> dict:
 
 
 def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootstrap=False,
-          restart=True, log=None, env=None, taken=frozenset(), now=None, base=None, initial=None) -> int:
+          restart=True, log=None, env=None, taken=frozenset(), now=None, base=None) -> int:
     """Reconcile each surface to its SSOT credential. Logs carry only the surface name and
     changed / unchanged / skipped / drift / shadowed / failed -- never a value. A failed
     value is retried only after [security.credential_apply].retry_backoff_s (doubling to
@@ -1777,7 +2152,6 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
     base_s = int(_s(policy.get("retry_backoff_s")) or 0)
     max_s = int(_s(policy.get("retry_backoff_max_s")) or 0)
     ledger = Ledger(_paths(data, "var_credential_apply_dir"), readonly=check)
-    initial = dict(initial or {})          # first-boot throwaway passwords, by surface
     downgraded = []
     for surface in (s for s in surfaces if s in enabled and s not in _OWN_LOGIN + KEY_SURFACES):
         try:
@@ -1791,9 +2165,6 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
         raise CredentialError(f"refusing to move {', '.join(downgraded)} from the operator's credential back to "
                               "the vendor/host default (the operator tier no longer sets one): set a credential "
                               "in mios.html; nothing was changed")
-    if not check:
-        for surface, value in initial.items():
-            ledger.set_initial(surface, value)
     rc = 0
     for surface in surfaces:
         if surface not in enabled:
@@ -1802,7 +2173,8 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
         if surface in KEY_SURFACES:
             try:
                 state = (_apply_ssh_keys(data, taken, check=check) if surface == "ssh"
-                         else _apply_ssh_ca(data, check=check))
+                         else _apply_ssh_ca(data, check=check) if surface == "ssh_ca"
+                         else _apply_ssh_host_trust(data, check=check))
             except CredentialError as exc:
                 state = f"failed ({exc})"
             except (OSError, subprocess.SubprocessError) as exc:
@@ -1827,14 +2199,16 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                         except CredentialError:
                             pass
                 collides = bool(got["value"]) and got["value"] in shared
-            fp = ledger.fingerprint(surface, user, got["value"])
+            fp_user = ",".join(_shadow_targets(user)) if surface == "shadow" else user
+            fp = ledger.fingerprint(surface, fp_user, got["value"])
             due = ledger.backoff_until(surface, fp)
-            if due > now and not check and surface not in initial:   # a handed-over password is new evidence
+            if due > now and not check:
                 log(f"{surface}: failed (this value failed before; retried after {int(due - now)} s)")
                 rc = 1
                 continue
             ctx = {"check": check, "verify": verify, "wait": wait,
                    "bootstrap": surface == "forge" and (bootstrap or not ledger.has(surface)),
+                   "explicit_bootstrap": surface == "forge" and bootstrap,
                    "fp_same": ledger.same(surface, fp), "restarted": [], "notes": [], "no_record": False,
                    "restart": restart, "collides": collides,
                    "operator_set": _operator_set(got["tier"], taken),

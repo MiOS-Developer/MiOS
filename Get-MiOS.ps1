@@ -4467,7 +4467,7 @@ if (`$env:MIOS_APP_CONTEXT) {
     } catch {}
 }
 
-if (`$true) {
+if (-not `$_miosExplicitCommand) {
 
     foreach (`$mod in @('Terminal-Icons','posh-git','CompletionPredictor','Microsoft.WinGet.CommandNotFound')) {
         if (Get-Module -ListAvailable -Name `$mod -ErrorAction SilentlyContinue) {
@@ -4949,7 +4949,7 @@ function _MiosResolveStartupVerb {
     return 'mini'
 }
 
-if (-not `$Global:MiosStartupVerbFired -and `$Host.UI.RawUI -and (-not `$env:MIOS_SKIP_MOTD)) {
+if (-not `$_miosExplicitCommand -and -not `$Global:MiosStartupVerbFired -and `$Host.UI.RawUI -and (-not `$env:MIOS_SKIP_MOTD)) {
     `$Global:MiosStartupVerbFired = `$true
     `$_startupVerb = _MiosResolveStartupVerb
     if (`$_startupVerb) {
@@ -4998,6 +4998,11 @@ function btop {
 # Windows tmux dispatch is rendered and enforced by the native Rust SSOT launcher.
 function tmux {
     `$_nativeBin = if (`$env:MIOS_NATIVE_BIN) { `$env:MIOS_NATIVE_BIN } else { '$safeNativeBin' }
+    if (-not `$args.Count) {
+        `$_miosTmux = Start-Process -FilePath (Join-Path `$_nativeBin 'mios-launch.exe') -ArgumentList '--tmux' -NoNewWindow -Wait -PassThru
+        `$global:LASTEXITCODE = `$_miosTmux.ExitCode
+        return
+    }
     & (Join-Path `$_nativeBin 'mios-launch.exe') --tmux @args
 }
 "@
@@ -5010,9 +5015,16 @@ if (-not (Test-Path -LiteralPath $_miosNativeShell)) {
     Write-Host "  [!] MiOS native shell missing at $_miosNativeShell -- finish the MiOS install, then open a new terminal." -ForegroundColor Yellow
 } else {
     . $_miosNativeShell -BinDirectory $_miosNativeBin
-    if (-not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not $env:SSH_CONNECTION -and -not [Console]::IsInputRedirected) {
-        & (Join-Path $_miosNativeBin 'mios-launch.exe') --host-terminal
-        if ($LASTEXITCODE -ne 0) { throw "Native MiOS host terminal failed (exit $LASTEXITCODE)" }
+    # Explicit command/script invocations are automation, including SSH native-session attach.
+    $_miosExplicitCommand = @([Environment]::GetCommandLineArgs() | Where-Object {
+        if ($_ -notmatch '^-(?<option>[a-z]+)$') { return $false }
+        $option = $Matches.option.ToLowerInvariant()
+        $option -eq 'ec' -or @('command','commandwithargs','encodedcommand','encodedarguments','file','noninteractive','sshs').Where({ $_.StartsWith($option) }).Count -gt 0
+    }).Count -gt 0
+    if (-not $_miosExplicitCommand -and -not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+        # mios-launch.exe is a GUI-subsystem binary: & neither waits for it nor sets $LASTEXITCODE.
+        $_miosHost = Start-Process -FilePath (Join-Path $_miosNativeBin 'mios-launch.exe') -ArgumentList '--host-terminal' -NoNewWindow -Wait -PassThru
+        if ($_miosHost.ExitCode -ne 0) { throw "Native MiOS host terminal failed (exit $($_miosHost.ExitCode))" }
         return
     }
 }

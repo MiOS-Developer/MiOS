@@ -20,6 +20,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-adguard.container` | `usr/share/containers/systemd` | MiOS' AdGuard Home (DNS ad/tracker/malware sinkhole + resolver) |
 | `mios-agent-pipe.service` | `usr/lib/systemd/system` | MiOS' Agent Pipe (router + refine + critic FastAPI; fronts hermes for every gateway) |
 | `mios-agent-pipe.socket` | `usr/lib/systemd/system` | MiOS Agent-Pipe Zero-Downtime Socket Activation |
+| `mios-agent-share-config.service` | `usr/lib/systemd/system` | MiOS' nonsecret agent-share SSOT projection |
 | `mios-agent-share.service` | `usr/lib/systemd/system` | MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route) |
 | `mios-agents.service` | `usr/lib/systemd/system` | MiOS' A2O agents super-container (Claude + agy/Gemini + tmux war room + code-server) |
 | `mios-ai-firstboot.service` | `usr/lib/systemd/system` | MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs) |
@@ -86,7 +87,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-framerate.service` | `usr/lib/systemd/user` | MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates) |
 | `mios-freeipa-enroll.service` | `usr/lib/systemd/system` | MiOS' FreeIPA Zero-Touch Enrollment |
 | `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
-| `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS' first-boot: init / as a git working tree of localhost:3000/<user>/mios.git |
+| `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
 | `mios-gpu-amd.service` | `usr/lib/systemd/system` | MiOS' AMD GPU container plumbing (ROCm/KFD + DRI) |
 | `mios-gpu-detect.service` | `usr/lib/systemd/system` | MiOS' GPU Environment Detection |
 | `mios-gpu-intel.service` | `usr/lib/systemd/system` | MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu) |
@@ -136,12 +137,13 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-models-firstboot.service` | `usr/lib/systemd/system` | First-boot model provisioner |
 | `mios-models-firstboot.timer` | `usr/lib/systemd/system` | Retry first-boot model provisioning |
 | `mios-mok-enroll.service` | `usr/lib/systemd/system` | MiOS' first-boot MOK enrollment for Secure Boot UKI trust |
-| `mios-node.container` | `usr/share/containers/systemd` | MiOS' Distributed Edge Micro-Node Quadlet Service |
+| `mios-node-container.container` | `usr/share/containers/systemd` | MiOS' Distributed Edge Micro-Node Quadlet Service |
 | `mios-node.service` | `usr/lib/systemd/system` | MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon |
 | `mios-oci-delta-apply.service` | `usr/lib/systemd/system` | MiOS OCI Delta Apply Service (GAP-5) |
 | `mios-offline-upgrade.service` | `usr/lib/systemd/system` | MiOS Offline Atomic OCI Upgrade Service |
 | `mios-open-webui.container` | `usr/share/containers/systemd` | MiOS' Open WebUI |
 | `mios-opencode-gateway.service` | `usr/lib/systemd/system` | MiOS' OpenCode /v1 gateway (OpenAI adapter fronting the opencode CLI) |
+| `mios-operator-identity.service` | `usr/lib/systemd/system` | MiOS protected host identity projection for operator services |
 | `mios-otelcol.container` | `usr/share/containers/systemd` | MiOS' OpenTelemetry Collector and Jaeger Trace Viewer |
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
 | `mios-pg-replica.service` | `usr/lib/systemd/system` | MiOS PostgreSQL Hot-Standby Streaming Replication Service |
@@ -187,6 +189,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-skills-miner.timer` | `usr/lib/systemd/system` | MiOS' Phase C.2 skill-miner cadence (sequential pattern mining) |
 | `mios-sriov-init.service` | `usr/lib/systemd/system` | MiOS' Universal SR-IOV Initialization |
 | `mios-ssh-ca.service` | `usr/lib/systemd/system` | MiOS' user SSH CA signer (tailnet-only [ssh].user certificates for verified cloud nodes) |
+| `mios-ssh-host-cert.service` | `usr/lib/systemd/system` | MiOS' SSH host certificate enrollment and renewal |
+| `mios-ssh-host-cert.timer` | `usr/lib/systemd/system` | MiOS' SSH host certificate renewal schedule |
 | `mios-status-agents.service` | `usr/lib/systemd/user` | MiOS agent relay observation for the Portal status view |
 | `mios-steam-bridge.service` | `usr/lib/systemd/user` | MiOS Steam Notification Bridge |
 | `mios-storage-link.service` | `usr/lib/systemd/system` | MiOS' USB storage link check |
@@ -242,5 +246,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (234 unit(s)) -->
+<!-- derived from tracked unit files (237 unit(s)) -->
 <!-- /MIOS-GEN:units -->

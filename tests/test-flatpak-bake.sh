@@ -5,6 +5,37 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# Execute the real bridge tail in a private filesystem fixture. Retire only
+# our exact legacy symlinks and preserve both native launchers and custom links.
+python3 - "$ROOT" "$TMP" <<'PYBRIDGE'
+from pathlib import Path
+import os, subprocess, sys
+root, scratch = map(Path, sys.argv[1:])
+exports = scratch / "exports"
+apps = scratch / "applications"
+exports.mkdir(); apps.mkdir()
+for name in ("org.example.App", "org.example.Native", "org.example.Custom", "org.example.web-url-handler"):
+    (exports / (name + ".desktop")).write_text("[Desktop Entry]\nType=Application\nName=Example\nExec=true\n")
+legacy = apps / "org.example.App_flatpak.desktop"
+legacy.symlink_to(exports / "org.example.App.desktop")
+native = apps / "org.example.Native.desktop"
+native.write_text("native-owned")
+custom = apps / "org.example.Custom.desktop"
+custom.symlink_to(scratch / "operator-owned.desktop")
+custom_legacy = apps / "org.example.Custom_flatpak.desktop"
+custom_legacy.symlink_to(scratch / "operator-owned-legacy.desktop")
+text = (root / "usr/libexec/mios/mios-flatpak-init").read_text()
+bridge = text[text.index("FP_EXPORTS="):].replace("FP_EXPORTS=/var/lib/flatpak/exports/share/applications", f"FP_EXPORTS='{exports}'").replace("SYS_APPS=/usr/share/applications", f"SYS_APPS='{apps}'")
+for _ in range(2):
+    subprocess.run(["bash", "-eu", "-c", "_log() { :; }\n" + bridge], check=True)
+assert not legacy.is_symlink()
+assert (apps / "org.example.App.desktop").resolve() == exports / "org.example.App.desktop"
+assert native.read_text() == "native-owned"
+assert os.readlink(custom) == str(scratch / "operator-owned.desktop")
+assert os.readlink(custom_legacy) == str(scratch / "operator-owned-legacy.desktop")
+assert not (apps / "org.example.web-url-handler.desktop").exists()
+print("PASS canonical Flatpak desktop IDs, exact legacy cleanup, host preservation and idempotence")
+PYBRIDGE
 mkdir -p "$TMP/automation/lib" "$TMP/bin" "$TMP/share/vendored"
 cp "$ROOT/automation/61-flatpak-bake.sh" "$TMP/automation/"
 cat > "$TMP/automation/lib/common.sh" <<'EOF'

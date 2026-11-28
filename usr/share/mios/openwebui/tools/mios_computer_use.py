@@ -43,6 +43,7 @@ requirements:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -70,6 +71,7 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                           "(mios-launcher.service down? container missing the mount?)"}
     payload = (f"CAPTURE_JSON: {line}").encode("utf-8") + b"\n" if capture \
         else line.encode("utf-8") + b"\n"
+    timed_out = False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
@@ -83,7 +85,7 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                     break
                 chunks.append(buf)
         except socket.timeout:
-            pass
+            timed_out = True
         finally:
             s.close()
     except OSError as e:
@@ -91,11 +93,21 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                 "stdout": "", "stderr": f"broker connect: {e}"}
     raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
     if capture:
+        if timed_out and not raw:
+            return {"success": False, "exit_code": -1,
+                    "stdout": "", "stderr": f"broker timed out after {timeout}s"}
+        if not raw:
+            return {"success": False, "exit_code": -1,
+                    "stdout": "", "stderr": "broker returned empty reply"}
         try:
-            j = json.loads(raw) if raw else {}
+            j = json.loads(raw)
         except (json.JSONDecodeError, ValueError):
-            j = {}
-        if not j:
+            j = None
+        if not isinstance(j, dict) or not j:
+            if timed_out:
+                return {"success": False, "exit_code": -1,
+                        "stdout": raw[:12000],
+                        "stderr": f"broker timed out after {timeout}s with incomplete reply"}
             if raw.startswith("ERROR:"):
                 return {"success": False, "exit_code": -1, "stdout": "", "stderr": raw}
             return {"success": True, "exit_code": 0, "stdout": raw[:12000], "stderr": ""}
@@ -105,8 +117,15 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
                 "stderr": (j.get("stderr") or "")[:4000]}
     if raw.startswith("OK"):
         return {"success": True, "exit_code": 0, "stdout": "", "stderr": ""}
+    if timed_out and not raw:
+        return {"success": False, "exit_code": -1,
+                "stdout": "", "stderr": f"broker timed out after {timeout}s"}
     return {"success": False, "exit_code": -1,
             "stdout": "", "stderr": raw or "broker returned no reply"}
+
+async def _broker_send_async(line: str, timeout: float, capture: bool) -> dict:
+    """Run blocking broker socket I/O off the Open WebUI asyncio event loop."""
+    return await asyncio.to_thread(_broker_send, line, timeout, capture)
 
 def _passthru_json(result: dict, **fallback) -> str:
     """A verb whose shim already emits JSON on stdout -> surface verbatim;
@@ -169,8 +188,8 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = _broker_send(f"mios-computer-use screenshot {shlex.quote(path)}",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(f"mios-computer-use screenshot {shlex.quote(path)}",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return json.dumps({
             "success": result["success"],
             "path": path,
@@ -190,8 +209,8 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = _broker_send(f"mios-computer-use ground {shlex.quote(query)} --json",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(f"mios-computer-use ground {shlex.quote(query)} --json",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result, query=query)
 
     async def cu_atspi_query(self, query: str, __user__: Optional[dict] = None) -> str:
@@ -205,8 +224,8 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = _broker_send(f"mios-computer-use atspi-query {shlex.quote(query)} --json",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(f"mios-computer-use atspi-query {shlex.quote(query)} --json",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result, query=query)
 
     async def cu_window_list(self, __user__: Optional[dict] = None) -> str:
@@ -217,8 +236,8 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = _broker_send("mios-computer-use window-list --json",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async("mios-computer-use window-list --json",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result)
 
     async def cu_click(
@@ -241,7 +260,7 @@ class Tools:
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_click")
         cmd = f"mios-computer-use click {int(x)} {int(y)} {shlex.quote(button)}"
-        result = _broker_send(cmd, timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result, x=x, y=y, button=button)
 
     async def cu_type(self, text: str, __user__: Optional[dict] = None) -> str:
@@ -255,8 +274,8 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_type")
-        result = _broker_send(f"mios-computer-use type {shlex.quote(text)}",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(f"mios-computer-use type {shlex.quote(text)}",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result)
 
     async def cu_key(self, key: str, __user__: Optional[dict] = None) -> str:
@@ -269,8 +288,8 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_key")
-        result = _broker_send(f"mios-computer-use key {shlex.quote(key)}",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(f"mios-computer-use key {shlex.quote(key)}",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result, key=key)
 
     async def cu_key_combo(self, combo: str, __user__: Optional[dict] = None) -> str:
@@ -283,8 +302,8 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_key_combo")
-        result = _broker_send(f"mios-computer-use key-combo {shlex.quote(combo)}",
-                              timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(f"mios-computer-use key-combo {shlex.quote(combo)}",
+                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
         return _passthru_json(result, combo=combo)
 
     async def docgen_build(
@@ -320,7 +339,7 @@ class Tools:
         q_content = shlex.quote(content)
         cmd = (f"printf %s {q_content} | "
                f"mios-docgen build {q_out} --from {q_from} --stdin")
-        result = _broker_send(cmd, timeout=self.valves.DOCGEN_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.DOCGEN_TIMEOUT_S, capture=True)
         return _passthru_json(result, output=out_path, source=from_fmt)
 
     async def docgen_convert(
@@ -343,5 +362,5 @@ class Tools:
         if not (in_path or "").strip() or not (out_path or "").strip():
             return json.dumps({"ok": False, "error": "in_path and out_path are required"})
         cmd = f"mios-docgen convert {shlex.quote(in_path)} {shlex.quote(out_path)}"
-        result = _broker_send(cmd, timeout=self.valves.DOCGEN_TIMEOUT_S, capture=True)
+        result = await _broker_send_async(cmd, timeout=self.valves.DOCGEN_TIMEOUT_S, capture=True)
         return _passthru_json(result, input=in_path, output=out_path)

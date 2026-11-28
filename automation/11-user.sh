@@ -37,12 +37,66 @@ if [[ -z "$C_USER" ]]; then
     C_USER="$(_mios_cred username)" || { mios_err "SSOT [identity].username unresolved -- refusing to create an account with a literal name"; exit 1; }
 fi
 
+# A Linux account name is also projected into sysusers/tmpfiles paths.
+[[ "$C_USER" =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ ]] || { mios_err "Invalid SSOT Linux account name"; exit 1; }
+
+_retarget_operator_tmpfiles() {
+    python3 - "$C_USER" "$@" <<'PYTMPFILES'
+import os, re, stat, sys
+user = sys.argv[1]
+if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", user):
+    raise ValueError("invalid Linux account name")
+for path in sys.argv[2:]:
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(source)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("tmpfiles source is not regular")
+            with os.fdopen(source, "r", encoding="utf-8", closefd=False) as stream:
+                before = stream.read()
+        finally:
+            os.close(source)
+    except FileNotFoundError:
+        continue
+    rows = []
+    for row in before.splitlines(keepends=True):
+        fields = row.split(None, 6)
+        if len(fields) >= 5 and not row.lstrip().startswith("#"):
+            target = fields[1]
+            if target == "/var/home/mios" or target.startswith("/var/home/mios/"):
+                fields[1] = "/var/home/" + user + target[len("/var/home/mios"):]
+                for index in (3, 4):
+                    if fields[index] == "mios": fields[index] = user
+                row = " ".join(x.rstrip("\n") for x in fields) + "\n"
+            elif fields[0] == "f" and target == "/var/lib/systemd/linger/mios":
+                fields[1] = "/var/lib/systemd/linger/" + user
+                row = " ".join(x.rstrip("\n") for x in fields) + "\n"
+        rows.append(row)
+    after = "".join(rows)
+    if after != before:
+        temporary = path + ".mios-user.tmp"
+        created = False
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(st.st_mode))
+            created = True
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(after)
+            os.replace(temporary, path)
+        finally:
+            if created:
+                try: os.unlink(temporary)
+                except FileNotFoundError: pass
+PYTMPFILES
+}
+
 mios_log "Creating user ${C_USER} via sysusers"
 if [[ "${C_USER}" != "mios" ]]; then
     rm -f /usr/lib/sysusers.d/10-mios.conf /usr/lib/sysusers.d/50-mios-users.conf /etc/sysusers.d/10-mios.conf /etc/sysusers.d/50-mios-users.conf 2>/dev/null || true
     for _f in /usr/lib/sysusers.d/50-mios.conf /etc/sysusers.d/50-mios.conf; do
         [[ -f "$_f" ]] && sed -i -E '/^[gum][[:space:]]+mios[[:space:]]/d' "$_f"
     done
+    _retarget_operator_tmpfiles /usr/lib/tmpfiles.d/50-mios.conf /etc/tmpfiles.d/50-mios.conf
     if getent passwd mios >/dev/null 2>&1; then
         userdel -f mios 2>/dev/null || true
     fi

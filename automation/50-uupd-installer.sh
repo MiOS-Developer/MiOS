@@ -595,9 +595,16 @@ install_uupd_subsystem() {
     # Materialize uupd config if directory exists or can be created
     if [[ -d "/usr/lib/uupd" || -w "/usr/lib" ]]; then
         install -d -m 0755 /usr/lib/uupd 2>/dev/null || true
-        cat <<'EOF' > /usr/lib/uupd/config.json 2>/dev/null || true
-{"hardware_checks":{"battery_threshold":20,"cpu_threshold":50,"memory_threshold":90,"network_threshold_kbs":700},"updates":{"bootc":true,"bootc_args":["--download-only"],"flatpak":true,"distrobox":true,"brew":true},"notifications":{"dbus":true}}
-EOF
+        local uupd_root uupd_config
+        uupd_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+        # uupd consumes checks.hardware and modules.*.disable. The obsolete
+        # hardware_checks/updates schema was silently ignored by upstream.
+        uupd_config="$(/usr/bin/mios-resolver --root "$uupd_root" --emit=json |
+            jq -e '.merged.updates.uupd | select(type == "object")')" || {
+            mios_err "Cannot resolve uupd configuration from SSOT"
+            return 1
+        }
+        printf '%s\n' "$uupd_config" > /usr/lib/uupd/config.json
     fi
 
     # Install mios-offline-upgrade binary and libexec link

@@ -279,7 +279,14 @@ def test_recency_flag_drives_time_range():
     print("test_recency_flag_drives_time_range OK")
 
 def test_source_registry_cluster():
-    _configure()   # wires _sources_var/_conv_key/_src_turn/_SOURCES_REGISTRY + caps
+    _stop = {"the", "and", "for", "with", "from", "that", "this", "are", "was",
+             "were", "has", "have", "you", "your", "our", "what", "about"}
+    _configure(
+        anchor_tokens=lambda t: {
+            w for w in re.findall(r"[a-z0-9]{3,}", (t or "").lower())
+            if w not in _stop
+        }
+    )   # wires _sources_var/_conv_key/_src_turn/_SOURCES_REGISTRY + caps + real anchors
 
     def _run():
         _conv_key.set("chat-xyz")
@@ -309,7 +316,50 @@ def test_source_registry_cluster():
         kept = W._filter_relevant_sources(refs, "a Story about One")
         assert kept == refs, kept
         kept_none = W._filter_relevant_sources(refs, "completely unrelated zzzz")
-        assert kept_none == refs, "degrade-open: never strip citations to empty"
+        assert kept_none == [], f"off-topic sources must be dropped, got {kept_none}"
+
+        # F20 regression: stopword/unrelated AI-privacy links must never survive a weather/PC query
+        off_topic = [
+            ("Don't let Claude use your actual computer from the CLI - Reddit",
+             "https://www.reddit.com/r/ClaudeAI/comments/abc/dont_let_claude_use_your_actual_computer/"),
+            ("AI Privacy Risks: How AI Uses Personal Data",
+             "https://www.privacyglobal.org/blog/ai-and-privacy-how-ai-uses-personal-data/"),
+            ("Google's AI Has Access to More Than You Think - PCMag",
+             "https://www.pcmag.com/explainers/google-has-access-to-more-than-you-think"),
+        ]
+        filtered_weather = W._filter_relevant_sources(
+            off_topic,
+            "Current weather could not be retrieved from the search query.",
+            "what is the weather today",
+        )
+        assert filtered_weather == [], f"off-topic sources survived: {filtered_weather}"
+        filtered_bypass = W._filter_relevant_sources(
+            off_topic,
+            "As an AI, I respect your personal privacy and your computer data from Google.",
+            "what's the weather",
+        )
+        assert filtered_bypass == [], f"answer-overlap bypass survived: {filtered_bypass}"
+        qparam_poison = [
+            ("AI Privacy Risks: How AI Uses Personal Data",
+             "https://www.privacyglobal.org/blog/ai-privacy?ref=weather#forecast"),
+        ]
+        assert W._filter_relevant_sources(
+            qparam_poison,
+            "Privacy risks are documented here.",
+            "what's the weather",
+        ) == [], "query/fragment parameter should not spoof topical overlap"
+        assert W._filter_relevant_sources(
+            off_topic,
+            "As an AI, I respect your personal privacy and your computer data from Google.",
+            "what is this?",
+        ) == [], "stopword-only query must not degrade open to answer-only tokens"
+        weather_refs = off_topic + [("Toronto Current Weather", "https://www.theweathernetwork.com/en/city/ca/ontario/toronto/current")]
+        filtered_loc = W._filter_relevant_sources(
+            weather_refs,
+            "Toronto current weather is 13 C and clear.",
+            "weather Toronto",
+        )
+        assert [u for _, u in filtered_loc] == ["https://www.theweathernetwork.com/en/city/ca/ontario/toronto/current"], filtered_loc
 
     import contextvars as _cv
     _cv.copy_context().run(_run)
@@ -368,7 +418,10 @@ def test_web_text_anchor_helpers_native():
     assert len(anchor) >= 2
     assert W._shares_anchor("brand Zorptel item", anchor) is True
     assert W._shares_anchor("aaaa bbbb cccc", anchor) is False
-    assert W._shares_anchor("whatever", {"single"}) is True
+    assert W._shares_anchor("whatever", {"single"}) is False
+    assert W._shares_anchor("whatever", set()) is True
+    assert W._shares_anchor("Claude Code Privacy Guide", W._anchor_tokens("weather")) is False
+    assert W._shares_anchor("Toronto Current Weather", W._anchor_tokens("weather")) is True
     print("test_web_text_anchor_helpers_native OK")
 
 def test_link_rank_scorer_ssot():
@@ -651,6 +704,24 @@ def test_dated_news_evidence_and_extract_metadata():
         W.httpx = saved_httpx
 
 
+def test_empty_host_urls_rejected():
+    assert W._is_valid_http_url("https://example.org/weather") is True
+    assert W._is_valid_http_url("http://example.org/a") is True
+    assert W._is_valid_http_url("http:///go/v1/broken") is False
+    assert W._is_valid_http_url("https:///path") is False
+    assert W._is_valid_http_url("javascript:alert(1)") is False
+    token = _sources_var.set([])
+    try:
+        W._src_record([
+            {"title": "Broken", "url": "http:///go/v1/bad"},
+            {"title": "Good", "url": "https://example.org/good"},
+        ])
+        assert W._src_collected() == [("Good", "https://example.org/good")], W._src_collected()
+    finally:
+        _sources_var.reset(token)
+    print("test_empty_host_urls_rejected OK")
+
+
 if __name__ == "__main__":
     _run_all_folded_web_research_suites()
     test_web_text_anchor_helpers_native()
@@ -662,4 +733,5 @@ if __name__ == "__main__":
     test_source_registry_cluster()
     test_src_record_from_text_harvest()
     test_dated_news_evidence_and_extract_metadata()
+    test_empty_host_urls_rejected()
     print("ALL mios_web_research tests passed")

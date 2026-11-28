@@ -131,7 +131,7 @@ fi
 # through the sandbox, and the portal's FUSE mount at $XDG_RUNTIME_DIR/doc cannot
 # succeed under the unit's NoNewPrivileges=true (fusermount3 is setuid), so
 # starting it only logs "Can't mount path .../doc" on every launch.
-exec dbus-run-session -- flatpak run \
+exec dbus-run-session -- /usr/libexec/mios/mios-flatpak-run \
     --no-documents-portal \
     --filesystem="$PROFILE_DIR" \
     --filesystem="${XDG_RUNTIME_DIR:-/tmp}" \

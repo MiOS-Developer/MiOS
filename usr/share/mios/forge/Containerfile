@@ -1,0 +1,49 @@
+# AI-hint: Latest stable Forgejo with bounded stdin-only operator credential bootstrap.
+# AI-related: usr/lib/mios/mios_credentials.py, usr/libexec/mios/57-mios-sys-build.sh
+# Password input follows upstream https://codeberg.org/forgejo/forgejo/pulls/14164;
+# explicit bounded stdin support also covers create, avoiding random bootstrap accounts.
+ARG BASE_IMAGE
+ARG BUILDER_IMAGE
+FROM ${BASE_IMAGE} AS assets
+ARG RELEASE_VERSION
+USER root
+RUN /app/gitea/gitea --version | grep -F "release name ${RELEASE_VERSION})" && \
+    mkdir /mios-assets && chown 1000:1000 /mios-assets
+USER 1000:1000
+RUN /app/gitea/gitea embedded extract --include-vendored --destination /mios-assets '**'
+
+FROM ${BUILDER_IMAGE} AS build
+ARG SOURCE_URL
+ARG SOURCE_REF
+ARG SOURCE_COMMIT
+ARG RELEASE_VERSION
+ARG BUILD_JOBS
+ARG GO_MEMORY_LIMIT
+RUN apk add --no-cache build-base bash git make
+WORKDIR /src
+RUN test -n "${SOURCE_COMMIT}" && git init && git remote add origin "${SOURCE_URL}" && \
+    git fetch --depth 1 origin "refs/tags/${SOURCE_REF}:refs/tags/${SOURCE_REF}" && git checkout --detach "${SOURCE_REF}" && \
+    test "$(git rev-parse HEAD)" = "${SOURCE_COMMIT}"
+# Assets come from the digest-verified official image of exactly this source release.
+COPY --from=assets /mios-assets/ /src/
+COPY password-stdin.patch /tmp/password-stdin.patch
+RUN git apply --check /tmp/password-stdin.patch && git apply /tmp/password-stdin.patch
+RUN GOMAXPROCS="${BUILD_JOBS}" GOMEMLIMIT="${GO_MEMORY_LIMIT}" go test -p "${BUILD_JOBS}" \
+    cmd/admin_password_stdin.go cmd/admin_password_stdin_test.go
+RUN CGO_ENABLED=1 GOMAXPROCS="${BUILD_JOBS}" GOMEMLIMIT="${GO_MEMORY_LIMIT}" \
+    TAGS="bindata timetzdata sqlite sqlite_unlock_notify" FORGEJO_GENERATE_SKIP_HASH=true \
+    LDFLAGS="-buildid=" make -j "${BUILD_JOBS}" RELEASE_VERSION="${RELEASE_VERSION}" \
+    GOFLAGS="-trimpath -p=${BUILD_JOBS}" go-check generate-backend static-executable
+RUN ./gitea admin user create --help | grep -F -- --password-stdin && \
+    ./gitea admin user change-password --help | grep -F -- --password-stdin
+
+FROM ${BASE_IMAGE}
+ARG SOURCE_REF
+ARG SOURCE_COMMIT
+ARG PATCH_SHA256
+COPY --from=build /src/gitea /app/gitea/gitea
+LABEL org.opencontainers.image.title="MiOS Forgejo" \
+      org.mios.forge.source-ref="${SOURCE_REF}" \
+      org.mios.forge.source-commit="${SOURCE_COMMIT}" \
+      org.mios.forge.patch-sha256="${PATCH_SHA256}" \
+      org.mios.forge.stdin-password="1"

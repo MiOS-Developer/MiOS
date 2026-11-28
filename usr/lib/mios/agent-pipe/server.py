@@ -1710,6 +1710,9 @@ _BROWSER_ACTION_ALT = "|".join(re.escape(p) for p in _BROWSER_ACTION_VERBS)
 _COMPOUND_CONJUNCTIONS = _load_routing_phrases("compound_conjunctions")
 _COMPOUND_ACTIONS = _load_routing_phrases("compound_actions")
 _COMPOUND_CONNECTIVES = _load_routing_phrases("compound_connectives")
+_LAUNCH_FOLLOWUP_PHRASES = _load_routing_phrases("launch_followup_phrases")
+_LAUNCH_RETRY_PHRASES = _load_routing_phrases("launch_retry_phrases")
+_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES = _load_routing_phrases("launch_followup_exclude_phrases")
 _COMPOUND_CONJ_ALT = "|".join(re.escape(p) for p in _COMPOUND_CONJUNCTIONS)
 _COMPOUND_ACTION_ALT = "|".join(re.escape(p) for p in _COMPOUND_ACTIONS)
 _COMPOUND_CONNECTIVE_ALT = "|".join(re.escape(p) for p in _COMPOUND_CONNECTIVES)
@@ -1765,6 +1768,9 @@ sys.modules["mios_routing"].configure(
     launch_fillers=_LAUNCH_FILLERS,
     launch_lead_words=_LAUNCH_LEAD_WORDS,
     launch_trail_words=_LAUNCH_TRAIL_WORDS,
+    launch_followup_phrases=_LAUNCH_FOLLOWUP_PHRASES,
+    launch_retry_phrases=_LAUNCH_RETRY_PHRASES,
+    launch_followup_exclude_phrases=_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES,
 )
 
 OS_CONTROL_RETRY_ATTEMPTS = int(os.environ.get("MIOS_OS_CONTROL_RETRY", "2") or 2)
@@ -2068,20 +2074,31 @@ async def _read_tool_enrich(refined: Optional[dict],
     _max = READ_TOOL_ENRICH_MAX
     _core_set: set = set()
     _inv_filter = str((refined or {}).get("inventory_filter") or "").strip()
+    _dom = _routed_domain_var.get(None)
     if refined.get("local_state"):
         _scope = str((refined or {}).get("state_scope") or "").lower().strip()
         if _scope == "live":
-            _core = ["list_windows", "process_list", "container_status",
-                     "system_status"]
+            if _dom == "apps_windows":
+                _core = ["list_windows"]
+            elif _dom == "system":
+                _core = ([] if "service_status" in _explicit_hints
+                         else ["system_status", "container_status"])
+            else:
+                _core = ["list_windows", "process_list", "container_status",
+                         "system_status"]
         elif _scope == "inventory":
             _core = ["mios_apps"]
         else:
-            _core = ["system_status", "mios_apps", "process_list",
-                     "container_status", "list_windows"]
+            if _dom == "system":
+                _core = ["system_status"]
+            elif _dom == "apps_windows":
+                _core = ["list_windows"]
+            else:
+                _core = ["system_status", "mios_apps", "process_list",
+                         "container_status", "list_windows"]
         _core_set = set(_core)
         _hints = _core + [h for h in _hints if h not in _core]
         _max = max(_max, len(_core) + 1)
-    _dom = _routed_domain_var.get(None)
     if _dom and _dom in _ROUTING_DOMAINS:
         _dvset = set(_ROUTING_DOMAINS[_dom].get("verbs") or [])
         if _dvset:
@@ -2095,17 +2112,22 @@ async def _read_tool_enrich(refined: Optional[dict],
         tool = str(_t).strip()
         if not tool or tool in ran or tool in _WEB_ENRICH_VERBS:
             continue
+        if tool == "system_status" and "service_status" in ran:
+            continue
         v = _VERB_CATALOG.get(tool)
         if not v or v.get("permission") != "read":
             continue
+        _targs = ({"filter": _inv_filter}
+                  if tool == "mios_apps" and _inv_filter
+                  else {"name": str(refined.get("_target_service") or "").strip()}
+                  if tool == "service_status" and refined.get("_target_service")
+                  else {})
         if tool not in _core_set and any(
-                isinstance(c, dict) and "default" not in c
-                for c in (v.get("params") or {}).values()):
+                isinstance(c, dict) and "default" not in c and pname not in _targs
+                for pname, c in (v.get("params") or {}).items()):
             continue
         if len(ran) >= _max:
             break
-        _targs = ({"filter": _inv_filter}
-                  if tool == "mios_apps" and _inv_filter else {})
         try:
             res = await asyncio.wait_for(
                 dispatch_mios_verb(tool, _targs, session_id=session_id),
@@ -4638,6 +4660,8 @@ sys.modules["mios_clusterhealth"].configure(
     DB_URL=DB_URL,
 )
 app.include_router(clusterhealth_router)
+from mios_pipe.routing.audio import audio_router as _audio_router  # noqa: E402
+app.include_router(_audio_router)
 globals()["cluster_health_logic"] = sys.modules["mios_clusterhealth"].cluster_health_logic
 globals()["scheduler_state_logic"] = sys.modules["mios_clusterhealth"].scheduler_state_logic
 globals()["health_logic"] = sys.modules["mios_clusterhealth"].health_logic
@@ -4650,7 +4674,8 @@ async def _psi_cluster_health_logic() -> JSONResponse:
         mon = get_psi_monitor()
         body = json.loads(bytes(resp.body).decode("utf-8"))
         body["psi"] = mon.get_metrics_dict()
-        return JSONResponse(status_code=resp.status_code, content=body, headers=dict(resp.headers))
+        clean_hdrs = {k: v for k, v in dict(resp.headers).items() if k.lower() != "content-length"}
+        return JSONResponse(status_code=resp.status_code, content=body, headers=clean_hdrs)
     except Exception:
         return resp
 
@@ -4777,7 +4802,61 @@ def _make_peercred_protocol():
     return _PeerCredH11Protocol
 
 
+def _systemd_listen_sockets() -> list[_socket.socket]:
+    """Adopt validated systemd listeners; preserve direct-start behavior otherwise.
+
+    libsystemd owns the activation protocol (including PID/PIDFD validation and
+    CLOEXEC). Keep Python's environment in sync so child processes never receive
+    stale activation metadata. Accept only listening TCP/UNIX stream sockets.
+    """
+    if not any(name in os.environ for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_PIDFDID")):
+        os.environ.pop("LISTEN_FDNAMES", None)
+        return []
+
+    import ctypes
+
+    try:
+        systemd = ctypes.CDLL("libsystemd.so.0")
+        listen_fds = systemd.sd_listen_fds
+        listen_fds.argtypes = [ctypes.c_int]
+        listen_fds.restype = ctypes.c_int
+        count = listen_fds(1)
+    finally:
+        for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_PIDFDID", "LISTEN_FDNAMES"):
+            os.environ.pop(name, None)
+    if count < 0:
+        raise RuntimeError("invalid systemd socket activation: " + os.strerror(-count))
+
+    listeners = []
+    try:
+        for fd in range(3, 3 + count):
+            duplicate = os.dup(fd)
+            try:
+                listener = _socket.socket(fileno=duplicate)
+            except BaseException:
+                os.close(duplicate)
+                raise
+            listeners.append(listener)
+            if listener.family not in (_socket.AF_INET, _socket.AF_INET6, _socket.AF_UNIX):
+                raise ValueError("unsupported socket family")
+            if listener.getsockopt(_socket.SOL_SOCKET, _socket.SO_TYPE) != _socket.SOCK_STREAM:
+                raise ValueError("listener is not a stream socket")
+            if not listener.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN):
+                raise ValueError("socket is not listening")
+    except (OSError, ValueError) as exc:
+        for listener in listeners:
+            listener.close()
+        raise RuntimeError("invalid systemd listener") from exc
+
+    # Keep only the validated, non-inheritable duplicates. Do not shutdown():
+    # systemd retains its own reference for queueing requests across restarts.
+    for fd in range(3, 3 + count):
+        os.close(fd)
+    return listeners
+
+
 def main() -> int:
+    inherited_sockets = _systemd_listen_sockets()
     host = _bind_host(_API_REQUIRE_AUTH, os.environ.get("MIOS_BIND_HOST", ""))
     uds_path = os.environ.get("MIOS_AGENT_PIPE_SOCKET", "/run/mios-agent-pipe.socket")
     log.info("starting on %s:%d (uds=%s) -> backend=%s model=%s "
@@ -4787,6 +4866,17 @@ def main() -> int:
 
     async def _serve_all():
         http_cls = _make_peercred_protocol()
+        if inherited_sockets:
+            log.info("using %d systemd listeners", len(inherited_sockets))
+            config = uvicorn.Config(
+                app,
+                http=http_cls,
+                log_level="info",
+                access_log=False,
+            )
+            await uvicorn.Server(config).serve(sockets=inherited_sockets)
+            return
+
         tcp_cfg = uvicorn.Config(
             app,
             host=host,
@@ -4826,6 +4916,9 @@ def main() -> int:
         asyncio.run(_serve_all())
     except (KeyboardInterrupt, SystemExit):
         pass
+    finally:
+        for listener in inherited_sockets:
+            listener.close()
     return 0
 
 

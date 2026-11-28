@@ -25,6 +25,7 @@ mod greeter;
 mod grub;
 mod hypr3d_spawn;
 mod hyprland_build;
+mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
 use render::desktop_boot;
@@ -192,6 +193,22 @@ enum Commands {
         /// Compare a committed snapshot with a fresh one; write nothing.
         #[arg(long)]
         check: Option<PathBuf>,
+    },
+    /// Install missing tracked root source and sanitized exact-release Git metadata.
+    SourceStage {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        projection: Option<PathBuf>,
+    },
+    /// Execute an application with the shared SSOT runtime environment boundary.
+    ApplicationExec {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
     },
     /// Project the AI header metadata catalog (usr/share/mios/ai/v1/metadata.json) from the tracked tree.
     #[command(name = "ai-metadata")]
@@ -476,6 +493,23 @@ enum Commands {
         /// Only check that every patch applies to the pristine release.
         #[arg(long)]
         check: bool,
+    },
+
+    /// Sign, retain and seal exact custom package outputs for verified mutable updates.
+    #[command(name = "rpm-artifacts")]
+    RpmArtifacts {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        source_root: PathBuf,
+        #[arg(value_parser = ["sign", "retain", "seal"])]
+        action: String,
+        #[arg(long)]
+        producer: Option<String>,
+        #[arg(long = "rpm", num_args = 1..)]
+        rpms: Vec<PathBuf>,
+        #[arg(long = "source-rpm", num_args = 1..)]
+        sources: Vec<PathBuf>,
     },
 
     /// Build the pinned GNU/NSS greeter as an owned RPM and matching source RPM.
@@ -1158,6 +1192,116 @@ fn resolve_root(cli_root: Option<PathBuf>) -> PathBuf {
     PathBuf::from(".")
 }
 
+// Runtime callbacks can start in any pane directory. Keep explicit build/test roots,
+// prefer an actual checkout, and otherwise resolve the installed SSOT at /.
+fn tmux_os_root(
+    cli_root: Option<PathBuf>,
+    drift_root: Option<&str>,
+    env_root: Option<&str>,
+    cwd: &Path,
+    installed: &Path,
+) -> PathBuf {
+    if let Some(root) = cli_root {
+        return root;
+    }
+    for root in [drift_root, env_root].into_iter().flatten() {
+        if !root.trim().is_empty() {
+            return PathBuf::from(root.trim());
+        }
+    }
+    if cwd.join("usr/share/mios/mios.toml").is_file() {
+        cwd.to_owned()
+    } else if installed.join("usr/share/mios/mios.toml").is_file() {
+        installed.to_owned()
+    } else {
+        cwd.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tmux_root_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_roots_win_without_requiring_an_existing_ssot() {
+        let absent = Path::new("/absent-fixture");
+        assert_eq!(
+            tmux_os_root(
+                Some("cli".into()),
+                Some("drift"),
+                Some("env"),
+                absent,
+                absent
+            ),
+            PathBuf::from("cli")
+        );
+        assert_eq!(
+            tmux_os_root(None, Some(" drift "), Some("env"), absent, absent),
+            PathBuf::from("drift")
+        );
+        assert_eq!(
+            tmux_os_root(None, Some("  "), Some(" env "), absent, absent),
+            PathBuf::from("env")
+        );
+    }
+
+    #[test]
+    fn installed_runtime_is_used_outside_a_checkout_and_checkout_wins() {
+        let fixture = tempfile::tempdir().unwrap();
+        let cwd = fixture.path().join("pane");
+        let installed = fixture.path().join("installed");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(installed.join("usr/share/mios")).unwrap();
+        std::fs::write(installed.join("usr/share/mios/mios.toml"), "").unwrap();
+        assert_eq!(
+            tmux_os_root(None, None, Some(""), &cwd, &installed),
+            installed
+        );
+        std::fs::create_dir_all(cwd.join("usr/share/mios")).unwrap();
+        std::fs::write(cwd.join("usr/share/mios/mios.toml"), "").unwrap();
+        assert_eq!(tmux_os_root(None, None, None, &cwd, &installed), cwd);
+    }
+
+    #[test]
+    fn no_ssot_keeps_cwd_for_the_existing_missing_config_error() {
+        let fixture = tempfile::tempdir().unwrap();
+        let missing = fixture.path().join("missing");
+        assert_eq!(
+            tmux_os_root(None, Some(" "), None, fixture.path(), &missing),
+            fixture.path()
+        );
+    }
+}
+
+fn run_application_exec(root: &Path, args: &[String]) -> Result<u8, String> {
+    let merged = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    let remove = mios_resolver::emit_shell::application_unset_names(
+        &merged,
+        &root.join("usr/share/mios/referenced_names.txt"),
+        env::vars_os(),
+    )?;
+    let program = args
+        .first()
+        .ok_or("an application executable is required")?;
+    let mut command = std::process::Command::new(program);
+    command.args(&args[1..]);
+    for key in remove {
+        command.env_remove(key);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(format!("{program}: {}", command.exec()))
+    }
+    #[cfg(not(unix))]
+    {
+        command
+            .status()
+            .map(|s| s.code().unwrap_or(1) as u8)
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn run_cosign_policy(root: &Path, check_mode: bool) -> Result<(), (String, i32)> {
     let vendor = mios_resolver::layers::resolve_tier_dirs(Some(root)).0;
     if !vendor.is_file() {
@@ -1825,8 +1969,43 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Commands::SourceStage {
+            source,
+            root,
+            projection,
+        } => {
+            return match mios_gen::source_stage::stage(&source, &root, projection.as_deref()) {
+                Ok(receipt) => {
+                    println!("PASS: source stage commit={} tracked={} copied={} installed_differences={}",
+                        receipt["commit"].as_str().unwrap_or(""), receipt["tracked_paths"],
+                        receipt["copied_paths"].as_array().map_or(0, Vec::len),
+                        receipt["artifact_differences"].as_array().map_or(0, Vec::len));
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("[source-stage] {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Commands::ApplicationExec { root, args } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            return match run_application_exec(&root, &args) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("[application-exec] {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Commands::TmuxOs { root, args } => {
-            let root = resolve_root(root);
+            let root = tmux_os_root(
+                root,
+                env::var("MIOS_DRIFT_ROOT").ok().as_deref(),
+                env::var("MIOS_ROOT").ok().as_deref(),
+                Path::new("."),
+                Path::new("/"),
+            );
             return match tmux_os::run(&root, &args) {
                 Ok(code) => ExitCode::from(code),
                 Err(error) => {
@@ -2057,6 +2236,30 @@ fn main() -> ExitCode {
                         }
                     })
                     .map_err(|e| (e, 1)),
+            )
+        }
+        Commands::RpmArtifacts {
+            root,
+            source_root,
+            action,
+            producer,
+            rpms,
+            sources,
+        } => {
+            let r = resolve_root(root);
+            (
+                "rpm-artifacts",
+                "usr/share/mios/artifacts/rpm",
+                rpm_artifacts::run(
+                    &r,
+                    &source_root,
+                    &action,
+                    producer.as_deref(),
+                    &rpms,
+                    &sources,
+                )
+                .map(|message| print!("{message}"))
+                .map_err(|error| (error, 1)),
             )
         }
         Commands::BuildTuigreet {

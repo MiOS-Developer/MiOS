@@ -47,27 +47,43 @@ USAGE
     esac
 done
 
+_jsonesc_var() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\t'/\\t}"
+    s="${s//$'\r'/}"
+    s="${s//$'\n'/\\n}"
+    _JESC="$s"
+}
+_jsonesc() {
+    _jsonesc_var "$1"
+    printf '%s' "$_JESC"
+}
 emit() {
     local cat="$1" name="$2" desc="$3" launch="$4"
     if [ -n "$CATEGORY" ] && [ "$cat" != "$CATEGORY" ]; then return; fi
     if [ -n "$FILTER" ]; then
-        _fstem="${FILTER%s}"
-        if ! echo "$cat $name $desc" | grep -qiF "$FILTER" \
-             && ! { [ -n "$_fstem" ] && echo "$cat" | grep -qiF "$_fstem"; }; then
+        local _fl="${FILTER,,}"
+        local _hay="${cat,,} ${name,,} ${desc,,}"
+        local _fstem="${FILTER%s}"
+        _fstem="${_fstem,,}"
+        if [[ "$_hay" != *"$_fl"* ]] \
+             && { [ -z "$_fstem" ] || [[ "${cat,,}" != *"$_fstem"* ]]; }; then
             return
         fi
     fi
     if [ "$NAMES" = "1" ]; then
         printf '%s\n' "$name"
     elif [ "$JSON" = "1" ]; then
+        _jsonesc_var "$name"; local _jn="$_JESC"
+        _jsonesc_var "$desc"; local _jd="$_JESC"
+        _jsonesc_var "$launch"; local _jl="$_JESC"
         printf '{"category":"%s","name":"%s","description":"%s","launch":"%s"}\n' \
-            "$cat" "$(_jsonesc "$name")" "$(_jsonesc "$desc")" "$(_jsonesc "$launch")"
+            "$cat" "$_jn" "$_jd" "$_jl"
     else
         printf '  %-26s %s\n' "$name" "$desc"
     fi
-}
-_jsonesc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g'
 }
 _is_wsl() {
     if [ -r /proc/version ]; then
@@ -76,6 +92,13 @@ _is_wsl() {
         esac
     fi
     echo 0
+}
+_is_protocol_uri() {
+    case "$1" in
+        [Ss][Hh][Ee][Ll][Ll]:*) return 0 ;;
+        [A-Za-z]:\\*|[A-Za-z]:/*) return 1 ;;
+    esac
+    [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*:[^[:space:]] ]]
 }
 _steam_scan_native() {
     local def="/mnt/c/Program Files (x86)/Steam/steamapps"
@@ -110,51 +133,103 @@ header() {
 }
 
 header linux-flatpak
-if command -v flatpak >/dev/null 2>&1; then
-    flatpak list --system --columns=application,name 2>/dev/null \
+if { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "linux-flatpak" ]; } && command -v flatpak >/dev/null 2>&1; then
+    flatpak list --system --app --columns=application,name 2>/dev/null \
         | while IFS=$'\t' read -r app_id app_name; do
             [ -z "$app_id" ] && continue
             short="${app_id##*.}"
-            short_lc="$(echo "$short" | tr '[:upper:]' '[:lower:]')"
+            short_lc="${short,,}"
             emit linux-flatpak "$short_lc" "$app_name ($app_id)" "mios-gui $short_lc"
         done
 fi
 
 header linux-rpm-gui
-if [ -d /usr/share/applications ]; then
-    for f in /usr/share/applications/*.desktop; do
-        [ -f "$f" ] || continue
-        if grep -qE '^NoDisplay=true|^Hidden=true' "$f"; then continue; fi
-        exec_line="$(grep -m1 '^Exec=' "$f" | sed 's/^Exec=//' | awk '{print $1}')"
-        [ -z "$exec_line" ] && continue
-        exec_bin="$(basename "$exec_line")"
-        if ! command -v "$exec_bin" >/dev/null 2>&1; then continue; fi
-        name_line="$(grep -m1 '^Name=' "$f" | sed 's/^Name=//')"
-        short="$(basename "$f" .desktop)"
+if [ -d /usr/share/applications ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "linux-rpm-gui" ]; }; then
+    while IFS=$'\t' read -r short name_line; do
+        [ -z "$short" ] && continue
         emit linux-rpm-gui "$short" "${name_line:-$short}" "mios-gui $short"
-    done
+    done < <(python3 -c '
+import glob, os, shutil
+linux_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+for f in sorted(glob.glob("/usr/share/applications/*.desktop")):
+    if not os.path.isfile(f):
+        continue
+    in_de = False; nodisp = False; exec_line = ""; name_line = ""
+    try:
+        with open(f, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if s == "[Desktop Entry]":
+                    in_de = True; continue
+                if s.startswith("[") and s.endswith("]"):
+                    if in_de: break
+                    continue
+                if not in_de:
+                    continue
+                if s in ("NoDisplay=true", "Hidden=true"):
+                    nodisp = True; break
+                if not exec_line and s.startswith("Exec="):
+                    exec_line = s[5:]
+                elif not name_line and s.startswith("Name="):
+                    name_line = s[5:]
+    except OSError:
+        continue
+    if nodisp or not exec_line:
+        continue
+    token = exec_line.split()[0].replace(chr(34), "")
+    if not token:
+        continue
+    if not shutil.which(os.path.basename(token), path=linux_path):
+        continue
+    short = os.path.basename(f)[:-8]
+    clean_name = (name_line or short).replace("\t", " ")
+    print(f"{short}\t{clean_name}")
+' 2>/dev/null || true)
 fi
 
 header windows-gui
 _WIN_NATIVE=""
-if command -v mios-win-scan >/dev/null 2>&1 && [ -d /mnt/c/Windows ]; then
-    _WS_CACHE=/var/lib/mios/agent-env/windows-native.cache
-    mkdir -p /var/lib/mios/agent-env 2>/dev/null
+_WIN_WANT=0
+if [ -z "$CATEGORY" ] || [[ "$CATEGORY" == windows-* ]]; then
+    _WIN_WANT=1
+fi
+_WIN_SCAN="${MIOS_WIN_SCAN:-$(command -v mios-win-scan 2>/dev/null || true)}"
+if [ -z "$_WIN_SCAN" ] && [ -x /usr/libexec/mios/mios-win-scan ]; then
+    _WIN_SCAN=/usr/libexec/mios/mios-win-scan
+fi
+_AGENT_ENV_DIR="${MIOS_AGENT_ENV_DIR:-/var/lib/mios/agent-env}"
+if [ "$_WIN_WANT" = "1" ] && [ -n "$_WIN_SCAN" ] && [ -d /mnt/c/Windows ]; then
+    _WS_CACHE="${_AGENT_ENV_DIR}/windows-native.cache"
+    _WS_SRC="$_WS_CACHE"
+    _WS_TMP=""
+    mkdir -p "$_AGENT_ENV_DIR" 2>/dev/null || true
     _wsm=$(stat -c %Y "$_WS_CACHE" 2>/dev/null || echo 0)
     if [ ! -f "$_WS_CACHE" ] || [ "$(( $(date +%s) - _wsm ))" -ge 600 ]; then
-        mios-win-scan > "$_WS_CACHE.tmp" 2>/dev/null || true
-        if grep -q '|' "$_WS_CACHE.tmp" 2>/dev/null; then mv "$_WS_CACHE.tmp" "$_WS_CACHE"; else rm -f "$_WS_CACHE.tmp"; fi
+        _WS_TMP="$(mktemp "${TMPDIR:-/tmp}/mios-win-scan.XXXXXX")"
+        timeout 10 "$_WIN_SCAN" > "$_WS_TMP" 2>/dev/null || true
+        if grep -q '|' "$_WS_TMP" 2>/dev/null; then
+            if cp "$_WS_TMP" "$_WS_CACHE.new.$$" 2>/dev/null && mv -f "$_WS_CACHE.new.$$" "$_WS_CACHE" 2>/dev/null; then
+                rm -f "$_WS_TMP"
+                _WS_TMP=""
+            else
+                rm -f "$_WS_CACHE.new.$$" 2>/dev/null || true
+                _WS_SRC="$_WS_TMP"
+            fi
+        else
+            rm -f "$_WS_TMP"
+            _WS_TMP=""
+        fi
     fi
-    if [ -s "$_WS_CACHE" ]; then
+    if [ -s "$_WS_SRC" ]; then
         _WIN_NATIVE=1
         while IFS='|' read -r _wn _wt _wc; do
-            _wn="$(printf '%s' "$_wn" | tr -d '\r')"
-            _wt="$(printf '%s' "$_wt" | tr -d '\r')"
-            _wc="$(printf '%s' "$_wc" | tr -d '\r')"
+            _wn="${_wn//$'\r'/}"
+            _wt="${_wt//$'\r'/}"
+            _wc="${_wc//$'\r'/}"
             [ -n "$_wn" ] && [ -n "$_wt" ] || continue
-            case "$_wn" in
-                *podman-MiOS-DEV*) continue ;;
-            esac
+            if [ -n "${WSL_DISTRO_NAME:-}" ] && [[ "$_wn" == *"(${WSL_DISTRO_NAME})"* ]]; then
+                continue
+            fi
             case "$_wt" in
                 *Linux\ Apps*|*Linux\ apps*) continue ;;
             esac
@@ -164,11 +239,12 @@ if command -v mios-win-scan >/dev/null 2>&1 && [ -d /mnt/c/Windows ]; then
                 *)            _wc="windows-gui"; _wdesc="Windows app" ;;
             esac
             emit "$_wc" "$_wn" "$_wdesc" "mios-windows launch \"$_wt\""
-        done < "$_WS_CACHE"
+        done < "$_WS_SRC"
     fi
+    [ -n "$_WS_TMP" ] && rm -f "$_WS_TMP"
 fi
-_PWSH="${WINDOWS_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
-if [ -z "$_WIN_NATIVE" ] && [ -d /mnt/c/Windows ] && [ -x "$_PWSH" ]; then
+_PWSH="${MIOS_WINDOWS_PWSH:-${WINDOWS_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}}"
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-gui" ]; } && [ -d /mnt/c/Windows ] && [ -x "$_PWSH" ]; then
     _PS_ENUM=$(cat <<'PSEOF'
 $d = @($env:ProgramData, $env:APPDATA) | ForEach-Object { Join-Path $_ 'Microsoft\Windows\Start Menu\Programs' }
 Get-ChildItem -Path $d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |
@@ -179,8 +255,11 @@ PSEOF
     timeout 15 "$_PWSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$_PS_ENUM" 2>/dev/null \
         | tr -d '\r' | while IFS= read -r _name; do
             [ -n "$_name" ] || continue
+            if [ -n "${WSL_DISTRO_NAME:-}" ] && [[ "$_name" == *"(${WSL_DISTRO_NAME})"* ]]; then
+                continue
+            fi
             case "$_name" in
-                *podman-MiOS-DEV*|*Linux\ Apps*|*Linux\ apps*) continue ;;
+                *Linux\ Apps*|*Linux\ apps*) continue ;;
             esac
             emit windows-gui "$_name" "Windows app (Start Menu)" "mios-windows launch \"$_name\""
         done || true
@@ -188,8 +267,8 @@ fi
 
 
 header windows-app
-if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
-    CACHE_DIR=/var/lib/mios/agent-env
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-app" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+    CACHE_DIR="${_AGENT_ENV_DIR}"
     CACHE="${CACHE_DIR}/windows-apps.cache"
     if [ ! -d "$CACHE_DIR" ]; then
         mkdir -p "$CACHE_DIR" 2>/dev/null || true
@@ -213,11 +292,15 @@ if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/
             esac
             short="$(echo "$win_name" | awk '{print tolower($1)}')"
             case "$win_id" in
-                *://*)
+                [A-Za-z]:\\*|[A-Za-z]:/*)
                     cmd="mios-windows launch \"$win_id\""
                     ;;
                 *)
-                    cmd="mios-windows launch \"shell:AppsFolder\\$win_id\""
+                    if _is_protocol_uri "$win_id"; then
+                        cmd="mios-windows launch \"$win_id\""
+                    else
+                        cmd="mios-windows launch \"shell:AppsFolder\\$win_id\""
+                    fi
                     ;;
             esac
             emit windows-app "$short" "$win_name ($win_id)" "$cmd"
@@ -226,7 +309,7 @@ if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/
 fi
 
 header windows-browser
-if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-browser" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
     _BR_PS="$(cat <<'PSEOF'
 function Get-Exe($c){ if($c -match '"([^"]+\.exe)"'){return $Matches[1]} elseif($c -match '([A-Za-z]:\\[^"]+?\.exe)'){return $Matches[1]} else {return ''} }
 $prog=''
@@ -255,9 +338,9 @@ PSEOF
 fi
 
 header windows-game
-if [ -z "$_WIN_NATIVE" ] && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
-    GAME_CACHE=/var/lib/mios/agent-env/windows-games.cache
-    mkdir -p /var/lib/mios/agent-env 2>/dev/null
+if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-game" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+    GAME_CACHE="${_AGENT_ENV_DIR}/windows-games.cache"
+    mkdir -p "$_AGENT_ENV_DIR" 2>/dev/null
     _mtime=$(python3 -c "import os, sys; print(int(os.path.getmtime(sys.argv[1])))" "$GAME_CACHE" 2>/dev/null || stat -c %Y "$GAME_CACHE" 2>/dev/null || stat -f %m "$GAME_CACHE" 2>/dev/null || echo 0)
     if [ -f "$GAME_CACHE" ] && [ "$(( $(date +%s) - _mtime ))" -lt 600 ]; then
         :  # fresh enough; reuse
@@ -366,35 +449,56 @@ $out | ForEach-Object { Write-Output $_ }
 fi
 
 header mios-shim
-{
-    for f in /usr/libexec/mios/mios-*; do
-        [ -e "$f" ] || continue
-        basename "$f"
-    done
-    if [ -d /usr/local/bin ]; then
-        for f in /usr/local/bin/mios-*; do
-            [ -e "$f" ] || continue
-            basename "$f"
-        done
-    fi
-} | sort -u | while read -r name; do
-    [ -z "$name" ] && continue
-    bin="/usr/libexec/mios/$name"
-    [ -e "$bin" ] || bin="/usr/local/bin/$name"
-    desc="$(sed -n '2,5p' "$bin" 2>/dev/null | grep -m1 -E '^# ' | sed 's/^# *//' | head -c 80)"
-    [ -z "$desc" ] && desc="(MiOS helper)"
-    emit mios-shim "$name" "$desc" "$name"
-done
+if [ -z "$CATEGORY" ] || [ "$CATEGORY" = "mios-shim" ]; then
+    while IFS=$'\t' read -r name desc; do
+        [ -z "$name" ] && continue
+        emit mios-shim "$name" "${desc:-(MiOS helper)}" "$name"
+    done < <(python3 -c '
+import glob, os
+names = set()
+for pat in ("/usr/libexec/mios/mios-*", "/usr/local/bin/mios-*"):
+    for p in glob.glob(pat):
+        if os.path.exists(p):
+            names.add(os.path.basename(p))
+for name in sorted(names):
+    p = f"/usr/libexec/mios/{name}"
+    if not os.path.exists(p):
+        p = f"/usr/local/bin/{name}"
+    desc = "(MiOS helper)"
+    try:
+        with open(p, "rb") as fh:
+            head = fh.read(512)
+        if head.startswith(b"#!"):
+            lines = head.decode("utf-8", errors="replace").splitlines()
+            for l in lines[1:5]:
+                if l.startswith("# "):
+                    desc = l[2:].strip()[:80] or desc
+                    break
+    except OSError:
+        pass
+    clean_desc = desc.replace("\t", " ")
+    print(f"{name}\t{clean_desc}")
+' 2>/dev/null || true)
+fi
 
 header agent-cli
 for tool in hermes opencode podman flatpak just bootc skopeo; do
+    if [ -n "$CATEGORY" ] && [ "$CATEGORY" != "agent-cli" ]; then break; fi
+    if [ -n "$FILTER" ]; then
+        _fl="${FILTER,,}"
+        if [[ "agent-cli ${tool,,}" != *"$_fl"* ]]; then continue; fi
+    fi
     if command -v "$tool" >/dev/null 2>&1; then
-        ver="$($tool --version 2>/dev/null | head -1 | tr -d '\r' | head -c 60 || true)"
+        ver="$("$tool" --version 2>/dev/null || true)"
+        ver="${ver%%$'\n'*}"
+        ver="${ver//$'\r'/}"
+        ver="${ver:0:60}"
         emit agent-cli "$tool" "${ver:-$tool}" "$tool"
     fi
 done
 
 header service-url
+if [ -z "$CATEGORY" ] || [ "$CATEGORY" = "service-url" ]; then
 if [ -r /etc/mios/install.env ]; then
     _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
     set +u; set -a; . /etc/mios/install.env 2>/dev/null || true; set +a
@@ -409,13 +513,28 @@ emit service-url "cockpit"   "Web system console"                               
 emit service-url "owui"      "MiOS Open WebUI (browser chat front)"                 "mios-open-url http://localhost:${_SVC_PORT_OWUI}"
 emit service-url "hermes"    "Hermes-Agent OpenAI gateway"                          "mios-open-url http://localhost:${_SVC_PORT_HERMES}/v1"
 emit service-url "prefilter" "MiOS-Prefilter (delegate-task forced) -> Hermes"      "mios-open-url http://localhost:${_SVC_PORT_PREFILTER}/v1"
-# [urls].searxng from install.env, projected from [ports].searxng; an
-# unresolved key is named and the row omitted, never guessed.
-if [ -n "${MIOS_URLS_SEARXNG:-}" ]; then
-    emit service-url "searxng"   "MiOS-Search (SearXNG)"                           "mios-open-url ${MIOS_URLS_SEARXNG}"
+# [urls].searxng from install.env, or derived from [ports].searxng when set;
+# if neither is resolved, name the missing key and omit rather than guessing.
+_SVC_URL_SEARXNG="${MIOS_URLS_SEARXNG:-}"
+if [ -z "$_SVC_URL_SEARXNG" ] && [ -z "${MIOS_PORTS_SEARXNG:-}" ] && [ -r /etc/mios/install.env ]; then
+    _mios_searx_port="$(grep -E '^MIOS_PORTS_SEARXNG=' /etc/mios/install.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\"'\''[:space:]')"
+    _mios_searx_url="$(grep -E '^MIOS_URLS_SEARXNG=' /etc/mios/install.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\"'\''[:space:]')"
+    [ -n "$_mios_searx_url" ] && _SVC_URL_SEARXNG="$_mios_searx_url"
+    [ -z "$_SVC_URL_SEARXNG" ] && [ -n "$_mios_searx_port" ] && MIOS_PORTS_SEARXNG="$_mios_searx_port"
+fi
+if [ -z "$_SVC_URL_SEARXNG" ] && [ -z "${MIOS_PORTS_SEARXNG:-}" ] && command -v python3 >/dev/null 2>&1; then
+    _mios_searx_port="$(python3 -c 'import sys; sys.path.insert(0,"/usr/lib/mios"); import mios_toml; p=mios_toml.section(mios_toml.load_merged(),"ports").get("searxng"); print(p if isinstance(p,int) and p>0 else "")' 2>/dev/null || true)"
+    [ -n "$_mios_searx_port" ] && MIOS_PORTS_SEARXNG="$_mios_searx_port"
+fi
+if [ -z "$_SVC_URL_SEARXNG" ] && [ -n "${MIOS_PORTS_SEARXNG:-}" ]; then
+    _SVC_URL_SEARXNG="http://localhost:${MIOS_PORTS_SEARXNG}"
+fi
+if [ -n "$_SVC_URL_SEARXNG" ]; then
+    emit service-url "searxng"   "MiOS-Search (SearXNG)"                           "mios-open-url ${_SVC_URL_SEARXNG}"
 else
-    echo "mios-apps: MIOS_URLS_SEARXNG is unresolved -- install.env must carry [urls].searxng; searxng omitted" >&2
+    echo "mios-apps: MIOS_URLS_SEARXNG is unresolved -- install.env must carry [urls].searxng or [ports].searxng; searxng omitted" >&2
 fi
 emit service-url "forgejo"   "MiOS-Forge (local git host)"                          "mios-open-url http://localhost:${_SVC_PORT_FORGE}"
+fi
 
 exit 0

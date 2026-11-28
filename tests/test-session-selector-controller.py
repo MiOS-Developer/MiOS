@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Real-binary test of M1 (C-33): in the miosd session selector the controller's West button (Tab, nav grammar) opens a new session like `n`; the TUI runs in a private tmux server with an isolated filesystem and fake mios-terminal and tailscale, so nothing reaches the operator's tmux-os. Negative control (MIOSD_OLD, a pre-C-33 miosd) ignores Tab; `n` proves the harness on it.
+# AI-hint: Real native selector tests on private tmux servers: controller navigation and global targets use the portal selection receipt in a device-free chroot; execution cases run the actual source terminal wrapper and native executor with isolated profiles and witnessed clients. Optional MIOSD_OLD exercises the earlier controller behavior.
 # AI-related: src/mios-rs/miosd/src/sessions.rs, usr/share/mios/mios.toml [terminal.sessions], usr/share/doc/mios/keybinds.md, docs/design/mios-global-bindings-final.md
 # Env: MIOSD = the candidate miosd and MIOS_GEN the catalogue producer (each explicit, otherwise built/installed native catalog); MIOSD_OLD = a pre-C-33 miosd for the negative control (optional: the
 # deployed miosd already carries C-33 from main, so it is no control any more).
@@ -207,7 +207,7 @@ def global_menu_fixture(root, fixture, uid, gid, scenario):
 
 
 def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
-    """The TUI runs on a private tmux pty and can exec only a fixture launcher."""
+    """Exercise the portal frontend in a private tmux PTY; inspect its actual selection receipt."""
     d = Path(tmp) / tag
     d.mkdir()
     uid, gid = (1000, 1000) if os.geteuid() == 0 else (os.getuid(), os.getgid())
@@ -229,6 +229,7 @@ def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
         copy_executable(miosd, root, '/bin/miosd')
         copy_executable(shutil.which('sh'), root, '/bin/sh')
         shutil.copy2(ROOT / 'usr/share/mios/mios.toml', root / 'usr/share/mios/mios.toml')
+        shutil.copy2(ROOT / 'usr/share/mios/referenced_names.txt', root / 'usr/share/mios/referenced_names.txt')
         (root / 'etc/passwd').write_text(f'fixture:x:{uid}:{gid}:fixture:/fixture:/bin/sh\n')
         argv = fixture / 'argv'
         fake = root / TERMINAL.lstrip('/')
@@ -250,6 +251,15 @@ def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
         cmd = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/run', '--tmpfs', '/tmp',
                '--bind', str(fixture), str(fixture), '--ro-bind', str(fake), TERMINAL,
                '--die-with-parent', miosd, 'sessions', '--root', '/']
+    # The frontend's private receipt protocol needs no nested PTY allocation in
+    # the deliberately device-free chroot. Actual app execution is tested below.
+    selection = fixture / 'selection.json'
+    if miosd != OLD:
+        cmd += ['--selection-output', '/fixture/selection.json' if os.geteuid() == 0 else str(selection)]
+    def read_result():
+        if selection.is_file():
+            return json.loads(selection.read_text())['choice']
+        return argv.read_text().strip() if argv.is_file() else None
     fake.chmod(0o755)
     cleanup_menu = lambda: None
     menu_config = ""
@@ -278,8 +288,15 @@ def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
             raise RuntimeError(result.stderr)
         capture = lambda: T('capture-pane', '-p', '-t', 'm1').stdout
         shown = wait(lambda: selector_shown(capture()), 15)
+        if miosd != OLD:
+            check(f'[{tag}] first screen exposes systems and sessions',
+                  MENU['systems_title'] in capture(), capture())
         if scenario:
+            # Inspect catalogue discovery after explicitly selecting Apps.
+            T('send-keys', '-t', 'm1', 'Home', 'Enter')
             shown = wait(lambda: discovered(capture(), scenario), 10)
+            if scenario in ('remote', 'negative'):
+                T('send-keys', '-t', 'm1', 'Home', 'Right', 'Right', 'Enter')
         check(f'[{tag}] selector rendered in the private pane', shown, capture().strip()[-300:])
         proof = os.environ.get('MIOS_SELECTOR_PROOF_DIR')
         def save(suffix):
@@ -287,7 +304,7 @@ def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
                 Path(proof).mkdir(parents=True, exist_ok=True)
                 (Path(proof) / f'{tag}-{suffix}.txt').write_text(capture())
         save('initial')
-        out = ''
+        out = None
         for index, action in enumerate(keys):
             key, expected = action if isinstance(action, tuple) else (action, None)
             save(f'before-{index}')
@@ -295,7 +312,7 @@ def selector(miosd, tmp, tag, keys, scenario=None, width=100, height=30):
             if expected:
                 check(f'[{tag}] {expected} visible', wait(lambda: expected in capture(), 6), capture())
             else:
-                out = wait(lambda: argv.is_file() and argv.read_text().strip(), 1) or ''
+                out = wait(read_result, 1)
             save(f'after-{index}')
             if scenario == 'narrow' and key == 'End' and not out:
                 # Apps view footer counts its selectable rows: the three tabs, every catalogue app and the TUIs.
@@ -324,8 +341,22 @@ def native_tui_client_cases():
     """Real selector -> shipped terminal wrapper -> native app executor on private tmux servers."""
     import fcntl, pty, termios
     canonical = Path(TERMINAL)
-    check('native app fixture uses the exact canonical terminal wrapper',
-          canonical.read_bytes() == (ROOT / TERMINAL.lstrip('/')).read_bytes())
+    candidate_wrapper = ROOT / TERMINAL.lstrip('/')
+    prefix = []
+    if canonical.read_bytes() != candidate_wrapper.read_bytes():
+        # A source check must not install its wrapper over the running host.
+        # Bind the candidate at its canonical path only in this process tree.
+        prefix = ['bwrap', '--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev',
+                  '--ro-bind', str(candidate_wrapper), TERMINAL, '--die-with-parent']
+        probe = subprocess.run([*prefix, '/bin/true'], capture_output=True, timeout=5)
+        check('native app fixture can bind the source wrapper privately', probe.returncode == 0,
+              probe.stderr.decode())
+        if probe.returncode:
+            return
+    runtime = Path(f'/run/user/{os.getuid()}')
+    if not runtime.is_dir() or runtime.stat().st_uid != os.getuid() or runtime.stat().st_mode & 0o077:
+        print('info: native portal execution requires the caller-owned runtime directory; UI receipt cases still run', flush=True)
+        return
     gen = GEN
     check('native app fixture selects an executable native executor',
           bool(gen) and Path(gen).is_file() and os.access(gen, os.X_OK))
@@ -353,6 +384,8 @@ def native_tui_client_cases():
                    if not k.startswith('MIOS_') and k not in ('TMUX', 'TMUX_PANE')}
             env.update(MIOS_VENDOR_TOML=str(ROOT / 'usr/share/mios/mios.toml'),
                        MIOS_USER_TOML=str(user), MIOS_USER_TOML_D=str(d / 'none.d'),
+                       MIOS_HOST_TOML=str(d / 'no-host.toml'), MIOS_HOST_TOML_D=str(d / 'none.d'),
+                       MIOS_VENDOR_TOML_D=str(d / 'none.d'), XDG_RUNTIME_DIR=str(runtime),
                        PATH=str(d / 'bin') + ':' + os.environ['PATH'],
                        TERM='xterm-256color', HOME=tmp, XDG_CONFIG_HOME=str(d / 'config'),
                        MIOS_TERMINAL_TEST_SOCKET_DIR=tmp,
@@ -388,7 +421,7 @@ def native_tui_client_cases():
                 return run('capture-pane', '-p', '-t', '=owned:').stdout
             try:
                 started = run('new-session', '-d', '-x', '110', '-y', '32', '-s', 'owned',
-                              shlex.join([CAND, 'sessions', '--root', '/']) + '; sleep 120')
+                              shlex.join([*prefix, *(['--bind', tmp, tmp, '--bind', str(runtime), str(runtime)] if prefix else []), CAND, 'sessions', '--root', '/']) + '; sleep 120')
                 check(f'[{case}] private native tmux server starts', started.returncode == 0, started.stderr)
                 check(f'[{case}] actual selector menu rendered',
                       wait(lambda: selector_shown(capture()), 15), capture()[-250:])
@@ -401,6 +434,7 @@ def native_tui_client_cases():
                       wait(lambda: len(run('list-clients', '-F', '#{client_name}').stdout.splitlines())
                            == attached + int(unrelated), 5))
                 old_foreign = run('list-clients', '-F', '#{session_name}|#{window_id}').stdout
+                run('send-keys', '-t', '=owned:', 'Home', 'Enter')
                 run('send-keys', '-t', '=owned:', '-l', '/Private game fixture')
                 check(f'[{case}] real TUI registry row selected',
                       wait(lambda: '/ Private game fixture' in capture().splitlines() and
@@ -451,53 +485,53 @@ def main():
     with tempfile.TemporaryDirectory(prefix='mios-m1-') as tmp:
         os.chmod(tmp, 0o700)
         got = selector(CAND, tmp, 'cand-tab', ['Tab'])
-        check('candidate: Tab (controller West) opens a new session (mios-terminal --new)', got == '--new', repr(got))
+        check('candidate: Tab (controller West) opens a new session (mios-terminal --new)', got == {'New': {'node': 0}}, repr(got))
         got = selector(CAND, tmp, 'cand-btab', ['BTab'])
-        check('candidate: BTab opens no session (only Tab and n do)', got == '', repr(got))
+        check('candidate: BTab opens no session (only Tab and n do)', got is None, repr(got))
         if not OLD:
             print('info: MIOSD_OLD unset; the pre-C-33 negative control is skipped', flush=True)
         elif os.access(OLD, os.X_OK) and Path(OLD).resolve() != Path(CAND).resolve():
             got = selector(OLD, tmp, 'old-tab', ['Tab'])
-            check('negative control (pre-C-33 miosd): Tab does nothing', got == '', repr(got))
+            check('negative control (pre-C-33 miosd): Tab does nothing', got is None, repr(got))
             got = selector(OLD, tmp, 'old-n', ['n'])
             check('harness control (pre-C-33 miosd): n opens a new session', got == '--new', repr(got))
         else:
             check('negative-control miosd differs from the candidate', False, OLD)
     with tempfile.TemporaryDirectory(prefix='mios-global-menu-') as tmp:
-        got = selector(CAND, tmp, 'global-root-apps', [('Enter', 'Catalogue Fixture Console'), 'Enter'], 'local')
+        got = selector(CAND, tmp, 'global-root-apps', [('Home', 'Global apps'), 'Down', 'Enter'], 'local')
         check('visible Global apps root entry opens the full catalogue and a native terminal app',
-              got.endswith('\norg.fixture.Console'), repr(got))
+              (got or {}).get('GlobalLaunch', {}).get('name') == 'org.fixture.Console', repr(got))
         got = selector(CAND, tmp, 'global-narrow',
-              [('Enter', 'Catalogue Fixture Console'), ('End', 'MiOS-Mons'), ('Home', 'Global apps'),
+              [('End', 'MiOS-Mons'), ('Home', 'Global apps'),
                ('/Catalogue Fixture Native', 'Catalogue Fixture Native'), 'Enter'], 'narrow', width=50, height=20)
         check('narrow menu searches and dispatches through the same target-bound generic launcher',
-              got.endswith('\norg.fixture.Native'), repr(got))
+              (got or {}).get('GlobalLaunch', {}).get('name') == 'org.fixture.Native', repr(got))
         got = selector(CAND, tmp, 'global-local', [('/Catalogue Fixture Native', 'Catalogue Fixture Native'), 'Enter'], 'local')
         check('global app dispatch preserves exact desktop ID and selected native session',
-              got == '/run/user/1000/hypr/mios-fixture/.socket.sock\norg.fixture.Native', repr(got))
+              got == {'GlobalLaunch': {'session': '/run/user/1000/hypr/mios-fixture/.socket.sock', 'name': 'org.fixture.Native'}}, repr(got))
         got = selector(CAND, tmp, 'global-flatpak', [('/Catalogue Fixture Flatpak', 'Catalogue Fixture Flatpak'), 'Enter'], 'local')
         check('Flatpak export is available through the same generic dispatcher',
-              got.endswith('\norg.fixture.Flatpak'), repr(got))
+              (got or {}).get('GlobalLaunch', {}).get('name') == 'org.fixture.Flatpak', repr(got))
         got = selector(CAND, tmp, 'global-mons', [('/MiOS-Mons', 'MiOS-Mons'), 'Enter'], 'local')
         check('ordinary registered MiOS-Mons entry opens through the existing TUI launcher',
-              got == '--app fixture-registry-app --console 0', repr(got))
+              got == {'App': {'id': 'fixture-registry-app'}}, repr(got))
         got = selector(CAND, tmp, 'global-remote',
               [('/fixture-windows', 'probe required'), ('Enter', 'not installed locally; resolve remotely'),
                ('/Remote App Fixture', 'Launch by name: Remote App Fixture'), 'Enter'], 'remote')
         check('registered Windows system uses the witnessed execution target and requested application name',
-              got == 'fixture-windows-session\nRemote App Fixture', repr(got))
+              got == {'GlobalLaunch': {'session': 'fixture-windows-session', 'name': 'Remote App Fixture'}}, repr(got))
         got = selector(CAND, tmp, 'global-remote-local-missing',
               [('/fixture-windows', 'probe required'), ('Enter', 'not installed locally; resolve remotely'),
                ('/Catalogue Fixture Missing', 'resolve remotely'), 'Enter'], 'remote')
         check('local TryExec absence does not block resolving an app on the selected remote system',
-              got == 'fixture-windows-session\nCatalogue Fixture Missing', repr(got))
+              got == {'GlobalLaunch': {'session': 'fixture-windows-session', 'name': 'Catalogue Fixture Missing'}}, repr(got))
         got = selector(CAND, tmp, 'global-unavailable',
               [('/fixture-windows', 'probe required'), ('Enter', 'Session unavailable'),
                'Escape', ('/Catalogue Fixture Native', 'Catalogue Fixture Native'), 'Enter'], 'negative')
-        check('failed explicit remote target never falls back to the local desktop', got == '', repr(got))
+        check('failed explicit remote target never falls back to a local app (Escape may select the MiOS-Tmux shell)', got in (None, 'Shell'), repr(got))
         got = selector(CAND, tmp, 'global-headless',
               [('/Catalogue Fixture Native', 'Catalogue Fixture Native'), 'Enter'], 'headless')
-        check('headless app row cannot invent a graphical launch target', got == '', repr(got))
+        check('headless app row cannot invent a graphical launch target', got is None, repr(got))
     native_tui_client_cases()
     print(f'{sum(res)}/{len(res)} passed')
     return 0 if all(res) else 1

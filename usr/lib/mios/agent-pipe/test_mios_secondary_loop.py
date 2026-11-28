@@ -260,3 +260,58 @@ def _test_literal_tool_examples_do_not_execute():
     print("actual tool loop preserves inline examples without executing them; bare request still rescues once: OK")
 
 _test_literal_tool_examples_do_not_execute()
+
+
+def _test_cpu_final_iter_drops_tools_after_success():
+    from mios_pipe.routing import secondary_loop as actual
+    from mios_pipe.routing import lanes_resolver as lanes_mod
+    from unittest import mock
+    seen_payloads = []
+    class CaptureClient:
+        def __init__(self, scripted):
+            self._q = list(scripted)
+        async def post(self, url, content=None, headers=None, timeout=None):
+            seen_payloads.append(json.loads(content))
+            msg = self._q.pop(0)
+            return _Resp({"choices": [{"message": msg,
+                "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}]})
+    _wire(exec_result=([{"role": "tool", "tool_call_id": "c1", "content": '{"active": true}'}], True))
+    client = CaptureClient([
+        _msg(tool_calls=[{"id": "c1", "function": {"name": "service_status", "arguments": '{"service":"x"}'}}]),
+        _msg(content="Service x is active."),
+    ])
+    terminal = {}
+    with mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu" in str(ep)):
+        asyncio.run(actual._v1_secondary_tool_loop(
+            client, "http://cpu-lane.test/v1", "m", {},
+            [{"role": "user", "content": "check x"}],
+            [{"function": {"name": "service_status"}}], None, lambda s: None,
+            terminal_response=terminal))
+    assert len(seen_payloads) == 2, seen_payloads
+    assert len(seen_payloads[0]["tools"]) == 1, seen_payloads[0]
+    assert "tools" not in seen_payloads[1], seen_payloads[1]
+    assert seen_payloads[1].get("max_tokens") == 150, seen_payloads[1]
+    assert seen_payloads[1].get("chat_template_kwargs") == {"enable_thinking": False}, seen_payloads[1]
+    assert all("tool_calls" not in m and m.get("role") != "tool" for m in seen_payloads[1]["messages"]), seen_payloads[1]
+    assert "VERIFIED TOOL OUTPUT:" in seen_payloads[1]["messages"][-1]["content"], seen_payloads[1]
+    assert terminal.get("content") == "Service x is active.", terminal
+    tearDownModule()
+
+    # Empty tools from start (e.g. _cpu_grounded_lse) preserves caller max_tokens=300
+    seen_lse = []
+    class CaptureLse:
+        async def post(self, url, content=None, headers=None, timeout=None):
+            seen_lse.append(json.loads(content))
+            return _Resp({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    _wire(exec_result=([], False))
+    term_lse = {}
+    with mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu" in str(ep)):
+        asyncio.run(actual._v1_secondary_tool_loop(
+            CaptureLse(), "http://cpu-lane.test/v1", "m", {},
+            [{"role": "user", "content": "status"}],
+            [], None, lambda s: None, terminal_response=term_lse, max_tokens=300))
+    assert seen_lse and seen_lse[0].get("max_tokens") == 300, seen_lse
+    tearDownModule()
+    print("CPU lane drops tools on final synthesis iteration after successful tool call: OK")
+
+_test_cpu_final_iter_drops_tools_after_success()

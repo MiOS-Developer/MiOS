@@ -6,6 +6,12 @@ set -euo pipefail
 
 _log() { logger -t mios-wsl-early "$*" 2>/dev/null || true; echo "[wsl-early] $*" >&2; }
 
+_mark_wsl() {
+    local marker="${1:-/run/mios-is-wsl}"
+    # Never touch an existing target through a symlink; do not truncate a marker.
+    [[ -f "$marker" && ! -L "$marker" ]] || (umask 022; set -o noclobber; : > "$marker")
+}
+
 if [[ ! -f /proc/sys/fs/binfmt_misc/WSLInterop && ! -d /run/WSL ]]; then
     case "$(systemd-detect-virt 2>/dev/null || echo unknown)" in
         wsl) ;;
@@ -33,6 +39,12 @@ if [[ ! -e /dev/fuse ]]; then
     else
         _log "WARN: /dev/fuse mknod failed (fuse-overlayfs may not work)"
     fi
+fi
+
+if _mark_wsl; then
+    _log "/run/mios-is-wsl OK"
+else
+    _log "WARN: refused WSL runtime marker"
 fi
 
 _log "WSL2 early fixups complete"

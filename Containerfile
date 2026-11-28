@@ -98,9 +98,11 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf,sharing=locked \
+    --mount=type=cache,target=/var/tmp/mios-bakescratch \
     --mount=type=secret,id=mios_user_password_hash,required=false \
     --mount=type=secret,id=mios_github_token,required=false \
-    set -ex; \
+    --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \
+    set +x; set -e; \
     if [ -f /run/secrets/mios_user_password_hash ]; then \
         MIOS_USER_PASSWORD_HASH="$(cat /run/secrets/mios_user_password_hash)"; \
         export MIOS_USER_PASSWORD_HASH; \
@@ -138,7 +140,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     fi; \
     _res="$(command -v mios-resolver || echo /usr/libexec/mios/mios-resolver)"; \
     eval "$("$_res" --root /tmp/build --emit=shell \
-        | grep -E '^export MIOS_(USER|HOSTNAME|AI_MODEL|AI_EMBED_MODEL)=' | sed 's/^export /_ssot_/')"; \
+        | grep -E '^export MIOS_(IDENTITY_USERNAME|IDENTITY_HOSTNAME|AI_MODEL|AI_EMBED_MODEL)=' | sed 's/^export /_ssot_/')"; \
     for _v in MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME MIOS_AI_MODEL MIOS_AI_EMBED_MODEL; do \
         _s="_ssot_${_v}"; \
         [ -n "${!_v:-}" ] || { [ -n "${!_s:-}" ] || { echo "[build] ERROR: ${_v} is not resolved by the SSOT" >&2; exit 1; }; printf -v "$_v" '%s' "${!_s}"; }; \
@@ -153,6 +155,8 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build /tmp/build/automation/build.sh; \
+    /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
+    /usr/bin/miosd harden --refresh-trust; \
     git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
     if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \
         automation/ usr/ etc/ config/artifacts/ tools/ tests/test-hypr3d-crt.py src/ VERSION .dotfiles/ \

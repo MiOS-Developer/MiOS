@@ -214,7 +214,7 @@ impl PanelPolicy {
         let vt_bg = style_color("theme.tmux.console.bg")?;
         let text = format!(" {label} ");
         let topbar = format!(
-            "#{{?#{{E:@mios-console-client}},#[bg={vt_color},fg={vt_bg},bold],#[bg={color},fg={bg},bold]}}#{{p|#{{e|-:#{{pane_width}},2}}|;l:{text}}}"
+            "#{{?#{{E:@mios-console-client}},#[bg={vt_color}]#[fg={vt_bg}]#[bold],#[bg={color}]#[fg={bg}]#[bold]}}#{{p|#{{e|-:#{{pane_width}},2}}|;l:{text}}}"
         );
         Ok(Some(Self {
             argv,
@@ -265,7 +265,7 @@ impl PanelPolicy {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StartConfig {
     root: PathBuf,
     binary: PathBuf,
@@ -570,7 +570,7 @@ impl StartConfig {
         })
     }
 
-    fn partition_login(&mut self, identity: LoginIdentity) -> Result<(), String> {
+    fn login_paths(&self, identity: &LoginIdentity) -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let digest = identity.digest()?;
         let root = self
             .socket
@@ -590,14 +590,12 @@ impl StartConfig {
                     .file_name()
                     .ok_or("socket basename is missing")?,
             );
-        // SAFETY: sockaddr_un is plain zeroed storage; its field size is the
-        // target ABI's actual pathname capacity rather than a policy tunable.
+        // SAFETY: sockaddr_un is plain zeroed storage used only for its pathname capacity.
         let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         if socket.as_os_str().as_bytes().len() >= address.sun_path.len() {
             return Err("authenticated desktop socket exceeds the Unix address capacity".into());
         }
-        private_dir(&namespace)?;
-        self.runtime = namespace
+        let runtime = namespace
             .join(
                 self.runtime
                     .parent()
@@ -609,7 +607,14 @@ impl StartConfig {
                     .file_name()
                     .ok_or("runtime basename is missing")?,
             );
+        Ok((namespace, socket, runtime))
+    }
+
+    fn partition_login(&mut self, identity: LoginIdentity) -> Result<(), String> {
+        let (namespace, socket, runtime) = self.login_paths(&identity)?;
+        private_dir(&namespace)?;
         self.socket = socket;
+        self.runtime = runtime;
         self.login = Some(identity);
         Ok(())
     }
@@ -803,6 +808,166 @@ fn process_start(pid: u32) -> Result<u64, String> {
         .ok_or("process start time is missing")?
         .parse()
         .map_err(|_| "invalid process start time".into())
+}
+
+fn login_session_alive(login: &LoginIdentity) -> bool {
+    login_session_alive_in(login, Path::new("/proc"), Path::new("/run/systemd/sessions"))
+}
+
+fn login_session_alive_in(
+    login: &LoginIdentity,
+    proc_root: &Path,
+    systemd_sessions_dir: &Path,
+) -> bool {
+    let Ok(stat) = fs::read_to_string(proc_root.join(login.leader.to_string()).join("stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let Some(state) = rest.split_whitespace().next() else {
+        return false;
+    };
+    if matches!(state, "Z" | "X" | "x") {
+        return false;
+    }
+    let Some(start) = rest
+        .split_whitespace()
+        .nth(19)
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    if start != login.leader_start {
+        return false;
+    }
+    if systemd_sessions_dir.is_dir() {
+        if login.session_id.is_empty()
+            || login.session_id.contains('/')
+            || login.session_id == "."
+            || login.session_id == ".."
+            || login.session_id.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let Ok(session) = fs::read_to_string(systemd_sessions_dir.join(&login.session_id)) else {
+            return false;
+        };
+        let state = session
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("STATE="))
+            .map(str::trim);
+        return matches!(state, Some("active" | "online" | "opening"));
+    }
+    true
+}
+
+fn attached_clients(cfg: &StartConfig) -> Result<usize, String> {
+    let output = cfg.tmux(&["list-clients", "-F", "#{client_name}"])?;
+    Ok(output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count())
+}
+
+fn is_login_namespace_dir(path: &Path, uid: u32) -> bool {
+    let prefix = format!("mios-view-{uid}-");
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(suffix) = name.strip_prefix(&prefix) else {
+        return false;
+    };
+    if suffix.len() != 32
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return false;
+    }
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.is_dir() && metadata.uid() == uid && metadata.mode() & 0o077 == 0
+}
+
+fn wait_for_process_exit(pid: u32, start: u64, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if process_start(pid).ok() != Some(start) {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(20)));
+    }
+}
+
+fn reap_login_namespace(cfg: &StartConfig, namespace: &Path, server: Option<(u32, u64)>) {
+    // SAFETY: getuid is a plain identity syscall.
+    let uid = unsafe { libc::getuid() };
+    if !is_login_namespace_dir(namespace, uid)
+        || !cfg.socket.starts_with(namespace)
+        || !cfg.runtime.starts_with(namespace)
+    {
+        return;
+    }
+    let _lock = if cfg.runtime.is_dir() {
+        let Ok(lock) = reservation_lock(
+            &cfg.runtime.join("reservation.lock"),
+            Duration::from_millis(50),
+        ) else {
+            return;
+        };
+        Some(lock)
+    } else {
+        let Ok(meta) = fs::symlink_metadata(namespace) else {
+            return;
+        };
+        let Ok(modified) = meta.modified() else {
+            return;
+        };
+        if modified.elapsed().unwrap_or(Duration::ZERO) < Duration::from_secs(5) {
+            return;
+        }
+        None
+    };
+    let _ = cfg.tmux(&["kill-server"]);
+    if let Some((pid, start)) = server.filter(|(pid, _)| *pid > 1) {
+        if !wait_for_process_exit(pid, start, Duration::from_millis(200)) {
+            // SAFETY: pid > 1 and start time matched the recorded tmux server.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+            if !wait_for_process_exit(pid, start, Duration::from_millis(200)) {
+                // SAFETY: pid > 1 and start time still matches after SIGTERM timeout.
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
+                let _ = wait_for_process_exit(pid, start, Duration::from_millis(100));
+            }
+        }
+    }
+    drop(_lock);
+    let _ = fs::remove_dir_all(namespace);
+}
+
+fn maybe_reap_after_detach(cfg: &StartConfig, server: Option<(u32, u64)>, attach_ok: bool) {
+    let Some(login) = cfg.login.as_ref() else {
+        return;
+    };
+    let Ok((namespace, _, _)) = cfg.login_paths(login) else {
+        return;
+    };
+    // SAFETY: isatty inspects fd 0 without touching memory.
+    let stdin_is_tty = unsafe { libc::isatty(0) } == 1;
+    if (!attach_ok || !login_session_alive(login) || !stdin_is_tty)
+        && attached_clients(cfg) == Ok(0)
+    {
+        reap_login_namespace(cfg, &namespace, server);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1687,6 +1852,13 @@ fn ensure_panel(cfg: &StartConfig, receipt: &mut Receipt, fresh: bool) -> Result
 }
 
 fn scoped_options(cfg: &StartConfig, receipt: &mut Receipt, fresh: bool) -> Result<(), String> {
+    project_scoped_options(cfg, receipt)?;
+    ensure_panel(cfg, receipt, fresh)?;
+    ensure_sidebar(cfg, receipt, fresh)
+}
+
+/// Refresh theme and shell defaults without creating or replacing applications.
+fn project_scoped_options(cfg: &StartConfig, receipt: &Receipt) -> Result<(), String> {
     let theme = cfg.runtime.join("mios.omp.json");
     if !theme.is_file() {
         return Err("the generated SSOT shell theme is missing".into());
@@ -1823,8 +1995,267 @@ fn scoped_options(cfg: &StartConfig, receipt: &mut Receipt, fresh: bool) -> Resu
             "off",
         ])?;
     }
-    ensure_panel(cfg, receipt, fresh)?;
-    ensure_sidebar(cfg, receipt, fresh)
+    Ok(())
+}
+
+/// Read existing native desktop reservations without creating a view or changing its clients.
+/// Socket inode, server/canvas process identity and the native ownership marker are witnessed
+/// before an exact attach target is offered to the global session selector.
+fn discovered_desktops(root: &Path, doc: &Value, timeout: Duration) -> Vec<(StartConfig, Receipt)> {
+    discovered_desktops_in(
+        root,
+        doc,
+        timeout,
+        Path::new("/proc"),
+        Path::new("/run/systemd/sessions"),
+    )
+}
+
+fn discovered_desktops_in(
+    root: &Path,
+    doc: &Value,
+    timeout: Duration,
+    proc_root: &Path,
+    systemd_sessions_dir: &Path,
+) -> Vec<(StartConfig, Receipt)> {
+    let Ok(base) = StartConfig::read(root, doc) else {
+        return Vec::new();
+    };
+    let Some(socket_root) = base.socket.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    let Some(sock_parent_name) = base.socket.parent().and_then(Path::file_name) else {
+        return Vec::new();
+    };
+    let Some(sock_name) = base.socket.file_name() else {
+        return Vec::new();
+    };
+    let Some(rt_parent_name) = base.runtime.parent().and_then(Path::file_name) else {
+        return Vec::new();
+    };
+    let Some(rt_name) = base.runtime.file_name() else {
+        return Vec::new();
+    };
+    let uid = unsafe { libc::getuid() };
+    let deadline = Instant::now() + timeout;
+    let mut candidates = vec![(None, base.runtime.join("reservation.json"))];
+    if let Ok(entries) = fs::read_dir(socket_root) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if !is_login_namespace_dir(&entry_path, uid) {
+                continue;
+            }
+            let path = entry_path
+                .join(rt_parent_name)
+                .join(rt_name)
+                .join("reservation.json");
+            candidates.push((Some(entry_path), path));
+        }
+    }
+    candidates.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut views = Vec::new();
+    for (namespace, path) in candidates {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let mut fallback_cfg = base.clone();
+        if let Some(ns) = &namespace {
+            fallback_cfg.socket = ns.join(sock_parent_name).join(sock_name);
+            fallback_cfg.runtime = ns.join(rt_parent_name).join(rt_name);
+            fallback_cfg.command_timeout = fallback_cfg.command_timeout.min(remaining);
+        }
+        let reap_if_unattached = |cfg: &StartConfig, ns: &Path, server: Option<(u32, u64)>| {
+            if !matches!(attached_clients(cfg), Ok(n) if n > 0) {
+                reap_login_namespace(cfg, ns, server);
+            }
+        };
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        else {
+            if let Some(ns) = &namespace {
+                reap_if_unattached(&fallback_cfg, ns, None);
+            }
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
+            if let Some(ns) = &namespace {
+                reap_if_unattached(&fallback_cfg, ns, None);
+            }
+            continue;
+        };
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o077 != 0
+            || metadata.len() > 65536
+        {
+            if let Some(ns) = &namespace {
+                reap_if_unattached(&fallback_cfg, ns, None);
+            }
+            continue;
+        }
+        let Ok(receipt) = serde_json::from_reader::<_, Receipt>(file) else {
+            if let Some(ns) = &namespace {
+                reap_if_unattached(&fallback_cfg, ns, None);
+            }
+            continue;
+        };
+        let mut cfg = base.clone();
+        match (&namespace, &receipt.login) {
+            (Some(namespace), Some(login)) if login.uid == uid => {
+                let Ok((expected, socket, runtime)) = cfg.login_paths(login) else {
+                    reap_if_unattached(
+                        &fallback_cfg,
+                        namespace,
+                        Some((receipt.server_pid, receipt.server_start)),
+                    );
+                    continue;
+                };
+                if *namespace != expected || path != runtime.join("reservation.json") {
+                    reap_if_unattached(
+                        &fallback_cfg,
+                        namespace,
+                        Some((receipt.server_pid, receipt.server_start)),
+                    );
+                    continue;
+                }
+                cfg.socket = socket;
+                cfg.runtime = runtime;
+                cfg.login = Some(login.clone());
+            }
+            (None, None) => {}
+            _ => {
+                if let Some(ns) = &namespace {
+                    reap_if_unattached(
+                        &fallback_cfg,
+                        ns,
+                        Some((receipt.server_pid, receipt.server_start)),
+                    );
+                }
+                continue;
+            }
+        }
+        cfg.command_timeout = cfg
+            .command_timeout
+            .min(deadline.saturating_duration_since(Instant::now()));
+        if cfg.command_timeout.is_zero() {
+            break;
+        }
+        if verify(&cfg, &receipt).is_err() {
+            if let Some(ns) = &namespace {
+                reap_if_unattached(&cfg, ns, Some((receipt.server_pid, receipt.server_start)));
+            }
+            continue;
+        }
+        if let (Some(ns), Some(login)) = (&namespace, receipt.login.as_ref()) {
+            if !login_session_alive_in(login, proc_root, systemd_sessions_dir)
+                && attached_clients(&cfg).unwrap_or(1) == 0
+            {
+                reap_login_namespace(&cfg, ns, Some((receipt.server_pid, receipt.server_start)));
+                continue;
+            }
+        }
+        views.push((cfg, receipt));
+    }
+    views
+}
+
+pub(crate) fn discover_sessions(
+    root: &Path,
+    doc: &Value,
+    timeout: Duration,
+) -> Vec<crate::sessions::Session> {
+    let mut sessions = Vec::new();
+    for (cfg, receipt) in discovered_desktops(root, doc, timeout) {
+        let Ok(output) = cfg.tmux(&[
+            "list-sessions",
+            "-F",
+            "#{session_id}\t#{session_name}\t#{session_windows}\t#{session_attached}",
+        ]) else {
+            continue;
+        };
+        for line in output.lines() {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields.len() != 4 || fields[0] != receipt.session {
+                continue;
+            }
+            let (Ok(windows), Ok(attached)) = (fields[2].parse::<u32>(), fields[3].parse::<u32>())
+            else {
+                continue;
+            };
+            let label = receipt
+                .login
+                .as_ref()
+                .map(|login| {
+                    login
+                        .session_id
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(64)
+                        .collect::<String>()
+                })
+                .filter(|s| !s.is_empty());
+            let view_id = receipt
+                .login
+                .as_ref()
+                .and_then(|login| login.digest().ok())
+                .map(|digest| digest[..8].to_owned())
+                .unwrap_or_else(|| "shared".into());
+            sessions.push(crate::sessions::Session {
+                name: label
+                    .map(|label| format!("{} · login {label} · view {view_id}", fields[1]))
+                    .unwrap_or_else(|| format!("{} · view {view_id}", fields[1])),
+                windows,
+                attached: attached > 0,
+                socket: Some(cfg.socket.to_string_lossy().into_owned()),
+                target: Some(receipt.session.clone()),
+                unavailable: None,
+            });
+        }
+    }
+    sessions
+}
+
+/// Reattach an explicitly selected owned view and refresh its canonical SSOT projection.
+pub(crate) fn attach_existing(root: &Path, socket: &Path, session: &str) -> Result<(), String> {
+    let doc =
+        mios_resolver::resolve_merged(Some(root), false).map_err(|error| error.to_string())?;
+    let (cfg, receipt) = discovered_desktops(root, &doc, Duration::from_secs(2))
+        .into_iter()
+        .find(|(cfg, receipt)| cfg.socket == socket && receipt.session == session)
+        .ok_or("selected desktop is no longer an owned live session")?;
+    let conf = project_theme(&cfg)?;
+    cfg.tmux(&[
+        "source-file",
+        conf.to_str().ok_or("desktop theme path is not UTF-8")?,
+    ])?;
+    cfg.tmux(&[
+        "set-environment",
+        "-g",
+        "MIOS_OMP_THEME",
+        cfg.runtime
+            .join("mios.omp.json")
+            .to_str()
+            .ok_or("desktop prompt path is not UTF-8")?,
+    ])?;
+    project_scoped_options(&cfg, &receipt)?;
+    let status = cfg
+        .command()
+        .args(["attach-session", "-t", &receipt.session])
+        .status()
+        .map_err(|error| error.to_string())?;
+    maybe_reap_after_detach(
+        &cfg,
+        Some((receipt.server_pid, receipt.server_start)),
+        status.success(),
+    );
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("desktop client exited with {status}"))
+    }
 }
 
 fn publish(path: &Path, receipt: &Receipt) -> Result<(), String> {
@@ -2058,6 +2489,15 @@ pub fn login(root: &Path) -> Result<(), String> {
             .exec();
         return Err(format!("remote login entry: {error}"));
     }
+    if trusted
+        .get("terminal")
+        .and_then(|value| value.get("sessions"))
+        .and_then(|value| value.get("selector"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return crate::sessions::run(root, false, false, None);
+    }
     open(root, false)
 }
 
@@ -2136,6 +2576,10 @@ pub fn open_with_login_fd(
     if let Some(handoff) = &handoff {
         handoff.detached(&cfg, &reservation.session);
     }
+    let server = process_start(reservation.server_pid)
+        .ok()
+        .map(|start| (reservation.server_pid, start));
+    maybe_reap_after_detach(&cfg, server, status.success());
     if status.success() {
         Ok(())
     } else {
@@ -3149,5 +3593,285 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
         let error = reservation_lock(&path, Duration::from_millis(5)).unwrap_err();
         assert!(error.contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    fn write_fake_proc_stat(proc_root: &Path, pid: u32, state: char, start: u64) {
+        let dir = proc_root.join(pid.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let mut fields = vec!["0".to_string(); 22];
+        fields[0] = pid.to_string();
+        fields[1] = "(sshd)".to_string();
+        fields[2] = state.to_string();
+        fields[21] = start.to_string();
+        fs::write(dir.join("stat"), format!("{}\n", fields.join(" "))).unwrap();
+    }
+
+    fn sample_login(uid: u32, session_id: &str, leader: u32, leader_start: u64) -> LoginIdentity {
+        LoginIdentity {
+            version: 1,
+            namespace_only: false,
+            uid,
+            session_id: session_id.into(),
+            scope: format!("session-{session_id}.scope"),
+            leader,
+            leader_start,
+            process_pid: leader,
+            process_start: leader_start,
+            tty_dev: 10,
+            tty_ino: 20,
+            tty_rdev: 30,
+            service: Some("sshd".into()),
+            remote: true,
+        }
+    }
+
+    #[test]
+    fn login_session_alive_rejects_dead_or_reused_leader_and_closing_logind_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc_root = dir.path().join("proc");
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        let uid = unsafe { libc::getuid() };
+        let login = sample_login(uid, "411", 4242, 99999);
+
+        assert!(!login_session_alive_in(&login, &proc_root, &sessions_dir));
+
+        write_fake_proc_stat(&proc_root, 4242, 'S', 99999);
+        for state in ["active", "online", "opening"] {
+            fs::write(sessions_dir.join("411"), format!("STATE={state}\n")).unwrap();
+            assert!(
+                login_session_alive_in(&login, &proc_root, &sessions_dir),
+                "expected state={state} to be alive"
+            );
+        }
+
+        fs::write(sessions_dir.join("411"), "STATE=closing\n").unwrap();
+        assert!(!login_session_alive_in(&login, &proc_root, &sessions_dir));
+
+        fs::remove_file(sessions_dir.join("411")).unwrap();
+        assert!(!login_session_alive_in(&login, &proc_root, &sessions_dir));
+
+        let absent_sessions = dir.path().join("no-systemd");
+        assert!(login_session_alive_in(&login, &proc_root, &absent_sessions));
+
+        write_fake_proc_stat(&proc_root, 4242, 'Z', 99999);
+        assert!(!login_session_alive_in(&login, &proc_root, &absent_sessions));
+        write_fake_proc_stat(&proc_root, 4242, 'S', 11111);
+        assert!(!login_session_alive_in(&login, &proc_root, &absent_sessions));
+    }
+
+    #[test]
+    fn reap_login_namespace_refuses_non_login_base_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_runtime = dir.path().join("tmux-1000/mios-desktop-runtime");
+        private_dir(&dir.path().join("tmux-1000")).unwrap();
+        private_dir(&base_runtime).unwrap();
+        let marker = base_runtime.join("reservation.json");
+        fs::write(&marker, "{}").unwrap();
+        let cfg = StartConfig {
+            root: "/".into(),
+            binary: "/usr/bin/true".into(),
+            socket: dir.path().join("tmux-1000/mios-desktop"),
+            runtime: base_runtime.clone(),
+            session_name: "MiOS-Desktop".into(),
+            window_name: "MiOS Desktop".into(),
+            columns: 80,
+            rows: 24,
+            dock: false,
+            dock_rows: 1,
+            titles: false,
+            refresh: 1,
+            command_timeout: Duration::from_secs(1),
+            default_shell: "/bin/sh".into(),
+            default_command: "/bin/sh".into(),
+            console_bridge: false,
+            panel: None,
+            login: None,
+            sidebar: None,
+        };
+        reap_login_namespace(&cfg, &base_runtime, None);
+        assert!(marker.exists(), "base runtime must never be reaped");
+    }
+
+    #[test]
+    fn discovered_desktops_reaps_stale_login_views_with_zero_clients_and_preserves_attached_or_live_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let sock_root = dir.path().join("sockroot");
+        let proc_root = dir.path().join("proc");
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(root.join("usr/share/mios")).unwrap();
+        fs::create_dir_all(&sock_root).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        let uid = unsafe { libc::getuid() };
+        let fake_tmux = dir.path().join("fake-tmux.sh");
+        fs::write(
+            &fake_tmux,
+            r#"#!/bin/sh
+set -eu
+sock=""
+if [ "${1:-}" = "-S" ]; then
+    sock="$2"
+    shift 2
+fi
+state_dir="$(dirname "$sock")"
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+    show-options)
+        cat "$state_dir/origin"
+        ;;
+    display-message)
+        cat "$state_dir/display"
+        ;;
+    list-commands)
+        printf 'float-pane [options]
+'
+        ;;
+    list-clients)
+        if [ -f "$state_dir/clients" ]; then
+            cat "$state_dir/clients"
+        fi
+        ;;
+    kill-server)
+        if [ -f "$state_dir/server.pid" ]; then
+            pid="$(cat "$state_dir/server.pid")"
+            kill "$pid" 2>/dev/null || true
+        fi
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut doc = vendor();
+        let sock_root_str = sock_root.to_str().unwrap().to_string();
+        doc["terminal"]["socket_root"] = Value::String(sock_root_str);
+        let desktop = doc["keybindings"]["tmux"]["desktop"]
+            .as_table_mut()
+            .unwrap();
+        desktop.insert("binary".into(), Value::String(fake_tmux.to_str().unwrap().into()));
+        desktop.insert("socket_name".into(), Value::String("mios-desktop-test".into()));
+        desktop.insert("session_name".into(), Value::String("MiOS-Desktop".into()));
+        desktop.insert("dock".into(), Value::Boolean(false));
+        desktop.insert("pane_titles".into(), Value::Boolean(true));
+        desktop.insert("dock_rows".into(), Value::Integer(2));
+        desktop.insert("dock_refresh_seconds".into(), Value::Integer(1));
+        desktop.insert("command_timeout_ms".into(), Value::Integer(2000));
+
+        let base = StartConfig::read(&root, &doc).unwrap();
+        let make_view = |cfg: &StartConfig, login: Option<LoginIdentity>, clients: &str| {
+            let ns_dir = cfg.socket.parent().unwrap();
+            private_dir(ns_dir).unwrap();
+            private_dir(cfg.runtime.parent().unwrap()).unwrap();
+            private_dir(&cfg.runtime).unwrap();
+            let _listener = std::os::unix::net::UnixListener::bind(&cfg.socket).unwrap();
+            let server = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+            let canvas = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+            let server_pid = server.id();
+            let canvas_pid = canvas.id();
+            let server_start = process_start(server_pid).unwrap();
+            let canvas_start = process_start(canvas_pid).unwrap();
+            let origin = "origin-test".to_string();
+            fs::write(ns_dir.join("origin"), format!("{origin}\n")).unwrap();
+            fs::write(
+                ns_dir.join("display"),
+                format!("{server_pid}|$1|@1|%1|{canvas_pid}|1\n"),
+            )
+            .unwrap();
+            fs::write(ns_dir.join("clients"), clients).unwrap();
+            fs::write(ns_dir.join("server.pid"), server_pid.to_string()).unwrap();
+            let receipt = Receipt {
+                root: cfg.root.clone(),
+                binary: cfg.binary.clone(),
+                socket: cfg.socket.clone(),
+                socket_device: socket_metadata(&cfg.socket).unwrap().dev(),
+                socket_inode: socket_metadata(&cfg.socket).unwrap().ino(),
+                session: "$1".into(),
+                window: "@1".into(),
+                canvas: "%1".into(),
+                server_pid,
+                server_start,
+                canvas_pid,
+                canvas_start,
+                origin,
+                login,
+                panel: None,
+                chat: None,
+                metrics: None,
+            };
+            publish(&cfg.runtime.join("reservation.json"), &receipt).unwrap();
+            (server, canvas)
+        };
+
+        let corrupt_login = sample_login(uid, "319", 99001, 1);
+        let (corrupt_ns, _, corrupt_rt) = base.login_paths(&corrupt_login).unwrap();
+        private_dir(&corrupt_ns).unwrap();
+        private_dir(corrupt_rt.parent().unwrap()).unwrap();
+        private_dir(&corrupt_rt).unwrap();
+        let corrupt_res = corrupt_rt.join("reservation.json");
+        fs::write(&corrupt_res, "{not-json").unwrap();
+        fs::set_permissions(&corrupt_res, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let dead_login = sample_login(uid, "411", 41100, 100);
+        write_fake_proc_stat(&proc_root, 41100, 'S', 100);
+        fs::write(sessions_dir.join("411"), "STATE=closing\n").unwrap();
+        let mut dead_cfg = base.clone();
+        dead_cfg.partition_login(dead_login.clone()).unwrap();
+        let (dead_ns, _, _) = base.login_paths(&dead_login).unwrap();
+        let (mut dead_srv, mut dead_cvs) = make_view(&dead_cfg, Some(dead_login), "");
+
+        let live_login = sample_login(uid, "500", 50000, 200);
+        write_fake_proc_stat(&proc_root, 50000, 'S', 200);
+        fs::write(sessions_dir.join("500"), "STATE=active\n").unwrap();
+        let mut live_cfg = base.clone();
+        live_cfg.partition_login(live_login.clone()).unwrap();
+        let (live_ns, _, _) = base.login_paths(&live_login).unwrap();
+        let (mut live_srv, mut live_cvs) = make_view(&live_cfg, Some(live_login), "");
+
+        let attached_login = sample_login(uid, "600", 60000, 300);
+        write_fake_proc_stat(&proc_root, 60000, 'Z', 300);
+        fs::write(sessions_dir.join("600"), "STATE=closing\n").unwrap();
+        let mut attached_cfg = base.clone();
+        attached_cfg.partition_login(attached_login.clone()).unwrap();
+        let (attached_ns, _, _) = base.login_paths(&attached_login).unwrap();
+        let (mut att_srv, mut att_cvs) = make_view(&attached_cfg, Some(attached_login), "/dev/pts/9\n");
+
+        let base_sock_parent = base.socket.parent().unwrap();
+        private_dir(base_sock_parent).unwrap();
+        let (mut base_srv, mut base_cvs) = make_view(&base, None, "");
+
+        let found = discovered_desktops_in(
+            &root,
+            &doc,
+            Duration::from_secs(5),
+            &proc_root,
+            &sessions_dir,
+        );
+
+        let found_sockets: Vec<PathBuf> = found.iter().map(|(c, _)| c.socket.clone()).collect();
+        assert!(found_sockets.contains(&base.socket), "shared desktop missing");
+        assert!(found_sockets.contains(&live_cfg.socket), "live login desktop missing");
+        assert!(found_sockets.contains(&attached_cfg.socket), "attached desktop missing");
+        assert!(!found_sockets.contains(&dead_cfg.socket), "dead 0-client login view should not be returned");
+        assert!(!corrupt_ns.exists(), "corrupt mios-view namespace should be reaped");
+        assert!(!dead_ns.exists(), "dead 0-client mios-view namespace should be reaped");
+        assert!(live_ns.exists(), "live mios-view namespace should remain");
+        assert!(attached_ns.exists(), "attached mios-view namespace should remain");
+        assert!(base.runtime.exists(), "shared base runtime should remain");
+
+        let _ = dead_srv.wait();
+        for child in [&mut dead_cvs, &mut live_srv, &mut live_cvs, &mut att_srv, &mut att_cvs, &mut base_srv, &mut base_cvs] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }

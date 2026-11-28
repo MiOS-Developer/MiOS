@@ -1529,7 +1529,7 @@ mod tests {
         doc["ports"]["categories"]["node"]["base"] = toml::Value::Integer(18640);
         mios_resolver::ports::derive_ports(&mut doc);
         let exports = mios_resolver::emit::build_exports_map(&doc, 0);
-        for name in ["mios-cpu-node", "mios-node"] {
+        for name in ["mios-cpu-node", "mios-node-container"] {
             let rendered = render_nested_quadlet(
                 name,
                 &doc["containers"][name],
@@ -1556,7 +1556,7 @@ mod tests {
                 );
             } else {
                 assert!(
-                    rendered.contains("Environment=MIOS_PORT=18650\n"),
+                    rendered.contains("Environment=MIOS_PORTS_NODE=18650\n"),
                     "{rendered}"
                 );
                 for protocol in ["tcp", "udp"] {

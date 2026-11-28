@@ -47,3 +47,105 @@ fi
 grep -q 'filename not matched' "$TMP/empty.log"
 echo 'PASS correctly hashed archive without fonts is rejected'
 echo 'PASS shared-base ordering and Python signing-input export checks executed'
+
+# Exercise actual Sunshine SSOT input validation without starting Podman.
+log() { printf '%s\n' "$*"; }
+source <(sed -n '/^_sunshine_inputs() {/,/^}/p' "$ROOT/usr/libexec/mios/57-mios-sys-build.sh")
+cat > "$TMP/toml-get" <<'SH'
+#!/usr/bin/env bash
+case "$2" in
+  base) echo 'registry.example.invalid/sunshine:fixture' ;;
+  image) echo 'localhost/mios-sunshine:fixture' ;;
+  runtime_packages) printf '%s\n' "$MIOS_TEST_SUNSHINE_PACKAGES" ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$TMP/toml-get"
+export MIOS_TOML_GET="$TMP/toml-get"
+export MIOS_TEST_SUNSHINE_PACKAGES='pipewire curl libpipewire-0.3-common'
+_sunshine_inputs
+[[ "$_sunshine_image" == localhost/mios-sunshine:fixture ]]
+[[ "$_sunshine_base" == registry.example.invalid/sunshine:fixture ]]
+[[ "$_sunshine_packages" == "$MIOS_TEST_SUNSHINE_PACKAGES" ]]
+for invalid in '' '--allow-unauthenticated' 'curl;touch /tmp/control'; do
+    export MIOS_TEST_SUNSHINE_PACKAGES="$invalid"
+    if _sunshine_inputs > "$TMP/sunshine-invalid.log" 2>&1; then
+        echo 'FAIL unsafe Sunshine package selection accepted' >&2; exit 1
+    fi
+done
+echo 'PASS Sunshine builder takes SSOT inputs and refuses empty/option/injection package arguments'
+
+# Execute the image's actual secret-loading and default-resolution shell
+# fragments with synthetic values; no installed credential source is read.
+python3 - "$ROOT" "$TMP" <<'PY'
+import os, pathlib, shlex, subprocess, sys
+root, tmp = map(pathlib.Path, sys.argv[1:])
+source = (root / "Containerfile").read_text()
+start = source.index("    set +x; set -e;")
+end = source.index("    install -d -m 0755 /tmp/build;", start)
+secret = tmp / "synthetic-secret"
+secret.write_text("synthetic-test-hash-not-a-credential")
+snippet = source[start:end].replace("\\\n", "").replace(
+    "/run/secrets/mios_user_password_hash", str(secret))
+env = {"PATH": "/usr/bin:/bin"}
+for broken in (False, True):
+    body = snippet.replace("set +x; set -e;", "set -ex;") if broken else snippet
+    result = subprocess.run(["bash", "-x", "-c", body + "\ntest -n \"$MIOS_USER_PASSWORD_HASH\""],
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, "synthetic secret was not loaded"
+    exposed = secret.read_text() in result.stderr
+    assert exposed == broken, "secret tracing control did not distinguish the regression"
+print("PASS image secret loading suppresses trace, including inherited xtrace; negative control reproduces exposure")
+
+sys.path.insert(0, str(root / "usr/lib/mios"))
+import mios_toml
+exports = mios_toml.emit_exports({
+    "identity": {"username": "fixture-user", "hostname": "fixture-host"},
+    "ai": {"model": "fixture-model", "embed_model": "fixture-embed"},
+})
+stubdir = tmp / "resolver-bin"
+stubdir.mkdir()
+stub = stubdir / "mios-resolver"
+emitted = "\n".join("export " + key + "=" + shlex.quote(value) for key, value in exports.items())
+stub.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(emitted) + "\n")
+stub.chmod(0o700)
+start = source.index('    _res="$(command -v mios-resolver')
+end = source.index("    export MIOS_IDENTITY_USERNAME", start)
+snippet = source[start:end].replace("\\\n", "")
+probe = '\nprintf "%s\\n" "$MIOS_IDENTITY_USERNAME" "$MIOS_IDENTITY_HOSTNAME" "$MIOS_AI_MODEL" "$MIOS_AI_EMBED_MODEL"\n'
+for explicit in (False, True):
+    env = {"PATH": str(stubdir) + ":/usr/bin:/bin"}
+    if explicit:
+        env.update(MIOS_IDENTITY_USERNAME="selected-user", MIOS_IDENTITY_HOSTNAME="selected-host")
+    result = subprocess.run(["bash", "-eu", "-c", snippet + probe], env=env,
+                            text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    expected = ["selected-user", "selected-host"] if explicit else ["fixture-user", "fixture-host"]
+    assert result.stdout.splitlines()[-4:] == expected + ["fixture-model", "fixture-embed"]
+broken = snippet.replace("IDENTITY_USERNAME|IDENTITY_HOSTNAME|AI_MODEL", "USER|HOSTNAME|AI_MODEL")
+result = subprocess.run(["bash", "-eu", "-c", broken + probe],
+                        env={"PATH": str(stubdir) + ":/usr/bin:/bin"}, capture_output=True)
+assert result.returncode != 0, "legacy identity names unexpectedly satisfied the canonical default contract"
+print("PASS image defaults consume actual canonical resolver exports and preserve explicit identity; old-name control fails")
+PY
+
+# The native node is built locally; a remote/unresolved output must never turn
+# into another deferred registry pull or an option passed to Podman.
+source <(sed -n '/^_node_inputs() {/,/^}/p' "$ROOT/usr/libexec/mios/57-mios-sys-build.sh")
+cat > "$TMP/node-toml-get" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == services.node && "$2" == image ]] || exit 2
+printf '%s\n' "$MIOS_TEST_NODE_IMAGE"
+SH
+chmod +x "$TMP/node-toml-get"
+export MIOS_TOML_GET="$TMP/node-toml-get"
+export MIOS_TEST_NODE_IMAGE=localhost/mios-node:fixture
+_node_inputs
+[[ "$_node_image" == localhost/mios-node:fixture ]]
+for invalid in '' 'ghcr.io/private/node:latest' 'localhost/--node bad' 'localhost/' '--build-arg'; do
+    export MIOS_TEST_NODE_IMAGE="$invalid"
+    if _node_inputs > "$TMP/node-invalid.log" 2>&1; then
+        echo 'FAIL unresolved or nonlocal node build target accepted' >&2; exit 1
+    fi
+done
+echo 'PASS edge node build uses a validated local SSOT target'

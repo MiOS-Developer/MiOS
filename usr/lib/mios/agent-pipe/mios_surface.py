@@ -25,6 +25,21 @@ def _const_str(node: ast.AST) -> str:
         return node.value
     return _DYNAMIC
 
+def _decorator_methods(dec: ast.Call, method: str) -> tuple[str, ...]:
+    """Expand literal api_route methods without inventing a non-HTTP verb."""
+    if method != "API_ROUTE":
+        return (method,)
+    for kw in dec.keywords:
+        if kw.arg == "methods":
+            if isinstance(kw.value, ast.Constant) and kw.value.value is None:
+                return ("GET",)
+            if isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)) and all(
+                    isinstance(item, ast.Constant) and isinstance(item.value, str)
+                    for item in kw.value.elts):
+                return tuple(item.value.upper() for item in kw.value.elts)
+            return (_DYNAMIC,)
+    return ("GET",)
+
 def _route_from_decorator(dec: ast.AST) -> tuple[str, str] | None:
     """Map an ``@app.<method>("/path", ...)`` decorator to ``(METHOD, path)``.
 
@@ -136,10 +151,12 @@ def project_surface(path: str) -> dict[str, Any]:
             for dec in node.decorator_list:
                 r = _route_from_decorator(dec)
                 if r:
-                    routes.add(f"{r[0]} {r[1]} -> {node.name}")
+                    for method in _decorator_methods(dec, r[0]):
+                        routes.add(f"{method} {r[1]} -> {node.name}")
                 cand = _router_decorator_candidate(dec)
                 if cand:
-                    pending.append((cand[0], cand[1], cand[2], node.name))
+                    for method in _decorator_methods(dec, cand[1]):
+                        pending.append((cand[0], method, cand[2], node.name))
         elif isinstance(node, ast.ClassDef):
             provided.add(node.name)
         elif isinstance(node, ast.Assign):
@@ -242,7 +259,8 @@ def _scan_module(tree: ast.Module) -> _Scan:
             for dec in node.decorator_list:
                 cand = _router_decorator_candidate(dec)
                 if cand:
-                    router_routes.append((cand[0], cand[1], cand[2], node.name))
+                    for method in _decorator_methods(dec, cand[1]):
+                        router_routes.append((cand[0], method, cand[2], node.name))
             continue
         if isinstance(node, ast.Assign):
             ra = _router_prefix_assign(node)

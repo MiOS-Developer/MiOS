@@ -79,10 +79,15 @@ fi
 echo
 echo "── ── ──  llm-light + main models"
 models=""
-if curl -sf --max-time 3 "http://localhost:${LLM_LIGHT_PORT}/api/tags" >/dev/null 2>&1; then
+if raw_v1=$(curl -sf --max-time 3 "http://localhost:${LLM_LIGHT_PORT}/v1/models" 2>/dev/null) && [ -n "$raw_v1" ]; then
+    ok "llm-light (dGPU/main) OpenAI /v1 API reachable on :${LLM_LIGHT_PORT}"
+    if command -v python3 >/dev/null 2>&1; then
+        models=$(python3 -c 'import sys,json; data=json.loads(sys.argv[1]); print(",".join(m.get("id","") for m in data.get("data",[]) if isinstance(m,dict)))' "$raw_v1" 2>/dev/null || echo "")
+    fi
+    info "models: ${models:-(none)}"
+elif raw_tags=$(curl -sf --max-time 3 "http://localhost:${LLM_LIGHT_PORT}/api/tags" 2>/dev/null) && [ -n "$raw_tags" ]; then
     ok "llm-light (dGPU/main) API reachable on :${LLM_LIGHT_PORT}"
-    raw_tags=$(curl -s --max-time 3 "http://localhost:${LLM_LIGHT_PORT}/api/tags" 2>/dev/null || true)
-    if [ -n "$raw_tags" ] && command -v python3 >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then
         models=$(python3 -c 'import sys,json; data=json.loads(sys.argv[1]); print(",".join(m.get("name","") for m in data.get("models",[])))' "$raw_tags" 2>/dev/null || echo "")
     fi
     info "models: ${models:-(none)}"

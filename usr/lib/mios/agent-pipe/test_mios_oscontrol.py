@@ -454,19 +454,30 @@ urllib.request.urlopen = open_response
                 MIOS_USER_TOML=str(directory / "none-user"), MIOS_VENDOR_TOML_D=str(directory / "none"),
                 MIOS_HOST_TOML_D=str(directory / "none"), MIOS_USER_TOML_D=str(directory / "none"))
             script = str(_CLIENT_ROOT / "usr/libexec/mios/mios-windows")
-            for body, expected in (({"launched": True, "fired": True}, 0), ({"received": True}, 1),
-                                   ({"fired": True, "launched": False}, 1), ({"launched": "false"}, 1)):
+            for body, expected_rc, expected_status in (
+                ({"launched": True, "fired": True}, 0, "confirmed"),
+                ({"fired": True, "launched": False}, 69, "dispatched_unconfirmed"),
+                ({"fired": False, "launched": False, "failure_kind": "unresolved",
+                  "target": "https://example.invalid", "resolution": "unresolved_name",
+                  "native_error_code": 2}, 1, "unresolved"),
+                ({"received": True}, 69, "unknown"),
+                ({"launched": "false"}, 69, "unknown"),
+            ):
                 environment["MIOS_TEST_RESPONSE"] = json.dumps(body)
                 result = subprocess.run(["bash", script, "launch", "https://example.invalid"],
                     env=environment, capture_output=True, text=True, timeout=15)
                 with self.subTest(body=body):
-                    self.assertEqual(result.returncode, expected, result.stderr)
-                    self.assertEqual("launched via" in result.stdout, expected == 0)
+                    self.assertEqual(result.returncode, expected_rc, result.stderr)
+                    receipt = json.loads(result.stdout.strip().splitlines()[-1])
+                    self.assertEqual(receipt.get("status"), expected_status)
+                    self.assertEqual(receipt.get("confirmed") is True, expected_rc == 0)
             environment["MIOS_TEST_RESPONSE"] = '{"launched":true}'
             environment["MIOS_TEST_HTTP_STATUS"] = "500"
             result = subprocess.run(["bash", script, "launch", "https://example.invalid"],
                 env=environment, capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.returncode, 69, result.stderr)
+            receipt = json.loads(result.stdout.strip().splitlines()[-1])
+            self.assertEqual(receipt.get("status"), "unknown")
 
 
 class OSActionResponseContracts(unittest.IsolatedAsyncioTestCase):
@@ -713,13 +724,303 @@ class OSActionResponseContracts(unittest.IsolatedAsyncioTestCase):
         after = {"windows": [{"id": "0x1", "title": "OBS Studio", "_source": "linux"}]}
         self.assertEqual(self.m._window_diff(before, after), {"opened": [], "closed": []})
 
+    async def test_dispatched_unconfirmed_exit_69_polls_and_verifies_when_window_appears(self):
+        receipt = {
+            "status": "dispatched_unconfirmed",
+            "dispatched": True,
+            "fired": True,
+            "confirmed": False,
+            "launched": False,
+            "execution_target": self.destination,
+        }
+        self.result.update(
+            success=False,
+            exit_code=69,
+            output="Mios-launch: Windows precedence\n" + json.dumps(receipt),
+        )
+        text = await self.respond()
+        self.assertIn("OBS is open; its window was verified", text.split("<details", 1)[0])
+        self.assertEqual(self.enumerate.await_count, 2)
+        env = self.envelope(text)
+        self.assertTrue(env["window_change"]["verified"])
+        self.assertEqual(env["window_change"]["execution_target"], self.destination)
+
+    async def test_dispatched_unconfirmed_exit_69_without_window_reports_honest_non_failure(self):
+        receipt = {
+            "status": "dispatched_unconfirmed",
+            "dispatched": True,
+            "fired": True,
+            "confirmed": False,
+            "launched": False,
+            "execution_target": self.destination,
+        }
+        self.result.update(success=False, exit_code=69, output=json.dumps(receipt))
+        self.enumerate.side_effect = [self.before, self.before]
+        text = await self.respond()
+        body = text.split("<details", 1)[0]
+        self.assertIn("was dispatched", body)
+        self.assertNotIn("failed (exit code 69)", body)
+        env = self.envelope(text)
+        self.assertFalse(env["window_change"]["verified"])
+        self.assertTrue(env["window_change"]["after_available"])
+        self.assertEqual(env["window_change"]["after_errors"], [])
+
+    async def test_exit_69_without_attested_dispatch_or_execution_target_fails_closed(self):
+        for payload in (
+            {"status": "not_dispatched", "dispatched": False, "execution_target": self.destination},
+            {"status": "unknown", "dispatched": None, "execution_target": self.destination},
+            {"status": "dispatched_unconfirmed", "dispatched": True, "fired": True},
+        ):
+            self.enumerate.side_effect = [self.before, self.after]
+            self.result.update(success=False, exit_code=69, output=json.dumps(payload))
+            text = await self.respond()
+            self.assertIn("failed (exit code 69)", text.split("<details", 1)[0])
+            self.assertFalse(self.envelope(text)["window_change"]["verified"])
+
+    async def test_dispatched_unconfirmed_cross_session_window_never_verifies(self):
+        other = dict(self.destination, id="other-node", session_id="other")
+        receipt = {
+            "status": "dispatched_unconfirmed",
+            "dispatched": True,
+            "fired": True,
+            "execution_target": other,
+        }
+        self.result.update(success=False, exit_code=69, output=json.dumps(receipt))
+        text = await self.respond()
+        env = self.envelope(text)
+        self.assertFalse(env["window_change"]["verified"])
+        self.assertFalse(env["window_change"]["after_available"])
+
+    async def test_failed_launch_exit_3_preserves_probe_without_spurious_mismatch_error(self):
+        self.result.update(success=False, exit_code=3, output="", stderr="launch call failed")
+        self.enumerate.side_effect = [self.before]
+        text = await self.respond()
+        self.assertIn("I couldn't open OBS", text.split("<details", 1)[0])
+        env = self.envelope(text)
+        self.assertTrue(env["window_change"]["before_available"])
+        self.assertEqual(env["window_change"]["before_errors"], [])
+        self.assertFalse(env["window_change"]["after_available"])
+        self.assertEqual(env["window_change"]["after_errors"], [])
+
+    async def test_windows_interop_loopback_endpoint_probes_via_interop_not_httpx(self):
+        import mios_oscontrol_client as oc_client
+        from unittest.mock import AsyncMock
+        ep_local = {"label": "local-executor", "url": "http://127.0.0.1", "registration_id": "os_control.executor_endpoint"}
+        ep_remote = {"label": "node-b", "url": "http://node-b.invalid", "registration_id": "os_control.nodes.node-b"}
+        http_client = types.SimpleNamespace(get=AsyncMock(return_value=types.SimpleNamespace(
+            status_code=200,
+            json=lambda: {"ok": True, "windows": [], "execution_target": dict(self.destination, id="node-b")},
+        )))
+        with patch.object(oc_client, "executor_transport", return_value="windows-interop"), \
+             patch.object(oc_client, "request_json", return_value={"ok": True, "windows": [], "execution_target": self.destination}) as interop_req, \
+             patch.object(self.m, "_get_client", AsyncMock(return_value=http_client)):
+            res_local = await self.m._remote_enumerate_windows_one(ep_local)
+            self.assertTrue(res_local["ok"])
+            interop_req.assert_called_once()
+            http_client.get.assert_not_awaited()
+            res_remote = await self.m._remote_enumerate_windows_one(ep_remote)
+            self.assertTrue(res_remote["ok"])
+            http_client.get.assert_awaited_once()
+
+    async def test_exit_0_contradictory_receipt_rejected_and_already_running_accepted(self):
+        for bad_receipt in (
+            {"fired": False, "launched": True, "execution_target": self.destination},
+            {"dispatched": False, "launched": True, "execution_target": self.destination},
+            {"status": "not_dispatched", "execution_target": self.destination},
+            {"error": "failed dispatch", "execution_target": self.destination},
+        ):
+            self.result.update(success=True, exit_code=0, output=json.dumps(bad_receipt))
+            self.enumerate.side_effect = [self.before, self.after]
+            self.assertFalse(
+                self.m._verify_os_action("open_app", {"name": "OBS"}, self.result,
+                                         self.before, self.after, {}),
+                f"contradictory exit-0 receipt should fail: {bad_receipt!r}",
+            )
+            text = await self.respond()
+            env = self.envelope(text)
+            self.assertFalse(env["window_change"]["verified"])
+            self.assertIn("I couldn't open OBS", text.split("<details", 1)[0])
+
+        self.result.update(
+            success=True, exit_code=0,
+            output=json.dumps({"success": True, "target": "OBS", "already_running": True,
+                               "execution_target": self.destination}),
+        )
+        self.enumerate.side_effect = [self.before, self.after]
+        text_ok = await self.respond()
+        env_ok = self.envelope(text_ok)
+        self.assertTrue(env_ok["window_change"]["verified"])
+        self.assertTrue(env_ok["tool_result"]["success"])
+
+    async def test_last_launch_attempt_session_isolation_and_ttl(self):
+        import contextvars
+        import time as _time
+        ck = contextvars.ContextVar("test_launch_ck", default=None)
+        with patch.object(self.m, "_conv_key_var", ck), \
+             patch.dict(self.m._LAST_LAUNCH_ATTEMPT, {}, clear=True):
+            self.m._record_launch_attempt("open_app", {"name": "UnkeyedApp"}, status="failed", exit_code=1)
+            self.assertIsNone(self.m.get_last_launch_attempt())
+            self.assertFalse(self.m._LAST_LAUNCH_ATTEMPT)
+            self.assertIsNone(self.m.get_last_launch_attempt("named-conv"))
+            ck.set("named-conv")
+            self.assertIsNone(self.m.get_last_launch_attempt())
+            self.m._LAST_LAUNCH_ATTEMPT["named-conv"] = {
+                "verb": "open_app", "target_name": "StaleApp", "args": {"name": "StaleApp"},
+                "status": "failed", "exit_code": 1, "timestamp": _time.time() - 9999,
+            }
+            with patch.object(self.m, "_LAST_LAUNCH_TTL_S", 60.0):
+                self.assertIsNone(self.m.get_last_launch_attempt("named-conv"))
+            self.m._LAST_LAUNCH_ATTEMPT["named-conv"] = {
+                "verb": "open_app", "target_name": "FixtureApp", "args": {"name": "FixtureApp"},
+                "status": "dispatched_unconfirmed", "exit_code": 69,
+            }
+            self.assertEqual(self.m.get_last_launch_attempt("named-conv")["target_name"], "FixtureApp")
+            # Explicit non-empty session_key must NOT fall back to _conv_key_var ("named-conv")
+            self.assertIsNone(self.m.get_last_launch_attempt("other-conv"))
+
+    async def test_unicode_dash_normalized_in_target_matching(self):
+        self.after["windows"][-1]["title"] = "Dark-Theme Editor"
+        resp = await self.m._respond_os_control(
+            "open_app", {"name": "dark\u2011theme editor"}, None,
+            streaming=False, chat_id="fixture", model="fixture",
+            session_id=None, last_user_text="open dark\u2011theme editor")
+        text = json.loads(resp.body)["choices"][0]["message"]["content"]
+        self.assertIn("dark-theme editor is open; its window was verified", text)
+        self.assertTrue(self.envelope(text)["window_change"]["verified"])
+
+
+class OscontrolEnumAndCuaContracts(unittest.IsolatedAsyncioTestCase):
+    async def test_enumerate_windows_dedup_mixed_id_hwnd_and_null_conv_key_guard(self):
+        from unittest.mock import AsyncMock
+        _install_stubs()
+        m = importlib.import_module("mios_pipe.routing.oscontrol")
+        dest = {"id": "fixture-linux", "platform": "linux", "session_id": "fixture", "backend": "hyprland"}
+        cu_out = json.dumps({
+            "ok": True,
+            "local": True,
+            "execution_target": dest,
+            "windows": [{"id": "42", "pid": 100, "title": "Editor"}, {"id": "77", "pid": 200, "title": "Shell"}],
+        })
+        wsl_out = json.dumps({
+            "ok": True,
+            "local": True,
+            "execution_target": dest,
+            "windows": [{"hwnd": 42, "pid": 100, "title": "Editor"}],
+        })
+        async def fake_dispatch(verb, args, **kw):
+            if verb == "cu_window_list":
+                return {"success": True, "exit_code": 0, "output": cu_out}
+            if verb == "list_windows":
+                return {"success": True, "exit_code": 0, "output": wsl_out}
+            return {"success": False, "exit_code": 1, "output": ""}
+
+        with patch.multiple(
+            m,
+            dispatch_mios_verb=AsyncMock(side_effect=fake_dispatch),
+            _load_oscontrol_endpoints=lambda: [],
+            _loads_lenient=json.loads,
+            _conv_key_var=None,
+        ):
+            snap = await m._enumerate_windows()
+            self.assertEqual(snap["count"], 2, snap["windows"])
+            m._record_last_opened_window({"opened": [{"title": "Editor"}]})
+
+    async def test_snapshot_skips_duplicate_wsl_probe_when_local_oscontrol_registered(self):
+        import mios_pipe.routing.oscontrol as m
+        called_sources = []
+        local_verbs = []
+
+        async def _track_local(verb, args=None, **kw):
+            local_verbs.append(verb)
+            return {"ok": True, "windows": []}
+
+        async def fake_remote(ep):
+            called_sources.append(ep.get("registration_id") or ep.get("label"))
+            return {"ok": True, "windows": [{"hwnd": 101, "title": "RemoteWin"}]}
+
+        with patch.object(m, "_load_oscontrol_endpoints", return_value=[{
+            "registration_id": "os_control.executor_endpoint",
+            "label": "windows",
+            "url": "http://localhost",
+        }]), \
+             patch.object(m.os.path, "exists", return_value=True), \
+             patch.dict(m.os.environ, {}, clear=True), \
+             patch.object(m, "dispatch_mios_verb", side_effect=_track_local), \
+             patch.object(m, "_remote_enumerate_windows_one", side_effect=fake_remote):
+            snap = await m._enumerate_windows()
+        self.assertNotIn("list_windows", local_verbs, local_verbs)
+        self.assertNotIn("cu_window_list", local_verbs, local_verbs)
+        self.assertIn("os_control.executor_endpoint", called_sources)
+        self.assertEqual(snap["count"], 1, snap)
+
+        local_verbs_wayland = []
+        async def _track_wayland(verb, args=None, **kw):
+            local_verbs_wayland.append(verb)
+            return {"ok": True, "windows": []}
+        with patch.object(m, "_load_oscontrol_endpoints", return_value=[{
+            "registration_id": "os_control.executor_endpoint",
+            "label": "windows",
+            "url": "http://localhost",
+        }]), \
+             patch.object(m.os.path, "exists", return_value=True), \
+             patch.dict(m.os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "hypr-1"}, clear=True), \
+             patch.object(m, "dispatch_mios_verb", side_effect=_track_wayland), \
+             patch.object(m, "_remote_enumerate_windows_one", side_effect=fake_remote):
+            await m._enumerate_windows()
+        self.assertIn("cu_window_list", local_verbs_wayland, local_verbs_wayland)
+
+    async def test_cua_launch_in_session_already_running_and_contradiction(self):
+        import importlib.machinery
+        import importlib.util
+        from unittest.mock import AsyncMock, MagicMock
+        cu_path = _CLIENT_ROOT / "usr" / "libexec" / "mios" / "mios-computer-use-server"
+        saved_mods = {k: sys.modules.get(k) for k in ("fastapi", "fastapi.responses")}
+        for k in ("fastapi", "fastapi.responses"):
+            sys.modules.pop(k, None)
+        try:
+            loader = importlib.machinery.SourceFileLoader("mios_cua_srv_m2_test", str(cu_path))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            cu_mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(cu_mod)
+        finally:
+            for k, v in saved_mods.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+        target = {"id": "local-fixture", "platform": "linux", "session_id": "s1", "backend": "hyprland"}
+        before = {"local": True, "execution_target": target, "windows": []}
+        after = {"local": True, "execution_target": target, "windows": [{"id": "custom", "title": "CustomApp", "mapped": True}]}
+        proc = MagicMock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(json.dumps({
+            "success": True, "target": "CustomApp", "already_running": True, "execution_target": target,
+        }).encode(), b""))
+        proc.wait = AsyncMock()
+        with patch.object(cu_mod, "_toml", return_value={"desktop": {"launch": {"overall_timeout_ms": 1500, "probe_timeout_ms": 500}}}), \
+             patch.object(cu_mod, "_run_json", AsyncMock(side_effect=[before, after])), \
+             patch.object(cu_mod.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)):
+            res_ok = await cu_mod._launch_in_session("CustomApp", target)
+        self.assertTrue(res_ok.get("launched") and res_ok.get("confirmed"), res_ok)
+
+        proc_bad = MagicMock(returncode=69)
+        proc_bad.communicate = AsyncMock(return_value=(json.dumps({
+            "dispatched": True, "fired": False, "launched": True, "execution_target": target,
+        }).encode(), b""))
+        proc_bad.wait = AsyncMock()
+        with patch.object(cu_mod, "_toml", return_value={"desktop": {"launch": {"overall_timeout_ms": 1500, "probe_timeout_ms": 500}}}), \
+             patch.object(cu_mod, "_run_json", AsyncMock(side_effect=[before, after])), \
+             patch.object(cu_mod.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc_bad)):
+            res_bad = await cu_mod._launch_in_session("CustomApp", target)
+        self.assertIs(res_bad.get("launched"), False, res_bad)
+
 
 def _run_all_folded_oscontrol_suites():
     rc = _run_extra_launch()
     if rc not in (None, 0):
         sys.exit(f"Folded test suite failed: exit code {rc}")
     suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                                for case in (ClientContracts, OSActionResponseContracts)])
+                                for case in (ClientContracts, OSActionResponseContracts, OscontrolEnumAndCuaContracts)])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful():
         sys.exit(1)

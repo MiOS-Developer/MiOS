@@ -40,7 +40,12 @@ _run_flatpak() {
     out_file="$(mktemp -t mios-fp-out-XXXXXX)"
     err_file="$(mktemp -t mios-fp-err-XXXXXX)"
     trap 'rm -f "$out_file" "$err_file"' RETURN
-    flatpak "$@" >"$out_file" 2>"$err_file" || rc=$?
+    if [[ "${1:-}" == run ]]; then
+        shift
+        /usr/libexec/mios/mios-flatpak-run "$@" >"$out_file" 2>"$err_file" || rc=$?
+    else
+        flatpak "$@" >"$out_file" 2>"$err_file" || rc=$?
+    fi
     for f in "$out_file" "$err_file"; do
         size="$(wc -c <"$f")"
         if (( size > MAX_OUTPUT_BYTES )); then
@@ -228,7 +233,8 @@ PYEOF
     run|launch)
         id="${1:-}"
         [[ -z "$id" ]] && { _emit_json_error "run" "id required"; exit 2; }
-        _run_flatpak run "$id"
+        shift
+        _run_flatpak run "$id" "$@"
         _emit_envelope "run" "$id"
         ;;
     *)

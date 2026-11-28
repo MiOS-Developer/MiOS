@@ -323,6 +323,36 @@ class TestSpeechStorage(unittest.TestCase):
                       "(got /models/ggml-base.en.bin)",
                       check_engine(self.scratch, "whisper", self.engines["whisper"]))
 
+    def test_whisper_readonly_tmp_scratch_positive_and_negative(self) -> None:
+        """F10: whisper-server --convert writes temp WAVs to --tmp-dir / WorkingDir;
+        the container must expose writable /tmp without shadowing /app/models."""
+        q = _quadlet(self.scratch, "whisper").get("Container", {})
+        self.assertEqual(q.get("WorkingDir"), ["/tmp"])
+        self.assertEqual(q.get("ReadOnly"), ["true"])
+        tmpfs = q.get("Tmpfs") or []
+        self.assertTrue(any(t.startswith("/tmp:") and "rw" in t for t in tmpfs), tmpfs)
+        argv = shlex.split(" ".join(q.get("Exec") or []).replace("'", ""))
+        self.assertEqual(_flag(argv, "--tmp-dir"), "/tmp")
+
+        def check_whisper_scratch(root: str) -> list[str]:
+            qc = _quadlet(root, "whisper").get("Container", {})
+            ex = shlex.split(" ".join(qc.get("Exec") or []).replace("'", ""))
+            wd = (qc.get("WorkingDir") or [""])[0]
+            td = _flag(ex, "--tmp-dir") or ""
+            ro = (qc.get("ReadOnly") or ["false"])[0].lower() == "true"
+            has_tmp = any(t.split(":")[0] == "/tmp" and "rw" in t for t in (qc.get("Tmpfs") or []))
+            errs: list[str] = []
+            if td != "/tmp" or wd != "/tmp":
+                errs.append("whisper scratch dir must be /tmp via WorkingDir and --tmp-dir")
+            if ro and not has_tmp:
+                errs.append("ReadOnly whisper container missing rw Tmpfs=/tmp")
+            return errs
+
+        self.assertEqual(check_whisper_scratch(self.scratch), [])
+        rel = os.path.join(_QUADLETS, "mios-whisper.container")
+        self._plant(rel, "WorkingDir=/tmp", "WorkingDir=/app")
+        self.assertTrue(check_whisper_scratch(self.scratch))
+
 
 if __name__ == "__main__":
     unittest.main()

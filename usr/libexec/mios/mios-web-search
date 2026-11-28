@@ -131,15 +131,24 @@ def search(query: str, limit: int, timeout: float, category: str = "",
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8", "replace"))
-    results = [
-        {
+    results = []
+    for it in (data.get("results") or []):
+        raw_u = str(it.get("url") or "").strip()
+        if not raw_u or any(c.isspace() or ord(c) < 32 for c in raw_u):
+            continue
+        try:
+            parsed_u = urllib.parse.urlsplit(raw_u)
+            valid = parsed_u.scheme.lower() in ("http", "https") and bool(parsed_u.hostname)
+        except ValueError:
+            valid = False
+        if not valid:
+            continue
+        results.append({
             "title": it.get("title", ""),
-            "url": it.get("url", ""),
+            "url": raw_u,
             "content": (it.get("content") or "")[:500],
             "publishedDate": it.get("publishedDate") or "",
-        }
-        for it in (data.get("results") or [])
-    ]
+        })
     answers = list(data.get("answers") or [])
     infoboxes = [
         {"title": ib.get("infobox", ""), "content": (ib.get("content") or "")[:500]}

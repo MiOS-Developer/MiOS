@@ -10,7 +10,7 @@ import os
 import pathlib
 import subprocess
 import sys
-from typing import Any, Iterable
+from typing import Any
 
 OpenAI = None  # Loaded lazily if needed for chat/LLM calls
 
@@ -413,9 +413,9 @@ KNOWN_VERBS = {
     "monitor":["/usr/libexec/mios/mios-dashboard", "--monitor"],
     "shell":  ["/usr/libexec/mios/mios-dashboard", "--monitor"],
     "config": ["/usr/libexec/mios/mios-configurator-launch"],
-    "code":   ["/usr/libexec/mios/mios-open-url", "http://localhost:8080/"],
+    "code":   ["/usr/libexec/mios/mios-open-url"],
     "ai":     ["/usr/libexec/mios/mios-terminal", "--workspace"],
-    "ai-web": ["/usr/libexec/mios/mios-open-url", "http://localhost:3030/"],
+    "ai-web": ["/usr/libexec/mios/mios-open-url"],
     "daemon": ["/usr/bin/mios", "daemon"],
     "xbox":   ["/usr/libexec/mios/xbox-repair.sh"],
     "virt":   ["/usr/libexec/mios/virt-apply.sh"],
@@ -838,8 +838,25 @@ def main(argv: list[str]) -> int:
             return 1
 
     first = argv[1]
+    _ssot_verb_urls = {
+        "code": ("MIOS_URLS_CODE_SERVER", "MIOS_PORTS_CODE_SERVER"),
+        "ai-web": ("MIOS_URLS_OPEN_WEBUI", "MIOS_PORTS_OPEN_WEBUI"),
+    }
     if first in KNOWN_VERBS and KNOWN_VERBS[first] is not None:
-        cmd = KNOWN_VERBS[first]
+        cmd = list(KNOWN_VERBS[first])
+        if first in _ssot_verb_urls:
+            _url_key, _port_key = _ssot_verb_urls[first]
+            try:
+                _, _, _exports = _ai_configuration()
+                _ssot_url = str(_exports.get(_url_key) or "").strip()
+                if not _ssot_url:
+                    _ssot_port = str(_exports.get(_port_key) or "").strip()
+                    if _ssot_port:
+                        _ssot_url = f"http://localhost:{_ssot_port}/"
+                if _ssot_url:
+                    cmd.append(_ssot_url)
+            except Exception:
+                pass
         target = cmd[0]
         if sys.platform == "win32" and target.endswith("mios-dashboard"):
             for cand in [
@@ -968,7 +985,24 @@ def main(argv: list[str]) -> int:
         timeout=Timeout(request_policy["timeout_s"],
                         connect=request_policy["connect_timeout_s"]),
     )
-    is_orchestrator = ":8640" in ENDPOINT or "/agent-pipe" in ENDPOINT
+    from urllib.parse import urlsplit
+    try:
+        _ep_port = urlsplit(ENDPOINT).port
+    except ValueError:
+        _ep_port = None
+    _orch_ports: set[int] = set()
+    try:
+        _, _, _exports = _ai_configuration()
+        for _pkey in ("MIOS_PORTS_AGENT_PIPE", "MIOS_PORTS_AI_LEGACY"):
+            _pval = str(_exports.get(_pkey) or "").strip()
+            if _pval.isascii() and _pval.isdecimal():
+                _orch_ports.add(int(_pval))
+    except Exception:
+        pass
+    is_orchestrator = (
+        "/agent-pipe" in ENDPOINT
+        or (_ep_port is not None and _ep_port in _orch_ports)
+    )
     msgs: list[dict[str, Any]] = []
     if not is_orchestrator:
         msgs.append({"role": "system", "content": resolve_system_prompt()})
@@ -992,8 +1026,35 @@ def main(argv: list[str]) -> int:
     _client_vars["CURRENT_DATE"] = _now.strftime("%Y-%m-%d")
     _client_vars["CURRENT_TIME"] = _now.strftime("%H:%M")
     _client_vars["CURRENT_WEEKDAY"] = _now.strftime("%A")
-    if _now.tzname():
+    _iana_tz = (os.environ.get("TZ") or "").strip()
+    if not _iana_tz:
+        try:
+            with open("/etc/timezone", encoding="utf-8") as _tzf:
+                _iana_tz = _tzf.read().strip()
+        except OSError:
+            pass
+    if not _iana_tz:
+        try:
+            _lt = os.path.realpath("/etc/localtime")
+            if "/zoneinfo/" in _lt:
+                _iana_tz = _lt.split("/zoneinfo/", 1)[1].strip()
+        except OSError:
+            pass
+    if _iana_tz:
+        _client_vars["CURRENT_TIMEZONE"] = _iana_tz
+    elif _now.tzname():
         _client_vars["CURRENT_TIMEZONE"] = _now.tzname()
+    _loc = (os.environ.get("MIOS_USER_LOCATION") or os.environ.get("USER_LOCATION") or "").strip()
+    if not _loc:
+        try:
+            _res, _, _ = _ai_configuration()
+            _ident = _res.section(_res.load_merged(), "identity") or {}
+            if isinstance(_ident, dict):
+                _loc = str(_ident.get("location") or "").strip()
+        except Exception:
+            _loc = ""
+    if _loc:
+        _client_vars["USER_LOCATION"] = _loc
     extra_body = {"metadata": {"chat_id": session.get("id"),
                                "session_id": session.get("id"),
                                "variables": _client_vars}}

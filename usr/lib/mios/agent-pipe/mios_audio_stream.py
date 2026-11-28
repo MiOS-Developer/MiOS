@@ -15,7 +15,6 @@ import io
 import json
 import math
 import os
-import pathlib
 import select
 import signal
 import socket
@@ -26,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Audio Protocol Constants
 DEFAULT_SAMPLE_RATE = 16000
@@ -36,8 +35,40 @@ FRAME_DURATION_MS = 20  # 20ms frame standard
 SAMPLES_PER_FRAME = int(DEFAULT_SAMPLE_RATE * (FRAME_DURATION_MS / 1000.0))  # 320 samples
 BYTES_PER_FRAME = SAMPLES_PER_FRAME * BYTES_PER_SAMPLE  # 640 bytes
 
+
+def _resolve_whisper_url() -> str:
+    override = os.environ.get("MIOS_WHISPER_URL", "").strip().rstrip("/")
+    if override:
+        return override if override.endswith("/inference") else f"{override}/inference"
+    try:
+        from mios_config import _toml_section
+    except ImportError:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        try:
+            from mios_config import _toml_section
+        except ImportError:
+            return ""
+    net = _toml_section("network") or {}
+    ports = _toml_section("ports") or {}
+    host = (
+        os.environ.get("MIOS_NETWORK_LOOPBACK", "").strip()
+        or (str(net.get("loopback") or "").strip() if isinstance(net, dict) else "")
+    )
+    raw_port = os.environ.get("MIOS_PORTS_WHISPER", "").strip()
+    port = raw_port if raw_port.isdigit() and int(raw_port) > 0 else ""
+    if not port and isinstance(ports, dict):
+        val = ports.get("whisper")
+        if isinstance(val, int) and val > 0:
+            port = str(val)
+    if host and port:
+        return f"http://{host}:{port}/inference"
+    return ""
+
+
 DEFAULT_SOCKET_PATH = "/run/mios/audio-stream.sock"
-DEFAULT_WHISPER_URL = f"http://localhost:{os.environ.get('MIOS_PORTS_WHISPER', '8178')}/inference"
+DEFAULT_WHISPER_URL = _resolve_whisper_url()
 DEFAULT_VAD_THRESHOLD = 0.015
 DEFAULT_BUFFER_SECONDS = 5.0
 LATENCY_TARGET_MS = 150.0
@@ -325,6 +356,11 @@ class WhisperBridge:
             return events
 
         # Real HTTP submission to whisper.cpp streaming endpoint
+        if not self.whisper_url:
+            raise RuntimeError(
+                "Whisper URL unresolved: set MIOS_WHISPER_URL or configure "
+                "[network].loopback + [ports].whisper in mios.toml"
+            )
         wav_data = self.pcm_to_wav(pcm_chunk)
         boundary = "----MiOSWhisperBoundary" + hex(int(time.time()))
         body_parts = [

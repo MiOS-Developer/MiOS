@@ -13,7 +13,7 @@ if ! : <&0 2>/dev/null; then exec 0</dev/null; fi
 if ! : >&1 2>/dev/null; then exec 1>/dev/null; fi
 if ! : >&2 2>/dev/null; then exec 2>/dev/null; fi
 # Retain the existing desktop compatibility environment. The native dispatcher
-# strips every MIOS_* variable from the application, after resolving its policy.
+# scopes generated exports while retaining runtime and operator application values.
 CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland}"
 case "$CURRENT_DESKTOP" in *GNOME*) ;; *) CURRENT_DESKTOP="${CURRENT_DESKTOP}:GNOME:Phosh" ;; esac
 export XDG_CURRENT_DESKTOP="$CURRENT_DESKTOP"

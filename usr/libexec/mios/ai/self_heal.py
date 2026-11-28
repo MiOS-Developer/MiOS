@@ -32,6 +32,9 @@ class PathViolationError(Exception):
     """Raised when remediation attempts to modify an immutable path like /usr."""
     pass
 
+class RecoverySkipped(Exception):
+    """The observed failure is no longer current; leave the unit untouched."""
+
 @dataclasses.dataclass
 class FailureEvent:
     unit_name: str
@@ -112,11 +115,8 @@ class CircuitBreaker:
             self.save_state()
             return False
 
-        if success:
-            # If success, clear previous attempts for this unit
-            self.attempts.pop(unit_name, None)
-            self.quarantined.pop(unit_name, None)
-
+        # A successful start is still an attempt. It may fail again immediately;
+        # only expiry or an explicit reset can restore the restart budget.
         self.save_state()
         return True
 
@@ -435,11 +435,26 @@ class SelfHealer:
             "timestamp": time.time(),
         }
 
+        # Logs and diagnostics can outlive the failure that triggered them.
+        # Revalidate before modifying configuration or touching a service.
+        try:
+            failure_state = self._failed_unit_state(unit, diagnosis.get("failure_state"))
+        except RecoverySkipped as e:
+            result.update(action="skip", skipped=True, message=str(e))
+            self._log_rca(diagnosis, result)
+            return result
+        except (subprocess.SubprocessError, OSError) as e:
+            result["message"] = f"Cannot verify failure state: {e}"
+            self._log_rca(diagnosis, result)
+            return result
+
         # 1. Circuit breaker validation
         if not self.circuit_breaker.can_attempt(unit):
             result["quarantined"] = True
             result["message"] = f"Circuit breaker tripped for '{unit}'. Exceeded max restarts within window. Quarantined."
-            self.circuit_breaker.quarantine_unit(unit)
+            # Repeated polls must not extend an existing quarantine forever.
+            if not self.circuit_breaker.is_quarantined(unit):
+                self.circuit_breaker.quarantine_unit(unit)
             self._log_rca(diagnosis, result)
             return result
 
@@ -464,10 +479,10 @@ class SelfHealer:
                     norm_tgt = target.replace("\\", "/")
                     if self.enforcer.is_path_safe(target) and ("/var" in norm_tgt.lower() or "/tmp" in norm_tgt.lower() or "/run" in norm_tgt.lower() or "temp" in norm_tgt.lower()):
                         os.makedirs(target, exist_ok=True)
-                # Restart service after creating dir
-                self._restart_systemd_unit(unit)
+                # Recover the still-failed service after creating the directory.
+                self._restart_systemd_unit(unit, failure_state)
                 result["success"] = True
-                result["message"] = f"Created state directory and restarted '{unit}'."
+                result["message"] = f"Created state directory and completed start job for '{unit}'."
                 self.circuit_breaker.record_attempt(unit, success=True)
 
             elif action == "patch_config":
@@ -475,27 +490,29 @@ class SelfHealer:
                 if patch and "file" in patch and "content" in patch:
                     self.editor.patch_file(patch["file"], patch["content"], create_backup=True)
                     self._systemctl_daemon_reload()
-                    self._restart_systemd_unit(unit)
+                    self._restart_systemd_unit(unit, failure_state)
                     result["success"] = True
-                    result["message"] = f"Patched configuration '{patch['file']}' and restarted '{unit}'."
+                    result["message"] = f"Patched configuration '{patch['file']}' and completed start job for '{unit}'."
                     self.circuit_breaker.record_attempt(unit, success=True)
                 else:
-                    # Generic restart fallback
-                    self._restart_systemd_unit(unit)
+                    # Generic failed-unit recovery fallback
+                    self._restart_systemd_unit(unit, failure_state)
                     result["success"] = True
-                    result["message"] = f"Restarted '{unit}'."
+                    result["message"] = f"Completed start job for '{unit}'."
                     self.circuit_breaker.record_attempt(unit, success=True)
 
             elif action in ("restart", "restart_with_backoff"):
-                self._restart_systemd_unit(unit)
+                self._restart_systemd_unit(unit, failure_state)
                 result["success"] = True
-                result["message"] = f"Restarted '{unit}' successfully."
+                result["message"] = f"Completed start job for '{unit}'."
                 self.circuit_breaker.record_attempt(unit, success=True)
 
             else:
                 result["message"] = f"No automated execution strategy for action '{action}'."
                 self.circuit_breaker.record_attempt(unit, success=False)
 
+        except RecoverySkipped as e:
+            result.update(action="skip", skipped=True, message=str(e))
         except Exception as e:
             result["success"] = False
             result["message"] = f"Remediation failed: {e}"
@@ -505,18 +522,35 @@ class SelfHealer:
         self._log_rca(diagnosis, result)
         return result
 
-    def _restart_systemd_unit(self, unit_name: str) -> None:
-        try:
-            subprocess.run(["systemctl", "restart", unit_name], check=True, timeout=15, capture_output=True)
-        except (subprocess.SubprocessError, FileNotFoundError):
-            # In test environments without real systemd daemon
-            logger.debug("Systemctl restart simulated for %s", unit_name)
+    def _failed_unit_state(self, unit_name: str, expected: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        res = subprocess.run(
+            ["systemctl", "show", "--no-pager",
+             "--property=LoadState,ActiveState,SubState,InvocationID,StateChangeTimestampMonotonic,Job,Transient",
+             "--", unit_name],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+        state = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        # Transient jobs belong to the operator that launched them. Replaying a
+        # failed diagnostic/build bypasses its explicit resource/time budget.
+        if state.get("Transient") != "no":
+            raise RecoverySkipped(f"Skipping '{unit_name}': unit is transient or persistence is unverified.")
+        if (state.get("LoadState") != "loaded" or state.get("ActiveState") != "failed"
+                or state.get("Job") or not state.get("StateChangeTimestampMonotonic", "").isdigit()):
+            raise RecoverySkipped(f"Skipping '{unit_name}': unit is not an idle, verified failed unit.")
+        if expected is not None and any(state.get(key) != expected.get(key) for key in (
+                "StateChangeTimestampMonotonic", "InvocationID")):
+            raise RecoverySkipped(f"Skipping '{unit_name}': failure changed since observation.")
+        return state
+
+    def _restart_systemd_unit(self, unit_name: str, failure_state: Dict[str, str]) -> None:
+        self._failed_unit_state(unit_name, failure_state)
+        # Starting a failed unit recovers it, but is a no-op if another owner
+        # starts it after our check. Never cancel a competing stop/recovery job.
+        subprocess.run(["systemctl", "--job-mode=fail", "start", "--", unit_name],
+                       check=True, timeout=15, capture_output=True)
 
     def _systemctl_daemon_reload(self) -> None:
-        try:
-            subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=15, capture_output=True)
-        except (subprocess.SubprocessError, FileNotFoundError):
-            logger.debug("Systemctl daemon-reload simulated")
+        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=15, capture_output=True)
 
     def _log_rca(self, diagnosis: Dict[str, Any], result: Dict[str, Any]) -> None:
         record = {
@@ -539,9 +573,16 @@ class SelfHealer:
             logger.warning("Failed to write self-heal log: %s", e)
 
     def process_unit(self, unit_name: str, exit_code: int = 1, error_logs: Optional[List[str]] = None) -> Dict[str, Any]:
-        logs = error_logs if error_logs is not None else self.harvester.harvest(unit_name)
+        # Capture the failed generation before potentially slow journal reads.
+        try:
+            failure_state = self._failed_unit_state(unit_name)
+        except (RecoverySkipped, subprocess.SubprocessError, OSError):
+            # apply_remediation performs the same fail-closed check and logging.
+            failure_state = {}
+        logs = (error_logs if error_logs is not None else self.harvester.harvest(unit_name)) if failure_state else []
         event = FailureEvent(unit_name=unit_name, exit_code=exit_code, error_logs=logs)
         diagnosis = self.diagnose_failure(event)
+        diagnosis["failure_state"] = failure_state
         return self.apply_remediation(diagnosis)
 
     def get_failed_systemd_units(self) -> List[str]:

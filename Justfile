@@ -25,6 +25,39 @@ BIB := env_var_or_default("MIOS_BIB_IMAGE", MIOS_IMG_BIB)
 # miosd by ABSOLUTE path, never `command -v` (task_962): this tree's build, else the installed one.
 MIOSD := `for c in "${MIOS_MIOSD_BIN:-}" ./src/mios-rs/target/release/miosd ./src/mios-rs/target/debug/miosd /usr/libexec/mios/miosd; do [ -n "$c" ] && [ -x "$c" ] && { printf '%s' "$c"; exit 0; }; done; printf '%s' miosd-is-not-built`
 
+# The RPM signing build secret's file: the same contract miosd image-build
+# enforces natively (mios-build images::execution_args). A private, unlinked,
+# bounded regular file owned by root or the build account, under directories no
+# other account can rewrite, outside this source context. Prints the --secret value.
+_rpm_signing_mount := '''
+    _rpm_fail() { printf '[FAIL] RPM signing file: %s\n' "$1" >&2; exit 3; }
+    f="${MIOS_RPM_SIGNING_KEY_FILE:-}"
+    [ -n "$f" ] || _rpm_fail "set MIOS_RPM_SIGNING_KEY_FILE to the protected MiOS-DEV release key file"
+    case "$f" in /*) ;; *) _rpm_fail "must be an absolute builder path" ;; esac
+    { [ -f "$f" ] && [ ! -L "$f" ]; } || _rpm_fail "not a bounded regular file"
+    read -r mode links owner size ident < <(stat -c '%a %h %u %s %d:%i' -- "$f") || _rpm_fail "unavailable"
+    me="$(id -u)"
+    { [ "$size" -gt 0 ] && [ "$size" -le 262144 ]; } || _rpm_fail "not a bounded regular file"
+    { [ "$links" -eq 1 ] && [ $(( 8#$mode & 8#077 )) -eq 0 ]; } || _rpm_fail "must be private and unlinked"
+    { [ "$owner" -eq 0 ] || [ "$owner" -eq "$me" ]; } || _rpm_fail "must belong to root or the build account"
+    real="$(realpath -e -- "$f")" || _rpm_fail "cannot be resolved"
+    ctx="$(realpath -e -- "${1:?source context}")" || _rpm_fail "source context cannot be resolved"
+    case "$ctx" in /) _rpm_fail "must stay outside the source context" ;; esac
+    case "$real/" in "$ctx"/*) _rpm_fail "must stay outside the source context" ;; esac
+    [ "$(stat -c '%d:%i' -- "$real")" = "$ident" ] || _rpm_fail "changed while it was validated"
+    dir="$real"
+    while [ "$dir" != / ]; do
+        dir="$(dirname -- "$dir")"
+        read -r dmode downer < <(stat -c '%a %u' -- "$dir") || _rpm_fail "directory $dir is unavailable"
+        shared=$(( (8#$dmode & 8#022) != 0 )); sticky_root=$(( (8#$dmode & 8#1000) != 0 && downer == 0 ))
+        if [ ! -d "$dir" ] || [ -L "$dir" ] || { [ "$downer" -ne 0 ] && [ "$downer" -ne "$me" ]; } || [ $(( shared && !sticky_root )) -eq 1 ]; then
+            _rpm_fail "directory $dir must be changeable only by root or the build account"
+        fi
+    done
+    case "$real" in *,*|*[[:cntrl:]]*) _rpm_fail "path cannot be encoded as a secret mount" ;; esac
+    printf 'id=mios_rpm_signing_key,src=%s\n' "$real"
+'''
+
 # Resolved by ABSOLUTE path, never `command -v` (task_962).
 preflight:
     @bin=""; for c in "${MIOS_PROBE_BIN:-}" \
@@ -197,21 +230,26 @@ build: preflight flight-status
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    rm -rf .staged-portal && mkdir -p .staged-portal; \
-    _portal_run="$(find /var/lib/mios-build/artifacts/mios-portal -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
-    if [ -n "$_portal_run" ] && [ -d "$_portal_run" ]; then \
-        cp -a "$_portal_run"/* .staged-portal/; \
+    _portal_run="${MIOS_PORTAL_ARTIFACT_DIR:-}"; \
+    if [ -z "$_portal_run" ]; then \
+        _portal_root="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" usr/libexec/mios/mios-toml-get desktop.portal.builder artifact_root)" || exit 3; \
+        _portal_run="$(find "$_portal_root" -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
     fi; \
+    [ -n "$_portal_run" ] || { echo "[FAIL] no Portal artifact; set MIOS_PORTAL_ARTIFACT_DIR or build the SSOT artifact first" >&2; exit 3; }; \
+    python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$_portal_run" --out .staged-portal || exit 3; \
+    trap 'rm -rf -- .staged-portal' EXIT; \
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
+    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
+        --secret "$_rpm_mount" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
-        -t {{LOCAL}} .; _rc=$?; rm -rf .staged-portal; exit $_rc
+        -t {{LOCAL}} .; _rc=$?; exit $_rc
     @echo "[OK] Built: {{LOCAL}}"
 
 build-logged: artifact
@@ -224,21 +262,26 @@ build-logged: artifact
     @set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    rm -rf .staged-portal && mkdir -p .staged-portal; \
-    _portal_run="$(find /var/lib/mios-build/artifacts/mios-portal -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
-    if [ -n "$_portal_run" ] && [ -d "$_portal_run" ]; then \
-        cp -a "$_portal_run"/* .staged-portal/; \
+    _portal_run="${MIOS_PORTAL_ARTIFACT_DIR:-}"; \
+    if [ -z "$_portal_run" ]; then \
+        _portal_root="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" usr/libexec/mios/mios-toml-get desktop.portal.builder artifact_root)" || exit 3; \
+        _portal_run="$(find "$_portal_root" -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
     fi; \
+    [ -n "$_portal_run" ] || { echo "[FAIL] no Portal artifact; set MIOS_PORTAL_ARTIFACT_DIR or build the SSOT artifact first" >&2; exit 3; }; \
+    python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$_portal_run" --out .staged-portal || exit 3; \
+    trap 'rm -rf -- .staged-portal' EXIT; \
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
+    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
+        --secret "$_rpm_mount" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
-        -t {{LOCAL}} . 2>&1 | tee -a "${LOG_FILE}"; _rc=${PIPESTATUS[0]}; rm -rf .staged-portal; [ $_rc -eq 0 ] || exit $_rc
+        -t {{LOCAL}} . 2>&1 | tee -a "${LOG_FILE}"; _rc=${PIPESTATUS[0]}; [ $_rc -eq 0 ] || exit $_rc
     @echo "" | tee -a "${LOG_FILE}"
     @echo "[OK] CHECKPOINT: 'MiOS' build complete" | tee -a "${LOG_FILE}"
     @echo "Unified log available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
@@ -248,21 +291,26 @@ build-verbose: artifact
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    rm -rf .staged-portal && mkdir -p .staged-portal; \
-    _portal_run="$(find /var/lib/mios-build/artifacts/mios-portal -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
-    if [ -n "$_portal_run" ] && [ -d "$_portal_run" ]; then \
-        cp -a "$_portal_run"/* .staged-portal/; \
+    _portal_run="${MIOS_PORTAL_ARTIFACT_DIR:-}"; \
+    if [ -z "$_portal_run" ]; then \
+        _portal_root="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" usr/libexec/mios/mios-toml-get desktop.portal.builder artifact_root)" || exit 3; \
+        _portal_run="$(find "$_portal_root" -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
     fi; \
+    [ -n "$_portal_run" ] || { echo "[FAIL] no Portal artifact; set MIOS_PORTAL_ARTIFACT_DIR or build the SSOT artifact first" >&2; exit 3; }; \
+    python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$_portal_run" --out .staged-portal || exit 3; \
+    trap 'rm -rf -- .staged-portal' EXIT; \
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
+    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
+        --secret "$_rpm_mount" \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
-        -t {{LOCAL}} .; _rc=$?; rm -rf .staged-portal; exit $_rc
+        -t {{LOCAL}} .; _rc=$?; exit $_rc
 
 embed-log:
     @echo "[START] Finding most recent build log"

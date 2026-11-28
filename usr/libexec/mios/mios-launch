@@ -34,12 +34,36 @@ if [ -z "${NAME// }" ]; then
     exit 2
 fi
 
+_norm_dashes() {
+    local s="$1"
+    s="${s//$'\xe2\x80\x90'/-}"; s="${s//$'\xe2\x80\x91'/-}"; s="${s//$'\xe2\x80\x92'/-}"
+    s="${s//$'\xe2\x80\x93'/-}"; s="${s//$'\xe2\x80\x94'/-}"; s="${s//$'\xe2\x80\x95'/-}"
+    s="${s//$'\xe2\x88\x92'/-}"; s="${s//$'\xef\xb9\x98'/-}"; s="${s//$'\xef\xb9\xa3'/-}"
+    s="${s//$'\xef\xbc\x8d'/-}"; s="${s//$'\xc2\xad'/}"
+    printf '%s' "$s"
+}
+
+_is_protocol_uri() {
+    case "$1" in
+        [Ss][Hh][Ee][Ll][Ll]:*) return 0 ;;
+        [A-Za-z]:\\*|[A-Za-z]:/*) return 1 ;;
+    esac
+    [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*:[^[:space:]] ]]
+}
+
+if [ ! -e "$NAME" ] && ! _is_protocol_uri "$NAME"; then
+    case "$NAME" in
+        [A-Za-z]:\\*|[A-Za-z]:/*) : ;;
+        *) NAME="$(_norm_dashes "$NAME")" ;;
+    esac
+fi
+
 _alias_resolve() {
     python3 - "$(cd "$(dirname "$0")" && pwd)/../../lib/mios" "$1" <<'PYEOF' 2>/dev/null
 import sys, re
 sys.path.insert(0, sys.argv[1])
 import mios_toml
-raw = sys.argv[2]
+raw = re.sub(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]", "-", sys.argv[2]).replace("\u00ad", "")
 norm = re.sub(r"\s+", "-", raw.strip().lower())
 norm_stripped = re.sub(r"^(my|the)-", "", norm)
 candidates = [raw, raw.lower(), norm, norm_stripped]
@@ -91,18 +115,233 @@ if isinstance(apps, list):
             sys.exit(0)
 PYEOF
 }
-_ORIG_NAME="$NAME"
-_alias="$(_alias_resolve "$NAME")"
-if [ -n "$_alias" ] && [ "$_alias" != "$NAME" ]; then
-    echo "Mios-launch: alias '$NAME' -> '$_alias'" >&2
-    NAME="$_alias"
-fi
 
-if command -v mios-app-type >/dev/null 2>&1; then
-    _app_type_resolved="$(mios-app-type "$NAME" 2>/dev/null || true)"
-    if [ -n "$_app_type_resolved" ] && [ "$_app_type_resolved" != "$NAME" ]; then
-        echo "Mios-launch: app-type '$NAME' -> '$_app_type_resolved'" >&2
-        NAME="$_app_type_resolved"
+_verified_alias_resolve() {
+    python3 - "$(cd "$(dirname "$0")" && pwd)/../../lib/mios" "$1" "${2:-}" <<'PYEOF' 2>/dev/null
+import configparser, glob, os, re, shutil, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import mios_toml
+
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+
+def token_matches(q_toks, t_toks):
+    if not q_toks or not t_toks:
+        return False
+    return all(any(nt == qt or (len(qt) >= 2 and nt.startswith(qt)) for nt in t_toks) for qt in q_toks)
+
+raw = norm_dashes(sys.argv[2]).strip()
+primary = sys.argv[3].strip() if len(sys.argv) > 3 else ""
+q = raw.lower()
+is_wsl = os.path.exists("/mnt/c/Windows/System32/cmd.exe")
+_SERVICE_ALIASES = {"cockpit", "owui", "open-webui", "webui", "ai", "hermes", "prefilter", "searxng", "search", "forgejo", "forge"}
+
+def _desktop_dirs():
+    dirs = []
+    xdg_home = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    dirs.append(os.path.join(xdg_home, "applications"))
+    for p in os.environ.get("XDG_DATA_DIRS", "/var/lib/flatpak/exports/share:/usr/local/share:/usr/share").split(":"):
+        if p:
+            dirs.append(os.path.join(p, "applications"))
+    return dirs
+
+def _is_wine_bin(path):
+    if not path:
+        return False
+    real = os.path.realpath(path)
+    bn = os.path.basename(real)
+    return bn in ("wine", "wine64", "wine-stable", "wine-staging", "wine-preloader", "wine64-preloader") or "/.wine/" in real or "/wine/" in real
+
+def _desktop_exec_valid(path):
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            cp.read_file(fh)
+    except Exception:
+        return False
+    if not cp.has_section("Desktop Entry"):
+        return False
+    sec = cp["Desktop Entry"]
+    if sec.get("Hidden", "").lower() == "true" or sec.get("NoDisplay", "").lower() == "true":
+        return False
+    raw_exec = sec.get("TryExec") or (sec.get("Exec", "").split()[0] if sec.get("Exec") else "")
+    exe = raw_exec.strip('"').strip("'")
+    if not exe:
+        return False
+    return bool(os.path.isfile(exe) and os.access(exe, os.X_OK)) or bool(shutil.which(os.path.basename(exe)))
+
+_win_cache_rows = None
+def _get_win_cache_rows():
+    global _win_cache_rows
+    if _win_cache_rows is not None:
+        return _win_cache_rows
+    _win_cache_rows = []
+    env_dir = os.environ.get("MIOS_AGENT_ENV_DIR", "/var/lib/mios/agent-env")
+    for fname in ("windows-native.cache", "windows-games.cache"):
+        p = os.path.join(env_dir, fname)
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    for ln in fh:
+                        parts = [x.strip() for x in ln.strip().split("|")]
+                        if len(parts) >= 2 and parts[0]:
+                            _win_cache_rows.append(parts[0])
+            except OSError:
+                pass
+    return _win_cache_rows
+
+def _is_installed(tgt):
+    if not tgt:
+        return False
+    tl = tgt.strip().lower()
+    if tl in _SERVICE_ALIASES or "://" in tl:
+        return True
+    if any(os.path.exists(os.path.join(p, tgt)) for p in ("/usr/libexec/mios", "/usr/local/bin")):
+        return True
+    w = shutil.which(tgt)
+    if w and not (is_wsl and _is_wine_bin(w)):
+        return True
+    for ad in _desktop_dirs():
+        df = os.path.join(ad, f"{tgt}.desktop")
+        if os.path.isfile(df) and _desktop_exec_valid(df):
+            return True
+    if shutil.which("mios-gen"):
+        try:
+            r = subprocess.run(["mios-gen", "app-preflight", "--resolve", tgt], capture_output=True, text=True, timeout=3)
+            if r.returncode == 0 and '"ok":true' in r.stdout.replace(" ", ""):
+                return True
+        except Exception:
+            pass
+    if is_wsl:
+        for wp in (f"/mnt/c/Windows/System32/{tgt}", f"/mnt/c/Windows/System32/{tgt}.exe", f"/mnt/c/Windows/{tgt}.exe"):
+            if os.path.exists(wp):
+                return True
+        qt = delim_tokens(tgt)
+        for disp in _get_win_cache_rows():
+            dt = delim_tokens(disp)
+            if disp.lower() == tl or (qt and dt == qt) or (qt and token_matches(qt, dt)):
+                return True
+    return False
+
+if primary and _is_installed(primary):
+    print(primary)
+    sys.exit(0)
+
+d = mios_toml.load_merged()
+norm = re.sub(r"\s+", "-", q)
+norm_stripped = re.sub(r"^(my|the|a|an)-", "", norm)
+roles = set()
+role_app_list = {}
+for a in (d.get("desktop", {}).get("apps", []) or []):
+    if isinstance(a, dict) and a.get("role") and a.get("id"):
+        r = str(a["role"]).lower().rstrip("s")
+        roles.add(r)
+        short = str(a["id"]).split(".")[-1].lower()
+        role_app_list.setdefault(r, [])
+        if a.get("default") is True:
+            role_app_list[r].insert(0, short)
+        else:
+            role_app_list[r].append(short)
+for t in (d.get("desktop", {}).get("app_types", []) or []):
+    if isinstance(t, dict) and t.get("type"):
+        roles.add(str(t["type"]).lower().rstrip("s"))
+
+def _candidates_for_key(k):
+    cands = []
+    mf = d.get("mios-find", {}).get("aliases", {})
+    if isinstance(mf, dict):
+        for ak, av in mf.items():
+            if isinstance(ak, str) and isinstance(av, str) and norm_dashes(ak.strip().lower()) == k and av:
+                cands.append(av)
+    ga = d.get("aliases", {})
+    if isinstance(ga, dict):
+        for ak, av in ga.items():
+            if isinstance(ak, str) and isinstance(av, str) and norm_dashes(ak.strip().lower()) == k and av:
+                cands.append(av)
+    for at in (d.get("desktop", {}).get("app_types", []) or []):
+        if isinstance(at, dict) and str(at.get("type", "")).lower().rstrip("s") == k.rstrip("s"):
+            pref = str(at.get("os_pref") or at.get("os_priority") or "linux-first").lower()
+            order = ("windows_default", "default", "linux_default") if pref == "windows" else ("linux_default", "default", "windows_default")
+            for field in order:
+                val = at.get(field)
+                if isinstance(val, str) and val:
+                    cands.append(val)
+    for short in role_app_list.get(k.rstrip("s"), []):
+        cands.append(short)
+    return cands
+
+last = norm.split("-")[-1] if norm else ""
+keys = list(dict.fromkeys([raw, q, norm, norm_stripped] + ([last] if last else [])))
+for k in keys:
+    for cand in _candidates_for_key(k):
+        if cand != primary and _is_installed(cand):
+            print(cand)
+            sys.exit(0)
+
+# Dynamic .desktop Categories/GenericName/Keywords fallback for role tokens
+raw_role = last if last else q
+role_key = raw_role.rstrip("s")
+if role_key in roles or raw_role in roles or role_key in ("editor", "browser", "terminal", "file", "files", "media") or raw_role in ("editor", "browser", "terminal", "file", "files", "media"):
+    cat_map = {
+        "editor": {"texteditor", "editor", "ide", "development"},
+        "browser": {"webbrowser"},
+        "terminal": {"terminalemulator"},
+        "file": {"filemanager"},
+        "files": {"filemanager"},
+        "media": {"audio", "video", "player", "audiovideo"},
+    }
+    wanted_cats = cat_map.get(raw_role) or cat_map.get(role_key, {role_key})
+    for ad in _desktop_dirs():
+        for df in sorted(glob.glob(os.path.join(ad, "*.desktop"))):
+            if not _desktop_exec_valid(df):
+                continue
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(df, encoding="utf-8")
+            except Exception:
+                continue
+            sec = cp["Desktop Entry"]
+            cats = {c.strip().lower() for c in sec.get("Categories", "").split(";") if c.strip()}
+            if "x-wine" in cats and "wine" not in q:
+                continue
+            gname = delim_tokens(sec.get("GenericName", ""))
+            kws = delim_tokens(sec.get("Keywords", ""))
+            if (cats & wanted_cats) or role_key in gname or raw_role in gname or role_key in kws or raw_role in kws:
+                print(os.path.basename(df)[:-8])
+                sys.exit(0)
+PYEOF
+}
+
+_ORIG_NAME="$NAME"
+if ! _is_protocol_uri "$NAME"; then
+    _alias="$(_alias_resolve "$NAME")"
+    if [ -n "$_alias" ] && [ "$_alias" != "$NAME" ]; then
+        _verified_alias="$(_verified_alias_resolve "$NAME" "$_alias")"
+        if [ -n "$_verified_alias" ]; then
+            if [ "$_verified_alias" != "$_alias" ]; then
+                echo "Mios-launch: alias '$NAME' -> '$_alias' not installed; using '$_verified_alias'" >&2
+            else
+                echo "Mios-launch: alias '$NAME' -> '$_verified_alias'" >&2
+            fi
+            NAME="$_verified_alias"
+        else
+            echo "Mios-launch: alias '$NAME' -> '$_alias' is not installed; ignoring stale alias" >&2
+        fi
+    fi
+
+    if command -v mios-app-type >/dev/null 2>&1; then
+        _app_type_resolved="$(mios-app-type "$NAME" 2>/dev/null || true)"
+        if [ -n "$_app_type_resolved" ] && [ "$_app_type_resolved" != "$NAME" ]; then
+            _verified_type="$(_verified_alias_resolve "$NAME" "$_app_type_resolved")"
+            if [ -n "$_verified_type" ]; then
+                echo "Mios-launch: app-type '$NAME' -> '$_verified_type'" >&2
+                NAME="$_verified_type"
+            fi
+        fi
     fi
 fi
 
@@ -136,12 +375,33 @@ case "$NAME" in
     forgejo|forge)             exec mios-open-url "http://localhost:${_PORT_FORGE}" "$@" ;;
 esac
 
+_launch_scheme_norm="$(printf '%s' "$NAME" | tr -d '[:cntrl:][:space:]' | tr '[:upper:]' '[:lower:]')"
+case "$_launch_scheme_norm" in
+    javascript:*|vbscript:*|data:*)
+        echo "Mios-launch: refused unsafe URL scheme" >&2
+        exit 64
+        ;;
+esac
+
 case "$NAME" in
     http://*|https://*|file://*|chrome://*|about:*)
         exec mios-open-url "$NAME" "$@"
         ;;
-    *://*)
-        exec mios-windows launch "$NAME"
+    [Ss][Hh][Ee][Ll][Ll]:*)
+        if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 2>&1; then
+            exec mios-windows launch "$NAME" "$@"
+        fi
+        ;;
+    [A-Za-z]:\\*|[A-Za-z]:/*)
+        ;;
+    *)
+        if [[ "$NAME" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+            exec mios-windows launch "$NAME" "$@"
+        elif _is_protocol_uri "$NAME"; then
+            if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 2>&1; then
+                exec mios-windows launch "$NAME" "$@"
+            fi
+        fi
         ;;
 esac
 
@@ -219,11 +479,34 @@ if [ ! -e /mnt/c/Windows/System32/cmd.exe ] && [ -n "$_desktop_resolution" ]; th
 fi
 
 if [ -z "${MIOS_LAUNCH_NO_PREFLIGHT:-}" ] && command -v flatpak >/dev/null 2>&1; then
-    _pf_op="$(awk -F\" '/^[[:space:]]*username[[:space:]]*=/{print $2; exit}' /usr/share/mios/mios.toml 2>/dev/null)"
-    [ -z "$_pf_op" ] && _pf_op="mios"
-    _pf_uid="$(id -u "$_pf_op" 2>/dev/null)"
+    _pf_op="${MIOS_IDENTITY_USERNAME:-}"
+    if [ -z "$_pf_op" ] && command -v python3 >/dev/null 2>&1; then
+        _pf_op="$(PYTHONPATH="$(cd "$(dirname "$0")" && pwd)/../../lib/mios${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF' 2>/dev/null || true
+import os, pwd, mios_toml
+u = str((mios_toml.load_merged().get("identity") or {}).get("username") or "").strip()
+if u and u != "root":
+    print(u)
+    raise SystemExit(0)
+su = (os.environ.get("SUDO_USER") or "").strip()
+if su and su != "root":
+    print(su)
+    raise SystemExit(0)
+uid_min = mios_toml._uid_min()
+for entry in pwd.getpwall():
+    if uid_min <= entry.pw_uid < 65534 and entry.pw_name != "nobody":
+        print(entry.pw_name)
+        break
+PYEOF
+)"
+    fi
+    [ -z "$_pf_op" ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ] && _pf_op="$SUDO_USER"
+    if [ -z "$_pf_op" ] && [ "$(id -u 2>/dev/null || echo 0)" -ne 0 ]; then
+        _pf_op="$(id -un 2>/dev/null || true)"
+    fi
+    [ -z "$_pf_op" ] && _pf_op="$(getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<65534 && $1!="nobody"{print $1; exit}' || true)"
+    _pf_uid="$( [ -n "$_pf_op" ] && id -u "$_pf_op" 2>/dev/null || true )"
     _pf_flatpak() {  # run flatpak in the OPERATOR's per-user session
-        if [ "$(id -un 2>/dev/null)" = "$_pf_op" ] || [ -z "$_pf_uid" ]; then
+        if [ -z "$_pf_op" ] || [ "$(id -un 2>/dev/null)" = "$_pf_op" ] || [ -z "$_pf_uid" ]; then
             flatpak "$@"
         elif [ "$(id -u)" = "0" ] && command -v runuser >/dev/null 2>&1; then
             runuser -u "$_pf_op" -- env XDG_RUNTIME_DIR="/run/user/$_pf_uid" \
@@ -232,60 +515,197 @@ if [ -z "${MIOS_LAUNCH_NO_PREFLIGHT:-}" ] && command -v flatpak >/dev/null 2>&1;
             flatpak "$@"
         fi
     }
-    _pf_id="$(_pf_flatpak ps --columns=application 2>/dev/null | awk -v n="$(printf %s "$NAME" | tr '[:upper:]' '[:lower:]')" '
-        { id=$1; seg=id; sub(/.*\./,"",seg); slc=tolower(seg); ilc=tolower(id);
-          if (index(n,slc)>0 || index(slc,n)>0 || index(ilc,n)>0) { print id; exit } }')"
+    _pf_id="$(_pf_flatpak ps --columns=application 2>/dev/null | python3 -c '
+import re, sys
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+def token_matches(qt, tt):
+    return bool(qt and tt) and all(any(nt == q or (len(q) >= 2 and nt.startswith(q)) for nt in tt) for q in qt)
+
+q = norm_dashes(sys.argv[1]).strip().lower()
+qt = delim_tokens(q)
+for line in sys.stdin:
+    aid = line.strip().split()[0] if line.strip() else ""
+    if not aid:
+        continue
+    seg = aid.rsplit(".", 1)[-1].lower()
+    ilc = aid.lower()
+    if ilc == q or seg == q or token_matches(qt, delim_tokens(seg)) or token_matches(qt, delim_tokens(ilc)):
+        print(aid)
+        break
+' "$NAME" 2>/dev/null || true)"
     if [ -n "$_pf_id" ]; then
         if command -v mios-as-operator >/dev/null 2>&1; then
-            mios-as-operator flatpak run "$_pf_id" >/dev/null 2>&1 || true
+            mios-as-operator /usr/libexec/mios/mios-flatpak-run "$_pf_id" >/dev/null 2>&1 || true
         fi
         command -v mios-window >/dev/null 2>&1 && mios-window center "$NAME" >/dev/null 2>&1 || true
-        echo "{\"success\": true, \"target\": \"$NAME\", \"already_running\": true, \"app\": \"$_pf_id\", \"action\": \"raised existing window to foreground\"}"
+        python3 - "$NAME" "$_pf_id" <<'PYEOF'
+import json, sys
+print(json.dumps({
+    "success": True,
+    "target": sys.argv[1],
+    "already_running": True,
+    "app": sys.argv[2],
+    "action": "raised existing window to foreground",
+}))
+PYEOF
         echo "Mios-launch: '$NAME' already running" >&2
         exit 0
     fi
 fi
 
 if [ -z "${MIOS_LAUNCH_NO_PREFLIGHT:-}" ] && [ -e /mnt/c/Windows/System32/cmd.exe ] \
-   && command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    _wxe=""
-    for _t in /etc/mios/mios.toml /usr/share/mios/mios.toml; do
-        [ -r "$_t" ] || continue
-        _wxe="$(awk -F\" '/^[[:space:]]*executor_endpoint[[:space:]]*=/{print $2; exit}' "$_t" 2>/dev/null || true)"
-        [ -n "$_wxe" ] && break
-    done
+   && command -v python3 >/dev/null 2>&1; then
+    _mios_lib="$(cd "$(dirname "$0")" && pwd)/../../lib/mios"
+    _wxe="${MIOS_OSCONTROL_EXECUTOR:-}"
+    if [ -z "$_wxe" ]; then
+        for _t in "${MIOS_HOST_TOML:-/etc/mios/mios.toml}" "${MIOS_VENDOR_TOML:-/usr/share/mios/mios.toml}"; do
+            [ -r "$_t" ] || continue
+            _wxe="$(awk '
+                /^\[os_control\][[:space:]]*$/ { in_sec=1; next }
+                /^\[/ { in_sec=0 }
+                in_sec && /^[[:space:]]*executor_endpoint[[:space:]]*=/ {
+                    line=$0
+                    sub(/^[^=]*=[[:space:]]*"?/, "", line)
+                    sub(/".*$/, "", line)
+                    gsub(/[[:space:]]/, "", line)
+                    if (line != "") { print line; exit }
+                }
+            ' "$_t" 2>/dev/null || true)"
+            [ -n "$_wxe" ] && break
+        done
+    fi
+    if [ -z "$_wxe" ] && [ -r "$_mios_lib/mios_oscontrol_client.py" ]; then
+        _wxe="$(PYTHONPATH="$_mios_lib${PYTHONPATH:+:$PYTHONPATH}" python3 "$_mios_lib/mios_oscontrol_client.py" endpoint 2>/dev/null || true)"
+    fi
     _wxe="${_wxe%/}"
     if [ -n "$_wxe" ]; then
-        _pf_wins="$(curl -s --connect-timeout 1 --max-time 3 "$_wxe/windows" 2>/dev/null)"
-        _pf_title="$(MIOS_PF_WINS="$_pf_wins" python3 - "$_ORIG_NAME" "$NAME" <<'PYEOF' 2>/dev/null
-import sys, json, re, os
-def norm(s):
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
-qs = [q for q in (norm(a) for a in sys.argv[1:3]) if len(q) >= 3]
-if not qs:
-    sys.exit(0)
-try:
-    wins = json.loads(os.environ.get("MIOS_PF_WINS", "")).get("windows", [])
-except Exception:
-    sys.exit(0)
-best = None
-for w in wins:
-    t = w.get("title") or ""
-    tn = norm(t)
-    if "openwebui" in tn or "miosai" in tn:
-        continue
-    if any(q in tn for q in qs):
-        if best is None or len(t) < len(best):
-            best = t
-if best:
-    print(best)
+        _pf_wins=""
+        if command -v curl >/dev/null 2>&1; then
+            _pf_wins="$(curl -s --connect-timeout 1 --max-time 3 "$_wxe/windows" 2>/dev/null || true)"
+        fi
+        if [ -z "$_pf_wins" ] && [ -r "$_mios_lib/mios_oscontrol_client.py" ]; then
+            _pf_wins="$(PYTHONPATH="$_mios_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$_wxe" <<'PYEOF' 2>/dev/null || true
+import json, sys
+from mios_oscontrol_client import request_json
+d = request_json(sys.argv[1] + "/windows", timeout=3, required="ok")
+print(json.dumps(d))
 PYEOF
 )"
-        if [ -n "$_pf_title" ]; then
+        fi
+        _pf_json="$(MIOS_PF_WINS="$_pf_wins" python3 - "$_ORIG_NAME" "$NAME" <<'PYEOF' 2>/dev/null
+import sys, json, re, os
+
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+def camel_tokens(s):
+    out = []
+    for part in re.split(r"[^A-Za-z0-9]+", norm_dashes(s)):
+        if not part:
+            continue
+        out.append(part.lower())
+        sp = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part)
+        sp = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", sp)
+        for sub in sp.split():
+            sl = sub.lower()
+            if sl and sl not in out:
+                out.append(sl)
+    return out
+def token_matches(q_toks, t_toks):
+    if not q_toks or not t_toks:
+        return False
+    return all(any(nt == qt or (len(qt) >= 2 and nt.startswith(qt)) for nt in t_toks) for qt in q_toks)
+
+orig_name = sys.argv[1]
+queries = []
+for raw_q in sys.argv[1:3]:
+    if not raw_q or re.match(r"^(?:[A-Za-z]:[\\/]|[A-Za-z][A-Za-z0-9+.-]*:\S)", raw_q):
+        continue
+    toks = delim_tokens(raw_q)
+    if toks and sum(len(t) for t in toks) >= 3:
+        queries.append(toks)
+if not queries:
+    sys.exit(0)
+try:
+    data = json.loads(os.environ.get("MIOS_PF_WINS", ""))
+    if not isinstance(data, dict) or data.get("ok") is False:
+        sys.exit(0)
+    wins = data.get("windows", [])
+    if not isinstance(wins, list):
+        sys.exit(0)
+except Exception:
+    sys.exit(0)
+
+req_session = (os.environ.get("MIOS_EXECUTION_SESSION") or "").strip()
+targets = data.get("targets") if isinstance(data.get("targets"), dict) else {}
+et_top = data.get("execution_target")
+
+def _valid_et(obj):
+    return (
+        isinstance(obj, dict)
+        and all(
+            isinstance(obj.get(k), str) and bool(obj[k].strip())
+            for k in ("id", "platform", "session_id", "backend")
+        )
+    )
+
+def _et_matches_session(win_obj, et_obj, wanted):
+    if not wanted:
+        return True
+    vals = set()
+    for src in (win_obj, et_obj):
+        if isinstance(src, dict):
+            for k in ("id", "session_id", "backend", "_execution_target_id"):
+                v = src.get(k)
+                if isinstance(v, str) and v.strip():
+                    vals.add(v.strip())
+    return wanted in vals
+
+best = None
+best_et = None
+for w in wins:
+    if not isinstance(w, dict):
+        continue
+    w_et_id = w.get("_execution_target_id")
+    w_et = targets.get(w_et_id) if (isinstance(w_et_id, str) and w_et_id in targets) else et_top
+    if not _et_matches_session(w, w_et, req_session):
+        continue
+    t = w.get("title") or ""
+    tn_flat = re.sub(r"[^a-z0-9]", "", norm_dashes(t).lower())
+    if "openwebui" in tn_flat or "miosai" in tn_flat:
+        continue
+    t_toks = camel_tokens(t)
+    if any(token_matches(q_toks, t_toks) for q_toks in queries):
+        if best is None or len(t) < len(best):
+            best = t
+            best_et = w_et
+if not best:
+    sys.exit(0)
+
+et = best_et if _valid_et(best_et) else et_top
+valid_et = _valid_et(et)
+receipt = {
+    "success": True,
+    "target": orig_name,
+    "already_running": True,
+    "window": best,
+    "action": "focused existing window",
+}
+if valid_et:
+    receipt["execution_target"] = et
+print(json.dumps(receipt))
+PYEOF
+)"
+        if [ -n "$_pf_json" ]; then
+            _pf_title="$(printf '%s' "$_pf_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("window",""))' 2>/dev/null || true)"
             command -v mios-window >/dev/null 2>&1 && mios-window focus "$_pf_title" >/dev/null 2>&1 || true
-            _pf_safe="$(printf '%s' "$_pf_title" | tr -d '\\"')"
-            _on_safe="$(printf '%s' "$_ORIG_NAME" | tr -d '\\"')"
-            printf '{"success": true, "target": "%s", "already_running": true, "window": "%s", "action": "focused existing window"}\n' "$_on_safe" "$_pf_safe"
+            printf '%s\n' "$_pf_json"
             echo "Mios-launch: '$_ORIG_NAME' already open" >&2
             exit 0
         fi
@@ -293,15 +713,25 @@ PYEOF
 fi
 
 case "$NAME" in
-    /mnt/c/*.exe|/mnt/c/*.EXE)
+    [A-Za-z]:\\*|[A-Za-z]:/*|/mnt/[a-zA-Z]/*.exe|/mnt/[a-zA-Z]/*.EXE)
         exec mios-windows launch "$NAME" "$@"
         ;;
 esac
 _nlc="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
 case "$_nlc" in
-    "windows "*|"win "*|*.exe)
-        _wname="$(printf '%s' "$NAME" | sed -E 's/\.[Ee][Xx][Ee]$//; s/^[Ww]indows[ -]+//; s/^[Ww]in[ -]+//')"
+    "windows "*|"win "*)
+        _wname="$(printf '%s' "$NAME" | sed -E 's/^[Ww]indows[ -]+//; s/^[Ww]in[ -]+//')"
+        if [[ "$_wname" != *[\\/:]* ]]; then
+            _wname="$(printf '%s' "$_wname" | sed -E 's/\.[Ee][Xx][Ee]$//')"
+        fi
         exec mios-windows launch "$_wname" "$@"
+        ;;
+    *.exe)
+        if [[ "$NAME" != *[\\/:]* ]]; then
+            _wname="$(printf '%s' "$NAME" | sed -E 's/\.[Ee][Xx][Ee]$//')"
+            exec mios-windows launch "$_wname" "$@"
+        fi
+        exec mios-windows launch "$NAME" "$@"
         ;;
 esac
 
@@ -355,8 +785,16 @@ if [ -e /mnt/c/Windows/System32/cmd.exe ] && command -v mios-windows >/dev/null 
     for _wt in "$_ORIG_NAME" "$NAME"; do
         [ -z "$_wt" ] && continue
         echo "Mios-launch: Windows precedence -> mios-windows launch '$_wt'" >&2
-        if mios-windows launch "$_wt" "$@"; then
+        if _windows_output="$(mios-windows launch "$_wt" "$@")"; then
+            printf '%s\n' "$_windows_output"
             exit 0
+        else
+            _windows_rc=$?
+            if [ "$_windows_rc" -ne 1 ]; then
+                [ -n "$_windows_output" ] && printf '%s\n' "$_windows_output"
+                echo "Mios-launch: Windows launch outcome is not confirmed; refusing alternate application resolution" >&2
+                exit "$_windows_rc"
+            fi
         fi
         [ "$NAME" = "$_ORIG_NAME" ] && break
     done
@@ -378,11 +816,46 @@ if command -v mios-everything >/dev/null 2>&1; then
     fi
 fi
 
-_GAMES_CACHE=/var/lib/mios/agent-env/windows-games.cache
+_GAMES_CACHE="${MIOS_GAMES_CACHE:-/var/lib/mios/agent-env/windows-games.cache}"
 if [ -r "$_GAMES_CACHE" ]; then
-    _matches="$(awk -F'|' -v q="$(printf %s "$NAME" | tr '[:upper:]' '[:lower:]')" '
-        { lname = tolower($1); if (index(lname, q) > 0) print $1 "|" $2 }
-    ' "$_GAMES_CACHE")"
+    _matches="$(python3 - "$NAME" "$_GAMES_CACHE" <<'PYEOF' 2>/dev/null || true
+import re, sys
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+def camel_tokens(s):
+    out = []
+    for part in re.split(r"[^A-Za-z0-9]+", norm_dashes(s)):
+        if not part:
+            continue
+        out.append(part.lower())
+        sp = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part)
+        sp = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", sp)
+        for sub in sp.split():
+            sl = sub.lower()
+            if sl and sl not in out:
+                out.append(sl)
+    return out
+def token_matches(qt, tt):
+    return bool(qt and tt) and all(any(nt == q or (len(q) >= 2 and nt.startswith(q)) for nt in tt) for q in qt)
+
+q_raw = norm_dashes(sys.argv[1]).strip().lower()
+qt = delim_tokens(q_raw)
+if not qt:
+    sys.exit(0)
+with open(sys.argv[2], encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        parts = line.rstrip("\r\n").split("|", 1)
+        if len(parts) < 2 or not parts[0]:
+            continue
+        gname, gcmd = parts[0], parts[1]
+        gn_norm = norm_dashes(gname).lower()
+        if gn_norm == q_raw or delim_tokens(gname) == qt or token_matches(qt, camel_tokens(gname)):
+            print(f"{gname}|{gcmd}")
+PYEOF
+)"
     _hit_count="$(printf %s "$_matches" | grep -c '|' || true)"
     if [ "$_hit_count" = "1" ]; then
         _hit_name="${_matches%%|*}"
@@ -452,18 +925,31 @@ if [ -n "$_desktop_resolution" ]; then
     fi
 fi
 
-if [ -f "/usr/share/applications/${NAME}.desktop" ] \
+_has_desktop_entry() {
+    local _app="${1%.desktop}" _xdg_home="${XDG_DATA_HOME:-}" _dir=""
+    local -a _data_dirs=() _check_dirs=()
+    if [ -z "$_xdg_home" ] && [ -n "${HOME:-}" ]; then
+        _xdg_home="${HOME}/.local/share"
+    fi
+    [ -n "$_xdg_home" ] && _check_dirs+=("${_xdg_home}/applications")
+    IFS=: read -r -a _data_dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for _dir in "${_data_dirs[@]}"; do
+        [ -n "$_dir" ] && _check_dirs+=("${_dir}/applications")
+    done
+    for _dir in "${_check_dirs[@]}"; do
+        if [ -f "${_dir}/${_app}.desktop" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+if _has_desktop_entry "$NAME" \
    || [ -x /usr/local/bin/"$NAME" ] || [ -x /usr/bin/"$NAME" ] \
    || flatpak list --system --columns=application 2>/dev/null \
         | awk -v n="$(echo "$NAME" | tr '[:upper:]' '[:lower:]')" \
             '{ s=$1; sub(/.*\./,"",s); if (tolower(s)==n) found=1 } END {exit !found}'; then
-    if [ -f "/usr/share/applications/${NAME}.desktop" ] \
-       || flatpak list --system --columns=application 2>/dev/null \
-            | awk -v n="$(echo "$NAME" | tr '[:upper:]' '[:lower:]')" \
-                '{ s=$1; sub(/.*\./,"",s); if (tolower(s)==n) found=1 } END {exit !found}' \
-       || [ -x /usr/local/bin/"$NAME" ] || [ -x /usr/bin/"$NAME" ]; then
-        exec mios-gui "$NAME" "$@"
-    fi
+    exec mios-gui "$NAME" "$@"
 fi
 
 if command -v "$NAME" >/dev/null 2>&1; then
@@ -486,11 +972,32 @@ if command -v "$NAME" >/dev/null 2>&1; then
 fi
 
 _DESC_CHAIN="$(python3 - "$(cd "$(dirname "$0")" && pwd)/../../lib/mios" "$NAME" "$_ORIG_NAME" <<'PYEOF' 2>/dev/null
-import json, subprocess, sys
+import json, re, subprocess, sys
 sys.path.insert(0, sys.argv[1]); import mios_toml  # the ONE shared layered resolver
-q = sys.argv[2].lower().strip()
-_q2 = (sys.argv[3].lower().strip() if len(sys.argv) > 3 else "")
-_queries = [x for x in (q, _q2) if x]
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+def camel_tokens(s):
+    out = []
+    for part in re.split(r"[^A-Za-z0-9]+", norm_dashes(s)):
+        if not part:
+            continue
+        out.append(part.lower())
+        sp = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part)
+        sp = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", sp)
+        for sub in sp.split():
+            sl = sub.lower()
+            if sl and sl not in out:
+                out.append(sl)
+    return out
+def token_matches(qt, tt):
+    return bool(qt and tt) and all(any(nt == q or (len(q) >= 2 and nt.startswith(q)) for nt in tt) for q in qt)
+
+q = norm_dashes(sys.argv[2]).lower().strip()
+_q2 = (norm_dashes(sys.argv[3]).lower().strip() if len(sys.argv) > 3 else "")
+_queries = [x for x in dict.fromkeys((q, _q2)) if x]
 if not _queries:
     sys.exit(0)
 try:
@@ -513,20 +1020,25 @@ for line in raw.splitlines():
         e = json.loads(line)
     except (json.JSONDecodeError, ValueError):
         continue
-    name = (e.get("name") or "").lower()
-    desc = (e.get("description") or "").lower()
+    raw_name = e.get("name") or ""
+    raw_desc = e.get("description") or ""
+    name = norm_dashes(raw_name).lower()
     cat = e.get("category") or ""
     launch = e.get("launch") or ""
     if not launch:
         continue
+    n_delim = delim_tokens(raw_name)
+    n_camel = camel_tokens(raw_name)
+    d_camel = camel_tokens(raw_desc)
     mq = None
     for qq in _queries:
-        if name == qq:
+        qt = delim_tokens(qq)
+        if name == qq or (qt and n_delim == qt):
             mq = 0
             break
-        elif qq in name:
+        elif token_matches(qt, n_camel):
             mq = 1 if mq is None else min(mq, 1)
-        elif qq in desc:
+        elif token_matches(qt, d_camel):
             mq = 2 if mq is None else min(mq, 2)
     if mq is not None:
         candidates.append((PRIORITY.get(cat, 9), mq, launch))

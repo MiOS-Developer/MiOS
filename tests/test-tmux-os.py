@@ -11,6 +11,8 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import os
+import json
+import pty
 from pathlib import Path
 import re
 import secrets
@@ -249,6 +251,148 @@ def prefix_keys(listing):
         if m:
             keys.add(m.group(1).replace("\\", ""))
     return keys
+
+
+
+class TestTerminalRouting(unittest.TestCase):
+    """Execute the shipped entry script with private, recording backend doubles."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mios-terminal-route-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = self.root / "calls.jsonl"
+        self.env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.root),
+            "XDG_RUNTIME_DIR": str(self.root),
+            "TERM": "linux",
+            "ROUTE_LOG": str(self.log),
+            "ROUTE_ROOT": str(self.root),
+            "ROUTE_SELECTOR": "true",
+            "ROUTE_DESKTOP": "true",
+        }
+        backend = self.bin / "backend"
+        backend.write_text("""#!/usr/bin/python3
+import json, os, pathlib, sys
+kind = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ["ROUTE_LOG"], "a") as f:
+    f.write(json.dumps([kind, args, {k: os.environ.get(k) for k in
+        ["TERM", "COLORTERM", "MIOS_THEME_PROJECTED", "MIOS_OMP_THEME"]}]) + "\\n")
+if kind == "toml":
+    key = ".".join(args[:2])
+    values = {
+        "terminal.sessions.program": str(pathlib.Path(sys.argv[0]).with_name("native")),
+        "terminal.sessions.selector": os.environ["ROUTE_SELECTOR"],
+        "keybindings.tmux.desktop.enabled": os.environ["ROUTE_DESKTOP"],
+        "terminal.sessions.new_session_name": "MiOS-Test",
+        "mcp.python": "/usr/bin/python3", "mcp.agents.binary": "/bin/true",
+    }
+    print(values.get(key, "false"))
+elif kind == "gen":
+    if args[0] == "tmux-client-env" and os.environ.get("SSH_CONNECTION"):
+        print("TERM=xterm-256color\\nCOLORTERM=truecolor")
+    elif args[0] == "terminal-config":
+        print("\\n".join(["private-test", "existing", "Agents", "/bin/true",
+                         "/bin/true", "System", "terminal", os.environ["ROUTE_ROOT"],
+                         os.environ["ROUTE_ROOT"]]))
+    elif args[0] == "render-tmux-theme":
+        out = pathlib.Path(args[args.index("--runtime") + 1])
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "tmux.conf").write_text("")
+        (out / "mios.omp.json").write_text("{}")
+elif kind == "tmux" and "has-session" in args:
+    sys.exit(1 if os.environ.get("ROUTE_CREATE") else 0)
+""")
+        backend.chmod(0o700)
+        for name in ("toml", "gen", "native", "tmux"):
+            (self.bin / name).symlink_to(backend)
+        source = TERMINAL.read_text()
+        for old, new in [
+            ("/usr/bin/mios-toml-get", str(self.bin / "toml")),
+            ("/usr/libexec/mios/mios-gen", str(self.bin / "gen")),
+            ("/usr/bin/mios-gen", str(self.bin / "gen")),
+            ("/usr/bin/miosd", str(self.bin / "native")),
+        ]:
+            source = source.replace(old, new)
+        self.entry = self.root / "entry"
+        self.entry.write_text(source)
+        self.entry.chmod(0o700)
+
+    def run_entry(self, *args, tty=False, **env):
+        self.log.unlink(missing_ok=True)
+        kwargs = dict(env=dict(self.env, **env), timeout=10)
+        if tty:
+            master, slave = pty.openpty()
+            try:
+                result = subprocess.run([str(self.entry), *args],
+                                        stdin=slave, stdout=slave, stderr=slave, **kwargs)
+            finally:
+                os.close(slave)
+                os.close(master)
+        else:
+            result = subprocess.run([str(self.entry), *args], capture_output=True, text=True, **kwargs)
+        self.assertEqual(result.returncode, 0, getattr(result, "stderr", "PTY entry failed"))
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_selector_precedes_desktop_and_normalizes_remote_client(self):
+        local = self.run_entry(tty=True)
+        native = [row for row in local if row[0] == "native"]
+        self.assertEqual(native[0][1], ["sessions", "--root", "/"])
+        self.assertEqual(native[0][2]["TERM"], "linux", "local console capability is retained")
+        calls = self.run_entry(SSH_CONNECTION="fixture", SSH_TTY="")
+        native = [row for row in calls if row[0] == "native"]
+        self.assertEqual(native[0][1], ["sessions", "--root", "/"])
+        self.assertEqual(native[0][2]["TERM"], "xterm-256color")
+        self.assertEqual(native[0][2]["COLORTERM"], "truecolor")
+        self.assertFalse(any(row[0] == "tmux" for row in calls))
+
+    def test_interactive_ssh_obeys_native_auth_entry(self):
+        calls = self.run_entry(tty=True, SSH_CONNECTION="fixture", SSH_TTY="/dev/pts/fixture")
+        native = [row for row in calls if row[0] == "native"]
+        self.assertEqual(native[0][1], ["desktop", "login", "--root", "/"])
+        self.assertEqual(native[0][2]["TERM"], "xterm-256color")
+
+    def test_explicit_session_new_and_bare_keep_tmux_path(self):
+        for args in [("--session", "kept"), ("--new",), ("--bare",)]:
+            with self.subTest(args=args):
+                calls = self.run_entry(*args, ROUTE_CREATE="1" if args[0] != "--session" else "")
+                native = [row for row in calls if row[0] == "native"]
+                self.assertFalse(any(row[1][0] in ("sessions", "desktop") for row in native))
+                tmux = [row for row in calls if row[0] == "tmux"]
+                self.assertTrue(any("attach-session" in row[1] for row in tmux))
+                if args[0] == "--session":
+                    self.assertTrue(any("=kept" in row[1] for row in tmux))
+                    self.assertFalse(any("new-session" in row[1] for row in tmux))
+                else:
+                    created = next(row for row in tmux if "new-session" in row[1])
+                    self.assertIn("/usr/share/mios/tmux/mios-bashrc", created[1])
+                    self.assertEqual(created[2]["MIOS_THEME_PROJECTED"], "1")
+                    self.assertTrue(Path(created[2]["MIOS_OMP_THEME"]).is_file())
+                    if args[0] == "--bare":
+                        self.assertIn("MIOS_SESSION_BARE=1", created[1])
+
+    def test_explicit_desktop_and_disabled_selector_remain_supported(self):
+        for args, env in [(("--desktop",), {}), ((), {"ROUTE_SELECTOR": "false"})]:
+            calls = self.run_entry(*args, **env)
+            self.assertEqual([row[1] for row in calls if row[0] == "native"], [["desktop"]])
+
+    def test_noninteractive_profile_never_executes_selector(self):
+        source = (ROOT / "etc/profile.d/50-mios.sh").read_text()
+        start = source.index("# Snippet: zz-mios-motd.sh")
+        snippet = source[start:].replace("/usr/libexec/mios/mios-terminal", str(self.entry))
+        script = self.root / "profile-snippet"
+        script.write_text(snippet)
+        for command in [f'. "{script}"; printf command-ok', f'. "{script}"; cat']:
+            result = subprocess.run(["bash", "--noprofile", "--norc", "-c", command],
+                                    input="file-channel", env=self.env, capture_output=True,
+                                    text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(result.stdout, ("command-ok", "file-channel"))
+            self.assertFalse(self.log.exists(), "command/file channels must never launch the UI")
 
 
 @unittest.skipUnless(shutil.which("tmux") and GEN.is_file() and UNITGEN.is_file(), "tmux and the lane's built mios-gen/mios-unit-gen are required")

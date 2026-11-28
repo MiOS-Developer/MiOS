@@ -48,6 +48,7 @@ subprocess.run(['gdbus','call','--session','--dest','org.freedesktop.portal.Docu
 
     def save(self):
         path=self.root/'usr/share/mios/mios.toml'
+        (path.parent/'referenced_names.txt').write_text('')
         path.write_text('[desktop.launch]\n'+''.join(k+' = '+json.dumps(v,ensure_ascii=False)+'\n' for k,v in self.policy.items()))
 
     def command(self,*args):return [BINARY,'app-preflight','--root',str(self.root),*args]
@@ -386,7 +387,7 @@ print(json.dumps(receipt))
 class NativeDesktopDispatchTests(unittest.TestCase):
     """Real executable-start and broker receipts; all sockets/apps are private."""
     def setUp(self):
-        import socket,threading,sys
+        import socket,threading
         self.temp=tempfile.TemporaryDirectory(prefix="mios-native-dispatch-")
         self.base=Path(self.temp.name)
         self.runtime=self.base/"runtime";self.runtime.mkdir(mode=0o700)
@@ -402,6 +403,7 @@ class NativeDesktopDispatchTests(unittest.TestCase):
             XDG_DATA_HOME=str(self.home/"data"),XDG_DATA_DIRS=str(self.base/"empty"),
             XDG_RUNTIME_DIR=str(self.runtime),WAYLAND_DISPLAY="wayland-private",
             HYPRLAND_INSTANCE_SIGNATURE="receipt-fixture",MIOS_SECRET_FIXTURE="must-not-reach-app",
+            MIOS_CUSTOM_AGENT="preserved-app-configuration",
             PATH=str(self.bin)+os.pathsep+os.defpath)
         self.control=self.runtime/"hypr/receipt-fixture/.socket.sock"
         self.control.parent.mkdir(parents=True)
@@ -454,7 +456,8 @@ os.execv(command[0],command)
         path=self.bin/name;path.write_text("#!"+sys.executable+"\n"+code);path.chmod(0o755);return path
 
     def save(self):
-        (self.root/"usr/share/mios/mios.toml").write_text("[desktop.launch]\n"+
+        (self.root/"usr/share/mios/referenced_names.txt").write_text("")
+        (self.root/"usr/share/mios/mios.toml").write_text('[secret]\nfixture="must-not-reach-app"\n[desktop.launch]\n'+
             "".join(key+" = "+json.dumps(value)+"\n" for key,value in self.policy.items()))
 
     def invoke(self,*args):
@@ -483,7 +486,7 @@ os.execv(command[0],command)
         self.assertTrue(Path("/proc",str(self.pid)).exists())
         call=json.loads(self.calls.read_text())
         self.assertEqual(call["argv"],["literal $HOME","file with spaces","$(touch should-not-execute)"])
-        self.assertEqual(call["mios_keys"],[]);self.assertEqual(call["wayland"],"wayland-private")
+        self.assertEqual(call["mios_keys"],["MIOS_CUSTOM_AGENT"]);self.assertEqual(call["wayland"],"wayland-private")
         scope=json.loads(self.scope_calls.read_text())
         self.assertIn("--scope",scope);self.assertIn("--expand-environment=no",scope)
         self.assertNotIn("must-not-reach-app",json.dumps(scope))
@@ -585,6 +588,68 @@ os.execv(command[0],command)
         result=self.invoke();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt["method"],"activation")
         self.assertIsNone(receipt["pid"]);self.assertFalse(self.calls.exists())
+
+
+class PreflightAlreadyRunningTests(unittest.TestCase):
+    """Verify Windows /windows preflight preserves server-attested execution_target without forging."""
+
+    def _extract_preflight_py(self):
+        src = (ROOT / "usr/libexec/mios/mios-launch").read_text(encoding="utf-8")
+        marker = '_pf_json="$(MIOS_PF_WINS="$_pf_wins" python3 - "$_ORIG_NAME" "$NAME" <<\'PYEOF\' 2>/dev/null\n'
+        self.assertIn(marker, src)
+        return src.split(marker, 1)[1].split("\nPYEOF", 1)[0]
+
+    def test_already_running_preserves_attested_execution_target_and_omits_when_absent(self):
+        code = self._extract_preflight_py()
+        attested = {
+            "id": "win-node-1",
+            "platform": "windows",
+            "session_id": "sess-77",
+            "backend": "oscontrol",
+        }
+        payload_with = json.dumps({
+            "ok": True,
+            "windows": [{"hwnd": 101, "title": "Alpha Pad"}],
+            "execution_target": attested,
+        })
+        res1 = subprocess.run(
+            [sys.executable, "-c", code, "Alpha Pad", "Alpha Pad"],
+            env={**os.environ, "MIOS_PF_WINS": payload_with},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        receipt1 = json.loads(res1.stdout)
+        self.assertTrue(receipt1["already_running"])
+        self.assertEqual(receipt1["window"], "Alpha Pad")
+        self.assertEqual(receipt1["execution_target"], attested)
+
+        payload_without = json.dumps({
+            "ok": True,
+            "windows": [{"hwnd": 101, "title": "Alpha Pad"}],
+        })
+        res2 = subprocess.run(
+            [sys.executable, "-c", code, "Alpha Pad", "Alpha Pad"],
+            env={**os.environ, "MIOS_PF_WINS": payload_without},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        receipt2 = json.loads(res2.stdout)
+        self.assertTrue(receipt2["already_running"])
+        self.assertNotIn("execution_target", receipt2)
+
+        # Mid-word substring rejection in window title matching ("tool" vs "Sample Retool")
+        payload_retool = json.dumps({
+            "ok": True,
+            "windows": [{"hwnd": 102, "title": "Sample Retool"}],
+            "execution_target": attested,
+        })
+        res3 = subprocess.run(
+            [sys.executable, "-c", code, "tool", "tool"],
+            env={**os.environ, "MIOS_PF_WINS": payload_retool},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(res3.stdout.strip(), "")
 
 
 if __name__=='__main__':unittest.main()

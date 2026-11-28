@@ -629,6 +629,7 @@ class TestSsotDefaults(unittest.TestCase):
                 subprocess.run(["systemctl", "--user", "stop", unit], stderr=subprocess.DEVNULL)
                 subprocess.run(["systemctl", "--user", "reset-failed", unit], stderr=subprocess.DEVNULL)
 
+    @unittest.skipUnless(os.environ.get("MIOS_RDP_NATIVE_LIVE") == "1", "live privileged helper check is opt-in")
     @unittest.skipUnless(os.path.exists("/run/mios-rdp-priv.sock"), "mios-rdp-priv.sock not active")
     def test_tls_key_two_sided_control(self):
         import socket

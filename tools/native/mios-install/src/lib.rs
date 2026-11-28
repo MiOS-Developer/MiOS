@@ -2,6 +2,11 @@
 // AI-related: tools/native/mios-install/src/main.rs, usr/share/mios/mios.toml, usr/lib/bootc/install/00-mios.toml
 // AI-functions: scan, boot_disks, rank, select, plan, mock_disks
 
+#[cfg(target_os = "linux")]
+pub mod mutable;
+#[cfg(target_os = "linux")]
+pub mod mutable_rpm;
+
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};

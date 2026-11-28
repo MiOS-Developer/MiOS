@@ -590,8 +590,9 @@ class ma_TestSelfHealAdversarial(unittest.TestCase):
                 "content": "hacked = true\n",
             },
         }
-        with self.assertRaises(ma_self_heal.PathViolationError):
-            self.healer.apply_remediation(diagnosis)
+        with patch.object(self.healer, "_failed_unit_state", return_value={"InvocationID": "fixture"}):
+            with self.assertRaises(ma_self_heal.PathViolationError):
+                self.healer.apply_remediation(diagnosis)
 
     def test_diagnose_massive_and_corrupted_journal_logs(self):
         """Stress: Huge logs, binary/control characters, mixed error messages."""
@@ -1187,6 +1188,49 @@ class sh_TestSelfHealing(unittest.TestCase):
         if os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    @staticmethod
+    def _service_result(args, **kwargs):
+        import subprocess
+        state = ("LoadState=loaded\nActiveState=failed\nSubState=failed\n"
+                 "InvocationID=fixture\nStateChangeTimestampMonotonic=123\nJob=\nTransient=no\n")
+        return subprocess.CompletedProcess(args, 0, state if "show" in args else "", "")
+
+    def test_successful_starts_still_consume_restart_budget(self):
+        for offset in range(3):
+            self.breaker.record_attempt("flapping.service", success=True, now=100 + offset)
+        self.assertFalse(self.breaker.can_attempt("flapping.service", now=104))
+
+    def test_active_and_transient_units_are_never_started(self):
+        import subprocess
+        for replacement in (("ActiveState=failed", "ActiveState=active"),
+                            ("Transient=no", "Transient=yes"), ("Job=", "Job=74")):
+            result = self._service_result(["show"])
+            result.stdout = result.stdout.replace(*replacement)
+            with patch.object(sh_self_heal.subprocess, "run", return_value=result) as calls:
+                outcome = self.healer.process_unit("owned.service", error_logs=["failure"])
+            self.assertTrue(outcome.get("skipped"))
+            self.assertTrue(all("show" in call.args[0] for call in calls.call_args_list))
+
+    def test_changed_failure_generation_is_not_replayed(self):
+        first = self._service_result(["show"])
+        changed = self._service_result(["show"])
+        changed.stdout = changed.stdout.replace("InvocationID=fixture", "InvocationID=new")
+        with patch.object(sh_self_heal.subprocess, "run", side_effect=[first, changed]) as calls:
+            outcome = self.healer.process_unit("changing.service", error_logs=["failure"])
+        self.assertTrue(outcome.get("skipped"))
+        self.assertEqual(calls.call_count, 2)
+
+    def test_failed_start_is_reported_and_counted(self):
+        import subprocess
+        def command(args, **kwargs):
+            if "start" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return self._service_result(args, **kwargs)
+        with patch.object(sh_self_heal.subprocess, "run", side_effect=command):
+            outcome = self.healer.process_unit("broken.service", error_logs=["failure"])
+        self.assertFalse(outcome["success"])
+        self.assertEqual(len(self.breaker.attempts["broken.service"]), 1)
+
     def test_failure_event_serialization(self):
         event = sh_self_heal.FailureEvent(
             unit_name="mios-test.service",
@@ -1324,7 +1368,10 @@ class sh_TestSelfHealing(unittest.TestCase):
         )
 
         diagnosis = self.healer.diagnose_failure(event)
-        res = self.healer.apply_remediation(diagnosis)
+        with patch.object(sh_self_heal.subprocess, "run", side_effect=self._service_result) as calls:
+            res = self.healer.apply_remediation(diagnosis)
+        calls.assert_any_call(["systemctl", "--job-mode=fail", "start", "--", fake_unit],
+                              check=True, timeout=15, capture_output=True)
 
         self.assertTrue(res["success"])
         self.assertTrue(os.path.exists(target_dir))

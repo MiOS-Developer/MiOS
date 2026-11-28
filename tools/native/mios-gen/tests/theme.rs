@@ -513,13 +513,33 @@ mod tmux_runtime {
                 return p;
             }
         }
-        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .args(["build", "-p", "mios-unit-gen", "--manifest-path"])
+        // Take the path from Cargo's artifact report. Newer layouts (the Rust
+        // 1.100 toolchain) run integration tests from build/<package>/<hash>/out,
+        // so the sibling guess above misses the binary this build produces.
+        let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .args([
+                "build",
+                "-p",
+                "mios-unit-gen",
+                "--message-format=json-render-diagnostics",
+                "--manifest-path",
+            ])
             .arg(native.join("Cargo.toml"))
-            .status()
+            .stderr(std::process::Stdio::inherit())
+            .output()
             .expect("spawn cargo build -p mios-unit-gen");
-        assert!(status.success(), "building mios-unit-gen failed");
-        beside_test_exe().expect("mios-unit-gen missing after build")
+        assert!(output.status.success(), "building mios-unit-gen failed");
+        let p = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| {
+                message["reason"] == "compiler-artifact"
+                    && message["target"]["name"] == "mios-unit-gen"
+            })
+            .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+            .expect("cargo reported no mios-unit-gen executable");
+        assert!(p.is_file(), "mios-unit-gen missing after build");
+        p
     }
 
     fn python() -> &'static str {

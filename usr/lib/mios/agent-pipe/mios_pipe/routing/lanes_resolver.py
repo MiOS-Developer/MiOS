@@ -175,6 +175,93 @@ def _lane_resolver():
         pass
     return _LANE_RESOLVER
 
+_cpu_proxy_cache = {
+    "direct": False, "ts": -1e9, "ep": "",
+    "peer_models": set(), "local_models": set(), "cpu_up": None,
+}
+
+
+def _cpu_node_base() -> str:
+    port = (os.environ.get("MIOS_PORTS_CPU_NODE")
+            or str((_toml_section("ports") or {}).get("cpu_node") or "")).strip()
+    if not port:
+        return ""
+    return f"http://localhost:{port}/v1"
+
+
+def is_cpu_node_endpoint(endpoint: str) -> bool:
+    """True when `endpoint` targets the constrained local CPU node lane."""
+    cpu_base = _cpu_node_base().rstrip("/").removesuffix("/v1")
+    ep_base = str(endpoint or "").strip().rstrip("/").removesuffix("/chat/completions").rstrip("/").removesuffix("/v1")
+    return bool(cpu_base and ep_base == cpu_base)
+
+
+async def _should_bypass_light_cpu_proxy(endpoint: str, model: str) -> bool:
+    """True when `endpoint` is the light llama-swap proxy and `model` is only served via peer cpu_node."""
+    if str(os.environ.get("MIOS_AGENT_PIPE_DIRECT_CPU_PROXY", "1")).strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    if _get_client is None or not str(model or "").strip():
+        return False
+    from mios_config import _LIGHT_BASE
+    ep_base = str(endpoint or "").strip().rstrip("/").removesuffix("/chat/completions").rstrip("/").removesuffix("/v1")
+    light_base = _LIGHT_BASE.rstrip("/")
+    if not ep_base or ep_base != light_base:
+        return False
+    cpu_v1 = _cpu_node_base()
+    if not cpu_v1:
+        return False
+    import time as _t
+    now = _t.monotonic()
+    if _cpu_proxy_cache.get("ep") == ep_base and (now - _cpu_proxy_cache["ts"]) < 30.0:
+        peer_models = _cpu_proxy_cache.get("peer_models")
+        local_models = _cpu_proxy_cache.get("local_models")
+        if isinstance(peer_models, set) and isinstance(local_models, set):
+            if model not in peer_models or model in local_models:
+                return False
+            if _cpu_proxy_cache.get("cpu_up") is not None:
+                return bool(_cpu_proxy_cache["cpu_up"])
+    direct = False
+    peer_models: set = set()
+    local_models: set = set()
+    cpu_up = None
+    try:
+        client = await _get_client()
+        r_light = await client.get(f"{light_base}/v1/models", timeout=1.5,
+                                   headers=_inference_headers(light_base))
+        if r_light.status_code == 200:
+            data = (r_light.json() or {}).get("data") or []
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                mid = str(item.get("id") or "")
+                ls = ((item.get("meta") or {}).get("llamaswap") or {})
+                if ls.get("type") == "peer" and ls.get("peerID") == "cpu-node":
+                    if mid:
+                        peer_models.add(mid)
+                        if "/" in mid:
+                            peer_models.add(mid.split("/", 1)[1])
+                elif ls.get("type") != "peer":
+                    if mid:
+                        local_models.add(mid)
+                    for alias in (ls.get("aliases") or []):
+                        if isinstance(alias, str) and alias:
+                            local_models.add(alias)
+            has_peer = model in peer_models
+            has_local = model in local_models
+            if has_peer and not has_local:
+                r_cpu = await client.get(f"{cpu_v1}/models", timeout=1.5,
+                                         headers=_inference_headers(cpu_v1))
+                cpu_up = (r_cpu.status_code == 200)
+                direct = cpu_up
+    except Exception:  # noqa: BLE001 -- degrade to configured floor
+        direct = False
+    _cpu_proxy_cache.update({
+        "direct": direct, "ts": now, "ep": ep_base,
+        "peer_models": peer_models, "local_models": local_models, "cpu_up": cpu_up,
+    })
+    return direct
+
+
 async def _pick_tool_backend() -> tuple:
     """(url, model) for the client-tools loop -- delegated to the WS-1 unified lane
     resolver: the preferred heavy reasoner when reachable, else the other heavy lane,
@@ -187,17 +274,37 @@ async def _pick_tool_backend() -> tuple:
         # (e.g. DRAINING_SLEEP, VM_ATTACHED). Immediately route to light (:8500)
         # or cpu_node (:8510) without any probe timeouts or errors!
         log.info("GPU arbiter in state %s: zero-latency routing to light/cpu lane (%s)", gpu_state, _TOOL_BACKEND)
+        if await _should_bypass_light_cpu_proxy(_TOOL_BACKEND, _TOOL_BACKEND_MODEL):
+            return _cpu_node_base(), _TOOL_BACKEND_MODEL
         return _TOOL_BACKEND, _TOOL_BACKEND_MODEL
 
     try:
         lane = await _lane_resolver().pick("tool")
         if lane is not None:
+            if await _should_bypass_light_cpu_proxy(lane.url, lane.model):
+                return _cpu_node_base(), lane.model
             return lane.url, lane.model
     except Exception as _e:  # noqa: BLE001 -- degrade to the legacy probe
         log.debug("lane resolver failed (-> legacy pick): %s", _e)
     if await _heavy_lane_up():
         return _TOOL_BACKEND_HEAVY, _TOOL_BACKEND_HEAVY_MODEL
+    if await _should_bypass_light_cpu_proxy(_TOOL_BACKEND, _TOOL_BACKEND_MODEL):
+        return _cpu_node_base(), _TOOL_BACKEND_MODEL
     return _TOOL_BACKEND, _TOOL_BACKEND_MODEL
+
+
+async def _pick_tool_backend_alternative(attempted):
+    """One ready alternative from native routing policy, never a literal node.
+
+    The resolver's probe retains GPU-arbiter and served-model checks. Fresh
+    readiness here is bounded to recovery after an actual inference failure.
+    """
+    try:
+        lane = await _lane_resolver().pick_alternative("tool", attempted)
+        return lane.as_tuple() if lane is not None else None
+    except Exception as exc:
+        log.warning("tool backend alternative selection failed: %s", type(exc).__name__)
+        return None
 
 
 async def _pick_inference_backend(endpoint: str, model: str, *,
@@ -212,6 +319,8 @@ async def _pick_inference_backend(endpoint: str, model: str, *,
     original = (base + "/v1" if base else "", model)
     if explicit_model or any(str(os.environ.get(key) or "").strip()
                              for key in (*endpoint_env, *model_env)):
+        if await _should_bypass_light_cpu_proxy(original[0], model):
+            return _cpu_node_base(), model
         return original
     from mios_config import _STACK_MODEL
     floor = _TOOL_BACKEND.rstrip("/").removesuffix("/chat/completions").rstrip("/").removesuffix("/v1")

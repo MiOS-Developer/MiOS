@@ -504,6 +504,35 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
         tools = json.loads(res.stdout)
         self.assertEqual(len(tools), 3)
 
+    def test_wslg_screenshot_delegates_to_pc_control_before_wayland(self):
+        """On WSL2 where WSLg sets WAYLAND_DISPLAY, screenshot delegates to mios-pc-control."""
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False), \
+             patch.object(CU, "_executor_endpoint", return_value=""), \
+             patch.object(CU, "_is_wsl", return_value=True), \
+             patch.object(CU, "_delegate_pc_control", return_value=0) as delegate, \
+             patch.object(CU, "_capture", side_effect=AssertionError("must not call Wayland _capture on WSLg")), \
+             patch.object(sys, "argv", ["mios-computer-use", "screenshot", "/tmp/test.png"]):
+            os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+            rc = CU.main()
+        self.assertEqual(rc, 0)
+        delegate.assert_called_once_with("screenshot", ["/tmp/test.png"], False)
+
+    def test_wsl_window_list_delegates_when_no_linux_session_and_respects_local_only(self):
+        """On WSL2 with no Linux operator sessions, window-list delegates to mios-pc-control unless --local-session."""
+        empty_inv = {"sessions": [], "registered_endpoints": [], "unavailable": []}
+        with patch.dict(os.environ, {}, clear=False), \
+             patch.object(CU, "_invocation_inventory", return_value=empty_inv), \
+             patch.object(CU, "_executor_endpoint", return_value=""), \
+             patch.object(CU, "_is_wsl", return_value=True), \
+             patch.object(CU.shutil, "which", return_value="/usr/local/sbin/mios-pc-control"), \
+             patch.object(CU, "_delegate_pc_control", return_value=0) as delegate:
+            os.environ.pop("MIOS_EXECUTION_SESSION", None)
+            os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+            self.assertEqual(CU._invocation_window_list(True, local_only=False), 0)
+            delegate.assert_called_once_with("window-list", [], True)
+            with self.assertRaisesRegex(RuntimeError, "No unique operator desktop session is ready"):
+                CU._invocation_window_list(True, local_only=True)
+
 
 if __name__ == "__main__":
     unittest.main()

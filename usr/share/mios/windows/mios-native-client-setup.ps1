@@ -283,9 +283,16 @@ function Show-MiosDashboard {
 # >>> MiOS native SSOT runtime >>>
 $_miosNativeBin = '__BIN__'
 . (Join-Path $_miosNativeBin 'mios-native-shell.ps1') -BinDirectory $_miosNativeBin
-if (-not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not $env:SSH_CONNECTION -and -not [Console]::IsInputRedirected) {
-    & (Join-Path $_miosNativeBin 'mios-launch.exe') --host-terminal
-    if ($LASTEXITCODE -ne 0) { throw "Native MiOS host terminal failed (exit $LASTEXITCODE)" }
+# Explicit command/script invocations are automation, including SSH native-session attach.
+$_miosExplicitCommand = @([Environment]::GetCommandLineArgs() | Where-Object {
+    if ($_ -notmatch '^-(?<option>[a-z]+)$') { return $false }
+    $option = $Matches.option.ToLowerInvariant()
+    $option -eq 'ec' -or @('command','commandwithargs','encodedcommand','encodedarguments','file','noninteractive','sshs').Where({ $_.StartsWith($option) }).Count -gt 0
+}).Count -gt 0
+if (-not $_miosExplicitCommand -and -not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+    # mios-launch.exe is a GUI-subsystem binary: & neither waits for it nor sets $LASTEXITCODE.
+    $_miosHost = Start-Process -FilePath (Join-Path $_miosNativeBin 'mios-launch.exe') -ArgumentList '--host-terminal' -NoNewWindow -Wait -PassThru
+    if ($_miosHost.ExitCode -ne 0) { throw "Native MiOS host terminal failed (exit $($_miosHost.ExitCode))" }
     return
 }
 # <<< MiOS native SSOT runtime <<<
@@ -467,6 +474,13 @@ setlocal DisableDelayedExpansion
 exit /b %ERRORLEVEL%
 "@.Replace("`n","`r`n")
 Write-MiosFile (Join-Path $BinDirectory 'mios.cmd') $launcher
+# Per-user CMD uses Clink's interactive callback, preserving noninteractive commands.
+if ((Get-Variable Scope -ValueOnly -ErrorAction SilentlyContinue) -eq 'User') {
+    $cmdSource = Join-Path $SourceRoot 'usr\share\mios\windows\mios-native-cmd.ps1'
+    $cmdInstalled = Join-Path $BinDirectory 'mios-native-cmd.ps1'
+    if (-not $RuntimeOnly -and (Test-Path -LiteralPath $cmdSource)) { Write-MiosFile $cmdInstalled ([IO.File]::ReadAllText($cmdSource)) }
+    & $cmdInstalled -BinDirectory $BinDirectory
+}
 $cmdProcessorPath = 'HKCU:\Software\Microsoft\Command Processor'
 if (-not (Test-Path -LiteralPath $cmdProcessorPath)) {
     New-Item -Path $cmdProcessorPath -Force | Out-Null

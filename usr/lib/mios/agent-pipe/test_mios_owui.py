@@ -188,6 +188,31 @@ def t_markers_constant_shape():
     check("markers: includes the core RAG sentence",
           "respond to the user query using the provided context" in m)
 
+def t_is_owui_task_prompt():
+    positives = [
+        "Output a 3 to 6 word title for this chat, in the same language the chat used. Chat:\nuser: hi",
+        'Output 1 to 3 short topic tags for this chat. JSON only: {"tags":[""]}. Chat:\nuser: hi',
+        'Suggest 3 short follow up actions the user might want next. JSON only: {"follow_ups":[]}.',
+        "Continue the user partial input naturally, in their language. Input so far: hello",
+        "### Task:\nGenerate a concise, 3-5 word title with an emoji summarizing the chat history.",
+        "### Task:\nGenerate 1-3 broad tags categorizing the main themes of the chat history.",
+        "### Task:\nSuggest 3-5 relevant follow-up questions.",
+    ]
+    for p in positives:
+        check(f"task_prompt positive: {p[:45]!r}", owui.is_owui_task_prompt(p) is True)
+    negatives = [
+        "",
+        None,
+        "launch beamng",
+        "check the current date before replying",
+        "What is my monitor resolution, GPU, and Windows OS version?",
+        "Search the web for the latest BeamNG.drive release version",
+        "Can you suggest 3 games with realistic graphics?",
+    ]
+    for n in negatives:
+        check(f"task_prompt negative: {str(n)[:45]!r}", owui.is_owui_task_prompt(n) is False)
+
+
 def main():
     t_passthrough_plain()
     t_empty_and_whitespace()
@@ -205,6 +230,7 @@ def main():
     t_trailing_boilerplate_rejected()
     t_idempotent_on_clean_output()
     t_markers_constant_shape()
+    t_is_owui_task_prompt()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

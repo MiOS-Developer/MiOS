@@ -1,5 +1,6 @@
 // AI-hint: mios-gen library: the names-registry generator (check 30) and the bootstrap mirror, shared with generate-names-registry and the mios-gen CLI.
 pub mod bootstrap_sync;
+pub mod source_stage;
 
 // Names registry: referenced_names.txt and names.generated.txt from the SSOT and the tracked consumers.
 pub mod names_registry {
@@ -578,7 +579,13 @@ pub mod names_registry {
                 .unwrap_err()
                 .to_string()
                 .contains("referenced_names.txt"));
+            // Moving `.git` aside is not enough on its own: git would keep
+            // searching the parent directories and, where the temporary directory
+            // sits inside another work tree (a MiOS root filesystem is one),
+            // answer from that repository instead. A gitfile naming a missing
+            // repository ends discovery here, so the census is unavailable.
             fs::rename(root.path().join(".git"), root.path().join("git.saved")).unwrap();
+            fs::write(root.path().join(".git"), "gitdir: git.missing\n").unwrap();
             assert!(check(root.path())
                 .unwrap_err()
                 .to_string()

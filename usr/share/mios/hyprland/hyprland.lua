@@ -79,7 +79,7 @@ hl.window_rule({["name"] = "mios-modal-dialogs", ["match"] = {["modal"] = true},
 hl.window_rule({["name"] = "mios-file-portals", ["match"] = {["class"] = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$"}, ["float"] = true, ["center"] = true})
 hl.window_rule({["name"] = "mios-looking-glass", ["match"] = {["class"] = "^(looking-glass-client)$"}, ["float"] = true, ["center"] = true})
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")
-hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+hl.env("QT_QPA_PLATFORMTHEME", "qt5ct")
 hl.env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
 hl.env("XDG_SESSION_TYPE", "wayland")
@@ -196,7 +196,7 @@ hl.plugin.load("/usr/lib64/mios/hyprglass.so")
 if hl.plugin.hyprglass then
  local hg = hl.plugin.hyprglass
  hg.preset("mios", {["inherits"] = "glass", ["blur_strength"] = 0.25, ["blur_iterations"] = 2, ["refraction_strength"] = 1, ["refraction_flow"] = 0.6, ["refraction_spread"] = 0.85, ["lens_distortion"] = 0.8, ["chromatic_aberration"] = 0.35, ["fresnel_strength"] = 0.18, ["specular_strength"] = 0.25, ["bevel_strength"] = 0.12, ["bevel_shadow"] = 0.12, ["bevel_size"] = 10, ["edge_thickness"] = 0.12, ["glass_opacity"] = 1, ["specular_angle"] = 0, ["bevel_angle"] = 0, ["dark"] = {["brightness"] = 1, ["contrast"] = 1, ["saturation"] = 1, ["adaptive_dim"] = 0.1, ["tint_color"] = 673341972, ["fresnel_color"] = 3083458559, ["bevel_color"] = 3890205695}})
- hg.config({["fade_gamma"] = 6, ["default_theme"] = "dark", ["default_preset"] = "mios", ["skip_opaque_windows"] = false, ["layers"] = {["enabled"] = true, ["exclude_namespaces"] = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection", ["live_resample"] = true}})
+ hg.config({["fade_gamma"] = 6, ["default_theme"] = "dark", ["default_preset"] = "mios", ["skip_opaque_windows"] = false, ["subsurfaces"] = {["enabled"] = true}, ["layers"] = {["enabled"] = true, ["exclude_namespaces"] = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection", ["live_resample"] = true, ["popups"] = {["enabled"] = true}}})
  hg.config({["layers"] = {["live_resample_fps"] = mios_rate.glass_fps}, ["windows"] = {["live_resample_fps"] = mios_rate.glass_fps}})
  local mios_ok, mios_err = pcall(hg.config, {["edge_pass"] = 1, ["edge_pass_width"] = 8})
  mios_state.hyprglass_mios = mios_ok

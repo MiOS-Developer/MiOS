@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = ROOT / "usr/libexec/mios/mios-hermes-browser"
 # The session-bus wrapper the launcher execs flatpak under, read from the launcher
 # itself; the test replaces it with a stub that records argv and starts no bus.
-WRAPPER = re.search(r"^exec (\S+) -- flatpak run", LAUNCHER.read_text(), re.M).group(1)
+WRAPPER = re.search(r"^exec (\S+) -- (?:/usr/libexec/mios/mios-flatpak-run|flatpak run)", LAUNCHER.read_text(), re.M).group(1)
 
 
 class HermesBrowserLaunch(unittest.TestCase):
@@ -77,19 +77,19 @@ class HermesBrowserLaunch(unittest.TestCase):
     def test_a_blade_with_the_capability_still_starts(self):
         p, argv = self.run_launcher("start", self.BLADE + ("agent-browser",))
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(argv[:2], ["flatpak", "run"])
+        self.assertEqual(argv[:1], ["/usr/libexec/mios/mios-flatpak-run"])
 
     def test_start_runs_flatpak_without_the_documents_portal(self):
         argv = self.launch()
-        self.assertEqual(argv[:2], ["flatpak", "run"])
+        self.assertEqual(argv[:1], ["/usr/libexec/mios/mios-flatpak-run"])
         app = argv.index("com.example.Browser")
-        flatpak_opts = argv[2:app]
+        flatpak_opts = argv[1:app]
         self.assertIn("--no-documents-portal", flatpak_opts)
 
     def test_start_keeps_profile_runtime_and_headless_cdp(self):
         argv = self.launch()
         app = argv.index("com.example.Browser")
-        flatpak_opts, chrome = argv[2:app], argv[app + 1 :]
+        flatpak_opts, chrome = argv[1:app], argv[app + 1 :]
         self.assertTrue(
             any(o.startswith("--filesystem=") and o.endswith("/profile") for o in flatpak_opts)
         )

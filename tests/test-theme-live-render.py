@@ -106,6 +106,28 @@ class TestThemeLiveRender(unittest.TestCase):
             _theme.apply_qt(colors, dry_run=True, roots=[str(dry)])
             self.assertFalse(dry.exists())
 
+
+    def test_qt_fonts_and_icons_follow_ssot_for_both_majors(self):
+        data = _theme.mios_toml.vendor_tree(_ROOT)
+        data["theme"]["font"].update(family="Operator Font", size=15.5, weight="bold")
+        data["appearance"]["icon_theme"] = "Operator-Icons"
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(_theme.mios_toml, "load_merged", return_value=data):
+            _theme.apply_qt(_theme.mios_toml.colors(data), roots=[temp])
+            for toolkit in ("qt5ct", "qt6ct"):
+                config = configparser.ConfigParser(interpolation=None)
+                config.read(Path(temp) / toolkit / (toolkit + ".conf"))
+                self.assertEqual(config["Appearance"]["icon_theme"], "Operator-Icons")
+                self.assertEqual(config["Fonts"]["general"], '"Operator Font,15.5,-1,5,75,0,0,0,0,0"')
+                self.assertEqual(config["Fonts"]["fixed"], '"Operator Font,15.5,-1,5,75,0,0,0,1,0"')
+
+    def test_qt_font_rejects_invalid_values_before_writing(self):
+        base = {"family": "Fixture", "size": 12, "weight": "normal"}
+        for field, value in (("family", "bad,name"), ("family", ""), ("size", 0),
+                             ("size", True), ("size", float("nan")), ("weight", "invented")):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                _theme.render_qt_font(dict(base, **{field: value}))
+        self.assertEqual(_theme.render_qt_font(dict(base, weight=400)), "Fixture,12,-1,5,50,0,0,0,0,0")
+
     def test_shared_radius_reaches_toolkits_and_rejects_invalid_values(self):
         palette = _theme.mios_toml.colors({"colors": {"bg": "#123456"}})
         for render in (_theme.render_gtk_css, _theme.render_qt_qss):

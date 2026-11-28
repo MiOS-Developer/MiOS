@@ -152,7 +152,16 @@ function Test-MiosDevOverlayFullDisabled([string[]]$Candidates) {
 
 function Invoke-MiosNativeImageBuild([string]$Root, [string]$Machine) {
     $catalog = Install-MiosNativeCatalog $Root $Machine
-    & wsl.exe -d $catalog.Distribution -u root -- /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
+    # The private key stays inside MiOS-DEV. Only its protected file path crosses
+    # this argv boundary; native image-build validates and mounts the file. The
+    # distribution's shell re-reads this command line, so the path is limited to
+    # characters that shell cannot reinterpret.
+    $buildEnv = @()
+    if ($env:MIOS_RPM_SIGNING_KEY_FILE) {
+        if ($env:MIOS_RPM_SIGNING_KEY_FILE -cnotmatch '^/[A-Za-z0-9._+/-]+$') { throw 'MIOS_RPM_SIGNING_KEY_FILE must name an absolute file inside MiOS-DEV using only A-Z a-z 0-9 . _ + / -' }
+        $buildEnv += "MIOS_RPM_SIGNING_KEY_FILE=$($env:MIOS_RPM_SIGNING_KEY_FILE)"
+    }
+    & wsl.exe -d $catalog.Distribution -u root -- env @buildEnv /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
     return $LASTEXITCODE
 }
 
@@ -6340,9 +6349,9 @@ Verb 'mios pull'    'Refresh the native root overlay (no rebuild).'
 Verb 'mios update'  'Re-run the bootstrap (cache-busted) -- refresh terminal + dev VM.'
 Verb 'mios help'    'This list.'
 Note ''
-Verb 'mios <Q>'     'Free-form chat with Hermes-Agent. Anything that is not a known'
-Note '               verb is sent to http://localhost:8642/v1/chat/completions and'
-Note '               the response streamed to the terminal.'
+Verb 'mios <Q>'     'Chat through MiOS. Anything that is not a known'
+Note '               verb is sent to the native SSOT-resolved MIOS_AI_ENDPOINT;'
+Note '               the response is printed in the terminal.'
 Note '               Example: mios what kargs do I need for VFIO passthrough'
 
 Header 'Native Windows apps' 'The five-app MiOS surface (Start Menu + Desktop).'
@@ -6397,7 +6406,7 @@ Note '   2. NO /VAR WRITES AT BUILD   tmpfiles.d realises /var at first boot'
 Note '   3. GIT-MANAGED ROOT      `.git` IS `/` on every deployed host'
 Note '   4. BOOTC-CONTAINER-LINT  every build ends with `bootc container lint`'
 Note '   5. UNIFIED-AI-REDIRECTS  every OpenAI-API client targets MIOS_AI_ENDPOINT'
-Note '                            (default http://localhost:8642/v1 -- Hermes-Agent)'
+Note '                            (the native SSOT resolver selects the agent front door)'
 Note '   6. UNPRIVILEGED-QUADLETS every Quadlet declares User=, Group=, Delegate=yes'
 
 Header 'Where to dig deeper'
@@ -6677,96 +6686,72 @@ try {
         Set-Content -Path $vPath -Value $vScript -Encoding UTF8
     }
 
-    # mios-ask.ps1 -- free-form Hermes-Agent chat from the Windows
+    # mios-ask.ps1 -- chat through the configured MiOS agent surface from the Windows
     # PowerShell terminal. Invoked by the `mios` dispatcher whenever
     # the first arg isn't a known verb. POSTs to MIOS_AI_ENDPOINT
-    # (default http://localhost:8642/v1) and streams the assistant
-    # content to the console.
+    # resolved by the native SSOT runtime, then prints the response.
     $askPath = Join-Path $MiosBinDir 'mios-ask.ps1'
     $askScript = @'
-# <MiOSRoot>\bin\mios-ask.ps1 -- `mios <query>` chat against Hermes-Agent.
+# <MiOSRoot>\bin\mios-ask.ps1 -- chat through the SSOT OpenAI-compatible agent surface.
 param([Parameter(ValueFromRemainingArguments)] [string[]] $Q)
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 if (-not $Q -or $Q.Count -eq 0) {
-    Write-Host "  Usage: mios <question or instruction>" -ForegroundColor Yellow
-    Write-Host "  Example: mios how do I bootc switch to a staged image" -ForegroundColor DarkGray
+    Write-Host '  Usage: mios <question or instruction>' -ForegroundColor Yellow
     return
 }
 $query = ($Q -join ' ').Trim()
 if (-not $query) { return }
 
-# Resolution is per field. Model: MIOS_AI_MODEL env, else the layered
-# mios.toml [ai].model (the SSOT default chat model), else a vendor fallback
-# -- so an unset env never pins a stale model id. Key: MIOS_AI_KEY env, else
-# install.env. Endpoint: MIOS_AI_ENDPOINT env, else resolved from mios.toml [ports].hermes.
-$hermesPort = 8642
-foreach ($_t in @("$env:USERPROFILE\.config\mios\mios.toml",'C:\etc\mios\mios.toml','C:\usr\share\mios\mios.toml','C:\MiOS\usr\share\mios\mios.toml','M:\etc\mios\mios.toml','M:\usr\share\mios\mios.toml')) {
-    if (Test-Path -LiteralPath $_t) {
-        try {
-            $_txt = [IO.File]::ReadAllText($_t, (New-Object System.Text.UTF8Encoding($false)))
-            $_m = [regex]::Match($_txt, '(?ms)^\[ports\].*?^\s*hermes\s*=\s*(\d+)')
-            if ($_m.Success) { $hermesPort = [int]$_m.Groups[1].Value; break }
-        } catch {}
+# Use the same native six-tier resolver as the terminal and installed clients.
+# The agent model is the public gateway model, not the inference backend model.
+$resolver = Join-Path $PSScriptRoot 'mios-resolver.exe'
+if (-not (Test-Path -LiteralPath $resolver -PathType Leaf)) {
+    $command = Get-Command mios-resolver.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $command) { throw 'MiOS native SSOT resolver is missing; repair the native runtime.' }
+    $resolver = $command.Source
+}
+$resolvedText = @(& $resolver --emit=json 2>$null)
+if ($LASTEXITCODE -ne 0) { throw 'MiOS native SSOT resolution failed; repair the configuration before asking.' }
+try { $resolved = ($resolvedText -join "`n") | ConvertFrom-Json -ErrorAction Stop }
+catch { throw 'MiOS native SSOT resolver returned invalid JSON.' }
+$resolvedText = $null
+$exports = $resolved.exports
+if (-not $exports) { throw 'MiOS native SSOT resolver returned no resolved exports.' }
+$endpoint = if ($env:MIOS_AI_ENDPOINT) { [string]$env:MIOS_AI_ENDPOINT } else { [string]$exports.MIOS_AI_ENDPOINT }
+$model = if ($env:MIOS_AI_GATEWAY_MODEL) { [string]$env:MIOS_AI_GATEWAY_MODEL } else { [string]$exports.MIOS_AI_AGENT_MODEL }
+$apiKey = if ($env:MIOS_AI_KEY) { [string]$env:MIOS_AI_KEY } else { [string]$exports.MIOS_AI_KEY }
+$resolved = $null
+$exports = $null
+foreach ($setting in @($endpoint, $model)) {
+    if ([string]::IsNullOrWhiteSpace($setting) -or $setting.Contains('${') -or $setting -match '[\x00-\x1f\x7f]') {
+        throw 'MiOS agent endpoint or model is missing, invalid or unresolved.'
     }
 }
-$endpoint = if ($env:MIOS_AI_ENDPOINT) { $env:MIOS_AI_ENDPOINT } else { "http://localhost:$hermesPort/v1" }
-$model    = if ($env:MIOS_AI_MODEL)    { $env:MIOS_AI_MODEL }    else { '' }
-$apiKey   = if ($env:MIOS_AI_KEY)      { $env:MIOS_AI_KEY }      else { '' }
-
-# If no env model, resolve [ai].model from the layered mios.toml (SSOT for the
-# default chat model). Mirrors the open_webui port scrape in the mios app verb;
-# the literal is only the bottom-of-stack fallback if every layer is unreadable.
-if (-not $model) {
-    foreach ($_t in @("$env:USERPROFILE\.config\mios\mios.toml",'C:\etc\mios\mios.toml','C:\usr\share\mios\mios.toml','C:\MiOS\usr\share\mios\mios.toml','M:\etc\mios\mios.toml','M:\usr\share\mios\mios.toml')) {
-        if (Test-Path -LiteralPath $_t) {
-            try {
-                $_txt = [IO.File]::ReadAllText($_t, (New-Object System.Text.UTF8Encoding($false)))
-                $_m = [regex]::Match($_txt, '(?ms)^\[ai\].*?^\s*model\s*=\s*"?([^"\r\n]+)"?')
-                if ($_m.Success) { $model = $_m.Groups[1].Value.Trim(); break }
-            } catch {}
-        }
-    }
+$endpoint = $endpoint.TrimEnd('/')
+$uri = $null
+if (-not [Uri]::TryCreate($endpoint, [UriKind]::Absolute, [ref]$uri) -or
+    $uri.Scheme -notin @('http', 'https') -or -not $uri.Host -or
+    $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/v1') {
+    throw 'MiOS agent endpoint must be an HTTP(S) /v1 address without embedded credentials.'
 }
-if (-not $model) { $model = 'qwen3.5:2b' }
-
-# If no env key, scrape /etc/mios/install.env on C:\ or M:\ for the key.
-if (-not $apiKey) {
-    foreach ($_e in @('C:\etc\mios\install.env','C:\etc\mios\hermes\api.env','M:\etc\mios\install.env','M:\etc\mios\hermes\api.env')) {
-        if (Test-Path -LiteralPath $_e) {
-            try {
-                $_txt = [IO.File]::ReadAllText($_e, (New-Object System.Text.UTF8Encoding($false)))
-                $_m = [regex]::Match($_txt, '(?m)^(?:API_SERVER_KEY|MIOS_AI_KEY|OPENAI_API_KEY)\s*=\s*"?([^"\r\n]+)"?')
-                if ($_m.Success) { $apiKey = $_m.Groups[1].Value.Trim(); break }
-            } catch {}
-        }
-    }
+if ($apiKey.Contains('${') -or $apiKey -match '[\x00-\x1f\x7f]') {
+    throw 'MiOS API credential is invalid or unresolved.'
 }
-
 $headers = @{ 'Content-Type' = 'application/json' }
 if ($apiKey) { $headers['Authorization'] = "Bearer $apiKey" }
-
 $body = @{
-    model    = $model
-    messages = @(
-        @{ role = 'user'; content = $query }
-    )
-    stream   = $false
+    model = $model
+    messages = @(@{ role = 'user'; content = $query })
+    stream = $false
 } | ConvertTo-Json -Depth 8 -Compress
-
 try {
     $resp = Invoke-RestMethod -Method Post -Uri "$endpoint/chat/completions" -Headers $headers -Body $body -TimeoutSec 120 -ErrorAction Stop
     $content = $resp.choices[0].message.content
-    if ($content) {
-        Write-Host ''
-        Write-Host $content
-        Write-Host ''
-    } else {
-        Write-Host "  [!] Hermes returned an empty response." -ForegroundColor Yellow
-    }
-} catch {
-    Write-Host "  [!] mios ask: $($_.Exception.Message)" -ForegroundColor Yellow
-    Write-Host "  Hermes-Agent endpoint: $endpoint" -ForegroundColor DarkGray
-    Write-Host "  Is mios-hermes.service running? Check with: mios dash" -ForegroundColor DarkGray
+    if (-not $content) { throw 'MiOS agent returned an empty response.' }
+    Write-Host $content
+} finally {
+    $apiKey = $null
+    $headers.Clear()
 }
 '@
     Set-Content -Path $askPath -Value $askScript -Encoding UTF8

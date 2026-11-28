@@ -1252,3 +1252,45 @@ usr/share/mios/virtio/*.iso
 !/tools/native/mios-inputd/src/mios-controller-acceptance-verified-target.json
 !/.devloop/handoff/mios-blade-lane-archive.bundle
 !/.devloop/handoff/mios-blade-lane-archive.json
+
+# Per-user CMD startup delegates to the canonical native SSOT terminal route.
+!/usr/share/mios/windows/mios-native-cmd.ps1
+
+# MiOS complete Sunshine client runtime
+!usr/share/mios/sunshine/
+!usr/share/mios/sunshine/Containerfile
+
+!/.devloop/handoff/mios-fleet-core.json
+
+!/usr/lib/systemd/system/authselect-apply-changes.service.d/
+!/usr/lib/systemd/system/authselect-apply-changes.service.d/50-mios-managed-profile.conf
+
+!/usr/lib/systemd/system/flatpak-system-update.service.d/
+!/usr/lib/systemd/system/flatpak-system-update.service.d/50-mios-session-bus.conf
+
+!/usr/lib/systemd/system/uupd.service.d/
+!/usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf
+# Runtime repair regressions scaffolded from the canonical python-test template.
+!/usr/lib/mios/agent-pipe/test_mios_socket_activation.py
+!/usr/lib/mios/agent-pipe/test_mios_luks_enrollment.py
+!/usr/lib/mios/agent-pipe/test_mios_coderun_lifecycle.py
+!/usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py
+!/usr/share/doc/mios/fleet-runtime-repairs.md
+!/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py
+
+!/usr/share/mios/node/
+!/usr/share/mios/node/Containerfile
+
+!/usr/lib/systemd/system/mios-agent-share-config.service
+
+# Local Forgejo derivative and bounded stdin-only bootstrap patch.
+!/usr/share/mios/forge/
+!/usr/share/mios/forge/.gitignore
+!/usr/share/mios/forge/Containerfile
+!/usr/share/mios/forge/password-stdin.patch
+
+# Scoped local fleet public RPM authority and native artifact producer.
+!/tools/native/mios-gen/src/rpm_artifacts.rs
+!/usr/share/mios/pki/
+!/usr/share/mios/pki/.gitignore
+!/usr/share/mios/pki/mios-local-fleet-rpm.asc

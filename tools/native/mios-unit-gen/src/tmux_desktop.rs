@@ -71,7 +71,7 @@ fn callback(verb: &str, mouse_pane: bool, extra: &str) -> String {
     format!(
         "run-shell -b{target} {}",
         quote(&format!(
-            "TMUX_PANE=#{{pane_id}} /usr/bin/mios-gen tmux-os desktop {verb} --socket #{{q:socket_path}} --client #{{q:client_name}}{pane}{extra}"
+            "TMUX_PANE=#{{pane_id}} /usr/bin/mios-gen tmux-os --root / desktop {verb} --socket #{{q:socket_path}} --client #{{q:client_name}}{pane}{extra}"
         ))
     )
 }
@@ -150,7 +150,7 @@ pub fn render(doc: &Value) -> Result<String, UnitGenError> {
         // viewport geometry. Resizing must not spawn a new process per frame.
         // The engine emits the Apps range first and sanitizes all app titles;
         // tmux clips overflow while the Apps control remains first and visible.
-        "#(/usr/bin/mios-gen tmux-os desktop dock-state --socket #{q:socket_path} --client #{q:client_name} --format tmux)".to_owned()
+        "#(/usr/bin/mios-gen tmux-os --root / desktop dock-state --socket #{q:socket_path} --client #{q:client_name} --format tmux)".to_owned()
     } else {
         String::new()
     };
@@ -289,7 +289,7 @@ windows = "Windows"
             .lines()
             .find(|line| line.contains("#(/usr/bin/mios-gen"))
             .unwrap();
-        assert!(job.contains("dock-state"));
+        assert!(job.contains("tmux-os --root / desktop dock-state"));
         assert!(!job.contains("client_width") && !job.contains("client_height"));
         assert!(out.contains("select-window -t ="));
         assert!(!out.contains("set -g status") && !out.contains("set -g pane-border"));

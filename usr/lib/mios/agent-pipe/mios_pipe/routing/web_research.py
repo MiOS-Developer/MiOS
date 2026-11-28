@@ -8,6 +8,7 @@ import logging
 import os
 import re
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -121,6 +122,18 @@ def configure(*, is_action_domain=None, current_date_str=None, current_year=None
     if web_research_recency_range is not None: WEB_RESEARCH_RECENCY_RANGE = web_research_recency_range
     if web_research_max_attempts is not None: WEB_RESEARCH_MAX_ATTEMPTS = web_research_max_attempts
 
+def _is_valid_http_url(u: str) -> bool:
+    """True when `u` is an http(s) URL with a real non-empty hostname (rejects e.g. 'http:///go/v1/...')."""
+    s = str(u or "").strip()
+    if not s or any(c.isspace() or ord(c) < 32 for c in s):
+        return False
+    try:
+        p = urlsplit(s)
+        return p.scheme.lower() in ("http", "https") and bool(p.hostname)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _url_has_path(u: str) -> bool:
     """True when a URL points DEEPER than a site front page (has a real path) --
     a STRUCTURAL article-vs-homepage signal for ranking news results (no topic /
@@ -198,8 +211,8 @@ def _anchor_tokens(text: str) -> set:
 
 def _shares_anchor(text: str, anchor: set) -> bool:
     """True when `text` shares >=1 content token with `anchor`. Degrades OPEN
-    when the anchor is too thin (<2 tokens) to judge -- never over-filter."""
-    if len(anchor) < 2:
+    when `anchor` is empty."""
+    if not anchor:
         return True
     return bool(_anchor_tokens(text) & anchor)
 
@@ -303,11 +316,33 @@ def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
     import socket
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.1)
+            s.settimeout(0.2)
             s.connect((host, port))
             return True
     except Exception:
         return False
+
+
+def _resolve_webtool_hostport(url_env: str, port_env: str, toml_key: str) -> tuple[str, int]:
+    """Resolve a local webtool's (host, port) from SSOT env or mios.toml [ports]."""
+    from urllib.parse import urlsplit
+    raw_url = os.environ.get(url_env, "").strip()
+    if raw_url:
+        parsed = urlsplit(raw_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return host, port
+    raw_port = os.environ.get(port_env, "").strip()
+    if raw_port.isdigit():
+        return "127.0.0.1", int(raw_port)
+    try:
+        ports = _toml_section("ports")
+        val = ports.get(toml_key) if isinstance(ports, dict) else None
+        if isinstance(val, int) and val > 0:
+            return "127.0.0.1", val
+    except Exception:
+        pass
+    return "", 0
 
 async def _web_research_enrich(query: str, refined: Optional[dict],
                                emit=None, quick: bool = False) -> str:
@@ -346,7 +381,7 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
             o, _ = await asyncio.wait_for(
                 p.communicate(), timeout=WEB_RESEARCH_SEARCH_TIMEOUT)
             d = _loads_lenient((o or b"{}").decode("utf-8", "replace") or "{}")
-            return [r for r in (d.get("results") or []) if r.get("url")]
+            return [r for r in (d.get("results") or []) if _is_valid_http_url(r.get("url"))]
         except Exception as e:  # noqa: BLE001 -- best-effort
             try: p.kill()
             except: pass
@@ -369,7 +404,9 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
             return ""
 
     async def _crawl(url: str) -> tuple:
-        if not _is_port_open(11235):
+        c_host, c_port = _resolve_webtool_hostport(
+            "MIOS_CRAWL_SERVICE_URL", "MIOS_PORTS_CRAWL4AI", "crawl4ai")
+        if not c_port or not _is_port_open(c_port, c_host):
             return "", []
         try:
             p = await asyncio.create_subprocess_exec(
@@ -388,7 +425,9 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
             return "", []
 
     async def _firecrawl(url: str) -> tuple:
-        if not _is_port_open(3002):
+        f_host, f_port = _resolve_webtool_hostport(
+            "MIOS_FIRECRAWL_URL", "MIOS_PORTS_FIRECRAWL", "firecrawl")
+        if not f_port or not _is_port_open(f_port, f_host):
             return "", []
         try:
             p = await asyncio.create_subprocess_exec(
@@ -439,12 +478,19 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
         _msgs = [{"role": "system", "content": sys_p},
                  {"role": "user",
                   "content": f"CURRENT DATE: {_current_date_str()}\nUSER QUERY: {user_q}\n\nGATHERED:\n{gathered}"}]
-        _url = (f"{_JUDGE_ENDPOINT}/chat/completions" if _JUDGE_ENDPOINT.endswith("/v1")
-                else f"{_JUDGE_ENDPOINT}/v1/chat/completions")
+        _jep = _JUDGE_ENDPOINT
+        _jmodel = _JUDGE_MODEL
+        try:
+            from mios_lanes_resolver import _pick_inference_backend as _pick_j
+            _jep, _jmodel = await _pick_j(_JUDGE_ENDPOINT, _JUDGE_MODEL)
+        except Exception:  # noqa: BLE001 -- offline/standalone tests
+            pass
+        _url = (f"{_jep}/chat/completions" if _jep.endswith("/v1")
+                else f"{_jep}/v1/chat/completions")
         try:
             async with httpx.AsyncClient(timeout=20.0) as c:
                 r = await c.post(_url, json={
-                    "model": _JUDGE_MODEL, "messages": _msgs, "stream": False,
+                    "model": _jmodel, "messages": _msgs, "stream": False,
                     "temperature": 0.0, "max_tokens": 200,
                     "response_format": {"type": "json_object"}},
                     headers={"Content-Type": "application/json"})
@@ -466,7 +512,8 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
         _q_loc = str(_cenv.get("location") or "").strip()
         _ql = search_q.lower()
         _loc_sensitive = bool((refined or {}).get("needs_location")) or any(
-            _ph in _ql for _ph in _LOCATION_SENSITIVE_PHRASES)
+            bool(_ph) and re.search(r"(?<![a-z0-9])" + re.escape(str(_ph).lower()) + r"(?![a-z0-9])", _ql)
+            for _ph in _LOCATION_SENSITIVE_PHRASES)
         if (_q_loc and _loc_sensitive
                 and _q_loc.split(",")[0].strip().lower() not in search_q.lower()):
             search_q = f"{search_q} {_q_loc}".strip()
@@ -578,7 +625,7 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
     _named_urls = [u.rstrip('.,);]}>"\'') for u in _SRC_URL_RE.findall(
         f"{query or ''} {(refined or {}).get('refined_text') or ''}")]
     for _nu in _named_urls[:3]:
-        if not _nu.startswith("http") or _nu in seen:
+        if not _is_valid_http_url(_nu) or _nu in seen:
             continue
         seen.add(_nu)
         try:
@@ -685,7 +732,7 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
             break
         su = scrape_url.strip()
         _scraped = False
-        if su.startswith(("http://", "https://")) and su not in seen:
+        if _is_valid_http_url(su) and su not in seen:
             seen.add(su)
             _rec({"emoji": "📖", "label": "reading the best source",
                   "detail": su[:60]})
@@ -790,7 +837,7 @@ def _src_record(items) -> None:
             _u = str(_it.get("url") or _it.get("link") or "").strip()
             _u = _u.rstrip("\\").rstrip(".,;:)]}>\"'").rstrip("\\")
             _t = str(_it.get("title") or _it.get("name") or "").strip()
-            if not _u.startswith("http"):
+            if not _is_valid_http_url(_u):
                 continue
             if _bucket is not None:
                 _bucket.append((_t, _u))
@@ -859,24 +906,52 @@ def _sources_annotations(refs: list, text: str) -> list:
         })
     return out
 
+_GENERIC_DOMAIN_STEMS = frozenset({"www", "docs", "blog", "support", "help", "reddit"})
+
 def _filter_relevant_sources(refs: list, *texts: str) -> list:
     if not refs:
         return refs
-    _blob = " ".join(t for t in texts if t).lower()
-    if not _blob:
+    clean_texts = [str(t or "").strip() for t in texts if str(t or "").strip()]
+    if not clean_texts:
         return refs
-    _kept: list = []
+    has_query_arg = len(texts) >= 2 and any(str(t or "").strip() for t in texts[1:])
+    if has_query_arg:
+        query_blob = " ".join(str(t or "").strip() for t in texts[1:] if str(t or "").strip())
+        query_tokens = _anchor_tokens(query_blob)
+        if not query_tokens:
+            return []
+    else:
+        query_tokens = set()
+    topic_tokens = _anchor_tokens(" ".join(clean_texts))
+    if not topic_tokens:
+        return refs
+    kept: list = []
     for _ref in refs:
         try:
             _t, _u = _ref
         except (ValueError, TypeError):
             continue
-        _dom = re.sub(r"^https?://(www\.)?", "", str(_u or "")).split("/")[0].lower()
+        _u_str = str(_u or "").strip()
+        try:
+            _parsed = urlsplit(_u_str)
+            _dom = (_parsed.hostname or "").lower()
+            if _dom.startswith("www."):
+                _dom = _dom[4:]
+            _path = _parsed.path or ""
+        except ValueError:
+            _dom = re.sub(r"^https?://(?:www\.)?", "", _u_str).split("/")[0].lower()
+            _path = re.sub(r"^https?://[^/]+", "", _u_str).split("?", 1)[0].split("#", 1)[0]
         _stem = _dom.split(".")[0] if _dom else ""
-        _words = set(re.findall(r"[a-z0-9]{4,}", str(_t or "").lower()))
-        if (_stem and len(_stem) >= 4 and _stem in _blob) or any(_w in _blob for _w in _words):
-            _kept.append((_t, _u))
-    return _kept if _kept else refs
+        _stem_part = "" if _stem in _GENERIC_DOMAIN_STEMS else _stem
+        src_tokens = _anchor_tokens(f"{_t or ''} {_stem_part} {_path}")
+        if not src_tokens:
+            continue
+        if query_tokens:
+            if src_tokens & query_tokens:
+                kept.append((_t, _u))
+        elif src_tokens & topic_tokens:
+            kept.append((_t, _u))
+    return kept
 
 _SRC_LINE_RE = re.compile(
     r"^\s*\d+\.\s+(.*?)\s+[—\-]+\s+(https?://\S+?)\s*$", re.MULTILINE)

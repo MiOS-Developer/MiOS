@@ -4,12 +4,67 @@
 # AI-functions: _app_paths_resolve, _start_menu_resolve, _startapps_resolve, _mios_executor_endpoint, _mios_launch_via_executor, _mios_arm_autocenter, usage, do_ssh_ps, _build_uri_center_ps
 set -euo pipefail
 
+_mios_client_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lib/mios" && pwd)"
+
+_MIOS_INTEROP_USER_RESOLVED=0
+_MIOS_INTEROP_USER=""
+_pwsh_interop_user() {
+    if [ "$_MIOS_INTEROP_USER_RESOLVED" = "1" ]; then
+        printf '%s' "$_MIOS_INTEROP_USER"
+        return 0
+    fi
+    _MIOS_INTEROP_USER_RESOLVED=1
+    _MIOS_INTEROP_USER="$(PYTHONPATH="$_mios_client_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF' 2>/dev/null || true
+import os, pwd, re
+import mios_toml
+u = (mios_toml.load_merged().get("os_control") or {}).get("windows_interop_user", "")
+if isinstance(u, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", u):
+    try:
+        acc = pwd.getpwnam(u)
+        if acc.pw_uid != 0 and os.geteuid() != acc.pw_uid:
+            print(u)
+    except KeyError:
+        pass
+PYEOF
+)"
+    printf '%s' "$_MIOS_INTEROP_USER"
+}
+
+_run_win_exe() {
+    local exe="$1"
+    shift
+    if [ -x "$exe" ]; then
+        "$exe" "$@"
+        return $?
+    fi
+    if [ -r "$exe" ]; then
+        local iu
+        iu="$(_pwsh_interop_user)"
+        if [ -n "$iu" ]; then
+            sudo -n -u "$iu" -- "$exe" "$@"
+            return $?
+        fi
+    fi
+    return 126
+}
+
+_have_win_exe() {
+    local exe="$1"
+    if [ -x "$exe" ]; then
+        return 0
+    fi
+    if [ -r "$exe" ] && [ -n "$(_pwsh_interop_user)" ]; then
+        return 0
+    fi
+    return 1
+}
+
 _app_paths_resolve() {  # <name> -> WSL path of the registered exe, or empty
     local name="$1" reg="/mnt/c/Windows/System32/reg.exe" win hive
-    [ -x "$reg" ] || return 1
+    _have_win_exe "$reg" || return 1
     case "$name" in *.exe|*.EXE) : ;; *) name="${name}.exe" ;; esac
     for hive in HKCU HKLM; do
-        win="$("$reg" query "${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${name}" /ve 2>/dev/null \
+        win="$(_run_win_exe "$reg" query "${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${name}" /ve 2>/dev/null \
                | tr -d '\r' | sed -n 's/.*REG_SZ[[:space:]][[:space:]]*//p' | head -1)"
         win="${win%\"}"; win="${win#\"}"
         if [ -n "$win" ] && [[ "$win" != *"WindowsApps"* ]]; then
@@ -22,87 +77,324 @@ _app_paths_resolve() {  # <name> -> WSL path of the registered exe, or empty
 PWSH="${MIOS_WINDOWS_PWSH:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
 CMD="/mnt/c/Windows/System32/cmd.exe"
 
+_norm_dashes() {
+    local s="$1"
+    s="${s//$'\xe2\x80\x90'/-}"; s="${s//$'\xe2\x80\x91'/-}"; s="${s//$'\xe2\x80\x92'/-}"
+    s="${s//$'\xe2\x80\x93'/-}"; s="${s//$'\xe2\x80\x94'/-}"; s="${s//$'\xe2\x80\x95'/-}"
+    s="${s//$'\xe2\x88\x92'/-}"; s="${s//$'\xef\xb9\x98'/-}"; s="${s//$'\xef\xb9\xa3'/-}"
+    s="${s//$'\xef\xbc\x8d'/-}"; s="${s//$'\xc2\xad'/}"
+    printf '%s' "$s"
+}
+
+_is_protocol_uri() {
+    case "$1" in
+        [Ss][Hh][Ee][Ll][Ll]:*) return 0 ;;
+        [A-Za-z]:\\*|[A-Za-z]:/*) return 1 ;;
+    esac
+    [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*:[^[:space:]] ]]
+}
+
+_mios_operator_uid() {
+    local _u="" _uid=""
+    if [ -n "${MIOS_IDENTITY_USERNAME:-}" ]; then
+        _u="${MIOS_IDENTITY_USERNAME}"
+    elif [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        _u="${SUDO_USER}"
+    fi
+    if [ -n "$_u" ]; then
+        _uid="$(id -u "$_u" 2>/dev/null || true)"
+        if [ -n "$_uid" ]; then
+            printf '%s' "$_uid"
+            return 0
+        fi
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        _uid="$(PYTHONPATH="$_mios_client_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF' 2>/dev/null || true
+import pwd
+uid_min = 1000
+try:
+    import mios_toml
+    uid_min = mios_toml._uid_min()
+    u = str((mios_toml.load_merged().get("identity") or {}).get("username") or "").strip()
+    if u and u != "root":
+        print(pwd.getpwnam(u).pw_uid)
+        raise SystemExit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
+for entry in pwd.getpwall():
+    if uid_min <= entry.pw_uid < 65534 and entry.pw_name != "nobody":
+        print(entry.pw_uid)
+        break
+PYEOF
+)"
+        if [ -n "$_uid" ]; then
+            printf '%s' "$_uid"
+            return 0
+        fi
+    fi
+    _uid="$(id -u 2>/dev/null || true)"
+    if [ -n "$_uid" ] && [ "$_uid" -ne 0 ] 2>/dev/null; then
+        printf '%s' "$_uid"
+    else
+        printf '%s' "$(getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<65534 && $1!="nobody"{print $3; exit}' || true)"
+    fi
+}
+
 _start_menu_resolve() {  # <name> -> WSL path of the matching Start-Menu .lnk
-    local name="${1//\'/}" out
+    local name
+    name="$(_norm_dashes "$1")"
+    name="${name//\'/}"
+    local out
     [ -n "$name" ] || return 1
-    [ -x "$PWSH" ] || return 1
-    out="$("$PWSH" -NoProfile -NonInteractive -Command "
-\$n=('$name' -replace '[^A-Za-z0-9]','').ToLower()
+    _have_win_exe "$PWSH" || return 1
+    out="$(_run_win_exe "$PWSH" -NoProfile -NonInteractive -Command "
+\$q='$name'
+\$qtoks = @([regex]::Split(\$q, '[^A-Za-z0-9]+') | Where-Object { \$_ } | ForEach-Object { \$_.ToLower() })
+function Test-MiosTokMatch(\$cand, \$qtoks) {
+  if (-not \$qtoks -or \$qtoks.Count -eq 0) { return \$false }
+  \$parts = @([regex]::Split([string]\$cand, '[^A-Za-z0-9]+') | Where-Object { \$_ })
+  \$ctoks = New-Object System.Collections.Generic.List[string]
+  foreach (\$p in \$parts) {
+    \$ctoks.Add(\$p.ToLower())
+    \$split = [regex]::Replace([regex]::Replace(\$p, '([a-z0-9])([A-Z])', '\$1 \$2'), '([A-Z])([A-Z][a-z])', '\$1 \$2')
+    foreach (\$sub in \$split.Split(' ')) {
+      if (\$sub) { \$ctoks.Add(\$sub.ToLower()) }
+    }
+  }
+  foreach (\$qt in \$qtoks) {
+    \$hit = \$false
+    foreach (\$ct in \$ctoks) {
+      if (\$ct -eq \$qt -or (\$qt.Length -ge 2 -and \$ct.StartsWith(\$qt))) { \$hit = \$true; break }
+    }
+    if (-not \$hit) { return \$false }
+  }
+  return \$true
+}
 \$w=New-Object -ComObject WScript.Shell
 \$d=@(\$env:ProgramData,\$env:APPDATA) | ForEach-Object { Join-Path \$_ 'Microsoft\\Windows\\Start Menu\\Programs' }
-\$h=Get-ChildItem -Path \$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \$n.Length -ge 2 -and (\$_.BaseName -replace '[^A-Za-z0-9]','').ToLower().Contains(\$n) } | Where-Object { try { \$t=\$w.CreateShortcut(\$_.FullName).TargetPath } catch { \$t='' }; (\$t -notlike '*WindowsApps*') -and (\$t -notlike '*wslg.exe') -and (\$t -notlike '*wsl.exe') } | Sort-Object { \$_.BaseName.Length } | Select-Object -First 1
+\$h=Get-ChildItem -Path \$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { Test-MiosTokMatch \$_.BaseName \$qtoks } | Where-Object { try { \$t=\$w.CreateShortcut(\$_.FullName).TargetPath } catch { \$t='' }; (\$t -notlike '*WindowsApps*') -and (\$t -notlike '*wslg.exe') -and (\$t -notlike '*wsl.exe') } | Sort-Object { \$_.BaseName.Length } | Select-Object -First 1
 if(\$h){ \$h.FullName }
 " 2>/dev/null | tr -d '\r' | grep -iE '\.lnk$' | head -1)"
     [ -n "$out" ] && wslpath -u "$out" 2>/dev/null && return 0
     return 1
 }
 
-_startapps_resolve() {  # <name> -> shell:appsFolder\<AppID>, or empty
-    local name="${1//\'/}" out
+_win_cache_resolve() {  # <name> -> "<display-name>|<target>" from fresh windows-native.cache
+    local name="$1" cache="${MIOS_WIN_NATIVE_CACHE:-/var/lib/mios/agent-env/windows-native.cache}"
+    [ -n "$name" ] && [ -r "$cache" ] || return 1
+    python3 - "$name" "$cache" <<'PYEOF' 2>/dev/null
+import os, re, sys, time
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+def norm_dashes(s):
+    return _DASH_RE.sub("-", (s or "").replace("\u00ad", ""))
+def delim_tokens(s):
+    return [t for t in re.split(r"[^a-z0-9]+", norm_dashes(s).lower()) if t]
+def camel_tokens(s):
+    out = []
+    for part in re.split(r"[^A-Za-z0-9]+", norm_dashes(s)):
+        if not part:
+            continue
+        out.append(part.lower())
+        sp = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part)
+        sp = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", sp)
+        for sub in sp.split():
+            sl = sub.lower()
+            if sl and sl not in out:
+                out.append(sl)
+    return out
+def token_matches(q_toks, t_toks):
+    if not q_toks or not t_toks:
+        return False
+    return all(any(nt == qt or (len(qt) >= 2 and nt.startswith(qt)) for nt in t_toks) for qt in q_toks)
+
+query = norm_dashes(sys.argv[1]).strip()
+cache = sys.argv[2]
+try:
+    if time.time() - os.path.getmtime(cache) >= 600:
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+norm = lambda s: re.sub(r"[^a-z0-9]", "", norm_dashes(s).lower())
+nq = norm(query)
+ql = query.lower()
+q_delim = delim_tokens(query)
+if len(nq) < 2 or not q_delim:
+    sys.exit(1)
+distro = (os.environ.get("WSL_DISTRO_NAME") or "").strip()
+cat_rank = {"windows-app": 0, "windows-gui": 1, "windows-game": 2}
+best = None
+with open(cache, encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        parts = [p.strip() for p in raw.strip().split("|")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            continue
+        disp, tgt = parts[0], parts[1]
+        cat = parts[2] if len(parts) > 2 else "windows-gui"
+        if distro and f"({distro})" in disp:
+            continue
+        disp_norm = norm_dashes(disp)
+        nd = norm(disp_norm)
+        dl = disp_norm.lower()
+        d_delim = delim_tokens(disp_norm)
+        d_camel = camel_tokens(disp_norm)
+        if nd == nq or dl == ql or (q_delim and d_delim == q_delim):
+            tier = 0
+        elif nd.startswith(nq) or dl.startswith(ql):
+            tier = 1
+        elif re.search(rf"(?<![a-z0-9]){re.escape(ql)}", dl):
+            tier = 2
+        elif token_matches(q_delim, d_camel):
+            tier = 3
+        else:
+            continue
+        score = (tier, cat_rank.get(cat, 9), len(disp))
+        if best is None or score < best[0]:
+            best = (score, disp, tgt)
+if best is None:
+    sys.exit(1)
+print(f"{best[1]}|{best[2]}")
+PYEOF
+}
+
+_startapps_resolve() {  # <name> -> shell:appsFolder\<AppID> (or raw URI/path), or empty
+    local name
+    name="$(_norm_dashes "$1")"
+    name="${name//\'/}"
+    local out
     [ -n "$name" ] || return 1
-    [ -x "$PWSH" ] || return 1
-    out="$("$PWSH" -NoProfile -NonInteractive -Command "
-\$n=('$name' -replace '[^A-Za-z0-9]','').ToLower()
+    _have_win_exe "$PWSH" || return 1
+    out="$(_run_win_exe "$PWSH" -NoProfile -NonInteractive -Command "
+\$q='$name'
+\$n=(\$q -replace '[^A-Za-z0-9]','').ToLower()
+\$qtoks = @([regex]::Split(\$q, '[^A-Za-z0-9]+') | Where-Object { \$_ } | ForEach-Object { \$_.ToLower() })
+function Test-MiosTokMatch(\$cand, \$qtoks) {
+  if (-not \$qtoks -or \$qtoks.Count -eq 0) { return \$false }
+  \$parts = @([regex]::Split([string]\$cand, '[^A-Za-z0-9]+') | Where-Object { \$_ })
+  \$ctoks = New-Object System.Collections.Generic.List[string]
+  foreach (\$p in \$parts) {
+    \$ctoks.Add(\$p.ToLower())
+    \$split = [regex]::Replace([regex]::Replace(\$p, '([a-z0-9])([A-Z])', '\$1 \$2'), '([A-Z])([A-Z][a-z])', '\$1 \$2')
+    foreach (\$sub in \$split.Split(' ')) {
+      if (\$sub) { \$ctoks.Add(\$sub.ToLower()) }
+    }
+  }
+  foreach (\$qt in \$qtoks) {
+    \$hit = \$false
+    foreach (\$ct in \$ctoks) {
+      if (\$ct -eq \$qt -or (\$qt.Length -ge 2 -and \$ct.StartsWith(\$qt))) { \$hit = \$true; break }
+    }
+    if (-not \$hit) { return \$false }
+  }
+  return \$true
+}
 \$a=\$null
-if(\$n.Length -ge 2){ \$a=Get-StartApps | Where-Object { (\$_.Name -replace '[^A-Za-z0-9]','').ToLower().Contains(\$n) } | Sort-Object { \$_.Name.Length } | Select-Object -First 1 }
-if(\$a){ 'shell:appsFolder\\' + \$a.AppID }
-" 2>/dev/null | tr -d '\r' | grep -i 'appsfolder' | head -1)"
+if(\$n.Length -ge 2){
+  \$apps = @(Get-StartApps | Where-Object {
+    \$_.Name -and \$_.AppID -and
+    (\$_.AppID -notlike '*Microsoft.AutoGenerated.*')
+  })
+  \$uwp = @(\$apps | Where-Object {
+    (\$_.AppID -like '*!*') -and
+    (\$_.AppID -notmatch '^[A-Za-z]:[\\\\/]') -and
+    (\$_.AppID -notmatch '^[A-Za-z][A-Za-z0-9+.-]*:')
+  })
+  foreach(\$pool in @(\$uwp, \$apps)){
+    if(-not \$a){ \$a = \$pool | Where-Object { (\$_.Name -replace '[^A-Za-z0-9]','').ToLower() -eq \$n } | Select-Object -First 1 }
+    if(-not \$a){ \$a = \$pool | Where-Object { (\$_.Name -replace '[^A-Za-z0-9]','').ToLower().StartsWith(\$n) } | Sort-Object { \$_.Name.Length } | Select-Object -First 1 }
+    if(-not \$a){ \$a = \$pool | Where-Object { Test-MiosTokMatch \$_.Name \$qtoks } | Sort-Object { \$_.Name.Length } | Select-Object -First 1 }
+    if(\$a){ break }
+  }
+}
+if(\$a){
+  \$aid = [string]\$a.AppID
+  if(\$aid -match '^[A-Za-z]:[\\\\/]' -or \$aid -match '^[A-Za-z][A-Za-z0-9+.-]*:'){ \$aid }
+  else { 'shell:appsFolder\\' + \$aid }
+}
+" 2>/dev/null | tr -d '\r' | awk 'NF{print; exit}')"
     [ -n "$out" ] && printf '%s\n' "$out" && return 0
     return 1
 }
 
 # One layered endpoint contract for health, desktop actions and launch verification.
-_mios_client_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lib/mios" && pwd)"
 _mios_executor_endpoint() {
     python3 "$_mios_client_lib/mios_oscontrol_client.py" endpoint
 }
 
 _mios_launch_via_executor() {  # <app-name-or-windows-path> [args...]
-    _xe="$(_mios_executor_endpoint)" || exit 1
+    # EX_UNAVAILABLE distinguishes a selected target's unconfirmed dispatch
+    # from an unresolved name. Callers must not try a different application.
+    if ! _xe="$(_mios_executor_endpoint)"; then
+        printf '%s\n' '{"status":"unknown","dispatched":null,"confirmed":false,"error":{"kind":"endpoint_configuration"}}'
+        exit 69
+    fi
     _app="$1"
     shift
     _args="$*"
+    case "$_app" in
+        /mnt/[a-zA-Z]/*)
+            if ! _app="$(wslpath -w "$_app")"; then
+                printf '%s\n' '{"status":"unknown","dispatched":null,"confirmed":false,"error":{"kind":"path_conversion"}}'
+                exit 69
+            fi
+            ;;
+    esac
     _hint="${MIOS_LAUNCH_TITLE_HINT:-}"
     if [ -z "$_hint" ]; then
         case "$_app" in
-            shell:appsFolder*|shell:AppsFolder*)
+            [Ss][Hh][Ee][Ll][Ll]:[Aa][Pp][Pp][Ss][Ff][Oo][Ll][Dd][Ee][Rr]*)
                 _part="${_app##*\\}"
                 if [ "$_part" = "$_app" ]; then
-                    _part="$(echo "$_app" | sed -E 's/^shell:[aA]pps[fF]older//')"
+                    _part="$(echo "$_app" | sed -E 's/^shell:appsFolder[\\\/]?//I')"
                 fi
                 _entry="${_part##*!}"
                 if [ -n "$_entry" ] && [ "$_entry" != "$_part" ] && [ "$_entry" != "App" ] && [ "$_entry" != "app" ]; then
-                    _hint="$_entry"
+                    _hint="$(printf '%s' "$_entry" | sed -E 's/^Microsoft\.//I; s/\.App$//I')"
+                    [ -z "$_hint" ] && _hint="$_entry"
                 else
                     _hint="$(echo "$_part" | cut -d! -f1 | cut -d. -f2 | cut -d_ -f1)"
                 fi
                 ;;
-            *://*)
+            [Ss][Hh][Ee][Ll][Ll]:*)
                 _hint=""
                 ;;
-            *)
+            [A-Za-z]:\\*|[A-Za-z]:/*)
                 _base="${_app##*\\}"
                 _base="${_base##*/}"
                 _hint="${_base%.*}"
+                ;;
+            *)
+                if _is_protocol_uri "$_app"; then
+                    _hint=""
+                else
+                    _base="${_app##*\\}"
+                    _base="${_base##*/}"
+                    _hint="${_base%.*}"
+                fi
                 ;;
         esac
     fi
     _resp="$(PYTHONPATH="$_mios_client_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$_app" "$_xe" "$_args" "$_hint" <<'PYEOF'
 import sys, json
-from mios_oscontrol_client import request_json
+from mios_oscontrol_client import request_json, request_launch
 try:
     request_json(sys.argv[2] + "/health", timeout=3, required="ok")
     payload = {"app": sys.argv[1], "args": sys.argv[3], "center": True, "verify": sys.argv[4]}
-    result = request_json(sys.argv[2] + "/launch", method="POST", data=payload,
-                          timeout=45, required="launched")
+    result = request_launch(sys.argv[2] + "/launch", data=payload, timeout=45)
     print(json.dumps(result))
+    sys.exit(0 if result["confirmed"] else 1 if result["status"] == "unresolved" else 69)
 except Exception as error:
-    print(f"mios-windows: executor launch unconfirmed ({type(error).__name__})", file=sys.stderr)
-    sys.exit(1)
+    print(json.dumps({"status": "unknown", "dispatched": None, "confirmed": False,
+                      "error": {"kind": type(error).__name__}}))
+    print(f"mios-windows: executor launch outcome unknown ({type(error).__name__})", file=sys.stderr)
+    sys.exit(69)
 PYEOF
-    )" || exit 1
-    echo "[mios-windows] launched via in-session executor: $_resp"
-    return 0
+    )" && _launch_rc=0 || _launch_rc=$?
+    # EX_UNAVAILABLE can carry dispatch evidence. Never discard it or try a
+    # second target after the broker may have acted.
+    printf '%s\n' "$_resp"
+    exit "$_launch_rc"
 }
 
 _mios_arm_autocenter() {
@@ -248,10 +540,57 @@ case "$sub" in
             app="$1"
             shift
         fi
+        _win_scheme_norm="$(printf '%s' "$app" | tr -d '[:cntrl:][:space:]' | tr '[:upper:]' '[:lower:]')"
+        case "$_win_scheme_norm" in
+            javascript:*|vbscript:*|data:*)
+                echo "Mios-windows launch: refused unsafe URL scheme" >&2
+                exit 64
+                ;;
+        esac
+        while :; do
+            case "$app" in
+                [Ss][Hh][Ee][Ll][Ll]:[Aa][Pp][Pp][Ss][Ff][Oo][Ll][Dd][Ee][Rr]*)
+                    _unwrapped="${app#[Ss][Hh][Ee][Ll][Ll]:[Aa][Pp][Pp][Ss][Ff][Oo][Ll][Dd][Ee][Rr]}"
+                    _unwrapped="${_unwrapped#[\\/]}"
+                    case "$_unwrapped" in
+                        [A-Za-z]:\\*|[A-Za-z]:/*)
+                            app="$_unwrapped"
+                            continue
+                            ;;
+                        *)
+                            if _is_protocol_uri "$_unwrapped"; then
+                                app="$_unwrapped"
+                                continue
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
+            break
+        done
+        _win_scheme_norm="$(printf '%s' "$app" | tr -d '[:cntrl:][:space:]' | tr '[:upper:]' '[:lower:]')"
+        case "$_win_scheme_norm" in
+            javascript:*|vbscript:*|data:*)
+                echo "Mios-windows launch: refused unsafe URL scheme" >&2
+                exit 64
+                ;;
+        esac
+        if [ ! -e "$app" ] && ! _is_protocol_uri "$app"; then
+            case "$app" in
+                [A-Za-z]:\\*|[A-Za-z]:/*)
+                    :
+                    ;;
+                *)
+                    app="$(_norm_dashes "$app")"
+                    ;;
+            esac
+        fi
         _build_uri_center_ps() {
             local sp="$1"
             local hint="${2:-}"
             local timeout="${MIOS_LAUNCH_CENTER_TIMEOUT:-15}"
+            local _sq="'" _dq="''"
+            local hint_ps="${hint//"$_sq"/"$_dq"}"
             cat <<PSEOF
 Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
 if (-not ([System.Management.Automation.PSTypeName]'MiosLW').Type) {
@@ -300,7 +639,7 @@ function Get-MiosVisibleWindows {
     [MiosLW]::EnumWindows(\$cb, [IntPtr]::Zero) | Out-Null
     return \$script:_wl
 }
-\$hint = '${hint}'
+\$hint = '${hint_ps}'
 \$preRows = Get-MiosVisibleWindows
 \$pre = @(\$preRows | ForEach-Object { \$_.hwnd })
 ${sp}
@@ -351,39 +690,76 @@ if (\$targetHwnd -ne [IntPtr]::Zero) {
 PSEOF
         }
 
+        _sq="'"
+        _dq="''"
+        _app_ps="${app//"$_sq"/"$_dq"}"
         case "$app" in
-            *://*)
-                if _mios_launch_via_executor "$app" "$@"; then exit 0; fi
-                _PS="$(_build_uri_center_ps "Start-Process '$app'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
-                exec "$0" ps "$_PS"
-                ;;
-            shell:appsFolder*|shell:AppsFolder*)
+            [Ss][Hh][Ee][Ll][Ll]:[Aa][Pp][Pp][Ss][Ff][Oo][Ll][Dd][Ee][Rr]*)
                 if [[ "$app" != *'\'* && "$app" != */* ]]; then
                     app="$(echo "$app" | sed -E 's/^(shell:appsFolder)(.*)/\1\\\2/I')"
+                    _app_ps="${app//"$_sq"/"$_dq"}"
                 fi
                 if _mios_launch_via_executor "$app" "$@"; then exit 0; fi
-                _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList '$app'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
+                _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList '$_app_ps'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
                 exec "$0" ps "$_PS"
                 ;;
-            *_[0-9a-z]*\!*)
-                if _mios_launch_via_executor "shell:appsFolder\\$app" "$@"; then exit 0; fi
-                _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList 'shell:appsFolder\\$app'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
+            [Ss][Hh][Ee][Ll][Ll]:*)
+                if _mios_launch_via_executor "$app" "$@"; then exit 0; fi
+                _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList '$_app_ps'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
                 exec "$0" ps "$_PS"
                 ;;
-        esac
-        case "$app" in
             [A-Za-z]:\\*|[A-Za-z]:/*)
-                if _wsl="$(wslpath -u "$app" 2>/dev/null)" && [ -n "$_wsl" ]; then
+                if _wsl="$(wslpath -u "$app" 2>/dev/null)" && [ -n "$_wsl" ] && [ -e "$_wsl" ]; then
                     app="$_wsl"
+                elif _mios_launch_via_executor "$app" "$@"; then
+                    exit 0
                 fi
+                ;;
+            *)
+                if _is_protocol_uri "$app"; then
+                    if _mios_launch_via_executor "$app" "$@"; then exit 0; fi
+                    _PS="$(_build_uri_center_ps "Start-Process '$_app_ps'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
+                    exec "$0" ps "$_PS"
+                fi
+                case "$app" in
+                    *_[0-9a-z]*\!*)
+                        if _mios_launch_via_executor "shell:appsFolder\\$app" "$@"; then exit 0; fi
+                        _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList 'shell:appsFolder\\$_app_ps'" "${MIOS_LAUNCH_TITLE_HINT:-}")"
+                        exec "$0" ps "$_PS"
+                        ;;
+                esac
                 ;;
         esac
         if [ -e "$app" ]; then
             target="$app"
+        elif _cr="$(_win_cache_resolve "$app")" && [ -n "$_cr" ]; then
+            _c_name="${_cr%%|*}"
+            _c_target="${_cr#*|}"
+            echo "Mios-windows launch: '$app' -> $_c_name ($_c_target)" >&2
+            if [ -z "${MIOS_LAUNCH_TITLE_HINT:-}" ]; then
+                if [[ "${_c_name,,}" == *"${app,,}"* ]]; then
+                    MIOS_LAUNCH_TITLE_HINT="$app"
+                else
+                    MIOS_LAUNCH_TITLE_HINT="$_c_name"
+                fi
+            fi
+            export MIOS_LAUNCH_TITLE_HINT
+            if _mios_launch_via_executor "$_c_target" "$@"; then exit 0; fi
+            exit 69
         elif _saf="$(_startapps_resolve "$app")" && [ -n "$_saf" ]; then
             echo "Mios-windows launch: '$app' -> $_saf" >&2
+            MIOS_LAUNCH_TITLE_HINT="${MIOS_LAUNCH_TITLE_HINT:-$app}"
+            export MIOS_LAUNCH_TITLE_HINT
             if _mios_launch_via_executor "$_saf" "$@"; then exit 0; fi
-            _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList '$_saf'" "${MIOS_LAUNCH_TITLE_HINT:-$app}")"
+            _saf_ps="${_saf//"$_sq"/"$_dq"}"
+            case "$_saf" in
+                [Ss][Hh][Ee][Ll][Ll]:*)
+                    _PS="$(_build_uri_center_ps "Start-Process -FilePath explorer.exe -ArgumentList '$_saf_ps'" "${MIOS_LAUNCH_TITLE_HINT:-$app}")"
+                    ;;
+                *)
+                    _PS="$(_build_uri_center_ps "Start-Process '$_saf_ps'" "${MIOS_LAUNCH_TITLE_HINT:-$app}")"
+                    ;;
+            esac
             exec "$0" ps "$_PS"
         elif [ -e "/mnt/c/Windows/System32/${app}" ]; then
             target="/mnt/c/Windows/System32/${app}"
@@ -397,15 +773,26 @@ PSEOF
             :   # resolved from a Start-Menu .lnk (generative, Everything-free)
         else
             if command -v mios-find >/dev/null 2>&1; then
-                _resolved="$(mios-find "$app" 2>/dev/null | head -1)"
+                _resolved="$(mios-find "$app" 2>/dev/null | head -1 || true)"
                 if [ -n "$_resolved" ]; then
                     echo "Mios-windows launch: '$app' resolved via mios-find -> $_resolved" >&2
-                    _tgt="$(printf '%s' "$_resolved" | sed -n "s/[^']*'\([^']*\)'.*/\1/p" | head -1)"
+                    _tgt="$(python3 - "$_resolved" <<'PYEOF' 2>/dev/null || true
+import shlex, sys
+try:
+    toks = shlex.split(sys.argv[1])
+except ValueError:
+    toks = []
+i = 0
+while i < len(toks) and "=" in toks[i] and not toks[i].startswith("-"):
+    i += 1
+if len(toks) >= i + 3 and toks[i].lower() == "mios-windows" and toks[i + 1] == "launch":
+    print(toks[i + 2])
+PYEOF
+)"
                     if [ -n "$_tgt" ] && [ "$_tgt" != "$app" ]; then
                         MIOS_LAUNCH_TITLE_HINT="${MIOS_LAUNCH_TITLE_HINT:-$app}" \
                             exec "$0" launch "$_tgt"
                     fi
-                    exec sh -c "$_resolved"
                 fi
             fi
             echo "Mios-windows launch: unknown app '$app'" >&2
@@ -413,7 +800,7 @@ PSEOF
         fi
         if [ ! -e "$target" ]; then
             echo "Mios-windows launch: $target not found on disk" >&2
-            exit 1
+            exit 69
         fi
 
         _mios_arm_autocenter
@@ -423,8 +810,8 @@ PSEOF
         fi
 
         _my_uid="$(id -u)"
-        _op_uid="$(id -u mios 2>/dev/null || echo 1000)"
-        if [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
+        _op_uid="$(_mios_operator_uid)"
+        if [ -n "$_op_uid" ] && [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
             _target_win="$(wslpath -w "$target" 2>/dev/null)"
             [ -z "$_target_win" ] && _target_win="$target"
             SSOT_LIB_DIR="$(cd "$(dirname "$0")" && pwd)/../../lib/mios" python3 - "$_target_win" "$@" <<'PYEOF'
@@ -750,9 +1137,13 @@ PYEOF
             echo "Mios-windows ps: missing <command>" >&2
             exit 64
         fi
+        if _have_win_exe "$PWSH"; then
+            _run_win_exe "$PWSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$*"
+            exit $?
+        fi
         _my_uid="$(id -u)"
-        _op_uid="$(id -u mios 2>/dev/null || echo 1000)"
-        if [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
+        _op_uid="$(_mios_operator_uid)"
+        if [ -n "$_op_uid" ] && [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
             python3 - "$PWSH" "$*" <<'PYEOF'
 import socket, sys, shlex
 pwsh, cmd = sys.argv[1], sys.argv[2]
@@ -775,20 +1166,21 @@ sys.stdout.buffer.write(buf)
 PYEOF
             exit 0
         fi
-        if [ ! -x "$PWSH" ]; then
-            echo "Mios-windows ps: PowerShell not at $PWSH" >&2
-            exit 1
-        fi
-        exec "$PWSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$*"
+        echo "Mios-windows ps: PowerShell not reachable at $PWSH" >&2
+        exit 1
         ;;
     cmd)
         if [ "$#" -lt 1 ]; then
             echo "Mios-windows cmd: missing <command>" >&2
             exit 64
         fi
+        if _have_win_exe "$CMD"; then
+            _run_win_exe "$CMD" /c "$*"
+            exit $?
+        fi
         _my_uid="$(id -u)"
-        _op_uid="$(id -u mios 2>/dev/null || echo 1000)"
-        if [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
+        _op_uid="$(_mios_operator_uid)"
+        if [ -n "$_op_uid" ] && [ "$_my_uid" -lt "$_op_uid" ] && [ -S /run/mios-launcher/launcher.sock ]; then
             python3 - "$CMD" "$*" <<'PYEOF'
 import socket, sys, shlex
 cmd_exe, cmd = sys.argv[1], sys.argv[2]
@@ -807,11 +1199,8 @@ sys.stdout.buffer.write(buf)
 PYEOF
             exit 0
         fi
-        if [ ! -x "$CMD" ]; then
-            echo "Mios-windows cmd: cmd.exe not at $CMD" >&2
-            exit 1
-        fi
-        exec "$CMD" /c "$*"
+        echo "Mios-windows cmd: cmd.exe not reachable at $CMD" >&2
+        exit 1
         ;;
     ssh-ps)
         do_ssh_ps "$@"

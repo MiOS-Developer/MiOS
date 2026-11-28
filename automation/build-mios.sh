@@ -405,6 +405,38 @@ set_hostname() {
     log "Hostname set successfully"
 }
 
+# The RPM signing build secret's file: the same contract as the Justfile's
+# _rpm_signing_mount and miosd image-build (mios-build images::execution_args).
+# Prints the --secret value for the source context named by $1, or fails.
+_mios_rpm_signing_mount() (
+    _rpm_fail() { printf '[FAIL] RPM signing file: %s\n' "$1" >&2; exit 3; }
+    f="${MIOS_RPM_SIGNING_KEY_FILE:-}"
+    [ -n "$f" ] || _rpm_fail "set MIOS_RPM_SIGNING_KEY_FILE to the protected MiOS-DEV release key file"
+    case "$f" in /*) ;; *) _rpm_fail "must be an absolute builder path" ;; esac
+    { [ -f "$f" ] && [ ! -L "$f" ]; } || _rpm_fail "not a bounded regular file"
+    read -r mode links owner size ident < <(stat -c '%a %h %u %s %d:%i' -- "$f") || _rpm_fail "unavailable"
+    me="$(id -u)"
+    { [ "$size" -gt 0 ] && [ "$size" -le 262144 ]; } || _rpm_fail "not a bounded regular file"
+    { [ "$links" -eq 1 ] && [ $(( 8#$mode & 8#077 )) -eq 0 ]; } || _rpm_fail "must be private and unlinked"
+    { [ "$owner" -eq 0 ] || [ "$owner" -eq "$me" ]; } || _rpm_fail "must belong to root or the build account"
+    real="$(realpath -e -- "$f")" || _rpm_fail "cannot be resolved"
+    ctx="$(realpath -e -- "${1:?source context}")" || _rpm_fail "source context cannot be resolved"
+    case "$ctx" in /) _rpm_fail "must stay outside the source context" ;; esac
+    case "$real/" in "$ctx"/*) _rpm_fail "must stay outside the source context" ;; esac
+    [ "$(stat -c '%d:%i' -- "$real")" = "$ident" ] || _rpm_fail "changed while it was validated"
+    dir="$real"
+    while [ "$dir" != / ]; do
+        dir="$(dirname -- "$dir")"
+        read -r dmode downer < <(stat -c '%a %u' -- "$dir") || _rpm_fail "directory $dir is unavailable"
+        shared=$(( (8#$dmode & 8#022) != 0 )); sticky_root=$(( (8#$dmode & 8#1000) != 0 && downer == 0 ))
+        if [ ! -d "$dir" ] || [ -L "$dir" ] || { [ "$downer" -ne 0 ] && [ "$downer" -ne "$me" ]; } || [ $(( shared && !sticky_root )) -eq 1 ]; then
+            _rpm_fail "directory $dir must be changeable only by root or the build account"
+        fi
+    done
+    case "$real" in *,*|*[[:cntrl:]]*) _rpm_fail "path cannot be encoded as a secret mount" ;; esac
+    printf 'id=mios_rpm_signing_key,src=%s\n' "$real"
+)
+
 build_mios_image() {
     log_info "Would you like to build the 'MiOS' OCI image now?"
     echo "  This will take 15-25 minutes on first build"
@@ -431,12 +463,13 @@ build_mios_image() {
         if command -v just &>/dev/null; then
             just build || { log_error "Build failed"; return 1; }
         else
+            _rpm_mount="$(_mios_rpm_signing_mount "$PWD")" || { log_error "RPM signing key file refused"; return 1; }
             podman build --no-cache \
-                --timestamp "$SOURCE_DATE_EPOCH" \
                 --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
                 --build-arg BASE_IMAGE="$MIOS_BASE_IMAGE" \
                 --build-arg MIOS_IDENTITY_USERNAME="$MIOS_USERNAME" \
-                --build-arg MIOS_USER_PASSWORD_HASH="$MIOS_USER_PASSWORD_HASH" \
+                --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH \
+                --secret "$_rpm_mount" \
                 --build-arg MIOS_IDENTITY_HOSTNAME="$MIOS_IDENTITY_HOSTNAME" \
                 --build-arg MIOS_DESKTOP_FLATPAKS="$MIOS_DESKTOP_FLATPAKS" \
                 -t localhost/mios:latest . \

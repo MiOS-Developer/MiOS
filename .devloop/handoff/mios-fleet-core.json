@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "purpose": "MiOS fleet release core source consolidation",
+  "status": "source integration; complete image and fleet deployment pending",
+  "base_revision": "5728d29a46a32030ca3ee12547703cd5593f7c22",
+  "sources": [
+    "verified B550 repairs",
+    "canonical origin/main",
+    "read-only local firstboot/self-heal source"
+  ],
+  "changes": [
+    "Native executable trust manifest after image payload installation",
+    "Object-side fapolicyd rule syntax",
+    "Do not replay stale or transient failed units; bounded successful starts",
+    "Stable firstboot UID/SID reuse and restart only newly provisioned components",
+    "Honor FreeIPA enrollment opt-in",
+    "Use configured database client for account-sync readiness",
+    "Build complete Sunshine portal runtime from SSOT and portable DRM user session defaults",
+    "Project authselect profile guard and private updater/Flatpak session buses from SSOT",
+    "Use supported uupd checks/modules schema; immutable image defaults with mutable-host overrides retained"
+  ],
+  "validation": {
+    "ai_tests": 84,
+    "firstboot_tests": 9,
+    "native_trust_tests": 1,
+    "build_inputs": "font payload and negative controls; Sunshine package argument positive/negative checks passed",
+    "syntax": "bash, TOML, diff checks passed",
+    "maintenance_units": "4 exact native-render comparisons passed; source TOML and shell syntax passed"
+  },
+  "limitations": [
+    "Final native rebuild required after manifest-directory guard hardening and terminal integration",
+    "SSOT projections must be regenerated after all lanes merge",
+    "Canonical Sunshine wrapper and full image still need fresh build verification",
+    "NVIDIA CDI requires hardware projection; generic default supports DRM without requesting absent NVIDIA devices",
+    "B550 LUKS enrollment awaits local operator; no secret console capture",
+    "PS5 has custom kernel and known-problem Realtek USB2 BOT storage; preserve kernel and assess deployment constraint"
+  ],
+  "primary_references": [
+    "https://github.com/linux-application-whitelisting/fapolicyd/blob/main/doc/fapolicyd.rules.5",
+    "https://github.com/ublue-os/uupd/blob/main/README.md"
+  ],
+  "checks": {
+    "native-tests.log": "a58ff90c41c61a4271362e9ddab6627a920ebc5add53847f8b466460ac47e8e8",
+    "test-ai.log": "c20638d7f60703af2211b99212b8ba148abb0091f223def6a851fa091b4b6a5c",
+    "firstboot-tests.log": "f650c4b816d049ecce1fcc6ad1ae0eb677597544803ec6947689b03ebe151108",
+    "build-input-tests.log": "0be2f7b6a57577db591a97f7e506c2840af427ae4b7be67a1c6aba0705420e3b"
+  },
+  "followup_checks": {
+    "combined_native": {
+      "passed": 324,
+      "ignored": 1,
+      "log": "/home/user/.cache/mios-fleet-core-handoff/combined-native-tests.log"
+    },
+    "edge_node": {
+      "passed": 111,
+      "runtime_network_namespace": "/home/user/.cache/mios-fleet-core-handoff/node-runtime-proof.json",
+      "image_bake": "pending full image build"
+    },
+    "agent_share": {
+      "root_suite": {
+        "run": 70,
+        "skipped": 1
+      },
+      "unprivileged_share_and_projection": {
+        "run": 9,
+        "skipped": 1
+      },
+      "dynamic_user_credential_http_proof": "/home/user/.cache/mios-fleet-core-handoff/share-systemd-proof.json",
+      "note": "Root suite skips unreadable private source tree HTTP fixture; separate DynamicUser proof executes the actual server from a public source-only fixture."
+    },
+    "windows_ssh_config": {
+      "render": "PowerShell",
+      "parser": "OpenSSH sshd -T",
+      "standard_account": ".ssh/authorized_keys",
+      "administrator_group": "protected administrator key file",
+      "password_auth": "disabled",
+      "live_install": "pending release"
+    },
+    "unit_projection": {
+      "system_units": 264,
+      "user_units": 34,
+      "faithful": 298,
+      "drift": 0,
+      "undeclared": 0,
+      "missing": 0,
+      "imported_system": 209,
+      "imported_user": 19,
+      "retired_drift": 50,
+      "ceilings": 0,
+      "stack_1_registry_port": 5000,
+      "stack_1_rpc_port": 18550,
+      "functional_corrections": [
+        "RPC shader cache writable under strict protection",
+        "finetune cache declared using CacheDirectory",
+        "registry listener and mapped port derive from the same SSOT value",
+        "local image Git seed activation and preserved Forge remote wiring"
+      ],
+      "pending": [
+        "full image build",
+        "live fleet installation and runtime checks"
+      ],
+      "native_tests_passed": 95
+    },
+    "windows_ask": {
+      "suite_passed": 14,
+      "includes": "actual native six-tier resolver, stacked port expansion, gateway model routing, bad resolver/credential/endpoint failure controls",
+      "log": "/home/user/.cache/mios-fleet-core-handoff/windows-login-and-ask-tests.log",
+      "live_installation": "pending"
+    },
+    "registry": {
+      "image": "docker.io/library/registry:3.1.2",
+      "id": "39a2a88344598be51c03d6829b40dd29fcda04ce1e01ef1f7596b5af744276ce",
+      "digests": [
+        "docker.io/library/registry@sha256:52b489ad8e6f40d1a676702e3ce398ec796ce38f08fbb786e1f324baa12d84b8",
+        "docker.io/library/registry@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+      ],
+      "version": "registry github.com/distribution/distribution/v3 3.1.2",
+      "network": "none",
+      "loopback_port": 15000,
+      "api_v2_probe": true,
+      "live_registry_changed": false,
+      "sources": [
+        "https://github.com/distribution/distribution/releases/tag/v3.1.2",
+        "https://github.com/docker-library/official-images/blob/master/library/registry",
+        "https://distribution.github.io/distribution/about/deploying/"
+      ],
+      "migration_acceptance": "Fresh isolated filesystem/API fixture passed; existing registry data migration remains an installation check."
+    },
+    "builder_memory": {
+      "temporary_swap": "/var/tmp/mios-fleet-build-memory/swap",
+      "bytes": 8589934592,
+      "mode": "0600 root",
+      "persistent_system_config_changed": false,
+      "cleanup": "After builds, verify sufficient memory before swapoff; remove only the owned directory after it is inactive."
+    },
+    "fleet_targets": {
+      "b550": "100.64.0.126 Fedora45; TPM2+recovery LUKS tokens verified; console held private",
+      "ps5": "100.64.0.114 Fedora44 custom kernel; user confirmed Realtek adapter remains and reiterated installation scope",
+      "x570": "Local Windows11 ASRock X570 Phantom Gaming-ITX/TB3,100.64.0.129",
+      "dev": "podman-MiOS-DEV WSL2 on X570",
+      "hosted_node": "active native mios-node.service within MiOS-DEV"
+    }
+  },
+  "followup_changes": [
+    "Build edge node OCI from the same native binary as the OS; stable per-host SSOT node identity; explicit container alternative avoids native unit collision.",
+    "Project only nonsecret share settings as a root-owned credential for DynamicUser; all protected host layers remain mandatory.",
+    "Windows SSH admin keys scoped to administrators; standard accounts retain per-profile keys."
+  ],
+  "appearance_reference": "PS5 current live shader is the visual reference; full candidate rendering and dragging acceptance remain pending."
+}

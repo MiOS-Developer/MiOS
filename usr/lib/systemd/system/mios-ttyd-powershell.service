@@ -9,6 +9,7 @@ Wants=network-online.target mios-credential-apply.service
 ConditionPathExistsGlob=/usr/?bin/ttyd
 # Defer to mios-ttyd-bash.service ordering only for log clarity;
 # the two are independent.
+Requires=mios-operator-identity.service
 
 [Service]
 Type=simple
@@ -19,8 +20,8 @@ EnvironmentFile=-/etc/mios/install.env
 # CAN'T exec /mnt/c/Windows/System32/powershell.exe (operator-
 # confirmed 2026-05-15 in mios-as-operator.sh's perm wall note).
 # The browser session is the operator's anyway -- single tenant.
-User=mios
-Group=mios
+User=user
+Group=user
 # ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every
 # local uid can read in /proc), written to /run/credstore by mios-credential-apply.service
 # (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY.
