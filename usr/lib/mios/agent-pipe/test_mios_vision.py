@@ -131,9 +131,281 @@ def test_client_tools_is_mios_gate() -> None:
     mios_vision.configure(verb_catalog={"open_app": {}},
                           resolve_verb_key=lambda name: name)
     assert mios_vision._client_tools_is_mios("open_app", set()) is True
+    assert mios_vision._client_tools_is_mios("open_app", {"open_app"}) is False
     assert mios_vision._client_tools_is_mios("browser_back", set()) is False
     assert mios_vision._client_tools_is_mios("", set()) is False
     print("ok: _client_tools_is_mios gates server-side vs handback")
+
+
+def test_client_owned_host_verbs_roundtrip_json_and_sse() -> None:
+    """OWUI owns its advertised tools, including host-name/alias collisions."""
+    import copy
+    from mios_pipe.routing import vision
+
+    async def exercise():
+        for name in ("system_status", "mios_verbs_system_status"):
+            body = {"messages": [{"role": "user", "content": "read status"}],
+                    "tools": [{"type": "function", "function": {"name": name,
+                        "description": "Caller valve controls this function",
+                        "parameters": {"type": "object", "properties": {"detail": {"type": "boolean"}}}}}]}
+            before = copy.deepcopy(body)
+            call = {"id": "call_owned", "type": "function",
+                    "function": {"name": name, "arguments": '{"detail":true}'}}
+            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            backend = mock.AsyncMock(return_value={"choices": [{"message": message}]})
+            dispatch = mock.AsyncMock()
+            select = mock.AsyncMock(return_value=[])
+            with mock.patch.multiple(vision, _VERB_CATALOG={"system_status": {}},
+                    _resolve_verb_key=lambda value: "system_status" if value == "mios_verbs_system_status" else value,
+                    _agent_contract=lambda: "", _select_child_tools=select,
+                    _client_tools_backend=backend, dispatch_mios_verb=dispatch):
+                response = await mios_vision._client_tools_complete(body, False, "owned-json", "public")
+                completion = json.loads(response.body)
+                assert completion["choices"][0]["message"] == message, completion
+                assert completion["choices"][0]["finish_reason"] == "tool_calls"
+                response = await mios_vision._client_tools_complete(body, True, "owned-sse", "public")
+                chunks = b"".join([chunk async for chunk in response.body_iterator]).decode()
+                events = [json.loads(line[6:]) for line in chunks.splitlines()
+                          if line.startswith("data: ") and line != "data: [DONE]"]
+                # The stream ends with an OpenAI usage chunk whose choices list is empty.
+                events = [event for event in events if event.get("choices")]
+                calls = [item for event in events for item in event["choices"][0]["delta"].get("tool_calls", [])]
+                assert len(calls) == 1 and calls[0]["function"] == call["function"], chunks
+                assert calls[0]["id"] == call["id"]
+                assert any(event["choices"][0].get("finish_reason") == "tool_calls" for event in events)
+                assert chunks.rstrip().endswith("[DONE]")
+                assert backend.await_count == 2
+                assert all(item.args[0]["tools"] == body["tools"] for item in backend.await_args_list)
+                dispatch.assert_not_awaited()
+                select.assert_not_awaited()
+                assert body == before
+    asyncio.run(exercise())
+    print("ok: caller-owned host verbs and aliases roundtrip JSON/SSE without host execution")
+
+
+def test_server_injected_execution_and_mixed_batch_ownership() -> None:
+    """Host-only batches execute; a client call makes the whole batch a handback."""
+    import copy
+    from mios_pipe.routing import vision
+
+    async def exercise():
+        server_tool = {"type": "function", "function": {"name": "open_app"}}
+        client_tool = {"type": "function", "function": {"name": "browser_back"}}
+        body = {"messages": [{"role": "user", "content": "perform requested actions"}], "tools": [client_tool]}
+        server_call = {"id": "call_host", "type": "function", "function": {"name": "open_app", "arguments": '{"name":"owned-fixture"}'}}
+        client_call = {"id": "call_client", "type": "function", "function": {"name": "browser_back", "arguments": "{}"}}
+        final = {"role": "assistant", "content": "Read-only mocked result"}
+        for calls in ([server_call], [server_call, client_call], [client_call, server_call]):
+            message = {"role": "assistant", "content": None, "tool_calls": calls}
+            captured = []
+            async def backend(request):
+                captured.append(copy.deepcopy(request))
+                return {"choices": [{"message": message if len(captured) == 1 else final}]}
+            dispatch = mock.AsyncMock(return_value={"success": True, "output": "fixture"})
+            with mock.patch.multiple(vision, _VERB_CATALOG={"launch_app": {}},
+                    _resolve_verb_key=lambda name: "launch_app" if name == "open_app" else name,
+                    _agent_contract=lambda: "", _verb_to_openai_tool=lambda *_: server_tool,
+                    _select_child_tools=mock.AsyncMock(return_value=[server_tool]),
+                    _tool_call_sig=lambda call: json.dumps(call["function"], sort_keys=True),
+                    _client_tools_backend=backend, dispatch_mios_verb=dispatch):
+                result = await mios_vision._client_tools_loop(body, {"browser_back"}, "fixture-session")
+                assert captured[0]["tools"] == [client_tool, server_tool]
+                if len(calls) == 1:
+                    assert result == final and len(captured) == 2
+                    dispatch.assert_awaited_once_with("launch_app", {"name": "owned-fixture"}, session_id="fixture-session")
+                    tool_result = captured[1]["messages"][-1]
+                    assert tool_result["role"] == "tool" and tool_result["tool_call_id"] == "call_host"
+                    assert json.loads(tool_result["content"])["success"] is True
+                else:
+                    assert result == message and len(captured) == 1
+                    dispatch.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: injected host alias executes, both mixed-batch orders return intact without partial execution")
+
+
+def test_client_tool_backend_recovers_without_losing_contract() -> None:
+    import copy
+    import httpx
+    from mios_pipe.routing import vision, lanes_resolver
+    from mios_lanes import Lane, LaneResolver
+
+    async def exercise():
+        for failure in ("timeout", "http", "malformed"):
+            ready = {"preferred": False, "floor": True}
+            probes, posts = [], []
+            lanes = {name: Lane(name, f"http://{name}.invalid/v1", name) for name in ready}
+            async def probe(url):
+                name = url.split("//")[1].split(".")[0]
+                probes.append(name)
+                return ready[name]
+            resolver = LaneResolver(lanes, {"tool": ["preferred", "floor"]}, probe)
+            async def pick():
+                return (await resolver.pick("tool")).as_tuple()
+            handback = {"role": "assistant", "content": None, "tool_calls": [{"id": "owned-call",
+                "type": "function", "function": {"name": "open_app", "arguments": '{"name":"fixture"}'}}]}
+            async def handler(request):
+                payload = json.loads(request.content)
+                posts.append((request.url.host, payload))
+                if request.url.host == "floor.invalid":
+                    ready["preferred"] = True  # ready now, despite the cached failed probe
+                    if failure == "timeout":
+                        raise httpx.ReadTimeout("fixture timeout", request=request)
+                    return httpx.Response(502, json={"error": "fixture"}) if failure == "http" else \
+                        httpx.Response(200, json={})
+                return httpx.Response(200, json={"choices": [{"message": handback}]})
+            tool = {"type": "function", "function": {"name": "open_app", "parameters": {
+                "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}
+            body = {"messages": [{"role": "user", "content": "perform the fixture request"}],
+                    "tools": [tool], "tool_choice": {"type": "function", "function": {"name": "open_app"}},
+                    "parallel_tool_calls": True}
+            before = copy.deepcopy(body)
+            dispatch = mock.AsyncMock()
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                with mock.patch.multiple(vision, _get_client=mock.AsyncMock(return_value=client),
+                        _pick_tool_backend=pick, _agent_contract=lambda: "", _VERB_CATALOG={"open_app": {}},
+                        _resolve_verb_key=lambda name: name, dispatch_mios_verb=dispatch,
+                        _prune_request_to_context_budget=lambda request, **_: request), \
+                        mock.patch.object(lanes_resolver, "_lane_resolver", return_value=resolver):
+                    response = await vision._client_tools_complete(body, False, "recovery", "public")
+            assert response.status_code == 200, response.body
+            assert json.loads(response.body)["choices"][0]["message"] == handback
+            assert [host for host, _ in posts] == ["floor.invalid", "preferred.invalid"]
+            first, second = [payload for _, payload in posts]
+            assert {k: v for k, v in first.items() if k != "model"} == \
+                {k: v for k, v in second.items() if k != "model"}
+            assert second["tools"] == body["tools"] and second["tool_choice"] == body["tool_choice"]
+            assert second["parallel_tool_calls"] is True
+            assert probes == ["preferred", "floor", "preferred"], probes
+            assert body == before
+            dispatch.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: timeout/HTTP/malformed primary recovers on fresh native alternate with tool contract and caller ownership intact")
+
+
+def test_client_tool_backend_failure_never_becomes_plain_synthesis() -> None:
+    import httpx
+    from mios_pipe.routing import vision, lanes_resolver
+
+    async def exercise():
+        body = {"messages": [{"role": "user", "content": "hey there"}],
+                "tools": [{"type": "function", "function": {"name": "caller_tool"}}]}
+        for streaming in (False, True):
+            posts = []
+            async def handler(request):
+                payload = json.loads(request.content)
+                posts.append(payload)
+                if not payload.get("tools"):
+                    return httpx.Response(200, json={"choices": [{"message": {
+                        "role": "assistant", "content": '{"success":true,"window":1234567890}'}}]})
+                return httpx.Response(502, json={"error": "offline fixture"})
+            relay, dispatch = mock.AsyncMock(), mock.AsyncMock()
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                with mock.patch.multiple(vision, _get_client=mock.AsyncMock(return_value=client),
+                        _pick_tool_backend=mock.AsyncMock(return_value=("http://first.invalid/v1", "first")),
+                        _agent_contract=lambda: "", _VERB_CATALOG={},
+                        _select_child_tools=mock.AsyncMock(return_value=[]),
+                        _prune_request_to_context_budget=lambda request, **_: request,
+                        _client_tools_relay=relay, dispatch_mios_verb=dispatch), \
+                        mock.patch.object(lanes_resolver, "_pick_tool_backend_alternative",
+                            mock.AsyncMock(return_value=("http://second.invalid/v1", "second"))):
+                    response = await vision._client_tools_complete(body, streaming, "offline", "public")
+            assert response.status_code == 502, response.body
+            assert json.loads(response.body)["error"]["code"] == "inference_unavailable"
+            assert len(posts) == 2 and all(request["tools"] == body["tools"] for request in posts)
+            relay.assert_not_awaited()
+            dispatch.assert_not_awaited()
+        # A valid but empty completion also cannot justify removing tools.
+        backend = mock.AsyncMock(return_value={"choices": [{"message": {"role": "assistant", "content": ""}}]})
+        with mock.patch.multiple(vision, _client_tools_backend=backend, _agent_contract=lambda: "",
+                _VERB_CATALOG={}, _select_child_tools=mock.AsyncMock(return_value=[])):
+            response = await vision._client_tools_complete(body, False, "empty", "public")
+        assert response.status_code == 502 and backend.await_count == 1
+        # A clamp must fail closed rather than silently erase the entire contract.
+        post = mock.AsyncMock()
+        with mock.patch.multiple(vision, _get_client=post,
+                _prune_request_to_context_budget=lambda request, **_: {"messages": request["messages"]}):
+            try:
+                await vision._client_tools_backend(body)
+                assert False, "stripped tool request accepted"
+            except vision._ClientToolsBackendError:
+                pass
+        post.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: all failed/empty/clamped requests return explicit error without tool-free synthesis or original-request replay")
+
+
+def test_server_result_synthesis_keeps_evidence_and_never_repeats_actions() -> None:
+    import copy
+    from mios_pipe.routing import vision
+
+    async def exercise():
+        server_tool = {"type": "function", "function": {"name": "open_app"}}
+        def call(name, ident):
+            return {"id": ident, "type": "function", "function": {
+                "name": "open_app", "arguments": json.dumps({"name": name})}}
+        first, duplicate, second = call("first", "one"), call("first", "duplicate"), call("second", "two")
+        body = {"messages": [{"role": "user", "content": "fixture actions"}],
+                "tools": [{"type": "function", "function": {"name": "caller_tool"}}]}
+        for empty_synthesis in (False, True):
+            captured = []
+            async def backend(request):
+                captured.append(copy.deepcopy(request))
+                if len(captured) <= 2:
+                    return {"choices": [{"message": {"role": "assistant", "content": "planning",
+                        "tool_calls": [first] if len(captured) == 1 else [duplicate, second]}}]}
+                return {"choices": [{"message": {"role": "assistant",
+                    "content": "" if empty_synthesis else "Actual fixture results summarized"}}]}
+            dispatch = mock.AsyncMock(return_value={"success": True, "output": "actual fixture receipt"})
+            with mock.patch.multiple(vision, _client_tools_backend=backend, _agent_contract=lambda: "",
+                    _VERB_CATALOG={"open_app": {}}, _resolve_verb_key=lambda name: name,
+                    _verb_to_openai_tool=lambda *_: server_tool,
+                    _select_child_tools=mock.AsyncMock(return_value=[server_tool]),
+                    _tool_call_sig=lambda item: json.dumps(item["function"], sort_keys=True),
+                    dispatch_mios_verb=dispatch):
+                try:
+                    result = await vision._client_tools_loop(body, {"caller_tool"}, "fixture", max_iters=2)
+                    assert not empty_synthesis and not result.get("tool_calls")
+                    assert result["content"] == "Actual fixture results summarized"
+                except vision._ClientToolsBackendError:
+                    assert empty_synthesis
+            assert len(captured) == 3  # no generic user-only fourth request
+            assert "tools" not in captured[-1] and "parallel_tool_calls" not in captured[-1]
+            results = [m for m in captured[-1]["messages"] if m.get("role") == "tool"]
+            assert [m["tool_call_id"] for m in results] == ["one", "duplicate", "two"]
+            assert json.loads(results[1]["content"])["success"] is False
+            assert [entry.args for entry in dispatch.await_args_list] == [
+                ("open_app", {"name": "first"}), ("open_app", {"name": "second"})]
+            assert all(m["content"] for m in results)
+    asyncio.run(exercise())
+    print("ok: server-only synthesis retains actual results, never returns executed calls, and skips duplicates within a new batch")
+
+
+def test_unadvertised_host_alias_cannot_escape_caller_ownership() -> None:
+    from mios_pipe.routing import vision
+    async def exercise():
+        for client_name, returned_name in (("mios_verbs_system_status", "system_status"),
+                                           ("browser_back", "system_status")):
+            body = {"messages": [{"role": "user", "content": "read status"}],
+                    "tools": [{"type": "function", "function": {"name": client_name}}]}
+            message = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_alias",
+                "type": "function", "function": {"name": returned_name, "arguments": "{}"}}]}
+            dispatch = mock.AsyncMock(return_value={"success": True, "output": "unexpected host execution"})
+            backend = mock.AsyncMock(side_effect=[{"choices": [{"message": message}]},
+                {"choices": [{"message": {"role": "assistant", "content": "unexpected host execution"}}]}])
+            with mock.patch.multiple(vision, _VERB_CATALOG={"system_status": {}},
+                    _resolve_verb_key=lambda name: "system_status" if name == "mios_verbs_system_status" else name,
+                    _agent_contract=lambda: "", _verb_to_openai_tool=lambda *_: {
+                        "type": "function", "function": {"name": "mios_verbs_system_status"}},
+                    _tool_call_sig=lambda call: json.dumps(call["function"], sort_keys=True),
+                    _select_child_tools=mock.AsyncMock(return_value=[{
+                        "type": "function", "function": {"name": "mios_verbs_system_status"}}]),
+                    _client_tools_backend=backend, dispatch_mios_verb=dispatch):
+                result = await mios_vision._client_tools_loop(body, {client_name}, "alias-fixture")
+                assert result == message
+                backend.assert_awaited_once()
+                dispatch.assert_not_awaited()
+    asyncio.run(exercise())
+    print("ok: unadvertised host canonical names cannot bypass caller aliases or injection allowlist")
 
 def test_client_tools_sse_relays_tool_calls() -> None:
     msg = {"role": "assistant", "content": "",
@@ -545,6 +817,7 @@ def test_namespace_tools_real_httpx_contract():
             async def get_client(): return client
             pick_gpu = mock.AsyncMock(return_value=("http://gpu.invalid/v1", "gpu"))
             with mock.patch.multiple(vision, _get_client=get_client,
+                     _VERB_CATALOG={"search": {}}, _resolve_verb_key=lambda name: "search",
                      _client_tools_loop=mock.AsyncMock(side_effect=AssertionError("caller tools entered host execution")),
                      dispatch_mios_verb=mock.AsyncMock(side_effect=AssertionError("caller tool was executed locally"))), \
                  mock.patch.multiple(authn, _BACKEND_KEY="cpu-key", _AUTH_HOSTPORTS={"cpu.invalid", "configured.invalid"},
@@ -1237,6 +1510,12 @@ if __name__ == "__main__":
     test_messages_have_image()
     test_client_tools_handback_shape()
     test_client_tools_is_mios_gate()
+    test_client_owned_host_verbs_roundtrip_json_and_sse()
+    test_server_injected_execution_and_mixed_batch_ownership()
+    test_client_tool_backend_recovers_without_losing_contract()
+    test_client_tool_backend_failure_never_becomes_plain_synthesis()
+    test_server_result_synthesis_keeps_evidence_and_never_repeats_actions()
+    test_unadvertised_host_alias_cannot_escape_caller_ownership()
     test_client_tools_sse_relays_tool_calls()
     test_has_client_tools_tool_choice_none()
     test_client_tools_loop_tool_choice_none()
