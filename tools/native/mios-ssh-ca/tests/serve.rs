@@ -888,7 +888,6 @@ fn a_cloud_node_installs_nothing_it_should_not_trust() {
     assert_eq!(names, ["id_ed25519", "id_ed25519-cert.pub", "ssh_config"]);
 }
 
-
 #[test]
 fn host_certificates_use_whois_principals_and_sign_with_host_flag() {
     let f = Fixture::new("");
@@ -955,11 +954,19 @@ fn host_certificates_use_whois_principals_and_sign_with_host_flag() {
         format!("HostCertificate {}\n", host_cert_file.display())
     );
     assert_eq!(
-        std::fs::metadata(&host_cert_file).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(&host_cert_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o644
     );
     assert_eq!(
-        std::fs::metadata(&sshd_dropin).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(&sshd_dropin)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o644
     );
 }
@@ -990,7 +997,11 @@ fn host_certificate_refuses_untrusted_node_and_client_rejects_wrong_ca() {
     f.whois_with_ips("rogue-node", FOREIGN, &[], &["100.64.0.116/32"]);
     let out = f.run("host-cert");
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("403 owner_not_trusted"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("403 owner_not_trusted"),
+        "{}",
+        stderr(&out)
+    );
     assert!(!host_cert_file.exists());
     assert!(!sshd_dropin.exists());
 
@@ -999,6 +1010,10 @@ fn host_certificate_refuses_untrusted_node_and_client_rejects_wrong_ca() {
     f.write_host_toml(&format!("{cfg_toml}public_key = \"{other_ca}\"\n"));
     let out = f.run("host-cert");
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("not signed by [ssh.host_ca].public_key"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("not signed by [ssh.host_ca].public_key"),
+        "{}",
+        stderr(&out)
+    );
     assert!(!host_cert_file.exists());
 }

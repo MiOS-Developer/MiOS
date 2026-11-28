@@ -250,7 +250,11 @@ pub(crate) fn regular_destination(path: &Path) -> Result<(), String> {
         Err(e) => Err(e.to_string()),
     }
 }
-pub(crate) fn stage(binary: &Path, target: &Path, mut receipt: serde_json::Value) -> Result<(), String> {
+pub(crate) fn stage(
+    binary: &Path,
+    target: &Path,
+    mut receipt: serde_json::Value,
+) -> Result<(), String> {
     let parent = target.parent().ok_or("binary destination has no parent")?;
     directories(parent)?;
     regular_destination(target)?;
@@ -354,15 +358,17 @@ pub(crate) fn release_plan(
         }
         let version = resolved_version
             .ok_or("version = \"latest\": pass the bake-time resolved --source-version")?;
-        let sha256 = resolved_sha256
-            .ok_or("version = \"latest\": pass the published --source-sha256")?;
+        let sha256 =
+            resolved_sha256.ok_or("version = \"latest\": pass the published --source-sha256")?;
         (version.to_owned(), sha256.to_ascii_lowercase())
     } else {
         let sha256 = pinned
             .ok_or("a pinned desktop source version needs its sha256")?
             .to_ascii_lowercase();
         if resolved_version.is_some_and(|v| v != reference) {
-            return Err(format!("resolved version differs from the pinned {reference}"));
+            return Err(format!(
+                "resolved version differs from the pinned {reference}"
+            ));
         }
         if resolved_sha256.is_some_and(|s| !s.eq_ignore_ascii_case(&sha256)) {
             return Err("resolved sha256 differs from the pinned desktop source sha256".into());
@@ -384,7 +390,9 @@ pub(crate) fn release_plan(
     let bare = version.strip_prefix("release-").unwrap_or(&version);
     Ok(SourcePlan {
         reference: reference.to_owned(),
-        url: template.replace("{version}", &version).replace("{bare}", bare),
+        url: template
+            .replace("{version}", &version)
+            .replace("{bare}", bare),
         version,
         sha256,
     })
@@ -415,7 +423,9 @@ pub(crate) fn admitted(source: &Value) -> Result<String, String> {
 pub(crate) fn repo_file(root: &Path, rel: &str, what: &str) -> Result<(PathBuf, PathBuf), String> {
     let rel = Path::new(rel);
     if !normal_relative(rel) {
-        return Err(format!("{what} must be repository-relative without traversal"));
+        return Err(format!(
+            "{what} must be repository-relative without traversal"
+        ));
     }
     let path = root.join(rel);
     absolute_directory(path.parent().ok_or("input file has no parent")?)?;
@@ -445,7 +455,8 @@ pub(crate) fn extract_verified(
     if names.is_empty()
         || names.lines().any(|name| {
             let path = Path::new(name.trim_end_matches('/'));
-            !normal_relative(path) || path.components().next() != Some(Component::Normal(top.as_ref()))
+            !normal_relative(path)
+                || path.components().next() != Some(Component::Normal(top.as_ref()))
         })
     {
         return Err(format!(
@@ -456,7 +467,9 @@ pub(crate) fn extract_verified(
         .lines()
         .any(|line| !matches!(line.as_bytes().first(), Some(b'-' | b'd')))
     {
-        return Err(format!("{label} tar may contain only regular files and directories"));
+        return Err(format!(
+            "{label} tar may contain only regular files and directories"
+        ));
     }
     command(
         Path::new("tar"),
@@ -558,8 +571,13 @@ pub fn run(
     absolute_directory(install_root)?;
     fresh_build_directory(build_dir)?;
 
-    let (tree, actual) =
-        extract_verified(archive, expected, &format!("tmux-{version}"), build_dir, "source")?;
+    let (tree, actual) = extract_verified(
+        archive,
+        expected,
+        &format!("tmux-{version}"),
+        build_dir,
+        "source",
+    )?;
     let patch_hash = apply_patch(&patch, &tree, build_dir)?;
     command(&tree.join("configure"), &configure, &tree)?;
     command(Path::new("make"), &[format!("-j{jobs}")], &tree)?;
@@ -596,8 +614,12 @@ mod tests {
     }
     #[test]
     fn a_floating_source_takes_the_bake_time_release_and_its_published_digest() {
-        let plan = source_plan(&source("latest", None), Some("3.8"), Some(&SHA.to_uppercase()))
-            .unwrap();
+        let plan = source_plan(
+            &source("latest", None),
+            Some("3.8"),
+            Some(&SHA.to_uppercase()),
+        )
+        .unwrap();
         assert_eq!(plan.reference, "latest");
         assert_eq!(plan.version, "3.8");
         assert_eq!(plan.sha256, SHA);
@@ -613,7 +635,10 @@ mod tests {
             "3.8a"
         );
         for bad in ["3.8-rc", "next-3.9", "3.8/../x", "", "v3.8"] {
-            assert!(source_plan(&source("latest", None), Some(bad), Some(SHA)).is_err(), "{bad}");
+            assert!(
+                source_plan(&source("latest", None), Some(bad), Some(SHA)).is_err(),
+                "{bad}"
+            );
         }
         // Nothing resolved, no digest, a malformed digest, or a pin on a float: refused.
         assert!(source_plan(&source("latest", None), None, Some(SHA)).is_err());
@@ -625,7 +650,10 @@ mod tests {
     fn a_pinned_source_keeps_its_ssot_digest_and_refuses_a_different_resolution() {
         let pinned = source("3.8", Some(SHA));
         let plan = source_plan(&pinned, None, None).unwrap();
-        assert_eq!((plan.reference.as_str(), plan.version.as_str()), ("3.8", "3.8"));
+        assert_eq!(
+            (plan.reference.as_str(), plan.version.as_str()),
+            ("3.8", "3.8")
+        );
         assert_eq!(plan.sha256, SHA);
         assert!(source_plan(&pinned, Some("3.8"), Some(SHA)).is_ok());
         assert!(source_plan(&pinned, Some("3.8a"), None).is_err());
@@ -636,7 +664,9 @@ mod tests {
         let mut plain = source("latest", None);
         plain["url"] = Value::String("http://github.com/tmux/{version}.tar.gz".into());
         assert!(source_plan(&plain, Some("3.8"), Some(SHA)).is_err());
-        plain["url"] = Value::String("https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz".into());
+        plain["url"] = Value::String(
+            "https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz".into(),
+        );
         assert!(source_plan(&plain, Some("3.8"), Some(SHA)).is_err());
     }
     #[test]

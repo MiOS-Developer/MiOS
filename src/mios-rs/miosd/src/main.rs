@@ -2406,9 +2406,16 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Harden { root, refresh_trust } => {
+        Commands::Harden {
+            root,
+            refresh_trust,
+        } => {
             if let Err(e) = run_harden(root).and_then(|()| {
-                if *refresh_trust { refresh_native_trust(root) } else { Ok(()) }
+                if *refresh_trust {
+                    refresh_native_trust(root)
+                } else {
+                    Ok(())
+                }
             }) {
                 eprintln!("[miosd] Harden error: {}", e);
                 std::process::exit(1);
@@ -3879,11 +3886,15 @@ fn collect_native_trust(
     fn protected(path: &Path, root: &Path, owner: u32) -> bool {
         let mut current = Some(path);
         while let Some(p) = current {
-            let Ok(meta) = std::fs::symlink_metadata(p) else { return false; };
+            let Ok(meta) = std::fs::symlink_metadata(p) else {
+                return false;
+            };
             if meta.file_type().is_symlink() || meta.uid() != owner || meta.mode() & 0o022 != 0 {
                 return false;
             }
-            if p == root { return true; }
+            if p == root {
+                return true;
+            }
             current = p.parent();
         }
         false
@@ -3893,49 +3904,84 @@ fn collect_native_trust(
     for source in roots {
         let p = Path::new(source);
         if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(format!("native trust root must be an absolute contained path: {source}").into());
+            return Err(
+                format!("native trust root must be an absolute contained path: {source}").into(),
+            );
         }
         let at = root.join(source.trim_start_matches('/'));
-        if at.exists() && protected(&at, &root, owner) { pending.push(at); }
+        if at.exists() && protected(&at, &root, owner) {
+            pending.push(at);
+        }
     }
     let mut records = std::collections::BTreeMap::new();
     while let Some(path) = pending.pop() {
         let meta = std::fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() || !protected(&path, &root, owner) { continue; }
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(&path)? { pending.push(entry?.path()); }
+        if meta.file_type().is_symlink() || !protected(&path, &root, owner) {
             continue;
         }
-        if !meta.is_file() { continue; }
-        let target = format!("/{}", path.strip_prefix(&root)?.to_str().ok_or("non-UTF8 trust path")?);
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let target = format!(
+            "/{}",
+            path.strip_prefix(&root)?
+                .to_str()
+                .ok_or("non-UTF8 trust path")?
+        );
         // Conservative format accepted by older deployed fapolicyd parsers.
-        if target.len() > max_path_bytes || target.chars().any(char::is_whitespace) { continue; }
-        let mut file = std::fs::OpenOptions::new().read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)?;
+        if target.len() > max_path_bytes || target.chars().any(char::is_whitespace) {
+            continue;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)?;
         let before = file.metadata()?;
-        if before.uid() != owner || before.mode() & 0o022 != 0 { continue; }
+        if before.uid() != owner || before.mode() & 0o022 != 0 {
+            continue;
+        }
         let mut header = [0; 4];
         let n = file.read(&mut header)?;
         if !(n == 4 && header == *b"\x7fELF")
-            && !(n >= 2 && &header[..2] == b"#!" && before.mode() & 0o111 != 0) { continue; }
+            && !(n >= 2 && &header[..2] == b"#!" && before.mode() & 0o111 != 0)
+        {
+            continue;
+        }
         file.seek(SeekFrom::Start(0))?;
         let mut hash = Sha256::new();
         let mut chunk = [0; 65536];
         loop {
             let count = file.read(&mut chunk)?;
-            if count == 0 { break; }
+            if count == 0 {
+                break;
+            }
             hash.update(&chunk[..count]);
         }
         let after = file.metadata()?;
         let witness = std::fs::symlink_metadata(&path)?;
-        if before.dev() != after.dev() || before.ino() != after.ino()
-            || before.len() != after.len() || before.mtime() != after.mtime()
-            || before.mtime_nsec() != after.mtime_nsec() || before.ctime() != after.ctime()
-            || before.ctime_nsec() != after.ctime_nsec() || after.ino() != witness.ino()
-            || after.dev() != witness.dev() || !protected(&path, &root, owner) {
+        if before.dev() != after.dev()
+            || before.ino() != after.ino()
+            || before.len() != after.len()
+            || before.mtime() != after.mtime()
+            || before.mtime_nsec() != after.mtime_nsec()
+            || before.ctime() != after.ctime()
+            || before.ctime_nsec() != after.ctime_nsec()
+            || after.ino() != witness.ino()
+            || after.dev() != witness.dev()
+            || !protected(&path, &root, owner)
+        {
             return Err(format!("native trust input changed while hashing: {target}").into());
         }
-        records.insert(target.clone(), format!("{target} {} {:x}", after.len(), hash.finalize()));
+        records.insert(
+            target.clone(),
+            format!("{target} {} {:x}", after.len(), hash.finalize()),
+        );
     }
     Ok(records.into_values().collect())
 }
@@ -3946,48 +3992,88 @@ fn refresh_native_trust(root: &str) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let root = std::path::Path::new(root).canonicalize()?;
     let doc = mios_resolver::resolve_merged(Some(&root), false)?;
-    let cfg = doc.get("security").and_then(|v| v.get("fapolicyd_trust"))
+    let cfg = doc
+        .get("security")
+        .and_then(|v| v.get("fapolicyd_trust"))
         .ok_or("missing security.fapolicyd_trust")?;
-    let roots = cfg.get("roots").and_then(toml::Value::as_array)
+    let roots = cfg
+        .get("roots")
+        .and_then(toml::Value::as_array)
         .ok_or("missing security.fapolicyd_trust.roots")?
-        .iter().map(|v| v.as_str().map(str::to_owned).ok_or("native trust root is not a string"))
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or("native trust root is not a string")
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let max_path = cfg.get("max_path_bytes").and_then(toml::Value::as_integer)
-        .filter(|n| *n > 0).ok_or("invalid native trust max_path_bytes")? as usize;
-    let destination = cfg.get("manifest_path").and_then(toml::Value::as_str)
+    let max_path = cfg
+        .get("max_path_bytes")
+        .and_then(toml::Value::as_integer)
+        .filter(|n| *n > 0)
+        .ok_or("invalid native trust max_path_bytes")? as usize;
+    let destination = cfg
+        .get("manifest_path")
+        .and_then(toml::Value::as_str)
         .ok_or("missing native trust manifest_path")?;
     if !destination.starts_with("/etc/fapolicyd/trust.d/")
-        || std::path::Path::new(destination).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        || std::path::Path::new(destination)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err("native trust manifest must be inside /etc/fapolicyd/trust.d".into());
     }
     let records = collect_native_trust(&root, &roots, max_path, 0)?;
-    if records.is_empty() { return Err("native trust scan found no protected executable content".into()); }
+    if records.is_empty() {
+        return Err("native trust scan found no protected executable content".into());
+    }
     let output = root.join(destination.trim_start_matches('/'));
-    let parent = output.parent().ok_or("native trust manifest has no parent")?;
+    let parent = output
+        .parent()
+        .ok_or("native trust manifest has no parent")?;
     std::fs::create_dir_all(parent)?;
     for component in output.ancestors().skip(1) {
         let meta = std::fs::symlink_metadata(component)?;
         if meta.file_type().is_symlink() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-            return Err("native trust manifest parent must be root-controlled and not a symlink".into());
+            return Err(
+                "native trust manifest parent must be root-controlled and not a symlink".into(),
+            );
         }
-        if component == root { break; }
+        if component == root {
+            break;
+        }
     }
     if std::fs::symlink_metadata(&output).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("native trust manifest cannot be a symlink".into());
     }
     let temporary = parent.join(format!(".mios-native-{}.tmp", std::process::id()));
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-        writeln!(f, "# Generated from protected executable content by miosd harden --refresh-trust")?;
-        for record in &records { writeln!(f, "{record}")?; }
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        writeln!(
+            f,
+            "# Generated from protected executable content by miosd harden --refresh-trust"
+        )?;
+        for record in &records {
+            writeln!(f, "{record}")?;
+        }
         f.sync_all()?;
         f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
         std::fs::rename(&temporary, &output)?;
         Ok(())
     })();
-    if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
     result?;
-    println!("[miosd] native trust: {} protected files in {}", records.len(), output.display());
+    println!(
+        "[miosd] native trust: {} protected files in {}",
+        records.len(),
+        output.display()
+    );
     Ok(())
 }
 
@@ -4021,10 +4107,17 @@ mod native_trust_tests {
         let first = collect_native_trust(dir.path(), &roots, 400, owner).unwrap();
         assert_eq!(first.len(), 2, "{first:?}");
         assert!(first[0].starts_with("/usr/bin/native 11 "));
-        assert_eq!(first, collect_native_trust(dir.path(), &roots, 400, owner).unwrap());
-        assert!(collect_native_trust(dir.path(), &roots, 400, owner + 1).unwrap().is_empty());
+        assert_eq!(
+            first,
+            collect_native_trust(dir.path(), &roots, 400, owner).unwrap()
+        );
+        assert!(collect_native_trust(dir.path(), &roots, 400, owner + 1)
+            .unwrap()
+            .is_empty());
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(collect_native_trust(dir.path(), &roots, 400, owner).unwrap().is_empty());
+        assert!(collect_native_trust(dir.path(), &roots, 400, owner)
+            .unwrap()
+            .is_empty());
         assert!(collect_native_trust(dir.path(), &["/../../tmp".to_string()], 400, owner).is_err());
     }
 }

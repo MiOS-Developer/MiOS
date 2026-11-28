@@ -84,7 +84,9 @@ pub fn host_tmux_executable(
                 .iter()
                 .any(|p| p.is_empty() || *p == "." || *p == "..")
         {
-            return Err("Invalid SSOT terminal.windows.mios_tmux: a path under %LOCALAPPDATA%".into());
+            return Err(
+                "Invalid SSOT terminal.windows.mios_tmux: a path under %LOCALAPPDATA%".into(),
+            );
         }
         let candidate = parts.iter().fold(base.to_path_buf(), |p, c| p.join(c));
         if candidate.is_file() {
@@ -451,20 +453,37 @@ mod tests {
         // Not installed yet: PATH tmux.
         let chosen = host_tmux_executable(&config, Some(local.path())).unwrap();
         assert_eq!(chosen, std::path::PathBuf::from("tmux.exe"));
-        assert_eq!(host_tmux_executable(&config, None).unwrap(), std::path::PathBuf::from("tmux.exe"));
+        assert_eq!(
+            host_tmux_executable(&config, None).unwrap(),
+            std::path::PathBuf::from("tmux.exe")
+        );
         // Installed: that exact file.
         let bin = local.path().join("MiOS").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("mios-tmux.exe"), b"MZ").unwrap();
-        assert_eq!(host_tmux_executable(&config, Some(local.path())).unwrap(), bin.join("mios-tmux.exe"));
+        assert_eq!(
+            host_tmux_executable(&config, Some(local.path())).unwrap(),
+            bin.join("mios-tmux.exe")
+        );
         // A path that escapes %LOCALAPPDATA% is refused, not resolved.
-        for bad in [r"..\x\tmux.exe", r"C:\tmux.exe", r"MiOS\\bin\tmux.exe", r"MiOS\.\tmux.exe"] {
+        for bad in [
+            r"..\x\tmux.exe",
+            r"C:\tmux.exe",
+            r"MiOS\\bin\tmux.exe",
+            r"MiOS\.\tmux.exe",
+        ] {
             config["terminal"]["windows"]["mios_tmux"] = json!(bad);
-            assert!(host_tmux_executable(&config, Some(local.path())).is_err(), "{bad}");
+            assert!(
+                host_tmux_executable(&config, Some(local.path())).is_err(),
+                "{bad}"
+            );
         }
         // Unset or empty keeps the PATH tmux.
         config["terminal"]["windows"]["mios_tmux"] = json!("");
-        assert_eq!(host_tmux_executable(&config, Some(local.path())).unwrap(), std::path::PathBuf::from("tmux.exe"));
+        assert_eq!(
+            host_tmux_executable(&config, Some(local.path())).unwrap(),
+            std::path::PathBuf::from("tmux.exe")
+        );
     }
     #[test]
     fn shared_policy_preserves_host_and_guest_namespaces_and_operator_values() {

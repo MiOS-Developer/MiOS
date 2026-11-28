@@ -385,7 +385,9 @@ fn config(root: &Path) -> Result<Config, String> {
             || peer.host_key_alias.as_ref().is_some_and(|alias| {
                 alias.is_empty()
                     || alias.starts_with('-')
-                    || alias.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+                    || alias
+                        .chars()
+                        .any(|ch| ch.is_control() || ch.is_whitespace())
             })
         {
             return Err("terminal.sessions.peers needs unique node names, valid identities and absolute inventory programs".into());
@@ -447,7 +449,9 @@ fn config(root: &Path) -> Result<Config, String> {
                 .map(str::to_owned);
             if let Some(ref p) = kh {
                 if !Path::new(p).is_absolute() || p.chars().any(char::is_control) {
-                    return Err("terminal.sessions.known_hosts_file must be an absolute path".into());
+                    return Err(
+                        "terminal.sessions.known_hosts_file must be an absolute path".into(),
+                    );
                 }
             }
             kh
@@ -645,9 +649,7 @@ fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
         && c.host_ca_enabled
         && !name.is_empty()
         && !name.starts_with('-')
-        && !name
-            .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
+        && !name.chars().any(|ch| ch.is_control() || ch.is_whitespace())
     {
         args.extend(["-o".into(), format!("HostKeyAlias={name}")]);
     }
@@ -1201,7 +1203,10 @@ where
                 continue;
             }
             s.spawn(|| {
-                if !*configured && c.require_node_probe && !probe_fn(&node.address, c.node_port, deadline) {
+                if !*configured
+                    && c.require_node_probe
+                    && !probe_fn(&node.address, c.node_port, deadline)
+                {
                     *keep = false;
                     return;
                 }
@@ -1228,7 +1233,13 @@ fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
     );
     let stdout = status.map(|o| o.stdout).unwrap_or_default();
     let candidates = collect_tailscale_candidates(c, &stdout);
-    query_candidate_nodes(c, candidates, deadline, probe_mios_node_udp, remote_sessions)
+    query_candidate_nodes(
+        c,
+        candidates,
+        deadline,
+        probe_mios_node_udp,
+        remote_sessions,
+    )
 }
 
 /// Query the tailnet on a worker thread; the selector polls the receiver between frames.
@@ -3913,7 +3924,8 @@ mod tests {
     }
 
     #[test]
-    fn ssh_args_includes_global_known_hosts_file_and_optional_host_key_alias_preserving_strict_yes() {
+    fn ssh_args_includes_global_known_hosts_file_and_optional_host_key_alias_preserving_strict_yes()
+    {
         let mut c = cfg(3);
         c.known_hosts_file = Some("/etc/ssh/ssh_known_hosts".into());
         c.host_ca_enabled = false;
@@ -3924,14 +3936,22 @@ mod tests {
         }];
 
         let configured = ssh_args(&c, "100.64.0.114", "mios-ps5");
-        assert!(configured.iter().any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
-        assert!(configured.iter().any(|a| a == "HostKeyAlias=mios-ps5-alias"));
+        assert!(configured
+            .iter()
+            .any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
+        assert!(configured
+            .iter()
+            .any(|a| a == "HostKeyAlias=mios-ps5-alias"));
         assert!(configured.iter().any(|a| a == "StrictHostKeyChecking=yes"));
-        assert!(!configured.iter().any(|a| a.contains("StrictHostKeyChecking=no")));
+        assert!(!configured
+            .iter()
+            .any(|a| a.contains("StrictHostKeyChecking=no")));
 
         // Unconfigured peer without host_ca_enabled gets no HostKeyAlias.
         let raw_peer = ssh_args(&c, "100.64.0.115", "other-node");
-        assert!(raw_peer.iter().any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
+        assert!(raw_peer
+            .iter()
+            .any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
         assert!(!raw_peer.iter().any(|a| a.starts_with("HostKeyAlias=")));
         assert!(raw_peer.iter().any(|a| a == "StrictHostKeyChecking=yes"));
 
@@ -3996,7 +4016,9 @@ mod tests {
             .iter()
             .map(|(n, conf)| (n.name.as_str(), n.online, *conf))
             .collect();
-        assert!(!names.iter().any(|(n, _, _)| n.contains("codex-environment")));
+        assert!(!names
+            .iter()
+            .any(|(n, _, _)| n.contains("codex-environment")));
         assert!(!names.iter().any(|(n, _, _)| *n == "mios-full"));
         assert!(names.contains(&("mios-ps5", true, false)));
         assert!(names.contains(&("kvm-492c", true, false)));
@@ -4121,7 +4143,10 @@ mod tests {
         assert!(!result.iter().any(|n| n.name == "kvm-492c"));
         let ps5 = result.iter().find(|n| n.name == "mios-ps5").unwrap();
         assert_eq!(ps5.sessions.len(), 1);
-        let win = result.iter().find(|n| n.name == "mios-1 Â· Windows").unwrap();
+        let win = result
+            .iter()
+            .find(|n| n.name == "mios-1 Â· Windows")
+            .unwrap();
         assert_eq!(win.error.as_deref(), Some("Host key verification failed."));
     }
 }

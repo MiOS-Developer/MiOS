@@ -59,10 +59,7 @@ fn run() -> Result<(), String> {
             root.as_deref(),
             &request::Options::parse(rest).ok_or(USAGE)?,
         ),
-        "host-cert" => request::run_host(
-            &cfg,
-            &request::HostOptions::parse(rest).ok_or(USAGE)?,
-        ),
+        "host-cert" => request::run_host(&cfg, &request::HostOptions::parse(rest).ok_or(USAGE)?),
         _ => Err(USAGE.into()),
     }
 }
@@ -127,10 +124,7 @@ pub(crate) fn generate_key(key: &Path, comment: &str, timeout: Duration) -> Resu
 
 fn pubkey_of(key_file: &Path, init_cmd: &str, timeout: Duration) -> Result<(), String> {
     let out = run_bounded(
-        Command::new("ssh-keygen")
-            .arg("-y")
-            .arg("-f")
-            .arg(key_file),
+        Command::new("ssh-keygen").arg("-y").arg("-f").arg(key_file),
         timeout,
     )
     .map_err(|e| {
@@ -149,7 +143,11 @@ fn pubkey(cfg: &Config) -> Result<(), String> {
 }
 
 fn pubkey_host(cfg: &Config) -> Result<(), String> {
-    pubkey_of(&cfg.host_ca.key_file, "init-host", cfg.host_ca.limits.read_timeout)
+    pubkey_of(
+        &cfg.host_ca.key_file,
+        "init-host",
+        cfg.host_ca.limits.read_timeout,
+    )
 }
 
 fn serve(cfg: &Config) -> Result<(), String> {
@@ -164,9 +162,7 @@ fn serve(cfg: &Config) -> Result<(), String> {
     let serve_user = cfg.enabled && me.eq_ignore_ascii_case(&cfg.signer);
     let serve_host = cfg.host_ca.enabled && me.eq_ignore_ascii_case(&cfg.host_ca.signer);
     if !serve_user && !serve_host {
-        eprintln!(
-            "mios-ssh-ca: this node is {me:?}, not the signer; not serving",
-        );
+        eprintln!("mios-ssh-ca: this node is {me:?}, not the signer; not serving",);
         return Ok(());
     }
     if serve_user && !cfg.key_file.is_file() {
@@ -392,7 +388,11 @@ fn sign_host(
 ) -> Result<String, ApiError> {
     let failed = |e: String| {
         eprintln!("mios-ssh-ca: host signing failed: {e}");
-        ApiError::new(500, "server_error", "the host certificate could not be signed")
+        ApiError::new(
+            500,
+            "server_error",
+            "the host certificate could not be signed",
+        )
     };
     let joined = principals.join(",");
     run_bounded(

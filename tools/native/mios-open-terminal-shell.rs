@@ -6,7 +6,10 @@
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-fn shell_plan(config: &toml::Value) -> Result<(Vec<String>, Vec<(String, String)>), String> {
+/// The shell's argv and its extra KEY=value environment, in order.
+type ShellPlan = (Vec<String>, Vec<(String, String)>);
+
+fn shell_plan(config: &toml::Value) -> Result<ShellPlan, String> {
     let shell = config
         .get("open_terminal")
         .and_then(|v| v.get("shell"))
@@ -51,6 +54,22 @@ fn shell_plan(config: &toml::Value) -> Result<(Vec<String>, Vec<(String, String)
         environment.push((key.to_owned(), value.to_owned()));
     }
     Ok((argv, environment))
+}
+
+fn main() {
+    let (argv, environment) = mios_resolver::resolve_merged(None, false)
+        .map_err(|_| "native configuration resolution failed".to_owned())
+        .and_then(|config| shell_plan(&config))
+        .unwrap_or_else(|_| {
+            eprintln!("MiOS native shell configuration is invalid");
+            std::process::exit(78);
+        });
+    let program = &argv[0];
+    let mut child = Command::new(program);
+    child.args(&argv[1..]).envs(environment);
+    let error = child.exec();
+    eprintln!("MiOS native shell could not start ({:?})", error.kind());
+    std::process::exit(126);
 }
 
 #[cfg(test)]
@@ -119,20 +138,4 @@ mod tests {
             .remove("interactive");
         assert!(shell_plan(&config).is_err());
     }
-}
-
-fn main() {
-    let (argv, environment) = mios_resolver::resolve_merged(None, false)
-        .map_err(|_| "native configuration resolution failed".to_owned())
-        .and_then(|config| shell_plan(&config))
-        .unwrap_or_else(|_| {
-            eprintln!("MiOS native shell configuration is invalid");
-            std::process::exit(78);
-        });
-    let program = &argv[0];
-    let mut child = Command::new(program);
-    child.args(&argv[1..]).envs(environment);
-    let error = child.exec();
-    eprintln!("MiOS native shell could not start ({:?})", error.kind());
-    std::process::exit(126);
 }

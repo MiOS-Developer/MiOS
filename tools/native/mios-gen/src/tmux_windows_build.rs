@@ -123,8 +123,10 @@ pub fn run(
     let plan = td::source_plan(source, resolved_version, resolved_sha256)?;
     let le = libevent_plan(windows, inputs.libevent_version, inputs.libevent_sha256)?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let (desktop_rel, desktop_patch) = td::repo_file(&root, td::field(source, "patch")?, "desktop source patch")?;
-    let (windows_rel, windows_patch) = td::repo_file(&root, td::field(windows, "patch")?, "windows patch")?;
+    let (desktop_rel, desktop_patch) =
+        td::repo_file(&root, td::field(source, "patch")?, "desktop source patch")?;
+    let (windows_rel, windows_patch) =
+        td::repo_file(&root, td::field(windows, "patch")?, "windows patch")?;
     let target = td::field(native, "target")?;
     let allowed = strings(native, "system_dlls")?;
     let c_flags = strings(windows, "c_flags")?;
@@ -143,7 +145,10 @@ pub fn run(
     }
     let toolchain = inputs.cmake_toolchain;
     if !toolchain.is_absolute() || !toolchain.is_file() {
-        return Err(format!("{} must be an absolute CMake toolchain file", toolchain.display()));
+        return Err(format!(
+            "{} must be an absolute CMake toolchain file",
+            toolchain.display()
+        ));
     }
     td::absolute_directory(install_root)?;
     td::fresh_build_directory(build_dir)?;
@@ -171,9 +176,12 @@ pub fn run(
     let le_build = build_dir.join("libevent-build");
     let le_stage = build_dir.join("libevent");
     let mut args = vec![
-        "-G".into(), "Ninja".into(),
-        "-S".into(), le_tree.display().to_string(),
-        "-B".into(), le_build.display().to_string(),
+        "-G".into(),
+        "Ninja".into(),
+        "-S".into(),
+        le_tree.display().to_string(),
+        "-B".into(),
+        le_build.display().to_string(),
         tc.clone(),
         "-DCMAKE_BUILD_TYPE=Release".into(),
         format!("-DCMAKE_INSTALL_PREFIX={}", le_stage.display()),
@@ -182,7 +190,12 @@ pub fn run(
     td::command(Path::new("cmake"), &args, build_dir)?;
     td::command(
         Path::new("ninja"),
-        &["-C".into(), le_build.display().to_string(), format!("-j{jobs}"), "install".into()],
+        &[
+            "-C".into(),
+            le_build.display().to_string(),
+            format!("-j{jobs}"),
+            "install".into(),
+        ],
         build_dir,
     )?;
 
@@ -190,9 +203,12 @@ pub fn run(
     td::command(
         Path::new("cmake"),
         &[
-            "-G".into(), "Ninja".into(),
-            "-S".into(), tree.display().to_string(),
-            "-B".into(), tmux_build.display().to_string(),
+            "-G".into(),
+            "Ninja".into(),
+            "-S".into(),
+            tree.display().to_string(),
+            "-B".into(),
+            tmux_build.display().to_string(),
             tc,
             "-DCMAKE_BUILD_TYPE=Release".into(),
             format!("-DCMAKE_C_FLAGS={}", c_flags.join(" ")),
@@ -206,7 +222,11 @@ pub fn run(
     )?;
     td::command(
         Path::new("ninja"),
-        &["-C".into(), tmux_build.display().to_string(), format!("-j{jobs}")],
+        &[
+            "-C".into(),
+            tmux_build.display().to_string(),
+            format!("-j{jobs}"),
+        ],
         build_dir,
     )?;
     let built = tmux_build.join("tmux.exe");
@@ -240,7 +260,10 @@ mod tests {
         DllCharacteristics\t00008160\n\t\t\t\t\tHIGH_ENTROPY_VA\n\t\t\t\t\tDYNAMIC_BASE\n\t\t\t\t\tNX_COMPAT\n\
         The Import Tables:\n    DLL Name: KERNEL32.dll\n    DLL Name: WS2_32.dll\n    DLL Name: ADVAPI32.dll\n";
     fn allowed() -> Vec<String> {
-        ["kernel32.dll", "advapi32.dll", "ws2_32.dll"].iter().map(|s| s.to_string()).collect()
+        ["kernel32.dll", "advapi32.dll", "ws2_32.dll"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     }
     #[test]
     fn libevent_floats_like_the_source_and_expands_the_bare_release_name() {
@@ -265,11 +288,17 @@ mod tests {
             vec!["advapi32.dll", "kernel32.dll", "ws2_32.dll"]
         );
         let runtime = format!("{OBJDUMP}    DLL Name: VCRUNTIME140.dll\n");
-        assert!(audit_image(&runtime, &allowed()).unwrap_err().contains("vcruntime140.dll"));
+        assert!(audit_image(&runtime, &allowed())
+            .unwrap_err()
+            .contains("vcruntime140.dll"));
         assert!(audit_image(&OBJDUMP.replace("020b", "010b"), &allowed()).is_err());
         assert!(audit_image(&OBJDUMP.replace("NX_COMPAT", ""), &allowed()).is_err());
         assert!(audit_image(&OBJDUMP.replace("DYNAMIC_BASE", ""), &allowed()).is_err());
-        let none: String = OBJDUMP.lines().filter(|l| !l.contains("DLL Name")).collect::<Vec<_>>().join("\n");
+        let none: String = OBJDUMP
+            .lines()
+            .filter(|l| !l.contains("DLL Name"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(audit_image(&none, &allowed()).is_err());
     }
 }

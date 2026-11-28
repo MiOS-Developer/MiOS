@@ -499,9 +499,13 @@ mod desktop {
             )?;
             let executable = mios_service_core::launcher::host_tmux_executable(
                 config,
-                std::env::var_os("LOCALAPPDATA").map(PathBuf::from).as_deref(),
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .as_deref(),
             )?;
-            let executable = executable.to_str().ok_or("Non-UTF-8 tmux executable path")?;
+            let executable = executable
+                .to_str()
+                .ok_or("Non-UTF-8 tmux executable path")?;
             if stage_only {
                 return Ok(());
             }

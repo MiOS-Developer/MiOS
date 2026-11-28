@@ -283,7 +283,12 @@ pub(crate) fn run_host(cfg: &Config, opts: &HostOptions) -> Result<(), String> {
     let mut fields = raw_key.split_whitespace();
     let public = match (fields.next(), fields.next()) {
         (Some(kind), Some(blob)) => format!("{kind} {blob}"),
-        _ => return Err(format!("{}: no SSH public key found", host_key_path.display())),
+        _ => {
+            return Err(format!(
+                "{}: no SSH public key found",
+                host_key_path.display()
+            ))
+        }
     };
     check_key_line(&public).map_err(|e| format!("{}: {}", host_key_path.display(), e.message))?;
 
@@ -305,7 +310,8 @@ pub(crate) fn run_host(cfg: &Config, opts: &HostOptions) -> Result<(), String> {
     if !opts.force && !needs_renewal(current, now, cfg.host_ca.renew_before_s) {
         if std::fs::read_to_string(dropin_path).ok().as_deref() != Some(want_dropin.as_str()) {
             if let Some(parent) = dropin_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
             write_atomic(dropin_path, want_dropin.as_bytes(), 0o644)?;
         }
@@ -342,7 +348,9 @@ pub(crate) fn run_host(cfg: &Config, opts: &HostOptions) -> Result<(), String> {
         .filter(|l| !l.is_empty() && !l.chars().any(|c| c.is_control()))
         .ok_or("the signer's reply carries no one-line certificate")?;
 
-    let cert_dir = cert_path.parent().ok_or("host_cert_file has no parent directory")?;
+    let cert_dir = cert_path
+        .parent()
+        .ok_or("host_cert_file has no parent directory")?;
     std::fs::create_dir_all(cert_dir).map_err(|e| format!("{}: {e}", cert_dir.display()))?;
     let staged = tempfile::Builder::new()
         .prefix(".host-cert-")

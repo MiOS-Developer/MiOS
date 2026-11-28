@@ -811,7 +811,11 @@ fn process_start(pid: u32) -> Result<u64, String> {
 }
 
 fn login_session_alive(login: &LoginIdentity) -> bool {
-    login_session_alive_in(login, Path::new("/proc"), Path::new("/run/systemd/sessions"))
+    login_session_alive_in(
+        login,
+        Path::new("/proc"),
+        Path::new("/run/systemd/sessions"),
+    )
 }
 
 fn login_session_alive_in(
@@ -3657,9 +3661,17 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
         assert!(login_session_alive_in(&login, &proc_root, &absent_sessions));
 
         write_fake_proc_stat(&proc_root, 4242, 'Z', 99999);
-        assert!(!login_session_alive_in(&login, &proc_root, &absent_sessions));
+        assert!(!login_session_alive_in(
+            &login,
+            &proc_root,
+            &absent_sessions
+        ));
         write_fake_proc_stat(&proc_root, 4242, 'S', 11111);
-        assert!(!login_session_alive_in(&login, &proc_root, &absent_sessions));
+        assert!(!login_session_alive_in(
+            &login,
+            &proc_root,
+            &absent_sessions
+        ));
     }
 
     #[test]
@@ -3696,7 +3708,8 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
     }
 
     #[test]
-    fn discovered_desktops_reaps_stale_login_views_with_zero_clients_and_preserves_attached_or_live_ones() {
+    fn discovered_desktops_reaps_stale_login_views_with_zero_clients_and_preserves_attached_or_live_ones(
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         let sock_root = dir.path().join("sockroot");
@@ -3758,8 +3771,14 @@ esac
         let desktop = doc["keybindings"]["tmux"]["desktop"]
             .as_table_mut()
             .unwrap();
-        desktop.insert("binary".into(), Value::String(fake_tmux.to_str().unwrap().into()));
-        desktop.insert("socket_name".into(), Value::String("mios-desktop-test".into()));
+        desktop.insert(
+            "binary".into(),
+            Value::String(fake_tmux.to_str().unwrap().into()),
+        );
+        desktop.insert(
+            "socket_name".into(),
+            Value::String("mios-desktop-test".into()),
+        );
         desktop.insert("session_name".into(), Value::String("MiOS-Desktop".into()));
         desktop.insert("dock".into(), Value::Boolean(false));
         desktop.insert("pane_titles".into(), Value::Boolean(true));
@@ -3841,9 +3860,12 @@ esac
         write_fake_proc_stat(&proc_root, 60000, 'Z', 300);
         fs::write(sessions_dir.join("600"), "STATE=closing\n").unwrap();
         let mut attached_cfg = base.clone();
-        attached_cfg.partition_login(attached_login.clone()).unwrap();
+        attached_cfg
+            .partition_login(attached_login.clone())
+            .unwrap();
         let (attached_ns, _, _) = base.login_paths(&attached_login).unwrap();
-        let (mut att_srv, mut att_cvs) = make_view(&attached_cfg, Some(attached_login), "/dev/pts/9\n");
+        let (mut att_srv, mut att_cvs) =
+            make_view(&attached_cfg, Some(attached_login), "/dev/pts/9\n");
 
         let base_sock_parent = base.socket.parent().unwrap();
         private_dir(base_sock_parent).unwrap();
@@ -3858,18 +3880,47 @@ esac
         );
 
         let found_sockets: Vec<PathBuf> = found.iter().map(|(c, _)| c.socket.clone()).collect();
-        assert!(found_sockets.contains(&base.socket), "shared desktop missing");
-        assert!(found_sockets.contains(&live_cfg.socket), "live login desktop missing");
-        assert!(found_sockets.contains(&attached_cfg.socket), "attached desktop missing");
-        assert!(!found_sockets.contains(&dead_cfg.socket), "dead 0-client login view should not be returned");
-        assert!(!corrupt_ns.exists(), "corrupt mios-view namespace should be reaped");
-        assert!(!dead_ns.exists(), "dead 0-client mios-view namespace should be reaped");
+        assert!(
+            found_sockets.contains(&base.socket),
+            "shared desktop missing"
+        );
+        assert!(
+            found_sockets.contains(&live_cfg.socket),
+            "live login desktop missing"
+        );
+        assert!(
+            found_sockets.contains(&attached_cfg.socket),
+            "attached desktop missing"
+        );
+        assert!(
+            !found_sockets.contains(&dead_cfg.socket),
+            "dead 0-client login view should not be returned"
+        );
+        assert!(
+            !corrupt_ns.exists(),
+            "corrupt mios-view namespace should be reaped"
+        );
+        assert!(
+            !dead_ns.exists(),
+            "dead 0-client mios-view namespace should be reaped"
+        );
         assert!(live_ns.exists(), "live mios-view namespace should remain");
-        assert!(attached_ns.exists(), "attached mios-view namespace should remain");
+        assert!(
+            attached_ns.exists(),
+            "attached mios-view namespace should remain"
+        );
         assert!(base.runtime.exists(), "shared base runtime should remain");
 
         let _ = dead_srv.wait();
-        for child in [&mut dead_cvs, &mut live_srv, &mut live_cvs, &mut att_srv, &mut att_cvs, &mut base_srv, &mut base_cvs] {
+        for child in [
+            &mut dead_cvs,
+            &mut live_srv,
+            &mut live_cvs,
+            &mut att_srv,
+            &mut att_cvs,
+            &mut base_srv,
+            &mut base_cvs,
+        ] {
             let _ = child.kill();
             let _ = child.wait();
         }

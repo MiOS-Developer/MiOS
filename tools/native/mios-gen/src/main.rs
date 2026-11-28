@@ -45,8 +45,8 @@ mod sync;
 mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
-mod tmux_windows_build;
 mod tmux_os;
+mod tmux_windows_build;
 mod wl_device_proxy;
 
 use ai::{ai_manifest, pipe_boundaries};
@@ -2072,7 +2072,9 @@ fn main() -> ExitCode {
                             cmake_toolchain,
                         },
                     ),
-                    _ => Err("--target windows needs --libevent-archive and --cmake-toolchain".into()),
+                    _ => Err(
+                        "--target windows needs --libevent-archive and --cmake-toolchain".into(),
+                    ),
                 },
                 other => Err(format!("unknown --target {other}: linux or windows")),
             };
