@@ -12,11 +12,25 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import tomllib
 import types
 import unittest
 from unittest.mock import patch
 import urllib.error
 import urllib.parse
+
+
+class NativeProviderProtocolTests(unittest.TestCase):
+    def test_native_openai_route_does_not_enable_ollama_discovery(self):
+        root = Path(__file__).resolve().parents[3]
+        data = tomllib.loads((root / 'usr/share/mios/mios.toml').read_text())
+        values = data['containers']['mios-open-webui']['Container']['Environment']
+        env = dict(value.split('=', 1) for value in values)
+        self.assertEqual(env.get('ENABLE_OLLAMA_API'), 'false')
+        self.assertIn('${MIOS_PORTS_AGENT_PIPE', env['OPENAI_API_BASE_URL'])
+        self.assertTrue(env['OPENAI_API_BASE_URL'].endswith('/v1'))
+        # Preserve the operator-editable URL even when this protocol is disabled.
+        self.assertIn('OLLAMA_BASE_URL', env)
 
 
 class WebSearchApiTests(unittest.TestCase):
