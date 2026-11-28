@@ -1596,6 +1596,20 @@
           <label for="f-adm-tenant-max">[admission].tenant_max_concurrency (max in-flight global slots ONE tenant may hold under contention; 0 = unlimited; only consulted when tenant_quota_enable = true)</label>
           <input type="text" id="f-adm-tenant-max" data-key="admission.tenant_max_concurrency" data-type="int" placeholder="0">
         </fieldset>
+        <fieldset style="grid-column: 1 / -1; margin-top: 4px;">
+          <legend>[blade] — hardware demotion of the vendor role</legend>
+          <p style="color: var(--muted); font-size: 11.5px; margin: 0 0 8px;">
+            On hardware the vendor <code>[blade].type</code> cannot use (WSL, no DRM, the
+            Blackwell safety case), role-apply demotes the vendor tier only, never
+            <code>/etc/mios/role.conf</code> or an explicit karg, to <code>[blade].fallback</code>.
+            A WSL guest that the host verifiably hands a CUDA GPU (the <code>[llamacpp.heavy_wsl]</code>
+            dxg node plus an ELF libcuda) demotes to <code>[blade].wsl_gpu_fallback</code>
+            instead, so it keeps <code>gpu-serving</code>. Apply a change in place with
+            <code>mios blade reapply</code>; a changed role target is reached at the next boot.
+          </p>
+          <label for="f-blade-wsl-gpu-fallback">[blade].wsl_gpu_fallback (archetype for a WSL guest handed a CUDA GPU; must grant gpu-serving and everything [blade].fallback grants; empty = every WSL guest demotes to [blade].fallback)</label>
+          <input type="text" id="f-blade-wsl-gpu-fallback" data-key="blade.wsl_gpu_fallback" placeholder="compute">
+        </fieldset>
       </div>
     </details>
 

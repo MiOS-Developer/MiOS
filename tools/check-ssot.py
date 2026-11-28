@@ -1053,6 +1053,44 @@ def rs_check_type(data: dict) -> list:
                 % (btype, ", ".join(sorted(arche)))]
     return []
 
+def rs_check_fallbacks(data: dict) -> list:
+    """[blade].fallback and [blade].wsl_gpu_fallback are the archetypes the
+    hardware sniff demotes to, so each must be one. The GPU fallback exists to
+    keep gpu-serving, and it must not cost the guest anything the plain
+    fallback grants: a GPU never shrinks the service plane."""
+    viol, arche = [], rs_archetypes(data)
+    blade = data.get("blade") or {}
+    plain = str(blade.get("fallback") or "").strip()
+    if plain and plain not in arche:
+        viol.append("[blade].fallback is '%s', which is not an archetype (declared: %s)"
+                    % (plain, ", ".join(sorted(arche))))
+    gpu = str(blade.get("wsl_gpu_fallback") or "").strip()
+    if not gpu:
+        return viol
+    if not plain:
+        viol.append("[blade].wsl_gpu_fallback is set but [blade].fallback is empty -- "
+                    "with no fallback the sniff never demotes, so the GPU exemption "
+                    "would be dead")
+    if gpu not in arche:
+        viol.append("[blade].wsl_gpu_fallback is '%s', which is not an archetype "
+                    "(declared: %s)" % (gpu, ", ".join(sorted(arche))))
+        return viol
+    if "gpu-serving" not in arche[gpu]:
+        viol.append("[blade].wsl_gpu_fallback '%s' does not grant gpu-serving -- "
+                    "the exemption exists to keep the GPU lanes" % gpu)
+    lost = sorted(set(arche.get(plain) or []) - set(arche[gpu]))
+    if plain in arche and lost:
+        viol.append("[blade].wsl_gpu_fallback '%s' drops %s, which [blade].fallback "
+                    "'%s' grants -- a GPU must never shrink the service plane"
+                    % (gpu, ", ".join(lost), plain))
+    # The sniff proves the GPU with the CUDA heavy engine's WSL transport keys.
+    wsl = (data.get("llamacpp") or {}).get("heavy_wsl") or {}
+    for key in ("device_node", "lib_dir", "libcuda"):
+        if not str(wsl.get(key) or "").strip():
+            viol.append("[blade].wsl_gpu_fallback is set but [llamacpp.heavy_wsl].%s is empty -- "
+                        "the sniff can never prove a GPU" % key)
+    return viol
+
 def rs_check_targets(data: dict, root: str) -> list:
     viol = []
     for name in sorted(rs_archetypes(data)):
@@ -1239,6 +1277,7 @@ def rs_check_no_hardcoded_roles(data: dict, root: str) -> list:
 
 def rs_collect(data: dict, root: str) -> list:
     return (rs_check_type(data)
+            + rs_check_fallbacks(data)
             + rs_check_targets(data, root)
             + rs_check_capabilities_consumed(data)
             + rs_check_aliases(data)

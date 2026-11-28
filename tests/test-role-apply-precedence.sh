@@ -100,6 +100,97 @@ awk '/^_hw_demotion\(\) \{/,/^\}/' "$LIB" | sed 's/^_hw_demotion()/_hw_demotion_
     || die "with no [blade].fallback the sniff must refuse to guess an archetype"
 ok "the hardware sniff reports a reason and refuses to guess without [blade].fallback"
 
+# --- a WSL guest handed a CUDA GPU keeps gpu-serving ------------------------
+# A fixture hardware tree: /dev/null stands in for the dxg node (a real
+# character device), registered as misc at its own major:minor, and an ELF
+# libcuda in the driver store. The real predicate runs against it.
+HW="${FIXTURE}/hw"
+mkdir -p "${HW}/dev" "${HW}/proc" "${HW}/sys/class/misc/dxg" "${HW}/usr/lib/wsl/lib"
+ln -s /dev/null "${HW}/dev/dxg"
+read -r _maj _min < <(stat -L -c '%t %T' /dev/null)
+NULL_DEV="$((16#$_maj)):$((16#$_min))"
+printf 'Character devices:\n%3d misc\n\nBlock devices:\n  8 sd\n' "$((16#$_maj))" > "${HW}/proc/devices"
+printf '%s\n' "$NULL_DEV" > "${HW}/sys/class/misc/dxg/dev"
+printf '\177ELF\002\001\001' > "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+hw_reset() {
+    rm -f "${HW}/dev/dxg" "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+    ln -s /dev/null "${HW}/dev/dxg"
+    printf '%s\n' "$NULL_DEV" > "${HW}/sys/class/misc/dxg/dev"
+    printf '\177ELF\002\001\001' > "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+}
+export HW_ROOT="$HW"
+export SSOT_WSL_GPU_FALLBACK="compute"
+export SSOT_WSL_GPU_NODE="/dev/dxg"
+# [llamacpp.heavy_wsl]'s split: the driver store root, and libcuda below it.
+export SSOT_WSL_GPU_LIB_DIR="/usr/lib/wsl"
+export SSOT_WSL_GPU_LIBCUDA="lib/libcuda.so.1"
+export VIRT=wsl IS_BLACKWELL=false
+# The REAL library again: the ladder tests above stubbed _hw_demotion.
+# shellcheck source=/dev/null
+source "$LIB"
+set_cmdline "root=UUID=x ro mios.blade=hybrid"; : > "$ROLE_CONF"
+
+_wsl_gpu_handed || die "a verified dxg node plus an ELF libcuda must prove a GPU"
+[[ "$(_hw_demotion)" == "wsl-gpu" ]] || die "the sniff must report wsl-gpu, got '$(_hw_demotion)'"
+[[ "$(role)" == "compute" ]] || die "a GPU-handed WSL guest must demote to [blade].wsl_gpu_fallback, got '$(role)'"
+[[ "$(source_of)" == "hardware:wsl-gpu" ]] || die "wrong source: $(source_of)"
+ok "a WSL guest handed a GPU demotes to [blade].wsl_gpu_fallback and keeps gpu-serving"
+
+[[ "$(export VIRT=none; role)" == "compute" ]] \
+    || die "a dxg node outside systemd's wsl verdict (a GPU-PV guest) must be sniffed too"
+ok "the dxg node is sniffed even where systemd-detect-virt does not say wsl"
+
+[[ "$(export SSOT_WSL_GPU_FALLBACK=""; role)" == "headless" ]] \
+    || die "with no [blade].wsl_gpu_fallback every WSL guest must demote to [blade].fallback"
+[[ "$(export SSOT_WSL_GPU_NODE=""; role)" == "headless" ]] \
+    || die "with no [llamacpp.heavy_wsl] node there is no proof, so the guest must demote to [blade].fallback"
+ok "no GPU exemption, or no [llamacpp.heavy_wsl], demotes to [blade].fallback as before"
+
+rm -f "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+[[ "$(role)" == "headless" && "$(source_of)" == "hardware:wsl" ]] \
+    || die "a dxg node without the CUDA driver store (no GPU, or not a CUDA one) must still demote"
+hw_reset
+printf 'not an ELF' > "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+[[ "$(role)" == "headless" ]] || die "a libcuda that is not an ELF object must not prove a GPU"
+hw_reset
+rm -f "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+printf '\177ELF' > "${FIXTURE}/outside.so"
+ln -s "${FIXTURE}/outside.so" "${HW}/usr/lib/wsl/lib/libcuda.so.1"
+[[ "$(role)" == "headless" ]] || die "a libcuda that resolves outside lib_dir must not prove a GPU"
+hw_reset
+ok "the no-GPU WSL guest still demotes: no driver store, a forged or escaping libcuda"
+
+rm -f "${HW}/dev/dxg"; : > "${HW}/dev/dxg"
+[[ "$(role)" == "headless" ]] || die "a regular file at the dxg path must not prove a GPU"
+hw_reset
+printf '10:258\n' > "${HW}/sys/class/misc/dxg/dev"
+[[ "$(role)" == "headless" ]] || die "a node that does not match its misc registration must not prove a GPU"
+hw_reset
+[[ "$(export SSOT_WSL_GPU_LIBCUDA="../outside.so"; role)" == "headless" ]] \
+    || die "a libcuda key that climbs out of lib_dir must be refused"
+ok "a forged node -- a regular file, or a misc mismatch -- proves nothing"
+
+set_conf 'ROLE="desktop"'
+[[ "$(role)" == "desktop" ]] || die "a GPU-handed guest must still honour role.conf, got '$(role)'"
+: > "$ROLE_CONF"
+ok "the GPU exemption corrects the vendor tier only"
+
+# --- role-apply starts a target only on a change, and never under --no-start
+[[ "$(_target_action mios-headless.target mios-compute.target 1)" == "start" ]] \
+    || die "a changed role must start its target"
+[[ "$(_target_action mios-headless.target mios-compute.target 0)" == "defer" ]] \
+    || die "--no-start must defer a changed role to the next boot"
+[[ "$(_target_action mios-compute.target mios-compute.target 1)" == "none" ]] \
+    || die "an unchanged role must start nothing"
+[[ "$(_target_action mios-compute.target "" 1)" == "none" ]] \
+    || die "no target must start nothing"
+grep -q -- '--no-start) START_ON_CHANGE=0' "$SCRIPT" \
+    || die "role-apply no longer maps --no-start onto the deferred start"
+ok "role-apply starts a changed target unless --no-start"
+
+unset HW_ROOT SSOT_WSL_GPU_FALLBACK SSOT_WSL_GPU_NODE SSOT_WSL_GPU_LIB_DIR SSOT_WSL_GPU_LIBCUDA VIRT IS_BLACKWELL
+_hw_demotion() { :; }
+
 # --- the Law-12 floor is the cmdline, not a baked-in archetype name ---------
 set_cmdline "root=UUID=x ro mios.blade=hybrid"; : > "$ROLE_CONF"
 [[ "$(export SSOT_TYPE="" SSOT_FALLBACK=""; role)" == "hybrid" ]] \
@@ -148,4 +239,24 @@ for a in $SSOT_ARCHETYPES; do
 done
 ok "every archetype's derived target is a shipped unit"
 
-log "PASS: ${PASS}/14 assertions"
+# --- the real SSOT query reads the proof from #113's heavy WSL transport ------
+# Vendor tier only: the query runs against this tree's mios.toml, never the host's layers.
+_q="$(MIOS_USR_DIR="${ROOT}/usr/lib/mios" MIOS_TOML_ROOT="$ROOT" MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" \
+      MIOS_HOST_TOML="${FIXTURE}/none.toml" MIOS_HOST_TOML_D="${FIXTURE}/none.d" \
+      MIOS_USER_TOML="${FIXTURE}/none.toml" MIOS_USER_TOML_D="${FIXTURE}/none.d" XDG_CONFIG_HOME="${FIXTURE}/xdg" \
+      _ssot_query)"
+_want="$(python3 - "${ROOT}/usr/share/mios/mios.toml" <<'PY'
+import shlex, sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb"))
+w, b = d["llamacpp"]["heavy_wsl"], d["blade"]
+for k, v in (("SSOT_WSL_GPU_FALLBACK", b["wsl_gpu_fallback"]), ("SSOT_WSL_GPU_NODE", w["device_node"]),
+             ("SSOT_WSL_GPU_LIB_DIR", w["lib_dir"]), ("SSOT_WSL_GPU_LIBCUDA", w["libcuda"])):
+    print("%s=%s" % (k, shlex.quote(str(v))))
+PY
+)"
+while IFS= read -r _line; do
+    grep -qxF -- "$_line" <<<"$_q" || die "the SSOT query does not emit '${_line}' from [llamacpp.heavy_wsl]/[blade]"
+done <<<"$_want"
+ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, and [blade].wsl_gpu_fallback reaches it"
+
+log "PASS: ${PASS}/22 assertions"

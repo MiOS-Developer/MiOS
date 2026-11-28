@@ -321,7 +321,16 @@ were not what they looked like.
   2. `ROLE=` in `/etc/mios/role.conf` — the host tier (Law 1);
   3. `[blade].type`, equivalently the generated karg — the vendor tier;
   4. the hardware sniff, which demotes **tier 3 only** to `[blade].fallback`: it corrects a role
-     the vendor guessed and never overrules one a person chose.
+     the vendor guessed and never overrules one a person chose. One reason has its own target: a
+     WSL guest that the host verifiably hands a CUDA GPU (the `[llamacpp.heavy_wsl]` dxg node
+     matches its misc registration and `lib_dir`/`libcuda` is an ELF inside `lib_dir`, the proof
+     the CUDA heavy engine's WSL admission uses) demotes to `[blade].wsl_gpu_fallback`, an
+     archetype that keeps `gpu-serving` and everything `[blade].fallback` grants (`compute` in the
+     vendor SSOT; gate: `check_role_ssot`). A WSL guest without that proof still demotes to
+     `[blade].fallback`. Such a guest is still no Blade -- it owns no NIC, radio or boot chain --
+     and the role grants no device: the heavy lane's own admission still requires the WSL CDI
+     spec. `mios blade reapply` (`role-apply --no-start`) re-resolves a running host in place and
+     leaves a changed role target to the next boot.
 
   There is no fifth tier and **no archetype name anywhere in the blade code**. When the SSOT will
   not parse, `[blade].type` is empty, so any `mios.blade=` token differs from it and tier 1 claims

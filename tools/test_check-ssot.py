@@ -910,6 +910,62 @@ class trs_TestTargets(unittest.TestCase):
         out = trs_mod.rs_check_targets(trs_data(archetypes={"Not Legal": []}), trs__NOROOT)
         self.assertTrue(any("legal unit-name stem" in v for v in out))
 
+def trs_gpu_data(gpu="gpu", plain="plain", wsl=None):
+    d = trs_data(archetypes={"plain": ["svc"], "gpu": ["gpu-serving", "svc"],
+                             "bare": ["gpu-serving"], "endpoint": []},
+                 fallback=plain)
+    d["blade"]["wsl_gpu_fallback"] = gpu
+    d["llamacpp"] = {"heavy_wsl": dict(wsl if wsl is not None else
+                                       {"device_node": "/dev/dxg", "lib_dir": "/usr/lib/wsl",
+                                        "libcuda": "lib/libcuda.so.1"})}
+    return d
+
+class trs_TestFallbacks(unittest.TestCase):
+    def test_archetype_fallbacks_with_a_gpu_superset_are_clean(self):
+        self.assertEqual(trs_mod.rs_check_fallbacks(trs_gpu_data()), [])
+
+    def test_no_gpu_exemption_is_legal(self):
+        self.assertEqual(trs_mod.rs_check_fallbacks(trs_gpu_data(gpu="")), [])
+
+    def test_a_fallback_naming_no_archetype_fails(self):
+        out = trs_mod.rs_check_fallbacks(trs_gpu_data(gpu="", plain="nope"))
+        self.assertTrue(any("[blade].fallback" in v and "nope" in v for v in out))
+
+    def test_a_gpu_fallback_naming_no_archetype_fails(self):
+        out = trs_mod.rs_check_fallbacks(trs_gpu_data(gpu="nope"))
+        self.assertTrue(any("wsl_gpu_fallback" in v and "nope" in v for v in out))
+
+    def test_a_gpu_fallback_without_gpu_serving_fails(self):
+        out = trs_mod.rs_check_fallbacks(trs_gpu_data(gpu="plain"))
+        self.assertTrue(any("does not grant gpu-serving" in v for v in out))
+
+    def test_a_gpu_fallback_that_sheds_the_service_plane_fails(self):
+        out = trs_mod.rs_check_fallbacks(trs_gpu_data(gpu="bare"))
+        self.assertTrue(any("drops svc" in v for v in out))
+
+    def test_a_gpu_fallback_without_a_plain_fallback_is_dead(self):
+        out = trs_mod.rs_check_fallbacks(trs_gpu_data(plain=""))
+        self.assertTrue(any("would be dead" in v for v in out))
+
+    def test_a_gpu_fallback_without_a_provable_device_fails(self):
+        out = trs_mod.rs_check_fallbacks(trs_gpu_data(wsl={"device_node": "/dev/dxg"}))
+        self.assertTrue(any("[llamacpp.heavy_wsl].lib_dir" in v for v in out))
+        self.assertTrue(any("[llamacpp.heavy_wsl].libcuda" in v for v in out))
+
+    def test_the_vendor_ssot_keeps_gpu_serving_for_a_gpu_handed_wsl_guest(self):
+        # The shipped values: a WSL guest proven to hold a CUDA GPU demotes to an archetype
+        # that keeps gpu-serving and everything [blade].fallback grants, and the proof keys
+        # are #113's heavy WSL transport (no second copy of them).
+        import tomllib
+        with open(os.path.join(trs__ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            ssot = tomllib.load(fh)
+        self.assertEqual(trs_mod.rs_check_fallbacks(ssot), [])
+        blade = ssot["blade"]
+        arche = trs_mod.rs_archetypes(ssot)
+        self.assertIn("gpu-serving", arche[blade["wsl_gpu_fallback"]])
+        self.assertNotIn("gpu-serving", arche[blade["fallback"]])
+        self.assertNotIn("wsl", ssot.get("gpu", {}))
+
 class trs_TestCapabilitiesConsumed(unittest.TestCase):
     def test_a_capability_nothing_requires_fails(self):
         d = trs_data(archetypes={"hybrid": ["x", "decorative"], "endpoint": []})

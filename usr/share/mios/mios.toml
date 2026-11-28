@@ -16783,6 +16783,18 @@ type = "hybrid"
 # machine cannot do what the resolved role implies. Gate: check_role_ssot.
 fallback = "headless"
 
+# Where the same sniff demotes a WSL guest that the host verifiably hands a CUDA
+# GPU, proven with [llamacpp.heavy_wsl] (the CUDA heavy engine's WSL transport):
+# its device_node matches the kernel's misc registration and lib_dir/libcuda is an
+# ELF inside lib_dir. Such a guest is no Blade -- it owns no NIC, radio or boot
+# chain -- but it can serve the GPU lanes, so it keeps gpu-serving instead of
+# losing it with the rest of the vendor role. Must be an archetype that grants
+# gpu-serving and everything [blade].fallback grants; empty turns the exemption
+# off and every WSL guest demotes to [blade].fallback. The role grants no CDI
+# device: the heavy lane's own admission still requires the WSL CDI spec.
+# Gate: check_role_ssot.
+wsl_gpu_fallback = "compute"
+
 # Services a seat still starts because no capability gates them yet.
 # SHRINK-ONLY (gate: check_blade_coverage). Drained by task_266; keep it at [].
 ungated = []

@@ -451,8 +451,12 @@ cpu-node` without `--apply` prints the plan and its arithmetic without writing.
   `/models-micro`, below the floor and no longer served. The mios-micro repository
   should publish the Q8_0, or the mount should go.
 - Both Blades resolve to the vendor `hybrid` archetype, which grants
-  `gpu-serving`. MiOS-DEV is demoted to `headless` on WSL by `usr/lib/mios/blade.sh`,
-  so its heavy unit's `gpu-serving` gate needs the role work on its own branch.
+  `gpu-serving`. On WSL, `usr/lib/mios/blade.sh` demotes the vendor role: a guest
+  proven to hold a CUDA GPU through the same `[llamacpp.heavy_wsl]` keys this lane's
+  admission reads goes to `[blade].wsl_gpu_fallback` (`compute`, which keeps
+  `gpu-serving`), and a guest without one goes to `[blade].fallback` (`headless`).
+  MiOS-DEV reaches `compute` after `mios blade reapply` and the next boot; until then
+  its `role.conf` `FEATURES="gpu-serving"` line is what admits the heavy unit.
 - LFM2.5 and LFM3 tool calls go through llama.cpp's LFM2.5 and Qwen3-Coder parsers.
   Confirm them with a JSON `tool_calls` smoke test: single call, parallel calls,
   `tool_choice=required` and a turn that needs no tool. The LFM Open License

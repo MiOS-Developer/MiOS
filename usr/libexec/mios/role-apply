@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# AI-hint: Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed -- steady-state boots are fully declarative and the markers alone decide what runs.
+# AI-hint: Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs.
 # AI-related: /usr/lib/mios/paths.sh, /usr/lib/mios/blade.sh, /usr/lib/bootc/kargs.d/05-mios-blade.toml, /etc/mios/role.conf, /etc/mios/blade.d/, usr/libexec/mios/mios-blade, usr/share/mios/mios.toml, usr/share/doc/mios/adr/0016-blade-node-topology.md
 # AI-functions: log, warn
 set -euo pipefail
@@ -18,6 +18,18 @@ mkdir -p "$BLADE_D"
 
 log()  { printf '[mios-role] %s\n' "$*"; }
 warn() { printf '[mios-role] WARN: %s\n' "$*" >&2; }
+
+# --no-start re-resolves the blade on a running system without activating it:
+# markers, blade.env, set-default and role.active are written, and a changed
+# role target is reached at the next boot. Starting a role target pulls in
+# multi-user.target again, which re-runs every finished oneshot it wants.
+START_ON_CHANGE=1
+for _arg in "$@"; do
+    case "$_arg" in
+        --no-start) START_ON_CHANGE=0 ;;
+        *) warn "unknown argument '$_arg' (known: --no-start)"; exit 2 ;;
+    esac
+done
 
 # The resolver lives in /usr/lib/mios/blade.sh: role-apply and the `mios blade`
 # verb share ONE implementation of the ladder, capabilities and aliases.
@@ -213,12 +225,18 @@ elif [[ "$PREV_TARGET" != "$TARGET" || "$CUR_DEFAULT" != "$TARGET" ]]; then
     systemctl set-default --no-block "$TARGET" 2>/dev/null || warn "set-default $TARGET failed"
 fi
 
-if [[ -n "$TARGET" && "$PREV_TARGET" != "$TARGET" ]]; then
-    log "Role changed (${PREV_TARGET:-first run} -> $TARGET); activating it in this boot"
-    systemctl start --no-block "$TARGET" 2>/dev/null || warn "start $TARGET failed"
-elif [[ -n "$TARGET" ]]; then
-    log "Role unchanged; $TARGET is already the default -- starting nothing"
-fi
+case "$(_target_action "$PREV_TARGET" "$TARGET" "$START_ON_CHANGE")" in
+    start)
+        log "Role changed (${PREV_TARGET:-first run} -> $TARGET); activating it in this boot"
+        systemctl start --no-block "$TARGET" 2>/dev/null || warn "start $TARGET failed"
+        ;;
+    defer)
+        log "Role changed (${PREV_TARGET:-first run} -> $TARGET); --no-start: it takes effect at the next boot"
+        ;;
+    *)
+        [[ -z "$TARGET" ]] || log "Role unchanged; $TARGET is already the default -- starting nothing"
+        ;;
+esac
 
 cat > "$STATE_DIR/role.active" <<EOF
 ROLE=$ROLE

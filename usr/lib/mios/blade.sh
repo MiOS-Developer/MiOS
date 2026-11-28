@@ -5,6 +5,9 @@
 : "${ROLE_CONF:=${MIOS_ETC_DIR:-/etc/mios}/role.conf}"
 : "${BLADE_D:=${MIOS_ETC_DIR:-/etc/mios}/blade.d}"
 : "${CMDLINE_FILE:=/proc/cmdline}"
+# Prefix for the hardware the sniff reads (/dev, /sys, /proc, the WSL driver
+# store). Empty on a host; a fixture tree in the tests.
+: "${HW_ROOT:=}"
 
 # Last `key=value` token on the kernel command line wins: bootc concatenates
 # kargs.d in file order.
@@ -41,9 +44,12 @@ import sys
 sys.path.insert(0, os.environ.get("MIOS_USR_DIR", "/usr/lib/mios"))
 import mios_toml  # noqa: E402
 
-blade = (mios_toml.load_merged().get("blade") or {})
+merged = mios_toml.load_merged()
+blade = (merged.get("blade") or {})
 arche = blade.get("archetypes") or {}
 alias = blade.get("role_aliases") or {}
+# The CUDA heavy engine's WSL transport: the same keys its admission proves.
+wsl = ((merged.get("llamacpp") or {}).get("heavy_wsl") or {})
 
 def flat(value):
     return [value] if isinstance(value, str) else list(value or [])
@@ -51,6 +57,10 @@ def flat(value):
 legal = sorted({c for caps in arche.values() for c in flat(caps) if c})
 print("SSOT_TYPE=%s" % shlex.quote(str(blade.get("type") or "")))
 print("SSOT_FALLBACK=%s" % shlex.quote(str(blade.get("fallback") or "")))
+print("SSOT_WSL_GPU_FALLBACK=%s" % shlex.quote(str(blade.get("wsl_gpu_fallback") or "")))
+print("SSOT_WSL_GPU_NODE=%s" % shlex.quote(str(wsl.get("device_node") or "")))
+print("SSOT_WSL_GPU_LIB_DIR=%s" % shlex.quote(str(wsl.get("lib_dir") or "")))
+print("SSOT_WSL_GPU_LIBCUDA=%s" % shlex.quote(str(wsl.get("libcuda") or "")))
 print("SSOT_ARCHETYPES=%s" % shlex.quote(" ".join(sorted(arche))))
 print("SSOT_CAPS_LEGAL=%s" % shlex.quote(" ".join(legal)))
 print("SSOT_ALIASES=%s" % shlex.quote(
@@ -61,13 +71,47 @@ for name, caps in sorted(arche.items()):
 PY
 }
 
-# A safety demotion applied to tier 3 only. Emits a REASON; what it demotes TO
-# is [blade].fallback, and with none it demotes to nothing.
-# Callers set VIRT and IS_BLACKWELL.
+# Is this WSL guest verifiably handed a CUDA GPU? [llamacpp.heavy_wsl] names the
+# proof, the same device_node / lib_dir / libcuda the CUDA heavy engine's WSL
+# admission checks: the device node is a character device whose major:minor
+# matches the kernel's misc registration (a regular file or a stray node does
+# not), and lib_dir/libcuda resolves inside lib_dir to an ELF object -- WSL mounts
+# that driver store only from a host that runs a CUDA driver. The CDI spec is not
+# part of it: the heavy admission still requires one before the lane starts. A
+# missing key or a failed proof is a no.
+_wsl_gpu_handed() {
+    local node="${SSOT_WSL_GPU_NODE:-}" dir="${SSOT_WSL_GPU_LIB_DIR:-}" lib="${SSOT_WSL_GPU_LIBCUDA:-}"
+    [[ -n "$node" && -n "$dir" && -n "$lib" ]] || return 1
+    [[ "$node" == /dev/* && "$dir" == /* && "$lib" != /* && "$lib" != *..* ]] || return 1
+    local dev="${HW_ROOT}${node}" name="${node##*/}" major="" minor="" misc want
+    [[ -c "$dev" ]] || return 1
+    read -r major minor < <(stat -L -c '%t %T' "$dev" 2>/dev/null) || return 1
+    [[ "$major" =~ ^[0-9a-f]+$ && "$minor" =~ ^[0-9a-f]+$ ]] || return 1
+    major=$((16#$major))
+    minor=$((16#$minor))
+    misc="$(awk '/^Character devices:/ { c = 1; next } /^Block devices:/ { c = 0 }
+                 c && $2 == "misc" { print $1; exit }' "${HW_ROOT}/proc/devices" 2>/dev/null)"
+    want="$(cat "${HW_ROOT}/sys/class/misc/${name}/dev" 2>/dev/null)"
+    [[ -n "$misc" && "$major" == "$misc" && "$want" == "${major}:${minor}" ]] || return 1
+    local base so magic
+    base="$(readlink -f "${HW_ROOT}${dir}" 2>/dev/null)" || return 1
+    so="$(readlink -f "${base}/${lib}" 2>/dev/null)" || return 1
+    [[ -n "$base" && "$so" == "$base"/* && -f "$so" && -r "$so" ]] || return 1
+    magic="$(head -c 4 "$so" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    [[ "$magic" == "7f454c46" ]]
+}
+
+# A safety demotion applied to tier 3 only. Emits a REASON; what each reason
+# demotes TO is _demotion_target's, and with no [blade].fallback it demotes to
+# nothing. Callers set VIRT and IS_BLACKWELL.
 _hw_demotion() {
     [[ -n "${SSOT_FALLBACK:-}" ]] || return 0
-    if [[ "${VIRT:-}" == "wsl" || -e /dev/dxg ]]; then
-        printf 'wsl'
+    if [[ "${VIRT:-}" == "wsl" || ( -n "${SSOT_WSL_GPU_NODE:-}" && -e "${HW_ROOT}${SSOT_WSL_GPU_NODE}" ) ]]; then
+        if [[ -n "${SSOT_WSL_GPU_FALLBACK:-}" ]] && _wsl_gpu_handed; then
+            printf 'wsl-gpu'
+        else
+            printf 'wsl'
+        fi
     elif [[ "${IS_BLACKWELL:-false}" == "true" ]]; then
         printf 'blackwell-safety'
     elif ! compgen -G "/dev/dri/renderD*" >/dev/null && [[ ! -e /sys/class/drm/card0 ]]; then
@@ -75,11 +119,20 @@ _hw_demotion() {
     fi
 }
 
+# What a demotion reason demotes to. A WSL guest handed a CUDA GPU keeps the GPU
+# lanes ([blade].wsl_gpu_fallback); every other reason takes [blade].fallback.
+_demotion_target() {
+    case "$1" in
+        wsl-gpu) printf '%s' "${SSOT_WSL_GPU_FALLBACK:-}" ;;
+        *)       printf '%s' "${SSOT_FALLBACK:-}" ;;
+    esac
+}
+
 # The ladder, emitted as "role<TAB>source". Tiers, highest first:
 #   1. mios.blade= / mios.role= on the cmdline, DIFFERENT from [blade].type
 #   2. ROLE= in /etc/mios/role.conf                            (host tier)
 #   3. [blade].type -- equivalently the generated karg       (vendor tier)
-#   4. hardware demotion to [blade].fallback, tier 3 only
+#   4. hardware demotion to _demotion_target, tier 3 only
 _resolve_role() {
     local karg conf
     karg="$(_cmdline_tok mios.blade)"
@@ -104,7 +157,7 @@ _resolve_role() {
     local demote
     demote="$(_hw_demotion)"
     if [[ -n "$demote" ]]; then
-        printf '%s\t%s' "$SSOT_FALLBACK" "hardware:${demote}"
+        printf '%s\t%s' "$(_demotion_target "$demote")" "hardware:${demote}"
         return 0
     fi
     printf '%s\t%s' "$vendor" "[blade].type"
@@ -253,6 +306,19 @@ _auth_posture() {
 
 _target_for() {
     printf 'mios-%s.target' "$1"
+}
+
+# What role-apply does with the resolved target: start it (the role changed),
+# defer it to the next boot (changed, but role-apply --no-start), or none.
+_target_action() {
+    local prev="$1" target="$2" start="$3"
+    if [[ -z "$target" || "$prev" == "$target" ]]; then
+        printf 'none'
+    elif [[ "$start" == 1 ]]; then
+        printf 'start'
+    else
+        printf 'defer'
+    fi
 }
 
 _ssot_placement() {
