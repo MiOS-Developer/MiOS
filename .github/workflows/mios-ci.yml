@@ -780,10 +780,14 @@ jobs:
         # compiling is kept. Entries are written whole or not at all; a dot-name is a
         # half-written entry or an unsaved key and is dropped.
         id: bake_cache_list
+        # Restore takes the newest cache under the prefix and a key is never rewritten, so each
+        # store gets its own key: an entry set that returns to an earlier one is stored again.
         if: always() && steps.bake_cache.outputs.host != ''
         env:
           BAKE_CACHE_HOST: ${{ steps.bake_cache.outputs.host }}
           BAKE_CACHE_PREFIX: ${{ steps.bake_cache.outputs.prefix }}
+          BAKE_CACHE_MATCHED: ${{ steps.bake_cache_restore.outputs.cache-matched-key }}
+          BAKE_CACHE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           sudo chown -R "$(id -u):$(id -g)" "$BAKE_CACHE_HOST"
@@ -796,15 +800,22 @@ jobs:
           else
               echo "The bake cache holds no entries"
           fi
-          sum="$(printf '%s\n' "$entries" | sha256sum | cut -c1-32)"
-          echo "key=${BAKE_CACHE_PREFIX}${sum}" >> "$GITHUB_OUTPUT"
-          echo "entries=${count}" >> "$GITHUB_OUTPUT"
+          content="${BAKE_CACHE_PREFIX}$(printf '%s\n' "$entries" | sha256sum | cut -c1-32)"
+          store=false
+          if [[ "$count" == 0 ]]; then
+              echo "Nothing to store"
+          elif [[ "$BAKE_CACHE_MATCHED" == "$content" || "$BAKE_CACHE_MATCHED" == "${content}-"* ]]; then
+              echo "The entry set is the one restored from ${BAKE_CACHE_MATCHED}; nothing new to store"
+          else
+              store=true
+          fi
+          {
+              echo "key=${content}-${BAKE_CACHE_RUN}"
+              echo "store=${store}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Store the bake cache
-        # A run that restored this exact set of entries has nothing new to store.
-        if: >-
-          always() && steps.bake_cache_list.outputs.entries != '' && steps.bake_cache_list.outputs.entries != '0'
-          && steps.bake_cache_list.outputs.key != steps.bake_cache_restore.outputs.cache-matched-key
+        if: always() && steps.bake_cache_list.outputs.store == 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
