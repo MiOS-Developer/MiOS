@@ -20,10 +20,34 @@ install_packages_strict "hyprland" "hyprland" "$_hl_package"
 _hl_rpms="$(mktemp -d)"
 _hl_before="$(mktemp)"
 rpm -qa --qf '%{NAME}\n' | sort -u > "$_hl_before"
-/usr/libexec/mios/mios-gen build-hyprland --root / --out "$_hl_rpms"
-_hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
-_rpm_artifacts sign --rpm "${_hl_binary_rpms[@]}"
-dnf -y install "${_hl_binary_rpms[@]}"
+# [build.bake_cache.units.hyprland]: the RPMs this rebuild consumes, keyed on the stock release it rebuilds.
+# The cache holds the unsigned build output only. Both paths sign the binary RPMs here, so a signature never
+# depends on cache contents, and a signing failure is fatal on either path (there is no unsigned fallback).
+# A stored RPM that fails to install is rebuilt from source like any miss.
+_bake_cache=/usr/libexec/mios/mios-bake-plan
+_hl_key="$("$_bake_cache" cache key hyprland --root "${SCRIPT_DIR}/..")" || _hl_key=""
+_hl_sign_install() {
+    _hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
+    _rpm_artifacts sign --rpm "${_hl_binary_rpms[@]}" \
+        || { mios_err "The patched compositor RPMs could not be signed"; exit 1; }
+    dnf -y install "${_hl_binary_rpms[@]}"
+}
+if ! { [[ -n "$_hl_key" ]] && "$_bake_cache" cache restore hyprland "$_hl_key" "$_hl_rpms" --root "${SCRIPT_DIR}/.." \
+        && _hl_sign_install; }; then
+    rm -rf -- "$_hl_rpms" && _hl_rpms="$(mktemp -d)"
+    /usr/libexec/mios/mios-gen build-hyprland --root / --out "$_hl_rpms"
+    # Store the build output before signing rewrites the binary RPMs in place.
+    if [[ -n "$_hl_key" ]]; then
+        _hl_keep="$(mktemp -d)"
+        mkdir -p "$_hl_keep/source"
+        cp -- "$_hl_rpms"/hyprland-[0-9]*.rpm "$_hl_keep/" && cp -- "$_hl_rpms"/source/*.src.rpm "$_hl_keep/source/" \
+            && "$_bake_cache" cache save hyprland "$_hl_key" "$_hl_keep" --root "${SCRIPT_DIR}/.." \
+            || mios_warn "Patched compositor RPMs not stored in the bake cache"
+        rm -rf -- "$_hl_keep"
+    fi
+    _hl_sign_install
+fi
+unset -f _hl_sign_install
 mapfile -t _hl_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_hl_before" - | grep -vx 'hyprland')
 if ((${#_hl_added[@]})); then dnf -y remove --noautoremove "${_hl_added[@]}"; fi
 rm -f -- "$_hl_before"
