@@ -167,6 +167,8 @@ def test_client_owned_host_verbs_roundtrip_json_and_sse() -> None:
                 chunks = b"".join([chunk async for chunk in response.body_iterator]).decode()
                 events = [json.loads(line[6:]) for line in chunks.splitlines()
                           if line.startswith("data: ") and line != "data: [DONE]"]
+                # The stream ends with an OpenAI usage chunk whose choices list is empty.
+                events = [event for event in events if event.get("choices")]
                 calls = [item for event in events for item in event["choices"][0]["delta"].get("tool_calls", [])]
                 assert len(calls) == 1 and calls[0]["function"] == call["function"], chunks
                 assert calls[0]["id"] == call["id"]
