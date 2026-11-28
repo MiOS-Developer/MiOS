@@ -91,6 +91,41 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Pick this host's model tier for a single-model lane ([[llamacpp.tiers.<lane>]]) from its
+    /// measured RAM/VRAM; the heavy lane also runs its admission. With --apply, write the lane's env file.
+    ModelTier {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// heavy or cpu-node
+        #[arg(long)]
+        lane: String,
+        /// Atomically write <[llamacpp.tier_policy].env_dir>/<lane>.env; otherwise plan only.
+        #[arg(long)]
+        apply: bool,
+        /// Heavy lane only: exit 0 when this host has a GPU the heavy engine serves on, 1 when it
+        /// has none (the "auto" unit's ExecCondition, so systemd skips it), 255 on an error.
+        #[arg(long, conflicts_with = "apply")]
+        probe: bool,
+        /// Heavy lane only: when no [gpu.cdi.nvidia].specs file is in the CDI directory on a
+        /// CUDA host, run the specs' producer once (a step before the admission).
+        #[arg(long, conflicts_with_all = ["apply", "probe"])]
+        ensure_cdi: bool,
+        /// Heavy lane only: project the image of the GPU the heavy engine resolves to as the
+        /// heavy container's Quadlet drop-in (mios-heavy-engine.service); written with --apply.
+        #[arg(long, conflicts_with_all = ["probe", "ensure_cdi"])]
+        image_dropin: bool,
+        /// With --image-dropin --apply on the live root: reload systemd when the drop-in changed.
+        #[arg(long, requires = "image_dropin")]
+        reload: bool,
+    },
+    /// Fail when any lane, tier row or light model-map entry is below the [llamacpp.tool_safe] floor.
+    ToolSafe {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Accepted like the other gates' flag; this verb never writes.
+        #[arg(long)]
+        check: bool,
+    },
     /// Plan or apply the light inference backend from validated GPU metadata.
     LightBackend {
         #[arg(long)]
@@ -2725,6 +2760,73 @@ fn main() -> ExitCode {
                             } else {
                                 "CPU-tier model map is current"
                             }
+                        )
+                    })
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::ModelTier {
+            root,
+            lane,
+            apply,
+            probe,
+            ensure_cdi,
+            image_dropin,
+            reload,
+        } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            let outcome = if image_dropin {
+                if lane != "heavy" {
+                    Err(("--image-dropin applies to --lane heavy only".to_string(), 1))
+                } else {
+                    gpu_topology::run_heavy_image_dropin(&root, apply, reload)
+                        .map(|report| println!("{report}"))
+                        .map_err(|message| (message, 1))
+                }
+            } else if ensure_cdi {
+                if lane != "heavy" {
+                    Err(("--ensure-cdi applies to --lane heavy only".to_string(), 1))
+                } else {
+                    gpu_topology::run_ensure_heavy_cdi(&root)
+                        .map(|report| println!("{report}"))
+                        .map_err(|message| (message, 1))
+                }
+            } else if probe {
+                if lane != "heavy" {
+                    Err(("--probe applies to --lane heavy only".to_string(), 255))
+                } else {
+                    match light_tiers::probe_heavy(&root) {
+                        Ok(Some((engine, kind))) => {
+                            println!("{}", serde_json::json!({"lane": "heavy", "engine": engine, "gpu": format!("{kind:?}")}));
+                            Ok(())
+                        }
+                        Ok(None) => Err((
+                            "no GPU the heavy engine serves on: the heavy lane does not start and the CPU lanes keep serving".to_string(),
+                            1,
+                        )),
+                        Err(message) => Err((message, 255)),
+                    }
+                }
+            } else {
+                light_tiers::run_model_tier(&root, &lane, apply)
+                    .map(|report| println!("{report}"))
+                    .map_err(|message| (message, 1))
+            };
+            (
+                "model-tier",
+                "<[llamacpp.tier_policy].env_dir>/<lane>.env",
+                outcome,
+            )
+        }
+        Commands::ToolSafe { root, check: _ } => {
+            let r = resolve_root(root);
+            (
+                "tool-safe",
+                "[llamacpp.tool_safe] floor",
+                light_tiers::run_tool_safe(&r)
+                    .map(|rows| {
+                        println!(
+                            "[tool-safe] the lanes, {rows} tier row(s) and the light model map meet the [llamacpp.tool_safe] floor"
                         )
                     })
                     .map_err(|message| (message, 1)),
