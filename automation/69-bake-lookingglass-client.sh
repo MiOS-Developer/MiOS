@@ -180,4 +180,3 @@ cd /
 rm -rf "$BUILD_DIR"
 
 mios_ok "Looking-glass-client $LG_VERSION baked in at $LG_BIN"
-# Bake-cache negative control: this line only changes the script hash, and the next commit removes it.
