@@ -4743,7 +4743,7 @@ function mios-mini {
             } catch {}
         }
         if (`$_distro) {
-            & wsl.exe -d `$_distro --cd / --user (Get-MiosLinuxLogin `$_distro) -- /usr/libexec/mios/mios-dashboard.sh --mini @Args
+            & wsl.exe -d `$_distro --cd / --user (Get-MiosLinuxLogin `$_distro) -- /usr/libexec/mios/mios-dashboard --mini --once @Args
             return
         }
     }
@@ -4949,7 +4949,7 @@ function _MiosResolveStartupVerb {
     return 'mini'
 }
 
-if (-not `$_miosExplicitCommand -and -not `$Global:MiosStartupVerbFired -and `$Host.UI.RawUI -and (-not `$env:MIOS_SKIP_MOTD)) {
+if (-not `$_miosExplicitCommand -and -not `$Global:MiosStartupVerbFired -and `$Host.UI.RawUI -and (-not `$env:MIOS_SKIP_MOTD) -and (-not [Console]::IsInputRedirected) -and (-not [Console]::IsOutputRedirected)) {
     `$Global:MiosStartupVerbFired = `$true
     `$_startupVerb = _MiosResolveStartupVerb
     if (`$_startupVerb) {
@@ -5021,7 +5021,7 @@ if (-not (Test-Path -LiteralPath $_miosNativeShell)) {
         $option = $Matches.option.ToLowerInvariant()
         $option -eq 'ec' -or @('command','commandwithargs','encodedcommand','encodedarguments','file','noninteractive','sshs').Where({ $_.StartsWith($option) }).Count -gt 0
     }).Count -gt 0
-    if (-not $_miosExplicitCommand -and -not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+    if (-not $_miosExplicitCommand -and -not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and $env:TERM_PROGRAM -ne 'vscode' -and -not $env:VSCODE_PID -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
         # mios-launch.exe is a GUI-subsystem binary: & neither waits for it nor sets $LASTEXITCODE.
         $_miosHost = Start-Process -FilePath (Join-Path $_miosNativeBin 'mios-launch.exe') -ArgumentList '--host-terminal' -NoNewWindow -Wait -PassThru
         if ($_miosHost.ExitCode -ne 0) { throw "Native MiOS host terminal failed (exit $($_miosHost.ExitCode))" }
