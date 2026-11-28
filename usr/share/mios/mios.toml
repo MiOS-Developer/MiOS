@@ -11952,6 +11952,11 @@ qt_platform     = "xcb"     # Qt apps: "xcb" (X11) | "wayland" | "wayland;xcb"
 [wsl2.dev_vm]
 quadlet_network_mode = "host"   # "host" (NAT default) | "bridge" (mirrored-safe)
 
+[wsl2.open_webui]
+# Windows drive mounts Open WebUI may read (bound read-only at the same path).
+# Only on WSL, and only those that exist: wsl-init writes the Quadlet drop-in.
+drive_mounts = ["/mnt/c", "/mnt/m"]
+
 [desktop.start_menu]
 publish = ["forge", "cockpit", "code_server", "searxng", "hermes_dashboard", "guacamole_web"]
 
@@ -15896,10 +15901,11 @@ Volume = [
   "/usr/local/sbin:/usr/local/sbin:ro",
   "/usr/libexec/mios:/usr/libexec/mios:ro",
   "/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro",
-  "/run/mios-launcher:/run/mios-launcher",
-  "/mnt/c:/mnt/c:ro",
-  "/mnt/m:/mnt/m:ro"
+  "/run/mios-launcher:/run/mios-launcher"
 ]
+# Windows drives are not vendor volumes: podman refuses a missing bind source and
+# a Blade has no /mnt/c. On WSL, wsl-init binds the [wsl2.open_webui].drive_mounts
+# that exist through a /run/containers/systemd drop-in.
 
 [containers.mios-open-webui.Install]
 WantedBy = "multi-user.target"
@@ -15920,7 +15926,9 @@ TimeoutStartSec = "300s"
 # needs no GPU; without ordering after cdi-detect it can start before
 # mios-gpu-passthrough rewrites that to the CPU-only reset -> podman "CDI device
 # not found" flap on a GPU-less/non-NVIDIA host. Mirrors mios-llm-light.
-After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service"
+# After mios-wsl-init.service: on WSL it writes the drive drop-in and reloads
+# before this starts; the unit is skipped elsewhere, so ordering is a no-op there.
+After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service"
 ConditionPathExists = "/etc/mios/hermes/api.env"
 Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
