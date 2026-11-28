@@ -1,5 +1,5 @@
 # AI-hint: Shared layered SSOT endpoint and fail-closed HTTP verdict contract for Windows OS-control clients.
-# AI-related: mios-pc-control, mios-oscontrol-health, mios-windows, mios_toml
+# AI-related: mios-pc-control, mios-oscontrol-health, mios-windows, mios-win-scan, mios_toml
 """Transport success is not evidence that a desktop action succeeded."""
 
 import base64
@@ -124,27 +124,55 @@ catch {
 _WINDOWS_HTTP_COMMAND = base64.b64encode(_WINDOWS_HTTP_SCRIPT.encode("utf-16le")).decode("ascii")
 
 
-def _windows_interop_prefix():
-    """An explicit existing non-root account may own WSL's executable mount.
+def _account_can_execute(account, path):
+    """Whether ``account`` may execute ``path`` by its mode bits (WSL drvfs metadata)."""
+    import stat
+    try:
+        st = os.stat(path)
+        groups = set(os.getgrouplist(account.pw_name, account.pw_gid))
+    except OSError:
+        return False
+    if account.pw_uid == st.st_uid:
+        return bool(st.st_mode & stat.S_IXUSR)
+    if st.st_gid in groups:
+        return bool(st.st_mode & stat.S_IXGRP)
+    return bool(st.st_mode & stat.S_IXOTH)
 
-    This never grants permission: a different caller must already be allowed
-    to use non-interactive sudo for that account and executable.
+
+def windows_interop_prefix(executable):
+    """Return the argv prefix that runs a WSL-mounted Windows executable.
+
+    A caller that can execute it runs it directly. Otherwise the layered
+    [os_control].windows_interop_user runs it through non-interactive sudo;
+    "auto" names the account that owns the executable on the drvfs mount, the
+    only account WSL lets execute it under the default drvfs mode. This never
+    grants permission: the caller must already be allowed to use
+    non-interactive sudo for that account.
     """
+    if os.access(executable, os.X_OK):
+        return []
     user = mios_toml.load_merged().get("os_control", {}).get("windows_interop_user", "")
     if user == "":
         return []
     if not isinstance(user, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", user):
-        raise ValueError("Windows interop user must be an existing non-root account name")
+        raise ValueError("Windows interop user must be auto or an existing non-root account name")
     try:
         import pwd
-        account = pwd.getpwnam(user)
-    except (ImportError, KeyError):
-        raise ValueError("Windows interop user must be an existing non-root account") from None
+        if user == "auto":
+            account = pwd.getpwuid(os.stat(executable).st_uid)
+        else:
+            account = pwd.getpwnam(user)
+    except (ImportError, KeyError, OSError):
+        raise ValueError("Windows interop user must be auto or an existing non-root account") from None
     if account.pw_uid == 0:
         raise ValueError("Windows interop user must not be root")
     if os.geteuid() == account.pw_uid:
         return []
-    return ["sudo", "-n", "-u", user, "--"]
+    if not _account_can_execute(account, executable):
+        raise ValueError(
+            f"Windows interop user {account.pw_name} cannot execute {executable}; "
+            "set [os_control].windows_interop_user to auto or to the account that owns it")
+    return ["sudo", "-n", "-u", account.pw_name, "--"]
 
 
 def _windows_interop_json(url, method, data, timeout):
@@ -168,7 +196,7 @@ def _windows_interop_json(url, method, data, timeout):
                "body": None if data is None else json.dumps(data)}
     executable = os.environ.get("MIOS_WINDOWS_PWSH") or \
         "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-    argv = _windows_interop_prefix() + [
+    argv = windows_interop_prefix(executable) + [
         executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
         "-EncodedCommand", _WINDOWS_HTTP_COMMAND]
     try:

@@ -3253,6 +3253,8 @@ focus_after_launch  = true       # raise + foreground a window after a successfu
 launch_category_priority = ["linux-flatpak", "linux-rpm-gui", "linux-cli", "windows-app", "windows-gui"]
 
 executor_endpoint   = ""         # e.g. in /etc/mios: "http://100.x.y.z:8950"
+executor_transport  = "http"     # http | windows-interop (a WSL guest reaches the host's loopback executor through powershell.exe)
+windows_interop_user = ""        # windows-interop: "" runs as the caller; "auto" sudo-runs as the drvfs owner of powershell.exe; or a non-root account
 
   [os_control.nodes.igpu]
   endpoint = ""    # e.g. in /etc/mios: endpoint = "http://100.x.y.z:8950"

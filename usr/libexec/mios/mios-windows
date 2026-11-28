@@ -8,23 +8,27 @@ _mios_client_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lib/mios" && pwd)"
 
 _MIOS_INTEROP_USER_RESOLVED=0
 _MIOS_INTEROP_USER=""
+# The sudo account for a Windows executable this caller cannot run itself, from
+# the shared resolver (mios_oscontrol_client.windows_interop_prefix), so this
+# wrapper, mios-win-scan and the OS-control client agree on "auto" and on which
+# accounts can execute the drvfs mount. Empty when none applies.
 _pwsh_interop_user() {
+    local exe="$1"
     if [ "$_MIOS_INTEROP_USER_RESOLVED" = "1" ]; then
         printf '%s' "$_MIOS_INTEROP_USER"
         return 0
     fi
     _MIOS_INTEROP_USER_RESOLVED=1
-    _MIOS_INTEROP_USER="$(PYTHONPATH="$_mios_client_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF' 2>/dev/null || true
-import os, pwd, re
-import mios_toml
-u = (mios_toml.load_merged().get("os_control") or {}).get("windows_interop_user", "")
-if isinstance(u, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", u):
-    try:
-        acc = pwd.getpwnam(u)
-        if acc.pw_uid != 0 and os.geteuid() != acc.pw_uid:
-            print(u)
-    except KeyError:
-        pass
+    _MIOS_INTEROP_USER="$(PYTHONPATH="$_mios_client_lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$exe" <<'PYEOF' || true
+import sys
+import mios_oscontrol_client
+try:
+    prefix = mios_oscontrol_client.windows_interop_prefix(sys.argv[1])
+except ValueError as error:
+    sys.stderr.write(f"mios-windows: {error}\n")
+    sys.exit(0)
+if prefix:
+    print(prefix[3])
 PYEOF
 )"
     printf '%s' "$_MIOS_INTEROP_USER"
@@ -39,7 +43,7 @@ _run_win_exe() {
     fi
     if [ -r "$exe" ]; then
         local iu
-        iu="$(_pwsh_interop_user)"
+        iu="$(_pwsh_interop_user "$exe")"
         if [ -n "$iu" ]; then
             sudo -n -u "$iu" -- "$exe" "$@"
             return $?
@@ -53,7 +57,7 @@ _have_win_exe() {
     if [ -x "$exe" ]; then
         return 0
     fi
-    if [ -r "$exe" ] && [ -n "$(_pwsh_interop_user)" ]; then
+    if [ -r "$exe" ] && [ -n "$(_pwsh_interop_user "$exe")" ]; then
         return 0
     fi
     return 1

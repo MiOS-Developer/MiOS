@@ -403,6 +403,58 @@ class ClientContracts(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         client.main()
 
+    def interop_prefix(self, value, *, caller_x, euid=990, owner_uid=1000, mode=0o544, groups=()):
+        """Resolve the interop prefix against a stubbed drvfs executable and account table."""
+        import pwd
+        os_control = self.config.return_value["os_control"]
+        os_control.pop("windows_interop_user", None)
+        if value is not None:
+            os_control["windows_interop_user"] = value
+        accounts = {"user": (1000, 1000), "mios": (991, 991), "mios-ai": (990, 990), "root": (0, 0)}
+
+        def entry(name):
+            uid, gid = accounts[name]
+            return types.SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid)
+
+        def by_uid(uid):
+            for name, (account_uid, _gid) in accounts.items():
+                if account_uid == uid:
+                    return entry(name)
+            raise KeyError(uid)
+
+        status = types.SimpleNamespace(st_uid=owner_uid, st_gid=owner_uid, st_mode=0o100000 | mode)
+        with patch.object(client.os, "access", return_value=caller_x), \
+                patch.object(client.os, "stat", return_value=status), \
+                patch.object(client.os, "geteuid", return_value=euid), \
+                patch.object(client.os, "getgrouplist", side_effect=lambda name, gid: [gid, *groups]), \
+                patch.object(pwd, "getpwnam", side_effect=entry), \
+                patch.object(pwd, "getpwuid", side_effect=by_uid):
+            return client.windows_interop_prefix("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+
+    def test_interop_runs_directly_when_the_caller_can_execute(self):
+        # A wrong configured account must not break a caller that owns the drvfs mount.
+        self.assertEqual(self.interop_prefix("mios", caller_x=True), [])
+        self.assertEqual(self.interop_prefix(None, caller_x=False), [])
+
+    def test_interop_auto_uses_the_drvfs_owner(self):
+        self.assertEqual(self.interop_prefix("auto", caller_x=False),
+                         ["sudo", "-n", "-u", "user", "--"])
+        self.assertEqual(self.interop_prefix("auto", caller_x=False, euid=1000, mode=0o444), [])
+        with self.assertRaises(ValueError):
+            self.interop_prefix("auto", caller_x=False, owner_uid=0)
+
+    def test_interop_account_must_be_able_to_execute(self):
+        self.assertEqual(self.interop_prefix("user", caller_x=False),
+                         ["sudo", "-n", "-u", "user", "--"])
+        with self.assertRaises(ValueError) as raised:
+            self.interop_prefix("mios", caller_x=False)
+        self.assertIn("auto", str(raised.exception))
+        self.assertEqual(self.interop_prefix("mios", caller_x=False, mode=0o554, groups=(1000,)),
+                         ["sudo", "-n", "-u", "mios", "--"])
+        for value in ("root", "not an account", "missing-account"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.interop_prefix(value, caller_x=False)
+
     def run_pc(self, command, body):
         def response(request, **kwargs):
             return self.response({"ok": True} if request.full_url.endswith("/health") else body)

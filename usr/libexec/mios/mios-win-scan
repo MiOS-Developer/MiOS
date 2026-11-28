@@ -152,35 +152,35 @@ def _manifest_app_and_name(mani: str):
 
 
 def _interop_pwsh_argv(root: str):
-    """Resolve Windows PowerShell and optional configured [os_control].windows_interop_user."""
-    import pwd
+    """Resolve Windows PowerShell and the [os_control].windows_interop_user prefix.
+
+    The prefix comes from the shared resolver
+    (mios_oscontrol_client.windows_interop_prefix), so "auto" and the drvfs
+    execute check match mios-windows and the OS-control client.
+    """
     pwsh = os.environ.get("MIOS_WINDOWS_PWSH") or os.environ.get("WINDOWS_POWERSHELL") or ""
-    interop_user = ""
+    lib_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lib", "mios"))
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
     try:
-        lib_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lib", "mios"))
-        if lib_dir not in sys.path:
-            sys.path.insert(0, lib_dir)
         import mios_toml
-        cfg = mios_toml.load_merged()
         if not pwsh:
+            cfg = mios_toml.load_merged()
             pwsh = str((cfg.get("paths") or {}).get("powershell_exe") or "").strip()
-        u = (cfg.get("os_control") or {}).get("windows_interop_user", "")
-        if isinstance(u, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", u):
-            try:
-                acc = pwd.getpwnam(u)
-                if acc.pw_uid != 0 and os.geteuid() != acc.pw_uid:
-                    interop_user = u
-            except KeyError:
-                pass
     except Exception:
         pass
     if not pwsh:
         pwsh = f"{root}/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
     if os.access(pwsh, os.X_OK):
         return [pwsh]
-    if os.access(pwsh, os.R_OK) and interop_user:
-        return ["sudo", "-n", "-u", interop_user, "--", pwsh]
-    return None
+    if not os.access(pwsh, os.R_OK):
+        return None
+    try:
+        import mios_oscontrol_client
+        prefix = mios_oscontrol_client.windows_interop_prefix(pwsh)
+    except Exception:
+        return None
+    return prefix + [pwsh] if prefix else None
 
 
 def _scan_startapps_interop(root: str) -> None:
