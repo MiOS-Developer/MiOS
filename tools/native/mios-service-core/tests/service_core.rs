@@ -662,3 +662,182 @@ mod test_service_core {
         drop(lock_file);
     }
 }
+
+/// owned_path is the trust check behind workspace locks and socket discovery: a path is
+/// trusted only when the caller owns it and it is not a link/reparse point.
+mod owned_path_contract {
+    use mios_service_core::{
+        owned_path, socket_candidates, validate_workspace_socket, workspace_lock,
+    };
+    use std::fs::{self, File};
+    use tempfile::tempdir;
+
+    #[test]
+    fn same_owner_file_and_dir_pass() {
+        let _tree = super::tree_lock();
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("mine.txt");
+        File::create(&file).unwrap();
+        assert!(owned_path(&file));
+        assert!(owned_path(dir.path()));
+    }
+
+    #[test]
+    fn missing_path_fails_closed() {
+        let _tree = super::tree_lock();
+        let dir = tempdir().unwrap();
+        assert!(!owned_path(&dir.path().join("absent")));
+    }
+
+    #[cfg(unix)]
+    fn caller_uid() -> u32 {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata("/proc/self").unwrap().uid()
+    }
+
+    /// A path owned by someone else: as root, a temp file handed to `nobody`; otherwise `/`.
+    #[cfg(unix)]
+    fn foreign_path(dir: &std::path::Path) -> std::path::PathBuf {
+        if caller_uid() == 0 {
+            let p = dir.join("foreign.txt");
+            File::create(&p).unwrap();
+            std::os::unix::fs::chown(&p, Some(65534), Some(65534)).unwrap();
+            p
+        } else {
+            std::path::PathBuf::from("/")
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn different_owner_is_refused() {
+        let _tree = super::tree_lock();
+        let dir = tempdir().unwrap();
+        assert!(!owned_path(&foreign_path(dir.path())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_to_owned_file_is_refused() {
+        let _tree = super::tree_lock();
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        File::create(&target).unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(owned_path(&target));
+        assert!(!owned_path(&link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_lock_refuses_foreign_lock_file() {
+        use mios_service_core::ProcessError;
+        let _tree = super::tree_lock();
+        if caller_uid() != 0 {
+            eprintln!("UNRUN: needs root to plant a lock file owned by another uid");
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("test.sock");
+        File::create(&sock).unwrap();
+        let lock = dir.path().join("test.lock");
+        File::create(&lock).unwrap();
+        std::os::unix::fs::chown(&lock, Some(65534), Some(65534)).unwrap();
+        assert!(matches!(
+            workspace_lock(&sock, "test.lock"),
+            Err(ProcessError::PermissionDenied)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_discovery_skips_foreign_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let _tree = super::tree_lock();
+        if caller_uid() != 0 {
+            eprintln!("UNRUN: needs root to plant a socket owned by another uid");
+            return;
+        }
+        let dir = tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mine = root.join("human");
+        let _a = std::os::unix::net::UnixListener::bind(&mine).unwrap();
+        let theirs = root.join("mcp-headless");
+        let _b = std::os::unix::net::UnixListener::bind(&theirs).unwrap();
+        std::os::unix::fs::chown(&theirs, Some(65534), Some(65534)).unwrap();
+        let found = socket_candidates(&root, "human", 0);
+        assert!(found.contains(&mine));
+        assert!(!found.contains(&theirs));
+        let ws = root.join("mios-foreign.sock");
+        let _c = std::os::unix::net::UnixListener::bind(&ws).unwrap();
+        std::os::unix::fs::chown(&ws, Some(65534), Some(65534)).unwrap();
+        assert!(validate_workspace_socket(&ws, "human").is_err());
+    }
+
+    /// Windows: TrustedInstaller owns the system DLLs, never the test process.
+    #[cfg(windows)]
+    #[test]
+    fn different_owner_is_refused() {
+        let _tree = super::tree_lock();
+        let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let dll = std::path::Path::new(&windir)
+            .join("System32")
+            .join("kernel32.dll");
+        assert!(dll.exists());
+        assert!(!owned_path(&dll));
+    }
+
+    #[cfg(windows)]
+    fn junction(link: &std::path::Path, target: &std::path::Path) {
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "mklink /J failed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_and_symlink_are_refused() {
+        let _tree = super::tree_lock();
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let link = dir.path().join("link");
+        junction(&link, &target);
+        assert!(owned_path(&target));
+        assert!(!owned_path(&link));
+        let file = dir.path().join("file.txt");
+        File::create(&file).unwrap();
+        let sym = dir.path().join("sym.txt");
+        // Symlinks need SeCreateSymbolicLinkPrivilege or developer mode; junctions do not.
+        match std::os::windows::fs::symlink_file(&file, &sym) {
+            Ok(()) => assert!(!owned_path(&sym)),
+            Err(e) => eprintln!("symlink case not created ({e}); junction case still ran"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn workspace_lock_and_discovery_refuse_a_junction() {
+        let _tree = super::tree_lock();
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        File::create(real.join("human")).unwrap();
+        let root = dir.path().join("via-junction");
+        junction(&root, &real);
+        assert!(socket_candidates(&real, "human", 0).contains(&real.join("human")));
+        assert!(socket_candidates(&root, "human", 0).is_empty());
+        File::create(real.join("mios-ws.sock")).unwrap();
+        assert!(validate_workspace_socket(&root.join("mios-ws.sock"), "human").is_err());
+        let sock = real.join("test.sock");
+        File::create(&sock).unwrap();
+        assert!(workspace_lock(&sock, "test.lock").is_ok());
+    }
+}

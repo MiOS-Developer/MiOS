@@ -368,24 +368,247 @@ pub mod socket {
     }
 
     /// Verifies that a path is not a symlink and is owned by the current caller process.
+    ///
+    /// Unix: the path's uid must equal the caller's (`/proc/self`). Windows: the path must
+    /// not be a reparse point (symlink, junction or any other), read from a handle opened
+    /// without following reparse points, and its owner SID must pass [`windows_owner_accepted`]:
+    /// the caller token's own user SID, or -- for a LocalSystem caller only -- BUILTIN\Administrators
+    /// when that is the token's default owner. A group or privileged owner is never treated as the
+    /// caller otherwise: another user who shares Administrators with the caller is refused.
+    /// Any inspection failure, and any other platform, is `false`.
     pub fn owned_path(path: &Path) -> bool {
         let Ok(meta) = fs::symlink_metadata(path) else {
             return false;
         };
-        !meta.file_type().is_symlink() && owned_by_caller(&meta)
+        !meta.file_type().is_symlink() && owned_by_caller(path, &meta)
     }
 
     /// UNIX: the path's owner is this process's uid (read from /proc/self).
     #[cfg(unix)]
-    fn owned_by_caller(meta: &fs::Metadata) -> bool {
+    fn owned_by_caller(_path: &Path, meta: &fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
         fs::metadata("/proc/self").is_ok_and(|caller| meta.uid() == caller.uid())
     }
 
-    /// Other platforms have no uid; the symlink refusal above is the whole check.
-    #[cfg(not(unix))]
-    fn owned_by_caller(_meta: &fs::Metadata) -> bool {
-        true
+    /// Windows: the owner SID of a handle opened without following reparse points, against
+    /// the caller token ([`windows_owner_accepted`]). The symlink refusal above is not enough
+    /// there: it accepted a lock or socket any other local user planted.
+    #[cfg(windows)]
+    fn owned_by_caller(path: &Path, _meta: &fs::Metadata) -> bool {
+        win_owner::owned_by_caller(path)
+    }
+
+    /// Any other platform cannot prove an owner, so it fails closed.
+    #[cfg(not(any(unix, windows)))]
+    fn owned_by_caller(_path: &Path, _meta: &fs::Metadata) -> bool {
+        false
+    }
+
+    /// What the Windows check learned about a path's owner SID, relative to the caller token.
+    #[cfg(any(windows, test))]
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct OwnerFacts {
+        /// owner == the caller token's TokenUser SID.
+        pub owner_is_caller_user: bool,
+        /// The caller token's TokenUser is LocalSystem (S-1-5-18).
+        pub caller_is_local_system: bool,
+        /// owner == BUILTIN\Administrators (S-1-5-32-544).
+        pub owner_is_builtin_admins: bool,
+        /// owner == the caller token's TokenOwner (the default owner of objects it creates).
+        pub owner_is_caller_default_owner: bool,
+    }
+
+    /// Windows owner policy, as a pure decision so it is tested on every platform.
+    ///
+    /// Accepted: the caller's own user SID. Also accepted, and only for a LocalSystem caller:
+    /// BUILTIN\Administrators when it is that token's default owner -- Windows assigns objects
+    /// a SYSTEM service creates to Administrators, and an administrator can already act as
+    /// SYSTEM, so this widens nothing. Refused: every other owner, including another user who
+    /// shares the Administrators group, Administrators for a non-SYSTEM caller (even an
+    /// elevated one whose default owner is that group: its own such files then fail closed),
+    /// and any other group or privileged SID.
+    #[cfg(any(windows, test))]
+    pub(crate) fn windows_owner_accepted(f: OwnerFacts) -> bool {
+        f.owner_is_caller_user
+            || (f.caller_is_local_system
+                && f.owner_is_builtin_admins
+                && f.owner_is_caller_default_owner)
+    }
+
+    /// Windows half of [`owned_path`]: owner SID of a no-follow handle vs the caller token.
+    #[cfg(windows)]
+    mod win_owner {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::Path;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, LocalFree, ERROR_NO_TOKEN, ERROR_SUCCESS, HANDLE,
+            INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            EqualSid, GetTokenInformation, IsWellKnownSid, TokenOwner, TokenUser,
+            WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, PSID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY,
+            TOKEN_USER,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING, READ_CONTROL,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+        };
+
+        struct Handle(HANDLE);
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                // SAFETY: the handle came from a successful open call and is closed once.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+
+        struct Descriptor(PSECURITY_DESCRIPTOR);
+        impl Drop for Descriptor {
+            fn drop(&mut self) {
+                // SAFETY: GetSecurityInfo allocated it with LocalAlloc; freed once.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+
+        /// The caller's token: the thread's impersonation token if there is one, else the
+        /// process token. `None` on any failure (the caller then fails closed).
+        fn caller_token() -> Option<Handle> {
+            let mut token: HANDLE = null_mut();
+            // SAFETY: pseudo-handle and an out-pointer to a local.
+            if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } != 0 {
+                return Some(Handle(token));
+            }
+            // SAFETY: reads the calling thread's last-error value.
+            if unsafe { GetLastError() } != ERROR_NO_TOKEN {
+                return None;
+            }
+            // SAFETY: pseudo-handle and an out-pointer to a local.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } != 0 {
+                return Some(Handle(token));
+            }
+            None
+        }
+
+        /// One token information class, read into a u64-aligned buffer.
+        fn token_info(token: &Handle, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
+            let mut len = 0u32;
+            // SAFETY: size query with a null buffer; only `len` is written.
+            unsafe { GetTokenInformation(token.0, class, null_mut(), 0, &mut len) };
+            if len == 0 {
+                return None;
+            }
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            let cap = u32::try_from(buf.len() * 8).ok()?;
+            // SAFETY: the buffer holds at least `cap` writable, aligned bytes.
+            let ok = unsafe {
+                GetTokenInformation(
+                    token.0,
+                    class,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    cap,
+                    &mut len,
+                )
+            };
+            (ok != 0).then_some(buf)
+        }
+
+        pub(super) fn owned_by_caller(path: &Path) -> bool {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            if wide[..wide.len() - 1].contains(&0) {
+                return false;
+            }
+            // SAFETY: NUL-terminated wide path; no security attributes; no template.
+            let raw = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    READ_CONTROL | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                    null_mut(),
+                )
+            };
+            if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+                return false;
+            }
+            let file = Handle(raw);
+
+            // The same handle answers both questions, so nothing can swap the path between them.
+            // SAFETY: zeroed plain-data struct filled by the call.
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: valid handle and a pointer to a local struct.
+            if unsafe { GetFileInformationByHandle(file.0, &mut info) } == 0 {
+                return false;
+            }
+            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return false;
+            }
+
+            let mut owner: PSID = null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            // SAFETY: valid handle; only the owner and descriptor out-pointers are requested.
+            let rc = unsafe {
+                GetSecurityInfo(
+                    file.0,
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    &mut owner,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut sd,
+                )
+            };
+            if rc != ERROR_SUCCESS || sd.is_null() {
+                return false;
+            }
+            let _sd = Descriptor(sd);
+            if owner.is_null() {
+                return false;
+            }
+
+            let Some(token) = caller_token() else {
+                return false;
+            };
+            let Some(user) = token_info(&token, TokenUser) else {
+                return false;
+            };
+            let Some(def) = token_info(&token, TokenOwner) else {
+                return false;
+            };
+            // SAFETY: the buffers were filled by GetTokenInformation(TokenUser/TokenOwner)
+            // and are aligned for their structs.
+            let (user_sid, def_sid) = unsafe {
+                (
+                    (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+                    (*def.as_ptr().cast::<TOKEN_OWNER>()).Owner,
+                )
+            };
+            if user_sid.is_null() || def_sid.is_null() {
+                return false;
+            }
+            // SAFETY: every SID is valid for the lifetime of its owning buffer or descriptor.
+            let facts = unsafe {
+                super::OwnerFacts {
+                    owner_is_caller_user: EqualSid(owner, user_sid) != 0,
+                    caller_is_local_system: IsWellKnownSid(user_sid, WinLocalSystemSid) != 0,
+                    owner_is_builtin_admins: IsWellKnownSid(owner, WinBuiltinAdministratorsSid)
+                        != 0,
+                    owner_is_caller_default_owner: EqualSid(owner, def_sid) != 0,
+                }
+            };
+            super::windows_owner_accepted(facts)
+        }
     }
 
     /// Verifies that a socket path exists and is owned by the current user.
@@ -792,3 +1015,47 @@ pub use socket::{
 pub use ssot::{
     find_ssot_path, require_port, require_str, resolve_ai_endpoint, resolve_endpoint, ConfigError,
 };
+
+/// The Windows owner policy behind `owned_path`, tested as a truth table on every platform.
+#[cfg(test)]
+mod owner_policy_tests {
+    use crate::socket::{windows_owner_accepted, OwnerFacts};
+
+    fn facts(user: bool, system: bool, admins: bool, default_owner: bool) -> OwnerFacts {
+        OwnerFacts {
+            owner_is_caller_user: user,
+            caller_is_local_system: system,
+            owner_is_builtin_admins: admins,
+            owner_is_caller_default_owner: default_owner,
+        }
+    }
+
+    #[test]
+    fn the_callers_own_user_sid_is_accepted() {
+        assert!(windows_owner_accepted(facts(true, false, false, false)));
+        assert!(windows_owner_accepted(facts(true, true, false, true)));
+    }
+
+    #[test]
+    fn another_user_sharing_administrators_is_refused() {
+        // A file owned by another admin's user SID.
+        assert!(!windows_owner_accepted(facts(false, false, false, false)));
+        // A file another admin created, owned by the Administrators group, checked by an
+        // elevated non-SYSTEM caller whose default owner is also Administrators.
+        assert!(!windows_owner_accepted(facts(false, false, true, true)));
+    }
+
+    #[test]
+    fn administrators_is_accepted_only_for_a_system_caller_whose_default_owner_it_is() {
+        assert!(windows_owner_accepted(facts(false, true, true, true)));
+        assert!(!windows_owner_accepted(facts(false, true, true, false)));
+        assert!(!windows_owner_accepted(facts(false, false, true, false)));
+    }
+
+    #[test]
+    fn no_other_group_or_privileged_owner_substitutes_for_the_caller() {
+        // SYSTEM caller whose default owner is some group other than Administrators.
+        assert!(!windows_owner_accepted(facts(false, true, false, true)));
+        assert!(!windows_owner_accepted(facts(false, true, false, false)));
+    }
+}
