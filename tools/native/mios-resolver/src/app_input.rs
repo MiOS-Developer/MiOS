@@ -495,6 +495,14 @@ impl Drop for Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A runtime directory as a login session provides it: private to this user. tempfile
+    // creates directories with the default mode, which umask 022 leaves group-readable.
+    fn private_runtime() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
     fn packet() -> Packet {
         Packet {
             version: 1,
@@ -562,7 +570,7 @@ mod tests {
         for key in ["key:CTRL+z", "key:CTRL+s", "key:ENTER", "tmux:key y", ""] {
             assert_eq!(Action::from_key(key), None);
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_runtime();
         let receiver = Receiver::bind(dir.path()).unwrap();
         let mut focus = packet().focus;
         focus.process = Process {
@@ -601,7 +609,7 @@ mod tests {
     }
     #[test]
     fn endpoint_cleanup_cannot_remove_a_replacement_and_public_runtime_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_runtime();
         let receiver = Receiver::bind(dir.path()).unwrap();
         let path = receiver.path.clone();
         std::fs::remove_file(&path).unwrap();
@@ -614,7 +622,7 @@ mod tests {
     }
     #[test]
     fn bridge_scope_leases_support_nested_and_local_routes_without_global_manifest_authority() {
-        let runtime = tempfile::tempdir().unwrap();
+        let runtime = private_runtime();
         let mut writer = Publisher::new(runtime.path()).unwrap();
         let mut packet = packet();
         packet.source_start = writer.start;
@@ -681,7 +689,7 @@ mod tests {
     }
     #[test]
     fn publisher_cleanup_preserves_replacements_and_failed_refresh_revokes_its_old_lease() {
-        let runtime = tempfile::tempdir().unwrap();
+        let runtime = private_runtime();
         let mut writer = Publisher::new(runtime.path()).unwrap();
         writer
             .update("seat", Some(packet().focus), monotonic_ns(), 1000)
