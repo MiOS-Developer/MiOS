@@ -1072,6 +1072,21 @@
       <input id="f-llamacpp-heavy-cache-type" type="text" data-key="llamacpp.heavy_cache_type">
       <label for="f-llamacpp-heavy-slot-dir">Private heavy cache and slots directory</label>
       <input id="f-llamacpp-heavy-slot-dir" type="text" data-key="llamacpp.heavy_slot_dir">
+      <h4>WSL heavy-lane headroom</h4>
+      <p>Startup needs more free memory than continued operation. Configure a host memory probe before enabling guarded starts.</p>
+      <label><input type="checkbox" data-key="wsl2.dev_vm.heavy_resource_guard.enabled" data-type="bool"> Allow guarded starts</label>
+      <label>Windows start minimum (MiB)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.windows_start_min_mib" data-type="int" min="1" step="1"></label>
+      <label>Windows running minimum (MiB)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.windows_run_min_mib" data-type="int" min="1" step="1"></label>
+      <label>WSL start minimum (MiB)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.wsl_start_min_mib" data-type="int" min="1" step="1"></label>
+      <label>WSL running minimum (MiB)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.wsl_run_min_mib" data-type="int" min="1" step="1"></label>
+      <label>Free VRAM before start (MiB)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.vram_start_min_mib" data-type="int" min="1" step="1"></label>
+      <label>Running sample interval (seconds)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.poll_interval_seconds" data-type="int" min="1" step="1"></label>
+      <label>Startup sample interval (seconds)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.start_sample_interval_seconds" data-type="int" min="1" step="1"></label>
+      <label>Healthy samples before start<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.start_stable_samples" data-type="int" min="1" step="1"></label>
+      <label>Low samples before stopping<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.run_low_samples" data-type="int" min="1" step="1"></label>
+      <label>Probe timeout (seconds)<input type="number" data-key="wsl2.dev_vm.heavy_resource_guard.probe_timeout_seconds" data-type="int" min="1" step="1"></label>
+      <label>Windows probe interpreter (WSL path)<input type="text" data-key="wsl2.dev_vm.heavy_resource_guard.windows_probe_python"></label>
+      <label>Windows probe script (Windows path)<input type="text" data-key="wsl2.dev_vm.heavy_resource_guard.windows_probe_script"></label>
     </div>
 
     <div class="card">
