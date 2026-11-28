@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4466,
-  "total_metadata_entries": 3566,
-  "total_hints": 3560,
+  "total_files_scanned": 4467,
+  "total_metadata_entries": 3579,
+  "total_hints": 3573,
   "total_functions_indexed": 2364,
-  "total_related_links": 7302,
+  "total_related_links": 7326,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -414,6 +414,42 @@
       "path": ".devloop/handoff/owui-preload-host/59-owui-preload-context.toml",
       "hint": "Reviewed host-only OWUI automatic-context patch; exact upstream hash is pinned in the receipt.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": ".devloop/handoff/owui-preload-host/59-preload-context.conf",
+      "hint": "Recorded host-only Quadlet drop-in from the Open WebUI preload-context trial: the pinned image and the compat middleware mount it tested.",
+      "related": [
+        ".devloop/handoff/owui-preload-host/stage-owui-preload-host.py",
+        ".devloop/handoff/owui-preload-host/activate-owui-preload-host.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": ".devloop/handoff/owui-preload-host/activate-owui-preload-host.py",
+      "hint": "Recorded host-only activation script for the Open WebUI preload-context trial; dry-run by default and never restarts compute.",
+      "related": [
+        ".devloop/handoff/owui-preload-host/stage-owui-preload-host.py",
+        ".devloop/handoff/owui-preload-host/receipt.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": ".devloop/handoff/owui-preload-host/stage-owui-preload-host.py",
+      "hint": "Recorded staging script for the Open WebUI preload-context trial: projects one module mount and image pin into a private stage.",
+      "related": [
+        ".devloop/handoff/owui-preload-host/activate-owui-preload-host.py",
+        ".devloop/handoff/owui-preload-host/59-owui-preload-context.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -2392,7 +2428,8 @@
       "path": "automation/lib/tmux-windows.sh",
       "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in MiOS-DEV: resolve the floating [keybindings.tmux.desktop.source] release and the libevent release of its .windows table (each proven by GitHub's published asset digest, or by a pinned sha256), then run `mios-gen build-tmux-desktop --target windows` (which re-verifies both, applies the desktop and Windows patches with --fuzz=0, builds with the [build.native.windows] toolchain and audits the DLL imports) and install tmux.exe with its build receipt under an install root.",
       "related": [
-        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows]",
+        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows]",
+        "usr/share/mios/mios.toml [build.native.windows]",
         "tools/native/mios-gen/src/tmux_windows_build.rs",
         "automation/lib/upstream-latest.sh",
         "automation/lib/tmux-desktop.sh"
@@ -10037,6 +10074,17 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-model-router-disconnect.py",
+      "hint": "Hermetic regressions for the model router: a client disconnect cancels upstream inference and upstream ownership is kept.",
+      "related": [
+        "usr/libexec/mios/mios-model-router"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-models-firstboot-latest.py",
       "hint": "Hermetic two-sided tests for mios-models-firstboot floating Hugging Face sources: with a mocked hub (fake curl on PATH, no network) a `resolve/main` entry with no SSOT sha256 is resolved to the current commit + upstream LFS sha256, fetched from that immutable commit, verified and recorded in models.tsv; a mismatching file and an entry with no provable digest are never installed.",
       "related": [
@@ -10308,6 +10356,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-owui-live-tools.py",
+      "hint": "Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.",
+      "related": [
+        "usr/libexec/mios/mios-launch",
+        "usr/libexec/mios/mios-windows",
+        "usr/libexec/mios/mios-apps"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-native-mcp.py",
       "hint": "Offline tests for preserving Open WebUI tool connections, approval settings and canonical model attachment.",
       "related": [
@@ -10325,6 +10386,17 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/test-owui-tool-visibility.py",
+      "hint": "Hermetic contracts for Open WebUI native tool visibility managed from explicit host policy; no service, credential or tool run.",
+      "related": [
+        "usr/share/mios/mios.toml [owui]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -14054,7 +14126,8 @@
       "path": "tools/native/mios-gen/src/tmux_windows_build.rs",
       "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in an admitted MiOS-DEV context: the floating tmux release with the desktop and Windows patches (--fuzz=0), a verified libevent release, clang-cl/lld-link against the cargo-xwin CRT/SDK with a static CRT, then audit the PE image and its DLL imports against [build.native.windows] and stage it with a digest receipt.",
       "related": [
-        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows]",
+        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows]",
+        "usr/share/mios/mios.toml [build.native.windows]",
         "tools/patches/tmux-windows.patch",
         "tools/native/mios-gen/src/tmux_desktop_build.rs",
         "automation/lib/tmux-windows.sh"
@@ -22445,6 +22518,7 @@
         "mios-pc-control",
         "mios-oscontrol-health",
         "mios-windows",
+        "mios-win-scan",
         "mios_toml"
       ],
       "functions": [],
@@ -23185,6 +23259,18 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch87-socket-activation-handoff.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-agent-share-config.service",
+      "hint": "Systemd oneshot that projects the nonsecret agent-share settings from the SSOT into a runtime credential file before mios-agent-share starts.",
+      "related": [
+        "/usr/libexec/mios/mios-tailscale-sync",
+        "mios-agent-share.service"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -24299,6 +24385,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-open-terminal.service",
+      "hint": "Systemd service running the optional Open Terminal backend as the operator account, so Open WebUI reaches a native operator shell through mios-open-terminal-shell.",
+      "related": [
+        "/usr/libexec/mios/mios-open-terminal-shell",
+        "mios-operator-identity.service",
+        "usr/share/mios/mios.toml [open_terminal]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-opencode-gateway.service",
       "hint": "Systemd unit that hosts the opencode-gateway on the `opencode_gateway` port, providing a standard OpenAI-compatible /v1 API shim for the opencode CLI to enable multi-agent fan-out and local inference via mios-llm-light.",
       "related": [],
@@ -24311,7 +24410,7 @@
       "path": "usr/lib/systemd/system/mios-operator-identity.service",
       "hint": "Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.",
       "related": [
-        "usr/share/mios/mios.toml [identity] and the operator units' Service.User",
+        "usr/share/mios/mios.toml [identity]",
         "tools/native/mios-unit-gen (operator-identity)",
         "usr/share/doc/mios/guides/deploy.md"
       ],
@@ -36204,6 +36303,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml",
+      "hint": "Example host-tier overlay for the optional Open Terminal backend (port, native shell selection and operator unit), reviewed before it is merged into the native SSOT.",
+      "related": [
+        "usr/share/mios/mios.toml [open_terminal]",
+        "tools/native/mios-open-terminal-shell.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/examples/open-terminal/mios-open-terminal-shell-config.host.rs",
       "hint": "Generated native shell constants from merged SSOT; do not edit.",
       "related": [
@@ -36213,6 +36324,17 @@
       "functions": [],
       "doc": null,
       "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/examples/open-terminal/mios-open-terminal.host.service",
+      "hint": "Example tracked host unit for the optional Open Terminal backend, for review beside 58-open-terminal.host.toml; the bake renders its ${MIOS_*} placeholders.",
+      "related": [
+        "usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -41058,6 +41180,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/forge/.gitignore",
+      "hint": "Keeps only the tracked forge build inputs in this directory; everything generated beside them stays untracked.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/forge/Containerfile",
       "hint": "Latest stable Forgejo with bounded stdin-only operator credential bootstrap.",
       "related": [
@@ -41949,6 +42080,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/open-terminal/requirements-pinned.txt",
+      "hint": "Reviewed top-level Open Terminal Python pins; requirements-artifacts.lock carries the hashed closure that must name the same set.",
+      "related": [
+        "usr/share/mios/open-terminal/requirements-artifacts.lock",
+        "automation/59-tools.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/openui/openui-bundle.min.js",
       "hint": "MiOS configuration and runtime asset for openui-bundle.min.js.",
       "related": [
@@ -42102,6 +42245,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/share/mios/pki/.gitignore",
+      "hint": "Keeps only the published fleet RPM signing public key tracked here; private keys never enter the tree.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/share/mios/portal-build/Containerfile",

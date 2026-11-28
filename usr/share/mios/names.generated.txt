@@ -924,6 +924,8 @@ os_control.restore_if_running  MIOS_OS_CONTROL_RESTORE_IF_RUNNING
 os_control.focus_after_launch  MIOS_OS_CONTROL_FOCUS_AFTER_LAUNCH
 os_control.launch_category_priority  MIOS_OS_CONTROL_LAUNCH_CATEGORY_PRIORITY
 os_control.executor_endpoint  MIOS_OS_CONTROL_EXECUTOR_ENDPOINT
+os_control.executor_transport  MIOS_OS_CONTROL_EXECUTOR_TRANSPORT
+os_control.windows_interop_user  MIOS_OS_CONTROL_WINDOWS_INTEROP_USER
 os_control.nodes.igpu.endpoint  MIOS_OS_CONTROL_NODES_IGPU_ENDPOINT
 os_control.nodes.igpu.desc  MIOS_OS_CONTROL_NODES_IGPU_DESC
 computer_use.verify_after_act  MIOS_COMPUTER_USE_VERIFY_AFTER_ACT
@@ -5170,6 +5172,7 @@ units.mios-agent-pipe.socket.Socket.SocketMode  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKE
 units.mios-agent-pipe.socket.Socket.Backlog  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_SOCKET_BACKLOG
 units.mios-agent-pipe.socket.Socket.Service  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_SOCKET_SERVICE
 units.mios-agent-pipe.socket.Install.WantedBy  MIOS_UNITS_MIOS_AGENT_PIPE_SOCKET_INSTALL_WANTEDBY
+units.mios-agent-share-config.service.Unit.comment  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_UNIT_COMMENT
 units.mios-agent-share-config.service.Unit.Description  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_UNIT_DESCRIPTION
 units.mios-agent-share-config.service.Unit.Before  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_UNIT_BEFORE
 units.mios-agent-share-config.service.Service.Type  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_SERVICE_TYPE
@@ -7507,8 +7510,11 @@ units.mios-operator-identity.service.Service.ProtectSystem  MIOS_UNITS_MIOS_OPER
 units.mios-operator-identity.service.Service.ProtectHome  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_SERVICE_PROTECTHOME
 units.mios-operator-identity.service.Service.PrivateTmp  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_SERVICE_PRIVATETMP
 units.mios-operator-identity.service.Service.ReadWritePaths  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_SERVICE_READWRITEPATHS
+units.mios-open-terminal.service.Unit.comment  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_COMMENT
 units.mios-open-terminal.service.Unit.Description  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_DESCRIPTION
 units.mios-open-terminal.service.Unit.After  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_AFTER
+units.mios-open-terminal.service.Unit.comment_1  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_COMMENT_1
+units.mios-open-terminal.service.Unit.Requires  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_REQUIRES
 units.mios-open-terminal.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_CONDITIONPATHEXISTS
 units.mios-open-terminal.service.Unit.ConditionPathIsExecutable  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_CONDITIONPATHISEXECUTABLE
 units.mios-open-terminal.service.Unit.StartLimitIntervalSec  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_STARTLIMITINTERVALSEC
@@ -7532,6 +7538,13 @@ units.mios-open-terminal.service.Service.MemoryMax  MIOS_UNITS_MIOS_OPEN_TERMINA
 units.mios-open-terminal.service.Service.CPUAccounting  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_CPUACCOUNTING
 units.mios-open-terminal.service.Service.CPUQuota  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_CPUQUOTA
 units.mios-open-terminal.service.Service.TasksMax  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_TASKSMAX
+units.mios-open-terminal.service.Service.comment_hardening  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_COMMENT_HARDENING
+units.mios-open-terminal.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_NONEWPRIVILEGES
+units.mios-open-terminal.service.Service.PrivateTmp  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_PRIVATETMP
+units.mios-open-terminal.service.Service.ProtectSystem  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_PROTECTSYSTEM
+units.mios-open-terminal.service.Service.ProtectKernelTunables  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_PROTECTKERNELTUNABLES
+units.mios-open-terminal.service.Service.ProtectControlGroups  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_PROTECTCONTROLGROUPS
+units.mios-open-terminal.service.Service.ReadWritePaths  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_READWRITEPATHS
 units.mios-open-terminal.service.Install.WantedBy  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_INSTALL_WANTEDBY
 units.forge  MIOS_UNITS_FORGE
 units.forge_runner  MIOS_UNITS_FORGE_RUNNER
@@ -7880,6 +7893,7 @@ build.monitor.poll_interval_ms  MIOS_BUILD_MONITOR_POLL_INTERVAL_MS
 build.float.image_shapes  MIOS_BUILD_FLOAT_IMAGE_SHAPES
 build.float.git_shapes  MIOS_BUILD_FLOAT_GIT_SHAPES
 build.float.pinned_refs  MIOS_BUILD_FLOAT_PINNED_REFS
+build.float.exempt_globs  MIOS_BUILD_FLOAT_EXEMPT_GLOBS
 build.bake_refs.quickshell  MIOS_BUILD_BAKE_REFS_QUICKSHELL
 build.bake_refs.surfer  MIOS_BUILD_BAKE_REFS_SURFER
 build.bake_refs.hyprland  MIOS_BUILD_BAKE_REFS_HYPRLAND

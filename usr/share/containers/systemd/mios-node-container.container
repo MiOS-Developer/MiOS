@@ -3,13 +3,13 @@
 # /usr/share/containers/systemd/mios-node-container.container
 
 [Unit]
-After=network-online.target
+After=network-online.target mios-webtools-firstboot.service
 Conflicts=mios-node.service
 Description='MiOS' Distributed Edge Micro-Node Quadlet Service
 Wants=network-online.target
 
 [Container]
-ContainerName=mios-node
+ContainerName=mios-node-container
 Environment=MIOS_NODE_ID=machine
 Environment=MIOS_PORTS_NODE=8650
 Environment=MIOS_AI_ENDPOINT=http://127.0.0.1:8700/v1
