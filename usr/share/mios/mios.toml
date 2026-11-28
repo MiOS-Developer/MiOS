@@ -634,6 +634,33 @@ ExecStart = "/usr/libexec/mios/mios-ai-firstboot"
 WantedBy = "multi-user.target"
 
 
+[units."mios-model-router.service".Unit]
+comment = "# AI-hint: Loopback model router on [ports].model_router: one OpenAI-compatible /v1 front door that fails over and fans out across the local inference lanes (light, cpu, igpu, heavy).\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' model router (OpenAI /v1 lane failover and fan-out, port key `model_router`)"
+Documentation = "file:///usr/libexec/mios/mios-model-router"
+After = "network-online.target mios-llm-light.service"
+Wants = "network-online.target"
+ConditionPathExists = ["/usr/lib/mios/agents/.venv/bin/python3", "/usr/libexec/mios/mios-model-router"]
+StartLimitIntervalSec = "300"
+StartLimitBurst = "5"
+
+[units."mios-model-router.service".Service]
+Type = "simple"
+User = "mios-ai"
+Group = "mios-ai"
+comment = "# install.env carries MIOS_PORTS_MODEL_ROUTER, the lane ports and MIOS_NETWORK_LOOPBACK."
+EnvironmentFile = "-/etc/mios/install.env"
+ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-model-router"
+Restart = "on-failure"
+RestartSec = "10s"
+NoNewPrivileges = "yes"
+ProtectSystem = "full"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+
+[units."mios-model-router.service".Install]
+WantedBy = "multi-user.target"
+
 [units."mios-models-firstboot.service".Unit]
 comment = "# AI-hint: Provision and verify the layered Day-0 light-lane fleet and optional models; retry incomplete downloads through the timer.\n# AI-related: /usr/libexec/mios/mios-models-firstboot, mios-models-firstboot.timer"
 Description = "First-boot model provisioner"
@@ -10520,7 +10547,6 @@ llm_heavy          = 8520    # mios-llm-heavy: THE heavy dGPU lane (OpenAI /v1),
 llm_igpu           = 8540    # mios-igpu: local iGPU inference lane (llama.cpp + Vulkan on Windows host)
 igpu               = 11436   # Windows host iGPU Vulkan inference listener port
 rpc_igpu           = 8550    # mios-rpc-igpu: cross-lane llama.cpp RPC server on iGPU
-prefilter          = 8710    # mios-delegation-prefilter: conversational-bypass classifier + delegation gate (OpenAI /v1 shim in front of hermes). LOOPBACK only.
 arbiter            = 8760    # mios-policy-arbiter: risk-tier arbiter (verb/risk allow-list enforcer). LOOPBACK only. (Mirrors agent.arbiter_port; SSOT migrated here for port-table completeness.)
 daemon_agent       = 8740    # mios-daemon-agent: background inference worker lane (low-priority; CPU-affined). LOOPBACK only.
 model_router       = 8750    # mios-model-router: internal model-selection micro-router (routes by modality/task). LOOPBACK only.
@@ -10608,8 +10634,8 @@ doc     = "Datastores (the unified agent DB)."
 [ports.categories.agent]
 base    = 8700
 stride  = 10
-members = ["agent_pipe", "prefilter", "hermes", "", "daemon_agent", "model_router", "arbiter", "mcp", "opencode_gateway", "agent_share"]
-doc     = "Agent plane. Ordered along the request path: pipe -> prefilter -> hermes -> workers -> router -> arbiter, then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes."
+members = ["agent_pipe", "", "hermes", "", "daemon_agent", "model_router", "arbiter", "mcp", "opencode_gateway", "agent_share"]
+doc     = "Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 held free: the retired delegation prefilter), then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes."
 
 [ports.categories.webtools]
 base    = 8800
@@ -10711,7 +10737,7 @@ non_addressable = [
   "firecrawl",
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
-  "otelcol_otlp", "piper", "prefilter", "pxe_hub_api", "radosgw", "rdp", "redis", "registry", "registry_internal",
+  "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "redis", "registry", "registry_internal",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper",
 ]
 
@@ -16688,6 +16714,7 @@ mios-daemon                    = ["service-plane"]
 mios-finetune-serve            = ["service-plane"]
 mios-mcp                       = ["service-plane"]
 mios-opencode-gateway          = ["service-plane"]
+mios-model-router              = ["service-plane"]
 mios-policy-arbiter            = ["service-plane"]
 mios-attest        = ["controller", "service-plane"]   # TPM-quote verifier + onboarding: controller blades only
 mios-registry                  = ["service-plane"]   # local OCI registry
