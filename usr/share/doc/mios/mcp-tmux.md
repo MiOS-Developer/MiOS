@@ -78,6 +78,10 @@ UID. Arbitrary shell tools retain the caller's filesystem permissions.
 
 Batch execution requires an upstream exit receipt. Nonzero status, missing
 receipts and timeouts report MCP errors; timed-out/cancelled panes are retired.
+The MiOS adapter appends a separate status-preserving shell line to batch
+commands so the pinned upstream receipt wrapper cannot join a heredoc delimiter
+or be swallowed by a final comment. Callers may include or omit the final newline;
+the original command's exit status remains authoritative.
 Wait-channel inspection indicates interactive input readiness and cannot prove
 that an agent's turn is complete. Generator/verifier lanes still need independent
 worktrees, explicit completion receipts and the existing two-sided verification

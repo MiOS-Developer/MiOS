@@ -26,6 +26,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -35,7 +36,13 @@ SRC_PATH = Path("/usr/share/mios/openwebui/tools/mios_computer_use.py")
 TOOL_ID = "mios_computer_use"
 TOOL_NAME = "MiOS Computer Use"
 
-ATTACH_TO_MODEL_IDS = ["mios-agent", "MiOS-Agent", "mios_agent.mios-agent"]
+def model_targets() -> list[str]:
+    """Use the native workspace ID shared with model creation; retain legacy rows."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib/mios"))
+    import mios_toml
+    model_id = os.environ.get("MIOS_OWUI_MODEL_ID") or mios_toml.resolved_export("MIOS_OWUI_MODEL_ID")
+    backend_id = mios_toml.resolved_export("MIOS_AI_AGENT_MODEL")
+    return list(dict.fromkeys([model_id, backend_id, "mios-agent", "MiOS-Agent", "mios_agent.mios-agent"]))
 
 
 def _log(msg: str) -> None:
@@ -186,7 +193,7 @@ def main() -> int:
         return 1
 
     attached = 0
-    for mid in ATTACH_TO_MODEL_IDS:
+    for mid in model_targets():
         row = c.execute("SELECT meta FROM model WHERE id=?", (mid,)).fetchone()
         if row is None:
             continue

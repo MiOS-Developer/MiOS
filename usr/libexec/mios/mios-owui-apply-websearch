@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Configures Open WebUI's web-search feature by updating the webui.db SQLite database to enable search augmentation and point the search engine to the local SearXNG instance on the `searxng` port.
+# AI-hint: Configures Open WebUI web search through its authenticated admin API, deriving the SearXNG URL from native SSOT and preserving custom settings.
 # AI-related: mios-searxng, mios-owui-apply-system-prompt
 """mios-owui-apply-websearch -- enable Open WebUI's built-in web-search
 augmentation + point it at the local SearXNG (the `searxng` port key,
@@ -11,19 +11,16 @@ into the model's context (gated by an in-chat toggle the user clicks
 on each message). Pointing it at the local SearXNG keeps everything
 on-box; no external API keys, no rate limits, no telemetry.
 
-Idempotent: only updates keys that aren't already correct. Mirrors the
-mios-owui-apply-system-prompt pattern (operator-managed marker via the
-default values themselves -- if the operator changes a key in OWUI's
-admin UI, this script LEAVES it alone unless that key is one of the
-must-be-true bools we flip).
+Idempotent: enable search and fill missing settings, preserving nonempty
+operator choices. Uses the supported API rather than private SQLite schema:
+Open WebUI 0.13 stores config as key/value rows, not legacy id/data blobs.
+Authentication uses the existing operator credential; never resets accounts.
 """
 import json
 import os
-import sqlite3
 import sys
-from pathlib import Path
-
-DB = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
+import urllib.error
+import urllib.request
 
 _LIB = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
@@ -65,53 +62,71 @@ def _log(msg: str) -> None:
     print(f"[mios-owui-apply-websearch] {msg}", file=sys.stderr)
 
 
+def request(base: str, path: str, token: str = "", payload: dict | None = None) -> dict:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(base.rstrip("/") + path, headers=headers,
+        data=json.dumps(payload).encode() if payload is not None else None)
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return json.load(response)
+
+
+def apply_settings(base: str, token: str) -> list[str]:
+    """Merge missing web settings and verify exactly the intended API delta."""
+    config = request(base, "/api/v1/retrieval/config", token)
+    search = config.get("web")
+    if not isinstance(search, dict):
+        raise ValueError("unsupported retrieval config response")
+    names = {
+        "enable": "ENABLE_WEB_SEARCH", "engine": "WEB_SEARCH_ENGINE",
+        "searxng_query_url": "SEARXNG_QUERY_URL", "result_count": "WEB_SEARCH_RESULT_COUNT",
+        "concurrent_requests": "WEB_SEARCH_CONCURRENT_REQUESTS",
+        "bypass_embedding_and_retrieval": "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL",
+        "trust_env": "WEB_SEARCH_TRUST_ENV",
+    }
+    wanted = {names[key]: value for key, value in desired().items()}
+    patch = {key: value for key, value in wanted.items() if search.get(key) in (None, "")}
+    if search.get("ENABLE_WEB_SEARCH") is not True:
+        patch["ENABLE_WEB_SEARCH"] = True
+    if (search.get("WEB_SEARCH_ENGINE") or patch.get("WEB_SEARCH_ENGINE")) != "searxng":
+        patch.pop("SEARXNG_QUERY_URL", None)
+    if not patch:
+        return []
+    request(base, "/api/v1/retrieval/config/update", token, {"web": patch})
+    after = request(base, "/api/v1/retrieval/config", token)
+    expected = {**config, "web": {**search, **patch}}
+    if after != expected:
+        raise ValueError("web search update verification failed")
+    return sorted(patch)
+
+
 def main() -> int:
-    if not DB.exists():
-        _log(f"OWUI db {DB} not present yet -- skipping (re-run after OWUI first start)")
-        return 0
-    conn = sqlite3.connect(str(DB))
+    if _LIB not in sys.path:
+        sys.path.insert(0, _LIB)
     try:
-        try:
-            rows = conn.execute("SELECT id, data FROM config").fetchall()
-        except sqlite3.OperationalError as e:
-            if "no such column: id" in str(e) or "no such column: data" in str(e):
-                print("config schema likely changed -- no hardcoded websearch to clear")
-                return 0
-            raise e
-        if not rows:
-            _log("config table empty -- OWUI not initialised yet; skipping")
-            return 0
-        try:
-            wanted = desired()
-        except KeyError as e:
-            _log(f"SearXNG endpoint unresolved: {e}")
-            return 1
-        for cid, blob in rows:
-            try:
-                cfg = json.loads(blob) if isinstance(blob, str) else (blob or {})
-            except Exception as e:
-                _log(f"config row id={cid}: not parseable JSON ({e}); skipping")
-                continue
-            search = cfg.setdefault("rag", {}).setdefault("web", {}).setdefault("search", {})
-            applied = []
-            for k, v in wanted.items():
-                if search.get(k) != v:
-                    search[k] = v
-                    applied.append(f"{k}={v}")
-            if applied:
-                conn.execute(
-                    "UPDATE config SET data = ? WHERE id = ?",
-                    (json.dumps(cfg), cid),
-                )
-                conn.commit()
-                _log(f"row id={cid}: applied {len(applied)} changes:")
-                for a in applied:
-                    _log(f"  - {a}")
-            else:
-                _log(f"row id={cid}: web search already configured -- no-op")
+        import mios_credentials
+        import mios_toml
+        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+        data = mios_credentials.operator_load()[0]
+        password = mios_credentials.surface_password("owui", data)["value"]
+        if not password or password == mios_credentials.RANDOM_OPT_IN:
+            raise ValueError("existing Open WebUI credential unavailable")
+        session = request(base, "/api/v1/auths/signin", payload={
+            "email": data["identity"]["email"], "password": password})
+        token = session.get("token")
+        if not isinstance(token, str) or not token:
+            raise ValueError("authentication returned no session")
+        applied = apply_settings(base, token)
+        _log("updated: " + ", ".join(applied) if applied else "web search already configured")
         return 0
-    finally:
-        conn.close()
+    except Exception as error:
+        # HTTP bodies, URLs and dependency errors may contain credentials.
+        detail = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        _log(f"web search configuration failed ({detail}); existing account preserved")
+        return 1
 
 
 if __name__ == "__main__":

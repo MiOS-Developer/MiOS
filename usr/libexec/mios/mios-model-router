@@ -189,6 +189,65 @@ async def models():
                      for m in LOGICALS]}
 
 
+class _ClientDisconnected(Exception):
+    """The caller disappeared; this is not a failure of an inference lane."""
+
+
+async def _upstream_while_connected(req, request, *, stream):
+    """Own upstream until handoff; the request body has already been consumed."""
+    response = None
+
+    async def upstream():
+        nonlocal response
+        response = await _client.send(request, stream=True)
+        if not stream:
+            await response.aread()
+        return response
+
+    async def disconnected():
+        while True:
+            if (await req.receive())["type"] == "http.disconnect":
+                return
+
+    pending = asyncio.create_task(upstream(), name="mios-router-upstream")
+    gone = asyncio.create_task(disconnected(), name="mios-router-disconnect")
+    try:
+        done, _ = await asyncio.wait((pending, gone), return_when=asyncio.FIRST_COMPLETED)
+        # Disconnect wins simultaneous completion/failure: do not try another
+        # lane for a caller that can no longer use its result.
+        if gone in done:
+            await gone
+            raise _ClientDisconnected()
+        result = await pending
+        if gone.done():
+            await gone
+            raise _ClientDisconnected()
+        gone.cancel()
+        await asyncio.gather(gone, return_exceptions=True)
+        return result
+    except BaseException:
+        pending.cancel()
+        gone.cancel()
+        await asyncio.gather(pending, gone, return_exceptions=True)
+        if response is not None:
+            await response.aclose()
+        raise
+
+
+class _UpstreamStreamingResponse(StreamingResponse):
+    """Close upstream even if disconnect precedes the first body iteration."""
+    def __init__(self, upstream, **kwargs):
+        self._upstream = upstream
+        super().__init__(upstream.aiter_raw(), **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._upstream.aclose()
+            log.info("router stream closed peer=%s", scope.get("client"))
+
+
 async def _passthrough(path: str, req: Request):
     body = await req.body()
     try:
@@ -199,39 +258,43 @@ async def _passthrough(path: str, req: Request):
         payload = {}
     requested = payload.get("model") or "mios-orchestrator"
     stream = bool(payload.get("stream"))
+    peer = req.client
+    log.info("router request peer=%s:%s path=%s stream=%s",
+             peer.host if peer else "unknown", peer.port if peer else 0, path, stream)
     last = None
     cands = _candidates(requested)
     if not cands:
         return JSONResponse({"error": {"message": "no MiOS lanes configured",
                                        "type": "service_unavailable"}}, status_code=503)
     for d in cands:
+        if await req.is_disconnected():
+            return Response(status_code=499)
         p = dict(payload)
         p["model"] = d["model"]
         data = json.dumps(p).encode()
         url = f"{d['base']}{path}"
         hdrs = {"Content-Type": "application/json"}
         try:
+            request = _client.build_request("POST", url, content=data, headers=hdrs)
+            r = await _upstream_while_connected(req, request, stream=stream)
+            if r.status_code != 200:
+                await r.aclose()
+                _cool(d["name"]); last = f"{d['name']} HTTP {r.status_code}"; continue
             if stream:
-                ctx = _client.stream("POST", url, content=data, headers=hdrs)
-                r = await ctx.__aenter__()
-                if r.status_code != 200:
-                    await ctx.__aexit__(None, None, None)
-                    _cool(d["name"]); last = f"{d['name']} HTTP {r.status_code}"; continue
-
-                async def gen(_ctx=ctx, _r=r):
-                    try:
-                        async for chunk in _r.aiter_raw():
-                            yield chunk
-                    finally:
-                        await _ctx.__aexit__(None, None, None)
-                return StreamingResponse(gen(), media_type="text/event-stream",
+                return _UpstreamStreamingResponse(r, media_type="text/event-stream",
                                          headers={"X-MiOS-Lane": d["name"], "X-MiOS-Model": d["model"]})
             else:
-                r = await _client.post(url, content=data, headers=hdrs)
-                if r.status_code != 200:
-                    _cool(d["name"]); last = f"{d['name']} HTTP {r.status_code}"; continue
+                await r.aclose()
                 return Response(content=r.content, media_type="application/json",
                                 headers={"X-MiOS-Lane": d["name"], "X-MiOS-Model": d["model"]})
+        except _ClientDisconnected:
+            log.info("router client disconnected peer=%s:%s lane=%s; upstream canceled",
+                     peer.host if peer else "unknown", peer.port if peer else 0, d["name"])
+            return Response(status_code=499)
+        except asyncio.CancelledError:
+            log.info("router handler canceled peer=%s:%s lane=%s; upstream closed",
+                     peer.host if peer else "unknown", peer.port if peer else 0, d["name"])
+            raise
         except Exception as e:
             log.warning("model lane %s failed", d["name"], exc_info=True)
             _cool(d["name"]); last = f"{d['name']}: backend unavailable"; continue
@@ -250,4 +313,10 @@ async def completions(req: Request):
 
 
 if __name__ == "__main__":
+    # Local request provenance only; do not turn on global HTTP-client logging.
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
     uvicorn.run(app, host=BIND, port=PORT, log_level="warning")

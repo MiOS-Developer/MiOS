@@ -830,13 +830,13 @@ if [[ -x /usr/libexec/mios/mios-owui-apply-websearch ]]; then
         | while IFS= read -r _line; do _log "$_line"; done
 fi
 
-if [[ -x /usr/libexec/mios/mios-owui-apply-knowledge ]]; then
-    /usr/libexec/mios/mios-owui-apply-knowledge 2>&1 | sed 's/^/  /' \
+if [[ -x /usr/libexec/mios/mios-owui-apply-system-prompt ]]; then
+    /usr/libexec/mios/mios-owui-apply-system-prompt 2>&1 | sed 's/^/  /' \
         | while IFS= read -r _line; do _log "$_line"; done
 fi
 
-if [[ -x /usr/libexec/mios/mios-owui-apply-system-prompt ]]; then
-    /usr/libexec/mios/mios-owui-apply-system-prompt 2>&1 | sed 's/^/  /' \
+if [[ -x /usr/libexec/mios/mios-owui-apply-knowledge ]]; then
+    /usr/libexec/mios/mios-owui-apply-knowledge 2>&1 | sed 's/^/  /' \
         | while IFS= read -r _line; do _log "$_line"; done
 fi
 
@@ -883,6 +883,11 @@ fi
 
 if [[ -x /usr/libexec/mios/mios-owui-install-computer-use ]]; then
     /usr/libexec/mios/mios-owui-install-computer-use 2>&1 | sed 's/^/  /' \
+        | while IFS= read -r _line; do _log "$_line"; done
+fi
+
+if [[ -x /usr/libexec/mios/mios-owui-apply-system-prompt ]]; then
+    /usr/libexec/mios/mios-owui-apply-system-prompt --tool-visibility-only 2>&1 | sed 's/^/  /' \
         | while IFS= read -r _line; do _log "$_line"; done
 fi
 

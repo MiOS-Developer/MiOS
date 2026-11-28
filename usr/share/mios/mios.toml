@@ -6638,6 +6638,20 @@ cmd        = "mios-docgen convert {in_path} {out_path}"
   type    = "string"
   aliases = ["path", "out", "output", "to_file"]
 
+[owui]
+# Workspace IDs are API identifiers; display names may contain spaces.
+model_id = "mios-ai"
+display_name = "${MIOS_AI_AGENT_MODEL}"
+
+[owui.tool_search]
+# Explicit host opt-in: the helper owns only these tool-search settings.
+managed = false
+enabled = true
+native_tools_direct = true       # derive always-loaded names from installed mios_verbs specs
+defer_builtin_tools = true       # builtin exceptions use always_loaded; false exposes all enabled builtins
+defer_threshold = 400            # schema characters; 0 defers every tool except explicit always_loaded names
+always_loaded = []               # additional exact names or glob patterns; native names are appended
+
 [owui.system_prompt]
 user_section_path = "~/.config/mios/system-prompt-user.md"
 
@@ -16213,10 +16227,10 @@ Environment = [
   "WEBUI_SECRET_KEY=mios-stable-secret-change-me",
   "ENABLE_SIGNUP=False",
   "DEFAULT_USER_ROLE=admin",
-  "DEFAULT_MODELS=MiOS AI",
+  "DEFAULT_MODELS=${MIOS_OWUI_MODEL_ID}",
   "PORT=${MIOS_PORTS_OPEN_WEBUI:-8200}",
   "ENABLE_WEB_SEARCH=True",
-  "ENABLE_IMAGE_GENERATION=True",
+  "ENABLE_IMAGE_GENERATION=False",
   "ENABLE_CODE_INTERPRETER=True",
   "ENABLE_API_KEYS=True",
   "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=False",
@@ -16228,7 +16242,7 @@ Environment = [
   "RAG_EMBEDDING_MODEL=nomic-embed-text",
   "RAG_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}/v1",
   "RAG_OPENAI_API_KEY=sk-noop",
-  "TASK_MODEL_EXTERNAL=hermes-agent",
+  "TASK_MODEL_EXTERNAL=${MIOS_OWUI_MODEL_ID}",
   "ENABLE_TITLE_GENERATION=True",
   "ENABLE_TAGS_GENERATION=True",
   "ENABLE_FOLLOW_UP_GENERATION=True",
