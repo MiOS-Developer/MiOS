@@ -21595,7 +21595,8 @@ tools/native/mios-resolver/src/app_input.rs	286	287	2	29	a2e167ee8199	STAY	midsi
 tools/native/mios-resolver/src/app_input.rs	360	360	1	11	d6ada16208de	STAY	local-scoped		0				0
 tools/native/mios-resolver/src/app_input.rs	397	397	1	9	e2d85f366ad6	STAY	local-scoped		0				0
 tools/native/mios-resolver/src/app_input.rs	444	446	3	37	a9236e90b723	STAY	midsize-why		0				0
-tools/native/mios-resolver/src/app_input.rs	703	703	1	9	d83fe959c73e	STAY	local-scoped		0				0
+tools/native/mios-resolver/src/app_input.rs	498	499	2	25	2c43c15d3c5c	STAY	local-scoped		0				0
+tools/native/mios-resolver/src/app_input.rs	711	711	1	9	d83fe959c73e	STAY	local-scoped		0				0
 tools/native/mios-resolver/src/db_overlay.rs	1	2	2	18	ed211ff3ccec	STAY	ai-header		0				0
 tools/native/mios-resolver/src/db_overlay.rs	13	13	1	15	71af84aafb38	STAY	local-scoped		0				0
 tools/native/mios-resolver/src/edid_timing.rs	1	11	11	142	e5a54ce9f07a	MIGRATE_HEADER	overlong-hint		0				0
