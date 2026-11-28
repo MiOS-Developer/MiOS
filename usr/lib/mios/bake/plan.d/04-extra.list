@@ -2,7 +2,6 @@ quay.io/centos-bootc/bootc-image-builder:latest
 docker.io/adguard/adguardhome:latest
 ghcr.io/mostlygeek/llama-swap:cpu
 quay.io/cilium/tetragon:v1.8.0
-codeberg.org/forgejo/forgejo:17.0.1
 code.forgejo.org/forgejo/runner:latest
 docker.io/guacamole/guacamole:latest
 docker.io/guacamole/guacd:latest
@@ -14,4 +13,4 @@ quay.io/poseidon/matchbox:latest
 docker.io/searxng/searxng:latest
 docker.io/valkey/valkey:latest
 ghcr.io/ggml-org/whisper.cpp:main
-docker.io/lizardbyte/sunshine:latest-ubuntu-26.10
+docker.io/library/registry:3.1.2

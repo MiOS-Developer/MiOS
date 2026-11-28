@@ -27,6 +27,285 @@ fn quadlet_paths(dir: &Path, max_depth: usize) -> Vec<PathBuf> {
     paths
 }
 
+fn service_paths(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = WalkDir::new(dir)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.into_path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "service"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn systemd_logical_lines(content: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut continuing = false;
+    for raw_line in content.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with('#') || trimmed_start.starts_with(';') {
+            continue;
+        }
+        let body = if continuing { trimmed_start } else { line };
+        if let Some(prefix) = body.strip_suffix('\\') {
+            if !current.is_empty() && !current.ends_with(char::is_whitespace) {
+                current.push(' ');
+            }
+            current.push_str(prefix.trim_end());
+            continuing = true;
+        } else {
+            if !current.is_empty() && !current.ends_with(char::is_whitespace) {
+                current.push(' ');
+            }
+            current.push_str(body);
+            lines.push(std::mem::take(&mut current));
+            continuing = false;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn split_systemd_tokens(cmd: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => {
+                if c.is_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                } else if c == '\'' || c == '"' {
+                    in_token = true;
+                    quote = Some(c);
+                } else if c == '\\' {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else {
+                    in_token = true;
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    if in_token {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn is_podman_global_value_flag(tok: &str) -> bool {
+    matches!(
+        tok,
+        "--root"
+            | "--runroot"
+            | "--storage-driver"
+            | "--storage-opt"
+            | "--log-level"
+            | "--cgroup-manager"
+            | "--events-backend"
+            | "--network-backend"
+            | "--runtime"
+            | "--runtime-flag"
+            | "--conmon"
+            | "--tmpdir"
+            | "--url"
+            | "--connection"
+            | "-c"
+            | "--identity"
+            | "--imagestore"
+            | "--hooks-dir"
+            | "--module"
+    )
+}
+
+fn is_podman_subcmd_value_flag(tok: &str) -> bool {
+    matches!(
+        tok,
+        "--name"
+            | "--env"
+            | "-e"
+            | "--env-file"
+            | "--publish"
+            | "-p"
+            | "--expose"
+            | "--volume"
+            | "-v"
+            | "--mount"
+            | "--tmpfs"
+            | "--network"
+            | "--net"
+            | "--ip"
+            | "--ip6"
+            | "--mac-address"
+            | "--dns"
+            | "--dns-option"
+            | "--dns-search"
+            | "--add-host"
+            | "--hostname"
+            | "-h"
+            | "--user"
+            | "-u"
+            | "--group-add"
+            | "--workdir"
+            | "-w"
+            | "--entrypoint"
+            | "--label"
+            | "-l"
+            | "--label-file"
+            | "--device"
+            | "--cap-add"
+            | "--cap-drop"
+            | "--security-opt"
+            | "--storage-opt"
+            | "--log-driver"
+            | "--log-opt"
+            | "--pull"
+            | "--restart"
+            | "--stop-signal"
+            | "--stop-timeout"
+            | "--shm-size"
+            | "--memory"
+            | "-m"
+            | "--memory-swap"
+            | "--cpus"
+            | "--cpu-shares"
+            | "-c"
+            | "--cpuset-cpus"
+            | "--pids-limit"
+            | "--ulimit"
+            | "--blkio-weight"
+            | "--cidfile"
+            | "--conmon-pidfile"
+            | "--sdnotify"
+            | "--cgroups"
+            | "--cgroupns"
+            | "--ipc"
+            | "--pid"
+            | "--uts"
+            | "--userns"
+            | "--uidmap"
+            | "--gidmap"
+            | "--subuidname"
+            | "--subgidname"
+            | "--arch"
+            | "--os"
+            | "--variant"
+            | "--platform"
+            | "--authfile"
+            | "--cert-dir"
+            | "--creds"
+            | "--decryption-key"
+            | "--health-cmd"
+            | "--health-interval"
+            | "--health-retries"
+            | "--health-start-period"
+            | "--health-timeout"
+            | "--health-on-failure"
+            | "--annotation"
+            | "--sysctl"
+            | "--tz"
+            | "--umask"
+            | "--secret"
+            | "--timeout"
+            | "--retry"
+            | "--retry-delay"
+            | "--hostuser"
+            | "--passwd-entry"
+            | "--group-entry"
+            | "--hooks-dir"
+            | "--rootfs"
+    )
+}
+
+fn extract_podman_service_images(content: &str) -> Vec<String> {
+    let mut images = Vec::new();
+    for line in systemd_logical_lines(content) {
+        let Some((key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key != "ExecStart" && key != "ExecStartPre" {
+            continue;
+        }
+        let mut cmd = raw_val.trim_start();
+        while cmd.starts_with(['-', '@', '+', '!', ':']) {
+            cmd = &cmd[1..];
+        }
+        let cmd = cmd.trim_start();
+        if cmd.is_empty() {
+            continue;
+        }
+        let tokens = split_systemd_tokens(cmd);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let exe = first.rsplit(['/', '\\']).next().unwrap_or("");
+        if exe != "podman" {
+            continue;
+        }
+        let mut idx = 1;
+        while idx < tokens.len() {
+            let tok = tokens[idx].as_str();
+            if tok.starts_with('-') {
+                idx += 1;
+                if !tok.contains('=') && is_podman_global_value_flag(tok) {
+                    idx += 1;
+                }
+                continue;
+            }
+            break;
+        }
+        if idx >= tokens.len() || !matches!(tokens[idx].as_str(), "run" | "create" | "pull") {
+            continue;
+        }
+        idx += 1;
+        while idx < tokens.len() {
+            let tok = tokens[idx].as_str();
+            if tok == "--" {
+                if let Some(img) = tokens.get(idx + 1) {
+                    images.push(img.clone());
+                }
+                break;
+            }
+            if tok.starts_with('-') {
+                idx += 1;
+                if !tok.contains('=') && is_podman_subcmd_value_flag(tok) {
+                    idx += 1;
+                }
+                continue;
+            }
+            images.push(tok.to_string());
+            break;
+        }
+    }
+    images
+}
+
 fn get_root() -> PathBuf {
     if let Ok(r) = env::var("MIOS_ROOT") {
         return PathBuf::from(r);
@@ -425,6 +704,40 @@ fn main() {
             let is_core = core.contains(&resolved);
             if is_core || enabled_map.get(&base_name) != Some(&false) {
                 images_to_bake.push((resolved, base_name));
+            }
+        }
+    }
+
+    let service_dir = root.join("usr/lib/systemd/system");
+    if service_dir.is_dir() {
+        for path in service_paths(&service_dir) {
+            let base_name = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let Ok(fc) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for raw_img in extract_podman_service_images(&fc) {
+                let resolved = resolve_image_val(&raw_img, &sidecars, &ssot_vars);
+                if resolved.is_empty() {
+                    continue;
+                }
+                if resolved.contains('$') {
+                    unresolved.push((base_name.clone(), raw_img));
+                    continue;
+                }
+                let first = resolved.split('/').next().unwrap_or("");
+                if first == "localhost" {
+                    continue;
+                }
+                let is_core = core.contains(&resolved);
+                if (is_core || enabled_map.get(&base_name) != Some(&false))
+                    && !images_to_bake.iter().any(|(img, _)| img == &resolved)
+                {
+                    images_to_bake.push((resolved, base_name.clone()));
+                }
             }
         }
     }
@@ -1041,5 +1354,37 @@ mod tests {
             "sglang"
         );
         assert_eq!(classify("docker.io/other:1.0", &groups, &members), "extra");
+    }
+
+    #[test]
+    fn extracts_podman_images_from_systemd_services_and_ignores_container_cmd_args() {
+        let registry_unit = r#"
+[Service]
+ExecStartPre=-/usr/bin/podman rm -f mios-registry
+ExecStart=/usr/bin/podman run --name mios-registry --rm     --env OTEL_TRACES_EXPORTER=none -p 127.0.0.1:5000:5000     -v /var/lib/mios/registry:/var/lib/registry:Z     docker.io/library/registry:3.1.2
+"#;
+        assert_eq!(
+            extract_podman_service_images(registry_unit),
+            vec!["docker.io/library/registry:3.1.2"]
+        );
+
+        let agents_unit = r#"
+[Service]
+ExecStart=/usr/sbin/podman run --replace --name mios-agents   --network=host   --env MIOS_A2O_ENGINE=agy   --volume /var/lib/mios/agents:/home/coder:rw   localhost/mios-agents:latest   --bind-addr 127.0.0.1:8900 /home/coder
+"#;
+        assert_eq!(
+            extract_podman_service_images(agents_unit),
+            vec!["localhost/mios-agents:latest"]
+        );
+
+        let pull_unit = r#"
+[Service]
+ExecStartPre=-@/usr/bin/podman --root /var/lib/containers/storage pull -q "quay.io/example/tool:1.0"
+ExecStart=!/usr/bin/podman create --rm -- docker.io/library/alpine:3.21 /bin/sh
+"#;
+        assert_eq!(
+            extract_podman_service_images(pull_unit),
+            vec!["quay.io/example/tool:1.0", "docker.io/library/alpine:3.21",]
+        );
     }
 }

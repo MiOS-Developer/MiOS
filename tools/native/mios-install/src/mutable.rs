@@ -31,6 +31,8 @@ pub const PRESERVE: &[&str] = &[
     "usr/lib/firmware",
     "usr/lib/kernel",
     "usr/lib/sysimage",
+    "usr/lib/containers/storage",
+    "usr/lib/bootc/storage",
     ".git",
 ];
 static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -298,7 +300,13 @@ fn git(gd: &Path, wt: &Path, args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8(out.stdout)?)
 }
-fn walk(p: &Path, base: &Path, out: &mut Vec<String>, directories: bool) -> Result<()> {
+fn walk_filtered(
+    p: &Path,
+    base: &Path,
+    out: &mut Vec<String>,
+    directories: bool,
+    skip_preserved: bool,
+) -> Result<()> {
     if !p.exists() {
         return Ok(());
     }
@@ -311,15 +319,22 @@ fn walk(p: &Path, base: &Path, out: &mut Vec<String>, directories: bool) -> Resu
             .ok_or("non-UTF8 path")?
             .to_owned();
         if m.is_dir() {
+            if skip_preserved && preserved(&n) {
+                out.push(n);
+                continue;
+            }
             if directories {
                 out.push(n);
             }
-            walk(&q, base, out, directories)?;
+            walk_filtered(&q, base, out, directories, skip_preserved)?;
         } else {
             out.push(n);
         }
     }
     Ok(())
+}
+fn walk(p: &Path, base: &Path, out: &mut Vec<String>, directories: bool) -> Result<()> {
+    walk_filtered(p, base, out, directories, false)
 }
 pub fn git_state(root: &Path, override_dir: Option<&Path>) -> Result<Value> {
     let default = root.join(".git");
@@ -705,7 +720,7 @@ pub fn seal(artifact: &Path, commit: &str, digest: &str) -> Result<Value> {
     }
     for prefix in ["usr", "v1"] {
         let mut paths = Vec::new();
-        walk(&root.join(prefix), &root, &mut paths, false)?;
+        walk_filtered(&root.join(prefix), &root, &mut paths, false, true)?;
         candidates.extend(paths);
     }
     let mut files = Map::new();

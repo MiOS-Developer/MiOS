@@ -12,7 +12,7 @@ StartLimitBurst=5
 [Service]
 Type=simple
 EnvironmentFile=-/etc/mios/install.env
-ExecStartPre=/usr/bin/mios-pg-query -c 'SELECT 1'
+ExecStartPre=/usr/libexec/mios/mios-pg-query -c 'SELECT 1'
 ExecStart=/usr/libexec/mios/mios-account-sync --daemon
 Restart=always
 RestartSec=10s

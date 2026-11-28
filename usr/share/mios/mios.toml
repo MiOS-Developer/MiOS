@@ -800,7 +800,7 @@ StartLimitBurst = "5"
 Type = "simple"
 EnvironmentFile = "-/etc/mios/install.env"
 comment = "# Ensure postgres container is ready before launching the daemon"
-ExecStartPre = "/usr/bin/mios-pg-query -c 'SELECT 1'"
+ExecStartPre = "/usr/libexec/mios/mios-pg-query -c 'SELECT 1'"
 ExecStart = "/usr/libexec/mios/mios-account-sync --daemon"
 Restart = "always"
 RestartSec = "10s"
@@ -2044,10 +2044,12 @@ root = [
   "mios-webtools-redis.container",          # webtools pod -- upstream image runs as 0
   "mios-llm-heavy.container",               # GPU serving, vLLM or SGLang per [ai].heavy_engine -- both upstream images run as 0
   "mios-coderun-sandbox@.container",        # user-scope sandbox -- Network=none + ReadOnly + DropCapability=ALL
+  "mios-microvm-krun@.container",           # user-scope libkrun microVM -- Network=none + ReadOnly + DropCapability=ALL
 ]
 # Units legitimately without Group=/Delegate=yes (Law 6 exempt from those two keys only).
 no_group_delegate = [
   "mios-coderun-sandbox@.container",        # rootless user unit -- Delegate n/a
+  "mios-microvm-krun@.container",           # rootless user unit -- Delegate n/a
 ]
 
 # Law 10 BARE-SAFE-ENV: /etc/mios/install.env is bare KEY=value, readable by

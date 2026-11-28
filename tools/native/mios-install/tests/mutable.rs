@@ -1186,3 +1186,54 @@ fn artifact_inside_managed_root_is_refused() {
     );
     assert!(!f.base.join("tx").exists());
 }
+
+#[test]
+fn seal_skips_container_storage_and_special_files() {
+    let f = Fixture::new();
+    let whiteout_dir = f
+        .artifact
+        .join("rootfs/usr/lib/containers/storage/overlay/layer1/diff");
+    fs::create_dir_all(&whiteout_dir).unwrap();
+    command(&["mkfifo", whiteout_dir.join(".wh.special").to_str().unwrap()]);
+    write(
+        &f.artifact.join("rootfs"),
+        "usr/lib/containers/storage/overlay-images/images.json",
+        "[]
+",
+    );
+    write(
+        &f.artifact.join("rootfs"),
+        "usr/lib/bootc/storage/overlay/blob",
+        "blob\n",
+    );
+    write(&f.root, "usr/lib/containers/storage/host-image", "keep\n");
+
+    f.call(
+        &[
+            "seal",
+            "--artifact",
+            f.artifact.to_str().unwrap(),
+            "--commit",
+            &f.commit,
+            "--image-digest",
+            &format!("sha256:{}", "a".repeat(64)),
+        ],
+        0,
+    );
+    let manifest = m::doc(&f.artifact.join("release.json")).unwrap();
+    let files = manifest["files"].as_object().unwrap();
+    assert!(!files
+        .keys()
+        .any(|k| k.starts_with("usr/lib/containers/storage")
+            || k.starts_with("usr/lib/bootc/storage")));
+    let preserved = manifest["preserved_image_paths"].as_array().unwrap();
+    assert!(preserved.iter().any(|v| v == "usr/lib/containers/storage"));
+    assert!(preserved.iter().any(|v| v == "usr/lib/bootc/storage"));
+
+    f.plan(None);
+    f.apply(0);
+    assert_eq!(
+        fs::read_to_string(f.root.join("usr/lib/containers/storage/host-image")).unwrap(),
+        "keep\n"
+    );
+}
