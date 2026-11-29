@@ -1,3 +1,5 @@
+# AI-hint: Cargo manifest for mios-rdp-priv, the socket-activated root helper (PAM check, TLS key fd hand-over, xrdp fallback) for the native RDP server.
+# AI-related: src/mios-rdp-server/Cargo.toml, usr/lib/systemd/system/mios-rdp-priv@.service, usr/lib/systemd/system/mios-rdp-priv.socket
 [package]
 name = "mios-rdp-priv"
 version = "0.1.0"

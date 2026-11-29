@@ -1,3 +1,5 @@
+# AI-hint: Cargo manifest for mios-rdp-server, the native RDP server that streams the live desktop session over EGFX.
+# AI-related: src/mios-rdp-server/Cargo.toml, automation/71-bake-rdp-server.sh, usr/lib/systemd/user/mios-rdp-native.service
 [package]
 name = "mios-rdp-server"
 version = "0.1.0"

@@ -3,7 +3,7 @@
 # Intercepts Hyprland socket2 openwindow events matching Steam notificationtoasts_* windows,
 # translates them to org.freedesktop.Notifications toasts via notify-send, and closes the suppressed window.
 # AI-related: usr/share/mios/hyprland/hyprland.conf, usr/share/mios/quickshell/Notifications.qml,
-# usr/share/mios/quickshell/Config.qml, etc/systemd/user/mios-steam-bridge.service
+# usr/share/mios/quickshell/Config.qml, usr/lib/systemd/user/mios-steam-bridge.service
 import argparse
 import json
 import os

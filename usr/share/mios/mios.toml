@@ -18421,6 +18421,13 @@ name_prefix = "mios-"
 name_suffix = ".service"
 emit = "file"
 
+# Units an operator ruling forbids enabling ship without [Install]. Each entry
+# waives only the [Install] marker for that one unit, its reason must open with
+# "Ruling <id>:", and the unit must cite the same ruling. A stale entry (the
+# unit gained [Install]) fails conformance.
+[templates.systemd-unit.install_exemptions]
+"mios-attest.service" = "Ruling Q7: mios-attest-server stays disabled, conditioned off, until Keylime replaces it, so the unit carries no Install section and no WantedBy"
+
 [templates.quadlet]
 match = "^usr/share/containers/systemd/[\\w-]+\\.(?:container|pod|network|volume|image)$"
 comment = "hash"

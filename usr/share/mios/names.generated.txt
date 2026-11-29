@@ -10730,6 +10730,7 @@ templates.systemd-unit.dest_dir  MIOS_TEMPLATES_SYSTEMD_UNIT_DEST_DIR
 templates.systemd-unit.name_prefix  MIOS_TEMPLATES_SYSTEMD_UNIT_NAME_PREFIX
 templates.systemd-unit.name_suffix  MIOS_TEMPLATES_SYSTEMD_UNIT_NAME_SUFFIX
 templates.systemd-unit.emit  MIOS_TEMPLATES_SYSTEMD_UNIT_EMIT
+templates.systemd-unit.install_exemptions.mios-attest.service  MIOS_TEMPLATES_SYSTEMD_UNIT_INSTALL_EXEMPTIONS_MIOS_ATTEST_SERVICE
 templates.quadlet.match  MIOS_TEMPLATES_QUADLET_MATCH
 templates.quadlet.comment  MIOS_TEMPLATES_QUADLET_COMMENT
 templates.quadlet.required_header  MIOS_TEMPLATES_QUADLET_REQUIRED_HEADER

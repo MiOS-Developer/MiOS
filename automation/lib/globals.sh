@@ -5738,6 +5738,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TEMPLATES_SYSTEMD_UNIT_DEST_DIR:=usr/lib/systemd/system}"
 : "${MIOS_TEMPLATES_SYSTEMD_UNIT_EMIT:=file}"
 : "${MIOS_TEMPLATES_SYSTEMD_UNIT_GENERATED:=false}"
+: "${MIOS_TEMPLATES_SYSTEMD_UNIT_INSTALL_EXEMPTIONS_MIOS_ATTEST_SERVICE:=Ruling Q7: mios-attest-server stays disabled, conditioned off, until Keylime replaces it, so the unit carries no Install section and no WantedBy}"
 [ -n "${MIOS_TEMPLATES_SYSTEMD_UNIT_MATCH+x}" ] || MIOS_TEMPLATES_SYSTEMD_UNIT_MATCH='^usr/lib/systemd/system/[\w-]+\.service$'
 : "${MIOS_TEMPLATES_SYSTEMD_UNIT_NAME_PREFIX:=mios-}"
 : "${MIOS_TEMPLATES_SYSTEMD_UNIT_NAME_SUFFIX:=.service}"
