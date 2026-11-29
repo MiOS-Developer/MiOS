@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4396,
-  "total_metadata_entries": 3522,
-  "total_hints": 3516,
-  "total_functions_indexed": 2302,
-  "total_related_links": 7194,
+  "total_files_scanned": 4397,
+  "total_metadata_entries": 3523,
+  "total_hints": 3517,
+  "total_functions_indexed": 2304,
+  "total_related_links": 7196,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -32340,6 +32340,21 @@
       "hint": "Structured Parquet log archival daemon and episodic vector indexer for MiOS.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_gpu_arbiter.py",
+      "hint": "Unit-proves the GPU arbiter state machine: legal claim/release paths, the sleep-vs-pause fallback, driver rebinding per PCI function, QMP hotplug payloads, published state, and refusal of illegal transitions.",
+      "related": [
+        "usr/libexec/mios/gpu_arbiter.py",
+        "usr/share/doc/mios/manual/gpu-arbiter.md"
+      ],
+      "functions": [
+        "TestGpuArbiter",
+        "TestQMPClient"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true

@@ -208,7 +208,7 @@
       "name": "cu_window_list",
       "permission": "read",
       "section": "Computer-use",
-      "sig": "",
+      "sig": "session=\"\"?",
       "tier": "rare"
     },
     {
@@ -570,7 +570,7 @@
       "name": "open_app",
       "permission": "write",
       "section": "Window / app launch",
-      "sig": "name, position=\"default\"?, args?, monitor=0?",
+      "sig": "name, position=\"default\"?, args?, monitor=0?, session=\"\"?",
       "tier": "rare"
     },
     {

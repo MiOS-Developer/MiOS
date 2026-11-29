@@ -18917,7 +18917,6 @@ required = [
 # tools/drift-checks.py, but only as keys it asserts are PRESENT; naming a key
 # is not consuming it, and that is exactly how they stayed dead.
 unconsumed = [
-  "client_tools_passthrough",
   "lane_concurrency_cpu",
   "lane_concurrency_gpu0",
   "reflexion_limit",
@@ -18927,7 +18926,7 @@ unconsumed = [
   "trace_max_spans_per_trace",
   "trace_max_traces",
 ]
-max_unconsumed = 9
+max_unconsumed = 8
 
 [drift.unimplemented]
 # Every miosd drift Check is implemented: the register is empty and its
@@ -21370,6 +21369,10 @@ calls = [{ tool = "mios-gen", args = ["env-snapshot", "--root", "{root}", "--out
 [[generation.sync.steps]]
 id = "ai.manifests"
 calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]
+# The verb-catalog manifest (ai/v1/tools.generated.json) projects [verbs.*].
+[[generation.sync.steps]]
+id = "ai.verb-catalog"
+calls = [{ script = "usr/libexec/mios/mios-ai-manifest-gen", args = ["--root", "{root}"] }]
 # Canonical AST package surface includes every mounted public router before parity gates run.
 [[generation.sync.steps]]
 id = "ai.surface"

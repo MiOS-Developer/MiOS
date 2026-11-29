@@ -3,8 +3,8 @@
 kargs = [
     "rd.driver.pre=vfio-pci",
     "kvm-intel.nested=1",
+    "vfio_pci.disable_idle_d3=1",
     "intel_iommu=on",
     "amd_iommu=on",
-    "iommu=pt",
-    "vfio_pci.disable_idle_d3=1"
+    "iommu=pt"
 ]
