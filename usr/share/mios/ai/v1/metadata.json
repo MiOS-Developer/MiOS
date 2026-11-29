@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4472,
-  "total_metadata_entries": 3585,
-  "total_hints": 3579,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7337,
+  "total_files_scanned": 4491,
+  "total_metadata_entries": 3602,
+  "total_hints": 3596,
+  "total_functions_indexed": 2439,
+  "total_related_links": 7413,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6609,6 +6609,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/owui/preload-context-contract.py",
+      "hint": "Offline contract tests for pinned OWUI preload patch and actual gateway message repair.",
+      "related": [
+        "usr/share/mios/open-webui/patches/preload-context.patch",
+        "mios_pipe/routing/vision_context.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/owui-preload-context.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/fixtures/shell-appmenu/menu_app.py",
       "hint": "GTK 3 fixture application for tests/test-shell-appmenu-live.py: a GtkApplication that exports a real menubar",
       "related": [
@@ -6681,6 +6693,28 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/portal-home/home.test.ts",
+      "hint": "Unit suite for the MiOS Portal home (usr/lib/mios/ts/portal): renders every section from fixture SSOT/catalogue facts, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "related": [
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/links.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/bundle.ts",
+        "/tests/fixtures/portal-home/facts.json",
+        "/tests/fixtures/portal-home/desktops.json",
+        "/tests/test-portal-home.sh"
+      ],
+      "functions": [
+        "facts",
+        "desktops"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
     },
     {
       "path": "tests/powershell/Challenge_AST_M2.Tests.ps1",
@@ -10428,6 +10462,20 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test-owui-preload-context.py",
+      "hint": "Runs the pinned Open WebUI preload-context contract against modules read out of the SSOT-pinned upstream image: the patched middleware must pass it and the original must fail it.",
+      "related": [
+        "tests/fixtures/owui/preload-context-contract.py",
+        "usr/share/mios/open-webui/patches/preload-context.patch",
+        "usr/share/mios/mios.toml [owui.preload_context]",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/vision_context.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/owui-preload-context.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-tool-visibility.py",
       "hint": "Hermetic contracts for Open WebUI native tool visibility managed from explicit host policy; no service, credential or tool run.",
       "related": [
@@ -10561,6 +10609,23 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-home.sh",
+      "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
+      "related": [
+        "/usr/share/mios/templates/bash",
+        "/tests/portal-home/home.test.ts",
+        "/usr/lib/mios/ts/portal/bundle.ts",
+        "/usr/share/mios/portal/home.js",
+        "/usr/share/mios/mios.toml [ci.tiers]"
+      ],
+      "functions": [
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -19553,6 +19618,41 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/share/mios/portal/home.js",
+        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
+      ],
+      "functions": [
+        "home_config",
+        "ssot_facts",
+        "boot_payload",
+        "shell_html",
+        "parse_tailnet",
+        "parse_units",
+        "parse_sessions",
+        "app_probe_targets",
+        "read_sessions",
+        "collect_probes",
+        "collect_facts",
+        "host_index",
+        "catalogue_roles",
+        "desktop_facts",
+        "home_enabled",
+        "shell_response",
+        "home_or_classic"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
       "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
@@ -21369,18 +21469,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py",
-      "hint": "Offline contract tests for pinned OWUI preload patch and actual gateway message repair.",
-      "related": [
-        "usr/share/mios/open-webui/patches/preload-context.patch",
-        "mios_pipe/routing/vision_context.py"
-      ],
-      "functions": [],
-      "doc": "usr/share/doc/mios/owui-preload-context.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/test_mios_owui.py",
       "hint": "Standalone assert-script unit test for mios_owui (OWUI RAG/task-template scaffold stripper). Pure stdlib, no server.py/DB/pytest.",
       "related": [],
@@ -21470,6 +21558,22 @@
       ],
       "functions": [
         "TestPortalEdge"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [portal.home]",
+        "/tests/fixtures/portal-home/desktops.json"
+      ],
+      "functions": [
+        "TestPortalHome"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -22665,6 +22769,175 @@
       ],
       "functions": [
         "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/app.ts",
+      "hint": "MiOS Portal home browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden), routes #/<nav id> (and /configure) to its page, opens the phone drawer, and keeps the existing Portal features -- status and goals (status.js), configuration and swarm cards, discovered services with details and logs, installed-app and web search, inline ttyd terminals, Open WebUI chat, the configurator, PWA install and logout.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/share/mios/portal/home.js"
+      ],
+      "functions": [
+        "bootPortalHome"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/bundle.ts",
+      "hint": "Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports and export keywords, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).",
+      "related": [
+        "/usr/share/mios/portal/home.js",
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/automation/98-drift-checks.sh",
+        "/tests/test-portal-home.sh"
+      ],
+      "functions": [
+        "MODULES",
+        "stripTypes",
+        "bundleModule",
+        "buildBundle",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/desktops.ts",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.",
+      "related": [
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/libexec/mios/mios-rdp",
+        "/usr/share/mios/mios.toml [remote.sessions] [windows.remote]"
+      ],
+      "functions": [
+        "appLabel",
+        "rdpFilename",
+        "deliveryChoices",
+        "desktopOptions",
+        "filterDelivery"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/facts.ts",
+      "hint": "The MiOS Portal home's data contract: the facts agent-pipe serves at GET /portal/home.json (a whitelisted projection of the layered mios.toml plus live probes) and GET /portal/home/desktops, and the view model the Portal builds from them. Types only, plus the payload object names.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/share/mios/mios.toml [portal.home]"
+      ],
+      "functions": [
+        "FACTS_OBJECT",
+        "DESKTOPS_OBJECT"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/links.ts",
+      "hint": "MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link.",
+      "related": [
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]"
+      ],
+      "functions": [
+        "bareDns",
+        "isLoopback",
+        "hostPart",
+        "joinPath",
+        "serveHref",
+        "parseUrlTemplate",
+        "appLinks",
+        "portalRoot",
+        "webTerminal",
+        "sshHref"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/render.ts",
+      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options.",
+      "related": [
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/app.ts"
+      ],
+      "functions": [
+        "esc",
+        "dot",
+        "fmtUptime",
+        "renderHostList",
+        "renderNav",
+        "renderShell",
+        "renderOverview",
+        "renderApps",
+        "renderTerminals",
+        "renderDesktops",
+        "renderDesktopOptions",
+        "renderHosts",
+        "renderSection"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/styles.ts",
+      "hint": "The MiOS Portal home stylesheet: a Cockpit-style shell (left navigation with the host switcher, a top bar, the page area) that becomes a single column with an off-canvas drawer at or below [portal.home].phone_max_px. Colours come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut, --subtle, --silver); every other shade is derived from them, never a literal.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/share/mios/mios.toml [colors] [portal.home]"
+      ],
+      "functions": [
+        "homeCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/view.ts",
+      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.",
+      "related": [
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/lib/mios/ts/portal/links.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]"
+      ],
+      "functions": [
+        "titleCase",
+        "unitTone",
+        "unitRow",
+        "hostRows",
+        "appGroups",
+        "laneRows",
+        "unitRows",
+        "terminalView",
+        "chatHref",
+        "stubView",
+        "buildView"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -25702,6 +25975,31 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/user.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-portal-sessions.service",
+      "hint": "Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.",
+      "related": [
+        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "mios.toml [portal.home] [portal.status] [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-portal-sessions.timer",
+      "hint": "Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.",
+      "related": [
+        "/usr/libexec/mios/mios-portal-sessions",
+        "mios.toml [portal.home]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -30562,6 +30860,25 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-portal-sessions",
+      "hint": "Publishes the caller's global session inventory -- `miosd sessions --list`: tmux-os sessions on this node and every tailnet MiOS node, desktop systems and nested sessions -- to <[portal.status].snapshot_dir>/sessions-<uid>.json (atomic, 0644) for the Portal home, which runs as an unprivileged service user and can reach neither the caller's tmux sockets nor its mesh SSH identity. Run by the mios-portal-sessions.timer user unit.",
+      "related": [
+        "/usr/share/mios/templates/bash-tool",
+        "/usr/share/mios/mios.toml [portal.status] [portal.home] [terminal.sessions]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/systemd/user/mios-portal-sessions.service"
+      ],
+      "functions": [
+        "main",
+        "parse_args",
+        "log_info",
+        "log_error"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -39091,7 +39408,8 @@
       "hint": "Source-only fix for automatic knowledge/memory preloads appearing after the current user request.",
       "related": [
         "usr/share/mios/open-webui/patches/preload-context.patch",
-        "usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py",
+        "tests/test-owui-preload-context.py",
+        "tests/fixtures/owui/preload-context-contract.py",
         ".devloop/handoff/mios-owui-preload-context.json"
       ],
       "functions": [],
@@ -42365,6 +42683,23 @@
       "hint": "Provides the FitAddon for the xterm.js terminal component to automatically calculate and resize the terminal grid based on the parent container's CSS dimensions and padding.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/portal/home.js",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/share/mios/mios.toml [portal.home]"
+      ],
+      "functions": [
+        "FACTS_OBJECT",
+        "DESKTOPS_OBJECT"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
