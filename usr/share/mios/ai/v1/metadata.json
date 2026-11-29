@@ -3,7 +3,7 @@
   "total_files_scanned": 4397,
   "total_metadata_entries": 3523,
   "total_hints": 3517,
-  "total_functions_indexed": 2309,
+  "total_functions_indexed": 2310,
   "total_related_links": 7199,
   "entries": [
     {
@@ -6345,17 +6345,19 @@
       "has_shebang": false
     },
     {
-      "path": "tests/fixtures/appmenu-global/qt_menubar.cpp",
-      "hint": "Qt 6 Widgets fixture for tests/test-appmenu-global.py: a native Wayland QMainWindow whose QMenuBar Qt exports",
+      "path": "tests/fixtures/appmenu-global/qt_menubar.py",
+      "hint": "Qt 6 Widgets global-menu fixture for tests/test-appmenu-global.py (PySide6, else PyQt6).",
       "related": [
         "src/mios-rs/miosd/src/appmenu.rs",
         "usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp",
         "tests/test-appmenu-global.py"
       ],
-      "functions": [],
+      "functions": [
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "tests/fixtures/game-clients/x11-game-probe.py",
