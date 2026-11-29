@@ -1,6 +1,6 @@
 # Day-N loops roadmap (draft)
 
-Status: draft for the ADR-0029 lease holder ("Local browser handoff"). This is a roadmap/ADR draft, not an accepted decision.
+Status: draft for the ADR-0029 lease holder ("Local browser handoff"). This is a roadmap/ADR draft; the operator's answers to its four questions are recorded under Operator decisions.
 Base: MiOS main `ac3ccbbdd`. Every path below is repo-relative to that commit and was read to confirm it.
 Scope: the loops MiOS runs after Day-0 (first build, install, image): keeping images, packages, models, agent CLIs and the source tree current, checked and coordinated across the fleet.
 
@@ -42,7 +42,7 @@ Merging to `main`, publishing `:latest` and booting VMs stay operator-gated (ADR
   - `ROADMAP.md:1039` says `PUBLISH: 'false'`, while the workflow says `'true'`.
 
 ### Proposed loop
-1. **Fix signing first,** because nothing downstream is safe without it. Sign by digest with the operator-held key through `mios-cosign-publish`, from every publish path (GitHub, Forgejo, `just publish`). Optionally add the keyless identity to `policy.json`, but that is the operator's security decision. A gate fails any publish path that pushes without signing.
+1. **Fix signing first,** because nothing downstream is safe without it. Sign by digest with the operator-held key through `mios-cosign-publish`, from every publish path (GitHub, Forgejo, `just publish`). Do not add the keyless identity to `policy.json` (decided: operator key only); replace the keyless steps in `mios-ci.yml`. A gate fails any publish path that pushes without signing.
 2. **Enforce the policy on upgrade** (task 2140): `bootc upgrade` and `bootc switch` verify against `policy.json`.
 3. **A scheduled rebuild.** The build slot holder (section 6) rebuilds from fresh `main` and fresh upstream daily, plus on every push to main. Each build is published with a digest, a version tag and an SBOM.
 4. **Fleet rollout with per-node operator OK** (task 3559), driven by a `[fleet.rollout]` SSOT table that lists the nodes in order (canary first) and a disruption budget.
@@ -69,7 +69,7 @@ Merging to `main`, publishing `:latest` and booting VMs stay operator-gated (ADR
   - The llama.cpp KV cache is set to q8_0 at `mios.toml:8035`, `:8074` and in the tier rows, and all three model maps use `--cache-type-k/v q8_0`.
 
 ### Gaps
-- **Decision needed: small reasoning models.** The floor gives a model under 4B Q8_0 only when it is not a reasoning model (`light_tiers.rs:280`: `if small && !f.reasoning`). The `[llamacpp.tool_safe]` comment documents this on purpose. A reasoning model under 4B therefore gets the Q4_K_M floor, which differs from the operator rule "Q8_0 below 4B". Either the operator accepts the exception, or `small_floor_rank` should apply to reasoning models too.
+- **Small reasoning models (decided: Q8_0 for every model under 4B).** The floor gives a model under 4B Q8_0 only when it is not a reasoning model (`light_tiers.rs:280`: `if small && !f.reasoning`), as documented in the `[llamacpp.tool_safe]` comment. The operator chose Q8_0 for every model under 4B, so the exception goes (see Operator decisions).
 - **The heavy lanes are outside the floor check.** vLLM `kv_cache_dtype = "fp8"` (`:9302`) and SGLang `"fp8_e5m2"` (`:9318`) are not judged by `tool-safe`.
 - **Quant is self-declared.** The `[llamacpp.gguf.*]` rows are trusted; no gate reads the GGUF header's `file_type`, so a mislabelled file passes.
 - **Only one model map is checked.** `tool-safe` judges `[llamacpp].config` (`mios-llm-light.yaml`) but not `llama-swap.yaml`, which happens to be byte-identical today.
@@ -88,7 +88,7 @@ Merging to `main`, publishing `:latest` and booting VMs stay operator-gated (ADR
 3. **Harden the floor.**
    - Read the quant from the GGUF header.
    - Add the vLLM and SGLang KV types and every model map to the check.
-   - Settle the small-reasoning-model decision above.
+   - Apply `small_floor_rank` to reasoning models under 4B (decided).
 4. **Package and build inputs** already float. Add a scheduled rebuild (section 1) so "latest" actually reaches the image.
 
 ## 3. mios-pull: the source/root sync loop
@@ -139,7 +139,7 @@ The B550 symptom: the coding-agent CLI's self-update fails because `/usr/lib/mio
 ### Proposed loop
 1. **Pin and record.** The image bake resolves each CLI's newest version (always pull latest) and writes the resolved versions to a build manifest next to the SBOM. Every image then states exactly what it carries.
 2. **Turn off the self-updaters** from SSOT, for example `[agent_cli].self_update = false` projected into the launch environment by `--launch-agent`. A CLI then never tries to write to `/usr`.
-3. **A MiOS-managed update between image builds.** Install newer CLIs into a writable prefix declared through tmpfiles, for example `/var/lib/mios/agent-cli`, which follows Law 2 (NO-MKDIR-IN-VAR). The update runs as a dedicated non-root user, verifies each package's npm integrity hash, then switches a `current` symlink atomically. The `--launch-agent` resolver prefers that prefix when its version is newer than the baked one, and falls back to `/usr`. An alternative is a signed systemd-sysext layer per CLI set, which keeps `/usr` immutable and rolls back by removing the layer.
+3. **A MiOS-managed update between image builds.** Install newer CLIs into a writable prefix declared through tmpfiles, for example `/var/lib/mios/agent-cli`, which follows Law 2 (NO-MKDIR-IN-VAR). The update runs as a dedicated non-root user, verifies each package's npm integrity hash, then switches a `current` symlink atomically. The `--launch-agent` resolver prefers that prefix when its version is newer than the baked one, and falls back to `/usr`. (Decided: the writable /var prefix. The sysext alternative is dropped.)
 4. **Operator OK.** Updating is a timer that checks and reports only. Applying runs as `mios agents --update`, an operator-approved verb, with no automatic install.
 5. **Remove `install-ai-clis.sh`,** or rewrite it to read `[agent_cli]`.
 
@@ -190,7 +190,7 @@ The B550 symptom: the coding-agent CLI's self-update fails because `/usr/lib/mio
 - B550 and MiOS-DEV now both build, and nothing stops them from building the same lane at the same time or publishing over each other.
 
 ### Proposed loop
-1. **Accept ADR-0029** (an operator decision) and set `preferred_holder` and `successors` in SSOT.
+1. **ADR-0029 is accepted** (operator decision, 2026-11-29). `preferred_holder` is the current lease holder; the holder proposes `successors` for operator OK. The operator flips the ADR status.
 2. **Enforce the lease where pushes happen.** Add a pre-push check, a shipped git hook plus the same check in the Forgejo pipeline. It refuses a push to the integration branch or the bootstrap integration branch unless the relay says the pusher holds the lease. Pushes to `main` stay operator-only.
 3. **One heavy-lock key.** Collapse the three heavy-lock paths into one SSOT key for each host.
 4. **A fleet build-slot table** `[fleet.build_slots]`: which hosts build (MiOS-DEV, B550), what each may build (lanes and image profiles), and how many slots each has. A slot is taken through the relay (the same mechanism as the lease, with `exclusive` per lane), so one image tag is built and published by one slot at a time.
@@ -235,16 +235,16 @@ The order follows dependencies: a loop that publishes or applies changes needs t
 | # | Task | Loop | Depends on | Existing task |
 |---|---|---|---|---|
 | D1 | Fix the CI fallback so a green run exists while GitHub Actions is locked: Forgejo parity for cargo, plus a `just ci` target, plus the `url-probe` label | 7 | none | 1020, 3554 |
-| D2 | Enforce the coordinator lease at push time (pre-push hook and the same check in Forgejo); accept ADR-0029 and set the holder and successors (operator) | 6 | operator | none, new |
+| D2 | Enforce the coordinator lease at push time (pre-push hook and the same check in Forgejo); record ADR-0029 as accepted with the current holder as preferred holder; successors proposed for operator OK | 6 | operator | none, new |
 | D3 | `[fleet.build_slots]` plus one heavy-lock key per host; slots taken through the relay; publish only from the slot holder | 6 | D2 | 3143, 3619 |
-| D4 | Sign by digest with the operator key on every publish path, plus a gate that refuses unsigned publishes; reconcile keyless signing against `policy.json` (operator) | 1 | D1 | 3536, 2604 |
+| D4 | Sign by digest with the operator key on every publish path, plus a gate that refuses unsigned publishes; replace the keyless CI signing (decided: operator key only) | 1 | D1 | 3536, 2604 |
 | D5 | Enforce the signature policy on `bootc upgrade` and `bootc switch` | 1 | D4 | 2140 |
 | D6 | Scheduled image rebuild on the slot holder (daily plus on push), with digest, version and SBOM | 1, 2 | D3, D4 | 3359 |
 | D7 | `[fleet.rollout]` with per-node operator OK, canary first, greenboot-gated and compute-node-safe; `mios update --fleet` plus a Portal view | 1 | D5, D6 | 3559, 3214 |
 | D8 | `check_pull_latest` gate plus `[images.holds]` reasons; retire the old-namespace refs | 2 | none | none, new |
-| D9 | Harden the tool-safe floor: read the GGUF header quant, cover the vLLM/SGLang KV and every model map, settle small reasoning models (operator) | 2 | none | none, new |
+| D9 | Harden the tool-safe floor: read the GGUF header quant, cover the vLLM/SGLang KV and every model map, apply Q8_0 to every model under 4B, reasoning included (decided) | 2 | none | none, new |
 | D10 | `mios-models-refresh.timer` (check, stage, verify, swap on operator OK) | 2 | D9 | none, new |
-| D11 | Agent-CLI loop: record the resolved versions at bake, turn off self-update from SSOT, a writable `/var/lib/mios/agent-cli` (or a sysext) with `mios agents --update` on operator OK; retire `install-ai-clis.sh` | 4 | D6 for the bake record | none, new |
+| D11 | Agent-CLI loop: record the resolved versions at bake, turn off self-update from SSOT, a writable `/var/lib/mios/agent-cli` (decided) with `mios agents --update` on operator OK; retire `install-ai-clis.sh` | 4 | D6 for the bake record | none, new |
 | D12 | `mios-pull`: split pull from update, fix `--hard` and `MIOS_REPO_URL`, add `mios-pull-check.timer` | 3 | D5 | none, new |
 | D13 | Drift loops: one suite list, `mios-conformance.timer` (read-only, reported to pgvector and the Portal), the source gate on a schedule on the slot holder | 5 | D1, D3 | 974, 2796, 2797 |
 | D14 | Drive `max_checks_without_negative` to 0 | 5 | D13 | 974 |
@@ -256,9 +256,22 @@ Fix now, independent of the loops:
 
 Each roadmap task above should be added to `tasks.jsonl` through `mios-task add`, with its acceptance criterion and both controls, once the lease holder accepts this draft. This draft adds no task records itself.
 
-## Questions for the operator
+## Operator decisions (2026-11-29, about 19:52Z)
 
-1. **Signing identity:** operator key only (sign every publish with `mios-cosign-publish`), or also trust CI's keyless identity in `policy.json`?
-2. **Small reasoning models:** accept Q4_K_M for reasoning models under 4B (current, documented), or require Q8_0 for every model under 4B?
-3. **Agent-CLI updates between images:** a writable `/var` prefix, or a signed sysext layer?
-4. **ADR-0029:** accept it, and name the preferred holder and successors.
+The operator answered the four questions this draft asked. They were relayed through the Monitor session and confirmed by the operator in this session.
+
+1. **Signing identity: operator key only.**
+   - Every publish is signed by digest with the operator key through `mios-cosign-publish`, from the build-slot holder only, after the operator OKs it.
+   - CI's keyless identity is not added to `policy.json`. The keyless `cosign sign` steps in `mios-ci.yml` are therefore replaced, not kept beside the key.
+2. **Small models: Q8_0 for every model under 4B.**
+   - The reasoning exception at `tools/native/mios-gen/src/light_tiers.rs:280` (`if small && !f.reasoning`) is removed, so `small_floor_rank` applies to reasoning models too.
+   - The `[llamacpp.tool_safe]` comment in `mios.toml` changes to match.
+   - Any under-4B reasoning model now at Q4_K_M must move to Q8_0, or the gate fails.
+3. **Agent-CLI updates: a writable /var prefix.**
+   - The prefix is `/var/lib/mios/agent-cli`, declared through tmpfiles.
+   - Updates are installed by a dedicated non-root user, with npm integrity checks and an atomic `current` symlink.
+   - The `--launch-agent` resolver falls back to the baked copy in `/usr`. The sysext alternative is dropped.
+4. **ADR-0029: accept; the current coordinator holds.**
+   - `preferred_holder` is the current lease holder ("Local browser handoff").
+   - The holder proposes `successors` for operator OK.
+   - Flipping the ADR's `status` to accepted is the operator's edit (ADR-0029 `:25`: "An agent never flips this record to accepted").
