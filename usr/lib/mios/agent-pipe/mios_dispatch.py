@@ -279,6 +279,11 @@ async def dispatch_mios_verb(
             return {"success": False, "output": f"(error: no recorded tool response found in replay log for {tool_resolved})"}
 
     res = await _dispatch_mios_verb_live(tool, args, session_id=session_id)
+    try:
+        from mios_pipe.routing import toolcatalogue as _toolcat
+        res = _toolcat.annotate_unavailable(res)   # name the cause: locked session, executor down
+    except Exception:  # noqa: BLE001
+        pass
 
     if not in_exec and _record_active is not None and _record_active.get():
         try:
@@ -307,6 +312,34 @@ async def dispatch_mios_verb(
             log.warning("Failed to record tool call (direct dispatch) in session: %s", e)
 
     return res
+
+async def _computer_use_approval_reason(tool: str, args, session_id) -> "Optional[str]":
+    """[computer_use].require_approval: injected desktop input waits for the
+    operator's OK, from every entry point. The in-chat "yes" (ask-to-run sets
+    _hitl_approved_var) or an out-of-band /v1/hitl/approve releases it."""
+    try:
+        from mios_pipe.routing import toolcatalogue as _toolcat
+        if not _toolcat.approval_required(tool, args if isinstance(args, dict) else {}):
+            return None
+        _ah = _pending_hash(tool, args or {})
+        try:
+            if _hitl_approved_var is not None and _hitl_approved_var.get() == _ah:
+                return None
+        except Exception:  # noqa: BLE001
+            pass
+        _scope = (_conv_key_var.get() if _conv_key_var is not None else None) or session_id
+        try:
+            from mios_pipe.access.hitlflow import _hitl_is_approved
+            if await _hitl_is_approved(_scope, _ah):
+                return None
+        except Exception:  # noqa: BLE001 -- no approval store -> stays gated
+            pass
+        _mn = str(((_VERB_CATALOG or {}).get(tool) or {}).get("model_name") or "")
+        return _toolcat.approval_reason(tool, _mn)
+    except Exception:  # noqa: BLE001 -- the gate's own bug never blocks work (house rule)
+        log.warning("computer-use approval gate errored for %s", tool, exc_info=True)
+        return None
+
 
 async def _dispatch_mios_verb_live(
     tool: str, args: dict, *,
@@ -376,6 +409,8 @@ async def _dispatch_mios_verb_live(
     _hitl_reason = _hitl_block_reason(tool, args)
     if _hitl_reason is None and _HITL_ARBITER_URL:
         _hitl_reason = await _hitl_arbiter_verdict(tool, args)  # #62 out-of-process arbiter
+    if _hitl_reason is None:
+        _hitl_reason = await _computer_use_approval_reason(tool, args, session_id)
     if _hitl_reason is not None:
         try:
             _ah = _pending_hash(tool, args or {})   # NULL-free (pg TEXT-safe)

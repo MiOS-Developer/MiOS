@@ -18,6 +18,8 @@ from mios_pipe.memory.worker_tools import (
     _ensure_verb_lexicon,
 )
 
+from mios_pipe.routing import toolcatalogue as _toolcat
+
 log = logging.getLogger("mios-agent-pipe")
 
 _WORKER_TOOLS_CACHE: Optional[list] = None
@@ -133,10 +135,13 @@ def _worker_tools_surface() -> list:
         try:
             out = []
             if _verb_to_openai_tool and _VERB_CATALOG:
+                # Hidden verbs stay off the generic surface unless the SSOT tool
+                # catalogue names them: the catalogue is exposed on every surface.
+                _catalogue = set(_toolcat.catalogue_verbs(verb_catalog=_VERB_CATALOG))
                 out = [
                     _verb_to_openai_tool(n, c)
                     for n, c in _VERB_CATALOG.items()
-                    if not c.get("hidden")
+                    if (not c.get("hidden") or n in _catalogue)
                     and (WORKER_TOOLS_SCOPE != "read"
                          or str(c.get("permission", "")).lower() == "read")
                 ]

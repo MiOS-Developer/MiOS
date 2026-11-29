@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
+from mios_pipe.routing import toolcatalogue as _toolcat
 
 import asyncio
 import collections
@@ -1287,7 +1288,10 @@ async def chat_completions_logic(request: Request) -> Any:
         last_user_text = _clean_user
     model = body.get("model") or BACKEND_MODEL
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-    _conv_key_var.set(_scratchpad_key(body, chat_id))
+    # Clients without metadata.chat_id (Hermes TUI, Open WebUI direct) still get a
+    # stable per-conversation key, so an ask-to-run approval survives to the "yes".
+    _conv_key_var.set(_scratchpad_key(
+        body, _toolcat.conversation_key(body, request.headers) or chat_id))
     await _scratchpad_rehydrate(_conv_key_var.get())
 
     _record_active.set(False)
@@ -1725,6 +1729,9 @@ async def chat_completions_logic(request: Request) -> Any:
                             refine_task.cancel()
                         await asyncio.gather(refine_task, return_exceptions=True)
 
+            if not _incoming_turn:
+                refined = _toolcat.ensure_action_route(
+                    refined, last_user_text, messages, _VERB_CATALOG)
             _pure_loc, _mixed_loc = (False, False)
             if not _incoming_turn and not _force_council and not _force_delegate and not replay_mode and not _launch_followup:
                 _s_cenv = _client_env_var.get() if _client_env_var is not None else {}
@@ -1887,6 +1894,8 @@ async def chat_completions_logic(request: Request) -> Any:
         refined = (_cpu_fast_refine(last_user_text, messages)
                    if await _is_cpu_refine_lane()
                    else await refine_intent(last_user_text, messages))
+        # A desktop/app/file/terminal request never lands on a tool-less chat path.
+        refined = _toolcat.ensure_action_route(refined, last_user_text, messages, _VERB_CATALOG)
     _pure_loc, _mixed_loc = (False, False)
     if not _incoming_turn and not _force_council and not _force_delegate and not replay_mode and not _launch_followup:
         _ns_cenv = _client_env_var.get() if _client_env_var is not None else {}
