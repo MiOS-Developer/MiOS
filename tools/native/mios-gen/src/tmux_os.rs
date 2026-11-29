@@ -1231,7 +1231,13 @@ mod tests {
             !compact.iter().any(|a| a == "btop"),
             "a tall viewport still uses compact sections"
         );
-        let paged = menu_argv(&d, false, 16, None, all).unwrap().unwrap();
+        // The smallest client that still gets the section index, and one row fewer gets nothing.
+        // Derived from the shipped catalogue: a new [terminal.tui_launcher] section moves this
+        // boundary by a row instead of silently turning a fixed height into "nothing".
+        let fits = |rows: u32| menu_argv(&d, false, rows, None, all).unwrap().is_some();
+        let small = (6..240).find(|&rows| fits(rows)).unwrap();
+        assert!(!fits(small - 1));
+        let paged = menu_argv(&d, false, small, None, all).unwrap().unwrap();
         assert!(
             !paged.iter().any(|a| a == "btop") && paged.iter().any(|a| a.starts_with("System (")),
             "{paged:?}"
@@ -1239,7 +1245,7 @@ mod tests {
         assert!(paged
             .iter()
             .any(|a| a.contains("--menu apps --section system")));
-        let page = menu_argv(&d, false, 16, Some("system"), all)
+        let page = menu_argv(&d, false, small, Some("system"), all)
             .unwrap()
             .unwrap();
         assert!(page.iter().any(|a| a == "btop") && page.iter().any(|a| a == "< Back"));
