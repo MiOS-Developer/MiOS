@@ -1,0 +1,243 @@
+# AI-hint: Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [portal.home], /tests/fixtures/portal-home/desktops.json
+# AI-functions: TestPortalHome
+
+import asyncio
+import json
+import os
+import pwd
+import sys
+import tempfile
+import unittest
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_LIB = os.path.normpath(os.path.join(_HERE, ".."))
+_TREE = os.path.normpath(os.path.join(_HERE, "..", "..", "..", ".."))
+for _p in (_HERE, _LIB):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import mios_toml  # noqa: E402
+from mios_pipe.routing import portal_home  # noqa: E402
+
+_ME = pwd.getpwuid(os.getuid()).pw_name
+
+
+def _vendor():
+    return mios_toml.vendor_tree(_TREE)
+
+
+class _Url:
+    def __init__(self, path):
+        self.path = path
+
+
+class _Req:
+    """A Request stand-in: no cookie, no bearer -- an anonymous tailnet client."""
+    def __init__(self, path="/", headers=None):
+        self.cookies = {}
+        self.headers = headers or {}
+        self.url = _Url(path)
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+class TestPortalHome(unittest.TestCase):
+    def test_vendor_portal_home_validates(self):
+        home = portal_home.home_config(_vendor())
+        self.assertIsNotNone(home)
+        self.assertEqual([n["id"] for n in home["nav"]], ["overview", "apps", "terminals", "desktops", "hosts", "chat", "settings"])
+        self.assertLess(home["cache_s"], home["refresh_s"])
+        self.assertIn("portal", home["hide_apps"])
+        self.assertEqual(home["app_paths"]["guacamole_web"], "/guacamole/")
+
+    def test_a_missing_or_mistyped_key_falls_back_to_the_classic_dashboard(self):
+        for key, value in (("enabled", False), ("refresh_s", "15"), ("probe_timeout_s", 0), ("nav", []), ("hosts_show_offline", 1)):
+            merged = _vendor()
+            merged["portal"]["home"][key] = value
+            self.assertIsNone(portal_home.home_config(merged), key)
+        merged = _vendor()
+        del merged["portal"]["home"]["lanes"]
+        self.assertIsNone(portal_home.home_config(merged))
+
+    def test_the_browser_never_sees_a_credential_probe_list_or_identity_file(self):
+        merged = _vendor()
+        merged.setdefault("terminal", {}).setdefault("sessions", {})["peers"] = [
+            {"node": "x570", "label": "X570", "backend": "windows-interop", "identity_file": "/home/mios/.ssh/id_mesh",
+             "known_hosts_file": "/etc/ssh/known", "address": "100.64.0.102"}]
+        merged["identity"]["default_password"] = "fixture-secret-never-sent"
+        ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
+        blob = json.dumps(ssot)
+        for needle in ("fixture-secret-never-sent", "auth_probe_paths", "credential", "identity_file", "known_hosts", "id_mesh"):
+            self.assertNotIn(needle, blob, needle)
+        self.assertEqual(ssot["peers"], [{"node": "x570", "label": "X570", "backend": "windows-interop", "address": "100.64.0.102"}])
+        vendor_route = merged["tailscale"]["serve"]["routes"]["portal"]
+        self.assertEqual(ssot["serve"]["routes"]["portal"],
+                         {"enabled": vendor_route["enabled"], "proto": "https", "path": "/", "front_door": True,
+                          "upstream": "agent_pipe", "require_auth": True})
+        self.assertEqual(ssot["ports"]["tailnet_https"], 443)
+        self.assertIn("members", ssot["port_categories"]["webui"])
+        self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
+
+    def test_shell_page_carries_the_phone_viewport_theme_and_safe_boot_data(self):
+        home = portal_home.home_config(_vendor())
+        boot = portal_home.boot_payload(home, "mios", "mios-1")
+        boot["title"] = "MiOS</script><script>alert(1)</script>"
+        page = portal_home.shell_html("<style>:root{--bg:#282262}</style>", "#282262", boot)
+        self.assertIn('name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"', page)
+        self.assertIn("<style>:root{--bg:#282262}</style>", page)
+        self.assertIn('<meta name="theme-color" content="#282262">', page)
+        self.assertIn('<script src="/portal/home.js" defer></script>', page)
+        self.assertEqual(page.count("</script>"), 2, "boot data can never close its script element")
+        data = page.split('id="mh-boot">', 1)[1].split("</script>", 1)[0]
+        self.assertEqual(json.loads(data)["nav"][0], {"id": "overview", "label": "Overview"})
+        self.assertNotIn('theme-color', portal_home.shell_html("", "red;x", boot), "only a hex [colors].bg reaches the meta")
+
+    def test_tailnet_units_and_session_snapshot_parsing(self):
+        tn = portal_home.parse_tailnet(json.dumps({
+            "MagicDNSSuffix": "tail1234.ts.net",
+            "Self": {"HostName": "mios-1", "DNSName": "mios-1.tail1234.ts.net.", "OS": "linux", "Tags": ["tag:mios-blade"],
+                     "Online": True, "TailscaleIPs": ["fd7a::1", "100.64.0.1"]},
+            "Peer": {"k1": {"HostName": "b550", "DNSName": "b550.tail1234.ts.net.", "OS": "linux", "Tags": None, "Online": False,
+                            "TailscaleIPs": ["100.64.0.3"]},
+                     "k2": {"HostName": "bad name;rm", "OS": "linux"}}}))
+        self.assertEqual(tn["self"], {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net", "os": "linux",
+                                      "tags": ["tag:mios-blade"], "online": True, "address": "100.64.0.1"})
+        self.assertEqual([p["name"] for p in tn["peers"]], ["b550"])
+        self.assertIsNone(portal_home.parse_tailnet("not json"))
+        units = portal_home.parse_units("Id=a.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n\n"
+                                        "Id=b.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n")
+        self.assertEqual(units["a.service"]["active"], "active")
+        self.assertEqual(units["b.service"]["load"], "not-found")
+        raw = json.dumps({"nodes": [{"name": "mios-1", "address": "", "local": True, "online": True, "error": None,
+                                     "sessions": [{"name": "tmux-os", "windows": 3, "attached": True, "socket": "/tmp/tmux-1000/mios"}]}],
+                          "global": {"systems": [{"selector": "seat0", "label": "MiOS desktop", "ready": True, "remote": False,
+                                                  "operator": True, "error": ""}]}, "nested": [], "uid": 1000}).encode()
+        snap = portal_home.parse_sessions(raw, 12, 120)
+        self.assertEqual(snap["state"], "ok")
+        self.assertEqual(snap["nodes"][0]["sessions"], [{"name": "tmux-os", "windows": 3, "attached": True}], "socket paths stay server-side")
+        self.assertEqual(portal_home.parse_sessions(raw, 500, 120)["state"], "stale")
+        self.assertEqual(portal_home.parse_sessions(b"{", 1, 120)["state"], "corrupt")
+
+    def test_the_session_snapshot_is_bound_to_the_operator_uid(self):
+        with tempfile.TemporaryDirectory() as d:
+            merged = {"portal": {"status": {"snapshot_dir": d, "stale_after_s": 120}}, "identity": {"username": _ME}}
+            self.assertEqual(portal_home.read_sessions(merged, 0)["state"], "absent")
+            path = os.path.join(d, f"sessions-{os.getuid()}.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"nodes": []}, fh)
+            os.chmod(path, 0o644)
+            import time
+            self.assertEqual(portal_home.read_sessions(merged, time.time())["state"], "ok")
+            os.chmod(path, 0o664)
+            self.assertEqual(portal_home.read_sessions(merged, time.time())["state"], "refused", "a group-writable snapshot is refused")
+
+    def test_app_probe_targets_follow_routes_urls_and_hide_apps(self):
+        merged = _vendor()
+        ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
+        targets = portal_home.app_probe_targets(ssot, ssot["urls"])
+        self.assertEqual(targets["guacamole_web"][2], "/guacamole/")
+        self.assertEqual(targets["cockpit"][0], "https")
+        for hidden in ("agent_pipe", "llm_light", "chrome_cdp"):
+            self.assertNotIn(hidden, targets)
+
+    def test_catalogue_roles_match_tag_backend_os_virtualization_else_the_default(self):
+        cat = {"roles": [{"id": "blade", "tailscale_tag": "tag:mios-blade", "virtualization": ["none"]},
+                         {"id": "dev", "tailscale_tag": "tag:mios-dev", "virtualization": ["wsl"]},
+                         {"id": "node", "default": True},
+                         {"id": "windows", "peer_backends": ["windows-interop"], "tailscale_os": ["windows"]}]}
+        self.assertEqual(portal_home.catalogue_roles(cat, {"tags": ["tag:mios-blade"], "os": "linux"}, ""), ["blade"])
+        self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "windows"}, ""), ["windows"])
+        self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux", "self": True}, "wsl"), ["dev"])
+        self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux"}, "wsl"), ["node"], "virtualization is this node's only")
+
+    def test_desktop_targets_for_a_windows_host_with_stubbed_tools(self):
+        with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
+            fix = json.load(fh)
+        catalogue = {"title": "Remote sessions", "roles": [{"id": "windows", "tailscale_os": ["windows"]}, {"id": "node", "default": True}],
+                     "transports": fix["catalogue"]["transports"], "entries": fix["catalogue"]["entries"]}
+        by = {(t["entry"], t["transport"]): t for t in fix["windows"]["targets"]}
+        probe = fix["probe"]["windows"]
+        calls = []
+
+        async def run(argv, timeout):
+            calls.append(argv)
+            if argv[1:3] == ["remote-session", "catalogue"]:
+                return 0, json.dumps(catalogue).encode()
+            if argv[1:3] == ["remote-session", "resolve"]:
+                key = (argv[argv.index("--entry") + 1], argv[argv.index("--transport") + 1])
+                return (0, json.dumps(by[key]).encode()) if key in by else (1, b"")
+            if argv[0] == "systemd-detect-virt":
+                return 0, b"none\n"
+            if argv[1] == "windows-sessions":
+                if "--rdp-file" in argv:
+                    return 0, b"full address:s:x570:3389\n"
+                return 0, json.dumps({k: v for k, v in probe.items()}).encode()
+            return -1, b""
+
+        facts = {"request": {"host": "mios-1.tail1234.ts.net"}, "ssot": {"peers": []},
+                 "probes": {"host": {"host": "mios-1"}, "tailnet": {"suffix": "tail1234.ts.net",
+                            "self": {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net", "os": "linux", "tags": [], "address": ""},
+                            "peers": [{"name": "x570", "dns_name": "x570.tail1234.ts.net", "os": "windows", "tags": [], "online": True,
+                                       "address": "100.64.0.102"}]}}}
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}}}
+        out = _run(portal_home.desktop_facts(facts, "X570", merged, 3.0, run=run))
+        self.assertEqual(out["object"], portal_home.DESKTOPS_OBJECT)
+        self.assertEqual(sorted((t["entry"], t["transport"]) for t in out["targets"]), sorted(by))
+        resolve = [c for c in calls if c[1:3] == ["remote-session", "resolve"]]
+        self.assertTrue(all(c[c.index("--role") + 1] == "windows" for c in resolve), "the host's roles are named to the resolver")
+        self.assertEqual(out["windows"]["console_user"], "user")
+        self.assertTrue(all(o.get("rdp_file") for o in out["windows"]["options"] if o["transport"] == "rdp"))
+        self.assertIsNone(_run(portal_home.desktop_facts(facts, "nope", merged, 3.0, run=run)))
+
+    def test_collect_facts_caches_probes_and_stamps_the_request(self):
+        portal_home._CACHE.clear()
+        seen = []
+
+        async def probes(merged, ssot, timeout):
+            seen.append(timeout)
+            return {"host": {}, "tailnet": None, "units": {}, "lanes": {}, "apps": {}, "sessions": portal_home._no_sessions("absent", "")}
+
+        merged = _vendor()
+        a = _run(portal_home.collect_facts("mios-1.tail1234.ts.net", "https", "mios", [8200], merged=merged, probes=probes))
+        b = _run(portal_home.collect_facts("100.64.0.1", "http", "mios", [], merged=merged, probes=probes))
+        self.assertEqual(len(seen), 1, "the second request within cache_s reuses the probes")
+        self.assertEqual(a["object"], portal_home.FACTS_OBJECT)
+        self.assertEqual(b["request"], {"host": "100.64.0.1", "scheme": "http"})
+        portal_home._CACHE.clear()
+
+    def test_every_new_route_asks_an_anonymous_client_to_log_in(self):
+        import mios_portal
+        mios_portal.PORTAL_REQUIRE_LOGIN = True
+        self.assertEqual(_run(portal_home.portal_home_facts(_Req("/portal/home.json"))).status_code, 401)
+        self.assertEqual(_run(portal_home.portal_home_js(_Req("/portal/home.js"))).status_code, 401)
+        self.assertEqual(_run(portal_home.portal_home_desktops(_Req("/portal/home/desktops"), host="x570")).status_code, 401)
+        classic = _run(portal_home.portal_classic(_Req("/portal/classic")))
+        self.assertEqual((classic.status_code, classic.headers.get("location")), (303, "/login"))
+        for page in (mios_portal.portal_page, mios_portal.portal_configure_page):
+            root = _run(page(_Req("/")))
+            self.assertEqual((root.status_code, root.headers.get("location")), (303, "/login"))
+
+    def test_root_serves_the_home_shell_and_classic_stays_reachable(self):
+        import mios_portal
+        saved, merged = mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged
+        try:
+            mios_portal.PORTAL_REQUIRE_LOGIN = False
+            portal_home._merged = _vendor  # this tree's SSOT, not the host's
+            home = bytes(_run(mios_portal.portal_page(_Req("/"))).body).decode("utf-8")
+            classic = bytes(_run(portal_home.portal_classic(_Req("/portal/classic"))).body).decode("utf-8")
+            portal_home._merged = lambda: {**_vendor(), "portal": {}}
+            off = bytes(_run(mios_portal.portal_page(_Req("/"))).body).decode("utf-8")
+        finally:
+            mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged = saved, merged
+        self.assertIn('id="statussec"', off, "[portal.home] off: / is the classic dashboard")
+        if os.path.isfile(portal_home.BUNDLE):
+            self.assertIn('id="mh-boot"', home)
+            self.assertIn('<script src="/portal/home.js" defer></script>', home)
+        self.assertIn('id="statussec"', classic, "the classic dashboard keeps its status mount")
+
+
+if __name__ == "__main__":
+    unittest.main()
