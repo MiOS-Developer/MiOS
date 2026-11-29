@@ -67,6 +67,20 @@ the usage limit.
 4. In the Codespace, export any unpublished changes to a branch first, then
    rebuild the container.
 
+## Operator decisions (2026-11-29, native question UI)
+
+- Publication: "Build on MiOS-DEV". The fleet coordinator's combined-merge plan
+  builds the image from main on MiOS-DEV and pushes it to ghcr, with the
+  operator's OK.
+- Visibility: "Public package" for `ghcr.io/mios-developer/mios`.
+
+Consequence: main's `[image].ref = "ghcr.io/mios-developer/mios:latest"` is the
+correct target once that image is published. This branch's revert to
+`ghcr.io/mios-dev/mios` is superseded and must not be merged. Keep only the
+`[image].released` guard, with `released = ["ghcr.io/mios-developer/mios"]`,
+added after an anonymous pull of the published tag succeeds and it contains
+both helpers.
+
 ## Resume
 
     git fetch origin claude/code-session-lryqdr
