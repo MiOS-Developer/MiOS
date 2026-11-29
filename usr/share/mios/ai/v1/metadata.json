@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
-  "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_files_scanned": 4531,
+  "total_metadata_entries": 3638,
+  "total_hints": 3632,
+  "total_functions_indexed": 2606,
+  "total_related_links": 7608,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6542,6 +6542,25 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/mios-rdp/camlab.sh",
+      "hint": "Private camera lab for tests/fixtures/mios-rdp/camera.py inside ONE nested MiOS session runtime R: its own D-Bus bus, PipeWire, WirePlumber with every hardware monitor disabled (no ALSA, V4L2, libcamera or Bluetooth device is opened) and xdg-desktop-portal (Camera portal for picker probes and OBS). The lab's own permission store holds the \"allow camera\" answer for host apps (the lab has no Access-dialog backend). Nothing uses the operator's runtime dir, bus or PipeWire graph.",
+      "related": [
+        "tests/fixtures/mios-rdp/camera.py",
+        "tests/fixtures/mios-rdp/obs.py",
+        "usr/share/doc/mios/remote-camera.md",
+        "tests/test-document-portal-isolation.py"
+      ],
+      "functions": [
+        "main",
+        "lab_env",
+        "up",
+        "down"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/fixtures/mios-rdp/microphone.py",
       "hint": "Opt-in real FreeRDP MS-RDPEAI microphone forwarding to a native PipeWire source; synthetic tone positive, disabled permission negative and attached-server shutdown cleanup.",
       "related": [
@@ -9808,7 +9827,7 @@
     },
     {
       "path": "tests/test-mios-rdp-native.py",
-      "hint": "Tests for the native RDP server path (rdp-native-design.md 13): the display service of usr/libexec/mios/mios-rdp-rfb-bridge (--display-service JSON-lines protocol against a stateful fake Hyprland: attach creates the headless output with the [desktop.scaling] scale, layout follows DISP resizes/rotations, device_rule maps uinput devices to the remote output only, pace/refresh never touch HDMI-A-1, detach hands the cursor back and lingers/removes the output; negatives: bad device names, layout before attach, mirror refuses resizes), mios-rdp's backend selection (enabled xrdp|native truth table: [remote.rdp].server, missing native binary, crash-loop fallback marker, runtime override; legacy `enabled` unchanged) and native.json (priv TLS/auth, [::]:[ports].rdp, stats path, sub-tables), the SSOT == code defaults rule for [remote.rdp.native|redirect|naming] (mios-rdp-server --print-defaults), and opt-in live end-to-end checks with a private server on 127.0.0.1:18301 + FreeRDP in Xvfb + HEADLESS-MIOS-SCALETEST (MIOS_RDP_NATIVE_LIVE=1; harness in tests/fixtures/mios-rdp/): G1 AVC420 negotiated and acked / no-EGFX client gets bitmaps and no H.264, G6 colour bars dE2000, A1/A3/A4/A6 auth and TLS, D1 resize. MIOS_RDP_BRIDGE / MIOS_RDP / MIOS_RDP_SERVER_BIN point the suite at other copies.",
+      "hint": "Tests for the native RDP server path (rdp-native-design.md 13): the display service of usr/libexec/mios/mios-rdp-rfb-bridge (--display-service JSON-lines protocol against a stateful fake Hyprland: attach creates the headless output with the [desktop.scaling] scale, layout follows DISP resizes/rotations, device_rule maps uinput devices to the remote output only, pace/refresh never touch HDMI-A-1, detach hands the cursor back and lingers/removes the output; negatives: bad device names, layout before attach, mirror refuses resizes), mios-rdp's backend selection (enabled xrdp|native truth table: [remote.rdp].server, missing native binary, crash-loop fallback marker, runtime override; legacy `enabled` unchanged) and native.json (priv TLS/auth, [::]:[ports].rdp, stats path, sub-tables), the SSOT == code defaults rule for [remote.rdp.native|redirect|naming] (mios-rdp-server --print-defaults), and opt-in live end-to-end checks with a private server on 127.0.0.1:18301 + FreeRDP in Xvfb + HEADLESS-MIOS-SCALETEST (MIOS_RDP_NATIVE_LIVE=1; harness in tests/fixtures/mios-rdp/; the camera lab helper camlab.sh refuses every runtime but a live nested one, with a planted-guard negative control): G1 AVC420 negotiated and acked / no-EGFX client gets bitmaps and no H.264, G6 colour bars dE2000, A1/A3/A4/A6 auth and TLS, D1 resize. MIOS_RDP_BRIDGE / MIOS_RDP / MIOS_RDP_SERVER_BIN point the suite at other copies.",
       "related": [
         "usr/libexec/mios/mios-rdp",
         "usr/libexec/mios/mios-rdp-rfb-bridge",
@@ -40885,7 +40904,8 @@
         "usr/share/mios/mios.toml",
         "usr/bin/mios-camera-v4l2",
         "tests/fixtures/mios-rdp/camera.py",
-        "tests/fixtures/mios-rdp/obs.py"
+        "tests/fixtures/mios-rdp/obs.py",
+        "tests/fixtures/mios-rdp/camlab.sh"
       ],
       "functions": [],
       "doc": null,

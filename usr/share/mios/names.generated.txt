@@ -13828,6 +13828,7 @@ ci.exempt.tests/test-reflection.py  MIOS_CI_EXEMPT_TESTS_TEST_REFLECTION_PY
 ci.fixture_helpers.tests/fixtures/mios-rdp/cap-meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_CAP_METER_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/e2e.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_E2E_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_METER_SH
+ci.fixture_helpers.tests/fixtures/mios-rdp/camlab.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_CAMLAB_SH
 ci.fixture_helpers.tests/fixtures/tmux/client-focus.py  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_TMUX_CLIENT_FOCUS_PY
 ci.fixture_helpers.tests/fixtures/owui/preload-context-contract.py  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_OWUI_PRELOAD_CONTEXT_CONTRACT_PY
 ci.tool_skips.tests/test-composefs-seal.sh  MIOS_CI_TOOL_SKIPS_TESTS_TEST_COMPOSEFS_SEAL_SH
