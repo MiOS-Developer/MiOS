@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4470,
-  "total_metadata_entries": 3583,
-  "total_hints": 3577,
+  "total_files_scanned": 4472,
+  "total_metadata_entries": 3585,
+  "total_hints": 3579,
   "total_functions_indexed": 2364,
-  "total_related_links": 7334,
+  "total_related_links": 7337,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6836,6 +6836,15 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/WindowsRemoteAccess.Tests.ps1",
+      "hint": "Pester tests for Get-MiOS.ps1's Windows remote access step ([windows.remote], [remote.sunshine]): RDP admits only existing LOCAL MiOS accounts (missing or Microsoft-linked ones are reported, never created or changed, no password is ever set), built-in accounts are refused, NLA is kept on, Sunshine installs at the system-SSOT pin and is opened from the tailnet alone on the tailnet adapter (its pairing web UI never), and the operator layer cannot move a pin or a port. Every Windows cmdlet is a recording stub.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/challenger_m2_adversarial.ps1",
       "hint": "Milestone 2 Challenger 2 Empirical Adversarial Stress Test Suite",
       "related": [],
@@ -9687,6 +9696,19 @@
         "src/mios-rdp-server/",
         "usr/share/mios/mios.toml [remote.rdp]",
         "tests/fixtures/mios-rdp/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-rdp-windows.py",
+      "hint": "Tests for the Windows-host path of usr/libexec/mios/mios-rdp: `windows-sessions` orders the choices for a Windows host (stream the live console first, RDP as the console user to reconnect, any other local MiOS account only explicitly and with [windows.remote].other_user_warning), always in local .\\name form, never a Microsoft account; and the .rdp file it writes. Fake query output and mios-toml-get only.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
+        "tests/test-mios-rdp-gnome.py"
       ],
       "functions": [],
       "doc": null,

@@ -6570,6 +6570,130 @@ End If
     }
 }
 
+function Get-MiosWindowsRemotePlan {
+    # Read-only, no elevation needed: what Set-MiosWindowsRemoteAccess makes true ([windows.remote], [remote.sunshine]).
+    # RDP signs in as the local MiOS accounts; one that is missing or Microsoft-linked is reported, never created or
+    # changed. Sunshine streams the live console; its rules admit the tailnet alone, on the tailnet adapter.
+    $plan = [pscustomobject]@{
+        RdpUsersSid = ''; RdpTcpKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+        Accounts = @(); AddToGroup = @(); Missing = @(); MicrosoftLinked = @(); SetNla = $false
+        Sunshine = $null; RulePrefix = ''; Rules = @(); Refused = @()
+    }
+    $plan.RdpUsersSid = [string](Get-MiosTomlValue -Section 'windows.remote' -Key 'rdp_users_sid' -Default 'S-1-5-32-555' -VendorOnly)
+    $members = @()
+    try { $members = @(Get-LocalGroupMember -SID $plan.RdpUsersSid -ErrorAction Stop | ForEach-Object { [string]$_.SID }) }
+    catch { $plan.Refused += "Remote Desktop Users ($($plan.RdpUsersSid)) could not be read: $($_.Exception.Message)" }
+    # Get-MiosTomlStringArray returns the array as ONE object: take it through a variable, never through @(...).
+    $accountKeys = Get-MiosTomlStringArray -Section 'windows.remote' -Key 'accounts' -VendorOnly
+    foreach ($key in $accountKeys) {
+        if (-not $key) { continue }
+        $name = ([string](Get-MiosTomlValue -Section 'identity' -Key $key -Default '')).Trim()
+        if ($name -notmatch '^[A-Za-z0-9._-]{1,20}$') { $plan.Refused += "[identity].$key is not a local account name"; continue }
+        if (@($plan.Accounts + $plan.Missing | Where-Object { $_ -ieq $name }).Count) { continue }
+        $user = $null
+        try { $user = Get-LocalUser -Name $name -ErrorAction Stop } catch { $user = $null }
+        if (-not $user) { $plan.Missing += $name; continue }
+        $sid = [string]$user.SID
+        if ($sid -match '-(500|501|503|504)$') { $plan.Refused += "'$name' is a built-in Windows account; it is never admitted"; continue }
+        $plan.Accounts += $name
+        if ([string]$user.PrincipalSource -eq 'MicrosoftAccount') { $plan.MicrosoftLinked += $name }
+        if ($members -notcontains $sid) { $plan.AddToGroup += $name }
+    }
+    if ((Get-MiosTomlValue -Section 'windows.remote' -Key 'require_nla' -Default $true -VendorOnly) -eq $true) {
+        $nla = $null
+        try { $nla = (Get-ItemProperty -Path $plan.RdpTcpKey -Name UserAuthentication -ErrorAction Stop).UserAuthentication } catch { $nla = $null }
+        if ($nla -ne 1) { $plan.SetNla = $true }
+    }
+    # Sunshine: the pinned winget package, and one rule per port: [ports].sunshine plus [remote.sunshine] offsets. The
+    # pairing web UI (web_offset) is never opened. Scope: [firewall.windows] remote_addresses without LocalSubnet.
+    $plan.Sunshine = [pscustomobject]@{
+        Install  = ((Get-MiosTomlValue -Section 'remote.sunshine.windows' -Key 'install' -Default $false -VendorOnly) -eq $true)
+        WingetId = [string](Get-MiosTomlValue -Section 'remote.sunshine.windows' -Key 'winget_id' -Default '' -VendorOnly)
+        Version  = [string](Get-MiosTomlValue -Section 'remote.sunshine.windows' -Key 'version' -Default '' -VendorOnly)
+        Exe      = [string](Get-MiosTomlValue -Section 'remote.sunshine.windows' -Key 'exe' -Default '' -VendorOnly)
+    }
+    $plan.RulePrefix = [string](Get-MiosTomlValue -Section 'remote.sunshine.windows' -Key 'rule_prefix' -Default '' -VendorOnly)
+    $base = Get-MiosTomlValue -Section 'ports' -Key 'sunshine' -Default 0 -VendorOnly
+    $alias = ([string](Get-MiosTomlValue -Section 'firewall.windows' -Key 'tailnet_interface' -Default '' -VendorOnly)).Trim()
+    $remote = Get-MiosTomlStringArray -Section 'firewall.windows' -Key 'remote_addresses' -VendorOnly
+    $scope = @($remote | Where-Object { $_ -and $_ -ine 'LocalSubnet' })
+    $profileList = Get-MiosTomlStringArray -Section 'firewall.windows' -Key 'profiles' -VendorOnly
+    $profiles = @($profileList | Where-Object { $_ })
+    if (-not $plan.Sunshine.Install) { return $plan }
+    if ($plan.Sunshine.WingetId -notmatch '^[A-Za-z0-9.-]+$' -or $plan.Sunshine.Version -notmatch '^[0-9][0-9.]*$') {
+        $plan.Refused += '[remote.sunshine.windows] has no valid winget_id/version pin; Sunshine is not installed'
+        $plan.Sunshine.Install = $false
+        return $plan
+    }
+    if ($base -isnot [int] -or $base -lt 1 -or -not $alias -or -not $scope.Count -or -not $profiles.Count -or -not $plan.RulePrefix) {
+        $plan.Refused += 'Sunshine has no [ports].sunshine, tailnet_interface, tailnet remote address, profile or rule_prefix; no Sunshine rule is opened'
+        return $plan
+    }
+    foreach ($proto in @('tcp', 'udp')) {
+        foreach ($off in @(Get-MiosTomlValue -Section 'remote.sunshine' -Key "${proto}_offsets" -Default @(0) -VendorOnly)) {
+            $port = [int]$base + [int]$off
+            if ($port -lt 1 -or $port -gt 65535) { $plan.Refused += "Sunshine $proto offset $off leaves the port range"; continue }
+            $plan.Rules += [pscustomobject]@{
+                Name = "$($plan.RulePrefix)sunshine ($port/$proto)"; Protocol = $proto.ToUpperInvariant(); Port = $port
+                RemoteAddress = $scope; InterfaceAlias = $alias; Profile = ($profiles -join ',')
+            }
+        }
+    }
+    return $plan
+}
+
+function Set-MiosWindowsRemoteAccess {
+    # Elevated step: applies Get-MiosWindowsRemotePlan. It adds an EXISTING local MiOS account to Remote Desktop Users
+    # and keeps NLA on; it never creates an account, never sets a password and never touches a Microsoft-linked one.
+    $plan = Get-MiosWindowsRemotePlan
+    foreach ($r in $plan.Refused) { Write-Host "  [!] Windows remote access: $r" -ForegroundColor Yellow }
+    foreach ($n in $plan.Missing) {
+        Write-Host "  [!] WINDOWS-RDP-ACCOUNT-MISSING: no local account '$n'. MiOS never creates accounts or sets passwords: create it yourself, then re-run." -ForegroundColor Yellow
+    }
+    foreach ($n in $plan.MicrosoftLinked) {
+        Write-Host "  [!] WINDOWS-RDP-MICROSOFT-ACCOUNT: '$n' is linked to a Microsoft account, so RDP as .\$n fails NLA. Switch it to a local account yourself (Settings > Accounts > Your info)." -ForegroundColor Yellow
+    }
+    foreach ($n in $plan.AddToGroup) {
+        Add-LocalGroupMember -SID $plan.RdpUsersSid -Member $n -ErrorAction Stop
+        Write-Host "  [+] '$n' added to Remote Desktop Users" -ForegroundColor Green
+    }
+    if ($plan.SetNla) {
+        Set-ItemProperty -Path $plan.RdpTcpKey -Name UserAuthentication -Value 1 -Type DWord -ErrorAction Stop
+        Write-Host '  [+] RDP Network Level Authentication is on' -ForegroundColor Green
+    }
+    if (-not $plan.Sunshine.Install) { return }
+    if (-not ($plan.Sunshine.Exe -and (Test-Path -LiteralPath $plan.Sunshine.Exe))) {
+        & winget install --id $plan.Sunshine.WingetId --exact --version $plan.Sunshine.Version --scope machine --silent `
+            --accept-package-agreements --accept-source-agreements --source winget 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Host "  [!] Sunshine $($plan.Sunshine.Version) did not install (winget exit $LASTEXITCODE)" -ForegroundColor Yellow }
+        else { Write-Host "  [+] Sunshine $($plan.Sunshine.Version) installed; pair Moonlight from its web UI on this console" -ForegroundColor Green }
+    }
+    # Sunshine's installer opens its program to every network; MiOS owns its exposure, so those rules are disabled and
+    # only the tailnet-scoped rules below admit clients.
+    if ($plan.Sunshine.Exe) {
+        foreach ($f in @(Get-NetFirewallApplicationFilter -Program $plan.Sunshine.Exe -ErrorAction SilentlyContinue)) {
+            foreach ($r in @($f | Get-NetFirewallRule -ErrorAction SilentlyContinue)) {
+                if ([string]$r.Direction -eq 'Inbound' -and -not ([string]$r.DisplayName).StartsWith($plan.RulePrefix) -and [string]$r.Enabled -eq 'True') {
+                    Disable-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+                    Write-Host "  [i] disabled Sunshine's own rule '$($r.DisplayName)' (MiOS scopes Sunshine to the tailnet)" -ForegroundColor Cyan
+                }
+            }
+        }
+    }
+    $wanted = @{}
+    foreach ($rule in $plan.Rules) { $wanted[$rule.Name] = $rule }
+    foreach ($old in @(Get-NetFirewallRule -DisplayName "$($plan.RulePrefix)sunshine *" -ErrorAction SilentlyContinue | Where-Object { $_ })) {
+        if (-not $wanted.ContainsKey([string]$old.DisplayName)) { Remove-NetFirewallRule -DisplayName ([string]$old.DisplayName) -ErrorAction SilentlyContinue }
+    }
+    foreach ($rule in $plan.Rules) {
+        Remove-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
+        New-NetFirewallRule -DisplayName $rule.Name -Description 'MiOS Sunshine (Moonlight host), tailnet only (mios.toml [remote.sunshine])' `
+            -Direction Inbound -Action Allow -Protocol $rule.Protocol -LocalPort $rule.Port -Profile $rule.Profile `
+            -RemoteAddress $rule.RemoteAddress -InterfaceAlias $rule.InterfaceAlias -ErrorAction Stop | Out-Null
+    }
+    if ($plan.Rules.Count) { Write-Host "  [+] Sunshine reachable from the tailnet only ($($plan.Rules.Count) rules on $($plan.Rules[0].InterfaceAlias))" -ForegroundColor Green }
+}
+
 function Invoke-MiosMachinePreparationCore {
     param([Parameter(Mandatory)]$Context)
     if (-not (Test-MiosElevated)) { throw 'Machine preparation requires an elevated token.' }
@@ -6594,6 +6718,9 @@ function Invoke-MiosMachinePreparationCore {
     }
     # The Podman client must match the machine-os MiOS-DEV is provisioned from; this elevated stage is the only install path.
     $null = Install-MiosPodmanClient
+    # Remote access ([windows.remote], [remote.sunshine]): RDP as the local MiOS accounts with NLA, Sunshine for the live
+    # console. Never fatal: a remote-access gap is reported, the install goes on.
+    try { Set-MiosWindowsRemoteAccess } catch { Write-Host "  [!] Windows remote access: $($_.Exception.Message)" -ForegroundColor Yellow }
     Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord -Force -ErrorAction Stop
     return $_platform
 }

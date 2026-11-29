@@ -4758,8 +4758,9 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_DATA_PINNED_PGVECTOR_INTERNAL:=5432}"
 : "${MIOS_PORTS_CATEGORIES_DATA_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_DESKTOP_BASE:=8300}"
-: "${MIOS_PORTS_CATEGORIES_DESKTOP_DOC:=Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome).}"
+[ -n "${MIOS_PORTS_CATEGORIES_DESKTOP_DOC+x}" ] || MIOS_PORTS_CATEGORIES_DESKTOP_DOC='Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome). A Windows host'"'"'s own RDP listener is protocol-pinned at 3389.'
 : "${MIOS_PORTS_CATEGORIES_DESKTOP_MEMBERS:=rdp,ttyd_bash,ttyd_powershell,open_terminal,rdp_gnome}"
+: "${MIOS_PORTS_CATEGORIES_DESKTOP_PINNED_WINDOWS_RDP:=3389}"
 : "${MIOS_PORTS_CATEGORIES_DESKTOP_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_DEVTOOLS_BASE:=8900}"
 : "${MIOS_PORTS_CATEGORIES_DEVTOOLS_DOC:=Developer surfaces served to a browser.}"
@@ -4793,6 +4794,10 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_SIDECAR_PINNED_CHROME_CDP:=9222}"
 : "${MIOS_PORTS_CATEGORIES_SIDECAR_PINNED_CHROME_CDP_WORKER:=9223}"
 : "${MIOS_PORTS_CATEGORIES_SIDECAR_STRIDE:=5}"
+: "${MIOS_PORTS_CATEGORIES_STREAMING_BASE:=47989}"
+: "${MIOS_PORTS_CATEGORIES_STREAMING_DOC:=Live-desktop streaming. Sunshine derives every other port from this base ([remote.sunshine] offsets), and Moonlight clients assume that layout, so only the base is allocated.}"
+: "${MIOS_PORTS_CATEGORIES_STREAMING_MEMBERS:=sunshine}"
+: "${MIOS_PORTS_CATEGORIES_STREAMING_STRIDE:=1}"
 : "${MIOS_PORTS_CATEGORIES_WEBTOOLS_BASE:=8800}"
 : "${MIOS_PORTS_CATEGORIES_WEBTOOLS_DOC:=Search, crawl and scrape backends (the mios-webtools pod). LOOPBACK-only.}"
 : "${MIOS_PORTS_CATEGORIES_WEBTOOLS_MEMBERS:=searxng,crawl4ai,firecrawl}"
@@ -4829,6 +4834,8 @@ _mios_input MIOS_PORTS_SSH_CA MIOS_PORT_SSH_CA MIOS_SSH_CA_PORT || { return 1 2>
 : "${MIOS_PORTS_SSH_CA:=8130}"
 _mios_input MIOS_PORTS_STACK_ID MIOS_PORT_STACK_ID MIOS_STACK_ID_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_STACK_ID:=0}"
+_mios_input MIOS_PORTS_SUNSHINE MIOS_PORT_SUNSHINE MIOS_SUNSHINE_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_SUNSHINE:=47989}"
 _mios_input MIOS_PORTS_TAILNET_HTTPS MIOS_PORT_TAILNET_HTTPS MIOS_TAILNET_HTTPS_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_TAILNET_HTTPS:=443}"
 _mios_input MIOS_PORTS_TTYD_BASH MIOS_PORT_TTYD_BASH MIOS_TTYD_BASH_PORT || { return 1 2>/dev/null || exit 1; }
@@ -4839,6 +4846,8 @@ _mios_input MIOS_PORTS_UNBOUND MIOS_PORT_UNBOUND MIOS_UNBOUND_PORT || { return 1
 : "${MIOS_PORTS_UNBOUND:=field_live_chat}"
 _mios_input MIOS_PORTS_WHISPER MIOS_PORT_WHISPER MIOS_WHISPER_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_WHISPER:=8178}"
+_mios_input MIOS_PORTS_WINDOWS_RDP MIOS_PORT_WINDOWS_RDP MIOS_WINDOWS_RDP_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_WINDOWS_RDP:=3389}"
 _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_WIN_LLM_LIGHT:=11450}"
 [ -n "${MIOS_PORT_ADGUARD_DNS+x}" ] || MIOS_PORT_ADGUARD_DNS="${MIOS_PORTS_ADGUARD_DNS:-}"
@@ -4897,11 +4906,13 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_SSH+x}" ] || MIOS_PORT_SSH="${MIOS_PORTS_SSH:-}"
 [ -n "${MIOS_PORT_SSH_CA+x}" ] || MIOS_PORT_SSH_CA="${MIOS_PORTS_SSH_CA:-}"
 [ -n "${MIOS_PORT_STACK_ID+x}" ] || MIOS_PORT_STACK_ID="${MIOS_PORTS_STACK_ID:-}"
+[ -n "${MIOS_PORT_SUNSHINE+x}" ] || MIOS_PORT_SUNSHINE="${MIOS_PORTS_SUNSHINE:-}"
 [ -n "${MIOS_PORT_TAILNET_HTTPS+x}" ] || MIOS_PORT_TAILNET_HTTPS="${MIOS_PORTS_TAILNET_HTTPS:-}"
 [ -n "${MIOS_PORT_TTYD_BASH+x}" ] || MIOS_PORT_TTYD_BASH="${MIOS_PORTS_TTYD_BASH:-}"
 [ -n "${MIOS_PORT_TTYD_POWERSHELL+x}" ] || MIOS_PORT_TTYD_POWERSHELL="${MIOS_PORTS_TTYD_POWERSHELL:-}"
 [ -n "${MIOS_PORT_UNBOUND+x}" ] || MIOS_PORT_UNBOUND="${MIOS_PORTS_UNBOUND:-}"
 [ -n "${MIOS_PORT_WHISPER+x}" ] || MIOS_PORT_WHISPER="${MIOS_PORTS_WHISPER:-}"
+[ -n "${MIOS_PORT_WINDOWS_RDP+x}" ] || MIOS_PORT_WINDOWS_RDP="${MIOS_PORTS_WINDOWS_RDP:-}"
 [ -n "${MIOS_PORT_WIN_LLM_LIGHT+x}" ] || MIOS_PORT_WIN_LLM_LIGHT="${MIOS_PORTS_WIN_LLM_LIGHT:-}"
 : "${MIOS_POSTGRES_IMAGE:=docker.io/library/postgres:latest}"
 : "${MIOS_POSTGRES_VERSION:=latest}"
@@ -5159,6 +5170,14 @@ _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES 
 : "${MIOS_REMOTE_RDP_VIRTUAL_WORKSPACE:=remote}"
 : "${MIOS_REMOTE_RDP_WAYVNC_BINARY:=auto}"
 : "${MIOS_REMOTE_RDP_WAYVNC_RESTARTS:=5}"
+: "${MIOS_REMOTE_SUNSHINE_TCP_OFFSETS:=-5,0,21}"
+: "${MIOS_REMOTE_SUNSHINE_UDP_OFFSETS:=9,10,11,13,21}"
+: "${MIOS_REMOTE_SUNSHINE_WEB_OFFSET:=1}"
+[ -n "${MIOS_REMOTE_SUNSHINE_WINDOWS_EXE+x}" ] || MIOS_REMOTE_SUNSHINE_WINDOWS_EXE='C:\Program Files\Sunshine\sunshine.exe'
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_INSTALL:=true}"
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_RULE_PREFIX:=MiOS Stream - }"
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_VERSION:=2026.914.233613}"
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_WINGET_ID:=LizardByte.Sunshine}"
 [ -n "${MIOS_REPOS_EXTERNAL_HYPRLAND_BASEURL+x}" ] || MIOS_REPOS_EXTERNAL_HYPRLAND_BASEURL='https://download.copr.fedorainfracloud.org/results/ashbuk/Hyprland-Fedora/fedora-$releasever-$basearch/'
 [ -n "${MIOS_REPOS_EXTERNAL_HYPRLAND_DEPENDENCIES_BASEURL+x}" ] || MIOS_REPOS_EXTERNAL_HYPRLAND_DEPENDENCIES_BASEURL='https://download.copr.fedorainfracloud.org/results/nett00n/hyprland/fedora-$releasever-$basearch/'
 : "${MIOS_REPOS_EXTERNAL_HYPRLAND_DEPENDENCIES_ENABLED:=true}"
@@ -5583,6 +5602,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 [ -n "${MIOS_SUNSHINE_BASE+x}" ] || MIOS_SUNSHINE_BASE="${MIOS_SERVICES_SUNSHINE_BASE:-}"
 [ -n "${MIOS_SUNSHINE_CDI_VENDORS+x}" ] || MIOS_SUNSHINE_CDI_VENDORS="${MIOS_SERVICES_SUNSHINE_CDI_VENDORS:-}"
 [ -n "${MIOS_SUNSHINE_IMAGE+x}" ] || MIOS_SUNSHINE_IMAGE="${MIOS_SERVICES_SUNSHINE_IMAGE:-}"
+[ -n "${MIOS_SUNSHINE_PORT+x}" ] || MIOS_SUNSHINE_PORT="${MIOS_PORTS_SUNSHINE:-}"
 [ -n "${MIOS_SUNSHINE_RUNTIME_PACKAGES+x}" ] || MIOS_SUNSHINE_RUNTIME_PACKAGES="${MIOS_SERVICES_SUNSHINE_RUNTIME_PACKAGES:-}"
 : "${MIOS_SYSTEM_MEMORY_ADMISSION_MIN_AVAILABLE_MB:=12288}"
 : "${MIOS_SYSTEM_MEMORY_ADMISSION_POLL_MS:=2000}"
@@ -6233,7 +6253,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE:=false}"
 : "${MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE:=false}"
 : "${MIOS_URLS_BOOTSTRAP_REPO:=https://github.com/mios-developer/mios-bootstrap.git}"
-: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal}"
+: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,sunshine,windows_rdp,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_USER_FULLNAME:=MiOS Operator}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
@@ -6858,6 +6878,13 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WINDOWS_OWNED_ARTIFACTS_SERVICE_NAMES:=MiOS-Wallpaper-Service,MiOS-iGPU-Server}"
 : "${MIOS_WINDOWS_OWNED_ARTIFACTS_SHORTCUT_DIRS:=MiOS,podman-MiOS-DEV}"
 : "${MIOS_WINDOWS_OWNED_ARTIFACTS_TASK_NAMES:=MiOS-Autostart,MiOS-Resume-Bootstrap,MiOS-WSL-KeepAlive,MiOS-WSL-Session,MiOS-iGPU-Server}"
+[ -n "${MIOS_WINDOWS_RDP_PORT+x}" ] || MIOS_WINDOWS_RDP_PORT="${MIOS_PORTS_WINDOWS_RDP:-}"
+: "${MIOS_WINDOWS_REMOTE_ACCOUNTS:=username,admin_username}"
+[ -n "${MIOS_WINDOWS_REMOTE_ACCOUNT_FORM+x}" ] || MIOS_WINDOWS_REMOTE_ACCOUNT_FORM='.\{user}'
+: "${MIOS_WINDOWS_REMOTE_CONSOLE_PROBE:=/mnt/c/Windows/System32/query.exe}"
+[ -n "${MIOS_WINDOWS_REMOTE_OTHER_USER_WARNING+x}" ] || MIOS_WINDOWS_REMOTE_OTHER_USER_WARNING='this disconnects the active console session of {console_user}'
+: "${MIOS_WINDOWS_REMOTE_RDP_USERS_SID:=S-1-5-32-555}"
+: "${MIOS_WINDOWS_REMOTE_REQUIRE_NLA:=true}"
 : "${MIOS_WINDOWS_XBOX_BAKED_WEBVIEW2_CHANNEL:=evergreen}"
 : "${MIOS_WINDOWS_XBOX_BAKED_WEBVIEW2_INSTALLER:=standalone}"
 : "${MIOS_WINDOWS_XBOX_BAKED_WEBVIEW2_INSTALL_AT:=SetupComplete}"

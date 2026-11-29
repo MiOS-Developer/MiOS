@@ -7718,6 +7718,33 @@ display_manager  = "gdm.service"             # started (not enabled) once the da
 port_key         = "rdp_gnome"               # beside [remote.rdp]'s live MiOS desktop on [ports].rdp
 wsl_port_key     = ""                        # "rdp" = on a WSL guest GNOME takes [ports].rdp (the forwarded port) and xrdp/native stand down; "" = [ports].rdp stays the MiOS desktop's (mios-rdp-server)
 
+# [remote.sunshine] -- Sunshine (the Moonlight host) streams the LIVE console, so it disconnects nobody.
+# Its ports are fixed offsets from [ports].sunshine (Sunshine's own `port`); the pairing web UI stays
+# local. A Windows host's rules come from here (Get-MiOS.ps1, tailnet only).
+[remote.sunshine]
+tcp_offsets = [-5, 0, 21]           # HTTPS, HTTP, RTSP
+udp_offsets = [9, 10, 11, 13, 21]   # video, control, audio, microphone, RTSP
+web_offset  = 1                     # the web UI: never opened; the operator pairs on the console
+
+[remote.sunshine.windows]
+install     = true
+winget_id   = "LizardByte.Sunshine"
+version     = "2026.914.233613"     # system SSOT only: the elevated step never takes a pin from the operator layer
+exe         = "C:\\Program Files\\Sunshine\\sunshine.exe"
+rule_prefix = "MiOS Stream - "      # not "MiOS - ": build-mios.ps1 owns those and removes what it did not open
+
+# [windows.remote] -- RDP into a Windows host signs in as the local MiOS accounts ([identity] keys
+# below) in account_form, never a Microsoft account. MiOS never creates an account or sets a password.
+# Get-MiOS.ps1 adds an existing one to Remote Desktop Users and keeps NLA on; mios-rdp windows-sessions
+# offers the stream first, RDP as the console user next, another account only with other_user_warning.
+[windows.remote]
+accounts           = ["username", "admin_username"]
+account_form       = ".\\{user}"                                 # "{host}\\{user}" names the computer instead
+rdp_users_sid      = "S-1-5-32-555"                              # BUILTIN\Remote Desktop Users, locale-independent
+require_nla        = true
+console_probe      = "/mnt/c/Windows/System32/query.exe"         # `query user` (WTS) through WSL interop, no elevation
+other_user_warning = "this disconnects the active console session of {console_user}"
+
 # ----------------------------------------------------------------------------
 # [remote.device_forwarding] -- one policy and one capability report for every
 # remote/VM generic-USB path on MiOS: RDP URBDRC (MS-RDPEUSB -> USB/IP vhci,
@@ -10632,6 +10659,8 @@ ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
 rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
 rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
+windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
+sunshine           = 47989    # Sunshine's base (its `port`, HTTP): Moonlight streams the live console from it; the other ports are [remote.sunshine] offsets
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
@@ -10706,7 +10735,14 @@ doc     = "Browser-facing application UIs a human opens directly."
 base    = 8300
 stride  = 10
 members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome"]
-doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome)."
+pinned  = { windows_rdp = 3389 }
+doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome). A Windows host's own RDP listener is protocol-pinned at 3389."
+
+[ports.categories.streaming]
+base    = 47989
+stride  = 1
+members = ["sunshine"]
+doc     = "Live-desktop streaming. Sunshine derives every other port from this base ([remote.sunshine] offsets), and Moonlight clients assume that layout, so only the base is allocated."
 
 [ports.categories.forge]
 base    = 8400
@@ -10843,6 +10879,7 @@ non_addressable = [
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
+  "sunshine", "windows_rdp",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
 ]
 
@@ -20015,6 +20052,7 @@ unit = [
     "tests/test-mios-portal-build.sh",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
+    "tests/test-mios-rdp-windows.py",
     "tests/test-mios-xbox-conform.py",
     "tests/test-mios-xbox-features-fragment.py",
     "tests/test-mios-xbox-no-pin.sh",

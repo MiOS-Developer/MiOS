@@ -749,6 +749,102 @@ PY
     command -v notify-send >/dev/null && notify-send -a MiOS "Remote desktop" "The native RDP server failed; the xrdp path took over." || true
 }
 
+# ---- A Windows host's desktop, console-aware ([windows.remote]). Windows Pro runs one interactive session, so
+# streaming the live console (Sunshine -> Moonlight) comes first and disconnects nobody; RDP as the console
+# session's own user reconnects that session; RDP as another local MiOS account is explicit and carries
+# other_user_warning. The console user comes from `query user` (WTS, no elevation): through WSL interop here.
+cmd_windows_sessions() { # [--host NAME] [--quser FILE] [--rdp-file ID]
+    local host="" quser_file="" rdp_id="" probe text="" probed=0 remote accounts=() key name
+    while (($#)); do
+        case "$1" in
+            --host) host="${2:?--host needs a name}"; shift 2 ;;
+            --quser) quser_file="${2:?--quser needs a file}"; shift 2 ;;
+            --rdp-file) rdp_id="${2:?--rdp-file needs an option id}"; shift 2 ;;
+            *) log "windows-sessions: unknown argument '$1'"; exit 2 ;;
+        esac
+    done
+    remote="$("$TOML_GET" --section windows.remote 2>/dev/null || echo '{}')"
+    # Only the account NAMES are read from [identity] (never the section: it carries credentials).
+    for key in $(printf '%s' "$remote" | python3 -I -c 'import json,sys
+d = json.loads(sys.stdin.read() or "{}")
+print(" ".join(k for k in d.get("accounts", ["username", "admin_username"]) if k.replace("_", "").isalnum()))'); do
+        name="$("$TOML_GET" identity "$key" "" 2>/dev/null || true)"
+        [[ -n "$name" ]] && accounts+=("$name")
+    done
+    [[ -n "$host" ]] || host="$("$TOML_GET" identity hostname "" 2>/dev/null || true)"
+    if [[ -n "$quser_file" ]]; then
+        text="$(cat -- "$quser_file")"; probed=1
+    else
+        probe="$(printf '%s' "$remote" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("console_probe", ""))')"
+        if [[ -n "$probe" && -x "$probe" ]]; then
+            # `query user` exits 1 when nobody is signed in; its listing is still the answer.
+            text="$("$probe" user 2>/dev/null || true)"; probed=1
+        fi
+    fi
+    REMOTE="$remote" ACCOUNTS="$(printf '%s\n' "${accounts[@]}")" HOST="$host" QUSER="$text" PROBED="$probed" RDP_ID="$rdp_id" \
+    WIN_RDP_PORT="${MIOS_PORTS_WINDOWS_RDP:-$("$TOML_GET" ports windows_rdp "" 2>/dev/null || true)}" \
+    SUN_PORT="${MIOS_PORTS_SUNSHINE:-$("$TOML_GET" ports sunshine "" 2>/dev/null || true)}" python3 -I -c '
+import json, os, re, sys, urllib.parse
+e = os.environ
+try:
+    remote = json.loads(e.get("REMOTE") or "{}")
+except ValueError:
+    remote = {}
+name_ok = re.compile(r"[A-Za-z0-9._-]{1,20}")
+form = str(remote.get("account_form", ".\\{user}"))
+if "{user}" not in form or "@" in form:
+    sys.exit("windows-sessions: [windows.remote].account_form must name the local {user} (never a Microsoft account)")
+warn = str(remote.get("other_user_warning", "this disconnects the active console session of {console_user}"))
+host = e.get("HOST", "")
+if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+    sys.exit("windows-sessions: no valid Windows host name (--host or [identity].hostname)")
+rdp_port, sun_port = e.get("WIN_RDP_PORT", ""), e.get("SUN_PORT", "")
+if not (rdp_port.isdigit() and sun_port.isdigit()):
+    sys.exit("windows-sessions: [ports].windows_rdp and [ports].sunshine must be numbers")
+accounts = []
+for a in e.get("ACCOUNTS", "").split("\n"):
+    if name_ok.fullmatch(a) and a.lower() not in [x.lower() for x in accounts]:
+        accounts.append(a)
+console, probed = None, e.get("PROBED") == "1"
+# SESSIONNAME "console" is never localized; the user name is the first column (">" marks the caller).
+for line in e.get("QUSER", "").splitlines():
+    m = re.match(r"^[ >]?(\S+)\s+console\s+\d+\s", line)
+    if m and name_ok.fullmatch(m.group(1)):
+        console = m.group(1)
+        break
+def account(user):
+    return form.replace("{user}", user).replace("{host}", host.split(".")[0].upper())
+def uri(user):
+    pairs = (("full address", "s:%s:%s" % (host, rdp_port)), ("username", "s:" + account(user)))
+    return "rdp://" + "&".join(urllib.parse.quote(k) + "=" + urllib.parse.quote(v, safe=":") for k, v in pairs)
+opts = [{"id": "stream", "label": "Stream the live desktop (Moonlight)", "transport": "moonlight",
+         "address": "%s:%s" % (host, sun_port), "default": True, "disconnects": None}]
+if console:
+    opts.append({"id": "rdp-console", "label": "RDP as %s (reconnects the console session)" % console,
+                 "transport": "rdp", "user": account(console), "uri": uri(console), "reconnects": True,
+                 "default": False, "disconnects": None})
+for a in accounts:
+    if console and a.lower() == console.lower():
+        continue
+    o = {"id": "rdp-" + a.lower(), "label": "RDP as %s" % a, "transport": "rdp", "user": account(a), "uri": uri(a),
+         "default": False, "explicit": True, "disconnects": console}
+    if console:
+        o["warning"] = warn.replace("{console_user}", console)
+    elif not probed:
+        o["warning"] = warn.replace("{console_user}", "the signed-in user (the console could not be queried)")
+    opts.append(o)
+if e.get("RDP_ID"):
+    pick = [o for o in opts if o["id"] == e["RDP_ID"] and o["transport"] == "rdp"]
+    if not pick:
+        sys.exit("windows-sessions: no RDP option %r" % e["RDP_ID"])
+    o = pick[0]
+    print("full address:s:%s:%s\nusername:s:%s\nauthentication level:i:2\nprompt for credentials:i:1\n"
+          "enablecredsspsupport:i:1\nnegotiate security layer:i:1\ndynamic resolution:i:1" % (host, rdp_port, o["user"]))
+else:
+    print(json.dumps({"host": host, "console_user": console, "probed": probed, "options": opts}, indent=1))
+'
+}
+
 # Root: runtime switch between the servers (a trial: reboot returns to [remote.rdp].server).
 # Refuses while a client is attached. --persist does not edit the SSOT; it prints the edit to make.
 cmd_switch() {
@@ -906,6 +1002,7 @@ case "${1:-}" in
               FRONT_SOCK="$VNC_DIR/rfb.sock"; _bridge_json "$VNC_DIR" "$VNC_DIR/wayvnc.config" ;;
     enabled)  cmd_enabled "${2:-}" ;;
     gnome)    cmd_gnome ;;
+    windows-sessions) shift; cmd_windows_sessions "$@" ;;
     native)   cmd_native ;;
     native-failed) cmd_native_failed "${2:-}" ;;
     native-config)  # native-config DIR: write DIR/native.json only (tests / inspection; no session needed)
@@ -914,5 +1011,5 @@ case "${1:-}" in
     status)   cmd_status ;;
     backend)  load_cfg; backend ;;
     rdp-file) cmd_rdp_file ;;
-    *) echo "usage: mios-rdp {render|cert|firewall|vnc|native|gnome|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
+    *) echo "usage: mios-rdp {render|cert|firewall|vnc|native|gnome|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
 esac

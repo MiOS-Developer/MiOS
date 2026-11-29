@@ -4948,6 +4948,13 @@ function Set-MiosLanFirewallRules {
 
     $profileText = $plan.Profiles -join ','
     $applied = New-Object System.Collections.Generic.List[string]
+    # The interface alias a Defender rule is bound to, '' for any interface (also where the interface-filter cmdlet is absent).
+    $ruleIf = {
+        param($Rule)
+        if (-not (Get-Command Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)) { return '' }
+        $a = [string](@($Rule | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)[0].InterfaceAlias)
+        if ($a -eq 'Any') { '' } else { $a }
+    }
     foreach ($name in @($wanted.Keys)) {
         $svc = $wanted[$name]; $port = [int]$plan.Ports[$svc]
         $scope = @($plan.Scopes[$svc]); $alias = [string]$plan.Interfaces[$svc]
@@ -4956,8 +4963,8 @@ function Set-MiosLanFirewallRules {
         try {
             $existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
             if ($existing) {
-                $haveIf = [string](@($existing | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)[0].InterfaceAlias)
-                if ((($haveIf -and $haveIf -ne 'Any') -and -not $alias) -or ($alias -and $haveIf -ne $alias)) {
+                $haveIf = & $ruleIf $existing
+                if ($haveIf -ne $alias) {
                     # The interface binding changed: recreate rather than leave the old binding in place.
                     Remove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
                     $existing = $null
@@ -5187,6 +5194,13 @@ function Get-MiosLanExposureDrift {
             if ($t -ieq 'LocalSubnet') { 'LocalSubnet' } else { ConvertTo-MiosCanonicalPrefix $t }
         } | Sort-Object -Unique)) -join ','
     }
+    # The interface alias a Defender rule is bound to, '' for any interface (also where the interface-filter cmdlet is absent).
+    $ruleIf = {
+        param($Rule)
+        if (-not (Get-Command Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)) { return '' }
+        $a = [string](@($Rule | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)[0].InterfaceAlias)
+        if ($a -eq 'Any') { '' } else { $a }
+    }
     $svcOf = @{}
     foreach ($svc in @($plan.Ports.Keys)) { $svcOf["MiOS - $svc ($($plan.Ports[$svc])/tcp)"] = $svc }
     $wantProfiles = (@($plan.Profiles) | Sort-Object -Unique) -join ','
@@ -5200,8 +5214,7 @@ function Get-MiosLanExposureDrift {
         $wantIf = [string]$plan.Interfaces[$svc]
         $pf = @($r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)[0]
         $af = @($r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue)[0]
-        $haveIf = [string](@($r | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)[0].InterfaceAlias)
-        if ($haveIf -eq 'Any') { $haveIf = '' }
+        $haveIf = & $ruleIf $r
         $profiles = (@(([string]$r.Profile) -split '[,\s]+' | Where-Object { $_ }) | Sort-Object -Unique) -join ','
         $ports = (@($pf.LocalPort) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ }) -join ','
         if ([string]$r.Enabled -ne 'True' -or [string]$r.Action -ne 'Allow' -or [string]$r.Direction -ne 'Inbound' -or
