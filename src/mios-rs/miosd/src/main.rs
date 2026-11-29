@@ -3320,7 +3320,10 @@ fn build_local_image(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+// Two attributes, not cfg(all(test, unix)): clippy's allow-unwrap-in-tests (clippy.toml) only
+// recognises a plain #[cfg(test)] module, so the fixture helpers here would lint as production code.
+#[cfg(test)]
+#[cfg(unix)]
 mod local_image_build_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
