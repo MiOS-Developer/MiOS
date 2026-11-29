@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
-  "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_files_scanned": 4505,
+  "total_metadata_entries": 3646,
+  "total_hints": 3639,
+  "total_functions_indexed": 2605,
+  "total_related_links": 7629,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1202,6 +1202,19 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "Uninstall-MiOS.ps1",
+      "hint": null,
+      "related": [
+        "mios-bootstrap",
+        "mios-agents",
+        "mios-dev"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -4292,6 +4305,15 @@
       "has_shebang": false
     },
     {
+      "path": "mios-build-local.ps1",
+      "hint": "Legacy PowerShell redirector that routes local build commands to build-mios.ps1 to maintain backward compatibility for existing MiOS build scripts and one-liners.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/root.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "pyproject.toml",
       "hint": "Root pyproject.toml configuring strict static typing, linting, and testing for MiOS.",
       "related": [
@@ -4444,6 +4466,45 @@
       "hint": "MiOS-Portal chrome CSS, baked into omni.ja: Surfer's theme include patch makes",
       "related": [
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rdp-server/Cargo.toml",
+      "hint": "Cargo workspace manifest for the MiOS native RDP server (mios-rdp-server + mios-rdp-priv), built against an upstream IronRDP checkout at bake time.",
+      "related": [
+        "automation/71-bake-rdp-server.sh",
+        "src/mios-rdp-server/crates/mios-rdp-server/Cargo.toml",
+        "src/mios-rdp-server/crates/mios-rdp-priv/Cargo.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rdp-server/crates/mios-rdp-priv/Cargo.toml",
+      "hint": "Cargo manifest for mios-rdp-priv, the socket-activated root helper (PAM check, TLS key fd hand-over, xrdp fallback) for the native RDP server.",
+      "related": [
+        "src/mios-rdp-server/Cargo.toml",
+        "usr/lib/systemd/system/mios-rdp-priv@.service",
+        "usr/lib/systemd/system/mios-rdp-priv.socket"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rdp-server/crates/mios-rdp-server/Cargo.toml",
+      "hint": "Cargo manifest for mios-rdp-server, the native RDP server that streams the live desktop session over EGFX.",
+      "related": [
+        "src/mios-rdp-server/Cargo.toml",
+        "automation/71-bake-rdp-server.sh",
+        "usr/lib/systemd/user/mios-rdp-native.service"
       ],
       "functions": [],
       "doc": null,
@@ -6472,17 +6533,19 @@
       "has_shebang": false
     },
     {
-      "path": "tests/fixtures/appmenu-global/qt_menubar.cpp",
-      "hint": "Qt 6 Widgets fixture for tests/test-appmenu-global.py: a native Wayland QMainWindow whose QMenuBar Qt exports",
+      "path": "tests/fixtures/appmenu-global/qt_menubar.py",
+      "hint": "Qt 6 Widgets global-menu fixture for tests/test-appmenu-global.py (PySide6, else PyQt6).",
       "related": [
         "src/mios-rs/miosd/src/appmenu.rs",
         "usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp",
         "tests/test-appmenu-global.py"
       ],
-      "functions": [],
+      "functions": [
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "tests/fixtures/game-clients/x11-game-probe.py",
@@ -6630,6 +6693,19 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
+      "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
+      "related": [
+        "tests/_mios_xbox_fixtures.py",
+        "tests/test-mios-xbox-spec.py",
+        "tests/test-mios-xbox-build.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/fixtures/mios-xbox/regen-recorded.py",
@@ -25576,6 +25652,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-rdp-firewall.service",
+      "hint": "Oneshot running `mios-rdp firewall`: opens [ports].rdp and [ports].rdp_gnome on the tailnet firewalld zone only, per [remote.rdp] and [remote.gnome], so RDP is never reachable from the LAN or WAN zones.",
+      "related": [
+        "/usr/libexec/mios/mios-rdp",
+        "firewalld.service",
+        "xrdp.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-rdp-gnome.service",
       "hint": "Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.",
       "related": [],
@@ -26425,6 +26514,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
+      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.",
+      "related": [
+        "usr/lib/usbguard/usbguard-daemon.conf",
+        "usr/lib/systemd/system-preset/90-mios.preset",
+        "automation/51-hardening.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/user-.slice.d/10-mios-memory.conf",
       "hint": "Memory floor for every user slice, so the kernel reclaims system services and agent work before the operator's session.",
       "related": [
@@ -26980,8 +27082,12 @@
     },
     {
       "path": "usr/lib/usbguard/usbguard-daemon.conf",
-      "hint": "Configures the usbguard daemon to manage USB device authorization, defining policy enforcement for existing/new devices, rule file paths, and audit logging for the MiOS security subsystem.",
-      "related": [],
+      "hint": "Vendor usbguard-daemon policy (block unknown devices, apply the rule set to present and inserted devices, keep controllers); the daemon reads it unless an admin override exists at /etc/usbguard/usbguard-daemon.conf.",
+      "related": [
+        "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
+        "etc/usbguard/rules.conf",
+        "automation/51-hardening.sh"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -34006,6 +34112,21 @@
       "hint": "Structured Parquet log archival daemon and episodic vector indexer for MiOS.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_gpu_arbiter.py",
+      "hint": "Unit-proves the GPU arbiter state machine: legal claim/release paths, the sleep-vs-pause fallback, driver rebinding per PCI function, QMP hotplug payloads, published state, and refusal of illegal transitions.",
+      "related": [
+        "usr/libexec/mios/gpu_arbiter.py",
+        "usr/share/doc/mios/manual/gpu-arbiter.md"
+      ],
+      "functions": [
+        "TestGpuArbiter",
+        "TestQMPClient"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true

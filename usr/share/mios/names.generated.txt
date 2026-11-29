@@ -4935,6 +4935,8 @@ units.mios-storage-link.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_STORAGE
 units.mios-storage-link.service.Install.WantedBy  MIOS_UNITS_MIOS_STORAGE_LINK_SERVICE_INSTALL_WANTEDBY
 units.rasdaemon.service.d/10-mios.conf.Unit.comment  MIOS_UNITS_RASDAEMON_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT
 units.rasdaemon.service.d/10-mios.conf.Unit.ConditionVirtualization  MIOS_UNITS_RASDAEMON_SERVICE_D_10_MIOS_CONF_UNIT_CONDITIONVIRTUALIZATION
+units.usbguard.service.d/10-mios-vendor-config.conf.Service.comment  MIOS_UNITS_USBGUARD_SERVICE_D_10_MIOS_VENDOR_CONFIG_CONF_SERVICE_COMMENT
+units.usbguard.service.d/10-mios-vendor-config.conf.Service.ExecStart  MIOS_UNITS_USBGUARD_SERVICE_D_10_MIOS_VENDOR_CONFIG_CONF_SERVICE_EXECSTART
 units.mios-ras-check.service.Unit.comment  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_UNIT_COMMENT
 units.mios-ras-check.service.Unit.Description  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_UNIT_DESCRIPTION
 units.mios-ras-check.service.Unit.After  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_UNIT_AFTER
@@ -6289,6 +6291,11 @@ units.mios-fhs-sync.service.Service.Restart  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SE
 units.mios-fhs-sync.service.Service.RestartSec  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_RESTARTSEC
 units.mios-fhs-sync.service.Service.KillMode  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_KILLMODE
 units.mios-fhs-sync.service.Service.LimitNOFILE  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_LIMITNOFILE
+units.mios-fhs-sync.service.Service.comment_1  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_COMMENT_1
+units.mios-fhs-sync.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_NONEWPRIVILEGES
+units.mios-fhs-sync.service.Service.ProtectSystem  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_PROTECTSYSTEM
+units.mios-fhs-sync.service.Service.ProtectHome  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_PROTECTHOME
+units.mios-fhs-sync.service.Service.PrivateTmp  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_PRIVATETMP
 units.mios-fhs-sync.service.Service.StandardOutput  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_STANDARDOUTPUT
 units.mios-fhs-sync.service.Service.StandardError  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_SERVICE_STANDARDERROR
 units.mios-fhs-sync.service.Install.WantedBy  MIOS_UNITS_MIOS_FHS_SYNC_SERVICE_INSTALL_WANTEDBY
