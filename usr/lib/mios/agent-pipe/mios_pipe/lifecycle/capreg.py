@@ -247,3 +247,36 @@ def diff_capabilities(generated: "Sequence[dict]",
         if sorted(g.get("platforms") or []) != sorted(c.get("platforms") or []):
             diffs.append(f"~ {k[0]}:{k[1]} platforms {c.get('platforms')} -> {g.get('platforms')}")
     return diffs
+
+
+# MCP resources/list rows: one projection per capability kind (skill/recipe/verb),
+# served by federation/http_caps.
+def _skill_to_mcp_resource(srow: dict) -> dict:
+    name = str(srow.get("name") or "")
+    return {
+        "uri": f"mios://skill/{name}",
+        "name": name,
+        "description": (str(srow.get("description") or ""))[:300],
+        "mimeType": "text/markdown",
+        "annotations": {"miosKind": "skill", "status": srow.get("status")},
+    }
+
+def _recipe_to_mcp_resource(rname: str, rcfg: dict) -> dict:
+    desc = rcfg.get("description") or rcfg.get("desc") or rcfg.get("summary") or ""
+    return {
+        "uri": f"mios://recipe/{rname}",
+        "name": rname,
+        "description": str(desc)[:300],
+        "mimeType": "application/json",
+        "annotations": {"miosKind": "recipe"},
+    }
+
+def _verb_to_mcp_resource(vname: str, vcfg: dict) -> dict:
+    desc = vcfg.get("description") or vcfg.get("desc") or vcfg.get("summary") or ""
+    return {
+        "uri": f"mios://verb/{vname}",
+        "name": vname,
+        "description": str(desc)[:300],
+        "mimeType": "application/json",
+        "annotations": {"miosKind": "verb", "tier": vcfg.get("tier")},
+    }

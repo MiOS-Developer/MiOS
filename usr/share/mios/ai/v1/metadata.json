@@ -20492,7 +20492,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/vision_context.py",
-      "hint": "Client-tools CONTEXT BUDGET -- tiered pruning that fits a caller's messages + tools[] into the tool backend's window (stale results, compaction, schema budget, truncation), split out of vision.py.",
+      "hint": "Client-tools CONTEXT BUDGET -- tiered pruning that fits a caller's messages + tools[] into the tool backend's window (stale results, compaction, schema budget, truncation) -- plus the vision lane's HTML media-URL resolver, both split out of vision.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py",
         "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py",

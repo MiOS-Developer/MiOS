@@ -1,4 +1,4 @@
-# AI-hint: Client-tools CONTEXT BUDGET -- tiered pruning that fits a caller's messages + tools[] into the tool backend's window (stale results, compaction, schema budget, truncation), split out of vision.py.
+# AI-hint: Client-tools CONTEXT BUDGET -- tiered pruning that fits a caller's messages + tools[] into the tool backend's window (stale results, compaction, schema budget, truncation) -- plus the vision lane's HTML media-URL resolver, both split out of vision.py.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py, usr/lib/mios/agent-pipe/mios_pipe/context/compact.py, usr/lib/mios/agent-pipe/test_mios_vision.py, tests/test_adversarial_gateway_stress.py
 # AI-doc: usr/share/doc/mios/manual/routing.md
 
@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+from typing import Optional
 
 import mios_tokenize  # WS-A5 tokenizer seam -- token estimate for the ctx clamp
 
@@ -311,3 +313,22 @@ def _prune_request_to_context_budget(req: dict, max_ctx: int = _DEFAULT_TOOL_CTX
     if req_mt <= 0 or req_mt > cap:
         req["max_tokens"] = cap
     return req
+
+
+def _resolve_media_url_from_html(html: str) -> Optional[str]:
+    """Resolve a media-asset URL from a page's HTML metadata -- GENERIC (JSON-LD
+    contentUrl, og:image, og:video, twitter:image), no site-specific keyword, so it
+    works for Tenor/Imgur/etc. First hit wins (operator rule: no hardcoded domains)."""
+    m = re.search(r'"contentUrl"\s*:\s*"([^"]+\.(?:gif|mp4|webp|png|jpe?g)[^"]*)"',
+                  html or "", re.I)
+    if m:
+        try:
+            return m.group(1).encode().decode("unicode_escape")
+        except Exception:  # noqa: BLE001
+            return m.group(1)
+    for _prop in ("og:image", "og:video:secure_url", "og:video", "twitter:image"):
+        m = re.search(r'<meta[^>]+(?:property|name)=["\']' + re.escape(_prop)
+                      + r'["\'][^>]+content=["\']([^"\']+)["\']', html or "", re.I)
+        if m:
+            return m.group(1)
+    return None
