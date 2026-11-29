@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use mios_service_core::remote_avail::{
-    report, stream_launch, HostFacts, Live, Report, StreamLaunch,
+    client_path, connection_id, host_label, report, stream_launch, HostFacts, Live, Report,
+    StreamLaunch,
 };
 use serde::{Deserialize, Serialize};
 use toml::Value;
@@ -192,6 +193,17 @@ struct Route {
     path: String,
 }
 
+/// The browser stream's Guacamole ([guacamole]): its serve route, web path and data source, and
+/// the Tailscale Service carrying that route when one is enabled.
+#[derive(Clone, Debug)]
+struct Guacamole {
+    route: String,
+    url_path: String,
+    data_source: String,
+    service: Option<String>,
+    https_port: Option<u16>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Catalogue {
     pub title: String,
@@ -205,6 +217,7 @@ pub struct Catalogue {
     streams: BTreeMap<String, StreamLaunch>,
     /// [guacamole.sessions.<entry>].port_key: the server a browser row's connection dials.
     guacamole_ports: BTreeMap<String, String>,
+    guacamole: Option<Guacamole>,
     /// The availability report of a host nobody probed, by its roles' virtualization class
     /// ("wsl" = MiOS-DEV, "none" = a Blade): hardware assumed, nothing live.
     assumed: BTreeMap<String, Report>,
@@ -433,6 +446,7 @@ impl Catalogue {
             values: BTreeMap::new(),
             streams: BTreeMap::new(),
             guacamole_ports: BTreeMap::new(),
+            guacamole: None,
             assumed: BTreeMap::new(),
         };
         catalogue.validate(doc)?;
@@ -583,7 +597,44 @@ impl Catalogue {
                 self.ports
                     .insert(transport.port.clone(), port_of(doc, &transport.port)?);
             }
-            if !transport.route.is_empty() {
+            if transport.id == Kind::GuacamoleBrowser {
+                // One copy: the browser stream opens [guacamole]'s own connections.
+                if !transport.route.is_empty() || !transport.path.is_empty() {
+                    return Err(format!(
+                        "remote.sessions transport {id}: its route and web path are [guacamole]'s (serve_route, url_path), never a copy"
+                    ));
+                }
+                let text = |key: &str| {
+                    at(doc, &format!("guacamole.{key}"))
+                        .and_then(Value::as_str)
+                        .filter(|v| printable(v) && !v.contains(char::is_whitespace))
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("remote.sessions transport {id}: [guacamole].{key} must be a plain string"))
+                };
+                let route = text("serve_route")?;
+                self.routes.insert(route.clone(), route_of(doc, &route)?);
+                let on = |path: &str| at(doc, path).and_then(Value::as_bool) == Some(true);
+                let service =
+                    at(doc, "tailscale.services")
+                        .and_then(Value::as_table)
+                        .filter(|_| on("tailscale.services.enabled"))
+                        .and_then(|services| {
+                            services.iter().find(|(_, svc)| {
+                                svc.get("enabled").and_then(Value::as_bool) == Some(true)
+                                    && svc.get("routes").and_then(Value::as_array).is_some_and(
+                                        |r| r.iter().any(|r| r.as_str() == Some(route.as_str())),
+                                    )
+                            })
+                        })
+                        .map(|(label, _)| label.clone());
+                self.guacamole = Some(Guacamole {
+                    url_path: text("url_path")?,
+                    data_source: text("data_source")?,
+                    route,
+                    service,
+                    https_port: port_of(doc, FRONT_DOOR_PORT_KEY).ok(),
+                });
+            } else if !transport.route.is_empty() {
                 self.routes
                     .insert(transport.route.clone(), route_of(doc, &transport.route)?);
             } else if transport.id.browser_only() {
@@ -1126,7 +1177,7 @@ impl Catalogue {
                 } else {
                     host
                 };
-                target.browser = Some(self.browser_url(transport, server)?);
+                target.browser = Some(self.guacamole_url(&entry.id, host, server)?);
             }
             Kind::Terminal => {
                 if let Some(port) = port {
@@ -1138,6 +1189,70 @@ impl Catalogue {
             }
         }
         Ok(target)
+    }
+
+    /// The Guacamole client URL of connection `<session>@<host label>` as `server`'s Guacamole
+    /// serves it: on the Tailscale Service carrying [guacamole].serve_route when one is enabled
+    /// (https://<service>.<tailnet>), else on that route of the server's own MagicDNS name. The id
+    /// and URL are render-guacamole's (the shared helpers), so the row opens that connection.
+    fn guacamole_url(&self, session: &str, host: &Host, server: &Host) -> Result<String, String> {
+        let g = self
+            .guacamole
+            .as_ref()
+            .ok_or("the browser stream has no [guacamole]")?;
+        let name = server.dns_name.trim_end_matches('.');
+        let origin = match &g.service {
+            Some(service) => {
+                let suffix = name
+                    .split_once('.')
+                    .map(|(_, suffix)| suffix)
+                    .filter(|suffix| !suffix.is_empty() && host_ok(suffix))
+                    .ok_or_else(|| {
+                        format!(
+                            "{} has no MagicDNS name to find the tailnet's svc:{service}",
+                            server.name
+                        )
+                    })?;
+                match g.https_port {
+                    Some(443) | None => format!("https://{service}.{suffix}"),
+                    Some(port) => format!("https://{service}.{suffix}:{port}"),
+                }
+            }
+            None => {
+                let route = self
+                    .routes
+                    .get(&g.route)
+                    .ok_or_else(|| format!("[tailscale.serve.routes.{}] is unknown", g.route))?;
+                if !route.enabled {
+                    return Err(format!(
+                        "the browser stream needs [tailscale.serve.routes.{}] (or the Tailscale Service carrying it) enabled",
+                        g.route
+                    ));
+                }
+                if name.is_empty() || !host_ok(name) {
+                    return Err(format!(
+                        "{} has no MagicDNS name for its tailnet HTTPS certificate",
+                        server.name
+                    ));
+                }
+                format!("https://{name}:{}", route.port)
+            }
+        };
+        // The host as Guacamole labels it: its tailnet HostName (its own render's self label).
+        let label = [
+            host.host_name.as_str(),
+            host.dns_name.split('.').next().unwrap_or_default(),
+            host.name.as_str(),
+        ]
+        .into_iter()
+        .map(host_label)
+        .find(|label| !label.is_empty())
+        .ok_or_else(|| format!("{} has no name Guacamole labels", host.name))?;
+        let id = connection_id(session, &label);
+        Ok(format!(
+            "{origin}{}",
+            client_path(&g.url_path, &id, &g.data_source)
+        ))
     }
 
     fn browser_url(&self, transport: &Transport, server: &Host) -> Result<String, String> {
@@ -1549,8 +1664,11 @@ id = "guacamole-browser"
 label = "Browser stream"
 roles = ["blade", "dev", "windows"]
 relay_roles = ["windows"]
-route = "guacamole"
-path = "/guacamole/"
+
+[guacamole]
+serve_route = "guacamole"
+url_path = "/guacamole"
+data_source = "default"
 
 [[remote.sessions.transports]]
 id = "terminal"
@@ -1680,7 +1798,15 @@ delivery = ["both", "app", "browser"]
     #[test]
     fn catalogue_rejects_unknown_references_and_literal_free_violations() {
         assert!(broken("port = \"rdp\"", "port = \"nope\"").contains("[ports].nope"));
-        assert!(broken("route = \"guacamole\"", "route = \"absent\"").contains("absent"));
+        assert!(
+            broken("serve_route = \"guacamole\"", "serve_route = \"absent\"").contains("absent")
+        );
+        // The browser stream's route and path are [guacamole]'s: a copy on the transport is refused.
+        assert!(broken(
+            "relay_roles = [\"windows\"]",
+            "relay_roles = [\"windows\"]\nroute = \"guacamole\""
+        )
+        .contains("[guacamole]'s"));
         assert!(broken(
             "roles = [\"blade\", \"dev\"]\ntransports = [\"rdp\", \"guacamole-browser\"]",
             "roles = [\"blade\", \"lab\"]\ntransports = [\"rdp\", \"guacamole-browser\"]"
@@ -1979,9 +2105,13 @@ delivery = ["both", "app", "browser"]
                 },
             )
             .unwrap();
+        // It deep-links to the Windows host's own connection on this node's Guacamole.
         assert_eq!(
-            relayed.browser.as_deref(),
-            Some("https://mios-dev.tailnet.ts.net:8220/guacamole/")
+            relayed.browser,
+            Some(format!(
+                "https://mios-dev.tailnet.ts.net:8220{}",
+                client_path("/guacamole", "windows@mios-1", "default")
+            ))
         );
         assert!(relayed.app.is_none() && relayed.note.unwrap().contains("Guacamole on mios-dev"));
         let gnome = c
@@ -1993,8 +2123,33 @@ delivery = ["both", "app", "browser"]
             )
             .unwrap();
         assert_eq!(
-            gnome.browser.as_deref(),
-            Some("https://mios-dev.tailnet.ts.net:8220/guacamole/")
+            gnome.browser,
+            Some(format!(
+                "https://mios-dev.tailnet.ts.net:8220{}",
+                client_path("/guacamole", "gnome@mios-dev", "default")
+            ))
+        );
+        // Guacamole's Tailscale Service, once enabled, is the origin of every connection.
+        let svc = fixture().replacen(
+            "[tailscale.services]\n",
+            "[tailscale.services]\nenabled = true\n",
+            1,
+        )
+            + "\n[tailscale.services.guacamole]\nenabled = true\nroutes = [\"guacamole\"]\n";
+        let svc = Catalogue::from_doc(&doc(&svc)).unwrap().unwrap();
+        assert_eq!(
+            svc.resolve(
+                "gnome",
+                Some(Kind::GuacamoleBrowser),
+                &dev,
+                &Mesh::default()
+            )
+            .unwrap()
+            .browser,
+            Some(format!(
+                "https://guacamole.tailnet.ts.net{}",
+                client_path("/guacamole", "gnome@mios-dev", "default")
+            ))
         );
         assert_eq!(gnome.session.as_deref(), Some("gnome"));
         // HTTPS needs the MagicDNS name; a bare IP never gets a browser target.

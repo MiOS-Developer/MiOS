@@ -99,7 +99,11 @@ and guacd keeps no trust store, so the RDP sessions set `ignore-cert`.
 
 ## Connection ids and URLs
 
-The session selector links to these, so they stay stable.
+The session selector links to these, so they stay stable. Its entry ids are the
+session types (`mios`, `gnome`, `tmux-os`, `windows`, `windows-admin`), so a
+"Browser stream" row opens exactly the `<entry>@<host>` connection, built with
+the same helpers as the render (`tools/native/mios-service-core/src/remote_avail.rs`),
+on the origin below.
 
 - **Id:** `<session>@<host>`, for example `gnome@b550` or `tmux-os@x570-dev`.
   `<host>` is the lowercase `[a-z0-9-]` label of the tailnet HostName or the

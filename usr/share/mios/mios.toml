@@ -8174,13 +8174,15 @@ label       = "Steam Remote Play"
 roles       = ["blade", "windows"]
 stream_host = "mios-steam-remote-play"   # steam://open/bigpicture names no host: Remote Play lists it on the same Steam account
 
+# The browser stream opens the entry's own Guacamole connection, "<entry>@<host>": its route,
+# web path and data source are [guacamole]'s (serve_route, url_path, data_source), never a copy.
+# The origin is the Tailscale Service carrying that route when one is enabled, else the route on
+# the serving host's own MagicDNS name.
 [[remote.sessions.transports]]
 id          = "guacamole-browser"
 label       = "Browser stream (Guacamole)"
 roles       = ["blade", "dev", "windows"]
 relay_roles = ["windows"]
-route       = "guacamole"
-path        = "/guacamole/"
 
 [[remote.sessions.transports]]
 id    = "terminal"

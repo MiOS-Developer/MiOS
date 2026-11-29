@@ -4894,6 +4894,14 @@ mod tests {
         c
     }
 
+    /// A [ports] value of the vendor SSOT.
+    fn doc_port(key: &str) -> i64 {
+        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        doc["ports"][key].as_integer().unwrap()
+    }
+
     fn with_host(mut node: Node, roles: &[&str], dns_name: &str) -> Node {
         node.roles = roles.iter().map(|r| (*r).to_owned()).collect();
         node.dns_name = dns_name.into();
@@ -4970,9 +4978,15 @@ mod tests {
             .unwrap()
             .browser
             .unwrap();
-        assert!(
-            browser.starts_with("https://mios-dev.tailnet.ts.net:"),
-            "{browser}"
+        // Its own `<session>@<host>` connection, on the route of the host's name (the vendor
+        // Tailscale Service for Guacamole is off).
+        let port = doc_port("guacamole_web");
+        assert_eq!(
+            browser,
+            format!(
+                "https://mios-dev.tailnet.ts.net:{port}{}",
+                remote_avail::client_path("/guacamole", "gnome@mios-dev", "default")
+            )
         );
         // Forced off, a browser stream is a notice naming the route to enable.
         let mut off = cfg(3);

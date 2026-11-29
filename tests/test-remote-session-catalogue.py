@@ -2,7 +2,7 @@
 # AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
 # AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-ttyd-launch
 # Env: MIOSD = the candidate miosd (explicit, otherwise a built or installed one; without any the target checks are reported as not run).
-import json, os, subprocess, sys, tempfile, tomllib
+import base64, json, os, subprocess, sys, tempfile, tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +63,8 @@ for tid, t in transports.items():
               all(roles[r].get('owns_display') for r in t['roles']), t['roles'])
     check(f'transport {tid}: .rdp settings carry no password',
           all('password' not in line.lower() and ':b:' not in line for line in t.get('settings', [])))
-check('guacamole browser stream is served through a tailscale serve route', bool(transports['guacamole-browser'].get('route')))
+guac_route = at(f"tailscale.serve.routes.{at('guacamole.serve_route')}") or {}
+check("guacamole browser stream is served through [guacamole]'s https serve route", guac_route.get('proto') == 'https')
 # The VNC row is the wayvnc server's: its port and switch are [remote.transports.vnc]'s, never copies.
 rt = at('remote.transports') or {}
 check('vnc transport dials [remote.transports.vnc] and follows its server switch',
@@ -146,9 +147,16 @@ check('terminal transport is sshd, its web terminal ttyd ([remote.transports.ssh
       transports['terminal']['port'] == rt.get('ssh', {}).get('port')
       and at(f"tailscale.serve.routes.{transports['terminal']['route']}.upstream") == rt.get('ttyd', {}).get('port'))
 guac = at('guacamole') or {}
-check("guacamole-browser transport is Guacamole's own serve route and web path ([guacamole])",
-      transports['guacamole-browser']['route'] == guac.get('serve_route')
-      and transports['guacamole-browser']['path'].rstrip('/') == guac.get('url_path'))
+check("guacamole-browser transport copies no route or web path: they are [guacamole]'s",
+      not transports['guacamole-browser'].get('route') and not transports['guacamole-browser'].get('path')
+      and guac.get('serve_route') and guac.get('url_path') and guac.get('data_source'))
+
+
+def client_path(session, host):
+    """Guacamole's client path of connection <session>@<host> (render-guacamole's form)."""
+    cid = base64.b64encode(f"{session}@{host}\0c\0{guac['data_source']}".encode()).decode()
+    cid = cid.replace('+', '%2B').replace('/', '%2F').replace('=', '%3D')
+    return f"{guac['url_path'].rstrip('/')}/#/client/{cid}"
 check('every desktop session type of [remote.sessions].order is one Guacamole streams',
       set(at('remote.sessions.order') or []) <= set(at('guacamole.sessions') or {}))
 
@@ -236,9 +244,13 @@ else:
         out, t = resolve('windows', 'guacamole-browser', 'mios-1', '--role', 'windows', '--gateway-name', 'mios-dev',
                          '--gateway-dns-name', 'mios-dev.tailnet.ts.net', '--gateway-role', 'dev')
         enabled = bool(at('tailscale.serve.routes.guacamole.enabled'))
-        check('a Windows browser stream is relayed by this node or names the serve route to enable',
-              (enabled and t.get('browser', '').startswith('https://mios-dev.tailnet.ts.net:'))
-              or (not enabled and '[tailscale.serve.routes.guacamole]' in out.stderr), out.stderr)
+        svc = at('tailscale.services.enabled') and at('tailscale.services.guacamole.enabled')
+        origin = ('https://guacamole.tailnet.ts.net' if svc
+                  else f"https://mios-dev.tailnet.ts.net:{at('ports.guacamole_web')}")
+        check("a Windows browser stream is relayed by this node's Guacamole to that host's own connection",
+              (enabled or svc) and t.get('browser') == origin + client_path('windows', 'mios-1')
+              or (not enabled and not svc and '[tailscale.serve.routes.guacamole]' in out.stderr),
+              t.get('browser', out.stderr))
         out, t = resolve('tmux-os', 'terminal', 'kvm-1')
         check('an untagged host is a hosted node offering the terminal over ssh',
               t.get('app') == 'ssh://kvm-1.tailnet.ts.net:%d' % at('ports.ssh'), out.stderr)
