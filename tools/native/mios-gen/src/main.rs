@@ -53,6 +53,7 @@ mod tmux_desktop_build;
 mod tmux_os;
 mod tmux_windows_build;
 mod wl_device_proxy;
+mod wsl_kernel;
 
 use ai::{ai_manifest, pipe_boundaries};
 use docs::{standardize_docs, sync_wiki};
@@ -736,6 +737,42 @@ enum Commands {
         /// firewall: the firewall-cmd executable (tests pass a recording fake).
         #[arg(long)]
         firewall_cmd: Option<PathBuf>,
+    },
+
+    /// The KMS device of a WSL guest's MiOS (Hyprland) desktop ([wsl2].kms, [wsl2.kernel]): plan and build vkms from the WSL2-Linux-Kernel tag in a network-less builder container under the build lock (modules for the running kernel, or a whole kernel from the latest tag), install it root-owned, load it with its udev alias (mios-wsl-kms.service), gate the headless desktop unit (ready), report (status) and revert (remove).
+    #[command(name = "wsl-kernel")]
+    WslKernel {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(value_parser=["plan","build","install","load","loadable","ready","status","remove"])]
+        action: String,
+        /// modules | kernel (default [wsl2.kernel].mode).
+        #[arg(long)]
+        mode: Option<String>,
+        /// build: wait for the build lock (retrying every [wsl2.kernel].lock_retry_seconds) instead of exiting 75.
+        #[arg(long)]
+        wait: bool,
+        /// build: make -j (default [wsl2.kernel].jobs, 0 = every CPU).
+        #[arg(long)]
+        jobs: Option<u32>,
+        /// build/install: the work tree (default [wsl2.kernel].work_dir).
+        #[arg(long)]
+        work_dir: Option<PathBuf>,
+        /// install/remove: the kernel release (default: the running one; kernel mode: the newest staged).
+        #[arg(long)]
+        release: Option<String>,
+        /// plan: ask the repository for the newest tag too.
+        #[arg(long)]
+        remote: bool,
+        /// install/load/remove: print what would be done, change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Alternative sysfs root for the read-only probes (tests).
+        #[arg(long)]
+        sys: Option<PathBuf>,
+        /// Alternative procfs root for the read-only probes (tests).
+        #[arg(long = "proc")]
+        proc_dir: Option<PathBuf>,
     },
 
     /// Print the Super+Escape overlay rows (JSON [{keys,label}]) generated from the binding tables; writes nothing.
@@ -2691,6 +2728,37 @@ fn main() -> ExitCode {
                 firewall_cmd,
             )
             .map_err(|e| (e, 1)),
+        ),
+        Commands::WslKernel {
+            root,
+            action,
+            mode,
+            wait,
+            jobs,
+            work_dir,
+            release,
+            remote,
+            dry_run,
+            sys,
+            proc_dir,
+        } => (
+            "wsl-kernel",
+            "desktop",
+            wsl_kernel::run(
+                &root.unwrap_or_else(|| PathBuf::from("/")),
+                &action,
+                wsl_kernel::Opts {
+                    mode,
+                    wait,
+                    jobs,
+                    work_dir,
+                    release,
+                    remote,
+                    dry_run,
+                    sys: sys.unwrap_or_else(|| PathBuf::from("/sys")),
+                    proc_: proc_dir.unwrap_or_else(|| PathBuf::from("/proc")),
+                },
+            ),
         ),
         Commands::KeymapOverlay { root, from_json } => (
             "keymap-overlay",

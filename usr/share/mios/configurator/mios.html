@@ -2157,6 +2157,16 @@
               <option value="mirrored">mirrored (host NICs mirrored into WSL)</option>
             </select>
             <div class="checkbox-row"><input type="checkbox" id="f-wsl2-hostloop" data-key="wsl2.host_address_loopback"><label for="f-wsl2-hostloop">wsl2.host_address_loopback: let Windows and WSL reach each other by the host's own IPv4 addresses (written to [experimental] only under mirrored)</label></div>
+            <label for="f-wsl2-kms">wsl2.kms (the KMS device of MiOS-DEV's MiOS desktop; none also holds the Windows vnc forward)</label>
+            <select id="f-wsl2-kms" data-key="wsl2.kms">
+              <option value="vkms">vkms (the virtual KMS driver [wsl2.kernel] builds and loads)</option>
+              <option value="none">none (no MiOS desktop on MiOS-DEV)</option>
+            </select>
+            <label for="f-wsl2-kernel-mode">wsl2.kernel.mode (how vkms reaches the WSL kernel)</label>
+            <select id="f-wsl2-kernel-mode" data-key="wsl2.kernel.mode">
+              <option value="modules">modules (built for the running Microsoft kernel; no WSL restart)</option>
+              <option value="kernel">kernel (a whole MiOS WSL kernel from the latest tag; .wslconfig kernel=, restarts every WSL distro)</option>
+            </select>
             <label for="f-fwwin-expose">firewall.windows.expose (CSV of [ports] keys MiOS-DEV opens to the LAN and tailnet; never pgvector)</label>
             <input type="text" id="f-fwwin-expose" data-key="firewall.windows.expose" data-array="csv" placeholder="forge_http,open_webui,hermes,cockpit,llm_light,code_server,guacamole_web">
             <label for="f-fwwin-profiles">firewall.windows.profiles (CSV: Domain, Private, Public)</label>

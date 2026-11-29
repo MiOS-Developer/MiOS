@@ -13206,6 +13206,66 @@ gui_applications     = true
 dns_tunneling        = true
 auto_proxy           = true
 host_address_loopback = true        # .wslconfig [experimental] hostAddressLoopback, written ONLY when the resolved mode is mirrored (Windows 11 22H2+)
+kms                  = "vkms"       # the KMS device MiOS-DEV's MiOS (Hyprland) desktop runs on: "vkms" = the virtual KMS driver [wsl2.kernel] builds and loads | "none" = no KMS (the MiOS rows stay dimmed and [firewall.windows].requires_wsl2 holds the vnc forward)
+
+# ----------------------------------------------------------------------------
+# [wsl2.kernel] -- the virtual KMS device (vkms) of the MiOS desktop on a WSL guest.
+# WSL's kernel has DRM with vgem only (a render node, no KMS), and Hyprland's backends need
+# KMS or a parent compositor with linux-dmabuf v4 (WSLg offers no linux-dmabuf, a headless
+# mutter v3; aquamarine's headless backend has no allocator without a DRM device). vkms is
+# the kernel's virtual KMS driver: Hyprland's own DRM backend drives it as on a Blade, Mesa
+# renders through kms_swrast/llvmpipe on its dumb buffers, the VNC transport adds its
+# HEADLESS-* output beside the Virtual-1 connector, and the whole MiOS session (extensions,
+# Quickshell, GTK/Qt apps) is the one the Blades run.
+#   mode = "modules" (default): vkms and its helpers as modules for the RUNNING Microsoft
+#     kernel, built from that kernel's own tag (<tag_prefix><version of uname -r>), its own
+#     /proc/config.gz plus modules_config (=m / =n only; a delta to any built-in option is
+#     refused) and its own toolchain (builder_image: gcc/binutils/pahole as
+#     CONFIG_CC_VERSION_TEXT names them; the build refuses another compiler), checked against
+#     the stock modules' symbol versions, then loaded by mios-wsl-kms.service. No WSL restart,
+#     the Microsoft kernel and its updates stay; a WSL kernel update needs a rebuild, which
+#     `mios-gen wsl-kernel status` and the selector rows name.
+#   mode = "kernel": the LATEST <tag_prefix>* tag (of `series`, "" = any) with
+#     kernel_base_config + kernel_config built in, a bzImage and a modules VHD that the Windows
+#     host installs (build-mios.ps1 Set-MiosWslKernel: .wslconfig kernel= / kernelModules=,
+#     the prior values recorded, -Revert restores them). It restarts every WSL distro: the
+#     operator's OK at install, never automatic.
+# Builds run as the operator in a rootless, network-less builder container under build_lock
+# (`flock`; busy = exit 75, --wait retries every lock_retry_seconds); install / load / remove
+# are explicit root commands. The card gets device_alias (the default hardware profile's
+# device, [desktop.hyprland.hardware_profiles.igpu].device) from a runtime udev rule, and
+# the operator's user unit desktop_unit starts the MiOS session headless on it.
+# Verbs: `mios-gen wsl-kernel plan|build|install|load|loadable|ready|status|remove`
+# (tools/native/mios-gen/src/wsl_kernel.rs); the availability report reads the same state
+# (tools/native/mios-service-core/src/wsl_kms.rs). Doc: usr/share/doc/mios/wsl-kms.md.
+# ----------------------------------------------------------------------------
+[wsl2.kernel]
+mode                = "modules"
+repo                = "https://github.com/microsoft/WSL2-Linux-Kernel"
+tag_prefix          = "linux-msft-wsl-"
+series              = ""            # kernel mode: "" = the newest tag of any series | "6.18" = the newest of that series
+modules_config      = ["CONFIG_DRM_VKMS=m", "CONFIG_DRM_FBDEV_EMULATION=n"]   # no fbdev: fbcon must never bind the virtual card
+kernel_config       = ["CONFIG_DRM_VKMS=y", "CONFIG_DRM_FBDEV_EMULATION=n"]
+kernel_base_config  = "Microsoft/config-wsl"   # kernel mode: the tree's own WSL config
+kernel_localversion = "-microsoft-standard-WSL2-mios"   # kernel mode release suffix; keeps "WSL" (systemd-detect-virt -> ConditionVirtualization=wsl)
+load                = ["vkms"]      # loaded with their dependency closure (computed from the build's modinfo)
+builder_image       = "mcr.microsoft.com/azurelinux/base/core:3.0"   # the WSL kernel's own toolchain (gcc 13.2, binutils 2.41, pahole 1.25); pulled when newer
+builder_packages    = ["gcc", "make", "flex", "bison", "bc", "elfutils-libelf-devel", "openssl-devel", "zlib-devel", "dwarves", "perl", "python3", "diffutils", "kmod", "cpio", "tar", "gzip", "xz", "findutils", "glibc-devel", "kernel-headers", "binutils", "gawk", "sed", "grep", "which"]
+builder_install     = "tdnf -y install"
+builder_clean       = "tdnf clean all"
+work_dir            = "/var/tmp/mios-wsl-kernel"   # the operator's build tree (source, objects, stage)
+store_dir           = "/var/lib/mios/wsl-kernel"   # root-owned installed builds: <mode>/<release>/ (tmpfiles 50-mios.conf)
+build_lock          = "~/.cache/mios-fleet-build.lock"   # the fleet's heavy-build lock ("~/" = the builder's home)
+lock_retry_seconds  = 120
+jobs                = 0             # make -j; 0 = every CPU of the builder
+device_alias        = "/dev/dri/igpu"   # = [desktop.hyprland.hardware_profiles.igpu].device: the default profile opens the vkms card
+udev_rule           = "/run/udev/rules.d/71-mios-wsl-kms.rules"
+load_unit           = "mios-wsl-kms.service"
+desktop_unit        = "mios-wsl-desktop.service"
+windows_dir         = "MiOS/wsl-kernel"   # kernel mode: %LOCALAPPDATA%/<windows_dir>/<release>/ on the Windows host (relative, no ..)
+
+[wsl2.kernel.module_params]          # insmod parameters per module (mode "modules")
+vkms = ["enable_cursor=1", "enable_writeback=0"]   # no writeback connector: the compositor lights only Virtual-1
 
 [wsl2.desktop_compat]
 gdk_backend     = "x11"     # GTK apps: "x11" (Xwayland) | "wayland"
