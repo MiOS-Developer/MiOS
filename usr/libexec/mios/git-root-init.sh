@@ -12,11 +12,21 @@ remote="$(_get services.forge.root_remote)"
 user="$(_get services.forge.admin_user)"
 [[ -n "$user" ]] || user="$("$CRED" identity username --operator)"
 repo="$(_get services.forge.initial_repo)"
-host="$(_get network.loopback)"
-port="$(_get ports.forge_http)"
-python3 - "$root" "$store" "$source_dir" "$remote" "$user" "$repo" "$host" "$port" <<'PYROOT'
-import ctypes, errno, hashlib, ipaddress, json, os, pathlib, re, shutil, stat, subprocess, sys, tempfile
-root, store, source, remote, user, repo, host, port = sys.argv[1:]
+# The Forge's one canonical address is [urls].forge (ADR-0016 Decision 1), read
+# as the resolver renders it into install.env; the helper checks it is loopback.
+forge_url="$(python3 - <<'PYURL'
+import sys
+sys.path.insert(0, "/usr/lib/mios")
+import mios_toml
+try:
+    print(mios_toml.resolved_export("MIOS_URLS_FORGE"))
+except KeyError as exc:
+    sys.exit("[git-root-init] FAILED: " + str(exc))
+PYURL
+)"
+python3 - "$root" "$store" "$source_dir" "$remote" "$user" "$repo" "$forge_url" <<'PYROOT'
+import ctypes, errno, hashlib, ipaddress, json, os, pathlib, re, shutil, socket, stat, subprocess, sys, tempfile
+root, store, source, remote, user, repo, forge_url = sys.argv[1:]
 root, store, source = map(pathlib.Path, (root, store, source))
 
 def refuse(message):
@@ -65,11 +75,17 @@ staging = None
 try:
     if any(not p.is_absolute() for p in (root,store,source)) or root.is_symlink() or not root.is_dir():refuse("root/source/store paths must be absolute directories")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*",remote):refuse("invalid Forge remote name")
-    address=ipaddress.ip_address(host)
-    if not address.is_loopback or not port.isdigit() or not 0<int(port)<65536:refuse("invalid Forge loopback endpoint")
-    if not user or not repo or any(c in repo for c in "/\\") or any(ord(c)<32 for c in user+repo):refuse("invalid Forge repository identity")
     import urllib.parse
-    url="http://"+("["+host+"]" if address.version==6 else host)+":"+port+"/"+urllib.parse.quote(user,safe="")+"/"+urllib.parse.quote(repo,safe="")+".git"
+    forge=urllib.parse.urlsplit(forge_url)
+    try:port=forge.port
+    except ValueError:port=None
+    if forge.scheme!="http" or not forge.hostname or forge.username or forge.password or forge.path not in ("","/") or forge.query or forge.fragment or not port:refuse("invalid Forge address [urls].forge")
+    # Loopback only: every address the configured host resolves to must be loopback.
+    try:addresses={info[4][0] for info in socket.getaddrinfo(forge.hostname,port,type=socket.SOCK_STREAM)}
+    except OSError:refuse("Forge address [urls].forge does not resolve")
+    if not addresses or not all(ipaddress.ip_address(a.split("%",1)[0]).is_loopback for a in addresses):refuse("invalid Forge loopback endpoint")
+    if not user or not repo or any(c in repo for c in "/\\") or any(ord(c)<32 for c in user+repo):refuse("invalid Forge repository identity")
+    url="http://"+forge.netloc+"/"+urllib.parse.quote(user,safe="")+"/"+urllib.parse.quote(repo,safe="")+".git"
     trusted_ancestors(root)
     entry=root/".git"
     exists=os.path.lexists(entry)

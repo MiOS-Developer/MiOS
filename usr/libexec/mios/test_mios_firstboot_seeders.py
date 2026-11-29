@@ -357,11 +357,11 @@ class TestRootGitImageActivation(unittest.TestCase):
     def git(self, root, *args, **kwargs):
         return subprocess.run(["git","-c","safe.directory="+str(root),"-C",str(root),*args],capture_output=True,text=True,check=True,timeout=20,**kwargs)
     def write_receipt(self):(self.source/"revision.json").write_text(json.dumps(self.receipt))
-    def run_helper(self):
-        return subprocess.run([sys.executable,"-c",self.program,str(self.root),str(self.store),str(self.source),"forge","fixture","mios","127.0.0.1","8317"],capture_output=True,text=True,timeout=30)
-    def assert_failed_preserved(self):
+    def run_helper(self, forge_url="http://127.0.0.1:8317"):
+        return subprocess.run([sys.executable,"-c",self.program,str(self.root),str(self.store),str(self.source),"forge","fixture","mios",forge_url],capture_output=True,text=True,timeout=30)
+    def assert_failed_preserved(self, forge_url="http://127.0.0.1:8317"):
         before={p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()}
-        result=self.run_helper();self.assertNotEqual(result.returncode,0,result.stdout)
+        result=self.run_helper(forge_url);self.assertNotEqual(result.returncode,0,result.stdout)
         self.assertEqual(before,{p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()})
         self.assertFalse(self.store.exists());self.assertFalse(list(self.store.parent.glob(".mios-root-git-*")))
 
@@ -425,6 +425,14 @@ class TestRootGitImageActivation(unittest.TestCase):
     def test_existing_store_without_image_pointer_is_not_adopted(self):
         (self.root/".git").unlink();self.store.mkdir(parents=True);(self.store/"local").write_text("preserve")
         self.assertNotEqual(self.run_helper().returncode,0);self.assertFalse((self.root/".git").exists());self.assertEqual((self.store/"local").read_text(),"preserve")
+
+    def test_canonical_forge_address_is_used_when_it_resolves_to_loopback(self):
+        result=self.run_helper("http://localhost:8317");self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.git(self.root,"remote","get-url","forge").stdout.strip(),"http://localhost:8317/fixture/mios.git")
+
+    def test_non_loopback_or_malformed_forge_address_is_refused_before_any_write(self):
+        for forge_url in ("http://192.0.2.1:8317","https://127.0.0.1:8317","http://127.0.0.1","http://127.0.0.1:8317/sub","http://u:p@127.0.0.1:8317"):
+            with self.subTest(forge_url=forge_url):self.assert_failed_preserved(forge_url)
 
 
 @unittest.skipUnless(os.geteuid()==0,"protected firstboot fixture requires root ownership")
