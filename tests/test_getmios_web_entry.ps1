@@ -62,7 +62,7 @@ if ($urlGuards.Count -ne 1) { throw 'Missing or duplicate literal resume URL gua
 $resumePattern = $urlGuards[0].Right.Value
 foreach ($validUrl in @(
     'https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1',
-    'https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/feature/bootstrap/Get-MiOS.ps1'
+    'https://raw.githubusercontent.com/mios-developer/mios-bootstrap/feature/bootstrap/Get-MiOS.ps1'
 )) {
     Check ($validUrl -match $resumePattern) 'the actual resume URL guard accepts a canonical HTTPS source'
 }

@@ -675,7 +675,7 @@ _mios_input MIOS_ROUTING_BOOLEAN_PARAM_KEYWORDS MIOS_BOOLEAN_PARAM_KEYWORDS || {
 : "${MIOS_BOOTC_INSTALL_ROOT_MIN_GB:=80}"
 : "${MIOS_BOOTC_INSTALL_ROOT_PADDING_GB:=1}"
 : "${MIOS_BOOTSTRAP_MODE:=auto}"
-: "${MIOS_BOOTSTRAP_REPO_URL:=https://github.com/mios-dev/mios-bootstrap.git}"
+: "${MIOS_BOOTSTRAP_REPO_URL:=https://github.com/mios-developer/mios-bootstrap.git}"
 : "${MIOS_BOOT_GRUB_ARCHIVE_DIR:=/boot/loader/mios-kernel-sources}"
 : "${MIOS_BOOT_GRUB_DEFAULT:=last}"
 : "${MIOS_BOOT_GRUB_ENABLED:=true}"
@@ -5489,7 +5489,7 @@ _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES 
 : "${MIOS_REPOS_FEDORA_UPDATES_REPO_TYPE:=rpm}"
 : "${MIOS_REPOS_FEDORA_UPDATES_SKIP_IF_UNAVAILABLE:=true}"
 : "${MIOS_REPOS_FEDORA_UPDATES_TIMEOUT:=10}"
-: "${MIOS_REPO_URL:=https://github.com/mios-dev/MiOS.git}"
+: "${MIOS_REPO_URL:=https://github.com/mios-developer/MiOS.git}"
 : "${MIOS_RESOLVER_MAX_KEY_DIVERGENCE:=0}"
 : "${MIOS_RESOLVER_MAX_VALUE_DIVERGENCE:=0}"
 [ -n "${MIOS_ROLE+x}" ] || MIOS_ROLE='the ONE name you go by on EVERY surface (the `@`/`mios` CLI, OWUI, Discord, the desktop app, the API)'

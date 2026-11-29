@@ -13068,8 +13068,8 @@ ansi_15_bright_white    = "#FFFFFF"   # pure white
 [bootstrap]
 mode             = "auto"
 windows_install_mode = "full" # full provision/build/deploy; "bootstrap" explicitly stops after host setup
-mios_repo        = "https://github.com/mios-dev/MiOS.git"
-bootstrap_repo   = "https://github.com/mios-dev/mios-bootstrap.git"
+mios_repo        = "https://github.com/mios-developer/MiOS.git"
+bootstrap_repo   = "https://github.com/mios-developer/mios-bootstrap.git"
 branch           = "main"
 install_packages = true   # run dnf install on PACKAGES.md after FHS overlay
 reboot_on_finish = true   # interactive y/N prompt at end of install
@@ -13326,9 +13326,9 @@ require_reboot_to_continue = true
 # Repo URLs cloned to C:\ during Pass-2.
 # Branch defaults to main; pin to a tag/SHA for reproducible installs.
 [bootstrap.prereqs.repos]
-mios_url            = "https://github.com/mios-dev/mios.git"
+mios_url            = "https://github.com/mios-developer/mios.git"
 mios_branch         = "main"
-bootstrap_url       = "https://github.com/mios-dev/mios-bootstrap.git"
+bootstrap_url       = "https://github.com/mios-developer/mios-bootstrap.git"
 bootstrap_branch    = "main"
 clone_root          = "C:\\"
 

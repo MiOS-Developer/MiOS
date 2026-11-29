@@ -166,7 +166,7 @@
   },
   "resume": "Read handoff.md and .devloop/handoff/mios-handoff-continuation.md. Fetch main; verify bundle SHA256/prerequisites before importing into a fresh namespace. Historical worker ref names are contained in this main artifact; no remote worker branch is needed.",
   "bootstrap": {
-    "repository": "https://github.com/MiOS-Developer/mios-bootstrap",
+    "repository": "https://github.com/mios-developer/mios-bootstrap",
     "main_commit": "56794f046e5e0f738ace0b02ab1d50ef24ed8876",
     "mirror_files_checked": 13,
     "tables_checked": 2,
