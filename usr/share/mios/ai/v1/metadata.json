@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4468,
-  "total_metadata_entries": 3580,
-  "total_hints": 3574,
+  "total_files_scanned": 4469,
+  "total_metadata_entries": 3581,
+  "total_hints": 3575,
   "total_functions_indexed": 2374,
-  "total_related_links": 7328,
+  "total_related_links": 7332,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13805,7 +13805,8 @@
       "hint": "`mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-guacamole.container"
+        "usr/share/containers/systemd/mios-guacamole.container",
+        "usr/share/doc/mios/guides/guacamole-connections.md"
       ],
       "functions": [
         "label",
@@ -36522,6 +36523,19 @@
         "mios-bootstrap",
         "mios-ci",
         "MIOS_AI_ENDPOINT"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/guacamole-connections.md",
+      "hint": "Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the stable connection id and client URL form the session selector links to, and how to check a render.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/containers/systemd/mios-guacamole.container",
+        "tools/native/mios-gen/src/guacamole.rs"
       ],
       "functions": [],
       "doc": null,

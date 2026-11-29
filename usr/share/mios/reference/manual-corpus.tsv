@@ -19158,7 +19158,7 @@ tools/native/mios-gen/src/grub.rs	1162	1162	1	9	7e50dc12c99d	STAY	local-scoped		
 tools/native/mios-gen/src/grub.rs	1171	1171	1	13	fbe897c93a39	STAY	local-scoped		0				0
 tools/native/mios-gen/src/grub.rs	1188	1188	1	17	70ed31ad3a93	STAY	local-scoped		0				0
 tools/native/mios-gen/src/grub.rs	1421	1421	1	14	f659bc6f9c8d	STAY	local-scoped		0				0
-tools/native/mios-gen/src/guacamole.rs	1	3	3	76	066123c0888d	MIGRATE_HEADER	overlong-hint		0				0
+tools/native/mios-gen/src/guacamole.rs	1	3	3	77	af6251a35f69	MIGRATE_HEADER	overlong-hint		0				0
 tools/native/mios-gen/src/guacamole.rs	11	11	1	13	c49d41a1fae5	STAY	local-scoped		0				0
 tools/native/mios-gen/src/guacamole.rs	15	15	1	13	42b1e78f877e	STAY	local-scoped		0				0
 tools/native/mios-gen/src/guacamole.rs	18	19	2	24	1049e6d8dda2	STAY	local-scoped		0				0

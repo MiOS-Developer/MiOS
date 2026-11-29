@@ -1,0 +1,120 @@
+<!-- AI-hint: Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the stable connection id and client URL form the session selector links to, and how to check a render. -->
+<!-- AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, tools/native/mios-gen/src/guacamole.rs -->
+
+# Guacamole connections
+
+`mios-guacamole` streams every mesh host's sessions to a browser. Its
+connections are not configured by hand: `mios-gen render-guacamole` generates
+them from `[guacamole]` in `usr/share/mios/mios.toml` each time the container
+starts (the Quadlet's `ExecStartPre`, run as root). guacd signs in to the
+target server-side, so a stream opens without a second login and no
+credential ever reaches the browser.
+
+## What gets a connection
+
+Each mesh host gets one connection per session type its kind offers
+(`[guacamole.offer]`):
+
+| Kind | Which hosts | Sessions |
+|---|---|---|
+| `blade` | this host (over loopback) and every tailnet peer whose OS is `linux` and whose HostName matches `[terminal.sessions].node_host_glob` | `mios`, `gnome`, `tmux-os` |
+| `windows` | every tailnet peer whose OS is `windows` | `windows`, `windows-admin` |
+| `guest` | the MiOS-DEV WSL guest each Windows peer carries, labelled `<host>-dev` (`guest_suffix`) and reached at that host's tailnet address through its portproxy | `mios`, `gnome`, `tmux-os` |
+
+Peers come from `tailscale status --json`. Shared-in nodes and exit nodes a VPN
+provider hosts are left out. A host the tailnet cannot list (a host without
+the tailscale CLI, such as MiOS-DEV, sees no peers) goes in the host tier
+(`/etc/mios/mios.toml`):
+
+```toml
+[[guacamole.hosts]]
+name     = "b550"
+address  = "b550.<tailnet>.ts.net"
+kind     = "blade"
+sessions = ["gnome", "tmux-os"]   # optional: overrides the offer
+```
+
+`self_name` sets this host's label when its tailnet HostName is not the name
+the rest of the mesh uses, and `self_kind = "guest"` makes a MiOS-DEV host
+offer the guest list.
+
+Session types (`[guacamole.sessions.*]`):
+
+| Session | Protocol | Target port (`port_key`) | Login |
+|---|---|---|---|
+| `mios` | VNC | `[ports].wayvnc`: WayVNC on the live MiOS (Hyprland) session | `[identity].username`, `MIOS_GUACAMOLE_VNC_PASSWORD` |
+| `gnome` | RDP | `[ports].rdp`: GNOME Remote Desktop | `MIOS_GUACAMOLE_RDP_USER` (else `[identity].username`), `MIOS_GUACAMOLE_RDP_PASSWORD` |
+| `tmux-os` | SSH | `[ports].ssh`, running `[terminal.remote_login].session_command` (the MiOS Session Selector) | `[identity].username`, `MIOS_GUACAMOLE_SSH_KEY`, `MIOS_GUACAMOLE_SSH_PASSPHRASE` |
+| `windows` | RDP | `[ports].rdp_windows`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
+| `windows-admin` | RDP | `[ports].rdp_windows`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |
+
+A session whose `port_key` is not in `[ports]` is skipped, and the render says
+which key is missing. `wayvnc` and `rdp_windows` are the keys the WayVNC and
+Windows-side work add. The Blade owns the hardware: a hosted guest has no GPU
+encoder or display, so its desktops are software VNC/RDP; the Blade's own
+hardware-encoded streams are Sunshine's, not Guacamole's.
+
+## Credentials
+
+Every credential is a key in `/etc/mios/secrets.env` (root, mode 0600), read
+only at render time:
+
+- `MIOS_GUACAMOLE_PASSWORD` (else `MIOS_OPERATOR_PASSWORD`): the Guacamole web
+  login of `[identity].username`. It is stored as a SHA-256 hash.
+- The per-session keys in the table above. `MIOS_GUACAMOLE_SSH_KEY` holds the
+  base64 of the private key, because secrets.env holds one line per key;
+  authorize its public key on the nodes.
+
+When a key is unset the render still succeeds. A connection without its
+password renders without it and Guacamole asks for it. An SSH session without
+its key is skipped, because sshd accepts public keys only. With no web login
+set, no file login renders and Guacamole starts anyway. The render names the
+missing keys, never a value.
+
+The rendered `user-mapping.xml` is `root:mios-guacamole` mode 0640 on `/run`
+(`[guacamole].runtime_dir`) and is never in the image. guacd reaches every
+target over the tailnet. The RDP servers present self-signed host certificates
+and guacd keeps no trust store, so the RDP sessions set `ignore-cert`.
+
+## Connection ids and URLs
+
+The session selector links to these, so they stay stable.
+
+- **Id:** `<session>@<host>`, for example `gnome@b550` or `tmux-os@x570-dev`.
+  `<host>` is the lowercase `[a-z0-9-]` label of the tailnet HostName or the
+  host-tier name. The id changes only when that label or the session key
+  changes. Another peer joining or leaving the mesh never renames a
+  connection.
+- **Client URL:** `<origin><url_path>/#/client/<cid>`, where `cid` is
+  `base64("<id>" NUL "c" NUL "<data_source>")` with `+`, `/` and `=`
+  percent-encoded, as Guacamole's own links carry it. `url_path` is
+  `/guacamole` and `data_source` is `default` (Guacamole's file provider).
+  For example, `gnome@b550` is
+  `/guacamole/#/client/Z25vbWVAYjU1MABjAGRlZmF1bHQ%3D`.
+- **Origin:** the Tailscale Service that carries
+  `[tailscale.serve.routes.guacamole]`
+  (`https://guacamole.<tailnet>.ts.net`), else that route on this node's name
+  (`https://<node>.<tailnet>.ts.net:<[ports].guacamole_web>`).
+
+Print one from the SSOT alone, with no secrets and no tailnet state:
+
+```bash
+mios-gen guacamole-url --host b550 --session gnome --base https://guacamole.<tailnet>.ts.net
+```
+
+The render also writes `/run/mios-guacamole/connections.json` (mode 0644, no
+secrets). It is an OpenAI-style list, with one `guacamole.connection` object
+per connection: `id`, `host`, `kind`, `session`, `label`, `protocol`, `path`,
+`url`, `credentials` (`server` when guacd holds every credential, `prompt`
+when Guacamole will ask) and `warning`.
+
+## Checking a render
+
+```bash
+sudo mios-gen render-guacamole --root / --dry-run   # notes and the catalog; writes nothing
+sudo mios-gen render-guacamole --root /             # re-render; Guacamole re-reads user-mapping.xml when it changes
+```
+
+Guacamole also loads its PostgreSQL provider, whose schema is not seeded in
+the `mios` database. `SKIP_IF_UNAVAILABLE` (`[guacamole].skip_if_unavailable`)
+keeps that provider's failure from blocking the file login.
