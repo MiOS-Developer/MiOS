@@ -1,3 +1,5 @@
+# AI-hint: wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.
+# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]
 [Unit]
 Description=MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc])
 Documentation=man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md

@@ -1,3 +1,5 @@
+# AI-hint: Reconciles [ports].vnc at every boot: opened on the tailnet zone only while [remote.vnc] is enabled, closed in every zone otherwise -- `mios-gen remote-desktop firewall`.
+# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc] [ports].vnc
 [Unit]
 Description=MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc])
 Documentation=file:///usr/share/doc/mios/remote-desktop.md
