@@ -208,7 +208,7 @@
       "name": "cu_window_list",
       "permission": "read",
       "section": "Computer-use",
-      "sig": "",
+      "sig": "session=\"\"?",
       "tier": "rare"
     },
     {
@@ -272,7 +272,7 @@
       "tier": "rare"
     },
     {
-      "description": "Fetch ONE web page content. format='text' (lightweight ~4000 char plain text), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl).",
+      "description": "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl).",
       "hidden": false,
       "model_name": "",
       "name": "fetch_page",
@@ -564,13 +564,13 @@
     },
     {
       "conflict_group": "desktop_ui",
-      "description": "LAUNCH any app/program by name (resolves Windows AND Linux/flatpak apps) and optionally place its window (position center/left/right/top-left..., monitor index) or pass CLI args. THE one launch verb -- use for any 'open / launch / start / run X'. After launching, confirm with verify_launch.",
+      "description": "LAUNCH any app/program by display name, path, or scheme:// protocol URI (cold-starts Windows AND Linux/flatpak apps directly -- no already-open window required) and optionally place its window or pass CLI args. For descriptive requests (by role/theme), check mios_apps/app_search/mios_find first to pick an installed match. After launching, confirm with verify_launch.",
       "hidden": true,
       "model_name": "launch_windows_app",
       "name": "open_app",
       "permission": "write",
       "section": "Window / app launch",
-      "sig": "name, position=\"default\"?, args?, monitor=0?",
+      "sig": "name, position=\"default\"?, args?, monitor=0?, session=\"\"?",
       "tier": "rare"
     },
     {

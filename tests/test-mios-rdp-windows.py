@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # AI-hint: Tests for the Windows-host path of usr/libexec/mios/mios-rdp: `windows-sessions` orders the choices for a Windows host (stream the live console first, RDP as the console user to reconnect, any other local MiOS account only explicitly and with [windows.remote].other_user_warning), always in local .\name form, never a Microsoft account; and the .rdp file it writes. Fake query output and mios-toml-get only.
-# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp, tests/test-mios-rdp-gnome.py
+# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml, mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp, tests/test-mios-rdp-gnome.py
 from __future__ import annotations
 
 import importlib.machinery

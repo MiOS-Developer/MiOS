@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Activate the verified local image Git seed without checkout/reset, then add a nonconflicting Forge remote while preserving all existing history and working files.
-# AI-related: usr/share/mios/source/revision.json, usr/share/mios/source/git-seed, forge-firstboot.sh
+# AI-related: tools/native/mios-gen/src/source_stage.rs (stages usr/share/mios/source/revision.json and git-seed), forge-firstboot.sh
 # AI-doc: usr/share/doc/mios/manual/mios.md
 set -euo pipefail
 CRED=/usr/libexec/mios/mios-credential

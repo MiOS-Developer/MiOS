@@ -2121,6 +2121,9 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/docs.rs", check = "check_sync_wiki", output = "README.md, specs/Home.md, usr/share/mios/ai/INDEX.md and the specs/ pages that embed version metadata" },
   { generator = "tools/native/mios-gen/src/bootstrap_sync.rs", check = "check_bootstrap_sync", output = "the [bootstrap.sync] mirror files in mios-bootstrap" },
   { generator = "tools/native/mios-gen/src/env_snapshot.rs", check = "check_resolved_env_lossless", output = "usr/share/mios/reference/env-baseline.txt" },
+  { generator = "tools/native/mios-gen/src/dotfiles_sync.rs", check = "check_dotfiles_projection", output = ".dotfiles/{vscode,code-server}/settings.json byte copies, the client-portable settings of .devcontainer/devcontainer.json and *.code-workspace (mios-gen sync-dotfiles, which replaced tools/sync-dotfiles.py)" },
+  { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_dotfiles_projection", output = "the Python-compatible JSON rendering (json.dumps indent=2, ensure_ascii) of the sync-dotfiles settings projections" },
+  { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_ai_metadata_fresh", output = "the Python-compatible JSON rendering of usr/share/mios/ai/v1/metadata.json" },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
@@ -21496,7 +21499,7 @@ Nice = 10
 WantedBy = "default.target"
 
 [user_units."mios-portal-sessions.service".Unit]
-comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: /usr/bin/miosd, src/mios-rs/miosd/src/sessions.rs, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
+comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (/usr/bin/miosd), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
 Description = "MiOS session inventory for the Portal home"
 ConditionGroup = "mios-ai"
 ConditionPathExists = "/usr/bin/miosd"
@@ -21507,7 +21510,7 @@ Nice = 10
 TimeoutStartSec = 30
 
 [user_units."mios-portal-sessions.timer".Unit]
-comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: /usr/bin/miosd (sessions --publish), mios.toml [portal.home]"
+comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), mios.toml [portal.home]"
 Description = "MiOS session inventory refresh for the Portal home"
 ConditionGroup = "mios-ai"
 [user_units."mios-portal-sessions.timer".Timer]

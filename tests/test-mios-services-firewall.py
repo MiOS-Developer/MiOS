@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # AI-hint: Tests for the tailnet-only service ports and serve defaults (operator decisions): `mios-rdp services-firewall` opens every [firewall].open_ports key as firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows portproxy address on a WSL NAT guest), scrubs every plain opening of those ports from every zone, keeps only AdGuard DNS plain, opens no LAN exception; the unit and SSOT document the console break-glass; the Windows rules are tightened by stable rule Name, never Tailscale-In. Fake firewall-cmd/mios-toml-get only.
-# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml [firewall] [firewall.windows], usr/lib/systemd/system/mios-firewall-ports.service, usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md, tests/test-mios-rdp-gnome.py
+# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml, mios.toml [firewall] [firewall.windows], usr/lib/systemd/system/mios-firewall-ports.service, usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md, tests/test-mios-rdp-gnome.py
 from __future__ import annotations
 
 import importlib.machinery

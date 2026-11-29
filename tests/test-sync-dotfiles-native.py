@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Regression gate for `mios-gen sync-dotfiles`: over hermetic scenarios its exit code, output and the tree it leaves equal the golden the retired Python leg recorded at parity; the real tree checks in sync; a changed input goes red.
-# AI-related: tools/native/mios-gen/src/dotfiles_sync.rs, tools/test_sync-dotfiles.py, tests/golden/sync-dotfiles/scenarios.json, tests/golden/README.md, usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]
+# AI-related: tools/native/mios-gen/src/dotfiles_sync.rs, tools/test_sync-dotfiles.py, tests/golden/sync-dotfiles/scenarios.json, tests/golden/README.md, usr/share/mios/mios.toml, mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]
 # AI-functions: load_fixtures, leg_env, run_leg, snapshot, digest_tree, Scenarios, record, compare, update_golden, TestSyncDotfilesNative
 #
 # The scenarios are the fixtures of the parity gate this file replaces: stale

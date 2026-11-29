@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Verifies that every open MiOS monitor dashboard shares one git/observer probe per interval instead of each spawning its own (CPU and battery regression guard).
-# AI-related: /usr/libexec/mios/mios-mon.py, usr/share/mios/mios.toml [terminal.monitor].git_poll_s agent_poll_s
+# AI-related: /usr/libexec/mios/mios-mon.py, usr/share/mios/mios.toml, mios.toml [terminal.monitor].git_poll_s agent_poll_s
 
 import fcntl
 import importlib.machinery

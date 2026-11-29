@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # AI-hint: Tests for GNOME remote login over RDP ([remote.gnome], usr/libexec/mios/mios-rdp gnome | enabled gnome | firewall): the firewall opens [ports].rdp_gnome only on the tailnet zone, adds the Windows host's portproxy address on a WSL NAT guest (never in mirrored mode or when allow_wsl_host is off) and scrubs stale openings; the gate fails open with a message naming the secrets.env keys when credentials are unset, refuses a group/world-readable secrets file and non-root callers; provisioning hands the password to grdctl on stdin only (never argv or logs), generates the host TLS cert at runtime, pins the SSOT port and starts GDM + the daemon. Fake firewall-cmd/grdctl/systemctl/id/ip only: no real firewalld, GDM or GRD.
-# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome, usr/lib/systemd/system/mios-rdp-gnome.service, usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf, tests/test-mios-rdp-bridge.py
+# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml, mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome, usr/lib/systemd/system/mios-rdp-gnome.service, usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf, tests/test-mios-rdp-bridge.py
 from __future__ import annotations
 
 import importlib.machinery

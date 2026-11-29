@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # AI-hint: Tests for the vendor serve defaults (operator decision "Enable serve"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV through its tailnet-only portproxy, never `tailscale serve`.
-# AI-related: usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [firewall.windows], usr/libexec/mios/mios-tailscale-sync, Get-MiOS.ps1, build-mios.ps1
+# AI-related: usr/share/mios/mios.toml, mios.toml [tailscale.serve] [tailscale.services] [firewall.windows], usr/libexec/mios/mios-tailscale-sync, Get-MiOS.ps1, build-mios.ps1
 from __future__ import annotations
 
 import os
