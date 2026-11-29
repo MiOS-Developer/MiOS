@@ -7911,6 +7911,17 @@ rdp_users_sid      = "S-1-5-32-555"                              # BUILTIN\Remot
 require_nla        = true
 console_probe      = "/mnt/c/Windows/System32/query.exe"         # `query user` (WTS) through WSL interop, no elevation
 other_user_warning = "this disconnects the active console session of {console_user}"
+# The session selector judges a Windows host's rows (remote_avail windows_report): its read-only
+# inventory names the console user and each account's PrincipalSource (Get-LocalUser, no elevation),
+# and the selector's host dials these TCP ports there, each within probe_timeout_ms. A refused port
+# rules its rows out; a silent one does only when the selector's host is on the tailnet itself (a
+# NAT guest is filtered where a tailnet client is not).
+probe_keys       = ["windows_rdp"]          # [ports] keys dialled on a Windows host
+probe_streams    = ["mios-sunshine"]        # [streaming.hosts] whose tcp ports are dialled too
+probe_timeout_ms = 800
+# Why RDP as a Microsoft-linked account cannot work (NLA refuses .\{account}), and what fixes it.
+# Never converted in code: switching needs the account's own password, in Windows' own UI.
+microsoft_account_reason = "{account} on {host} is linked to a Microsoft account: Windows RDP signs in with local MiOS accounts only, so NLA refuses .\\{account}. Switch it to a local account on {host} yourself: Settings > Accounts > Your info > Sign in with a local account instead. Until then the Sunshine stream shows the console with no sign-in."
 
 # ----------------------------------------------------------------------------
 # [remote.vnc] -- VNC (RFB 3.8) into the operator's LIVE MiOS session (Hyprland +
