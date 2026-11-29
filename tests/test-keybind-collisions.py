@@ -136,6 +136,19 @@ class Gate(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('app-drawer: realized_by hyprland but no compositor binding', result.stdout + result.stderr)
 
+    def test_unknown_native_action_realizer_fails(self):
+        # [keybindings.global].native_actions names the backend that realizes a
+        # mios: action natively. Re-pointing the real declaration at a backend the
+        # gate does not support must fail, so the check is shown to read the table.
+        root = self.tmp_root()
+        path = root / 'usr/share/mios/mios.toml'
+        text, n = re.subn(r'("mios:vm-command-modifier"\s*=\s*)"hyprland"', r'\1"shell"', path.read_text(), count=1)
+        self.assertEqual(n, 1, 'native-realizer negative control must mutate a real declaration')
+        path.write_text(text)
+        result = run_gate(self.binary, root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('native action realizer: mios:vm-command-modifier', result.stdout + result.stderr)
+
     def test_duplicate_literal_lua_binding_fails(self):
         text = LUA.read_text() + '\nhl.bind("SUPER + F11", hl.dsp.window.fullscreen({mode="fullscreen",action="toggle"}))\n'
         result = run_gate(self.binary, self.tmp_root(lua=text))
