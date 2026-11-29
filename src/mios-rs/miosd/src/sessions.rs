@@ -2966,6 +2966,49 @@ fn link(url: &str, console: bool) -> String {
     }
 }
 
+/// The graphical seat this selector runs on, found the repo's way: never over SSH
+/// (SSH_CONNECTION, SSH_CLIENT, SSH_TTY -- the web terminal reaches the selector through its ssh
+/// hop as well), and only in a logind session of type wayland or x11 (XDG_SESSION_TYPE, the Type
+/// loginctl shows) that has its display (WAYLAND_DISPLAY or DISPLAY). Some(type) when it does.
+fn graphical_seat(env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let set = |key: &str| env(key).is_some_and(|value| !value.is_empty());
+    if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|key| set(key))
+    {
+        return None;
+    }
+    let kind = env("XDG_SESSION_TYPE").filter(|t| t == "wayland" || t == "x11")?;
+    (set("WAYLAND_DISPLAY") || set("DISPLAY")).then_some(kind)
+}
+
+/// `program` as PATH would run it: a path is taken as given, a bare name searched in $PATH.
+fn on_path(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |p: &Path| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        return runs(Path::new(program));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| runs(&dir.join(program))))
+}
+
+/// Start a stream client on this seat, detached from the selector's terminal.
+fn launch_detached(argv: &[String]) -> Result<(), String> {
+    let (program, args) = argv.split_first().ok_or("empty launch command")?;
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|_client| ())
+        .map_err(|error| format!("{program}: {error}"))
+}
+
 fn read_answer() -> String {
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
@@ -3023,6 +3066,40 @@ fn remote_handoff(
         }
         if let Some(app) = &target.app {
             let _ = writeln!(out, "  Default app:       {}", link(app, c.console));
+        }
+        // A stream: on this graphical seat its client starts here; from a remote terminal the
+        // client is yours to open, so say where it connects and how (launch_help).
+        if let Some(argv) = target.launch.as_ref().filter(|argv| !argv.is_empty()) {
+            let seat = graphical_seat(|key| std::env::var(key).ok());
+            let started = match &seat {
+                Some(_) if on_path(&argv[0]) => launch_detached(argv),
+                Some(seat) => Err(format!("{} is not installed on this {seat} seat", argv[0])),
+                None => Err(String::new()),
+            };
+            match started {
+                Ok(()) => {
+                    let _ = writeln!(
+                        out,
+                        "  Started on this {} seat: {}",
+                        seat.as_deref().unwrap_or_default(),
+                        menu_text(&argv.join(" "), c.console)
+                    );
+                }
+                Err(why) => {
+                    if !why.is_empty() {
+                        let _ = writeln!(out, "  Not started here: {why}");
+                    }
+                    if let Some(endpoint) = &target.endpoint {
+                        let _ = writeln!(out, "  Host:              {endpoint}");
+                    }
+                    if let Some(application) = &target.application {
+                        let _ = writeln!(out, "  Application:       {application}");
+                    }
+                    if let Some(help) = &target.help {
+                        let _ = writeln!(out, "  {}", menu_text(help, c.console));
+                    }
+                }
+            }
         }
         if let Some(file) = &target.rdp_file {
             let _ = writeln!(out, "  .rdp file (save as a .rdp to open it):");
@@ -4861,6 +4938,98 @@ mod tests {
             .1
             .to_string()
             .contains("Remote sessions unavailable"));
+    }
+
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    #[test]
+    fn streams_launch_on_a_graphical_seat_and_print_instructions_remotely() {
+        let seat = |pairs: &[(&str, &str)]| graphical_seat(env_of(pairs));
+        assert_eq!(
+            seat(&[
+                ("XDG_SESSION_TYPE", "wayland"),
+                ("WAYLAND_DISPLAY", "wayland-1")
+            ])
+            .as_deref(),
+            Some("wayland")
+        );
+        assert_eq!(
+            seat(&[("XDG_SESSION_TYPE", "x11"), ("DISPLAY", ":0")]).as_deref(),
+            Some("x11")
+        );
+        // Remote: SSH (the web terminal's hop included) never launches, whatever the display says.
+        assert_eq!(
+            seat(&[
+                ("XDG_SESSION_TYPE", "wayland"),
+                ("WAYLAND_DISPLAY", "wayland-1"),
+                ("SSH_CONNECTION", "100.64.0.105 50000 100.64.0.1 8100"),
+            ]),
+            None
+        );
+        // A display without a graphical logind session (WSLg in a terminal), a tty, no display.
+        assert_eq!(
+            seat(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]),
+            None
+        );
+        assert_eq!(
+            seat(&[("XDG_SESSION_TYPE", "tty"), ("DISPLAY", ":0")]),
+            None
+        );
+        assert_eq!(seat(&[("XDG_SESSION_TYPE", "wayland")]), None);
+        assert!(on_path("/bin/sh") && !on_path("/nonexistent/moonlight"));
+
+        // The shipped stream targets carry both paths: launch_cli, and host:port, app and help.
+        let c = remote_cfg();
+        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let port = doc["ports"]["sunshine"].as_integer().unwrap();
+        let blade = Host {
+            name: "b550".into(),
+            host_name: "b550".into(),
+            dns_name: "b550.t.ts.net".into(),
+            address: "100.64.0.102".into(),
+            roles: vec!["blade".into()],
+        };
+        let catalogue = c.remote.as_ref().unwrap();
+        let sun = catalogue
+            .resolve(
+                "mios-desktop",
+                Some(Kind::Sunshine),
+                &blade,
+                &Mesh::default(),
+            )
+            .unwrap();
+        let endpoint = format!("b550.t.ts.net:{port}");
+        assert_eq!(
+            sun.launch,
+            Some(vec![
+                "moonlight".to_owned(),
+                "stream".to_owned(),
+                endpoint.clone(),
+                "Desktop".to_owned()
+            ])
+        );
+        assert_eq!(
+            sun.app.as_deref(),
+            Some(format!("moonlight://{endpoint}/Desktop").as_str())
+        );
+        assert_eq!(sun.endpoint.as_deref(), Some(endpoint.as_str()));
+        assert_eq!(sun.application.as_deref(), Some("Desktop"));
+        assert!(sun.help.unwrap().contains(&endpoint));
+        let steam = catalogue
+            .resolve("mios-desktop", Some(Kind::Steam), &blade, &Mesh::default())
+            .unwrap();
+        assert_eq!(steam.app.as_deref(), Some("steam://open/bigpicture"));
+        assert_eq!(steam.endpoint, None, "a steam:// hint dials no host");
+        assert!(steam.help.unwrap().contains("b550"));
     }
 
     #[test]

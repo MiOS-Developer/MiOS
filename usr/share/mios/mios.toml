@@ -8094,7 +8094,8 @@ clients     = ["browser"]
 # never carries a credential: the client signs in at the remote side.
 #
 # Every reference names an SSOT key: a transport's port is a [ports] key ("" =
-# the client's protocol default), its route a [tailscale.serve.routes] key, its
+# the client's protocol default), a stream's stream_host a [streaming.hosts] key
+# (its launch hint), its route a [tailscale.serve.routes] key, its
 # provided_by the table whose boolean enabled switches its server (one copy of the
 # switch: a false there hides the transport here); an
 # entry's account_key / console_key / session_key name SSOT keys. A host holds
@@ -8155,18 +8156,21 @@ roles       = ["blade", "dev"]
 port        = "vnc"                 # wayvnc into the live MiOS session, VeNCrypt TLS + PAM: [remote.transports.vnc].port
 provided_by = "remote.vnc"          # the server's own switch: this row follows [remote.vnc].enabled
 
+# A stream launches its [streaming.hosts.<stream_host>] hint, never a copy of it: on the
+# selector's own graphical seat it runs launch_cli (`moonlight stream <host>:<port> Desktop`);
+# from a remote terminal (SSH, the web terminal) it prints launch_uri as a link, the host:port
+# and application, and launch_help (stock Moonlight registers no moonlight:// handler).
 [[remote.sessions.transports]]
-id    = "sunshine"
-label = "Sunshine stream (Moonlight)"
-roles = ["blade", "windows"]
-port  = "sunshine"                  # Sunshine's base port, the one Moonlight dials: [streaming.hosts.mios-sunshine].launch_port
-path  = "Desktop"                   # moonlight://<host>:<port>/Desktop, the form of that host's launch_uri (Desktop = Sunshine's default app)
+id          = "sunshine"
+label       = "Sunshine stream (Moonlight)"
+roles       = ["blade", "windows"]
+stream_host = "mios-sunshine"
 
 [[remote.sessions.transports]]
-id    = "steam"
-label = "Steam Remote Play"
-roles = ["blade", "windows"]
-path  = "open/bigpicture"           # steam://<path>: the host appears under Remote Play on the same Steam account
+id          = "steam"
+label       = "Steam Remote Play"
+roles       = ["blade", "windows"]
+stream_host = "mios-steam-remote-play"   # steam://open/bigpicture names no host: Remote Play lists it on the same Steam account
 
 [[remote.sessions.transports]]
 id          = "guacamole-browser"

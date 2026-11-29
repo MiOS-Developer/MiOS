@@ -1,10 +1,11 @@
 // AI-hint: Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).
-// AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs
+// AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs, tools/native/mios-service-core/src/remote_avail.rs
 // AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, run
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use mios_service_core::remote_avail::{stream_launch, StreamLaunch};
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
@@ -145,6 +146,10 @@ pub struct Transport {
     /// (e.g. "remote.vnc"); its false disables the transport here. "" = `enabled` alone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provided_by: String,
+    /// The [streaming.hosts.<name>] a stream transport (sunshine, steam) launches: its
+    /// launch_uri, launch_cli, launch_port and launch_help, never a copy of them here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stream_host: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -194,6 +199,8 @@ pub struct Catalogue {
     ports: BTreeMap<String, u16>,
     routes: BTreeMap<String, Route>,
     values: BTreeMap<String, String>,
+    /// [streaming.hosts.<name>] launch hints the stream transports name.
+    streams: BTreeMap<String, StreamLaunch>,
 }
 
 /// What discovery knows about a host; roles_for turns it into catalogue roles.
@@ -254,6 +261,18 @@ pub struct Target {
     /// Shown and confirmed before the target is opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// A stream's client command line ([streaming.hosts.*].launch_cli), run on a local seat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Vec<String>>,
+    /// The host:port a stream client dials (its launch_port).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The application a stream opens (the path of a moonlight:// target: Sunshine's Desktop).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application: Option<String>,
+    /// What to do where the client cannot be launched from here ([streaming.hosts.*].launch_help).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
 }
 
 fn at<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
@@ -401,6 +420,7 @@ impl Catalogue {
             ports: BTreeMap::new(),
             routes: BTreeMap::new(),
             values: BTreeMap::new(),
+            streams: BTreeMap::new(),
         };
         catalogue.validate(doc)?;
         Ok(Some(catalogue))
@@ -504,6 +524,27 @@ impl Catalogue {
                         "remote.sessions transport {id} encodes on the host's GPU from its display, which role {role} does not own (the Blade owns the hardware)"
                     ));
                 }
+            }
+            // A stream launches its [streaming.hosts.*] hint: the port and the path are the hint's.
+            let stream = matches!(transport.id, Kind::Sunshine | Kind::Steam);
+            if stream != !transport.stream_host.is_empty()
+                || (stream && (!transport.port.is_empty() || !transport.path.is_empty()))
+            {
+                return Err(format!(
+                    "remote.sessions transport {id}: a stream (sunshine, steam) names its [streaming.hosts] stream_host and no port or path of its own; no other transport names one"
+                ));
+            }
+            if stream {
+                let at_ = format!("[streaming.hosts.{}]", transport.stream_host);
+                let spec = at(doc, &format!("streaming.hosts.{}", transport.stream_host))
+                    .and_then(Value::as_table)
+                    .ok_or_else(|| {
+                        format!("remote.sessions transport {id}: {at_} does not exist")
+                    })?;
+                let launch = stream_launch(doc, spec, &at_)?.ok_or_else(|| {
+                    format!("remote.sessions transport {id}: {at_} declares no launch_uri")
+                })?;
+                self.streams.insert(transport.stream_host.clone(), launch);
             }
             if !transport.port.is_empty() {
                 self.ports
@@ -912,25 +953,38 @@ impl Catalogue {
                     .unwrap_or_default();
                 target.app = Some(format!("vnc://{user}{}", with_port(&dial()?)));
             }
-            Kind::Sunshine => {
-                // The Sunshine application after the address: moonlight://<host>:<port>/<app>,
-                // the form of the streaming launch hint ([streaming.hosts.*].launch_uri).
-                let app = transport.path.trim_start_matches('/');
-                let app = if app.is_empty() {
-                    String::new()
+            Kind::Sunshine | Kind::Steam => {
+                // The streaming launch hint ([streaming.hosts.*]), filled for this host: the URI
+                // for the client's default app, launch_cli for a local seat, launch_help for a
+                // remote terminal. {host} is the address a client dials where the hint dials one
+                // (moonlight://<host>:<port>/Desktop); a steam:// hint names none, so its help
+                // names the computer.
+                let launch = self
+                    .streams
+                    .get(&transport.stream_host)
+                    .ok_or_else(|| format!("transport {} has no launch hint", kind.as_str()))?;
+                let dials = launch.uri.contains("{host}")
+                    || launch.cli.iter().any(|a| a.contains("{host}"));
+                let host_text = if dials {
+                    bracket(&dial()?)
                 } else {
-                    format!("/{app}")
+                    computer.clone()
                 };
-                target.app = Some(format!("moonlight://{}{app}", with_port(&dial()?)));
-            }
-            Kind::Steam => {
-                target.app = Some(format!(
-                    "steam://{}",
-                    transport.path.trim_start_matches('/')
-                ));
-                target.note.get_or_insert_with(|| {
-                    format!("Steam lists {computer} under Remote Play once both sign in to the same Steam account.")
-                });
+                let (uri, cli, help) = launch.filled(&host_text);
+                target.endpoint = launch
+                    .port
+                    .as_ref()
+                    .filter(|_| dials)
+                    .map(|(_, port)| format!("{host_text}:{port}"));
+                target.application = uri
+                    .split_once("://")
+                    .filter(|_| launch.scheme() == "moonlight")
+                    .and_then(|(_, rest)| rest.split_once('/'))
+                    .map(|(_, app)| app.trim_matches('/').to_owned())
+                    .filter(|app| !app.is_empty());
+                target.app = Some(uri);
+                target.launch = Some(cli);
+                target.help = (!help.is_empty()).then_some(help);
             }
             Kind::GuacamoleBrowser => {
                 let relayed = transport
@@ -1290,6 +1344,18 @@ rdp = 8300
 guacamole_web = 8220
 ttyd_bash = 8310
 tailnet_https = 443
+sunshine = 47989
+
+[streaming.hosts.mios-sunshine]
+launch_uri = "moonlight://{{host}}:{{port}}/Desktop"
+launch_cli = "moonlight stream {{host}}:{{port}} Desktop"
+launch_port = "sunshine"
+launch_help = "Pair {{host}}:{{port}} in Moonlight."
+
+[streaming.hosts.mios-steam-remote-play]
+launch_uri = "steam://open/bigpicture"
+launch_cli = "steam steam://open/bigpicture"
+launch_help = "Sign in to the same Steam account on {{host}}."
 
 [tailscale.services]
 host_tags = ["tag:mios-blade", "tag:mios-dev"]
@@ -1352,12 +1418,13 @@ roles = ["blade", "dev"]
 id = "sunshine"
 label = "Sunshine"
 roles = ["blade", "windows"]
+stream_host = "mios-sunshine"
 
 [[remote.sessions.transports]]
 id = "steam"
 label = "Steam"
 roles = ["blade", "windows"]
-path = "open/bigpicture"
+stream_host = "mios-steam-remote-play"
 
 [[remote.sessions.transports]]
 id = "guacamole-browser"
@@ -1540,8 +1607,8 @@ delivery = ["both", "app", "browser"]
             "{error}"
         );
         let error = broken(
-            "path = \"open/bigpicture\"",
-            "path = \"open/bigpicture\"\nrelay_roles = [\"node\"]",
+            "stream_host = \"mios-steam-remote-play\"",
+            "stream_host = \"mios-steam-remote-play\"\nrelay_roles = [\"node\"]",
         );
         assert!(error.contains("relay"), "{error}");
     }
@@ -1779,7 +1846,7 @@ delivery = ["both", "app", "browser"]
             .unwrap()
             .app
             .as_deref(),
-            Some("moonlight://mios-1.tailnet.ts.net")
+            Some("moonlight://mios-1.tailnet.ts.net:47989/Desktop")
         );
         let steam = c
             .resolve(
@@ -1790,7 +1857,10 @@ delivery = ["both", "app", "browser"]
             )
             .unwrap();
         assert_eq!(steam.app.as_deref(), Some("steam://open/bigpicture"));
-        assert!(steam.note.unwrap().contains("mios-1"));
+        assert_eq!(
+            steam.help.as_deref(),
+            Some("Sign in to the same Steam account on mios-1.")
+        );
         // A Windows host runs no Guacamole: this node's serves its browser stream.
         assert!(c
             .resolve(
@@ -1862,27 +1932,59 @@ delivery = ["both", "app", "browser"]
 
     #[test]
     fn moonlight_targets_carry_the_launch_port_and_application() {
-        let text = fixture()
-            .replacen(
-                "id = \"sunshine\"\nlabel = \"Sunshine\"\nroles = [\"blade\", \"windows\"]",
-                "id = \"sunshine\"\nlabel = \"Sunshine\"\nroles = [\"blade\", \"windows\"]\nport = \"sunshine\"\npath = \"Desktop\"",
-                1,
-            )
-            .replacen("ttyd_bash = 8310", "ttyd_bash = 8310\nsunshine = 47989", 1);
-        let c = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
-        assert_eq!(
-            c.resolve(
+        let c = catalogue();
+        let t = c
+            .resolve(
                 "mios-desktop",
                 Some(Kind::Sunshine),
                 &host("mios-b550", &["blade"]),
-                &Mesh::default()
+                &Mesh::default(),
             )
-            .unwrap()
-            .app
-            .as_deref(),
+            .unwrap();
+        assert_eq!(
+            t.app.as_deref(),
             Some("moonlight://mios-b550.tailnet.ts.net:47989/Desktop")
         );
-        let bad = text.replacen("path = \"Desktop\"", "path = \"two words\"", 1);
+        assert_eq!(
+            t.launch.as_deref(),
+            Some(
+                &[
+                    "moonlight".to_owned(),
+                    "stream".to_owned(),
+                    "mios-b550.tailnet.ts.net:47989".to_owned(),
+                    "Desktop".to_owned()
+                ][..]
+            )
+        );
+        assert_eq!(
+            t.endpoint.as_deref(),
+            Some("mios-b550.tailnet.ts.net:47989")
+        );
+        assert_eq!(t.application.as_deref(), Some("Desktop"));
+        assert_eq!(
+            t.help.as_deref(),
+            Some("Pair mios-b550.tailnet.ts.net:47989 in Moonlight.")
+        );
+        // A stream names its hint and never a port or path of its own; the hint must exist.
+        let own_port = "stream_host = \"mios-sunshine\"\nport = \"ssh\"";
+        assert!(broken("stream_host = \"mios-sunshine\"", own_port).contains("stream_host"));
+        assert!(broken(
+            "stream_host = \"mios-sunshine\"",
+            "stream_host = \"absent\""
+        )
+        .contains("[streaming.hosts.absent] does not exist"));
+        assert!(broken("{host}:{port}/Desktop", "{host}:{port}/{app}").contains("token"));
+        // Only streams name one.
+        assert!(broken(
+            "route = \"ttyd_bash\"",
+            "route = \"ttyd_bash\"\nstream_host = \"mios-sunshine\""
+        )
+        .contains("stream_host"));
+        let bad = fixture().replacen(
+            "route = \"ttyd_bash\"",
+            "route = \"ttyd_bash\"\npath = \"two words\"",
+            1,
+        );
         assert!(Catalogue::from_doc(&doc(&bad))
             .unwrap_err()
             .contains("plain URL path"));

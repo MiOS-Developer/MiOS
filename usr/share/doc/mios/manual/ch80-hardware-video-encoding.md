@@ -223,6 +223,11 @@ The shipped hints:
   `moonlight://` is the selector's scheme: a Moonlight client registers no URI
   handler, so the selector runs `launch_cli` (Moonlight's `stream` command) or
   hands the client `{host}:{port}`. `Desktop` is Sunshine's default application.
+  The selector runs `launch_cli` only on its own graphical seat: a logind session
+  of type `wayland` or `x11` (`XDG_SESSION_TYPE`) with its display
+  (`WAYLAND_DISPLAY` or `DISPLAY`), never over SSH (`SSH_CONNECTION`), which is
+  how the web terminal reaches it too. From a remote terminal it prints the
+  `launch_uri` link (OSC 8), `{host}:{port}`, the application and `launch_help`.
 - `mios-steam-remote-play`: `steam://open/bigpicture` and
   `steam steam://open/bigpicture`. A `steam://` URI names no host: the client's
   Steam lists the Remote Play hosts signed in to the same account and streams

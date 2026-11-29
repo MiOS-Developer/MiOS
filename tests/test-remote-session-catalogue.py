@@ -109,11 +109,15 @@ leaks = [(eid, k, r) for eid, e in entries.items() for k in e.get('transports', 
 check('no entry offers a display stream on a role without hardware', not leaks, leaks)
 
 # The Moonlight and Steam rows open the streaming launch hints ([streaming.hosts.*]), never a copy.
-sun, steam = at('streaming.hosts.mios-sunshine') or {}, at('streaming.hosts.mios-steam-remote-play') or {}
-check('sunshine transport dials the streaming launch port and opens its application',
-      transports['sunshine'].get('port') == sun.get('launch_port')
-      and sun.get('launch_uri') == 'moonlight://{host}:{port}/' + transports['sunshine'].get('path', ''), transports['sunshine'])
-check('steam transport opens the streaming launch hint', steam.get('launch_uri') == 'steam://' + transports['steam'].get('path', ''))
+check('the stream transports launch their [streaming.hosts] hints and copy no port or path',
+      transports['sunshine'].get('stream_host') == 'mios-sunshine'
+      and transports['steam'].get('stream_host') == 'mios-steam-remote-play'
+      and not any(transports[k].get(f) for k in DISPLAY_KINDS for f in ('port', 'path')),
+      [transports[k] for k in DISPLAY_KINDS])
+check('every stream hint says what a remote terminal does instead (launch_help)',
+      all(at(f"streaming.hosts.{transports[k].get('stream_host')}.launch_help") for k in DISPLAY_KINDS))
+check('no other transport names a stream host', not any(t.get('stream_host') for k, t in transports.items()
+                                                        if k not in DISPLAY_KINDS))
 
 check('[terminal.remote_login].web_entry opens the remote logon from the web terminal',
       at('terminal.remote_login.web_entry') is True and at('ttyd.bash_shell') == '')
@@ -191,6 +195,12 @@ else:
             '{port}', str(at(f"ports.{hint['launch_port']}")))
         check('a tagged Blade streams to Moonlight at its streaming launch hint', t.get('app') == want,
               f"{t.get('app')} != {want} {out.stderr}")
+        def fill(s):
+            return s.replace('{host}', 'mios-b550.tailnet.ts.net').replace('{port}', str(at(f"ports.{hint['launch_port']}")))
+        check('a local seat runs launch_cli; a remote terminal gets host:port, the application and launch_help',
+              t.get('launch') == fill(hint['launch_cli']).split()
+              and t.get('endpoint') == fill('{host}:{port}') and t.get('application') == 'Desktop'
+              and t.get('help') == fill(hint['launch_help']), out.stdout)
         out, _ = resolve('mios-desktop', 'sunshine', 'mios-dev', '--tag', 'tag:mios-dev')
         check('MiOS-DEV (a guest) is refused a GPU stream', out.returncode != 0 and 'not offered' in out.stderr, out.stderr)
         out, t = resolve('windows-console', 'steam', 'mios-1', '--os', 'windows')
