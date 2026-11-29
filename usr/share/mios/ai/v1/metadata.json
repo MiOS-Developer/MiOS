@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4529,
-  "total_metadata_entries": 3636,
-  "total_hints": 3630,
-  "total_functions_indexed": 2581,
-  "total_related_links": 7594,
+  "total_files_scanned": 4530,
+  "total_metadata_entries": 3637,
+  "total_hints": 3631,
+  "total_functions_indexed": 2602,
+  "total_related_links": 7603,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6128,7 +6128,8 @@
       "related": [
         "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/sessions.rs",
-        "src/mios-rs/miosd/src/remote_login.rs"
+        "src/mios-rs/miosd/src/remote_login.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs"
       ],
       "functions": [
         "Catalogue::from_doc",
@@ -11077,6 +11078,7 @@
         "ssot_checks",
         "unit_ini",
         "FakeRoot",
+        "listen_table",
         "Ssot",
         "Projections",
         "Transports",
@@ -14184,7 +14186,8 @@
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
-        "usr/share/doc/mios/guides/guacamole-connections.md"
+        "usr/share/doc/mios/guides/guacamole-connections.md",
+        "tools/native/mios-service-core/src/remote_avail.rs"
       ],
       "functions": [
         "label",
@@ -14194,6 +14197,7 @@
         "settings",
         "hosts",
         "plan",
+        "gate",
         "render",
         "run_render",
         "run_url"
@@ -14394,6 +14398,7 @@
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
       "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
+        "tools/native/mios-service-core/src/remote_avail.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
         "usr/lib/systemd/user/mios-vnc.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
@@ -14485,7 +14490,7 @@
     },
     {
       "path": "tools/native/mios-gen/src/stream_hosts.rs",
-      "hint": "`mios-gen stream-firewall` and `mios-gen stream-hints` -- a Blade's [streaming] host surfaces. stream-firewall renders one firewalld service per [streaming.hosts.<name>] into usr/lib/firewalld/services/<name>.xml from [ports] (--check fails on a stale, hand-edited or orphaned file). With --apply on a live root it reconciles each service's ports with the layered SSOT and opens it on the tailnet only -- the zone holding [streaming].tailnet_interface, else rich rules for [streaming].tailnet_cidrs -- where the host holds the [streaming].capability marker (and the host's `when` key is true), and removes it from every zone everywhere else. stream-hints fills each surface's launch_uri / launch_cli templates ({host}, {port}) for one host and prints them as an OpenAI-format list for the session selector.",
+      "hint": "`mios-gen stream-firewall` and `mios-gen stream-hints` -- a Blade's [streaming] host surfaces. stream-firewall renders one firewalld service per [streaming.hosts.<name>] into usr/lib/firewalld/services/<name>.xml from [ports] (--check fails on a stale, hand-edited or orphaned file). With --apply on a live root it reconciles each service's ports with the layered SSOT and opens it on the tailnet only -- the zone holding [streaming].tailnet_interface, else rich rules for [streaming].tailnet_cidrs -- where the host holds the [streaming].capability marker (and the host's `when` key is true), and removes it from every zone everywhere else. stream-hints fills each surface's launch_uri / launch_cli / launch_help templates ({host}, {port}) for one host and prints them as an OpenAI-format list for the session selector.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/lib/firewalld/services/mios-sunshine.xml",
@@ -16104,6 +16109,42 @@
         "tools/native/mios-resolver"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/remote_avail.rs",
+      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "tools/native/mios-gen/src/stream_hosts.rs",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs"
+      ],
+      "functions": [
+        "port_of",
+        "plain_name",
+        "HostFacts::probe",
+        "HostFacts::assumed",
+        "compositor_blocker",
+        "live_instance",
+        "listening_ports",
+        "Live::probe",
+        "Live::durable",
+        "report",
+        "Report::transport",
+        "stream_launch",
+        "stream_blocker",
+        "streams",
+        "fill",
+        "host_label",
+        "connection_id",
+        "client_identifier",
+        "client_path"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
