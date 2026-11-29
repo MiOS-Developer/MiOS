@@ -186,6 +186,9 @@ class TestPortalHome(unittest.TestCase):
         out = _run(portal_home.desktop_facts(facts, "X570", merged, 3.0, run=run))
         self.assertEqual(out["object"], portal_home.DESKTOPS_OBJECT)
         self.assertEqual(sorted((t["entry"], t["transport"]) for t in out["targets"]), sorted(by))
+        # A stream's launch_help reaches the page in its note, after the entry's own note.
+        sun = next(t for t in out["targets"] if (t["entry"], t["transport"]) == ("windows", "sunshine"))
+        self.assertEqual(sun["note"], by[("windows", "sunshine")]["note"] + " " + by[("windows", "sunshine")]["help"])
         resolve = [c for c in calls if c[1:3] == ["remote-session", "resolve"]]
         self.assertTrue(all(c[c.index("--role") + 1] == "windows" for c in resolve), "the host's roles are named to the resolver")
         self.assertEqual(out["windows"]["console_user"], "user")

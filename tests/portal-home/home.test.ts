@@ -209,32 +209,35 @@ test("the boot view renders the shell before any facts", () => {
 test("blade desktops: catalogue order, terminals and unsafe schemes left out, app/.rdp/browser actions", () => {
   const view = desktopOptions(desktops("blade"));
   assert.deepEqual(view.options.map((o) => o.id),
-    ["mios-desktop:rdp", "mios-desktop:sunshine", "mios-desktop:steam", "mios-desktop:guacamole-browser", "gnome:rdp", "gnome:guacamole-browser"]);
+    ["mios:rdp", "mios:sunshine", "mios:steam", "mios:guacamole-browser", "gnome:rdp", "gnome:guacamole-browser"]);
   const rdp = view.options[0];
   assert.equal(rdp.isDefault, true);
   assert.deepEqual(rdp.actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(rdp.actions[0].href, /^rdp:\/\/full%20address=s:mios-1\.tail1234\.ts\.net:8300/);
-  assert.equal(rdp.actions[1].filename, "mios-1-mios-desktop.rdp");
-  assert.equal(view.options[1].actions[0].href, "moonlight://mios-1.tail1234.ts.net");
+  assert.equal(rdp.actions[1].filename, "mios-1-mios.rdp");
+  assert.equal(view.options[1].actions[0].href, "moonlight://mios-1.tail1234.ts.net:47989/Desktop");
+  assert.match(view.options[1].note, /pair it/);
   assert.equal(view.options[2].actions[0].label, "Steam");
   assert.match(view.options[2].note, /Remote Play/);
   assert.equal(view.options[3].actions[0].kind, "browser");
   assert.deepEqual(view.delivery, ["both", "app", "browser"]);
-  assert.deepEqual(filterDelivery(view, "browser").map((o) => o.id), ["mios-desktop:guacamole-browser", "gnome:guacamole-browser"]);
+  assert.deepEqual(filterDelivery(view, "browser").map((o) => o.id), ["mios:guacamole-browser", "gnome:guacamole-browser"]);
+  // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page.
+  assert.match(view.options[3].actions[0].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
 });
 
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {
   const view = desktopOptions(desktops("windows"));
   assert.deepEqual(view.options.map((o) => o.id),
-    ["windows-console:sunshine", "windows-console:guacamole-browser", "windows-rdp-console:rdp", "windows-rdp-other:rdp"]);
+    ["windows:sunshine", "windows:guacamole-browser", "windows:rdp", "windows-admin:rdp"]);
   assert.equal(view.options[0].isDefault, true);
-  assert.match(view.options[2].note, /Reconnects/);
+  assert.match(view.options[2].note, /RDP reconnects to it/);
   assert.match(view.options[3].warning, /disconnects the console session/);
   const html = renderDesktopOptions(view.options, view.state, view.detail);
   assert.match(html, /data-act="launch" data-confirm="Signing in as \.\\admin disconnects/);
   assert.match(html, /data-act="rdp-file" data-file="full address:s:x570\.tail1234\.ts\.net/);
-  assert.ok(html.indexOf("Windows RDP as another user") > html.indexOf("Windows RDP as the console user"));
+  assert.ok(html.indexOf("Windows RDP as another user") > html.indexOf("Windows desktop (console user)"));
 });
 
 test("without the catalogue a Windows host falls back to mios-rdp windows-sessions in its order", () => {

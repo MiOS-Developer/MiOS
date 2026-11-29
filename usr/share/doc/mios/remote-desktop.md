@@ -23,18 +23,50 @@ resolved port, a `uri_template` such as `vnc://{host}:8350`, its serving unit,
 and its own `available` and `reason`. A session's `default` is its first
 available transport.
 
+The same report decides which rows the session selector (`miosd sessions`) and
+the Guacamole connections offer: the logic is one library,
+`tools/native/mios-service-core/src/remote_avail.rs`. A transport is unavailable,
+with the first of these reasons that applies:
+
+1. the session's compositor cannot run here (on a WSL guest the reason also says
+   how the session is served instead, `[remote.sessions.<type>].wsl_hint`);
+2. its unit is not installed;
+3. its provider's switch is off (`provided_by`, e.g. `[remote.vnc].enabled`);
+4. none of its `binaries` is installed;
+5. a secrets.env key it signs in with is unset (`secrets`; checked only where
+   secrets.env is readable, that is as root);
+6. on a WSL guest, the Windows host does not forward its port
+   (`[firewall.windows].expose`). A transport with `wsl_port` is reached on that
+   key there: MiOS-DEV's sshd is `[ports].ssh_wsl`, not `[ports].ssh`;
+7. probed on the host itself: the operator's live session is not running
+   (`live_session`), or nothing listens on the port.
+
+`transports` probes the host it runs on (`/proc/net/tcp*`, the operator's
+`/run/user/<uid>`, secrets.env). The JSON says `"probed": true` then; it also
+lists the `[streaming.hosts.*]` launch hints under `streams`, each gated by the
+`[streaming].capability` marker.
+
+The session selector probes its own node the same way when it starts. Every
+other MiOS node answers the selector's `miosd sessions --list --local` with its
+own probe (the node's `availability`), so a peer's rows say what that peer can
+serve now. A node that sends none (an older miosd) is judged on its role's
+hardware alone: a `dev` host as a WSL guest, a `blade` host as bare metal. A
+Windows host's rows are not judged. A row the report rules out stays in the
+selector, dimmed, with the reason; `miosd remote-session resolve` judges the
+host it is given on its roles the same way.
+
 | Session type | Compositor | Transports (first available is the default) |
 |---|---|---|
 | `mios`: Hyprland + extensions + Quickshell, GTK/Qt apps | `hyprland` | `rdp-live` (`[ports].rdp`, `[remote.rdp]`), `vnc` (`[ports].vnc`, `[remote.vnc]`) |
-| `gnome`: GNOME | `mutter`, headless | `grd-remote-login` (`[ports].rdp`) |
-| `tmux-os`: MiOS-Tmux sessions, apps and TUIs | none | `ssh` (`[ports].ssh`), `ttyd` (`[ports].ttyd_bash`, loopback) |
+| `gnome`: GNOME | `mutter`, headless | `grd-remote-login` (`[ports].rdp_gnome`, `[remote.gnome]`) |
+| `tmux-os`: MiOS-Tmux sessions, apps and TUIs | none | `ssh` (`[ports].ssh`; `[ports].ssh_wsl` on a WSL guest), `ttyd` (`[ports].ttyd_bash`, loopback) |
 
 GNOME Remote Desktop cannot drive Hyprland, so the MiOS session uses the
 wlroots-protocol transports: RDP through `[remote.rdp]` (xrdp, or the native
 server, both capturing through wayvnc on UNIX sockets) and plain VNC through
 `[remote.vnc]`. The GNOME entry only points the session type at the GNOME Remote
-Desktop remote login on `[ports].rdp`. That server, its TLS, its credentials and
-GDM are provisioned separately.
+Desktop remote login on `[ports].rdp_gnome`. That server, its TLS, its
+credentials and GDM are provisioned by `[remote.gnome]` (`mios-rdp gnome`).
 
 ## VNC into the MiOS session
 
@@ -119,7 +151,14 @@ What follows for each session type:
     zwp_linux_dmabuf_v1`).
 
   `transports` therefore reports the `mios` session unavailable on a WSL guest,
-  with this reason, and offers no default transport for it.
+  with this reason, and offers no default transport for it. The row stays in the
+  selector: its reason names what is missing and how MiOS-DEV serves the MiOS
+  session instead, the MiOS terminal desktop (`miosd desktop`, through the
+  root → `runuser -l` logind hand-off) on the tmux-os row.
+- **No VNC forward.** `[firewall.windows].expose` deliberately does not list
+  `vnc`: wayvnc shares only a live Hyprland session, which cannot start here, so
+  a Windows forward would be a tailnet port nothing can ever answer. Add `vnc`
+  (and to `tailnet_only`) once one of the changes below makes Hyprland run.
 - **Headless GNOME runs in MiOS-DEV.** `gnome-shell --headless
   --virtual-monitor 1280x720` starts on vgem ("Created gbm renderer for
   /dev/dri/renderD128"), adds the virtual monitor `Meta-0` and exports
@@ -159,3 +198,6 @@ Neither is shipped. The Hyprland build lives in
 | `[remote.vnc].allow_tailscale`, `allow_lan`, `allow_hosting_gateway` | who the firewall admits |
 | `[remote.sessions].order`, `[remote.sessions.<type>]` | session types and their transports |
 | `[remote.transports.<name>]` | protocol, `[ports]` key, unit, scope, gating table |
+| `[remote.clients].<protocol>` | the clients of every transport of that protocol (`rdp`, `vnc`, `ssh`, `http`), listed once |
+| `[remote.transports.<name>].binaries`, `secrets`, `live_session`, `wsl_port` | what the availability report checks before a row is offered |
+| `[remote.sessions.<type>].wsl_hint` | how a WSL guest serves a session type it cannot run |

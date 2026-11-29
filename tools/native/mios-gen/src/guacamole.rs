@@ -1,6 +1,6 @@
 // AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
-// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md
-// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, plan, render, run_render, run_url
+// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs
+// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, plan, gate, render, run_render, run_url
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,8 +12,6 @@ use toml::Value;
 pub const TARGET: &str = "/run/<guacamole.runtime_dir>/user-mapping.xml";
 pub const MAPPING_FILE: &str = "user-mapping.xml";
 pub const CATALOG_FILE: &str = "connections.json";
-/// The type field of a Guacamole client identifier: a connection, not a group.
-const CONNECTION_TYPE: &str = "c";
 const PROTOCOLS: [&str; 3] = ["rdp", "vnc", "ssh"];
 /// guacd parameters a session table may not set: the renderer owns the target and
 /// every credential comes from secrets.env, never from an SSOT value.
@@ -63,43 +61,11 @@ fn scalar(v: &Value) -> Option<String> {
     }
 }
 
-/// A host label: lowercase ASCII letters, digits and single dashes.
-pub fn label(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.trim().chars() {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
-/// The stable connection id: "<session>@<host>".
-pub fn connection_id(session: &str, host: &str) -> String {
-    format!("{session}@{host}")
-}
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn b64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
+// Host labels, connection ids and client URLs are shared with the session selector, which
+// deep-links to the same `<session>@<host>` connections (mios_service_core::remote_avail).
+#[cfg(test)]
+use mios_service_core::remote_avail::{b64_encode, client_identifier};
+pub use mios_service_core::remote_avail::{client_path, connection_id, host_label as label};
 
 /// Standard or URL-safe base64, whitespace ignored; None on any other byte.
 fn b64_decode(input: &str) -> Option<Vec<u8>> {
@@ -126,25 +92,6 @@ fn b64_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-/// Guacamole's client identifier of connection `id` in data source `data_source`:
-/// base64("<id>" NUL "c" NUL "<data_source>"), as guacamole-client's ClientIdentifier
-/// builds it, with '+', '/' and '=' percent-encoded as its own links carry it.
-pub fn client_identifier(id: &str, data_source: &str) -> String {
-    b64_encode(format!("{id}\0{CONNECTION_TYPE}\0{data_source}").as_bytes())
-        .replace('+', "%2B")
-        .replace('/', "%2F")
-        .replace('=', "%3D")
-}
-
-/// "<url_path>/#/client/<cid>": the client URL below the web app's origin.
-pub fn client_path(url_path: &str, id: &str, data_source: &str) -> String {
-    format!(
-        "{}/#/client/{}",
-        url_path.trim_end_matches('/'),
-        client_identifier(id, data_source)
-    )
 }
 
 fn xml_escape(s: &str) -> String {
@@ -251,8 +198,38 @@ pub struct Settings {
     pub web_port: Option<u16>,
 }
 
-fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
+/// A guacd parameter table: string, integer or boolean values, never a key the renderer owns.
+fn parameters_of(
+    p: Option<&Value>,
+    at: &str,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(p) = p.and_then(Value::as_table) {
+        for (k, v) in p {
+            if RESERVED.contains(&k.as_str()) {
+                return Err(format!(
+                    "{at}.{k}: the renderer sets it (a credential is a secrets.env key, never an SSOT value)"
+                ));
+            }
+            let v = scalar(v)
+                .ok_or_else(|| format!("{at}.{k} must be a string, integer or boolean"))?;
+            out.insert(k.clone(), v);
+        }
+    }
+    Ok(())
+}
+
+/// One [guacamole.sessions.<key>] table over [guacamole.defaults]: a session key overrides the
+/// default of the same name; parameters start from the protocol's defaults and the session's own
+/// override them per parameter.
+fn session_of(
+    data: &Value,
+    key: &str,
+    t: &Value,
+    defaults: Option<&Value>,
+) -> Result<Session, String> {
     let at = |k: &str| format!("[guacamole.sessions.{key}].{k}");
+    let field = |k: &str| t.get(k).or_else(|| defaults.and_then(|d| d.get(k)));
     if label(key) != key {
         return Err(format!(
             "[guacamole.sessions.{key}]: a session key is a lowercase [a-z0-9-] label"
@@ -270,7 +247,7 @@ fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
     if port_key.is_empty() {
         return Err(format!("{} must name a [ports] key", at("port_key")));
     }
-    let username = match text(t.get("username_source")).as_str() {
+    let username = match text(field("username_source")).as_str() {
         "" => String::new(),
         src => text(get(data, src)),
     };
@@ -293,23 +270,14 @@ fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
         },
     };
     let mut parameters = BTreeMap::new();
-    if let Some(p) = t.get("parameters").and_then(Value::as_table) {
-        for (k, v) in p {
-            if RESERVED.contains(&k.as_str()) {
-                return Err(format!(
-                    "{}.{k}: the renderer sets it (a credential is a secrets.env key, never an SSOT value)",
-                    at("parameters")
-                ));
-            }
-            let v = scalar(v).ok_or_else(|| {
-                format!(
-                    "{}.{k} must be a string, integer or boolean",
-                    at("parameters")
-                )
-            })?;
-            parameters.insert(k.clone(), v);
-        }
-    }
+    parameters_of(
+        defaults
+            .and_then(|d| d.get("parameters"))
+            .and_then(|p| p.get(&protocol)),
+        &format!("[guacamole.defaults.parameters.{protocol}]"),
+        &mut parameters,
+    )?;
+    parameters_of(t.get("parameters"), &at("parameters"), &mut parameters)?;
     Ok(Session {
         key: key.to_string(),
         label: match text(t.get("label")).as_str() {
@@ -355,8 +323,9 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
         .and_then(Value::as_table)
         .filter(|t| !t.is_empty())
         .ok_or("guacamole.sessions must hold at least one session table")?;
+    let defaults = g.get("defaults").filter(|d| d.is_table());
     for (key, t) in table {
-        sessions.insert(key.clone(), session_of(data, key, t)?);
+        sessions.insert(key.clone(), session_of(data, key, t, defaults)?);
     }
 
     let mut offer = BTreeMap::new();
@@ -641,6 +610,91 @@ pub fn plan(st: &Settings, hosts: &[Host], notes: &mut Vec<String>) -> Vec<Plann
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
+}
+
+/// A planned connection the target cannot serve, and why (connections.json `unavailable`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skipped {
+    pub id: String,
+    pub host: String,
+    pub session: String,
+    pub label: String,
+    pub reason: String,
+}
+
+/// The shared availability report ([remote.sessions] type map) a host of this kind is judged by:
+/// this host is probed (`root`'s durable facts: units, binaries, secrets.env), a guest is a WSL
+/// guest and a Blade bare metal by assumption, and a Windows host has no MiOS session map.
+/// Transient facts (a desktop not running now) are left to the selector: the render outlives them.
+fn kind_report(
+    data: &Value,
+    root: &Path,
+    st: &Settings,
+    host: &Host,
+) -> Option<mios_service_core::remote_avail::Report> {
+    use mios_service_core::remote_avail::{report, HostFacts, Live};
+    if host.address == st.loopback {
+        let facts = HostFacts::probe(&root.join("sys"), &root.join("proc"));
+        return report(data, Some(root), &facts, &Live::durable(data, root), None).ok();
+    }
+    let virt = match host.kind.as_str() {
+        "guest" => "wsl",
+        "blade" => "none",
+        _ => return None,
+    };
+    report(
+        data,
+        None,
+        &HostFacts::assumed(virt)?,
+        &Live::default(),
+        None,
+    )
+    .ok()
+}
+
+/// SKIP_IF_UNAVAILABLE for connections: a planned connection whose session the target cannot
+/// serve (no compositor, no forward from the Windows host, a server not installed, its sign-in
+/// unset) is not rendered and is listed with its reason instead; an available one dials the
+/// port the target is reached on (a guest's sshd on the forwarded [ports].ssh_wsl).
+pub fn gate(
+    data: &Value,
+    root: &Path,
+    st: &Settings,
+    planned: Vec<Planned>,
+    notes: &mut Vec<String>,
+) -> (Vec<Planned>, Vec<Skipped>) {
+    let mut reports: BTreeMap<String, Option<mios_service_core::remote_avail::Report>> =
+        BTreeMap::new();
+    let (mut keep, mut skipped) = (Vec::new(), Vec::new());
+    for mut p in planned {
+        let report = reports
+            .entry(p.host.name.clone())
+            .or_insert_with(|| kind_report(data, root, st, &p.host));
+        let Some(t) = report
+            .as_ref()
+            .and_then(|r| r.transport(&p.session.key, &p.session.port_key))
+        else {
+            keep.push(p);
+            continue;
+        };
+        match &t.reason {
+            None => {
+                p.port = t.port;
+                keep.push(p);
+            }
+            Some(reason) => {
+                notes.push(format!("{}: skipped -- {reason}", p.id));
+                skipped.push(Skipped {
+                    id: p.id.clone(),
+                    host: p.host.name.clone(),
+                    session: p.session.key.clone(),
+                    label: p.session.label.clone(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+    }
+    (keep, skipped)
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -1060,23 +1114,35 @@ pub fn run_render(root: &Path, opts: &Options) -> Result<String, String> {
     let mut notes = Vec::new();
     let status = load_status(opts.tailscale_status.as_deref(), &mut notes);
     let hosts = hosts(&st, status.as_ref(), &os_hostname(root), &mut notes);
-    let planned = if st.connections {
-        plan(&st, &hosts, &mut notes)
+    let (planned, skipped) = if st.connections {
+        let planned = plan(&st, &hosts, &mut notes);
+        gate(&data, root, &st, planned, &mut notes)
     } else {
         notes.push("[guacamole].connections = false -- no connections rendered".to_string());
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let secrets_path = opts.secrets.clone().unwrap_or_else(|| {
         root.join(st.etc_dir.trim_start_matches('/'))
             .join("secrets.env")
     });
     let secrets = read_secrets(&secrets_path, &mut notes);
-    let (xml, catalog) = render(
+    let (xml, mut catalog) = render(
         &st,
         &planned,
         &secrets,
         origin(&st, status.as_ref()).as_deref(),
         &mut notes,
+    );
+    // What was not rendered, and why: the selector shows these rows as unavailable.
+    catalog["unavailable"] = Json::Array(
+        skipped
+            .iter()
+            .map(|s| {
+                json!({"id": s.id, "object": "guacamole.connection", "host": s.host,
+                       "session": s.session, "label": s.label, "available": false,
+                       "reason": s.reason})
+            })
+            .collect(),
     );
     let count = catalog["data"].as_array().map_or(0, Vec::len);
     let mut report: Vec<String> = notes
@@ -1221,7 +1287,7 @@ command_source = "terminal.remote_login.session_command"
 [guacamole.sessions.windows]
 label = "Windows (console user)"
 protocol = "rdp"
-port_key = "rdp_windows"
+port_key = "windows_rdp"
 username_source = "identity.username"
 domain = "{host}"
 password_key = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
@@ -1229,7 +1295,7 @@ password_key = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
 [guacamole.sessions.windows-admin]
 label = "Windows (admin)"
 protocol = "rdp"
-port_key = "rdp_windows"
+port_key = "windows_rdp"
 username_source = "identity.admin_username"
 domain = "."
 password_key = "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD"
@@ -1368,7 +1434,7 @@ warning = "disconnects the console session"
         ]);
         let (xml, cat, notes) = rendered(&st, &s, &secrets_all());
         // Self over loopback, the Blade peer, the Windows host's MiOS-DEV guest; mios is
-        // skipped (no [ports].vnc here) and so are the Windows sessions (no rdp_windows).
+        // skipped (no [ports].vnc here) and so are the Windows sessions (no windows_rdp).
         assert_eq!(
             ids(&cat),
             [
@@ -1387,7 +1453,7 @@ warning = "disconnects the console session"
         assert!(
             notes
                 .iter()
-                .any(|n| n.contains("[ports].rdp_windows is not set")),
+                .any(|n| n.contains("[ports].windows_rdp is not set")),
             "{notes:?}"
         );
         assert!(!xml.contains("us-nyc") && !xml.contains("friend-box") && !xml.contains("phone"));
@@ -1438,7 +1504,7 @@ warning = "disconnects the console session"
     fn a_session_whose_port_key_resolves_renders_on_every_kind_that_offers_it() {
         let ssot = SSOT.replace(
             "guacamole_web = 8220",
-            "guacamole_web = 8220\nvnc = 8350\nrdp_windows = 3389",
+            "guacamole_web = 8220\nvnc = 8350\nwindows_rdp = 3389",
         );
         let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
         let s = status(&[("X570", "windows", "100.64.0.103")]);
@@ -1590,6 +1656,77 @@ warning = "disconnects the console session"
         assert!(settings(&toml::from_str::<Value>(&bad).unwrap()).is_err());
     }
 
+    #[test]
+    fn sessions_take_the_shared_defaults_and_override_them() {
+        let ssot = SSOT
+            .replace(
+                "[guacamole.offer]",
+                "[guacamole.defaults]\nusername_source = \"identity.admin_username\"\n[guacamole.defaults.parameters.rdp]\nsecurity = \"nla\"\nresize-method = \"display-update\"\n\n[guacamole.offer]",
+            )
+            .replace(
+                "username_source = \"identity.username\"\nusername_key = \"MIOS_GUACAMOLE_RDP_USER\"",
+                "username_key = \"MIOS_GUACAMOLE_RDP_USER\"",
+            );
+        let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
+        let gnome = &st.sessions["gnome"];
+        assert_eq!(
+            gnome.username, "admin",
+            "the default's account where the session names none"
+        );
+        assert_eq!(
+            st.sessions["mios"].username, "user",
+            "a session's own source wins"
+        );
+        // rdp parameters: the defaults, then the session's own per parameter.
+        assert_eq!(gnome.parameters["security"], "any");
+        assert_eq!(gnome.parameters["resize-method"], "display-update");
+        assert_eq!(gnome.parameters["ignore-cert"], "true");
+        assert_eq!(st.sessions["windows"].parameters["security"], "nla");
+        // Defaults are per protocol: VNC and SSH sessions take no rdp parameter.
+        assert!(st.sessions["mios"].parameters.is_empty());
+        assert!(!st.sessions["tmux-os"].parameters.contains_key("security"));
+        // A credential is never an SSOT value, in the defaults either.
+        let bad = ssot.replace("security = \"nla\"", "password = \"hunter2\"");
+        let err = settings(&toml::from_str::<Value>(&bad).unwrap()).unwrap_err();
+        assert!(
+            err.contains("[guacamole.defaults.parameters.rdp].password"),
+            "{err}"
+        );
+    }
+
+    /// The shipped sessions declare their shared values once ([guacamole.defaults]).
+    #[test]
+    fn the_shipped_sessions_inherit_one_copy_of_their_shared_values() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        let user = text(get(&data, "identity.username"));
+        for (session, account, security) in [
+            ("gnome", user.clone(), "any"),
+            ("windows", user.clone(), "nla"),
+            (
+                "windows-admin",
+                text(get(&data, "identity.admin_username")),
+                "nla",
+            ),
+        ] {
+            let s = &st.sessions[session];
+            assert_eq!(s.username, account, "{session}");
+            assert_eq!(s.parameters["security"], security, "{session}");
+            assert_eq!(s.parameters["ignore-cert"], "true", "{session}");
+            assert_eq!(s.parameters["resize-method"], "display-update", "{session}");
+        }
+        for (key, t) in get(&data, "guacamole.sessions")
+            .and_then(Value::as_table)
+            .unwrap()
+        {
+            assert!(
+                t.get("username_source").is_none() || key == "windows-admin",
+                "[guacamole.sessions.{key}] repeats the default username_source"
+            );
+        }
+    }
+
     #[cfg(unix)]
     fn root_with(ssot: &str) -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
@@ -1736,6 +1873,25 @@ warning = "disconnects the console session"
                 "{want} not planned: {notes:?}"
             );
         }
+        // The Windows sessions dial the declared [ports].windows_rdp, so they render too.
+        let mut notes = Vec::new();
+        let hosts = super::hosts(
+            &st,
+            Some(&status(&[("X570", "windows", "100.64.0.103")])),
+            "",
+            &mut notes,
+        );
+        let planned = plan(&st, &hosts, &mut notes);
+        let windows_rdp = get(&data, "ports.windows_rdp").and_then(Value::as_integer);
+        for want in ["windows@x570", "windows-admin@x570"] {
+            let p = planned.iter().find(|p| p.id == want);
+            assert!(p.is_some(), "{want} not planned: {notes:?}");
+            assert_eq!(p.map(|p| i64::from(p.port)), windows_rdp, "{want}");
+        }
+        assert!(
+            !notes.iter().any(|n| n.contains("is not set")),
+            "no shipped session names an undeclared port: {notes:?}"
+        );
         for s in st.sessions.values() {
             assert!(
                 st.offer.values().any(|o| o.contains(&s.key)),
@@ -1743,6 +1899,61 @@ warning = "disconnects the console session"
                 s.key
             );
         }
+    }
+
+    /// The shipped SSOT renders only what each target can serve and marks the rest: a WSL
+    /// guest cannot run Hyprland and is reached on its Windows host's forwards, and this host
+    /// (a bare root here: no unit, no DRM device) names what it lacks.
+    #[test]
+    fn the_shipped_ssot_gates_connections_by_what_each_target_serves() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        let mut notes = Vec::new();
+        let hosts = hosts(
+            &st,
+            Some(&status(&[
+                ("PS5", "linux", "100.64.0.102"),
+                ("X570", "windows", "100.64.0.103"),
+            ])),
+            "",
+            &mut notes,
+        );
+        let planned = plan(&st, &hosts, &mut notes);
+        let bare = tempfile::tempdir().unwrap();
+        let (kept, skipped) = gate(&data, bare.path(), &st, planned, &mut notes);
+        let reason = |id: &str| {
+            skipped
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.reason.clone())
+                .unwrap_or_default()
+        };
+        let kept_ids: Vec<&str> = kept.iter().map(|p| p.id.as_str()).collect();
+        assert!(reason("mios@x570-dev").contains("WSL guest"), "{skipped:?}");
+        assert!(reason("mios@x570-dev").contains("miosd desktop"));
+        for id in [
+            "gnome@x570-dev",
+            "tmux-os@x570-dev",
+            "mios@ps5",
+            "windows@x570",
+        ] {
+            assert!(kept_ids.contains(&id), "{id} not kept: {skipped:?}");
+        }
+        let ssh_wsl = get(&data, "ports.ssh_wsl").and_then(Value::as_integer);
+        let guest_ssh = kept.iter().find(|p| p.id == "tmux-os@x570-dev").unwrap();
+        assert_eq!(
+            Some(i64::from(guest_ssh.port)),
+            ssh_wsl,
+            "the guest's sshd is its Windows host's forward, never [ports].ssh"
+        );
+        // This (bare) host: no DRM device, no units -- each named, none rendered.
+        assert!(reason("mios@b550").contains("KMS"), "{skipped:?}");
+        assert!(reason("gnome@b550").contains("render node"), "{skipped:?}");
+        assert!(reason("tmux-os@b550").contains("sshd.service is not installed"));
+        assert!(notes
+            .iter()
+            .any(|n| n.starts_with("mios@x570-dev: skipped -- ")));
     }
 
     /// Each shipped Linux session dials the port and protocol of the server that serves it

@@ -3,6 +3,8 @@
 
 pub mod dashboard;
 pub mod headless;
+/// Per-host availability of the remote sessions (mios-gen remote-desktop / render-guacamole, miosd sessions).
+pub mod remote_avail;
 #[cfg(unix)]
 pub mod wayland_fd;
 pub mod host_tmux {

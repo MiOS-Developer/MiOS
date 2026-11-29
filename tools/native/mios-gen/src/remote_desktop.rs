@@ -1,5 +1,5 @@
 // AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).
-// AI-related: usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
+// AI-related: tools/native/mios-service-core/src/remote_avail.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
 // AI-functions: Vnc, wayvnc_config, wayvnc_argv, HostFacts, sessions_report, Firewall, firewall_apply, run
 //! `mios-gen remote-desktop transports|vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`.
 //!
@@ -20,12 +20,13 @@ use std::{
 };
 use toml::Value;
 
+// The session map and host facts are shared with render-guacamole and the session selector.
+pub use mios_service_core::remote_avail::{live_instance, plain_name, port_of, HostFacts, Live};
+
 /// firewalld service name of the VNC opening (one service, so a scrub finds every opening).
 pub const FW_SERVICE: &str = "mios-vnc";
 /// PAM service wayvnc authenticates through (wayvnc's own pam_start name).
 pub const PAM_SERVICE: &str = "wayvnc";
-const UPSTREAM_WAYVNC: &str = "usr/libexec/mios/wayvnc/wayvnc";
-const DISTRO_WAYVNC: &str = "usr/bin/wayvnc";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -55,6 +56,9 @@ pub struct Vnc {
     pub cert_dir: String,
     pub cert_days: u32,
     pub wayvnc_binary: String,
+    /// "auto"'s candidates in order ([remote.transports.vnc].binaries: the upstream build, then
+    /// the distro package) -- the same list the availability report checks.
+    pub wayvnc_candidates: Vec<String>,
     pub allow_tailscale: bool,
     pub allow_lan: bool,
     pub allow_hosting_gateway: bool,
@@ -105,14 +109,6 @@ fn strs(t: &Value, key: &str, ctx: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// Output / workspace / unit names reach hyprctl Lua and argv: a plain identifier only.
-pub fn plain_name(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 64
-        && v.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'@'))
-}
-
 /// `WxH` or `WxH@Hz`, 64..8192 per side, 1..240 Hz.
 pub fn valid_mode(v: &str) -> bool {
     let (dims, hz) = match v.split_once('@') {
@@ -158,24 +154,6 @@ fn relative_plain(v: &str) -> bool {
     !v.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// [ports].<key> after the multi-stack shift ([ports].stack_id * 10000), as every resolver applies it.
-pub fn port_of(data: &Value, key: &str) -> Result<u16, String> {
-    let raw = data
-        .get("ports")
-        .and_then(|p| p.get(key))
-        .and_then(Value::as_integer)
-        .ok_or_else(|| format!("[ports].{key} missing"))?;
-    let shifted = if raw == 53 {
-        raw
-    } else {
-        raw + mios_resolver::stack_offset_of(data)
-    };
-    u16::try_from(shifted)
-        .ok()
-        .filter(|p| *p > 0)
-        .ok_or_else(|| format!("[ports].{key} = {shifted} is not a TCP port"))
-}
-
 impl Vnc {
     pub fn from_ssot(data: &Value) -> Result<Self, String> {
         let ctx = "remote.vnc";
@@ -210,6 +188,13 @@ impl Vnc {
             cert_dir: s(t, "cert_dir", ctx)?,
             cert_days: int(t, "cert_days", ctx, 1, 36500)? as u32,
             wayvnc_binary: s(t, "wayvnc_binary", ctx)?,
+            wayvnc_candidates: table(data, &["remote", "transports", "vnc"])
+                .ok_or("[remote.transports.vnc] missing (its binaries are wayvnc's candidates)")
+                .and_then(|t| {
+                    strs(t, "binaries", "remote.transports.vnc").map_err(|_| {
+                        "[remote.transports.vnc].binaries must list wayvnc's absolute paths"
+                    })
+                })?,
             allow_tailscale: b(t, "allow_tailscale", ctx)?,
             allow_lan: b(t, "allow_lan", ctx)?,
             allow_hosting_gateway: b(t, "allow_hosting_gateway", ctx)?,
@@ -296,6 +281,13 @@ impl Vnc {
                 self.wayvnc_binary
             ));
         }
+        if self.wayvnc_candidates.is_empty()
+            || self.wayvnc_candidates.iter().any(|b| !b.starts_with('/'))
+        {
+            return Err(
+                "[remote.transports.vnc].binaries must list wayvnc's absolute paths".into(),
+            );
+        }
         if !plain_name(&self.tailscale_interface) {
             return Err(format!(
                 "[remote.rdp].tailscale_interface {:?} is not an interface name",
@@ -312,13 +304,14 @@ impl Vnc {
         Ok(())
     }
 
-    /// The wayvnc binary: "auto" = the upstream build (automation/70-bake-wayvnc-upstream.sh) when
-    /// installed, else the distro package; an explicit path must exist. Paths are under `root`.
+    /// The wayvnc binary: "auto" = the first installed candidate ([remote.transports.vnc].binaries:
+    /// the upstream build of automation/70-bake-wayvnc-upstream.sh, else the distro package); an
+    /// explicit path must exist. Paths are under `root`.
     pub fn binary(&self, root: &Path) -> Option<PathBuf> {
         if self.wayvnc_binary == "auto" {
-            [UPSTREAM_WAYVNC, DISTRO_WAYVNC]
+            self.wayvnc_candidates
                 .iter()
-                .map(|r| root.join(r))
+                .map(|r| root.join(r.trim_start_matches('/')))
                 .find(|p| is_exe(p))
         } else {
             let p = root.join(self.wayvnc_binary.trim_start_matches('/'));
@@ -435,193 +428,31 @@ pub fn virtual_output_lua(v: &Vnc) -> Vec<String> {
 
 // ------------------------------------------------------------------ host facts + session map
 
-/// What this host can serve, read-only from sysfs/procfs (alternative roots for tests).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostFacts {
-    /// A WSL guest (MiOS-DEV): the tailnet ends on the Windows host.
-    pub wsl: bool,
-    /// A DRM device with KMS connectors (a Blade GPU, a VM's virtio-gpu); Hyprland's DRM backend
-    /// needs one even with no monitor attached.
-    pub kms: bool,
-    /// A DRM render node (a WSL guest has vgem's): mutter --headless renders through GBM on it.
-    pub render_node: bool,
-}
-
-impl HostFacts {
-    pub fn probe(sys: &Path, proc_: &Path) -> Self {
-        let drm: Vec<String> = fs::read_dir(sys.join("class/drm"))
-            .map(|d| {
-                d.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let kms = drm
-            .iter()
-            .any(|n| n.starts_with("card") && n.contains('-') && !n.starts_with("card-"));
-        let render_node = drm.iter().any(|n| n.starts_with("renderD"));
-        let wsl = proc_.join("sys/fs/binfmt_misc/WSLInterop").exists()
-            || fs::read_to_string(proc_.join("version"))
-                .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"));
-        Self {
-            wsl,
-            kms,
-            render_node,
-        }
-    }
-
-    pub fn json(&self) -> Json {
-        json!({"wsl": self.wsl, "kms": self.kms, "render_node": self.render_node})
-    }
-}
-
-/// Why a compositor cannot run here, or None when it can.
-pub fn compositor_blocker(compositor: &str, h: &HostFacts) -> Option<String> {
-    match compositor {
-        "" => None,
-        "hyprland" if h.kms => None,
-        "hyprland" if h.wsl => Some(
-            "Hyprland needs a KMS device or a parent compositor with linux-dmabuf v4: this WSL guest has \
-             neither (vgem only, no vkms; WSLg offers no linux-dmabuf; a headless mutter parent offers v3)"
-                .into(),
-        ),
-        "hyprland" => Some("Hyprland needs a DRM device with KMS connectors; this host has none".into()),
-        "mutter" if h.render_node || h.kms => None,
-        "mutter" => Some("mutter --headless needs a DRM render node; this host has none".into()),
-        other => Some(format!("unknown compositor {other:?}")),
-    }
-}
-
-fn unit_present(root: &Path, scope: &str, unit: &str) -> bool {
-    let dirs: &[&str] = if scope == "user" {
-        &["usr/lib/systemd/user", "etc/systemd/user"]
-    } else {
-        &["usr/lib/systemd/system", "etc/systemd/system"]
-    };
-    dirs.iter().any(|d| root.join(d).join(unit).exists())
-}
-
-/// One transport, resolved: protocol, port, serving unit and whether this host can serve it.
-fn transport_json(
-    data: &Value,
-    root: &Path,
-    name: &str,
-    blocker: Option<&str>,
-) -> Result<Json, String> {
-    let ctx = format!("remote.transports.{name}");
-    let t =
-        table(data, &["remote", "transports", name]).ok_or_else(|| format!("[{ctx}] missing"))?;
-    let protocol = s(t, "protocol", &ctx)?;
-    if !matches!(protocol.as_str(), "rdp" | "vnc" | "ssh" | "http" | "https") {
-        return Err(format!(
-            "[{ctx}].protocol {protocol:?} (rdp|vnc|ssh|http|https)"
-        ));
-    }
-    let port_key = s(t, "port", &ctx)?;
-    let port = port_of(data, &port_key)?;
-    let unit = s(t, "unit", &ctx)?;
-    let scope = s(t, "scope", &ctx)?;
-    if !matches!(scope.as_str(), "system" | "user") || !plain_name(&unit) {
-        return Err(format!(
-            "[{ctx}] needs scope system|user and a plain unit name"
-        ));
-    }
-    let provided_by = s(t, "provided_by", &ctx)?;
-    let clients = strs(t, "clients", &ctx)?;
-    let mut reason = blocker.map(str::to_owned);
-    if reason.is_none() && !unit_present(root, &scope, &unit) {
-        reason = Some(format!("{scope} unit {unit} is not installed"));
-    }
-    if reason.is_none() && !provided_by.is_empty() {
-        let path: Vec<&str> = provided_by.split('.').collect();
-        match table(data, &path)
-            .and_then(|p| p.get("enabled"))
-            .and_then(Value::as_bool)
-        {
-            Some(true) => {}
-            Some(false) => reason = Some(format!("[{provided_by}].enabled = false")),
-            None => {
-                return Err(format!(
-                    "[{ctx}].provided_by names [{provided_by}], which has no boolean enabled"
-                ));
-            }
-        }
-    }
-    // What a client opens once the host is known ({host} = the node's tailnet name or address).
-    let uri_template = format!("{protocol}://{{host}}:{port}");
-    Ok(json!({
-        "object": "mios.remote_transport",
-        "name": name,
-        "protocol": protocol,
-        "port_key": port_key,
-        "port": port,
-        "uri_template": uri_template,
-        "unit": unit,
-        "scope": scope,
-        "provided_by": provided_by,
-        "clients": clients,
-        "available": reason.is_none(),
-        "reason": reason,
-    }))
-}
-
-/// The session type -> transport map ([remote.sessions]), each transport resolved for this host.
-/// OpenAI list shape: {"object": "list", "data": [...]}; a session's `default` is its first
-/// available transport.
+/// The session type -> transport map ([remote.sessions]), each transport resolved for this host
+/// from its durable facts under `root` (units, binaries, provider switches, the Windows forward
+/// of a WSL guest). OpenAI list shape: {"object": "list", "host": ..., "data": [...]}; a
+/// session's `default` is its first available transport. The `transports` verb adds what is
+/// live (mios_service_core::remote_avail::Live::probe).
+#[cfg(test)]
 pub fn sessions_report(
     data: &Value,
     root: &Path,
     host: &HostFacts,
     only: Option<&str>,
 ) -> Result<Json, String> {
-    let sessions = table(data, &["remote", "sessions"]).ok_or("[remote.sessions] missing")?;
-    let order = strs(sessions, "order", "remote.sessions")?;
-    if let Some(o) = only {
-        if !order.iter().any(|x| x == o) {
-            return Err(format!(
-                "unknown session type {o:?} (one of {})",
-                order.join(", ")
-            ));
-        }
-    }
-    let mut out = Vec::new();
-    for name in &order {
-        if only.is_some_and(|o| o != name) {
-            continue;
-        }
-        let ctx = format!("remote.sessions.{name}");
-        let t = sessions
-            .get(name.as_str())
-            .ok_or_else(|| format!("[{ctx}] missing (named in order)"))?;
-        let compositor = s(t, "compositor", &ctx)?;
-        let blocker = compositor_blocker(&compositor, host);
-        let names = strs(t, "transports", &ctx)?;
-        if names.is_empty() {
-            return Err(format!("[{ctx}].transports is empty"));
-        }
-        let transports = names
-            .iter()
-            .map(|n| transport_json(data, root, n, blocker.as_deref()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let default = transports
-            .iter()
-            .find(|t| t["available"] == Json::Bool(true))
-            .map(|t| t["name"].clone())
-            .unwrap_or(Json::Null);
-        out.push(json!({
-            "object": "mios.remote_session",
-            "type": name,
-            "label": s(t, "label", &ctx)?,
-            "desktop_names": strs(t, "desktop_names", &ctx)?,
-            "session_files": strs(t, "session_files", &ctx)?,
-            "compositor": compositor,
-            "available": blocker.is_none(),
-            "reason": blocker,
-            "default": default,
-            "transports": transports,
-        }));
-    }
-    Ok(json!({"object": "list", "host": host.json(), "data": out}))
+    sessions_report_live(data, root, host, &Live::default(), only)
+}
+
+/// [`sessions_report`] with what was probed live on this host.
+pub fn sessions_report_live(
+    data: &Value,
+    root: &Path,
+    host: &HostFacts,
+    live: &Live,
+    only: Option<&str>,
+) -> Result<Json, String> {
+    let report = mios_service_core::remote_avail::report(data, Some(root), host, live, only)?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------ firewall
@@ -830,45 +661,8 @@ pub fn firewall_apply(
 }
 
 // ------------------------------------------------------------------ live session
-
-/// Newest Hyprland SESSION instance under `rt` whose lock-file PID is alive: (signature, wayland
-/// socket). Nested instances (WAYLAND_DISPLAY or DISPLAY in their initial environment) are never
-/// the operator's session -- the same rule as mios-rdp's _live_instance.
-pub fn live_instance(rt: &Path, proc_: &Path) -> Option<(String, String)> {
-    let mut best: Option<(std::time::SystemTime, String, String)> = None;
-    for e in fs::read_dir(rt.join("hypr")).ok()?.filter_map(|e| e.ok()) {
-        let lock = e.path().join("hyprland.lock");
-        let Ok(text) = fs::read_to_string(&lock) else {
-            continue;
-        };
-        let mut lines = text.lines();
-        let (Some(pid), Some(wl)) = (lines.next(), lines.next()) else {
-            continue;
-        };
-        if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) || !proc_.join(pid).is_dir() {
-            continue;
-        }
-        if let Ok(env) = fs::read(proc_.join(pid).join("environ")) {
-            if env.split(|c| *c == 0).any(|kv| {
-                (kv.starts_with(b"WAYLAND_DISPLAY=") && kv.len() > 16)
-                    || (kv.starts_with(b"DISPLAY=") && kv.len() > 8)
-            }) {
-                continue;
-            }
-        }
-        if wl.is_empty() || !rt.join(wl).exists() {
-            continue;
-        }
-        let t = fs::metadata(&lock)
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        let sig = e.file_name().to_string_lossy().into_owned();
-        if best.as_ref().is_none_or(|(bt, _, _)| t >= *bt) {
-            best = Some((t, sig, wl.to_owned()));
-        }
-    }
-    best.map(|(_, s, w)| (s, w))
-}
+// live_instance (the operator's Hyprland session, as mios-rdp's _live_instance) is shared:
+// mios_service_core::remote_avail, re-exported above.
 
 fn hyprctl(sig: &str, wl: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new("hyprctl")
@@ -1161,8 +955,10 @@ pub fn run(
     let proc_ = proc_dir.unwrap_or_else(|| PathBuf::from("/proc"));
     match action {
         "transports" => {
+            // This host's own answer: durable facts under `root`, then what is live now.
             let host = HostFacts::probe(&sys, &proc_);
-            let report = sessions_report(&data, root, &host, session)?;
+            let live = Live::probe(&data, root, &proc_);
+            let report = sessions_report_live(&data, root, &host, &live, session)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
@@ -1178,9 +974,10 @@ pub fn run(
             // Read-only: the rendered config and argv as JSON; creates no file and no output.
             let v = Vnc::from_ssot(&data)?;
             let paths = default_paths(&v, runtime_dir, state_dir)?;
-            let bin = v
-                .binary(root)
-                .unwrap_or_else(|| PathBuf::from(format!("/{DISTRO_WAYVNC}")));
+            // None installed: show the last candidate (the distro package's path).
+            let bin = v.binary(root).unwrap_or_else(|| {
+                PathBuf::from(v.wayvnc_candidates.last().cloned().unwrap_or_default())
+            });
             let (mode, output, lua) = match v.mode {
                 Mode::Virtual => ("virtual", v.virtual_output.clone(), virtual_output_lua(&v)),
                 Mode::Mirror => ("mirror", v.output.clone(), Vec::new()),
@@ -1306,42 +1103,47 @@ desktop_names = []
 session_files = ["tmux-console.desktop"]
 compositor = ""
 transports = ["ssh", "ttyd"]
+[remote.clients]
+rdp = ["Windows App"]
+vnc = ["TigerVNC"]
+ssh = ["OpenSSH"]
+http = ["browser"]
 [remote.transports.rdp-live]
 protocol = "rdp"
 port = "rdp"
 unit = "xrdp.service"
 scope = "system"
 provided_by = "remote.rdp"
-clients = ["Windows App"]
 [remote.transports.vnc]
 protocol = "vnc"
 port = "vnc"
 unit = "mios-vnc.service"
 scope = "user"
 provided_by = "remote.vnc"
-clients = ["TigerVNC"]
+binaries = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
 [remote.transports.grd-remote-login]
 protocol = "rdp"
 port = "rdp"
 unit = "gnome-remote-desktop.service"
 scope = "system"
 provided_by = ""
-clients = ["Windows App"]
 [remote.transports.ssh]
 protocol = "ssh"
 port = "ssh"
 unit = "sshd.service"
 scope = "system"
 provided_by = ""
-clients = ["OpenSSH"]
 [remote.transports.ttyd]
 protocol = "http"
 port = "ttyd_bash"
 unit = "mios-ttyd-bash.service"
 scope = "system"
 provided_by = ""
-clients = ["browser"]
 "#;
+
+    /// The fixture's [remote.transports.vnc].binaries, in order.
+    const UPSTREAM_WAYVNC: &str = "usr/libexec/mios/wayvnc/wayvnc";
+    const DISTRO_WAYVNC: &str = "usr/bin/wayvnc";
 
     fn data() -> Value {
         toml::from_str(SSOT).unwrap()
@@ -1588,12 +1390,15 @@ clients = ["browser"]
         assert_eq!(default_route("Iface\tDestination\tGateway\n"), None);
     }
 
+    /// One fake zone's permanent state: (services, ports, rich rules).
+    type Zone = (Vec<String>, Vec<String>, Vec<String>);
+
     /// In-memory firewalld: zones, interface bindings, services and rich rules.
     #[derive(Default)]
     struct FakeFw {
         running: bool,
         default: String,
-        zones: BTreeMap<String, (Vec<String>, Vec<String>, Vec<String>)>, // services, ports, rich rules
+        zones: BTreeMap<String, Zone>,
         iface: BTreeMap<String, String>,
         services: Vec<String>,
         log: Vec<String>,
@@ -1839,6 +1644,27 @@ clients = ["browser"]
             )
             .unwrap();
             assert!(check_enabled(&v, d.path()).is_ok());
+        }
+    }
+
+    #[test]
+    fn wayvnc_candidates_are_the_transports_binaries() {
+        let v = Vnc::from_ssot(&data()).unwrap();
+        assert_eq!(
+            v.wayvnc_candidates,
+            [format!("/{UPSTREAM_WAYVNC}"), format!("/{DISTRO_WAYVNC}")]
+        );
+        // Negative: "auto" with no candidate list, or a relative one, is refused.
+        for bad in [
+            Value::Array(Vec::new()),
+            Value::Array(vec!["bin/wayvnc".into()]),
+        ] {
+            let mut d = data();
+            d["remote"]["transports"]["vnc"]
+                .as_table_mut()
+                .unwrap()
+                .insert("binaries".into(), bad);
+            assert!(Vnc::from_ssot(&d).unwrap_err().contains("binaries"));
         }
     }
 }

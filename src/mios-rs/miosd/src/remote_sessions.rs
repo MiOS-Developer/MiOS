@@ -1,10 +1,14 @@
 // AI-hint: Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).
-// AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs
+// AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs, tools/native/mios-service-core/src/remote_avail.rs
 // AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, run
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use mios_service_core::remote_avail::{
+    client_path, connection_id, host_label, report, stream_launch, HostFacts, Live, Report,
+    StreamLaunch,
+};
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
@@ -145,6 +149,10 @@ pub struct Transport {
     /// (e.g. "remote.vnc"); its false disables the transport here. "" = `enabled` alone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provided_by: String,
+    /// The [streaming.hosts.<name>] a stream transport (sunshine, steam) launches: its
+    /// launch_uri, launch_cli, launch_port and launch_help, never a copy of them here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stream_host: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -185,6 +193,17 @@ struct Route {
     path: String,
 }
 
+/// The browser stream's Guacamole ([guacamole]): its serve route, web path and data source, and
+/// the Tailscale Service carrying that route when one is enabled.
+#[derive(Clone, Debug)]
+struct Guacamole {
+    route: String,
+    url_path: String,
+    data_source: String,
+    service: Option<String>,
+    https_port: Option<u16>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Catalogue {
     pub title: String,
@@ -194,6 +213,14 @@ pub struct Catalogue {
     ports: BTreeMap<String, u16>,
     routes: BTreeMap<String, Route>,
     values: BTreeMap<String, String>,
+    /// [streaming.hosts.<name>] launch hints the stream transports name.
+    streams: BTreeMap<String, StreamLaunch>,
+    /// [guacamole.sessions.<entry>].port_key: the server a browser row's connection dials.
+    guacamole_ports: BTreeMap<String, String>,
+    guacamole: Option<Guacamole>,
+    /// The availability report of a host nobody probed, by its roles' virtualization class
+    /// ("wsl" = MiOS-DEV, "none" = a Blade): hardware assumed, nothing live.
+    assumed: BTreeMap<String, Report>,
 }
 
 /// What discovery knows about a host; roles_for turns it into catalogue roles.
@@ -216,6 +243,10 @@ pub struct Host {
     pub dns_name: String,
     pub address: String,
     pub roles: Vec<String>,
+    /// What the host can serve ([remote.sessions] availability): its own probe when it reported
+    /// one, else its roles' assumed hardware; None = nothing known, no row is gated.
+    #[serde(skip)]
+    pub availability: Option<Report>,
 }
 
 /// The mesh a target is resolved in: this node (which relays browser streams of hosts that
@@ -254,6 +285,18 @@ pub struct Target {
     /// Shown and confirmed before the target is opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// A stream's client command line ([streaming.hosts.*].launch_cli), run on a local seat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Vec<String>>,
+    /// The host:port a stream client dials (its launch_port).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The application a stream opens (the path of a moonlight:// target: Sunshine's Desktop).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application: Option<String>,
+    /// What to do where the client cannot be launched from here ([streaming.hosts.*].launch_help).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
 }
 
 fn at<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
@@ -401,8 +444,32 @@ impl Catalogue {
             ports: BTreeMap::new(),
             routes: BTreeMap::new(),
             values: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            guacamole_ports: BTreeMap::new(),
+            guacamole: None,
+            assumed: BTreeMap::new(),
         };
         catalogue.validate(doc)?;
+        // A browser row opens the entry's own Guacamole connection (entry ids are its sessions).
+        for entry in &catalogue.entries {
+            if let Some(key) = at(doc, &format!("guacamole.sessions.{}.port_key", entry.id))
+                .and_then(Value::as_str)
+            {
+                catalogue
+                    .guacamole_ports
+                    .insert(entry.id.clone(), key.to_owned());
+            }
+        }
+        // Without the type map ([remote.sessions].order) there is nothing to judge a host by.
+        if table.get("order").is_some() {
+            for virt in catalogue.roles.iter().flat_map(|role| &role.virtualization) {
+                if let Some(facts) = HostFacts::assumed(virt) {
+                    let assumed = report(doc, None, &facts, &Live::default(), None)
+                        .map_err(|e| format!("remote.sessions availability: {e}"))?;
+                    catalogue.assumed.insert(virt.clone(), assumed);
+                }
+            }
+        }
         Ok(Some(catalogue))
     }
 
@@ -505,11 +572,69 @@ impl Catalogue {
                     ));
                 }
             }
+            // A stream launches its [streaming.hosts.*] hint: the port and the path are the hint's.
+            let stream = matches!(transport.id, Kind::Sunshine | Kind::Steam);
+            if stream != !transport.stream_host.is_empty()
+                || (stream && (!transport.port.is_empty() || !transport.path.is_empty()))
+            {
+                return Err(format!(
+                    "remote.sessions transport {id}: a stream (sunshine, steam) names its [streaming.hosts] stream_host and no port or path of its own; no other transport names one"
+                ));
+            }
+            if stream {
+                let at_ = format!("[streaming.hosts.{}]", transport.stream_host);
+                let spec = at(doc, &format!("streaming.hosts.{}", transport.stream_host))
+                    .and_then(Value::as_table)
+                    .ok_or_else(|| {
+                        format!("remote.sessions transport {id}: {at_} does not exist")
+                    })?;
+                let launch = stream_launch(doc, spec, &at_)?.ok_or_else(|| {
+                    format!("remote.sessions transport {id}: {at_} declares no launch_uri")
+                })?;
+                self.streams.insert(transport.stream_host.clone(), launch);
+            }
             if !transport.port.is_empty() {
                 self.ports
                     .insert(transport.port.clone(), port_of(doc, &transport.port)?);
             }
-            if !transport.route.is_empty() {
+            if transport.id == Kind::GuacamoleBrowser {
+                // One copy: the browser stream opens [guacamole]'s own connections.
+                if !transport.route.is_empty() || !transport.path.is_empty() {
+                    return Err(format!(
+                        "remote.sessions transport {id}: its route and web path are [guacamole]'s (serve_route, url_path), never a copy"
+                    ));
+                }
+                let text = |key: &str| {
+                    at(doc, &format!("guacamole.{key}"))
+                        .and_then(Value::as_str)
+                        .filter(|v| printable(v) && !v.contains(char::is_whitespace))
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("remote.sessions transport {id}: [guacamole].{key} must be a plain string"))
+                };
+                let route = text("serve_route")?;
+                self.routes.insert(route.clone(), route_of(doc, &route)?);
+                let on = |path: &str| at(doc, path).and_then(Value::as_bool) == Some(true);
+                let service =
+                    at(doc, "tailscale.services")
+                        .and_then(Value::as_table)
+                        .filter(|_| on("tailscale.services.enabled"))
+                        .and_then(|services| {
+                            services.iter().find(|(_, svc)| {
+                                svc.get("enabled").and_then(Value::as_bool) == Some(true)
+                                    && svc.get("routes").and_then(Value::as_array).is_some_and(
+                                        |r| r.iter().any(|r| r.as_str() == Some(route.as_str())),
+                                    )
+                            })
+                        })
+                        .map(|(label, _)| label.clone());
+                self.guacamole = Some(Guacamole {
+                    url_path: text("url_path")?,
+                    data_source: text("data_source")?,
+                    route,
+                    service,
+                    https_port: port_of(doc, FRONT_DOOR_PORT_KEY).ok(),
+                });
+            } else if !transport.route.is_empty() {
                 self.routes
                     .insert(transport.route.clone(), route_of(doc, &transport.route)?);
             } else if transport.id.browser_only() {
@@ -705,6 +830,18 @@ impl Catalogue {
             .unwrap_or_else(|| vec![Delivery::Both])
     }
 
+    /// The report a host with these roles is judged by when it reported none of its own: the
+    /// first role whose virtualization class has assumed hardware (MiOS-DEV's WSL guest, a
+    /// Blade's bare metal). None = nothing is assumed (a hosted node, a Windows host).
+    pub fn assumed_report(&self, roles: &[String]) -> Option<Report> {
+        self.roles
+            .iter()
+            .filter(|role| roles.contains(&role.id))
+            .flat_map(|role| &role.virtualization)
+            .find_map(|virt| self.assumed.get(virt))
+            .cloned()
+    }
+
     /// Every role whose match rule holds; none = the default role.
     pub fn roles_for(&self, facts: &Facts) -> Vec<String> {
         let mut roles: Vec<String> = self
@@ -797,6 +934,65 @@ impl Catalogue {
         }
     }
 
+    /// What `host`'s availability says about `entry` over `kind`: Err(reason) when the server
+    /// behind the row cannot answer there; Ok(Some(port)) = the port a client app reaches that
+    /// server on there. The server is the type map's transport on the row's [ports] key (a
+    /// browser row: the key its Guacamole connection dials), or the stream's [streaming.hosts]
+    /// surface. A host with no availability, or a row the type map does not describe (a Windows
+    /// host's, a relayed browser stream), is not judged here.
+    fn served(
+        &self,
+        entry: &Entry,
+        kind: Kind,
+        transport: &Transport,
+        host: &Host,
+    ) -> Result<Option<u16>, String> {
+        let Some(report) = &host.availability else {
+            return Ok(None);
+        };
+        let key = match kind {
+            Kind::Sunshine | Kind::Steam => {
+                return match report.stream(&transport.stream_host) {
+                    Some(stream) if !stream.available => Err(stream
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| format!("{} is closed here", transport.stream_host))),
+                    _ => Ok(None),
+                };
+            }
+            Kind::GuacamoleBrowser => {
+                if transport
+                    .relay_roles
+                    .iter()
+                    .any(|role| host.roles.contains(role))
+                {
+                    return Ok(None);
+                }
+                match self.guacamole_ports.get(&entry.id) {
+                    Some(key) => key.clone(),
+                    None => return Ok(None),
+                }
+            }
+            Kind::Rdp | Kind::Vnc | Kind::Terminal => {
+                if transport.port.is_empty() {
+                    return Ok(None);
+                }
+                entry.port.clone().unwrap_or_else(|| transport.port.clone())
+            }
+        };
+        if key.is_empty() {
+            return Ok(None);
+        }
+        match report.transport(&entry.id, &key) {
+            Some(served) if !served.available => Err(served
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("{} cannot serve it", served.name))),
+            Some(served) if kind != Kind::GuacamoleBrowser => Ok(Some(served.port)),
+            _ => Ok(None),
+        }
+    }
+
     /// The address a client app dials: the host's own, else -- for a role with reach_via -- a
     /// mesh host of one of those roles, whose port forward reaches it, named in a note.
     fn app_reach(&self, host: &Host, mesh: &Mesh) -> Result<(String, Option<String>), String> {
@@ -873,7 +1069,11 @@ impl Catalogue {
             } else {
                 Some(value(&entry.session_key))
             },
-            account: account.clone(),
+            // Only a client that signs in to the desktop server is told an account: a stream
+            // shows the session as it is, and Guacamole's connection holds its own sign-in.
+            account: account
+                .clone()
+                .filter(|_| matches!(kind, Some(Kind::Rdp | Kind::Vnc))),
             note: fill(&entry.note),
             warning: fill(&entry.warning),
             ..Target::default()
@@ -884,7 +1084,13 @@ impl Catalogue {
         let transport = self
             .transport(kind)
             .ok_or_else(|| format!("transport {} is not declared", kind.as_str()))?;
-        let port = self.app_port(entry, transport);
+        // A row whose server cannot answer on this host is unavailable, with the host's reason;
+        // one that can is dialled on the port that server is reached on there (a WSL guest's
+        // forwarded key).
+        let port = match self.served(entry, kind, transport, host)? {
+            Some(port) => Some(port),
+            None => self.app_port(entry, transport),
+        };
         let with_port = |reach: &str| match port {
             Some(port) => format!("{}:{port}", bracket(reach)),
             None => bracket(reach),
@@ -912,25 +1118,38 @@ impl Catalogue {
                     .unwrap_or_default();
                 target.app = Some(format!("vnc://{user}{}", with_port(&dial()?)));
             }
-            Kind::Sunshine => {
-                // The Sunshine application after the address: moonlight://<host>:<port>/<app>,
-                // the form of the streaming launch hint ([streaming.hosts.*].launch_uri).
-                let app = transport.path.trim_start_matches('/');
-                let app = if app.is_empty() {
-                    String::new()
+            Kind::Sunshine | Kind::Steam => {
+                // The streaming launch hint ([streaming.hosts.*]), filled for this host: the URI
+                // for the client's default app, launch_cli for a local seat, launch_help for a
+                // remote terminal. {host} is the address a client dials where the hint dials one
+                // (moonlight://<host>:<port>/Desktop); a steam:// hint names none, so its help
+                // names the computer.
+                let launch = self
+                    .streams
+                    .get(&transport.stream_host)
+                    .ok_or_else(|| format!("transport {} has no launch hint", kind.as_str()))?;
+                let dials = launch.uri.contains("{host}")
+                    || launch.cli.iter().any(|a| a.contains("{host}"));
+                let host_text = if dials {
+                    bracket(&dial()?)
                 } else {
-                    format!("/{app}")
+                    computer.clone()
                 };
-                target.app = Some(format!("moonlight://{}{app}", with_port(&dial()?)));
-            }
-            Kind::Steam => {
-                target.app = Some(format!(
-                    "steam://{}",
-                    transport.path.trim_start_matches('/')
-                ));
-                target.note.get_or_insert_with(|| {
-                    format!("Steam lists {computer} under Remote Play once both sign in to the same Steam account.")
-                });
+                let (uri, cli, help) = launch.filled(&host_text);
+                target.endpoint = launch
+                    .port
+                    .as_ref()
+                    .filter(|_| dials)
+                    .map(|(_, port)| format!("{host_text}:{port}"));
+                target.application = uri
+                    .split_once("://")
+                    .filter(|_| launch.scheme() == "moonlight")
+                    .and_then(|(_, rest)| rest.split_once('/'))
+                    .map(|(_, app)| app.trim_matches('/').to_owned())
+                    .filter(|app| !app.is_empty());
+                target.app = Some(uri);
+                target.launch = Some(cli);
+                target.help = (!help.is_empty()).then_some(help);
             }
             Kind::GuacamoleBrowser => {
                 let relayed = transport
@@ -958,7 +1177,7 @@ impl Catalogue {
                 } else {
                     host
                 };
-                target.browser = Some(self.browser_url(transport, server)?);
+                target.browser = Some(self.guacamole_url(&entry.id, host, server)?);
             }
             Kind::Terminal => {
                 if let Some(port) = port {
@@ -970,6 +1189,70 @@ impl Catalogue {
             }
         }
         Ok(target)
+    }
+
+    /// The Guacamole client URL of connection `<session>@<host label>` as `server`'s Guacamole
+    /// serves it: on the Tailscale Service carrying [guacamole].serve_route when one is enabled
+    /// (https://<service>.<tailnet>), else on that route of the server's own MagicDNS name. The id
+    /// and URL are render-guacamole's (the shared helpers), so the row opens that connection.
+    fn guacamole_url(&self, session: &str, host: &Host, server: &Host) -> Result<String, String> {
+        let g = self
+            .guacamole
+            .as_ref()
+            .ok_or("the browser stream has no [guacamole]")?;
+        let name = server.dns_name.trim_end_matches('.');
+        let origin = match &g.service {
+            Some(service) => {
+                let suffix = name
+                    .split_once('.')
+                    .map(|(_, suffix)| suffix)
+                    .filter(|suffix| !suffix.is_empty() && host_ok(suffix))
+                    .ok_or_else(|| {
+                        format!(
+                            "{} has no MagicDNS name to find the tailnet's svc:{service}",
+                            server.name
+                        )
+                    })?;
+                match g.https_port {
+                    Some(443) | None => format!("https://{service}.{suffix}"),
+                    Some(port) => format!("https://{service}.{suffix}:{port}"),
+                }
+            }
+            None => {
+                let route = self
+                    .routes
+                    .get(&g.route)
+                    .ok_or_else(|| format!("[tailscale.serve.routes.{}] is unknown", g.route))?;
+                if !route.enabled {
+                    return Err(format!(
+                        "the browser stream needs [tailscale.serve.routes.{}] (or the Tailscale Service carrying it) enabled",
+                        g.route
+                    ));
+                }
+                if name.is_empty() || !host_ok(name) {
+                    return Err(format!(
+                        "{} has no MagicDNS name for its tailnet HTTPS certificate",
+                        server.name
+                    ));
+                }
+                format!("https://{name}:{}", route.port)
+            }
+        };
+        // The host as Guacamole labels it: its tailnet HostName (its own render's self label).
+        let label = [
+            host.host_name.as_str(),
+            host.dns_name.split('.').next().unwrap_or_default(),
+            host.name.as_str(),
+        ]
+        .into_iter()
+        .map(host_label)
+        .find(|label| !label.is_empty())
+        .ok_or_else(|| format!("{} has no name Guacamole labels", host.name))?;
+        let id = connection_id(session, &label);
+        Ok(format!(
+            "{origin}{}",
+            client_path(&g.url_path, &id, &g.data_source)
+        ))
     }
 
     fn browser_url(&self, transport: &Transport, server: &Host) -> Result<String, String> {
@@ -1110,50 +1393,55 @@ pub enum Action {
         root: PathBuf,
     },
     /// Resolve one entry and transport on a host to its credential-free launch target.
-    Resolve {
-        #[arg(long, default_value = "/")]
-        root: PathBuf,
-        #[arg(long)]
-        entry: String,
-        #[arg(long, value_enum)]
-        transport: Option<Kind>,
-        /// The host's selector name.
-        #[arg(long)]
-        host: String,
-        #[arg(long, default_value = "")]
-        host_name: String,
-        #[arg(long, default_value = "")]
-        dns_name: String,
-        #[arg(long, default_value = "")]
-        address: String,
-        /// Host roles; none given = derive them from --tag, --os and --backend.
-        #[arg(long = "role")]
-        roles: Vec<String>,
-        #[arg(long = "tag")]
-        tags: Vec<String>,
-        #[arg(long, default_value = "")]
-        os: String,
-        #[arg(long, default_value = "")]
-        backend: String,
-        /// This node, which relays browser streams of hosts that serve none.
-        #[arg(long, default_value = "")]
-        gateway_name: String,
-        #[arg(long, default_value = "")]
-        gateway_dns_name: String,
-        #[arg(long = "gateway-role")]
-        gateway_roles: Vec<String>,
-        /// A mesh host whose port forward reaches a host without a tailnet address of its own.
-        #[arg(long, default_value = "")]
-        via_name: String,
-        #[arg(long, default_value = "")]
-        via_dns_name: String,
-        #[arg(long, default_value = "")]
-        via_address: String,
-        #[arg(long = "via-role")]
-        via_roles: Vec<String>,
-        #[arg(long, value_enum, default_value = "json")]
-        format: Format,
-    },
+    // Boxed: its arguments would make every Action (and miosd's Commands) that large.
+    Resolve(Box<ResolveArgs>),
+}
+
+/// `miosd remote-session resolve`: the host, its roles and the mesh hosts that reach it.
+#[derive(clap::Args, Debug, Clone)]
+pub struct ResolveArgs {
+    #[arg(long, default_value = "/")]
+    root: PathBuf,
+    #[arg(long)]
+    entry: String,
+    #[arg(long, value_enum)]
+    transport: Option<Kind>,
+    /// The host's selector name.
+    #[arg(long)]
+    host: String,
+    #[arg(long, default_value = "")]
+    host_name: String,
+    #[arg(long, default_value = "")]
+    dns_name: String,
+    #[arg(long, default_value = "")]
+    address: String,
+    /// Host roles; none given = derive them from --tag, --os and --backend.
+    #[arg(long = "role")]
+    roles: Vec<String>,
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    #[arg(long, default_value = "")]
+    os: String,
+    #[arg(long, default_value = "")]
+    backend: String,
+    /// This node, which relays browser streams of hosts that serve none.
+    #[arg(long, default_value = "")]
+    gateway_name: String,
+    #[arg(long, default_value = "")]
+    gateway_dns_name: String,
+    #[arg(long = "gateway-role")]
+    gateway_roles: Vec<String>,
+    /// A mesh host whose port forward reaches a host without a tailnet address of its own.
+    #[arg(long, default_value = "")]
+    via_name: String,
+    #[arg(long, default_value = "")]
+    via_dns_name: String,
+    #[arg(long, default_value = "")]
+    via_address: String,
+    #[arg(long = "via-role")]
+    via_roles: Vec<String>,
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
 }
 
 fn load(root: &std::path::Path) -> Result<Catalogue, String> {
@@ -1178,27 +1466,28 @@ pub fn run(action: Action) -> Result<(), String> {
             );
             Ok(())
         }
-        Action::Resolve {
-            root,
-            entry,
-            transport,
-            host,
-            host_name,
-            dns_name,
-            address,
-            roles,
-            tags,
-            os,
-            backend,
-            gateway_name,
-            gateway_dns_name,
-            gateway_roles,
-            via_name,
-            via_dns_name,
-            via_address,
-            via_roles,
-            format,
-        } => {
+        Action::Resolve(args) => {
+            let ResolveArgs {
+                root,
+                entry,
+                transport,
+                host,
+                host_name,
+                dns_name,
+                address,
+                roles,
+                tags,
+                os,
+                backend,
+                gateway_name,
+                gateway_dns_name,
+                gateway_roles,
+                via_name,
+                via_dns_name,
+                via_address,
+                via_roles,
+                format,
+            } = *args;
             let catalogue = load(&root)?;
             let roles = if roles.is_empty() {
                 catalogue.roles_for(&Facts {
@@ -1210,12 +1499,16 @@ pub fn run(action: Action) -> Result<(), String> {
             } else {
                 roles
             };
+            // Nobody probed this host here: it is judged on its roles' assumed hardware, as the
+            // selector judges a peer that reports no availability of its own.
+            let availability = catalogue.assumed_report(&roles);
             let host = Host {
                 name: host,
                 host_name,
                 dns_name,
                 address,
                 roles,
+                availability,
             };
             let gateway = (!gateway_name.is_empty()).then(|| Host {
                 name: gateway_name,
@@ -1284,6 +1577,18 @@ rdp = 8300
 guacamole_web = 8220
 ttyd_bash = 8310
 tailnet_https = 443
+sunshine = 47989
+
+[streaming.hosts.mios-sunshine]
+launch_uri = "moonlight://{{host}}:{{port}}/Desktop"
+launch_cli = "moonlight stream {{host}}:{{port}} Desktop"
+launch_port = "sunshine"
+launch_help = "Pair {{host}}:{{port}} in Moonlight."
+
+[streaming.hosts.mios-steam-remote-play]
+launch_uri = "steam://open/bigpicture"
+launch_cli = "steam steam://open/bigpicture"
+launch_help = "Sign in to the same Steam account on {{host}}."
 
 [tailscale.services]
 host_tags = ["tag:mios-blade", "tag:mios-dev"]
@@ -1346,20 +1651,24 @@ roles = ["blade", "dev"]
 id = "sunshine"
 label = "Sunshine"
 roles = ["blade", "windows"]
+stream_host = "mios-sunshine"
 
 [[remote.sessions.transports]]
 id = "steam"
 label = "Steam"
 roles = ["blade", "windows"]
-path = "open/bigpicture"
+stream_host = "mios-steam-remote-play"
 
 [[remote.sessions.transports]]
 id = "guacamole-browser"
 label = "Browser stream"
 roles = ["blade", "dev", "windows"]
 relay_roles = ["windows"]
-route = "guacamole"
-path = "/guacamole/"
+
+[guacamole]
+serve_route = "guacamole"
+url_path = "/guacamole"
+data_source = "default"
 
 [[remote.sessions.transports]]
 id = "terminal"
@@ -1369,7 +1678,7 @@ port = "ssh"
 route = "ttyd_bash"
 
 [[remote.sessions.entries]]
-id = "mios-desktop"
+id = "mios"
 label = "MiOS desktop"
 type = "graphical"
 session_key = "desktop.greeter.default_session"
@@ -1392,29 +1701,22 @@ roles = ["blade", "dev", "node", "windows"]
 transports = ["terminal"]
 
 [[remote.sessions.entries]]
-id = "windows-console"
-label = "Windows desktop (live console stream)"
+id = "windows"
+label = "Windows desktop (console user)"
 type = "graphical"
 roles = ["windows"]
-transports = ["sunshine", "steam", "guacamole-browser"]
-
-[[remote.sessions.entries]]
-id = "windows-rdp-console"
-label = "Windows RDP as the console user"
-type = "graphical"
-roles = ["windows"]
-transports = ["rdp"]
+transports = ["sunshine", "steam", "guacamole-browser", "rdp"]
 port = ""
 account_key = "identity.username"
 account_format = "{{host}}\\{{account}}"
-note = "Reconnects to the live console session of {{account}} on {{host}}."
+note = "The live console session of {{account}} on {{host}}."
 
 [[remote.sessions.entries]]
-id = "windows-rdp-other"
+id = "windows-admin"
 label = "Windows RDP as another user"
 type = "graphical"
 roles = ["windows"]
-transports = ["rdp"]
+transports = ["rdp", "guacamole-browser"]
 port = ""
 account_key = "identity.admin_username"
 account_format = ".\\{{account}}"
@@ -1446,6 +1748,7 @@ delivery = ["both", "app", "browser"]
             dns_name: format!("{name}.tailnet.ts.net."),
             address: "100.64.0.108".into(),
             roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+            availability: None,
         }
     }
 
@@ -1463,12 +1766,11 @@ delivery = ["both", "app", "browser"]
         assert_eq!(
             ids,
             [
-                "mios-desktop",
+                "mios",
                 "gnome",
                 "tmux-os",
-                "windows-console",
-                "windows-rdp-console",
-                "windows-rdp-other",
+                "windows",
+                "windows-admin",
                 "options"
             ]
         );
@@ -1496,7 +1798,15 @@ delivery = ["both", "app", "browser"]
     #[test]
     fn catalogue_rejects_unknown_references_and_literal_free_violations() {
         assert!(broken("port = \"rdp\"", "port = \"nope\"").contains("[ports].nope"));
-        assert!(broken("route = \"guacamole\"", "route = \"absent\"").contains("absent"));
+        assert!(
+            broken("serve_route = \"guacamole\"", "serve_route = \"absent\"").contains("absent")
+        );
+        // The browser stream's route and path are [guacamole]'s: a copy on the transport is refused.
+        assert!(broken(
+            "relay_roles = [\"windows\"]",
+            "relay_roles = [\"windows\"]\nroute = \"guacamole\""
+        )
+        .contains("[guacamole]'s"));
         assert!(broken(
             "roles = [\"blade\", \"dev\"]\ntransports = [\"rdp\", \"guacamole-browser\"]",
             "roles = [\"blade\", \"lab\"]\ntransports = [\"rdp\", \"guacamole-browser\"]"
@@ -1534,8 +1844,8 @@ delivery = ["both", "app", "browser"]
             "{error}"
         );
         let error = broken(
-            "path = \"open/bigpicture\"",
-            "path = \"open/bigpicture\"\nrelay_roles = [\"node\"]",
+            "stream_host = \"mios-steam-remote-play\"",
+            "stream_host = \"mios-steam-remote-play\"\nrelay_roles = [\"node\"]",
         );
         assert!(error.contains("relay"), "{error}");
     }
@@ -1628,14 +1938,14 @@ delivery = ["both", "app", "browser"]
                 .collect()
         };
         let blade = pairs(&["blade"], Delivery::Both);
-        assert!(blade.contains(&("mios-desktop".into(), Some(Kind::Sunshine))));
-        assert!(blade.contains(&("mios-desktop".into(), Some(Kind::Steam))));
+        assert!(blade.contains(&("mios".into(), Some(Kind::Sunshine))));
+        assert!(blade.contains(&("mios".into(), Some(Kind::Steam))));
         assert!(blade.contains(&("gnome".into(), Some(Kind::Rdp))));
         assert!(!blade.iter().any(|(e, _)| e.starts_with("windows")));
         // Disabled transports are never offered.
         assert!(!blade.iter().any(|(_, k)| *k == Some(Kind::Vnc)));
         let dev = pairs(&["dev"], Delivery::Both);
-        assert!(dev.contains(&("mios-desktop".into(), Some(Kind::Rdp))));
+        assert!(dev.contains(&("mios".into(), Some(Kind::Rdp))));
         assert!(dev.contains(&("gnome".into(), Some(Kind::GuacamoleBrowser))));
         assert!(!dev
             .iter()
@@ -1650,11 +1960,11 @@ delivery = ["both", "app", "browser"]
         );
         let windows = pairs(&["windows"], Delivery::Both);
         assert_eq!(windows[0], (String::from("tmux-os"), Some(Kind::Terminal)));
-        assert!(windows.contains(&("windows-console".into(), Some(Kind::Sunshine))));
-        assert!(windows.contains(&("windows-rdp-other".into(), Some(Kind::Rdp))));
+        assert!(windows.contains(&("windows".into(), Some(Kind::Sunshine))));
+        assert!(windows.contains(&("windows-admin".into(), Some(Kind::Rdp))));
         // One role must offer both halves: dev's desktop never borrows windows' encoder.
         let mixed = pairs(&["dev", "windows"], Delivery::Both);
-        assert!(!mixed.contains(&("mios-desktop".into(), Some(Kind::Sunshine))));
+        assert!(!mixed.contains(&("mios".into(), Some(Kind::Sunshine))));
         // Delivery filters rows: app-only drops browser streams, browser-only keeps terminals.
         assert!(!pairs(&["blade"], Delivery::App)
             .iter()
@@ -1665,7 +1975,7 @@ delivery = ["both", "app", "browser"]
             .all(|(_, k)| matches!(k, None | Some(Kind::GuacamoleBrowser | Kind::Terminal))));
         assert!(c
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Sunshine),
                 &host("mios-dev", &["dev"]),
                 &Mesh::default()
@@ -1679,7 +1989,7 @@ delivery = ["both", "app", "browser"]
         let c = catalogue();
         let t = c
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Rdp),
                 &host("mios-b550", &["blade"]),
                 &Mesh::default(),
@@ -1713,20 +2023,16 @@ delivery = ["both", "app", "browser"]
             dns_name: "mios-1.tailnet.ts.net".into(),
             address: "100.64.0.129".into(),
             roles: vec!["windows".into()],
+            availability: None,
         };
         let console = c
-            .resolve(
-                "windows-rdp-console",
-                Some(Kind::Rdp),
-                &windows,
-                &Mesh::default(),
-            )
+            .resolve("windows", Some(Kind::Rdp), &windows, &Mesh::default())
             .unwrap();
         assert_eq!(console.account.as_deref(), Some("MIOS-1\\user"));
         assert!(console.warning.is_none());
         assert_eq!(
             console.note.as_deref(),
-            Some("Reconnects to the live console session of MIOS-1\\user on MIOS-1.")
+            Some("The live console session of MIOS-1\\user on MIOS-1.")
         );
         // Windows' own listener: the client's protocol default, never MiOS-DEV's [ports].rdp.
         let file = console.rdp_file.as_deref().unwrap();
@@ -1740,12 +2046,7 @@ delivery = ["both", "app", "browser"]
             .unwrap()
             .contains("username=s:MIOS-1%5Cuser"));
         let other = c
-            .resolve(
-                "windows-rdp-other",
-                Some(Kind::Rdp),
-                &windows,
-                &Mesh::default(),
-            )
+            .resolve("windows-admin", Some(Kind::Rdp), &windows, &Mesh::default())
             .unwrap();
         assert_eq!(other.account.as_deref(), Some(".\\admin"));
         assert_eq!(
@@ -1756,6 +2057,12 @@ delivery = ["both", "app", "browser"]
             let json = serde_json::to_string(target).unwrap();
             assert!(!json.contains(SECRET) && !json.contains('@'), "{json}");
         }
+        // The console user's stream shows the same session and signs nobody in.
+        let stream = c
+            .resolve("windows", Some(Kind::Sunshine), &windows, &Mesh::default())
+            .unwrap();
+        assert_eq!(stream.account, None);
+        assert_eq!(stream.note, console.note);
     }
 
     #[test]
@@ -1764,31 +2071,24 @@ delivery = ["both", "app", "browser"]
         let windows = host("mios-1", &["windows"]);
         let dev = host("mios-dev", &["dev"]);
         assert_eq!(
-            c.resolve(
-                "windows-console",
-                Some(Kind::Sunshine),
-                &windows,
-                &Mesh::default()
-            )
-            .unwrap()
-            .app
-            .as_deref(),
-            Some("moonlight://mios-1.tailnet.ts.net")
+            c.resolve("windows", Some(Kind::Sunshine), &windows, &Mesh::default())
+                .unwrap()
+                .app
+                .as_deref(),
+            Some("moonlight://mios-1.tailnet.ts.net:47989/Desktop")
         );
         let steam = c
-            .resolve(
-                "windows-console",
-                Some(Kind::Steam),
-                &windows,
-                &Mesh::default(),
-            )
+            .resolve("windows", Some(Kind::Steam), &windows, &Mesh::default())
             .unwrap();
         assert_eq!(steam.app.as_deref(), Some("steam://open/bigpicture"));
-        assert!(steam.note.unwrap().contains("mios-1"));
+        assert_eq!(
+            steam.help.as_deref(),
+            Some("Sign in to the same Steam account on mios-1.")
+        );
         // A Windows host runs no Guacamole: this node's serves its browser stream.
         assert!(c
             .resolve(
-                "windows-console",
+                "windows",
                 Some(Kind::GuacamoleBrowser),
                 &windows,
                 &Mesh::default()
@@ -1796,7 +2096,7 @@ delivery = ["both", "app", "browser"]
             .is_err());
         let relayed = c
             .resolve(
-                "windows-console",
+                "windows",
                 Some(Kind::GuacamoleBrowser),
                 &windows,
                 &Mesh {
@@ -1805,9 +2105,13 @@ delivery = ["both", "app", "browser"]
                 },
             )
             .unwrap();
+        // It deep-links to the Windows host's own connection on this node's Guacamole.
         assert_eq!(
-            relayed.browser.as_deref(),
-            Some("https://mios-dev.tailnet.ts.net:8220/guacamole/")
+            relayed.browser,
+            Some(format!(
+                "https://mios-dev.tailnet.ts.net:8220{}",
+                client_path("/guacamole", "windows@mios-1", "default")
+            ))
         );
         assert!(relayed.app.is_none() && relayed.note.unwrap().contains("Guacamole on mios-dev"));
         let gnome = c
@@ -1819,8 +2123,33 @@ delivery = ["both", "app", "browser"]
             )
             .unwrap();
         assert_eq!(
-            gnome.browser.as_deref(),
-            Some("https://mios-dev.tailnet.ts.net:8220/guacamole/")
+            gnome.browser,
+            Some(format!(
+                "https://mios-dev.tailnet.ts.net:8220{}",
+                client_path("/guacamole", "gnome@mios-dev", "default")
+            ))
+        );
+        // Guacamole's Tailscale Service, once enabled, is the origin of every connection.
+        let svc = fixture().replacen(
+            "[tailscale.services]\n",
+            "[tailscale.services]\nenabled = true\n",
+            1,
+        )
+            + "\n[tailscale.services.guacamole]\nenabled = true\nroutes = [\"guacamole\"]\n";
+        let svc = Catalogue::from_doc(&doc(&svc)).unwrap().unwrap();
+        assert_eq!(
+            svc.resolve(
+                "gnome",
+                Some(Kind::GuacamoleBrowser),
+                &dev,
+                &Mesh::default()
+            )
+            .unwrap()
+            .browser,
+            Some(format!(
+                "https://guacamole.tailnet.ts.net{}",
+                client_path("/guacamole", "gnome@mios-dev", "default")
+            ))
         );
         assert_eq!(gnome.session.as_deref(), Some("gnome"));
         // HTTPS needs the MagicDNS name; a bare IP never gets a browser target.
@@ -1856,27 +2185,59 @@ delivery = ["both", "app", "browser"]
 
     #[test]
     fn moonlight_targets_carry_the_launch_port_and_application() {
-        let text = fixture()
-            .replacen(
-                "id = \"sunshine\"\nlabel = \"Sunshine\"\nroles = [\"blade\", \"windows\"]",
-                "id = \"sunshine\"\nlabel = \"Sunshine\"\nroles = [\"blade\", \"windows\"]\nport = \"sunshine\"\npath = \"Desktop\"",
-                1,
-            )
-            .replacen("ttyd_bash = 8310", "ttyd_bash = 8310\nsunshine = 47989", 1);
-        let c = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
-        assert_eq!(
-            c.resolve(
-                "mios-desktop",
+        let c = catalogue();
+        let t = c
+            .resolve(
+                "mios",
                 Some(Kind::Sunshine),
                 &host("mios-b550", &["blade"]),
-                &Mesh::default()
+                &Mesh::default(),
             )
-            .unwrap()
-            .app
-            .as_deref(),
+            .unwrap();
+        assert_eq!(
+            t.app.as_deref(),
             Some("moonlight://mios-b550.tailnet.ts.net:47989/Desktop")
         );
-        let bad = text.replacen("path = \"Desktop\"", "path = \"two words\"", 1);
+        assert_eq!(
+            t.launch.as_deref(),
+            Some(
+                &[
+                    "moonlight".to_owned(),
+                    "stream".to_owned(),
+                    "mios-b550.tailnet.ts.net:47989".to_owned(),
+                    "Desktop".to_owned()
+                ][..]
+            )
+        );
+        assert_eq!(
+            t.endpoint.as_deref(),
+            Some("mios-b550.tailnet.ts.net:47989")
+        );
+        assert_eq!(t.application.as_deref(), Some("Desktop"));
+        assert_eq!(
+            t.help.as_deref(),
+            Some("Pair mios-b550.tailnet.ts.net:47989 in Moonlight.")
+        );
+        // A stream names its hint and never a port or path of its own; the hint must exist.
+        let own_port = "stream_host = \"mios-sunshine\"\nport = \"ssh\"";
+        assert!(broken("stream_host = \"mios-sunshine\"", own_port).contains("stream_host"));
+        assert!(broken(
+            "stream_host = \"mios-sunshine\"",
+            "stream_host = \"absent\""
+        )
+        .contains("[streaming.hosts.absent] does not exist"));
+        assert!(broken("{host}:{port}/Desktop", "{host}:{port}/{app}").contains("token"));
+        // Only streams name one.
+        assert!(broken(
+            "route = \"ttyd_bash\"",
+            "route = \"ttyd_bash\"\nstream_host = \"mios-sunshine\""
+        )
+        .contains("stream_host"));
+        let bad = fixture().replacen(
+            "route = \"ttyd_bash\"",
+            "route = \"ttyd_bash\"\npath = \"two words\"",
+            1,
+        );
         assert!(Catalogue::from_doc(&doc(&bad))
             .unwrap_err()
             .contains("plain URL path"));
@@ -1915,7 +2276,7 @@ delivery = ["both", "app", "browser"]
         let vnc = Catalogue::from_doc(&doc(&vnc)).unwrap().unwrap();
         let target = vnc
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Vnc),
                 &Host {
                     dns_name: String::new(),
@@ -1932,11 +2293,112 @@ delivery = ["both", "app", "browser"]
             ..host("self", &["blade"])
         };
         assert!(c
-            .resolve("mios-desktop", Some(Kind::Rdp), &local, &Mesh::default())
+            .resolve("mios", Some(Kind::Rdp), &local, &Mesh::default())
             .unwrap_err()
             .contains("no tailnet address"));
         let options = c.resolve("options", None, &node, &Mesh::default()).unwrap();
         assert!(options.app.is_none() && options.browser.is_none());
+    }
+
+    /// One served transport of a host's availability report, as `mios-gen remote-desktop
+    /// transports` prints it.
+    fn served(kind: &str, name: &str, key: &str, port: u16, reason: Option<&str>) -> Report {
+        serde_json::from_value(serde_json::json!({
+            "object": "list",
+            "host": {"wsl": false, "kms": true, "render_node": true},
+            "probed": true,
+            "data": [{
+                "object": "mios.remote_session", "type": kind, "label": kind,
+                "desktop_names": [], "session_files": [], "compositor": "",
+                "available": reason.is_none(), "reason": reason, "default": null,
+                "transports": [{
+                    "object": "mios.remote_transport", "name": name, "protocol": "rdp",
+                    "declared_port_key": key, "port_key": key, "port": port,
+                    "uri_template": "", "unit": "x.service", "scope": "system",
+                    "provided_by": "", "clients": [], "available": reason.is_none(),
+                    "reason": reason
+                }]
+            }],
+            "streams": [{"object": "mios.stream.launch_hint", "id": "mios-sunshine",
+                         "available": false, "reason": "no stream-host marker"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hosts_availability_gates_its_rows_with_the_reason() {
+        let c = catalogue();
+        let stopped = Host {
+            availability: Some(served(
+                "mios",
+                "rdp-live",
+                "rdp",
+                8300,
+                Some("the MiOS desktop is not running"),
+            )),
+            ..host("mios-b550", &["blade"])
+        };
+        assert_eq!(
+            c.resolve("mios", Some(Kind::Rdp), &stopped, &Mesh::default())
+                .unwrap_err(),
+            "the MiOS desktop is not running"
+        );
+        // A closed stream surface names its reason too; a transport the report does not
+        // describe (gnome here) is not judged.
+        assert_eq!(
+            c.resolve("mios", Some(Kind::Sunshine), &stopped, &Mesh::default())
+                .unwrap_err(),
+            "no stream-host marker"
+        );
+        assert!(c
+            .resolve("gnome", Some(Kind::Rdp), &stopped, &Mesh::default())
+            .is_ok());
+        // A served transport is dialled on the port it is reached on there (a WSL forward).
+        let forwarded = Host {
+            availability: Some(served("tmux-os", "ssh", "ssh", 22, None)),
+            ..host("mios-dev", &["dev"])
+        };
+        assert_eq!(
+            c.resolve(
+                "tmux-os",
+                Some(Kind::Terminal),
+                &forwarded,
+                &Mesh::default()
+            )
+            .unwrap()
+            .app
+            .as_deref(),
+            Some("ssh://mios-dev.tailnet.ts.net:22")
+        );
+        // The browser row asks for the server its Guacamole connection dials.
+        let text = format!(
+            "{}\n[guacamole.sessions.gnome]\nport_key = \"rdp\"\n",
+            fixture()
+        );
+        let with_guac = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
+        let dead = Host {
+            availability: Some(served(
+                "gnome",
+                "grd",
+                "rdp",
+                8300,
+                Some("GRD is not serving"),
+            )),
+            ..host("mios-dev", &["dev"])
+        };
+        assert_eq!(
+            with_guac
+                .resolve(
+                    "gnome",
+                    Some(Kind::GuacamoleBrowser),
+                    &dead,
+                    &Mesh::default()
+                )
+                .unwrap_err(),
+            "GRD is not serving"
+        );
+        // No type map in this fixture: nothing is assumed about an unprobed host.
+        assert!(c.assumed_report(&["dev".to_owned()]).is_none());
     }
 
     #[test]
@@ -1962,7 +2424,7 @@ delivery = ["both", "app", "browser"]
             .iter()
             .any(|offer| offer.transport == Some(Kind::Vnc)));
         assert_eq!(
-            on.resolve("mios-desktop", Some(Kind::Vnc), &blade, &Mesh::default())
+            on.resolve("mios", Some(Kind::Vnc), &blade, &Mesh::default())
                 .unwrap()
                 .app
                 .as_deref(),
@@ -1976,7 +2438,7 @@ delivery = ["both", "app", "browser"]
             .iter()
             .any(|offer| offer.transport == Some(Kind::Vnc)));
         assert!(off
-            .resolve("mios-desktop", Some(Kind::Vnc), &blade, &Mesh::default())
+            .resolve("mios", Some(Kind::Vnc), &blade, &Mesh::default())
             .unwrap_err()
             .contains("not offered"));
         let error = Catalogue::from_doc(&doc(&with("enabled = \"yes\""))).unwrap_err();
@@ -2001,9 +2463,7 @@ delivery = ["both", "app", "browser"]
             gateway: Some(&dev),
             hosts: &[dev.clone(), blade, windows],
         };
-        let rdp = c
-            .resolve("mios-desktop", Some(Kind::Rdp), &dev, &mesh)
-            .unwrap();
+        let rdp = c.resolve("mios", Some(Kind::Rdp), &dev, &mesh).unwrap();
         assert!(rdp
             .rdp_file
             .unwrap()
@@ -2017,7 +2477,7 @@ delivery = ["both", "app", "browser"]
             .resolve("gnome", Some(Kind::GuacamoleBrowser), &dev, &mesh)
             .is_err());
         // Without a forwarding host in the mesh the target stays unavailable, with the reason.
-        let alone = c.resolve("mios-desktop", Some(Kind::Rdp), &dev, &Mesh::default());
+        let alone = c.resolve("mios", Some(Kind::Rdp), &dev, &Mesh::default());
         assert!(alone.unwrap_err().contains("no tailnet address"));
         // Only declared roles forward: a hosted node is never dialled through a Blade.
         let guest = Host {

@@ -429,7 +429,12 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
             except ValueError:
                 t = None
             if isinstance(t, dict):
-                out["targets"].append({k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS})
+                row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
+                # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
+                help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None
+                if help_text:
+                    row["note"] = f"{row['note']} {help_text}" if row["note"] else help_text
+                out["targets"].append(row)
     else:
         out["detail"] = "the [remote.sessions] catalogue is not available here"
     if host["os"].lower() == "windows" or host["backend"] in _WINDOWS_BACKENDS:

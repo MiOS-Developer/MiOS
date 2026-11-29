@@ -43,17 +43,45 @@ Session types (`[guacamole.sessions.*]`):
 | Session | Protocol | Target port (`port_key`) | Login |
 |---|---|---|---|
 | `mios` | VNC | `[ports].vnc`: wayvnc on the live MiOS (Hyprland) session (`[remote.vnc]`, `mios-vnc.service`; VeNCrypt TLS, PAM) | `[identity].username`, `MIOS_GUACAMOLE_VNC_PASSWORD` (that account's own password: wayvnc checks it through PAM) |
-| `gnome` | RDP | `[ports].rdp`: GNOME Remote Desktop | `MIOS_GUACAMOLE_RDP_USER` (else `[identity].username`), `MIOS_GUACAMOLE_RDP_PASSWORD` |
+| `gnome` | RDP | `[ports].rdp_gnome`: GNOME Remote Desktop's remote login (`[remote.gnome]`) | `MIOS_GUACAMOLE_RDP_USER` (else `[identity].username`), `MIOS_GUACAMOLE_RDP_PASSWORD` |
 | `tmux-os` | SSH | `[ports].ssh`, running `[terminal.remote_login].session_command` (the MiOS Session Selector) | `[identity].username`, `MIOS_GUACAMOLE_SSH_KEY`, `MIOS_GUACAMOLE_SSH_PASSPHRASE` |
-| `windows` | RDP | `[ports].rdp_windows`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
-| `windows-admin` | RDP | `[ports].rdp_windows`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |
+| `windows` | RDP | `[ports].windows_rdp`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
+| `windows-admin` | RDP | `[ports].windows_rdp`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |
+
+Values the sessions share are declared once in `[guacamole.defaults]`: the
+login source (`username_source`, the operator's own account) and every RDP
+session's guacd parameters (`[guacamole.defaults.parameters.rdp]`: `security =
+"nla"`, `ignore-cert`, `resize-method = "display-update"`). A session's own key
+overrides its default, and its `parameters` override the protocol's defaults one
+parameter at a time: GNOME sets only `security = "any"`, `windows-admin` only its
+`username_source`.
 
 A session whose `port_key` is not in `[ports]` is skipped, and the render says
 which key is missing. `vnc` is the port `[remote.transports.vnc]` serves;
-`rdp_windows` is the key the Windows-side work adds. The Blade owns the
+`windows_rdp` is the Windows host's own RDP listener (protocol-pinned). The Blade owns the
 hardware: a hosted guest has no GPU encoder or display, so its desktops are
 software VNC/RDP; the Blade's own
 hardware-encoded streams are Sunshine's, not Guacamole's.
+
+A connection whose target cannot serve its session is not rendered either,
+in the spirit of `SKIP_IF_UNAVAILABLE`: Guacamole never shows a connection that
+cannot connect. The render asks the same availability report the session
+selector uses (`mios-gen remote-desktop transports`,
+`tools/native/mios-service-core/src/remote_avail.rs`), on the durable facts of
+each target:
+
+- **this host** is probed: its DRM devices, installed units and server
+  programs, and the secrets.env keys a server signs in with;
+- **a guest** is a WSL guest: it cannot run Hyprland (`mios@<host>-dev` is
+  skipped, with how MiOS-DEV serves the MiOS session instead), and it is reached
+  only on the ports its Windows host forwards (`[firewall.windows].expose`), so
+  `tmux-os@<host>-dev` dials `[ports].ssh_wsl`, not `[ports].ssh`;
+- **a Blade** peer is bare metal by assumption; a Windows host is not judged.
+
+What is live only now (a desktop not running at render time) is left to the
+selector, which checks it when you choose. Each skipped connection is a render
+note (`<id>: skipped -- <reason>`) and an entry of `connections.json`'s
+`unavailable` list with its `reason`.
 
 ## Credentials
 
@@ -79,7 +107,11 @@ and guacd keeps no trust store, so the RDP sessions set `ignore-cert`.
 
 ## Connection ids and URLs
 
-The session selector links to these, so they stay stable.
+The session selector links to these, so they stay stable. Its entry ids are the
+session types (`mios`, `gnome`, `tmux-os`, `windows`, `windows-admin`), so a
+"Browser stream" row opens exactly the `<entry>@<host>` connection, built with
+the same helpers as the render (`tools/native/mios-service-core/src/remote_avail.rs`),
+on the origin below.
 
 - **Id:** `<session>@<host>`, for example `gnome@b550` or `tmux-os@x570-dev`.
   `<host>` is the lowercase `[a-z0-9-]` label of the tailnet HostName or the
@@ -107,7 +139,8 @@ The render also writes `/run/mios-guacamole/connections.json` (mode 0644, no
 secrets). It is an OpenAI-style list, with one `guacamole.connection` object
 per connection: `id`, `host`, `kind`, `session`, `label`, `protocol`, `path`,
 `url`, `credentials` (`server` when guacd holds every credential, `prompt`
-when Guacamole will ask) and `warning`.
+when Guacamole will ask) and `warning`. Its `unavailable` list names each
+connection that was not rendered, with `available: false` and the `reason`.
 
 ## Checking a render
 

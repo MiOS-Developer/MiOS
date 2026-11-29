@@ -548,11 +548,13 @@ GRD_DAEMON="${MIOS_GRD_DAEMON:-/usr/libexec/gnome-remote-desktop-daemon}"
 GRDCTL="${MIOS_GRDCTL:-grdctl}"
 
 load_gnome_cfg() {
-    local json key value index
+    local json transport key value index
     local -a fields
     json="$("$TOML_GET" --section remote.gnome 2>/dev/null || echo '{}')"
-    mapfile -d '' -t fields < <(printf '%s' "$json" | python3 -I -c '
-import json, re, sys
+    # The daemon unit is the GNOME remote login transport's own ([remote.transports.grd-remote-login].unit).
+    transport="$("$TOML_GET" --section remote.transports.grd-remote-login 2>/dev/null || echo '{}')"
+    mapfile -d '' -t fields < <(printf '%s' "$json" | MIOS_GNOME_TRANSPORT="$transport" python3 -I -c '
+import json, os, re, sys
 raw = sys.stdin.read().strip() or "{}"
 try:
     d = json.loads(raw)
@@ -560,6 +562,12 @@ except ValueError:
     d = {}
 if not isinstance(d, dict):
     d = {}
+try:
+    t = json.loads(os.environ.get("MIOS_GNOME_TRANSPORT") or "{}")
+except ValueError:
+    t = {}
+if isinstance(t, dict) and "unit" in t:
+    d = dict(d, grd_service=t["unit"])
 defaults = {
     "enabled": True, "state_dir": "/var/lib/gnome-remote-desktop/mios-tls", "cert_days": 3650,
     "credentials_file": "/etc/mios/secrets.env", "username_key": "MIOS_RDP_GNOME_USER",

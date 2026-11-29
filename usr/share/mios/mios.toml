@@ -7881,7 +7881,7 @@ credentials_file = "/etc/mios/secrets.env"   # Law 11: the RDP (NLA) login lives
 username_key     = "MIOS_RDP_GNOME_USER"     # unset -> GNOME remote login stays off, with a message
 password_key     = "MIOS_RDP_GNOME_PASSWORD"
 grd_user         = "gnome-remote-desktop"
-grd_service      = "gnome-remote-desktop.service"
+# The daemon's unit is the GNOME remote login transport's ([remote.transports.grd-remote-login].unit): one copy.
 display_manager  = "gdm.service"             # started (not enabled) once the daemon is provisioned
 port_key         = "rdp_gnome"               # beside [remote.rdp]'s live MiOS desktop on [ports].rdp
 wsl_port_key     = ""                        # "rdp" = on a WSL guest GNOME takes [ports].rdp (the forwarded port) and xrdp/native stand down; "" = [ports].rdp stays the MiOS desktop's (mios-rdp-server)
@@ -7970,7 +7970,9 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 #   enabled, title + [[remote.sessions.roles|transports|entries]]  the session
 #       selector's catalogue of client launch targets further down:
 #       `miosd remote-session` and the selector rows. enabled gates that half only.
-# The session types (mios, gnome, tmux-os) are the ones [guacamole.sessions] streams.
+# The selector's entry ids ARE the session types: mios, gnome and tmux-os (this type map),
+# windows and windows-admin (a Windows host's), the ones [guacamole.sessions] streams, so a
+# browser row opens Guacamole's own <id>@<host> connection.
 #
 # The type map is what a remote login (the tuigreet/greetd-remote selector, the
 # Portal, Guacamole connections) reads after a session is chosen:
@@ -7997,6 +7999,8 @@ desktop_names = ["Hyprland"]
 session_files = ["hyprland.desktop", "mios-desktop-dgpu.desktop"]
 compositor    = "hyprland"
 transports    = ["rdp-live", "vnc"]
+# How a WSL guest (MiOS-DEV) serves this session instead: appended to the compositor's reason there.
+wsl_hint      = "Here the MiOS terminal desktop (miosd desktop, opened through the root -> runuser -l logind hand-off that gives it a Class=user session) serves the MiOS session over the tmux-os row; the graphical MiOS desktop streams from a Blade"
 
 [remote.sessions.gnome]
 label         = "GNOME"
@@ -8014,14 +8018,30 @@ transports    = ["ssh", "ttyd"]
 
 # [remote.transports.<name>] -- how a client reaches a session: protocol, the [ports]
 # key it listens on, the unit serving it (scope system|user) and the SSOT table whose
-# `enabled` gates it (provided_by; "" = provisioned outside this map).
+# `enabled` gates it (provided_by; "" = provisioned outside this map). What makes it
+# serve on a host, each checked by the availability report (the session selector, the
+# Guacamole render and `mios-gen remote-desktop transports` share it):
+#   binaries      the server program, any one of these absolute paths installed
+#   secrets       dotted SSOT paths naming the secrets.env keys the server signs in with
+#   live_session  it shares the provider's operator_uid's LIVE session: no session, no service
+#   wsl_port      the [ports] key a WSL guest's Windows host forwards for it (the provider's
+#                 own wsl_port_key wins); on a WSL guest the key must be in [firewall.windows].expose
+# Probed on the host itself, a port nothing listens on is reported too.
+# A transport's clients are its protocol's, listed once in [remote.clients].
+[remote.clients]
+rdp  = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+vnc  = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
+ssh  = ["OpenSSH", "Windows Terminal"]
+http = ["browser"]
+
 [remote.transports.rdp-live]
 protocol    = "rdp"
 port        = "rdp"
 unit        = "xrdp.service"            # [remote.rdp].server = "native" serves the same port from user mios-rdp-native.service
 scope       = "system"
 provided_by = "remote.rdp"
-clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+live_session = true
+binaries    = ["/usr/sbin/xrdp"]
 
 [remote.transports.vnc]
 protocol    = "vnc"
@@ -8029,7 +8049,9 @@ port        = "vnc"
 unit        = "mios-vnc.service"
 scope       = "user"
 provided_by = "remote.vnc"
-clients     = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
+live_session = true
+# [remote.vnc].wayvnc_binary = "auto" takes the first installed: the upstream build, then the distro package.
+binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
 
 # GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
 # and GDM starts a headless GNOME session (mutter --headless, a seatless logind
@@ -8042,7 +8064,8 @@ port        = "rdp_gnome"
 unit        = "gnome-remote-desktop.service"
 scope       = "system"
 provided_by = "remote.gnome"
-clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+binaries    = ["/usr/libexec/gnome-remote-desktop-daemon"]
+secrets     = ["remote.gnome.username_key", "remote.gnome.password_key"]   # mios-rdp gnome provisions nothing without them
 
 [remote.transports.ssh]
 protocol    = "ssh"
@@ -8050,7 +8073,8 @@ port        = "ssh"
 unit        = "sshd.service"
 scope       = "system"
 provided_by = ""
-clients     = ["OpenSSH", "Windows Terminal"]
+binaries    = ["/usr/sbin/sshd"]
+wsl_port    = "ssh_wsl"                 # a Windows host forwards MiOS-DEV's sshd on the protocol port (its own OpenSSH holds [ports].ssh)
 
 [remote.transports.ttyd]
 protocol    = "http"                    # loopback; the tailnet reaches it through [tailscale.serve.routes.ttyd_bash]
@@ -8058,7 +8082,7 @@ port        = "ttyd_bash"
 unit        = "mios-ttyd-bash.service"
 scope       = "system"
 provided_by = ""
-clients     = ["browser"]
+binaries    = ["/usr/bin/ttyd"]
 
 # ----------------------------------------------------------------------------
 # [remote.sessions] catalogue half -- the session selector's launch targets
@@ -8075,7 +8099,8 @@ clients     = ["browser"]
 # never carries a credential: the client signs in at the remote side.
 #
 # Every reference names an SSOT key: a transport's port is a [ports] key ("" =
-# the client's protocol default), its route a [tailscale.serve.routes] key, its
+# the client's protocol default), a stream's stream_host a [streaming.hosts] key
+# (its launch hint), its route a [tailscale.serve.routes] key, its
 # provided_by the table whose boolean enabled switches its server (one copy of the
 # switch: a false there hides the transport here); an
 # entry's account_key / console_key / session_key name SSOT keys. A host holds
@@ -8136,26 +8161,31 @@ roles       = ["blade", "dev"]
 port        = "vnc"                 # wayvnc into the live MiOS session, VeNCrypt TLS + PAM: [remote.transports.vnc].port
 provided_by = "remote.vnc"          # the server's own switch: this row follows [remote.vnc].enabled
 
+# A stream launches its [streaming.hosts.<stream_host>] hint, never a copy of it: on the
+# selector's own graphical seat it runs launch_cli (`moonlight stream <host>:<port> Desktop`);
+# from a remote terminal (SSH, the web terminal) it prints launch_uri as a link, the host:port
+# and application, and launch_help (stock Moonlight registers no moonlight:// handler).
 [[remote.sessions.transports]]
-id    = "sunshine"
-label = "Sunshine stream (Moonlight)"
-roles = ["blade", "windows"]
-port  = "sunshine"                  # Sunshine's base port, the one Moonlight dials: [streaming.hosts.mios-sunshine].launch_port
-path  = "Desktop"                   # moonlight://<host>:<port>/Desktop, the form of that host's launch_uri (Desktop = Sunshine's default app)
+id          = "sunshine"
+label       = "Sunshine stream (Moonlight)"
+roles       = ["blade", "windows"]
+stream_host = "mios-sunshine"
 
 [[remote.sessions.transports]]
-id    = "steam"
-label = "Steam Remote Play"
-roles = ["blade", "windows"]
-path  = "open/bigpicture"           # steam://<path>: the host appears under Remote Play on the same Steam account
+id          = "steam"
+label       = "Steam Remote Play"
+roles       = ["blade", "windows"]
+stream_host = "mios-steam-remote-play"   # steam://open/bigpicture names no host: Remote Play lists it on the same Steam account
 
+# The browser stream opens the entry's own Guacamole connection, "<entry>@<host>": its route,
+# web path and data source are [guacamole]'s (serve_route, url_path, data_source), never a copy.
+# The origin is the Tailscale Service carrying that route when one is enabled, else the route on
+# the serving host's own MagicDNS name.
 [[remote.sessions.transports]]
 id          = "guacamole-browser"
 label       = "Browser stream (Guacamole)"
 roles       = ["blade", "dev", "windows"]
 relay_roles = ["windows"]
-route       = "guacamole"
-path        = "/guacamole/"
 
 [[remote.sessions.transports]]
 id    = "terminal"
@@ -8165,7 +8195,7 @@ port  = "ssh"
 route = "ttyd_bash"
 
 [[remote.sessions.entries]]
-id          = "mios-desktop"
+id          = "mios"
 label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
 type        = "graphical"
 session_key = "desktop.greeter.default_session"
@@ -8188,36 +8218,29 @@ type       = "terminal"
 roles      = ["blade", "dev", "node", "windows"]
 transports = ["terminal"]
 
-# Windows hosts: the live console session streams by default; RDP signs in only
-# with the local MiOS accounts of [identity], never a Microsoft account. Windows'
-# own RDP listener is the client's protocol default (port ""): [ports].rdp on a
-# Windows host's address forwards to its MiOS-DEV guest.
+# Windows hosts: the live console session streams by default (nothing is signed out);
+# RDP signs in only with the local MiOS accounts of [identity], never a Microsoft account,
+# on Windows' own listener ([ports].windows_rdp, as Guacamole's windows sessions dial it).
+# windows = the console user (a stream shows the live session, RDP reconnects to it);
+# windows-admin = another account, which disconnects the console, so it warns first.
 [[remote.sessions.entries]]
-id         = "windows-console"
-label      = "Windows desktop (live console stream)"
-type       = "graphical"
-roles      = ["windows"]
-transports = ["sunshine", "steam", "guacamole-browser"]
-note       = "Streams the live console session of {host}; nothing is signed out."
-
-[[remote.sessions.entries]]
-id             = "windows-rdp-console"
-label          = "Windows RDP as the console user"
+id             = "windows"
+label          = "Windows desktop (console user)"
 type           = "graphical"
 roles          = ["windows"]
-transports     = ["rdp"]
-port           = ""
+transports     = ["sunshine", "steam", "guacamole-browser", "rdp"]
+port           = "windows_rdp"
 account_key    = "identity.username"
 account_format = "{host}\\{account}"
-note           = "Reconnects to the live console session of {account} on {host}."
+note           = "The live console session of {account} on {host}: a stream shows it as it is and RDP reconnects to it; nothing is signed out."
 
 [[remote.sessions.entries]]
-id             = "windows-rdp-other"
+id             = "windows-admin"
 label          = "Windows RDP as another user"
 type           = "graphical"
 roles          = ["windows"]
-transports     = ["rdp"]
-port           = ""
+transports     = ["rdp", "guacamole-browser"]
+port           = "windows_rdp"
 account_key    = "identity.admin_username"
 account_format = ".\\{account}"
 console_key    = "identity.username"
@@ -8264,6 +8287,9 @@ max_devices = 4                     # redirected devices per session, 1..16
 # A credential key left unset renders the connection without it and Guacamole asks for it;
 # an SSH session without its key is skipped (sshd takes public keys only). No login has
 # no file login: Guacamole still starts. Credentials never reach the repo, a log or the browser.
+# A connection its target cannot serve ([remote.sessions] availability: no compositor, a port
+# the Windows host does not forward, a server not installed or not signed in) is skipped as
+# well and listed under connections.json `unavailable` with its reason.
 # Connection id "<session>@<host>" (host = lowercase [a-z0-9-] label) is stable for as long
 # as the host's label and the session key are. Client URL:
 #   <origin><url_path>/#/client/<cid>   cid = base64("<id>" NUL "c" NUL "<data_source>"),
@@ -8304,6 +8330,17 @@ blade   = ["mios", "gnome", "tmux-os"]
 windows = ["windows", "windows-admin"]
 guest   = ["mios", "gnome", "tmux-os"]
 
+# Session defaults, declared once: a [guacamole.sessions.<type>] key overrides the default of
+# the same name, and a session's parameters override [guacamole.defaults.parameters.<protocol>]
+# per parameter.
+[guacamole.defaults]
+username_source = "identity.username"   # the operator's own account, except where a session names another
+
+[guacamole.defaults.parameters.rdp]     # guacd parameters of every rdp session
+security      = "nla"
+ignore-cert   = "true"
+resize-method = "display-update"
+
 # One table per session type. protocol: rdp | vnc | ssh. port_key: the [ports] key of its
 # listener on the target; an absent key skips the session with a message. username_source:
 # dotted SSOT path of the login name. username_key, password_key, private_key_key (base64 of
@@ -8317,23 +8354,20 @@ guest   = ["mios", "gnome", "tmux-os"]
 label           = "MiOS (Hyprland)"
 protocol        = "vnc"
 port_key        = "vnc"                  # wayvnc on the live MiOS session: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
-username_source = "identity.username"
 password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
 
 [guacamole.sessions.gnome]
 label           = "GNOME"
 protocol        = "rdp"
 port_key        = "rdp_gnome"            # GNOME remote login: GNOME Remote Desktop + GDM ([remote.gnome]), beside the MiOS desktop on [ports].rdp
-username_source = "identity.username"
 username_key    = "MIOS_GUACAMOLE_RDP_USER"
 password_key    = "MIOS_GUACAMOLE_RDP_PASSWORD"
-parameters      = { security = "any", ignore-cert = "true", resize-method = "display-update" }
+parameters      = { security = "any" }   # GNOME Remote Desktop negotiates its own security layer
 
 [guacamole.sessions.tmux-os]
 label           = "tmux-os (MiOS Session Selector)"
 protocol        = "ssh"
 port_key        = "ssh"
-username_source = "identity.username"
 private_key_key = "MIOS_GUACAMOLE_SSH_KEY"
 passphrase_key  = "MIOS_GUACAMOLE_SSH_PASSPHRASE"
 command_source  = "terminal.remote_login.session_command"
@@ -8342,21 +8376,18 @@ parameters      = { terminal-type = "xterm-256color" }
 [guacamole.sessions.windows]
 label           = "Windows (console user)"
 protocol        = "rdp"
-port_key        = "rdp_windows"          # the Windows host's own RDP listener: the [ports] key the Windows-side work adds
-username_source = "identity.username"
+port_key        = "windows_rdp"          # the Windows host's own RDP listener (Remote Desktop Services, protocol-pinned)
 domain          = "{host}"
 password_key    = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
-parameters      = { security = "nla", ignore-cert = "true", resize-method = "display-update" }
 
 [guacamole.sessions.windows-admin]
 label           = "Windows (.\\admin)"
 protocol        = "rdp"
-port_key        = "rdp_windows"
+port_key        = "windows_rdp"
 username_source = "identity.admin_username"
 domain          = "."
 password_key    = "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD"
 warning         = "Signs in as a different user than the console session, which Windows then disconnects."
-parameters      = { security = "nla", ignore-cert = "true", resize-method = "display-update" }
 
 # ----------------------------------------------------------------------------
 # [streaming] -- game, desktop and VR streaming from a Blade across the mesh.
@@ -8393,6 +8424,7 @@ vendors = ["0x1002", "0x8086", "0x10de"]
 #   launch_uri  the hint; {host} is the host's tailnet name, {port} is launch_port
 #   launch_cli  the same launch as a client command line
 #   launch_port the [ports] key {port} names, opened over TCP on the tailnet
+#   launch_help what a client the selector cannot launch does instead (a remote terminal)
 [streaming.hosts.mios-sunshine]
 short       = "MiOS Sunshine"
 description = "Moonlight clients of the Blade's Sunshine host ([containers.mios-sunshine]) across the tailnet."
@@ -8404,6 +8436,7 @@ local_only  = ["sunshine_web"]   # pairing (the PIN) is the operator's, in Sunsh
 launch_uri  = "moonlight://{host}:{port}/Desktop"
 launch_cli  = "moonlight stream {host}:{port} Desktop"
 launch_port = "sunshine"
+launch_help = "Moonlight registers no moonlight:// handler: add the host {host}:{port} in Moonlight if it is not listed, pair it (type the PIN Moonlight shows into Sunshine's own web UI on {host}, which stays local), then open Desktop."
 
 [streaming.hosts.mios-steam-remote-play]
 short       = "MiOS Steam Remote Play"
@@ -8415,6 +8448,7 @@ udp         = ["steam_stream_udp..steam_remote_play"]
 # to its account and streams from the one the operator picks.
 launch_uri  = "steam://open/bigpicture"
 launch_cli  = "steam steam://open/bigpicture"
+launch_help = "steam:// names no host: sign in to the same Steam account here and on {host}; {host} then appears under Remote Play in Big Picture."
 
 
 [flatpak]

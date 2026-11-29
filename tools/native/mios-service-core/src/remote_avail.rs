@@ -1,0 +1,1402 @@
+// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
+// AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
+// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
+//! One answer to "can this host serve that session over that transport, and if not, why?".
+//!
+//! Facts come in two strengths. Durable facts hold until the host is reconfigured: the
+//! compositor the hardware allows, the unit and binary installed, the provider's switch,
+//! the secrets.env keys a server needs, the ports a WSL guest's Windows host forwards.
+//! Live facts hold now: a socket listening on the port, the operator's Hyprland session.
+//! A peer that cannot be probed is judged on its assumed hardware alone ([`HostFacts::assumed`]).
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use toml::Value;
+
+fn at<'a>(data: &'a Value, dotted: &str) -> Option<&'a Value> {
+    dotted.split('.').try_fold(data, |v, k| v.get(k))
+}
+
+fn need<'a>(t: &'a Value, key: &str, ctx: &str) -> Result<&'a Value, String> {
+    t.get(key).ok_or_else(|| format!("[{ctx}].{key} missing"))
+}
+
+fn s(t: &Value, key: &str, ctx: &str) -> Result<String, String> {
+    need(t, key, ctx)?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("[{ctx}].{key} must be a string"))
+}
+
+fn opt_s(t: &Value, key: &str, ctx: &str) -> Result<String, String> {
+    match t.get(key) {
+        None => Ok(String::new()),
+        Some(v) => v
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("[{ctx}].{key} must be a string")),
+    }
+}
+
+fn strs(t: &Value, key: &str, ctx: &str) -> Result<Vec<String>, String> {
+    match need(t, key, ctx)? {
+        Value::Array(a) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("[{ctx}].{key} entries must be strings"))
+            })
+            .collect(),
+        _ => Err(format!("[{ctx}].{key} must be an array of strings")),
+    }
+}
+
+fn opt_strs(t: &Value, key: &str, ctx: &str) -> Result<Vec<String>, String> {
+    if t.get(key).is_none() {
+        return Ok(Vec::new());
+    }
+    strs(t, key, ctx)
+}
+
+/// Output / workspace / unit names reach hyprctl Lua and argv: a plain identifier only.
+pub fn plain_name(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'@'))
+}
+
+/// [ports].<key> after the multi-stack shift ([ports].stack_id * 10000), as every resolver applies it.
+pub fn port_of(data: &Value, key: &str) -> Result<u16, String> {
+    let raw = data
+        .get("ports")
+        .and_then(|p| p.get(key))
+        .and_then(Value::as_integer)
+        .ok_or_else(|| format!("[ports].{key} missing"))?;
+    let shifted = if raw == 53 {
+        raw
+    } else {
+        raw + mios_resolver::stack_offset_of(data)
+    };
+    u16::try_from(shifted)
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| format!("[ports].{key} = {shifted} is not a TCP port"))
+}
+
+// ------------------------------------------------------------------ host facts
+
+/// What a host's hardware lets it serve, read-only from sysfs/procfs (alternative roots for tests).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostFacts {
+    /// A WSL guest (MiOS-DEV): the tailnet ends on the Windows host.
+    pub wsl: bool,
+    /// A DRM device with KMS connectors (a Blade GPU, a VM's virtio-gpu); Hyprland's DRM backend
+    /// needs one even with no monitor attached.
+    pub kms: bool,
+    /// A DRM render node (a WSL guest has vgem's): mutter --headless renders through GBM on it.
+    pub render_node: bool,
+}
+
+impl HostFacts {
+    pub fn probe(sys: &Path, proc_: &Path) -> Self {
+        let drm: Vec<String> = fs::read_dir(sys.join("class/drm"))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let kms = drm
+            .iter()
+            .any(|n| n.starts_with("card") && n.contains('-') && !n.starts_with("card-"));
+        let render_node = drm.iter().any(|n| n.starts_with("renderD"));
+        let wsl = proc_.join("sys/fs/binfmt_misc/WSLInterop").exists()
+            || fs::read_to_string(proc_.join("version"))
+                .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"));
+        Self {
+            wsl,
+            kms,
+            render_node,
+        }
+    }
+
+    /// The hardware a host that cannot be probed (a peer) is taken to have, by its
+    /// systemd-detect-virt class: "wsl" is a WSL guest (vgem's render node, no KMS), "none"
+    /// bare metal (a Blade's GPU). Anything else is unknown, and nothing is assumed.
+    pub fn assumed(virtualization: &str) -> Option<Self> {
+        match virtualization {
+            "wsl" => Some(Self {
+                wsl: true,
+                kms: false,
+                render_node: true,
+            }),
+            "none" => Some(Self {
+                wsl: false,
+                kms: true,
+                render_node: true,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"wsl": self.wsl, "kms": self.kms, "render_node": self.render_node})
+    }
+}
+
+/// Why a compositor cannot run here, or None when it can.
+pub fn compositor_blocker(compositor: &str, h: &HostFacts) -> Option<String> {
+    match compositor {
+        "" => None,
+        "hyprland" if h.kms => None,
+        "hyprland" if h.wsl => Some(
+            "Hyprland needs a KMS device or a parent compositor with linux-dmabuf v4: this WSL guest has \
+             neither (vgem only, no vkms; WSLg offers no linux-dmabuf; a headless mutter parent offers v3)"
+                .into(),
+        ),
+        "hyprland" => Some("Hyprland needs a DRM device with KMS connectors; this host has none".into()),
+        "mutter" if h.render_node || h.kms => None,
+        "mutter" => Some("mutter --headless needs a DRM render node; this host has none".into()),
+        other => Some(format!("unknown compositor {other:?}")),
+    }
+}
+
+/// Newest Hyprland SESSION instance under `rt` whose lock-file PID is alive: (signature, wayland
+/// socket). Nested instances (WAYLAND_DISPLAY or DISPLAY in their initial environment) are never
+/// the operator's session -- the same rule as mios-rdp's _live_instance.
+pub fn live_instance(rt: &Path, proc_: &Path) -> Option<(String, String)> {
+    let mut best: Option<(std::time::SystemTime, String, String)> = None;
+    for e in fs::read_dir(rt.join("hypr")).ok()?.filter_map(|e| e.ok()) {
+        let lock = e.path().join("hyprland.lock");
+        let Ok(text) = fs::read_to_string(&lock) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let (Some(pid), Some(wl)) = (lines.next(), lines.next()) else {
+            continue;
+        };
+        if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) || !proc_.join(pid).is_dir() {
+            continue;
+        }
+        if let Ok(env) = fs::read(proc_.join(pid).join("environ")) {
+            if env.split(|c| *c == 0).any(|kv| {
+                (kv.starts_with(b"WAYLAND_DISPLAY=") && kv.len() > 16)
+                    || (kv.starts_with(b"DISPLAY=") && kv.len() > 8)
+            }) {
+                continue;
+            }
+        }
+        if wl.is_empty() || !rt.join(wl).exists() {
+            continue;
+        }
+        let t = fs::metadata(&lock)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let sig = e.file_name().to_string_lossy().into_owned();
+        if best.as_ref().is_none_or(|(bt, _, _)| t >= *bt) {
+            best = Some((t, sig, wl.to_owned()));
+        }
+    }
+    best.map(|(_, s, w)| (s, w))
+}
+
+/// TCP ports with a listening socket (/proc/net/tcp and tcp6, state 0A); None when neither
+/// table is readable, so "nothing listens" is never claimed without having looked.
+pub fn listening_ports(proc_: &Path) -> Option<BTreeSet<u16>> {
+    let mut seen = false;
+    let mut out = BTreeSet::new();
+    for table in ["net/tcp", "net/tcp6"] {
+        let Ok(text) = fs::read_to_string(proc_.join(table)) else {
+            continue;
+        };
+        seen = true;
+        for line in text.lines().skip(1) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 4 || f[3] != "0A" {
+                continue;
+            }
+            if let Some(port) = f[1]
+                .rsplit(':')
+                .next()
+                .and_then(|h| u16::from_str_radix(h, 16).ok())
+            {
+                out.insert(port);
+            }
+        }
+    }
+    seen.then_some(out)
+}
+
+// ------------------------------------------------------------------ live facts
+
+/// The secrets.env keys this process could see, names only (a value is never kept).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Secrets {
+    /// Not readable here (it is root's, 0600): nothing is claimed about it.
+    #[default]
+    Unknown,
+    /// Readable but refused, as its consumers refuse it (Law 11).
+    Refused(String),
+    /// The keys that hold a non-empty value.
+    Set(BTreeSet<String>),
+}
+
+/// What only the host itself can tell. Default = nothing probed (a peer, or durable facts only).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Live {
+    /// TCP ports something listens on; None = not looked.
+    pub listening: Option<BTreeSet<u16>>,
+    /// Operator uid -> a live Hyprland session; a uid absent here was not visible.
+    pub hyprland: BTreeMap<u32, bool>,
+    pub secrets: Secrets,
+}
+
+/// <root>/<[paths].etc_dir>/secrets.env, where every server credential lives (Law 11).
+fn secrets_file(data: &Value, root: &Path) -> Option<std::path::PathBuf> {
+    at(data, "paths.etc_dir")
+        .and_then(Value::as_str)
+        .filter(|d| d.starts_with('/'))
+        .map(|d| root.join(d.trim_start_matches('/')).join("secrets.env"))
+}
+
+fn secret_names(path: Option<&Path>) -> Secrets {
+    let Some(path) = path else {
+        return Secrets::Unknown;
+    };
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Secrets::Set(BTreeSet::new());
+        }
+        Err(_) => return Secrets::Unknown,
+    };
+    if !meta.is_file() {
+        return Secrets::Refused(format!("{} is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & 0o077 != 0 {
+            return Secrets::Refused(format!(
+                "{} is mode {mode:04o}, want 0600 (its consumers refuse it)",
+                path.display()
+            ));
+        }
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Secrets::Unknown;
+    };
+    let mut keys = BTreeSet::new();
+    for line in raw.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
+        if !v.is_empty() {
+            keys.insert(k.trim().to_owned());
+        }
+    }
+    Secrets::Set(keys)
+}
+
+/// Operator uids whose live session a transport shares ([remote.transports.*].live_session,
+/// the uid being its provider's operator_uid).
+fn live_session_uids(data: &Value) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    if let Some(t) = at(data, "remote.transports").and_then(Value::as_table) {
+        for spec in t.values() {
+            if spec.get("live_session").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let uid = spec
+                .get("provided_by")
+                .and_then(Value::as_str)
+                .and_then(|p| at(data, p))
+                .and_then(|p| p.get("operator_uid"))
+                .and_then(Value::as_integer)
+                .and_then(|u| u32::try_from(u).ok());
+            if let Some(uid) = uid {
+                out.insert(uid);
+            }
+        }
+    }
+    out
+}
+
+impl Live {
+    /// Everything this host can tell about itself now, under `root` (its /run, /etc) and `proc_`.
+    pub fn probe(data: &Value, root: &Path, proc_: &Path) -> Self {
+        let mut hyprland = BTreeMap::new();
+        for uid in live_session_uids(data) {
+            let rt = root.join(format!("run/user/{uid}"));
+            // Only a runtime dir this process may read tells anything (the operator's, or root).
+            if fs::read_dir(&rt).is_ok() {
+                hyprland.insert(uid, live_instance(&rt, proc_).is_some());
+            }
+        }
+        Self {
+            listening: listening_ports(proc_),
+            hyprland,
+            secrets: secret_names(secrets_file(data, root).as_deref()),
+        }
+    }
+
+    /// The durable half only (secrets.env), for a render that outlives the moment it ran in.
+    pub fn durable(data: &Value, root: &Path) -> Self {
+        Self {
+            secrets: secret_names(secrets_file(data, root).as_deref()),
+            ..Self::default()
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the report
+
+/// One server transport, resolved for one host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transport {
+    pub object: String,
+    pub name: String,
+    pub protocol: String,
+    /// The [ports] key the transport is declared on ([remote.transports.<name>].port).
+    pub declared_port_key: String,
+    /// The [ports] key and port a client reaches it on from this host: on a WSL guest the key
+    /// its Windows host forwards (the provider's wsl_port_key, else the transport's wsl_port).
+    pub port_key: String,
+    pub port: u16,
+    pub uri_template: String,
+    pub unit: String,
+    pub scope: String,
+    pub provided_by: String,
+    pub clients: Vec<String>,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// One session type ([remote.sessions.<type>]) and its transports on one host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub object: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub label: String,
+    pub desktop_names: Vec<String>,
+    pub session_files: Vec<String>,
+    pub compositor: String,
+    pub available: bool,
+    pub reason: Option<String>,
+    /// The first available transport.
+    pub default: Option<String>,
+    pub transports: Vec<Transport>,
+}
+
+/// One [streaming.hosts.<name>] launch hint and whether this host serves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stream {
+    pub object: String,
+    pub id: String,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// A host's whole answer, OpenAI list shape. `probed` = live facts were read on the host itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub object: String,
+    pub host: HostFacts,
+    #[serde(default)]
+    pub probed: bool,
+    pub data: Vec<Session>,
+    #[serde(default)]
+    pub streams: Vec<Stream>,
+}
+
+impl Report {
+    /// The transport of session `kind` declared on [ports] key `port_key`.
+    pub fn transport(&self, kind: &str, port_key: &str) -> Option<&Transport> {
+        self.data
+            .iter()
+            .find(|s| s.kind == kind)?
+            .transports
+            .iter()
+            .find(|t| t.declared_port_key == port_key)
+    }
+
+    pub fn stream(&self, id: &str) -> Option<&Stream> {
+        self.streams.iter().find(|s| s.id == id)
+    }
+}
+
+fn unit_present(root: &Path, scope: &str, unit: &str) -> bool {
+    let dirs: &[&str] = if scope == "user" {
+        &["usr/lib/systemd/user", "etc/systemd/user"]
+    } else {
+        &["usr/lib/systemd/system", "etc/systemd/system"]
+    };
+    dirs.iter().any(|d| root.join(d).join(unit).exists())
+}
+
+#[cfg(unix)]
+fn is_exe(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_exe(p: &Path) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+/// The ports a WSL guest's Windows host forwards ([firewall.windows].expose); None when the
+/// SSOT declares no Windows-side exposure at all (nothing is known about the forward).
+fn windows_expose(data: &Value) -> Option<Vec<String>> {
+    at(data, "firewall.windows.expose")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+fn transport(
+    data: &Value,
+    root: Option<&Path>,
+    host: &HostFacts,
+    live: &Live,
+    name: &str,
+    blocker: Option<&str>,
+) -> Result<Transport, String> {
+    let ctx = format!("remote.transports.{name}");
+    let t = at(data, &ctx).ok_or_else(|| format!("[{ctx}] missing"))?;
+    let protocol = s(t, "protocol", &ctx)?;
+    if !matches!(protocol.as_str(), "rdp" | "vnc" | "ssh" | "http" | "https") {
+        return Err(format!(
+            "[{ctx}].protocol {protocol:?} (rdp|vnc|ssh|http|https)"
+        ));
+    }
+    let declared = s(t, "port", &ctx)?;
+    port_of(data, &declared)?;
+    let unit = s(t, "unit", &ctx)?;
+    let scope = s(t, "scope", &ctx)?;
+    if !matches!(scope.as_str(), "system" | "user") || !plain_name(&unit) {
+        return Err(format!(
+            "[{ctx}] needs scope system|user and a plain unit name"
+        ));
+    }
+    let provided_by = s(t, "provided_by", &ctx)?;
+    let provider = if provided_by.is_empty() {
+        None
+    } else {
+        let p = at(data, &provided_by);
+        match p.and_then(|p| p.get("enabled")).and_then(Value::as_bool) {
+            Some(_) => p,
+            None => {
+                return Err(format!(
+                    "[{ctx}].provided_by names [{provided_by}], which has no boolean enabled"
+                ))
+            }
+        }
+    };
+    // Clients are the protocol's, listed once in [remote.clients]; a per-transport copy is refused.
+    if t.get("clients").is_some() {
+        return Err(format!(
+            "[{ctx}].clients: a transport's clients are its protocol's, listed once in [remote.clients]"
+        ));
+    }
+    let clients = match at(data, "remote.clients") {
+        Some(c) => opt_strs(c, &protocol, "remote.clients")?,
+        None => Vec::new(),
+    };
+    let binaries = opt_strs(t, "binaries", &ctx)?;
+    if let Some(b) = binaries.iter().find(|b| !b.starts_with('/')) {
+        return Err(format!("[{ctx}].binaries: {b:?} is not an absolute path"));
+    }
+    let mut secret_keys = Vec::new();
+    for path in opt_strs(t, "secrets", &ctx)? {
+        let key = at(data, &path)
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| {
+                format!("[{ctx}].secrets names {path}, which holds no secrets.env key name")
+            })?;
+        secret_keys.push(key.to_owned());
+    }
+    let live_session = t
+        .get("live_session")
+        .map(|v| {
+            v.as_bool()
+                .ok_or_else(|| format!("[{ctx}].live_session must be a boolean"))
+        })
+        .transpose()?
+        .unwrap_or(false);
+    // The port a client dials: on a WSL guest its Windows host forwards each [ports] key on the
+    // same port, so the transport is reached on the key the provider (or the transport) moves to there.
+    let own_wsl = opt_s(t, "wsl_port", &ctx)?;
+    let wsl_key = provider
+        .and_then(|p| p.get("wsl_port_key"))
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .map(str::to_owned)
+        .or_else(|| (!own_wsl.is_empty()).then(|| own_wsl.clone()));
+    let port_key = match (&wsl_key, host.wsl) {
+        (Some(k), true) => k.clone(),
+        _ => declared.clone(),
+    };
+    let port = port_of(data, &port_key)?;
+
+    // The first reason found is the one reported: the most basic missing piece.
+    fn why(r: &mut Option<String>, cond: bool, text: impl FnOnce() -> String) {
+        if r.is_none() && cond {
+            *r = Some(text());
+        }
+    }
+    let mut reason = blocker.map(str::to_owned);
+    if let Some(root) = root {
+        why(&mut reason, !unit_present(root, &scope, &unit), || {
+            format!("{scope} unit {unit} is not installed")
+        });
+    }
+    if let Some(p) = provider {
+        why(
+            &mut reason,
+            p.get("enabled").and_then(Value::as_bool) == Some(false),
+            || format!("[{provided_by}].enabled = false"),
+        );
+    }
+    if let Some(root) = root {
+        why(
+            &mut reason,
+            !binaries.is_empty()
+                && !binaries
+                    .iter()
+                    .any(|b| is_exe(&root.join(b.trim_start_matches('/')))),
+            || format!("{} is not installed", binaries.join(" or ")),
+        );
+    }
+    if !secret_keys.is_empty() {
+        let file = at(data, "paths.etc_dir")
+            .and_then(Value::as_str)
+            .map(|d| format!("{}/secrets.env", d.trim_end_matches('/')))
+            .unwrap_or_else(|| "secrets.env".into());
+        match &live.secrets {
+            Secrets::Unknown => {}
+            Secrets::Refused(r) => why(&mut reason, true, || {
+                format!(
+                    "its sign-in ({}) cannot be read: {r}",
+                    secret_keys.join(", ")
+                )
+            }),
+            Secrets::Set(set) => {
+                let unset: Vec<&str> = secret_keys
+                    .iter()
+                    .filter(|k| !set.contains(*k))
+                    .map(String::as_str)
+                    .collect();
+                why(&mut reason, !unset.is_empty(), || {
+                    format!(
+                        "{} not set in {file}: the server signs nobody in without it",
+                        unset.join(", ")
+                    )
+                });
+            }
+        }
+    }
+    if host.wsl {
+        if let Some(expose) = windows_expose(data) {
+            why(&mut reason, !expose.contains(&port_key), || {
+                format!(
+                    "this WSL guest's Windows host does not forward [ports].{port_key} ({port}): \
+                     [firewall.windows].expose does not list {port_key}"
+                )
+            });
+        }
+    }
+    if live_session {
+        let uid = provider
+            .and_then(|p| p.get("operator_uid"))
+            .and_then(Value::as_integer)
+            .and_then(|u| u32::try_from(u).ok());
+        if let Some(uid) = uid {
+            why(&mut reason, live.hyprland.get(&uid) == Some(&false), || {
+                format!(
+                    "the MiOS desktop is not running: uid {uid} has no live Hyprland session \
+                     (it starts when the operator signs in at the console or the greeter)"
+                )
+            });
+        }
+    }
+    if let Some(open) = &live.listening {
+        why(&mut reason, !open.contains(&port), || {
+            let mut text = format!(
+                "nothing listens on [ports].{port_key} ({port}) here: {scope} unit {unit} is not serving"
+            );
+            if !secret_keys.is_empty() && live.secrets == Secrets::Unknown {
+                text.push_str(&format!(
+                    " (it serves once {} are set in secrets.env)",
+                    secret_keys.join(" and ")
+                ));
+            }
+            text
+        });
+    }
+    Ok(Transport {
+        object: "mios.remote_transport".into(),
+        name: name.to_owned(),
+        uri_template: format!("{protocol}://{{host}}:{port}"),
+        protocol,
+        declared_port_key: declared,
+        port_key,
+        port,
+        unit,
+        scope,
+        provided_by,
+        clients,
+        available: reason.is_none(),
+        reason,
+    })
+}
+
+/// The session type -> transport map ([remote.sessions]) for one host, each transport resolved
+/// there, plus its streaming hints. `root` = the host's own files (None for a peer: no unit,
+/// binary or marker is looked at); `live` = what was probed on it (default: nothing).
+pub fn report(
+    data: &Value,
+    root: Option<&Path>,
+    host: &HostFacts,
+    live: &Live,
+    only: Option<&str>,
+) -> Result<Report, String> {
+    let sessions = at(data, "remote.sessions").ok_or("[remote.sessions] missing")?;
+    let order = strs(sessions, "order", "remote.sessions")?;
+    if let Some(o) = only {
+        if !order.iter().any(|x| x == o) {
+            return Err(format!(
+                "unknown session type {o:?} (one of {})",
+                order.join(", ")
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    for name in &order {
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let ctx = format!("remote.sessions.{name}");
+        let t = sessions
+            .get(name.as_str())
+            .ok_or_else(|| format!("[{ctx}] missing (named in order)"))?;
+        let compositor = s(t, "compositor", &ctx)?;
+        // What is missing, then -- on a WSL guest -- how the session is served instead.
+        let blocker = compositor_blocker(&compositor, host).map(|b| {
+            match opt_s(t, "wsl_hint", &ctx)
+                .ok()
+                .filter(|h| host.wsl && !h.is_empty())
+            {
+                Some(hint) => format!("{b}. {hint}"),
+                None => b,
+            }
+        });
+        let names = strs(t, "transports", &ctx)?;
+        if names.is_empty() {
+            return Err(format!("[{ctx}].transports is empty"));
+        }
+        let transports = names
+            .iter()
+            .map(|n| transport(data, root, host, live, n, blocker.as_deref()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let default = transports
+            .iter()
+            .find(|t| t.available)
+            .map(|t| t.name.clone());
+        out.push(Session {
+            object: "mios.remote_session".into(),
+            kind: name.clone(),
+            label: s(t, "label", &ctx)?,
+            desktop_names: strs(t, "desktop_names", &ctx)?,
+            session_files: strs(t, "session_files", &ctx)?,
+            compositor,
+            available: blocker.is_none(),
+            reason: blocker,
+            default,
+            transports,
+        });
+    }
+    let streams = match root {
+        Some(root) => streams(data, root)?,
+        None => Vec::new(),
+    };
+    Ok(Report {
+        object: "list".into(),
+        host: *host,
+        probed: live.listening.is_some() || !live.hyprland.is_empty(),
+        data: out,
+        streams,
+    })
+}
+
+// ------------------------------------------------------------------ streaming hints
+
+/// role-apply's capability markers, under the root.
+pub const MARKERS: &str = "etc/mios/blade.d";
+
+/// A selector launch hint of one [streaming.hosts.<name>]: templates over {host} and {port}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamLaunch {
+    pub uri: String,
+    pub cli: Vec<String>,
+    pub port: Option<(String, u16)>,
+    /// What a client that cannot be launched from here does ([streaming.hosts.*].launch_help).
+    pub help: String,
+}
+
+impl StreamLaunch {
+    /// The URI scheme the hint is for (`moonlight`, `steam`).
+    pub fn scheme(&self) -> &str {
+        self.uri.split("://").next().unwrap_or("")
+    }
+
+    /// The hint filled for `host` (its tailnet name or address).
+    pub fn filled(&self, host: &str) -> (String, Vec<String>, String) {
+        let port = self
+            .port
+            .as_ref()
+            .map(|(_, p)| p.to_string())
+            .unwrap_or_default();
+        (
+            fill(&self.uri, host, &port),
+            self.cli.iter().map(|a| fill(a, host, &port)).collect(),
+            fill(&self.help, host, &port),
+        )
+    }
+}
+
+/// {host} and {port} filled into a launch template.
+pub fn fill(template: &str, host: &str, port: &str) -> String {
+    template.replace("{host}", host).replace("{port}", port)
+}
+
+/// launch_uri / launch_cli / launch_port / launch_help of one [streaming.hosts.*] table at `at`.
+/// None when it declares no launch_uri; every template may use only {host} and {port}.
+pub fn stream_launch(
+    data: &Value,
+    spec: &toml::map::Map<String, Value>,
+    at_: &str,
+) -> Result<Option<StreamLaunch>, String> {
+    let text = |key: &str| -> Result<String, String> {
+        spec.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("{at_}.{key} must be a non-empty string"))
+    };
+    if !spec.contains_key("launch_uri") {
+        if ["launch_cli", "launch_port", "launch_help"]
+            .iter()
+            .any(|k| spec.contains_key(*k))
+        {
+            return Err(format!(
+                "{at_}: launch_cli, launch_port and launch_help need a launch_uri"
+            ));
+        }
+        return Ok(None);
+    }
+    let uri = text("launch_uri")?;
+    let scheme = uri.split_once("://").map(|(s, _)| s).unwrap_or("");
+    if scheme.is_empty()
+        || !scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        || !scheme.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.')
+        })
+    {
+        return Err(format!("{at_}.launch_uri {uri:?} has no URI scheme"));
+    }
+    let cli: Vec<String> = text("launch_cli")?
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let help = match spec.get("launch_help") {
+        None => String::new(),
+        Some(_) => text("launch_help")?,
+    };
+    let port = match spec.get("launch_port") {
+        None => None,
+        Some(Value::String(key)) => {
+            let p = port_of(data, key).map_err(|e| format!("{at_}.launch_port: {e}"))?;
+            Some((key.clone(), p))
+        }
+        Some(_) => return Err(format!("{at_}.launch_port must name a [ports] key")),
+    };
+    for template in std::iter::once(&uri).chain(cli.iter()).chain([&help]) {
+        let rest = template.replace("{host}", "").replace("{port}", "");
+        if rest.contains('{') || rest.contains('}') {
+            return Err(format!(
+                "{at_}: {template:?} uses a token other than {{host}} and {{port}}"
+            ));
+        }
+        if template.contains("{port}") && port.is_none() {
+            return Err(format!(
+                "{at_}: {template:?} uses {{port}} without a launch_port"
+            ));
+        }
+    }
+    Ok(Some(StreamLaunch {
+        uri,
+        cli,
+        port,
+        help,
+    }))
+}
+
+/// Why streaming host `name` stays closed on `root`, or None when it opens there: the host
+/// must hold the [streaming].capability marker and its `when` key must be true.
+pub fn stream_blocker(root: &Path, data: &Value, name: &str) -> Option<String> {
+    let capability = at(data, "streaming.capability")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let marker = root.join(MARKERS).join(capability);
+    if capability.is_empty() || !marker.is_file() {
+        return Some(format!(
+            "this host does not hold the {capability} capability: no {}",
+            marker.display()
+        ));
+    }
+    match at(data, &format!("streaming.hosts.{name}.when")).and_then(Value::as_str) {
+        Some(path) if at(data, path).and_then(Value::as_bool) != Some(true) => {
+            Some(format!("{path} is not true"))
+        }
+        _ => None,
+    }
+}
+
+/// Every [streaming.hosts.*] surface with a launch hint, and whether `root` serves it.
+pub fn streams(data: &Value, root: &Path) -> Result<Vec<Stream>, String> {
+    let Some(hosts) = at(data, "streaming.hosts").and_then(Value::as_table) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (name, spec) in hosts {
+        let Some(spec) = spec.as_table() else {
+            continue;
+        };
+        if stream_launch(data, spec, &format!("[streaming.hosts.{name}]"))?.is_none() {
+            continue;
+        }
+        let reason = stream_blocker(root, data, name);
+        out.push(Stream {
+            object: "mios.stream.launch_hint".into(),
+            id: name.clone(),
+            available: reason.is_none(),
+            reason,
+        });
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ Guacamole links
+
+/// A host label: lowercase ASCII letters, digits and single dashes.
+pub fn host_label(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// The stable Guacamole connection id: "<session>@<host label>".
+pub fn connection_id(session: &str, host: &str) -> String {
+    format!("{session}@{host}")
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 with padding.
+pub fn b64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Guacamole's client identifier of connection `id` in data source `data_source`:
+/// base64("<id>" NUL "c" NUL "<data_source>"), as guacamole-client's ClientIdentifier
+/// builds it, with '+', '/' and '=' percent-encoded as its own links carry it.
+pub fn client_identifier(id: &str, data_source: &str) -> String {
+    b64_encode(format!("{id}\0c\0{data_source}").as_bytes())
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D")
+}
+
+/// "<url_path>/#/client/<cid>": the client URL below the web app's origin.
+pub fn client_path(url_path: &str, id: &str, data_source: &str) -> String {
+    format!(
+        "{}/#/client/{}",
+        url_path.trim_end_matches('/'),
+        client_identifier(id, data_source)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SSOT: &str = r#"
+[paths]
+etc_dir = "/etc/mios"
+[ports]
+rdp = 8300
+rdp_gnome = 8340
+vnc = 8350
+ssh = 8100
+ssh_wsl = 22
+sunshine = 47989
+[firewall.windows]
+expose = ["rdp", "rdp_gnome", "ssh_wsl"]
+[remote.clients]
+rdp = ["Windows App"]
+vnc = ["TigerVNC"]
+ssh = ["OpenSSH"]
+[remote.rdp]
+enabled = true
+operator_uid = 1000
+[remote.vnc]
+enabled = true
+operator_uid = 1000
+[remote.gnome]
+enabled = true
+username_key = "MIOS_RDP_GNOME_USER"
+password_key = "MIOS_RDP_GNOME_PASSWORD"
+wsl_port_key = ""
+[remote.sessions]
+order = ["mios", "gnome", "tmux-os"]
+[remote.sessions.mios]
+label = "MiOS"
+desktop_names = ["Hyprland"]
+session_files = ["hyprland.desktop"]
+compositor = "hyprland"
+transports = ["rdp-live", "vnc"]
+wsl_hint = "The tmux-os row serves the MiOS terminal desktop here"
+[remote.sessions.gnome]
+label = "GNOME"
+desktop_names = ["GNOME"]
+session_files = ["gnome.desktop"]
+compositor = "mutter"
+transports = ["grd-remote-login"]
+[remote.sessions.tmux-os]
+label = "MiOS-Tmux"
+desktop_names = []
+session_files = []
+compositor = ""
+transports = ["ssh"]
+[remote.transports.rdp-live]
+protocol = "rdp"
+port = "rdp"
+unit = "xrdp.service"
+scope = "system"
+provided_by = "remote.rdp"
+live_session = true
+binaries = ["/usr/sbin/xrdp"]
+[remote.transports.vnc]
+protocol = "vnc"
+port = "vnc"
+unit = "mios-vnc.service"
+scope = "user"
+provided_by = "remote.vnc"
+live_session = true
+[remote.transports.grd-remote-login]
+protocol = "rdp"
+port = "rdp_gnome"
+unit = "gnome-remote-desktop.service"
+scope = "system"
+provided_by = "remote.gnome"
+secrets = ["remote.gnome.username_key", "remote.gnome.password_key"]
+[remote.transports.ssh]
+protocol = "ssh"
+port = "ssh"
+unit = "sshd.service"
+scope = "system"
+provided_by = ""
+wsl_port = "ssh_wsl"
+[streaming]
+capability = "stream-host"
+[streaming.hosts.mios-sunshine]
+launch_uri = "moonlight://{host}:{port}/Desktop"
+launch_cli = "moonlight stream {host}:{port} Desktop"
+launch_port = "sunshine"
+launch_help = "Pair {host}:{port} in Moonlight"
+"#;
+
+    fn data() -> Value {
+        toml::from_str(SSOT).unwrap()
+    }
+
+    const BLADE: HostFacts = HostFacts {
+        wsl: false,
+        kms: true,
+        render_node: true,
+    };
+
+    fn root(units: &[&str], exes: &[&str]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for u in units {
+            let p = d.path().join(u);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "[Unit]\n").unwrap();
+        }
+        for e in exes {
+            let p = d.path().join(e.trim_start_matches('/'));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        d
+    }
+
+    fn by<'a>(r: &'a Report, kind: &str, transport: &str) -> &'a Transport {
+        r.data
+            .iter()
+            .find(|s| s.kind == kind)
+            .unwrap()
+            .transports
+            .iter()
+            .find(|t| t.name == transport)
+            .unwrap()
+    }
+
+    const ALL_UNITS: [&str; 4] = [
+        "usr/lib/systemd/system/xrdp.service",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/gnome-remote-desktop.service",
+        "usr/lib/systemd/system/sshd.service",
+    ];
+
+    #[test]
+    fn a_missing_binary_names_the_path() {
+        let r = root(&ALL_UNITS, &[]);
+        let rep = report(&data(), Some(r.path()), &BLADE, &Live::default(), None).unwrap();
+        assert_eq!(
+            by(&rep, "mios", "rdp-live").reason.as_deref(),
+            Some("/usr/sbin/xrdp is not installed")
+        );
+        // vnc declares no binary list here: the unit alone decides.
+        assert!(by(&rep, "mios", "vnc").available);
+        let r = root(&ALL_UNITS, &["/usr/sbin/xrdp"]);
+        let rep = report(&data(), Some(r.path()), &BLADE, &Live::default(), None).unwrap();
+        assert!(by(&rep, "mios", "rdp-live").available);
+        assert_eq!(rep.data[0].default.as_deref(), Some("rdp-live"));
+        assert!(!rep.probed, "nothing live was probed");
+    }
+
+    #[test]
+    fn an_unset_secret_is_named_and_an_unreadable_file_claims_nothing() {
+        let d = data();
+        let r = root(&ALL_UNITS, &[]);
+        // Root reads secrets.env: absent means the keys are unset.
+        let live = Live::durable(&d, r.path());
+        assert_eq!(live.secrets, Secrets::Set(BTreeSet::new()));
+        let rep = report(&d, Some(r.path()), &BLADE, &live, Some("gnome")).unwrap();
+        let grd = by(&rep, "gnome", "grd-remote-login");
+        assert!(!grd.available);
+        assert_eq!(
+            grd.reason.as_deref(),
+            Some("MIOS_RDP_GNOME_USER, MIOS_RDP_GNOME_PASSWORD not set in /etc/mios/secrets.env: the server signs nobody in without it")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f = r.path().join("etc/mios/secrets.env");
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(
+                &f,
+                "# x\nMIOS_RDP_GNOME_USER=u\nMIOS_RDP_GNOME_PASSWORD=''\n",
+            )
+            .unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+            let rep = report(
+                &d,
+                Some(r.path()),
+                &BLADE,
+                &Live::durable(&d, r.path()),
+                None,
+            )
+            .unwrap();
+            assert!(by(&rep, "gnome", "grd-remote-login")
+                .reason
+                .as_deref()
+                .unwrap()
+                .starts_with("MIOS_RDP_GNOME_PASSWORD not set"));
+            fs::write(&f, "MIOS_RDP_GNOME_USER=u\nMIOS_RDP_GNOME_PASSWORD=p\n").unwrap();
+            let rep = report(
+                &d,
+                Some(r.path()),
+                &BLADE,
+                &Live::durable(&d, r.path()),
+                None,
+            )
+            .unwrap();
+            assert!(by(&rep, "gnome", "grd-remote-login").available);
+            // A file others can read is refused, as mios-rdp refuses it.
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+            let rep = report(
+                &d,
+                Some(r.path()),
+                &BLADE,
+                &Live::durable(&d, r.path()),
+                None,
+            )
+            .unwrap();
+            assert!(by(&rep, "gnome", "grd-remote-login")
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("want 0600"));
+        }
+        // Unknown (not readable here): nothing is claimed about the keys.
+        let rep = report(&d, Some(r.path()), &BLADE, &Live::default(), None).unwrap();
+        assert!(by(&rep, "gnome", "grd-remote-login").available);
+    }
+
+    #[test]
+    fn a_wsl_guest_reaches_only_forwarded_ports_and_names_how_mios_is_served() {
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        let rep = report(&data(), None, &wsl, &Live::default(), None).unwrap();
+        let mios = &rep.data[0];
+        assert!(!mios.available);
+        let reason = mios.reason.as_deref().unwrap();
+        assert!(
+            reason.contains("WSL guest") && reason.contains("tmux-os row"),
+            "{reason}"
+        );
+        // ssh is reached on the key the Windows host forwards.
+        let ssh = by(&rep, "tmux-os", "ssh");
+        assert!(ssh.available, "{:?}", ssh.reason);
+        assert_eq!((ssh.port_key.as_str(), ssh.port), ("ssh_wsl", 22));
+        assert_eq!(ssh.declared_port_key, "ssh");
+        assert!(by(&rep, "gnome", "grd-remote-login").available);
+        // A port the Windows host does not forward is named with the key to add.
+        let mut d = data();
+        d["firewall"]["windows"]["expose"] = Value::Array(vec![Value::String("rdp".into())]);
+        let rep = report(&d, None, &wsl, &Live::default(), Some("gnome")).unwrap();
+        assert_eq!(
+            by(&rep, "gnome", "grd-remote-login").reason.as_deref(),
+            Some("this WSL guest's Windows host does not forward [ports].rdp_gnome (8340): [firewall.windows].expose does not list rdp_gnome")
+        );
+        // The provider's own WSL port key wins over the transport's.
+        let mut d = data();
+        d["remote"]["gnome"]["wsl_port_key"] = Value::String("rdp".into());
+        let rep = report(&d, None, &wsl, &Live::default(), Some("gnome")).unwrap();
+        let grd = by(&rep, "gnome", "grd-remote-login");
+        assert_eq!(
+            (grd.port_key.as_str(), grd.port, grd.available),
+            ("rdp", 8300, true)
+        );
+        // Off a WSL guest the declared port stands and the expose list is not consulted.
+        let rep = report(&d, None, &BLADE, &Live::default(), Some("tmux-os")).unwrap();
+        assert_eq!(by(&rep, "tmux-os", "ssh").port, 8100);
+        // No [firewall.windows] at all: nothing is known about the forward, nothing is claimed.
+        let mut d = data();
+        d.as_table_mut().unwrap().remove("firewall");
+        let rep = report(&d, None, &wsl, &Live::default(), Some("gnome")).unwrap();
+        assert!(by(&rep, "gnome", "grd-remote-login").available);
+    }
+
+    #[test]
+    fn live_facts_name_a_stopped_desktop_and_a_silent_port() {
+        let d = data();
+        let r = root(&ALL_UNITS, &["/usr/sbin/xrdp"]);
+        let proc_ = r.path().join("proc");
+        fs::create_dir_all(proc_.join("net")).unwrap();
+        // 8300 (0x206C) listens on 0.0.0.0; 8340 (0x2094) only has an established socket.
+        fs::write(
+            proc_.join("net/tcp"),
+            "  sl  local_address rem_address   st\n   0: 00000000:206C 00000000:0000 0A\n   1: 0100007F:2094 0100007F:9999 01\n",
+        )
+        .unwrap();
+        fs::write(
+            proc_.join("net/tcp6"),
+            "  sl  local_address rem_address   st\n   0: 00000000000000000000000000000000:1FA4 00000000000000000000000000000000:0000 0A\n",
+        )
+        .unwrap();
+        assert_eq!(
+            listening_ports(&proc_),
+            Some([8100, 8300].into_iter().collect())
+        );
+        fs::create_dir_all(r.path().join("run/user/1000")).unwrap();
+        let live = Live::probe(&d, r.path(), &proc_);
+        assert_eq!(live.hyprland.get(&1000), Some(&false));
+        let rep = report(&d, Some(r.path()), &BLADE, &live, None).unwrap();
+        assert!(rep.probed);
+        assert!(by(&rep, "mios", "rdp-live")
+            .reason
+            .as_deref()
+            .unwrap()
+            .starts_with("the MiOS desktop is not running: uid 1000"));
+        // GNOME: secrets.env is absent here, which names the keys before the silent port.
+        assert!(by(&rep, "gnome", "grd-remote-login")
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("not set"));
+        assert!(by(&rep, "tmux-os", "ssh").available);
+        // A live Hyprland session clears the desktop check; the port still decides.
+        let mut live = live;
+        live.hyprland.insert(1000, true);
+        live.secrets = Secrets::Unknown;
+        let rep = report(&d, Some(r.path()), &BLADE, &live, None).unwrap();
+        assert!(by(&rep, "mios", "rdp-live").available);
+        let vnc = by(&rep, "mios", "vnc").reason.clone().unwrap();
+        assert_eq!(
+            vnc,
+            "nothing listens on [ports].vnc (8350) here: user unit mios-vnc.service is not serving"
+        );
+        let grd = by(&rep, "gnome", "grd-remote-login")
+            .reason
+            .clone()
+            .unwrap();
+        assert!(
+            grd.contains("8340") && grd.contains("MIOS_RDP_GNOME_USER and MIOS_RDP_GNOME_PASSWORD"),
+            "{grd}"
+        );
+    }
+
+    #[test]
+    fn the_live_session_lock_must_name_a_running_session() {
+        let d = tempfile::tempdir().unwrap();
+        let (rt, proc_) = (d.path().join("rt"), d.path().join("proc"));
+        fs::create_dir_all(rt.join("hypr/sig1")).unwrap();
+        fs::write(rt.join("hypr/sig1/hyprland.lock"), "42\nwayland-1\n").unwrap();
+        assert_eq!(live_instance(&rt, &proc_), None, "pid 42 is not running");
+        fs::create_dir_all(proc_.join("42")).unwrap();
+        fs::write(proc_.join("42/environ"), b"HOME=/home/u\0").unwrap();
+        assert_eq!(live_instance(&rt, &proc_), None, "no wayland socket");
+        fs::write(rt.join("wayland-1"), "").unwrap();
+        assert_eq!(
+            live_instance(&rt, &proc_),
+            Some(("sig1".into(), "wayland-1".into()))
+        );
+    }
+
+    #[test]
+    fn assumed_hardware_follows_the_virtualization_class() {
+        assert!(HostFacts::assumed("wsl").unwrap().wsl);
+        assert!(HostFacts::assumed("none").unwrap().kms);
+        assert_eq!(HostFacts::assumed("kvm"), None);
+        assert_eq!(
+            compositor_blocker("hyprland", &HostFacts::assumed("none").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn stream_hints_fill_and_are_gated_by_the_capability_marker() {
+        let d = data();
+        let spec = d["streaming"]["hosts"]["mios-sunshine"].as_table().unwrap();
+        let l = stream_launch(&d, spec, "[streaming.hosts.mios-sunshine]")
+            .unwrap()
+            .unwrap();
+        assert_eq!(l.scheme(), "moonlight");
+        let (uri, cli, help) = l.filled("b550.t.ts.net");
+        assert_eq!(uri, "moonlight://b550.t.ts.net:47989/Desktop");
+        assert_eq!(
+            cli,
+            ["moonlight", "stream", "b550.t.ts.net:47989", "Desktop"]
+        );
+        assert_eq!(help, "Pair b550.t.ts.net:47989 in Moonlight");
+        let mut bad = spec.clone();
+        bad.insert("launch_help".into(), Value::String("see {app}".into()));
+        assert!(stream_launch(&d, &bad, "x")
+            .unwrap_err()
+            .contains("token other than"));
+        let r = root(&[], &[]);
+        let s = streams(&d, r.path()).unwrap();
+        assert_eq!(s.len(), 1);
+        assert!(!s[0].available && s[0].reason.as_deref().unwrap().contains("stream-host"));
+        fs::create_dir_all(r.path().join(MARKERS)).unwrap();
+        fs::write(r.path().join(MARKERS).join("stream-host"), "").unwrap();
+        assert!(streams(&d, r.path()).unwrap()[0].available);
+        // A peer (no root) reports no stream at all rather than guessing.
+        let rep = report(&d, None, &BLADE, &Live::default(), None).unwrap();
+        assert!(rep.streams.is_empty() && rep.stream("mios-sunshine").is_none());
+    }
+
+    #[test]
+    fn guacamole_links_are_fixed_vectors() {
+        assert_eq!(host_label("MIOS-1"), "mios-1");
+        assert_eq!(connection_id("windows", "mios-1"), "windows@mios-1");
+        assert_eq!(b64_encode(b"user"), "dXNlcg==");
+        assert_eq!(
+            client_path("/guacamole/", "gnome@b550", "default"),
+            format!(
+                "/guacamole/#/client/{}",
+                client_identifier("gnome@b550", "default")
+            )
+        );
+    }
+
+    #[test]
+    fn clients_are_the_protocols_listed_once() {
+        let rep = report(&data(), None, &BLADE, &Live::default(), None).unwrap();
+        // rdp-live and the GNOME remote login are both RDP: one list, read for both.
+        assert_eq!(by(&rep, "mios", "rdp-live").clients, ["Windows App"]);
+        assert_eq!(
+            by(&rep, "gnome", "grd-remote-login").clients,
+            ["Windows App"]
+        );
+        assert_eq!(by(&rep, "mios", "vnc").clients, ["TigerVNC"]);
+        let mut d = data();
+        d["remote"]["transports"]["ssh"]
+            .as_table_mut()
+            .unwrap()
+            .insert("clients".into(), Value::Array(vec!["copy".into()]));
+        assert!(report(&d, None, &BLADE, &Live::default(), None)
+            .unwrap_err()
+            .contains("listed once in [remote.clients]"));
+    }
+
+    #[test]
+    fn the_report_round_trips_through_json() {
+        let rep = report(&data(), None, &BLADE, &Live::default(), None).unwrap();
+        let text = serde_json::to_string(&rep).unwrap();
+        let back: Report = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, rep);
+        assert_eq!(
+            back.transport("gnome", "rdp_gnome")
+                .map(|t| t.name.as_str()),
+            Some("grd-remote-login")
+        );
+        let j: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(j["host"], BLADE.json());
+        assert_eq!(j["data"][0]["type"], "mios");
+    }
+}
