@@ -7439,7 +7439,7 @@
     },
     {
       "path": "tests/test-blade-port-wiring.py",
-      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web; image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.",
+      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-k3s.container",

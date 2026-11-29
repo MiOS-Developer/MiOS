@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web; image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.
+# AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.
 # AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-guacd.container, usr/share/containers/systemd/mios-guacamole.container, usr/share/containers/systemd/mios-pxe-hub.container
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import re
@@ -22,7 +22,9 @@ class BladePortWiring(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with open(ROOT / "usr/share/mios/mios.toml", "rb") as f:
-            cls.ports = tomllib.load(f)["ports"]
+            ssot = tomllib.load(f)
+        cls.ports = ssot["ports"]
+        cls.guacamole = ssot["guacamole"]
 
     def quadlet_exec(self, name: str) -> str:
         execs = directive((QUADLETS / name).read_text(encoding="utf-8"), "Exec")
@@ -82,6 +84,23 @@ class BladePortWiring(unittest.TestCase):
         connectors = server.findall("./Service/Connector")
         self.assertEqual([c.get("port") for c in connectors], ["${mios.guacamole.port}"])
         self.assertEqual(server.get("port"), "-1", "the shutdown port must not bind")
+
+    def test_guacamole_reads_the_template_render_guacamole_writes(self):
+        g = self.guacamole
+        text = (QUADLETS / "mios-guacamole.container").read_text(encoding="utf-8")
+        # The image takes GUACAMOLE_HOME as a template; user-mapping.xml in it is the
+        # connection set `mios-gen render-guacamole` writes to /run/<runtime_dir>.
+        self.assertIn(
+            f"/run/{g['runtime_dir']}:{g['template_mount']}:ro,z", directive(text, "Volume")
+        )
+        env = directive(text, "Environment")
+        self.assertIn(f"GUACAMOLE_HOME={g['template_mount']}", env)
+        self.assertIn(f"SKIP_IF_UNAVAILABLE={g['skip_if_unavailable']}", env)
+        self.assertEqual(directive(text, "RuntimeDirectory"), [g["runtime_dir"]])
+        # Rendered as root before every start; "-": a failed render never blocks the service.
+        self.assertIn(
+            "-/usr/bin/mios-gen render-guacamole --root /", directive(text, "ExecStartPre")
+        )
 
 
 if __name__ == "__main__":

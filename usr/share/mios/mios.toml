@@ -7727,12 +7727,14 @@ max_devices = 4                     # redirected devices per session, 1..16
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
 runtime_dir         = "mios-guacamole"   # /run/<runtime_dir>: the Quadlet's RuntimeDirectory= and the rendered template
-file_group         = "mios-guacamole"   # the only group that may read user-mapping.xml (the container's Group=)
+template_mount      = "/etc/guacamole"   # where the image reads its GUACAMOLE_HOME template from (the Quadlet mounts /run/<runtime_dir> here)
+file_group        = "mios-guacamole"   # the only group that may read user-mapping.xml (the container's Group=)
 data_source         = "default"          # the file provider's identifier, part of every client URL
 url_path            = "/guacamole"       # the web app's path on [ports].guacamole_web
 serve_route         = "guacamole"        # [tailscale.serve.routes.<serve_route>]: the catalog's URL origin (its service, else its node route)
 login_user_source   = "identity.username"   # dotted SSOT path of the Guacamole login name
 login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]   # secrets.env keys, first set wins; none set = no file login
+skip_if_unavailable = "postgresql"       # SKIP_IF_UNAVAILABLE: providers whose failure must not block the file login (the JDBC schema is not seeded)
 self_name           = ""                 # this host's label; "" = its tailnet HostName, else the OS hostname
 self_kind           = "blade"            # offer list this host takes; a MiOS-DEV host tier sets "guest"
 discover            = true               # add tailnet peers (`tailscale status --json`) the session selector lists ([terminal.sessions] node_host_glob)
@@ -15941,7 +15943,9 @@ Environment = [
   "POSTGRESQL_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}",
   "GUACD_HOSTNAME=localhost",
   "GUACD_PORT=${MIOS_PORTS_GUACD:-8560}",
-  "CATALINA_OPTS=-Dmios.guacamole.port=${MIOS_PORTS_GUACAMOLE_WEB:-8220}"
+  "CATALINA_OPTS=-Dmios.guacamole.port=${MIOS_PORTS_GUACAMOLE_WEB:-8220}",
+  "GUACAMOLE_HOME=${MIOS_GUACAMOLE_TEMPLATE_MOUNT:-/etc/guacamole}",
+  "SKIP_IF_UNAVAILABLE=${MIOS_GUACAMOLE_SKIP_IF_UNAVAILABLE:-postgresql}"
 ]
 EnvironmentFile = "/etc/mios/install.env"
 Group = "${MIOS_GUACAMOLE_GID:-810}"
@@ -15953,15 +15957,23 @@ Label = [
 ]
 Pod = "mios-system.pod"
 User = "${MIOS_GUACAMOLE_UID:-810}"
-Volume = "/usr/share/mios/guacamole/server.xml:/usr/local/tomcat/conf/server.xml:ro"
+# The GUACAMOLE_HOME template: user-mapping.xml + connections.json from `mios-gen render-guacamole` ([guacamole]).
+Volume = [
+  "/usr/share/mios/guacamole/server.xml:/usr/local/tomcat/conf/server.xml:ro",
+  "/run/${MIOS_GUACAMOLE_RUNTIME_DIR:-mios-guacamole}:${MIOS_GUACAMOLE_TEMPLATE_MOUNT:-/etc/guacamole}:ro,z"
+]
 
 [containers.mios-guacamole.Install]
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-guacamole.Service]
 Delegate = "yes"
+# Rendered as root before every start (it reads secrets.env); "-": a failed render never blocks Guacamole.
+ExecStartPre = "-/usr/bin/mios-gen render-guacamole --root /"
 Restart = "on-failure"
 RestartSec = "10"
+RuntimeDirectory = "${MIOS_GUACAMOLE_RUNTIME_DIR:-mios-guacamole}"
+RuntimeDirectoryMode = "0755"
 
 [containers.mios-guacamole.Unit]
 After = "network-online.target mios-pgvector.service"
