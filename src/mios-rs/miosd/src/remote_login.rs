@@ -71,6 +71,12 @@ pub enum Action {
     /// Quiet anchor for an isolated, unauthenticated portal.
     #[command(hide = true)]
     Canvas,
+    /// Web terminal entry ([terminal.remote_login].web_entry): reach this same login through
+    /// this node's own sshd, so tuigreet over real PAM stays the single sign-on.
+    Web {
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
 pub async fn run(action: Action) -> Result<(), String> {
@@ -87,6 +93,7 @@ pub async fn run(action: Action) -> Result<(), String> {
         Action::Greeter { proxy, geometry } => greeter(&proxy, &geometry).await,
         Action::Session { geometry } => session(&geometry).await,
         Action::Canvas => canvas().await,
+        Action::Web { root } => crate::sessions::web_entry(&root),
     }
 }
 

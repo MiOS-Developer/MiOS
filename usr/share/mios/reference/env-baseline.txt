@@ -4606,6 +4606,11 @@ MIOS_REMOTE_RDP_VIRTUAL_SCALE=auto
 MIOS_REMOTE_RDP_VIRTUAL_WORKSPACE=remote
 MIOS_REMOTE_RDP_WAYVNC_BINARY=auto
 MIOS_REMOTE_RDP_WAYVNC_RESTARTS=5
+MIOS_REMOTE_SESSIONS_ENABLED=true
+MIOS_REMOTE_SESSIONS_ENTRIES={ id = "mios-desktop", label = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)", roles = ["blade", "dev"], session_key = "desktop.greeter.default_session", transports = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"], type = "graphical" },{ id = "gnome", label = "GNOME", roles = ["blade", "dev"], session = "gnome", transports = ["rdp", "guacamole-browser"], type = "graphical" },{ id = "tmux-os", label = "MiOS-Tmux / tmux-os sessions, apps and TUIs", roles = ["blade", "dev", "node", "windows"], transports = ["terminal"], type = "terminal" },{ id = "windows-console", label = "Windows desktop (live console stream)", note = "Streams the live console session of {host}; nothing is signed out.", roles = ["windows"], transports = ["sunshine", "steam", "guacamole-browser"], type = "graphical" },{ account_format = '{host}\\{account}', account_key = "identity.username", id = "windows-rdp-console", label = "Windows RDP as the console user", note = "Reconnects to the live console session of {account} on {host}.", port = "", roles = ["windows"], transports = ["rdp"], type = "graphical" },{ account_format = '.\\{account}', account_key = "identity.admin_username", console_key = "identity.username", id = "windows-rdp-other", label = "Windows RDP as another user", port = "", roles = ["windows"], transports = ["rdp"], type = "graphical", warning = "Signing in as {account} disconnects the console session of {console} on {host}; it stays signed in and resumes when {console} signs in again." },{ delivery = ["both", "app", "browser"], id = "options", label = "Options", roles = ["blade", "dev", "node", "windows"], type = "options" }
+MIOS_REMOTE_SESSIONS_ROLES={ id = "blade", label = "MiOS Blade", owns_display = true, tailscale_tag = "tag:mios-blade", virtualization = ["none"] },{ id = "dev", label = "MiOS-DEV", reach_via = ["windows"], tailscale_tag = "tag:mios-dev", virtualization = ["wsl"] },{ default = true, id = "node", label = "Hosted node" },{ id = "windows", label = "Windows host", owns_display = true, peer_backends = ["windows-interop", "native-windows"], tailscale_os = ["windows"] }
+MIOS_REMOTE_SESSIONS_TITLE=Remote sessions
+MIOS_REMOTE_SESSIONS_TRANSPORTS={ id = "rdp", label = "RDP (Windows App, mstsc, Remmina)", port = "rdp", roles = ["blade", "dev", "windows"], settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credentials:i:1", "authentication level:i:2"] },{ enabled = false, id = "vnc", label = "VNC", roles = ["blade", "dev"] },{ id = "sunshine", label = "Sunshine stream (Moonlight)", roles = ["blade", "windows"] },{ id = "steam", label = "Steam Remote Play", path = "open/bigpicture", roles = ["blade", "windows"] },{ id = "guacamole-browser", label = "Browser stream (Guacamole)", path = "/guacamole/", relay_roles = ["windows"], roles = ["blade", "dev", "windows"], route = "guacamole" },{ id = "terminal", label = "Terminal (ssh, web terminal)", port = "ssh", roles = ["blade", "dev", "node", "windows"], route = "ttyd_bash" }
 MIOS_REPOS_EXTERNAL_HYPRLAND_BASEURL=https://download.copr.fedorainfracloud.org/results/ashbuk/Hyprland-Fedora/fedora-$releasever-$basearch/
 MIOS_REPOS_EXTERNAL_HYPRLAND_DEPENDENCIES_BASEURL=https://download.copr.fedorainfracloud.org/results/nett00n/hyprland/fedora-$releasever-$basearch/
 MIOS_REPOS_EXTERNAL_HYPRLAND_DEPENDENCIES_ENABLED=true
@@ -5685,6 +5690,7 @@ MIOS_TERMINAL_REMOTE_LOGIN_STATE_DIRECTORY=/run/mios-remote-login
 MIOS_TERMINAL_REMOTE_LOGIN_SUDO=/usr/bin/sudo
 MIOS_TERMINAL_REMOTE_LOGIN_SYSTEMD_RUN=/usr/bin/systemd-run
 MIOS_TERMINAL_REMOTE_LOGIN_TUIGREET=/usr/bin/tuigreet
+MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY=true
 MIOS_TERMINAL_REMOTE_LOGIN_WORKER=/usr/bin/miosd
 MIOS_TERMINAL_RIGHT_MARGIN=0
 MIOS_TERMINAL_ROWS=20

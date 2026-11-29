@@ -20,6 +20,8 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
+mod remote_sessions;
+#[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
@@ -549,6 +551,12 @@ enum Commands {
     RemoteLogin {
         #[command(subcommand)]
         action: remote_login::Action,
+    },
+    /// Remote-session catalogue ([remote.sessions]): validate it, or resolve a credential-free launch target
+    #[cfg(target_os = "linux")]
+    RemoteSession {
+        #[command(subcommand)]
+        action: remote_sessions::Action,
     },
     /// Internal greetd PAM session ownership handoff for the controlling Linux VT
     #[cfg(target_os = "linux")]
@@ -1990,6 +1998,13 @@ async fn main() {
         Commands::RemoteLogin { action } => {
             if let Err(error) = remote_login::run(action.clone()).await {
                 eprintln!("[miosd] remote login: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::RemoteSession { action } => {
+            if let Err(error) = remote_sessions::run(action.clone()) {
+                eprintln!("[miosd] remote session: {error}");
                 std::process::exit(1);
             }
         }

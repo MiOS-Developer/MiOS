@@ -2309,7 +2309,8 @@ auth_pass          = ""
 ssl_cert           = ""
 ssl_key            = ""
 # Per-instance shell overrides. Empty = use the per-service default
-# (mios-ttyd-bash -> /bin/bash; mios-ttyd-powershell ->
+# (mios-ttyd-bash -> the remote logon when [terminal.remote_login].web_entry,
+# else /bin/bash; mios-ttyd-powershell ->
 # /usr/libexec/mios/mios-powershell --shell which resolves pwsh.exe).
 bash_shell         = ""
 powershell_shell   = ""
@@ -7696,6 +7697,172 @@ allow       = []                    # "VVVV:PPPP", "VVVV:*" or "class:CC" (hex);
 deny        = ["class:09", "class:03", "class:e0"]   # hubs, HID (keyboards/mice/pads inject input), wireless controllers; deny wins over allow
 max_devices = 4                     # redirected devices per session, 1..16
 
+# ----------------------------------------------------------------------------
+# [remote.sessions] -- the remote-session catalogue. The flow: a terminal on the
+# mesh (SSH, the Portal terminal, [tailscale.serve.routes.ttyd_bash]) opens the
+# remote logon ([terminal.remote_login]: tuigreet over real PAM is the single
+# sign-on), whose session command is the global session selector
+# (miosd sessions, [terminal.sessions]) across Blades, nodes and MiOS-DEV. Next
+# to each host's tmux sessions, apps and TUIs the selector lists what this
+# catalogue offers there; a graphical choice resolves to a launch target for
+# the client's default app (an rdp:// URI plus a generated .rdp, moonlight://,
+# steam://, ssh://) and/or a browser stream on the host's serve route. A target
+# never carries a credential: the client signs in at the remote side.
+#
+# Every reference names an SSOT key: a transport's port is a [ports] key ("" =
+# the client's protocol default), its route a [tailscale.serve.routes] key; an
+# entry's account_key / console_key / session_key name SSOT keys. A host holds
+# every role whose rule matches: its tailnet tag (one of
+# [tailscale.services].host_tags), its [terminal.sessions.peers] backend, its
+# tailnet OS, or -- this node only -- systemd-detect-virt; no match = the
+# default role. A host offers an entry over a transport only when ONE of its
+# roles is in both lists. The Blade owns the hardware: a transport of kind
+# sunshine or steam may list only roles with owns_display = true (GPU encoders
+# and displays exist on Blades and physical hosts; hosted guests have none).
+# relay_roles run no browser-stream server: this node's Guacamole serves them.
+# A role's reach_via: a host of it with no tailnet address of its own is dialled
+# (app targets only) through a mesh host of those roles -- its port forward.
+# The servers themselves -- RDP and its TLS/secrets ([remote.rdp]), Guacamole,
+# Windows portproxy/firewall/local accounts and Sunshine on Windows -- are
+# provisioned elsewhere; this table only names them.
+# Consumer: src/mios-rs/miosd/src/remote_sessions.rs (`miosd remote-session`,
+# the selector rows); tests: tests/test-remote-session-catalogue.py.
+# ----------------------------------------------------------------------------
+[remote.sessions]
+enabled = true
+title   = "Remote sessions"
+
+[[remote.sessions.roles]]
+id             = "blade"
+label          = "MiOS Blade"
+tailscale_tag  = "tag:mios-blade"
+virtualization = ["none"]           # this node on bare metal owns its GPUs and displays
+owns_display   = true
+
+[[remote.sessions.roles]]
+id             = "dev"
+label          = "MiOS-DEV"
+tailscale_tag  = "tag:mios-dev"
+virtualization = ["wsl"]            # the WSL guest on its Windows host: no encoder, no display
+reach_via      = ["windows"]        # behind NAT, its clients dial the Windows host's port forward
+
+[[remote.sessions.roles]]
+id      = "node"
+label   = "Hosted node"
+default = true                      # untagged hosts: no hardware is assumed
+
+[[remote.sessions.roles]]
+id            = "windows"
+label         = "Windows host"
+peer_backends = ["windows-interop", "native-windows"]
+tailscale_os  = ["windows"]
+owns_display  = true
+
+[[remote.sessions.transports]]
+id       = "rdp"
+label    = "RDP (Windows App, mstsc, Remmina)"
+roles    = ["blade", "dev", "windows"]
+port     = "rdp"
+# Lines added to the generated .rdp and rdp:// URI. Never a password: the client prompts.
+settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credentials:i:1", "authentication level:i:2"]
+
+[[remote.sessions.transports]]
+id      = "vnc"
+label   = "VNC"
+enabled = false                     # no tailnet VNC listener: wayvnc serves only the RDP bridge and [remote.rdp].stale_ports scrubs 5900-5999
+roles   = ["blade", "dev"]
+
+[[remote.sessions.transports]]
+id    = "sunshine"
+label = "Sunshine stream (Moonlight)"
+roles = ["blade", "windows"]        # port "" = Moonlight's own default for the host
+
+[[remote.sessions.transports]]
+id    = "steam"
+label = "Steam Remote Play"
+roles = ["blade", "windows"]
+path  = "open/bigpicture"           # steam://<path>: the host appears under Remote Play on the same Steam account
+
+[[remote.sessions.transports]]
+id          = "guacamole-browser"
+label       = "Browser stream (Guacamole)"
+roles       = ["blade", "dev", "windows"]
+relay_roles = ["windows"]
+route       = "guacamole"
+path        = "/guacamole/"
+
+[[remote.sessions.transports]]
+id    = "terminal"
+label = "Terminal (ssh, web terminal)"
+roles = ["blade", "dev", "node", "windows"]
+port  = "ssh"
+route = "ttyd_bash"
+
+[[remote.sessions.entries]]
+id          = "mios-desktop"
+label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
+type        = "graphical"
+session_key = "desktop.greeter.default_session"
+roles       = ["blade", "dev"]
+transports  = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]
+
+[[remote.sessions.entries]]
+id         = "gnome"
+label      = "GNOME"
+type       = "graphical"
+session    = "gnome"                # wayland-sessions id of gnome-session-wayland-session
+roles      = ["blade", "dev"]
+transports = ["rdp", "guacamole-browser"]
+
+[[remote.sessions.entries]]
+id         = "tmux-os"
+label      = "MiOS-Tmux / tmux-os sessions, apps and TUIs"
+type       = "terminal"
+roles      = ["blade", "dev", "node", "windows"]
+transports = ["terminal"]
+
+# Windows hosts: the live console session streams by default; RDP signs in only
+# with the local MiOS accounts of [identity], never a Microsoft account. Windows'
+# own RDP listener is the client's protocol default (port ""): [ports].rdp on a
+# Windows host's address forwards to its MiOS-DEV guest.
+[[remote.sessions.entries]]
+id         = "windows-console"
+label      = "Windows desktop (live console stream)"
+type       = "graphical"
+roles      = ["windows"]
+transports = ["sunshine", "steam", "guacamole-browser"]
+note       = "Streams the live console session of {host}; nothing is signed out."
+
+[[remote.sessions.entries]]
+id             = "windows-rdp-console"
+label          = "Windows RDP as the console user"
+type           = "graphical"
+roles          = ["windows"]
+transports     = ["rdp"]
+port           = ""
+account_key    = "identity.username"
+account_format = "{host}\\{account}"
+note           = "Reconnects to the live console session of {account} on {host}."
+
+[[remote.sessions.entries]]
+id             = "windows-rdp-other"
+label          = "Windows RDP as another user"
+type           = "graphical"
+roles          = ["windows"]
+transports     = ["rdp"]
+port           = ""
+account_key    = "identity.admin_username"
+account_format = ".\\{account}"
+console_key    = "identity.username"
+warning        = "Signing in as {account} disconnects the console session of {console} on {host}; it stays signed in and resumes when {console} signs in again."
+
+[[remote.sessions.entries]]
+id       = "options"
+label    = "Options"
+type     = "options"
+roles    = ["blade", "dev", "node", "windows"]
+delivery = ["both", "app", "browser"]   # where graphical sessions open; the first is the default
+
 
 [flatpak]
 prefer_beta      = true       # check flathub-beta first; fall back to flathub
@@ -12488,6 +12655,11 @@ probe_program = "/usr/libexec/mios/mios-computer-use"
 # Privileged readers use only root-owned vendor/host layers; no user overrides.
 [terminal.remote_login]
 enabled = true
+# The web terminal (ttyd bash: the Portal terminal and [tailscale.serve.routes.ttyd_bash])
+# opens this same logon: `miosd remote-login web` hops over this node's own sshd on its
+# tailnet address with the account's mesh SSH identity (as for [terminal.sessions] peers),
+# so tuigreet over real PAM stays the single sign-on. An explicit [ttyd].bash_shell wins.
+web_entry = true
 minimum_uid = 1000
 maximum_uid = 60000
 state_directory = "/run/mios-remote-login"
@@ -20018,6 +20190,7 @@ unit = [
     "tests/test-keymap-overlay.py",
     "tests/test-mios-controls.py",
     "tests/test-session-selector-controller.py",
+    "tests/test-remote-session-catalogue.py",
     "tests/test-tmux-menu-alias.py",
     "tests/test-tmux-workspace-hook-storm.py",
     "tests/test-mcp-federation.py",
