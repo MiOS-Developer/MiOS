@@ -10,10 +10,10 @@ shims under win32/posix, and CMake sources derived from the release.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 new file mode 100644
-index 00000000..80836e21
+index 00000000..6e51d94f
 --- /dev/null
 +++ b/CMakeLists.txt
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,343 @@
 +cmake_minimum_required(VERSION 3.16)
 +project(tmux C)
 +
@@ -23,9 +23,6 @@ index 00000000..80836e21
 +if(NOT TMUX_VERSION MATCHES "^[0-9]+\\.[0-9]+[a-z]?$")
 +    message(FATAL_ERROR "cannot read the tmux release from configure.ac: ${TMUX_AC_INIT}")
 +endif()
-+
-+# Require Windows 10 1809+ for ConPTY
-+set(CMAKE_SYSTEM_VERSION 10.0.17763.0)
 +
 +# Use MSVC runtime
 +set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -6149,7 +6146,7 @@ index 00000000..e8063539
 +}
 diff --git a/win32/win32-platform.h b/win32/win32-platform.h
 new file mode 100644
-index 00000000..6d504405
+index 00000000..a300ac31
 --- /dev/null
 +++ b/win32/win32-platform.h
 @@ -0,0 +1,1104 @@
@@ -7043,7 +7040,7 @@ index 00000000..6d504405
 +void  win32_process_unwatch(pid_t pid);
 +void  win32_process_init(void);
 +void  win32_process_cleanup(void);
-+/* Make CRT invalid-parameter errors return (EINVAL) instead of aborting. */
++/* CRT invalid-parameter errors return EINVAL rather than end the process. */
 +void  win32_crt_guard(void);
 +pid_t win32_process_spawn(const char *cmd, const char *cwd, int outfd);
 +void  win32_launch_server(const char *label, int verbosity, char **files,

@@ -1,4 +1,4 @@
-// AI-hint: Cross-build the native Windows MiOS-Tmux (tmux.exe) in an admitted MiOS-DEV context: the floating tmux release with the desktop and Windows patches (--fuzz=0), a verified libevent release, clang-cl/lld-link against the cargo-xwin CRT/SDK with a static CRT, then audit the PE image and its DLL imports against [build.native.windows] and stage it with a digest receipt.
+// AI-hint: Cross-build the native Windows MiOS-Tmux: verified tmux and libevent sources, the desktop and Windows patches (--fuzz=0), clang-cl and lld-link with a static CRT, a PE and DLL-import audit, staged with a digest receipt.
 // AI-related: usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows], usr/share/mios/mios.toml [build.native.windows], tools/patches/tmux-windows.patch, tools/native/mios-gen/src/tmux_desktop_build.rs, automation/lib/tmux-windows.sh
 // AI-functions: run, libevent_plan, audit_image, strings
 #![forbid(unsafe_code)]
