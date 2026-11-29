@@ -2,7 +2,9 @@
 # AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
+import os
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -66,14 +68,15 @@ def test_build_context_preserves_tracked_sources():
         assert private.read_text() == "untracked cache", "restoration must not modify untracked files"
 
 def test_node_daemon_unit_command():
-    """The installed unit invokes the daemon CLI with a supplied SSOT port."""
+    """The installed unit runs the daemon, which resolves its identity and SSOT port at run time."""
     root = Path(__file__).resolve().parents[1]
     config = tomllib.loads((root / "usr/share/mios/mios.toml").read_text())
     service = config["units"]["mios-node.service"]["Service"]
     command = service["ExecStart"].split()
     assert command[:2] == ["/usr/bin/mios-node", "run"], "node unit must invoke the run subcommand"
-    assert command[2::2] == ["--node-id", "--port"], "node unit must use named CLI arguments"
-    assert command[-1] == "${MIOS_PORTS_NODE}", "node port must remain SSOT driven"
+    # 81f38fbf8: `run` resolves the node id ([node].id, MIOS_NODE_ID) and MIOS_PORTS_NODE
+    # itself, so the unit passes neither; an argument it does pass must be a named option.
+    assert all(arg.startswith("--") for arg in command[2::2]), "node unit must use named CLI arguments"
     assert "MIOS_PORTS_NODE=${MIOS_PORTS_NODE}" in service["Environment"], "node unit must supply its runtime port"
     assert not any(":-" in value for value in [service["ExecStart"], *service["Environment"]]), "node unit must carry no shell default expressions"
     unit = (root / "usr/lib/systemd/system/mios-node.service").read_text()
