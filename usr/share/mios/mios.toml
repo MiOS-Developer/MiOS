@@ -21003,8 +21003,9 @@ binaries = [
   "mios-gate", "mios-gen", "mios-resolver", "mios-serve", "mios-probe",
   "mios-install", "mios-build", "mios-task", "mios-node", "mios-launch",
   "mios-wallpaperd", "mios-inputd", "mios-pip-gravity", "miosd", "mios-fanctl", "mios-displays", "mios-shot", "mios-mons",
+  "mios-controls",
 ]
-max_unowned = 128
+max_unowned = 5
 universe = [
   "tools/", "automation/", "usr/libexec/mios/", "usr/lib/mios/",
   "usr/share/mios/windows/", "installation/", "tests/", ".",
@@ -21015,15 +21016,16 @@ port-lane = ["gate", "gen"]
 native-tier = [
   "resolver", "serve", "probe", "install", "build", "task", "node", "apps",
   "wallpaperd", "daemon_meta", "fan", "shot", "input", "mons",
+  "displays", "controls", "pip_gravity",
 ]
 agent-plane = ["ai-plane"]
 build-lane = ["automation-glue"]
 qa-lane = ["tests"]
 
 [rust.categories.roles]
-cli = ["gate", "gen", "resolver", "probe", "install", "build", "task", "daemon_meta", "fan", "shot"]
+cli = ["gate", "gen", "resolver", "probe", "install", "build", "task", "daemon_meta", "fan", "shot", "displays", "controls"]
 services = ["serve"]
-daemons = ["node", "wallpaperd", "input"]
+daemons = ["node", "wallpaperd", "input", "pip_gravity"]
 apps = ["apps", "mons"]
 exempt = ["ai-plane", "automation-glue", "tests"]
 
@@ -21036,6 +21038,13 @@ scope = [
   "tools/audit-*.py", "tools/ascii-sweep.py",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
   "usr/lib/mios/mios_comments.py",
+  "automation/lib/mios_var_closure.py", "automation/validate-kargs.py",
+  "automation/verify-ps-signatures.ps1",
+  "tools/mios_tracked.py", "tools/pipe-parity-check.py",
+  "tools/verb-template-check.py", "tools/verify-images.py",
+  "usr/libexec/mios/win/xbox/conform.py", "usr/libexec/mios/win/xbox/spec_coverage.py",
+  "usr/libexec/mios/win/xbox/spec_items.py", "usr/libexec/mios/win/xbox/probe.py",
+  "usr/share/mios/windows/xbox/mios-xbox-probe.ps1",
 ]
 crates = [
   "mios-aiplane-lint", "mios-comment-lex", "mios-drift-runner", "mios-hardcode-lint",
@@ -21075,6 +21084,10 @@ scope = [
   "usr/libexec/mios/win/*.py",
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
+  "tools/lib/generate-sbom.py", "tools/sync-dotfiles.py",
+  "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
+  "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
+  "usr/libexec/mios/win/xbox/capture.py",
 ]
 crates = [
   "generate-names-registry", "mios-render-quadlets", "mios-unit-gen",
@@ -21088,6 +21101,11 @@ replaces = []
 scope = [
   "usr/lib/mios/mios_toml.py", "tools/lib/userenv.sh", "tools/read-ssot-key.py",
   "tools/refresh-env.py",
+  "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
+  "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py",
+  "usr/lib/mios/mios_env.py",
+  "usr/libexec/mios/materialize-config-toml.py", "usr/libexec/mios/materialize-user-config.py",
+  "usr/libexec/mios/seed-db-config.py", "usr/libexec/mios/cfg/drift_reconciler.py",
 ]
 crates = ["mios-toml-get", "mios-ai-config", "mios-ssot-walk", "mios-config"]
 
@@ -21109,6 +21127,14 @@ scope = [
   "usr/libexec/mios/ux/biometric_lock.py", "usr/libexec/mios/ux/clipboard_sync.py",
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
+  "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
+  "usr/lib/mios/mios_oscontrol_client.py",
+  "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
+  "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
+  "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",
+  "usr/libexec/mios/ui/webrtc_stream.py", "tools/provision-agent-mtls.py",
+  "usr/share/mios/windows/mios-igpu-server.ps1", "usr/share/mios/windows/mios-oscontrol-server.ps1",
+  "usr/share/mios/windows/mios-pc-control.ps1", "usr/share/mios/windows/mios-uia-dump.ps1",
 ]
 crates = ["mios-agent-relay", "mios-service-core", "mios-ssh-ca"]
 
@@ -21121,6 +21147,9 @@ scope = [
   "usr/lib/mios/mios_agent_tui.py",
   "tools/system-profiler.sh", "tools/run-all-profilers.sh",
   "tools/profile-compare.sh", "tools/fetch-image-facts.sh",
+  "tools/vfio-verify.sh", "tools/find-ovmf-firmware.sh",
+  "tools/get-secureboot-ovmf.sh", "tools/fix-secureboot-now.sh",
+  "usr/libexec/mios/diag/coredump_sanitizer.py", "usr/libexec/mios/diag/ebpf_trace.py",
 ]
 crates = ["mios-edge-status"]
 
@@ -21131,11 +21160,22 @@ replaces = []
 scope = [
   "Get-MiOS.ps1", "Uninstall-MiOS.ps1", "install-mios-agents.sh",
   "installation/*.sh", "installation/*.ps1",
-  "config/bootstrap/*.sh", "config/bootstrap/*.ps1",
   "usr/libexec/mios/deploy/*.py",
   "usr/share/mios/windows/mios-native-client-setup.ps1",
   "usr/share/mios/windows/mios-ai-node.ps1",
   "tools/install.sh",
+  "automation/lib/agreements-banner.ps1",
+  "tools/fix-ovmf-enrollment.sh", "tools/configure-xbox-cpu.sh",
+  "tools/rtx4090-vfio-configurator.sh", "tools/vm-cpu-pin-manager.sh",
+  "usr/libexec/mios/vfio/setup-looking-glass.py",
+  "usr/libexec/mios/automation/35-xrdp-enhanced-session.sh",
+  "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
+  "usr/share/mios/windows/xbox/mios-gpu-driver.ps1",
+  "usr/share/mios/windows/mios-looking-glass-idd.ps1",
+  "usr/share/mios/windows/deploy-mios-hyperv-m.ps1",
+  "usr/share/mios/windows/mios-agent-cli-setup.ps1",
+  "usr/share/mios/windows/mios-*-mcp-setup.ps1",
+  "usr/share/mios/windows/mios-ssh-setup.ps1",
 ]
 
 [rust.categories.build]
@@ -21143,9 +21183,7 @@ binary = "mios-build"
 description = "Native compilation, phase registry validation, and artifact packaging"
 replaces = []
 scope = [
-  "build-mios.ps1", "mios-pipeline.ps1", "mios-build-local.ps1",
-  "mios-cloud-build.ps1", "mios-windows-export.ps1", "preflight.ps1",
-  "push-to-github.ps1",
+  "build-mios.ps1", "mios-build-local.ps1",
   "tools/sync-generated.sh", "tools/sync-bootstrap.py",
   "tools/ci-suites.py",
   "tools/lib/generate-build-scripts.py", "tools/windows/*.ps1",
@@ -21156,6 +21194,17 @@ scope = [
   "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1",
   "usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1",
   "usr/share/mios/windows/mios-wsl-keepalive.ps1",
+  "usr/share/mios/windows/mios-wsl-session-task.ps1",
+  "automation/mios-build-builder.ps1", "tools/compile-dashboard-binary.py",
+  "tools/lib/ci-runtime.sh", "tools/mios-upstream-monitor.sh",
+  "tools/sign-powershell.ps1", "usr/lib/mios/heavy-lock.sh",
+  "usr/libexec/mios/materialize-build-ctx.py",
+  "usr/libexec/mios/build/liveiso.py", "usr/libexec/mios/boot/fastboot_mgr.py",
+  "usr/libexec/mios/win/xbox/build.py", "usr/libexec/mios/win/xbox/fetch.py",
+  "usr/libexec/mios/win/xbox/resolve_latest.py", "usr/libexec/mios/win/xbox/worker.py",
+  "usr/share/mios/windows/build/MiOS-Xbox-Capture.ps1",
+  "usr/share/mios/windows/build/MiOS-Xbox-Worker.ps1",
+  "usr/share/mios/windows/build/New-MiOSXboxImage.ps1",
 ]
 crates = ["mios-bake-plan", "mios-toolchain-pin", "xtask"]
 
@@ -21168,11 +21217,22 @@ replaces = []
 binary = "mios-node"
 description = "MiOS edge mesh VPN coordinator and node daemon"
 replaces = []
+scope = [
+  "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py",
+  "usr/libexec/mios/cluster/raft_coordinator.py",
+  "usr/share/mios/windows/mios-tailscale-serve.ps1",
+]
 
 [rust.categories.apps]
 binary = "mios-launch"
 description = "Windows native terminal launcher and desktop client"
 replaces = []
+scope = [
+  "usr/share/mios/windows/mios-ai.ps1", "usr/share/mios/windows/mios-native-shell.ps1",
+  "usr/share/mios/windows/mios-window-foreground.ps1",
+  "usr/libexec/mios/cat/launcher.py", "usr/libexec/mios/desktop/gpu_terminal.py",
+  "usr/libexec/mios/display/looking_glass.py",
+]
 crates = ["mios-browser"]
 
 [rust.categories.mons]
@@ -21184,17 +21244,22 @@ replaces = []
 binary = "mios-wallpaperd"
 description = "Dynamic live wallpaper daemon and directX GPU supervisor"
 replaces = []
+scope = ["usr/share/mios/windows/Set-MiOSWallpaper.ps1"]
 
 [rust.categories.input]
 binary = "mios-inputd"
 description = "Native global controller input policy and evdev/uinput bridge; observe-first migration of the existing input daemon"
 replaces = []
-scope = ["usr/libexec/mios/mios-gamepad-hypr3d"]
+scope = ["usr/libexec/mios/mios-gamepad-hypr3d", "usr/libexec/mios/ui/libei_input.py"]
 
 [rust.categories.daemon_meta]
 binary = "miosd"
 description = "System management meta-CLI and execution dispatcher"
 replaces = []
+scope = [
+  "usr/lib/mios/cli/__init__.py", "usr/lib/mios/cli/formatter.py",
+  "usr/lib/mios/cli/plugin_loader.py", "usr/libexec/mios/plugins/hello.py",
+]
 
 [rust.categories.fan]
 binary = "mios-fanctl"
@@ -21210,6 +21275,18 @@ replaces = []
 binary = "mios-displays"
 description = "Monitor settings backend (list/apply/confirm/revert/save) for the Quickshell Displays app"
 replaces = []
+scope = ["usr/libexec/mios/display/multimonitor_sync.py"]
+
+[rust.categories.controls]
+binary = "mios-controls"
+description = "Terminal binding editor and device views for the layered MiOS binding map"
+replaces = []
+
+[rust.categories.pip_gravity]
+binary = "mios-pip-gravity"
+description = "Floating-window magnetism: PiP flank rails, HUD magnetism and named window-snap region geometry"
+replaces = []
+scope = ["usr/libexec/mios/mios_window_region.py"]
 
 # -- Exempt script domains (ADR-0011 language-per-domain; NOT porting targets) --
 [rust.categories.ai-plane]
@@ -21220,6 +21297,10 @@ scope = [
   "usr/lib/mios/agent-pipe/**", "usr/lib/mios/agents/**",
   "usr/lib/mios/gateway-agent/**", "usr/share/mios/owui/**",
   "usr/share/mios/hermes/**", "automation/support/**",
+  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**", "usr/lib/mios/mios_translate.py",
+  "usr/libexec/mios/mios-codemode-api.py", "usr/libexec/mios/prompt/pruning.py",
+  "usr/libexec/mios/rag/memory-compact.py", "usr/libexec/mios/graph/traversal.py",
+  "automation/cicd/02-distill-agent-weights.py",
 ]
 
 [rust.categories.automation-glue]
@@ -21232,7 +21313,7 @@ scope = ["automation/**/*.sh"]
 description = "Test suites port only with the surface they guard; tools/test_*.py are the python gates' own unit tests"
 replaces = []
 crates = []
-scope = ["tests/**", "tools/test_*.py"]
+scope = ["tests/**", "tools/test_*.py", "usr/lib/mios/test_*.py", "usr/libexec/mios/test_*.py"]
 
 # The SSOT walk every MIOS_* export projection applies: mios-resolver (and so
 # userenv.sh and globals.{sh,ps1}) and mios_toml.py read these lists from the

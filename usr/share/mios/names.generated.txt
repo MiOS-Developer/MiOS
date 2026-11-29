@@ -11572,9 +11572,11 @@ rust.categories.task.replaces  MIOS_RUST_CATEGORIES_TASK_REPLACES
 rust.categories.node.binary  MIOS_RUST_CATEGORIES_NODE_BINARY
 rust.categories.node.description  MIOS_RUST_CATEGORIES_NODE_DESCRIPTION
 rust.categories.node.replaces  MIOS_RUST_CATEGORIES_NODE_REPLACES
+rust.categories.node.scope  MIOS_RUST_CATEGORIES_NODE_SCOPE
 rust.categories.apps.binary  MIOS_RUST_CATEGORIES_APPS_BINARY
 rust.categories.apps.description  MIOS_RUST_CATEGORIES_APPS_DESCRIPTION
 rust.categories.apps.replaces  MIOS_RUST_CATEGORIES_APPS_REPLACES
+rust.categories.apps.scope  MIOS_RUST_CATEGORIES_APPS_SCOPE
 rust.categories.apps.crates  MIOS_RUST_CATEGORIES_APPS_CRATES
 rust.categories.mons.binary  MIOS_RUST_CATEGORIES_MONS_BINARY
 rust.categories.mons.description  MIOS_RUST_CATEGORIES_MONS_DESCRIPTION
@@ -11582,6 +11584,7 @@ rust.categories.mons.replaces  MIOS_RUST_CATEGORIES_MONS_REPLACES
 rust.categories.wallpaperd.binary  MIOS_RUST_CATEGORIES_WALLPAPERD_BINARY
 rust.categories.wallpaperd.description  MIOS_RUST_CATEGORIES_WALLPAPERD_DESCRIPTION
 rust.categories.wallpaperd.replaces  MIOS_RUST_CATEGORIES_WALLPAPERD_REPLACES
+rust.categories.wallpaperd.scope  MIOS_RUST_CATEGORIES_WALLPAPERD_SCOPE
 rust.categories.input.binary  MIOS_RUST_CATEGORIES_INPUT_BINARY
 rust.categories.input.description  MIOS_RUST_CATEGORIES_INPUT_DESCRIPTION
 rust.categories.input.replaces  MIOS_RUST_CATEGORIES_INPUT_REPLACES
@@ -11589,6 +11592,7 @@ rust.categories.input.scope  MIOS_RUST_CATEGORIES_INPUT_SCOPE
 rust.categories.daemon_meta.binary  MIOS_RUST_CATEGORIES_DAEMON_META_BINARY
 rust.categories.daemon_meta.description  MIOS_RUST_CATEGORIES_DAEMON_META_DESCRIPTION
 rust.categories.daemon_meta.replaces  MIOS_RUST_CATEGORIES_DAEMON_META_REPLACES
+rust.categories.daemon_meta.scope  MIOS_RUST_CATEGORIES_DAEMON_META_SCOPE
 rust.categories.fan.binary  MIOS_RUST_CATEGORIES_FAN_BINARY
 rust.categories.fan.description  MIOS_RUST_CATEGORIES_FAN_DESCRIPTION
 rust.categories.fan.replaces  MIOS_RUST_CATEGORIES_FAN_REPLACES
@@ -11598,6 +11602,14 @@ rust.categories.shot.replaces  MIOS_RUST_CATEGORIES_SHOT_REPLACES
 rust.categories.displays.binary  MIOS_RUST_CATEGORIES_DISPLAYS_BINARY
 rust.categories.displays.description  MIOS_RUST_CATEGORIES_DISPLAYS_DESCRIPTION
 rust.categories.displays.replaces  MIOS_RUST_CATEGORIES_DISPLAYS_REPLACES
+rust.categories.displays.scope  MIOS_RUST_CATEGORIES_DISPLAYS_SCOPE
+rust.categories.controls.binary  MIOS_RUST_CATEGORIES_CONTROLS_BINARY
+rust.categories.controls.description  MIOS_RUST_CATEGORIES_CONTROLS_DESCRIPTION
+rust.categories.controls.replaces  MIOS_RUST_CATEGORIES_CONTROLS_REPLACES
+rust.categories.pip_gravity.binary  MIOS_RUST_CATEGORIES_PIP_GRAVITY_BINARY
+rust.categories.pip_gravity.description  MIOS_RUST_CATEGORIES_PIP_GRAVITY_DESCRIPTION
+rust.categories.pip_gravity.replaces  MIOS_RUST_CATEGORIES_PIP_GRAVITY_REPLACES
+rust.categories.pip_gravity.scope  MIOS_RUST_CATEGORIES_PIP_GRAVITY_SCOPE
 rust.categories.ai-plane.description  MIOS_RUST_CATEGORIES_AI_PLANE_DESCRIPTION
 rust.categories.ai-plane.replaces  MIOS_RUST_CATEGORIES_AI_PLANE_REPLACES
 rust.categories.ai-plane.crates  MIOS_RUST_CATEGORIES_AI_PLANE_CRATES
