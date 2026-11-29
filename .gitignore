@@ -652,7 +652,8 @@ usr/lib/bootc/*
 !/usr/lib/bootc/install/
 !/usr/lib/bootc/install/**
 !/usr/lib/bootc/bound-images.d/
-!/usr/lib/bootc/bound-images.d/**
+usr/lib/bootc/bound-images.d/*
+!/usr/lib/bootc/bound-images.d/.gitkeep
 !/usr/lib/cloud/
 !/usr/lib/cloud/**
 !/usr/lib/cockpit/
