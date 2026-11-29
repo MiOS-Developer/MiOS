@@ -6610,7 +6610,7 @@
     },
     {
       "path": "tests/fixtures/owui/preload-context-contract.py",
-      "hint": "Offline contract tests for pinned OWUI preload patch and actual gateway message repair.",
+      "hint": "Offline contract tests for the OWUI preload patch (latest upstream) and actual gateway message repair.",
       "related": [
         "usr/share/mios/open-webui/patches/preload-context.patch",
         "mios_pipe/routing/vision_context.py"
@@ -10441,7 +10441,7 @@
     },
     {
       "path": "tests/test-owui-preload-context.py",
-      "hint": "Runs the pinned Open WebUI preload-context contract against modules read out of the SSOT-pinned upstream image: the patched middleware must pass it and the original must fail it.",
+      "hint": "Runs the Open WebUI preload-context contract against modules read out of the SSOT's latest upstream image: the patched middleware must pass it and the original must fail it.",
       "related": [
         "tests/fixtures/owui/preload-context-contract.py",
         "usr/share/mios/open-webui/patches/preload-context.patch",

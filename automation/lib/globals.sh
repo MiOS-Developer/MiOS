@@ -4424,13 +4424,10 @@ _mios_input MIOS_URLS_OTELCOL_UI MIOS_OTELCOL_UI_URL || { return 1 2>/dev/null |
 : "${MIOS_OWUI_NATIVE_MCP_ID:=mios_native}"
 : "${MIOS_OWUI_NATIVE_MCP_NAME:=MiOS Native Systems}"
 [ -n "${MIOS_OWUI_NATIVE_MCP_URL+x}" ] || MIOS_OWUI_NATIVE_MCP_URL='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_PORTS_MCP:-}"'/mcp'
-: "${MIOS_OWUI_PRELOAD_CONTEXT_IMAGE:=ghcr.io/open-webui/open-webui@sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255}"
+: "${MIOS_OWUI_PRELOAD_CONTEXT_IMAGE_KEY:=image.sidecars.open_webui}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE:=/app/backend/open_webui/utils/middleware.py}"
-: "${MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE_SHA256:=a830ddb27f42a96bcf5db08107e55897ea63545acd70eacccf1c34dfec9362cf}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_MISC:=/app/backend/open_webui/utils/misc.py}"
-: "${MIOS_OWUI_PRELOAD_CONTEXT_MISC_SHA256:=4712f392e7f4c340bc4d7bf6e355dd28e3c5cb552cf152791479c6ea347754a9}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_PATCH:=/usr/share/mios/open-webui/patches/preload-context.patch}"
-: "${MIOS_OWUI_PRELOAD_CONTEXT_PATCHED_SHA256:=a51ee23bc54960640753c6f605cb3853ef53faa2388b1cfe320a5a09a2bf12e7}"
 [ -n "${MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE+x}" ] || MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE='# MiOS AI
 Front door of MiOS, a local-first agentic OS. You refine intent, plan,
 delegate to sub-agents, and shape the final answer. Live facts (services,
