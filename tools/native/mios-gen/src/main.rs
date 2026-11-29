@@ -23,6 +23,7 @@ mod flatpak_overrides;
 mod gpu_topology;
 mod greeter;
 mod grub;
+mod guacamole;
 mod hypr3d_spawn;
 mod hyprland_build;
 mod rpm_artifacts;
@@ -891,6 +892,40 @@ enum Commands {
         /// Fail when the committed rule is stale instead of writing it.
         #[arg(long)]
         check: bool,
+    },
+    /// Render mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml
+    /// (guacd's server-side credentials from secrets.env) and the connections.json catalog.
+    #[command(name = "render-guacamole")]
+    RenderGuacamole {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Directory to write into (default: /run/<[guacamole].runtime_dir> under the root).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// secrets.env to read (default: <[paths].etc_dir>/secrets.env under the root).
+        #[arg(long)]
+        secrets: Option<PathBuf>,
+        /// `tailscale status --json` output to use instead of asking tailscaled.
+        #[arg(long)]
+        tailscale_status: Option<PathBuf>,
+        /// Print the catalog and the notes; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Print the stable Guacamole connection id and client URL of a host's session type.
+    #[command(name = "guacamole-url")]
+    GuacamoleUrl {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// The host's label or tailnet HostName.
+        #[arg(long)]
+        host: String,
+        /// A [guacamole.sessions] key.
+        #[arg(long)]
+        session: String,
+        /// Origin to prefix, e.g. https://guacamole.<tailnet>.ts.net
+        #[arg(long)]
+        base: Option<String>,
     },
     #[command(name = "render-tuned")]
     RenderTuned {
@@ -2795,6 +2830,43 @@ fn main() -> ExitCode {
                             }
                         )
                     })
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::RenderGuacamole {
+            root,
+            out,
+            secrets,
+            tailscale_status,
+            dry_run,
+        } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            let opts = guacamole::Options {
+                out,
+                secrets,
+                tailscale_status,
+                dry_run,
+            };
+            (
+                "render-guacamole",
+                guacamole::TARGET,
+                guacamole::run_render(&root, &opts)
+                    .map(|report| println!("{report}"))
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::GuacamoleUrl {
+            root,
+            host,
+            session,
+            base,
+        } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            (
+                "guacamole-url",
+                guacamole::TARGET,
+                guacamole::run_url(&root, &host, &session, base.as_deref())
+                    .map(|url| println!("{url}"))
                     .map_err(|message| (message, 1)),
             )
         }
