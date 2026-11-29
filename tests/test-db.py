@@ -940,6 +940,37 @@ class TestPgVectorOptimize(unittest.TestCase):
         for r in report["reindex_details"]:
             self.assertEqual(r["status"], "dry_run")
 
+    def test_defaults_match_pgvector_quadlet(self):
+        """The Quadlet creates role/db MIOS_PGVECTOR_USER/_DB and listens on [ports].pgvector."""
+        opt = pgvector_optimize.PgVectorOptimizer()
+        self.assertEqual(opt.user, pgvector_optimize.DEFAULT_PG_USER)
+        self.assertNotEqual(opt.user, "postgres")
+        self.assertEqual(opt.port, pgvector_optimize.DEFAULT_PG_PORT)
+
+    def test_psql_falls_back_to_container_without_host_client(self):
+        """No host psql (the shipped image state) -> psql runs inside the pgvector container."""
+        opt = pgvector_optimize.PgVectorOptimizer(user="u", db="d", port=1234, container="c")
+        which = {"psql": None, "podman": "/usr/bin/podman"}
+        with patch.object(pgvector_optimize.shutil, "which", side_effect=which.get):
+            argv = opt._psql_argv("-c", "SELECT 1")
+        self.assertEqual(argv[:4], ["/usr/bin/podman", "exec", "c", "psql"])
+        self.assertIn("--no-password", argv)
+        self.assertEqual(argv[-2:], ["-c", "SELECT 1"])
+        for flag, value in (("-U", "u"), ("-d", "d"), ("-p", "1234")):
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+
+    def test_psql_prefers_host_client(self):
+        opt = pgvector_optimize.PgVectorOptimizer()
+        which = {"psql": "/usr/bin/psql", "podman": "/usr/bin/podman"}
+        with patch.object(pgvector_optimize.shutil, "which", side_effect=which.get):
+            self.assertEqual(opt._psql_argv("-c", "SELECT 1")[0], "/usr/bin/psql")
+
+    def test_psql_without_any_client_raises(self):
+        opt = pgvector_optimize.PgVectorOptimizer()
+        with patch.object(pgvector_optimize.shutil, "which", return_value=None):
+            with self.assertRaises(RuntimeError):
+                opt._psql_argv("-c", "SELECT 1")
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

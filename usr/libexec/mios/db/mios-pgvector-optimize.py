@@ -103,21 +103,29 @@ WHERE am.amname IN ('hnsw', 'ivfflat')
 ORDER BY t.relname, c.relname;
 """
 
-# SSOT [ports].pgvector_internal: the in-container listener (host maps 8600->5432).
-DEFAULT_PG_PORT = int(os.environ.get("MIOS_PORTS_PGVECTOR_INTERNAL", "5432"))
+# The env cascade (userenv.sh <- mios.toml) wins over the SSOT read above,
+# matching mios-backup-pgvector.py. postgres listens on [ports].pgvector inside
+# the mios-ai pod as well (postgres -c port=...), so one port serves both the
+# host psql path and the in-container fallback.
+DEFAULT_PG_PORT = int(os.environ.get("MIOS_PORTS_PGVECTOR") or DEFAULT_PG_PORT)
+DEFAULT_PG_USER = os.environ.get("MIOS_PGVECTOR_USER") or "mios"
+DEFAULT_PG_DB = os.environ.get("MIOS_PGVECTOR_DB") or "mios"
+DEFAULT_PG_CONTAINER = os.environ.get("MIOS_PGVECTOR_CONTAINER") or "mios-pgvector"
+
 
 class PgVectorOptimizer:
     """Orchestrates VACUUM ANALYZE and CONCURRENT REINDEX operations."""
 
     def __init__(
         self,
-        db: str = "mios",
+        db: str = DEFAULT_PG_DB,
         host: str = "127.0.0.1",
         port: int = DEFAULT_PG_PORT,
-        user: str = "postgres",
+        user: str = DEFAULT_PG_USER,
         parallel: int = 4,
         dry_run: bool = False,
         mock: bool = False,
+        container: str = DEFAULT_PG_CONTAINER,
     ) -> None:
         self.db = db
         self.host = host
@@ -126,27 +134,29 @@ class PgVectorOptimizer:
         self.parallel = max(1, parallel)
         self.dry_run = dry_run
         self.mock = mock
+        self.container = container
+
+    def _psql_argv(self, *args: str) -> List[str]:
+        """psql argv: the host client when installed, else psql inside the pgvector container.
+
+        MiOS ships no host PostgreSQL client; the server and its client live in
+        the mios-pgvector Quadlet, so the container path is the normal one.
+        """
+        common = ["-h", self.host, "-p", str(self.port), "-U", self.user, "-d", self.db]
+        psql = shutil.which("psql")
+        if psql:
+            return [psql, *common, *args]
+        podman = shutil.which("podman")
+        if podman:
+            return [podman, "exec", self.container, "psql", "--no-password", *common, *args]
+        raise RuntimeError("neither psql nor podman found in system PATH")
 
     def _run_psql_query(self, sql: str) -> str:
         """Executes a SQL query via psql CLI and returns raw output."""
         if self.mock:
             return ""
 
-        psql = shutil.which("psql")
-        if not psql:
-            raise RuntimeError("psql binary not found in system PATH")
-
-        cmd = [
-            psql,
-            "-h", self.host,
-            "-p", str(self.port),
-            "-U", self.user,
-            "-d", self.db,
-            "-t",
-            "-A",
-            "-F", "\t",
-            "-c", sql,
-        ]
+        cmd = self._psql_argv("-t", "-A", "-F", "\t", "-c", sql)
 
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
@@ -160,18 +170,7 @@ class PgVectorOptimizer:
         if self.mock:
             return
 
-        psql = shutil.which("psql")
-        if not psql:
-            raise RuntimeError("psql binary not found in system PATH")
-
-        cmd = [
-            psql,
-            "-h", self.host,
-            "-p", str(self.port),
-            "-U", self.user,
-            "-d", self.db,
-            "-c", sql,
-        ]
+        cmd = self._psql_argv("-c", sql)
 
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
@@ -370,10 +369,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="MiOS pgvector VACUUM ANALYZE and Concurrent HNSW Reindexing Engine"
     )
-    parser.add_argument("--db", default="mios", help="Database name (default: mios)")
+    parser.add_argument("--db", default=DEFAULT_PG_DB, help="Database name (default: MIOS_PGVECTOR_DB)")
     parser.add_argument("--host", default="127.0.0.1", help="PostgreSQL host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=DEFAULT_PG_PORT, help="PostgreSQL port")
-    parser.add_argument("--user", default="postgres", help="PostgreSQL user (default: postgres)")
+    parser.add_argument("--user", default=DEFAULT_PG_USER, help="PostgreSQL user (default: MIOS_PGVECTOR_USER)")
+    parser.add_argument("--container", default=DEFAULT_PG_CONTAINER, help="Podman container used when no host psql exists")
     parser.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL_WORKERS, help="Parallel workers for VACUUM")
     parser.add_argument("--tables", nargs="*", help="Explicit tables to vacuum (default: all vector tables)")
     parser.add_argument("--dry-run", action="store_true", help="Print operations without executing SQL")
@@ -390,6 +390,7 @@ def main() -> int:
         parallel=args.parallel,
         dry_run=args.dry_run,
         mock=args.mock,
+        container=args.container,
     )
 
     try:
