@@ -3,6 +3,7 @@
 # AI-hint: Final image build script that purges stale boot files, clears /var/log and /var/cache, and removes specific files triggering bootc container lint warnings to ensure a clean, deployable system state.
 set -euo pipefail
 
+# shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 source "$(dirname "$0")/lib/common.sh"
@@ -13,7 +14,11 @@ mios_log "Cleaning /boot"
 find /boot/ -maxdepth 1 -mindepth 1 -exec rm -fr {} \; || true
 
 mios_log "Cleaning /var content"
-rm -rf /var/tmp/* /var/log/* 2>/dev/null || true
+# A mount point here is the host's, not the image's: the smoke-test bake cache ([build.bake_cache].dir).
+for _vt in /var/tmp/*; do
+    mountpoint -q -- "$_vt" 2>/dev/null || rm -rf -- "$_vt" 2>/dev/null || true
+done
+rm -rf /var/log/* 2>/dev/null || true
 find /var/cache/* -maxdepth 0 -type d \! -name libdnf5 \! -name rpm-ostree -exec rm -fr {} \; 2>/dev/null || true
 
 mios_log "Cleaning lint triggers"
