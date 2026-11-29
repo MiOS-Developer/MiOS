@@ -1,6 +1,7 @@
 // AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
-// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
+// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, windows_gate_off, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
+// A WSL guest's KMS device (vkms, [wsl2.kernel]) is judged by crate::wsl_kms: probed on the guest, its missing step joins the MiOS session's reason.
 //! One answer to "can this host serve that session over that transport, and if not, why?".
 //!
 //! Facts come in two strengths. Durable facts hold until the host is reconfigured: the
@@ -155,7 +156,8 @@ pub fn compositor_blocker(compositor: &str, h: &HostFacts) -> Option<String> {
         "hyprland" if h.kms => None,
         "hyprland" if h.wsl => Some(
             "Hyprland needs a KMS device or a parent compositor with linux-dmabuf v4: this WSL guest has \
-             neither (vgem only, no vkms; WSLg offers no linux-dmabuf; a headless mutter parent offers v3)"
+             neither until the vkms device of [wsl2.kernel] is loaded (WSL's kernel has vgem only; WSLg \
+             offers no linux-dmabuf; a headless mutter parent offers v3)"
                 .into(),
         ),
         "hyprland" => Some("Hyprland needs a DRM device with KMS connectors; this host has none".into()),
@@ -253,6 +255,9 @@ pub struct Live {
     /// Operator uid -> a live Hyprland session; a uid absent here was not visible.
     pub hyprland: BTreeMap<u32, bool>,
     pub secrets: Secrets,
+    /// On a WSL guest without a KMS device: the missing step of its vkms device ([wsl2.kernel],
+    /// crate::wsl_kms::missing); None = nothing to add (not WSL, or nothing probed).
+    pub wsl_kms: Option<String>,
 }
 
 /// <root>/<[paths].etc_dir>/secrets.env, where every server credential lives (Law 11).
@@ -346,6 +351,7 @@ impl Live {
             listening: listening_ports(proc_),
             hyprland,
             secrets: secret_names(secrets_file(data, root).as_deref()),
+            wsl_kms: crate::wsl_kms::missing(data, root, proc_),
         }
     }
 
@@ -466,6 +472,31 @@ fn windows_expose(data: &Value) -> Option<Vec<String>> {
                 .map(str::to_owned)
                 .collect()
         })
+}
+
+/// The [wsl2] switch a forward waits on ([firewall.windows].requires_wsl2 "<expose key>:<[wsl2] key>")
+/// when that switch is off (false, "" or "none"): (the switch, its value). The Windows host's
+/// Phase-4 exposure plan reads the same list, so a gated key is neither forwarded nor opened there.
+pub fn windows_gate_off(data: &Value, key: &str) -> Option<(String, String)> {
+    let gates = at(data, "firewall.windows.requires_wsl2")?.as_array()?;
+    gates.iter().filter_map(Value::as_str).find_map(|g| {
+        let (k, switch) = g.split_once(':')?;
+        if k != key {
+            return None;
+        }
+        let v = at(data, &format!("wsl2.{switch}"));
+        let off = match v {
+            Some(Value::Boolean(b)) => !b,
+            Some(Value::String(s)) => s.is_empty() || s == "none",
+            _ => true,
+        };
+        off.then(|| {
+            (
+                switch.to_owned(),
+                v.map(|v| v.to_string()).unwrap_or_else(|| "unset".into()),
+            )
+        })
+    })
 }
 
 fn transport(
@@ -619,6 +650,14 @@ fn transport(
                      [firewall.windows].expose does not list {port_key}"
                 )
             });
+            if let Some((switch, value)) = windows_gate_off(data, &port_key) {
+                why(&mut reason, true, || {
+                    format!(
+                        "this WSL guest's Windows host does not forward [ports].{port_key} ({port}): \
+                         [firewall.windows].requires_wsl2 holds it until [wsl2].{switch} is on (it is {value})"
+                    )
+                });
+            }
         }
     }
     if live_session {
@@ -628,9 +667,15 @@ fn transport(
             .and_then(|u| u32::try_from(u).ok());
         if let Some(uid) = uid {
             why(&mut reason, live.hyprland.get(&uid) == Some(&false), || {
+                // A WSL guest has no console or greeter: its desktop is the operator's user unit.
+                let starter = match at(data, "wsl2.kernel.desktop_unit").and_then(Value::as_str) {
+                    Some(unit) if host.wsl => format!(
+                        "on this WSL guest the operator's user unit {unit} starts it on the vkms device"
+                    ),
+                    _ => "it starts when the operator signs in at the console or the greeter".into(),
+                };
                 format!(
-                    "the MiOS desktop is not running: uid {uid} has no live Hyprland session \
-                     (it starts when the operator signs in at the console or the greeter)"
+                    "the MiOS desktop is not running: uid {uid} has no live Hyprland session ({starter})"
                 )
             });
         }
@@ -696,8 +741,15 @@ pub fn report(
             .get(name.as_str())
             .ok_or_else(|| format!("[{ctx}] missing (named in order)"))?;
         let compositor = s(t, "compositor", &ctx)?;
-        // What is missing, then -- on a WSL guest -- how the session is served instead.
+        // What is missing (on a WSL guest probed here: the vkms step that is), then -- on a WSL
+        // guest -- how the session is served meanwhile.
         let blocker = compositor_blocker(&compositor, host).map(|b| {
+            let b = match &live.wsl_kms {
+                Some(step) if compositor == "hyprland" && host.wsl && !host.kms => {
+                    format!("{b}: {step}")
+                }
+                _ => b,
+            };
             match opt_s(t, "wsl_hint", &ctx)
                 .ok()
                 .filter(|h| host.wsl && !h.is_empty())
@@ -1229,6 +1281,69 @@ launch_help = "Pair {host}:{port} in Moonlight"
         d.as_table_mut().unwrap().remove("firewall");
         let rep = report(&d, None, &wsl, &Live::default(), Some("gnome")).unwrap();
         assert!(by(&rep, "gnome", "grd-remote-login").available);
+    }
+
+    #[test]
+    fn a_wsl_guest_with_vkms_serves_the_mios_desktop_and_without_it_names_the_missing_step() {
+        let mut d = data();
+        d["firewall"]["windows"]["expose"] = Value::Array(
+            ["rdp", "rdp_gnome", "ssh_wsl", "vnc"]
+                .iter()
+                .map(|k| Value::String((*k).into()))
+                .collect(),
+        );
+        d["firewall"]["windows"]
+            .as_table_mut()
+            .unwrap()
+            .insert("requires_wsl2".into(), Value::Array(vec!["vnc:kms".into()]));
+        d.as_table_mut().unwrap().insert(
+            "wsl2".into(),
+            toml::from_str("kms = \"vkms\"\n[kernel]\ndesktop_unit = \"mios-wsl-desktop.service\"\n")
+                .unwrap(),
+        );
+        // vkms gives the guest a KMS device: Hyprland runs, VNC reaches the forwarded [ports].vnc.
+        let vkms = HostFacts {
+            wsl: true,
+            kms: true,
+            render_node: true,
+        };
+        let rep = report(&d, None, &vkms, &Live::default(), Some("mios")).unwrap();
+        assert!(rep.data[0].available, "{:?}", rep.data[0].reason);
+        let vnc = by(&rep, "mios", "vnc");
+        assert!(vnc.available, "{:?}", vnc.reason);
+        assert_eq!((vnc.port_key.as_str(), vnc.port), ("vnc", 8350));
+        // No live session: the WSL guest's starter is its user unit, not a greeter.
+        let mut live = Live::default();
+        live.hyprland.insert(1000, false);
+        let rep = report(&d, None, &vkms, &live, Some("mios")).unwrap();
+        let r = by(&rep, "mios", "vnc").reason.clone().unwrap();
+        assert!(r.contains("user unit mios-wsl-desktop.service"), "{r}");
+        // [wsl2].kms = "none" holds the Windows forward, as the Windows plan does.
+        d["wsl2"]["kms"] = Value::String("none".into());
+        let rep = report(&d, None, &vkms, &Live::default(), Some("mios")).unwrap();
+        let r = by(&rep, "mios", "vnc").reason.clone().unwrap();
+        assert!(
+            r.contains("requires_wsl2 holds it until [wsl2].kms is on (it is \"none\")"),
+            "{r}"
+        );
+        assert_eq!(windows_gate_off(&d, "rdp"), None, "an ungated key is never held");
+        // Without KMS the step probed on the guest is named, then how it serves meanwhile.
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        let live = Live {
+            wsl_kms: Some("no vkms build for kernel X is installed".into()),
+            ..Live::default()
+        };
+        let rep = report(&d, None, &wsl, &live, Some("mios")).unwrap();
+        let r = rep.data[0].reason.clone().unwrap();
+        assert!(
+            r.contains("[wsl2.kernel] is loaded")
+                && r.contains(": no vkms build for kernel X is installed.")
+                && r.contains("tmux-os row"),
+            "{r}"
+        );
+        // A Blade never gets the WSL step, whatever was probed.
+        let rep = report(&d, None, &BLADE, &live, Some("mios")).unwrap();
+        assert!(rep.data[0].available);
     }
 
     #[test]

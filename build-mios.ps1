@@ -4861,6 +4861,20 @@ function Get-MiosLanExposurePlan {
         $port = if ($base -is [int] -and $base -ge 1) { $base + ($stack * 10000) } else { 0 }
         if ($port -ge 1 -and $port -le 65535) { $plan.Ports[$svc] = $port } else { $plan.Refused += "$svc has no valid [ports].$svc value" }
     }
+    # [firewall.windows].requires_wsl2 (system SSOT only): "<expose key>:<[wsl2] key>" is forwarded and opened only
+    # while that layered [wsl2] switch is on -- not false, '' or 'none'. vnc waits on [wsl2].kms: wayvnc serves the MiOS
+    # desktop, which MiOS-DEV has only with its vkms KMS device ([wsl2.kernel]). Any layer may turn a switch off.
+    foreach ($gate in @(Get-MiosVendorTomlValue -Section 'firewall.windows' -Key 'requires_wsl2' -Default @())) {
+        $gate = ([string]$gate).Trim()
+        if ($gate -cnotmatch '^([A-Za-z0-9_]+):([A-Za-z0-9_]+)$') { $plan.Refused += "[firewall.windows].requires_wsl2 entry '$gate' is not <expose key>:<[wsl2] key>"; continue }
+        $svc = $Matches[1]; $switch = $Matches[2]
+        if (-not $plan.Ports.Contains($svc)) { continue }
+        $value = ([string](Get-MiosTomlValue -Section 'wsl2' -Key $switch -Default '')).Trim()
+        if (-not $value -or $value -ieq 'none' -or $value -ieq 'false') {
+            $plan.Refused += "$svc waits on mios.toml [wsl2].$switch (it is '$value'); not forwarded"
+            $plan.Ports.Remove($svc)
+        }
+    }
     $profiles = & $bound 'profiles'
     foreach ($p in $profiles.Outside) { $plan.Refused += "operator [firewall.windows].profiles entry '$p' is outside the system SSOT" }
     foreach ($p in $profiles.Kept) {
