@@ -8563,6 +8563,7 @@ terminal.gui_min.height  MIOS_TERMINAL_GUI_MIN_HEIGHT
 terminal.install.cols  MIOS_TERMINAL_INSTALL_COLS
 terminal.install.rows  MIOS_TERMINAL_INSTALL_ROWS
 terminal.monitor.agent_poll_s  MIOS_TERMINAL_MONITOR_AGENT_POLL_S
+terminal.monitor.git_poll_s  MIOS_TERMINAL_MONITOR_GIT_POLL_S
 terminal.monitor.windows_backend  MIOS_TERMINAL_MONITOR_WINDOWS_BACKEND
 terminal.monitor.window_name  MIOS_TERMINAL_MONITOR_WINDOW_NAME
 terminal.monitor.title  MIOS_TERMINAL_MONITOR_TITLE
