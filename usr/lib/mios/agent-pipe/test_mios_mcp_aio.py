@@ -97,6 +97,18 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
     async def execute(self, command, **args):
         return await self.bridge.call("mios_tmux_execute_command", {"command": command, **args})
 
+    async def warm_slot(self):
+        """Start the slot's helper shell under the default budget.
+
+        A fresh slot's shell can take several seconds to accept input (about 7 s on
+        MiOS-DEV, main and branch alike), which a tight timeoutSeconds would count.
+        Warming it first leaves the short budget measuring only the command under
+        test: a swallowed exit receipt still never completes and still times out.
+        """
+        ready = await self.execute("true")
+        self.assertFalse(ready.is_error, ready)
+        self.assertEqual(payload(ready)["exitCode"], 0)
+
     def mock_agent_commands(self, directory, codex_script=None):
         """Require the native dispatch contract without contacting a provider."""
         dispatcher = Path(directory) / "mios"
@@ -124,6 +136,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DEVLOOP-PLANTED-EXIT", payload(bad)["output"])
 
     async def test_heredoc_receipt_with_and_without_final_newline(self):
+        await self.warm_slot()
         for ending in ("", "\n"):
             with self.subTest(final_newline=bool(ending)):
                 command = ("printf 'BEFORE-HEREDOC\\n'\ncat <<'MIOS_TEST_EOF'\n"
@@ -135,6 +148,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(payload(result)["output"], "BEFORE-HEREDOC\nHEREDOC-COMPLETE")
 
     async def test_heredoc_preserves_nonzero_exit_receipt(self):
+        await self.warm_slot()
         result = await self.execute("sh <<'MIOS_TEST_EOF'\n"
                                     "printf 'HEREDOC-FAILED\\n'\nexit 7\nMIOS_TEST_EOF",
                                     timeoutSeconds=2)
@@ -147,6 +161,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload(state)["isAlive"])
 
     async def test_trailing_comment_does_not_swallow_exit_receipt(self):
+        await self.warm_slot()
         result = await self.execute("printf COMMENT-COMPLETE # final comment", timeoutSeconds=2)
         self.assertFalse(result.is_error, result)
         self.assertFalse(payload(result)["timedOut"])
