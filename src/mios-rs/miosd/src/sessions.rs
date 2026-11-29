@@ -27,6 +27,7 @@ use toml::Value;
 
 use crate::remote_sessions::{Catalogue, Delivery, Facts, Host, Kind, Mesh};
 use mios_service_core::remote_avail::{self, Report};
+use mios_service_core::tailnet::{self, Source};
 
 const TERMINAL: &str = "/usr/libexec/mios/mios-terminal";
 const FORMAT: &str = "#{session_name}\t#{session_windows}\t#{session_attached}";
@@ -37,8 +38,6 @@ const FORMAT: &str = "#{session_name}\t#{session_windows}\t#{session_attached}";
 // PEER_DEADLINE_GRACE for the remote `tmux list-sessions` round trip. Every ssh child still
 // running at the deadline is killed (its whole process group) and reported as timed out.
 const PEER_DEADLINE_GRACE: Duration = Duration::from_secs(2);
-/// `tailscale status --json` is local IPC; it gets this long (within the overall deadline).
-const TAILSCALE_DEADLINE: Duration = Duration::from_secs(2);
 /// Local `tmux list-sessions` bound (a wedged local tmux server must not freeze the selector).
 const LOCAL_DEADLINE: Duration = Duration::from_secs(2);
 /// ssh keepalive: a peer that stops answering mid-session is dropped after
@@ -85,6 +84,9 @@ struct Config {
     /// What this node can serve now ([remote.sessions] availability, probed here): its own rows'
     /// gate, and what `--list --local` reports to the selector of every other node.
     availability: Option<Report>,
+    /// Where the tailnet view comes from ([tailscale.status]): this node's tailscaled, or a WSL
+    /// guest's Windows host. Err = an invalid table, which costs only the tailnet rows.
+    tailnet: Result<tailnet::Settings, String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -207,6 +209,14 @@ pub struct Node {
     /// `--list --local` report); absent from an older peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     availability: Option<Report>,
+    /// The Windows host a WSL guest's tailnet view comes from: the mesh host whose port forward
+    /// reaches this guest. It runs no MiOS session inventory; a configured endpoint is asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    windows_host: bool,
+    /// This node only: how it meets the tailnet (through its Windows host's port forward), or
+    /// why it sees none (interop off, no Windows tailscale, the interop account).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tailnet: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -430,7 +440,9 @@ fn config(root: &Path) -> Result<Config, String> {
         Ok(remote) => (remote, None),
         Err(error) => (None, Some(error)),
     };
+    let host = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
     Ok(Config {
+        tailnet: tailnet::Settings::from_doc(&v, host.wsl),
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
             as u64,
@@ -520,7 +532,6 @@ fn config(root: &Path) -> Result<Config, String> {
         // The same report `mios-gen remote-desktop transports` prints: hardware, units,
         // programs, the Windows forward of a WSL guest, and what is live here now.
         availability: remote.as_ref().and_then(|_| {
-            let host = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
             let live = remote_avail::Live::probe(&v, root, Path::new("/proc"));
             remote_avail::report(&v, Some(root), &host, &live, None).ok()
         }),
@@ -681,12 +692,25 @@ fn peer_config<'a>(c: &'a Config, name: &str, address: &str) -> Option<&'a PeerC
 }
 
 fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
+    ssh_args_with(c, address, name, None, None)
+}
+
+/// [`ssh_args`] with the port and the host key's name fixed by the caller: a WSL guest's own
+/// sshd behind its Windows host's port forward is dialled on the forwarded port, and its host
+/// key is trusted under the guest's own name rather than the Windows host's address.
+fn ssh_args_with(
+    c: &Config,
+    address: &str,
+    name: &str,
+    port: Option<u16>,
+    alias: Option<&str>,
+) -> Vec<String> {
     let peer = peer_config(c, name, address);
     let user = peer
         .and_then(|p| p.ssh_user.as_deref())
         .unwrap_or(&c.ssh_user);
-    let port = peer
-        .and_then(|p| p.ssh_port)
+    let port = port
+        .or_else(|| peer.and_then(|p| p.ssh_port))
         .map(i64::from)
         .unwrap_or(c.ssh_port);
     let mut args = vec![
@@ -717,7 +741,7 @@ fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
     if let Some(path) = peer.and_then(|p| p.known_hosts_file.as_deref()) {
         args.extend(["-o".into(), format!("UserKnownHostsFile={path}")]);
     }
-    if let Some(alias) = peer.and_then(|p| p.host_key_alias.as_deref()) {
+    if let Some(alias) = alias.or_else(|| peer.and_then(|p| p.host_key_alias.as_deref())) {
         args.extend(["-o".into(), format!("HostKeyAlias={alias}")]);
     } else if peer.is_none()
         && c.host_ca_enabled
@@ -953,13 +977,16 @@ fn local_node(c: &Config) -> Node {
     }
 }
 
-/// This node's tailnet identity, from the same `tailscale status --json` as the peer sweep.
+/// This node's tailnet identity, from the same view as the peer sweep. A WSL guest seen through
+/// its Windows host has no node of its own: only its reach (that host's address).
 #[derive(Clone, Default)]
 struct SelfView {
     dns_name: String,
     host_name: String,
     address: String,
     tags: Vec<String>,
+    /// How a client reaches this node, or why the view lists no tailnet.
+    reach: Option<remote_avail::Reach>,
 }
 
 fn string_list(value: &serde_json::Value, key: &str) -> Vec<String> {
@@ -975,28 +1002,59 @@ fn string_list(value: &serde_json::Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A recorded `tailscale status --json` of this node's own tailscaled.
+#[cfg(test)]
+fn own_view(status_stdout: &[u8]) -> tailnet::View {
+    tailnet::View::from_status(
+        Source::Tailscaled,
+        serde_json::from_slice(status_stdout).unwrap_or_default(),
+    )
+}
+
+#[cfg(test)]
 fn self_view(status_stdout: &[u8]) -> SelfView {
-    let status: serde_json::Value = serde_json::from_slice(status_stdout).unwrap_or_default();
-    let me = &status["Self"];
-    SelfView {
-        dns_name: me["DNSName"]
-            .as_str()
+    self_view_of(&own_view(status_stdout))
+}
+
+fn self_view_of(view: &tailnet::View) -> SelfView {
+    let me = view.own();
+    let text = |key: &str| {
+        me.and_then(|node| node.get(key))
+            .and_then(|value| value.as_str())
             .unwrap_or_default()
-            .trim_end_matches('.')
-            .to_owned(),
-        host_name: me["HostName"].as_str().unwrap_or_default().to_owned(),
-        address: string_list(me, "TailscaleIPs")
-            .into_iter()
-            .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
-            .unwrap_or_default(),
-        tags: string_list(me, "Tags"),
+            .to_owned()
+    };
+    SelfView {
+        dns_name: text("DNSName").trim_end_matches('.').to_owned(),
+        host_name: text("HostName"),
+        address: me.and_then(tailnet::ipv4).unwrap_or_default(),
+        tags: me.map(|node| string_list(node, "Tags")).unwrap_or_default(),
+        reach: Some(view.reach()),
     }
 }
 
-/// The local node learns its MagicDNS name and tag roles when the tailnet view arrives.
+/// What the selector says about this node's reach: through its Windows host's port forward,
+/// or why it sees no tailnet. A node on the tailnet itself needs no word.
+fn reach_note(reach: &remote_avail::Reach) -> Option<String> {
+    match (&reach.reason, reach.via.as_str()) {
+        (Some(reason), _) => Some(format!("no tailnet view: {reason}")),
+        (None, "windows-host") => Some(format!(
+            "reached through the port forward of {}",
+            reach.host
+        )),
+        _ => None,
+    }
+}
+
+/// The local node learns its MagicDNS name, tag roles and reach when the tailnet view arrives;
+/// its availability report (in the `--list` inventory) carries the reach too.
 fn apply_self(c: &Config, local: &mut Node, view: &SelfView) {
     local.dns_name = view.dns_name.clone();
     local.roles = local_roles(c, &view.tags);
+    local.tailnet = view.reach.as_ref().and_then(reach_note);
+    if let (Some(report), Some(reach)) = (local.availability.as_mut(), &view.reach) {
+        report.tailnet = Some(reach.clone());
+    }
 }
 
 /// The selector's view of a node: its own availability report when it gave one, else what its
@@ -1263,81 +1321,87 @@ fn probe_mios_node_udp(address: &str, port: u16, deadline: Instant) -> bool {
     false
 }
 
-/// Parse `tailscale status --json` and return `(Node, configured)` candidates.
-/// Unconfigured (`routes.is_empty()`) offline peers are dropped immediately;
-/// configured `[[terminal.sessions.peers]]` are preserved regardless of online state.
+/// Parse a recorded `tailscale status --json` of this node's own tailscaled.
+#[cfg(test)]
 fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, bool)> {
-    let peers: Vec<serde_json::Value> = serde_json::from_slice::<serde_json::Value>(status_stdout)
-        .ok()
-        .and_then(|j| j.get("Peer").and_then(|p| p.as_object().cloned()))
-        .map(|m| m.into_iter().map(|(_, p)| p).collect())
-        .unwrap_or_default();
-    let field =
-        |p: &serde_json::Value, k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-    let mut remote: Vec<(Node, bool)> = peers
-        .iter()
-        .flat_map(|peer| {
-            let name = peer_name(&field(peer, "DNSName"), &field(peer, "HostName"));
-            let routes: Vec<_> = c.peers.iter().filter(|route| route.node == name).collect();
-            let online = peer
-                .get("Online")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            let configured = !routes.is_empty();
-            if !configured
-                && (!online
-                    || !(c.node_os.iter().any(|os| *os == field(peer, "OS"))
-                        && glob(&c.node_glob, &field(peer, "HostName"))))
-            {
-                return Vec::new();
-            }
-            let address = peer
-                .get("TailscaleIPs")
-                .and_then(|ips| ips.as_array())
-                .and_then(|ips| {
-                    ips.iter()
-                        .filter_map(|ip| ip.as_str())
-                        .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| field(peer, "DNSName").trim_end_matches('.').to_owned());
-            let names: Vec<_> = if routes.is_empty() {
-                vec![(name, &PeerBackend::Native)]
-            } else {
-                routes
-                    .iter()
-                    .map(|route| {
-                        (
-                            route.label.clone().unwrap_or_else(|| name.clone()),
-                            &route.backend,
-                        )
-                    })
-                    .collect()
-            };
-            let tags = string_list(peer, "Tags");
-            let os = field(peer, "OS");
-            names
-                .into_iter()
-                .map(|(name, backend)| {
-                    (
-                        Node {
-                            name,
-                            address: address.clone(),
-                            local: false,
-                            online,
-                            error: None,
-                            sessions: Vec::new(),
-                            dns_name: field(peer, "DNSName").trim_end_matches('.').to_owned(),
-                            host_name: field(peer, "HostName"),
-                            roles: peer_roles(c, &tags, &os, backend),
-                            availability: None,
-                        },
-                        configured,
-                    )
-                })
-                .collect::<Vec<_>>()
+    collect_view_candidates(c, &own_view(status_stdout))
+}
+
+/// One tailnet node as `(Node, configured)` candidates: one per [[terminal.sessions.peers]]
+/// route naming it, else itself. An unconfigured peer that is offline, or whose OS or HostName
+/// is no MiOS node's, is dropped; a WSL guest's Windows host (`windows_host`) never is.
+fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> Vec<(Node, bool)> {
+    let field = |k: &str| peer.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    let name = peer_name(&field("DNSName"), &field("HostName"));
+    let routes: Vec<_> = c.peers.iter().filter(|route| route.node == name).collect();
+    let online = peer
+        .get("Online")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(windows_host);
+    let configured = !routes.is_empty();
+    if !configured
+        && !windows_host
+        && (!online
+            || !(c.node_os.iter().any(|os| *os == field("OS"))
+                && glob(&c.node_glob, &field("HostName"))))
+    {
+        return Vec::new();
+    }
+    let address = tailnet::ipv4(peer)
+        .unwrap_or_else(|| field("DNSName").trim_end_matches('.').to_owned());
+    let names: Vec<_> = if routes.is_empty() {
+        vec![(name, &PeerBackend::Native)]
+    } else {
+        routes
+            .iter()
+            .map(|route| {
+                (
+                    route.label.clone().unwrap_or_else(|| name.clone()),
+                    &route.backend,
+                )
+            })
+            .collect()
+    };
+    let tags = string_list(peer, "Tags");
+    let os = field("OS");
+    names
+        .into_iter()
+        .map(|(name, backend)| {
+            (
+                Node {
+                    name,
+                    address: address.clone(),
+                    local: false,
+                    online,
+                    error: None,
+                    sessions: Vec::new(),
+                    dns_name: field("DNSName").trim_end_matches('.').to_owned(),
+                    host_name: field("HostName"),
+                    roles: peer_roles(c, &tags, &os, backend),
+                    availability: None,
+                    windows_host,
+                    tailnet: None,
+                },
+                configured,
+            )
         })
+        .collect()
+}
+
+/// The view's tailnet peers as `(Node, configured)` candidates, then -- on a WSL guest -- its
+/// Windows host, then the [[terminal.sessions.peers]] endpoints the view does not list.
+/// Unconfigured offline peers are dropped; configured ones are kept regardless of state.
+fn collect_view_candidates(c: &Config, view: &tailnet::View) -> Vec<(Node, bool)> {
+    let mut remote: Vec<(Node, bool)> = view
+        .peers()
+        .into_iter()
+        .flat_map(|peer| peer_candidates(c, peer, false))
         .collect();
+    // A WSL guest's Windows host is no peer of the guest but the host whose port forward reaches
+    // it: always listed (its own rows, and the guest's rows dial its address), never as a MiOS node.
+    if let Some(host) = view.windows_host() {
+        remote.extend(peer_candidates(c, host, true));
+    }
     // Explicit SSOT endpoints also work on peers without a local Tailscale daemon
     // and for a second OS served by the physical node's own tailnet address.
     for route in &c.peers {
@@ -1357,7 +1421,7 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
                     dns_name: String::new(),
                     host_name: route.node.clone(),
                     roles: peer_roles(c, &[], "", &route.backend),
-                    availability: None,
+                    ..Node::default()
                 },
                 true,
             ));
@@ -1406,7 +1470,8 @@ where
         .collect();
     std::thread::scope(|s| {
         for (node, configured, keep) in slots.iter_mut() {
-            if !node.online {
+            // A WSL guest's Windows host runs no MiOS inventory: only a configured endpoint is asked.
+            if !node.online || (node.windows_host && !*configured) {
                 continue;
             }
             s.spawn(|| {
@@ -1438,17 +1503,25 @@ where
     remote
 }
 
+/// This host's tailnet view ([tailscale.status]): its own tailscaled, or a WSL guest's Windows
+/// host's tailscale; an invalid table is a view with only its reason.
+fn discover_tailnet(c: &Config, deadline: Instant) -> tailnet::View {
+    match &c.tailnet {
+        Ok(settings) => tailnet::View::discover_until(settings, deadline),
+        Err(error) => tailnet::View {
+            reason: Some(error.clone()),
+            ..tailnet::View::default()
+        },
+    }
+}
+
 /// This node's tailnet identity and the tailnet MiOS nodes, every query concurrent and
 /// finished (or killed) by `deadline`.
 fn tailnet_view(c: &Config, deadline: Instant) -> (SelfView, Vec<Node>) {
-    let status = run_bounded(
-        Command::new("tailscale").args(["status", "--json"]),
-        deadline.min(Instant::now() + TAILSCALE_DEADLINE),
-    );
-    let stdout = status.map(|o| o.stdout).unwrap_or_default();
-    let candidates = collect_tailscale_candidates(c, &stdout);
+    let view = discover_tailnet(c, deadline);
+    let candidates = collect_view_candidates(c, &view);
     (
-        self_view(&stdout),
+        self_view_of(&view),
         query_candidate_nodes(
             c,
             candidates,
@@ -2006,11 +2079,16 @@ fn rows(
     let mut out = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
         let state = if n.local {
-            "this node".to_owned()
+            match &n.tailnet {
+                Some(note) => format!("this node ({note})"),
+                None => "this node".to_owned(),
+            }
         } else if !n.online {
             "offline".to_owned()
         } else if let Some(e) = &n.error {
             format!("unreachable: {e}")
+        } else if n.windows_host {
+            format!("{} (this guest's Windows host)", n.address)
         } else {
             n.address.clone()
         };
@@ -2042,8 +2120,10 @@ fn rows(
                 ));
             }
         }
+        // A WSL guest's Windows host starts no bare Tmux-OS session over a MiOS node's ssh.
         if n.online
             && n.error.is_none()
+            && !n.windows_host
             && !n
                 .sessions
                 .iter()
@@ -3186,12 +3266,90 @@ fn remote_handoff(
     format!("exec failed: {error}")
 }
 
+/// The web terminal logon's hop to this node's own sshd, and where it goes (for a refusal).
+#[derive(Debug, PartialEq)]
+struct Hop {
+    target: String,
+    args: Vec<String>,
+}
+
+/// The port a WSL guest's Windows host forwards to the guest's sshd: the ssh transport of this
+/// node's own availability report (its wsl_port key there), else [terminal.sessions].ssh_port.
+fn forwarded_ssh_port(c: &Config) -> Result<u16, String> {
+    let ssh = c.availability.as_ref().and_then(|report| {
+        report
+            .data
+            .iter()
+            .flat_map(|session| &session.transports)
+            .find(|transport| transport.protocol == "ssh")
+    });
+    match ssh {
+        Some(t) if t.available => Ok(t.port),
+        Some(t) => Err(format!(
+            "this guest's sshd cannot be reached through its Windows host: {}",
+            t.reason.as_deref().unwrap_or("its ssh transport is unavailable")
+        )),
+        None => u16::try_from(c.ssh_port)
+            .map_err(|_| "terminal.sessions.ssh_port is not a port".to_owned()),
+    }
+}
+
+/// The hop's ssh arguments. On this node's tailnet address; on a WSL guest seen through its
+/// Windows host, on that host's tailnet address at the port it forwards to this guest's sshd,
+/// with the guest's own host key trusted under its own name (HostKeyAlias, which provisioning
+/// writes into [terminal.sessions].known_hosts_file).
+fn web_hop(c: &Config, view: &tailnet::View, os_hostname: &str) -> Result<Hop, String> {
+    match view.source {
+        Source::Tailscaled => {
+            let me = self_view_of(view);
+            if me.address.is_empty() {
+                return Err(format!(
+                    "this node has no tailnet address{}; the web terminal logon reaches the remote login through this node's sshd on the tailnet",
+                    view.reason
+                        .as_ref()
+                        .map(|reason| format!(" ({reason})"))
+                        .unwrap_or_default()
+                ));
+            }
+            let name = peer_name(&me.dns_name, &me.host_name);
+            Ok(Hop {
+                args: ssh_args(c, &me.address, &name),
+                target: me.address,
+            })
+        }
+        Source::WindowsHost => {
+            let reach = view.reach();
+            if let Some(reason) = reach.reason {
+                return Err(format!(
+                    "this WSL guest sees no tailnet ({reason}); the web terminal logon reaches the remote login through its Windows host's port forward to this guest's sshd"
+                ));
+            }
+            let port = forwarded_ssh_port(c)?;
+            let alias = tailnet::guest_alias(os_hostname);
+            if alias.is_empty() {
+                return Err(
+                    "this WSL guest has no hostname to trust its own sshd host key under".into(),
+                );
+            }
+            Ok(Hop {
+                args: ssh_args_with(c, &reach.address, &alias, Some(port), Some(&alias)),
+                target: format!(
+                    "{}:{port}, the port forward of {} to this guest",
+                    reach.address, reach.host
+                ),
+            })
+        }
+    }
+}
+
 /// The web terminal's logon ([terminal.remote_login].web_entry; the ttyd bash terminal and the
 /// Portal terminal run it). ttyd's own login authenticated only the browser transport, so this
 /// hops over this node's own sshd on its tailnet address with the account's mesh SSH identity
 /// (as for [terminal.sessions] peers, never a password): there the unchanged SSH-origin remote
 /// login runs tuigreet over real PAM, the single sign-on, and its session command opens this
-/// selector. Policy is read only from the trusted vendor and host tiers.
+/// selector. A WSL guest (MiOS-DEV) has no tailnet address of its own: it hops through its
+/// Windows host's port forward to its own sshd (see [`web_hop`]). Policy is read only from the
+/// trusted vendor and host tiers.
 pub fn web_entry(root: &Path) -> Result<(), String> {
     let trusted = mios_resolver::resolve_projection(Path::new("/"))
         .map_err(|error| format!("trusted web terminal policy: {error}"))?;
@@ -3207,18 +3365,13 @@ pub fn web_entry(root: &Path) -> Result<(), String> {
         return Err("the web terminal logon needs an interactive terminal".into());
     }
     let c = config(root)?;
-    let status = run_bounded(
-        Command::new("tailscale").args(["status", "--json"]),
-        Instant::now() + TAILSCALE_DEADLINE,
-    )?;
-    let me = self_view(&status.stdout);
-    if me.address.is_empty() {
-        return Err("this node has no tailnet address; the web terminal logon reaches the remote login through this node's sshd on the tailnet".into());
-    }
-    let name = peer_name(&me.dns_name, &me.host_name);
+    // Bounded by [tailscale.status].timeout_ms itself.
+    let view = discover_tailnet(&c, Instant::now() + Duration::from_secs(60));
+    let host_name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let hop = web_hop(&c, &view, &host_name)?;
     let code = Command::new("ssh")
         .arg("-tt")
-        .args(ssh_args(&c, &me.address, &name))
+        .args(&hop.args)
         .arg(TERMINAL)
         .status()
         .map_err(|error| format!("ssh: {error}"))?
@@ -3227,7 +3380,7 @@ pub fn web_entry(root: &Path) -> Result<(), String> {
     if code == Some(255) {
         return Err(format!(
             "ssh to this node ({}) was refused: the web terminal logon needs this account's mesh SSH identity and a trusted host key, as for [terminal.sessions] peers",
-            me.address
+            hop.target
         ));
     }
     Ok(())
@@ -4139,6 +4292,7 @@ mod tests {
             remote_error: None,
             virtualization: String::new(),
             availability: None,
+            tailnet: Ok(tailnet::Settings::default()),
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -5244,5 +5398,248 @@ mod tests {
         assert_eq!(windows.roles, ["windows"]);
         assert_eq!(windows.host_name, "MIOS-1");
         assert_eq!(windows.dns_name, "mios-1.t.ts.net");
+    }
+
+    /// A recorded `tailscale.exe status --json` as a WSL guest's Windows host prints it (fake
+    /// names and addresses): Self is the Windows host; a tagged Blade, an untagged node that is
+    /// offline, and a phone are its peers.
+    const WINDOWS_HOST_STATUS: &str = r#"{
+      "BackendState": "Running",
+      "MagicDNSSuffix": "tail0000.ts.net",
+      "Self": { "HostName": "WIN-FIXTURE", "DNSName": "win-fixture.tail0000.ts.net.",
+        "OS": "windows", "Online": true, "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::a"] },
+      "Peer": {
+        "nodekey:a": { "HostName": "blade-a", "DNSName": "blade-a.tail0000.ts.net.", "OS": "linux",
+          "Online": true, "Tags": ["tag:mios-blade"], "TailscaleIPs": ["100.64.0.11"] },
+        "nodekey:b": { "HostName": "node-b", "DNSName": "node-b.tail0000.ts.net.", "OS": "linux",
+          "Online": false, "TailscaleIPs": ["100.64.0.106"] },
+        "nodekey:c": { "HostName": "phone-c", "DNSName": "phone-c.tail0000.ts.net.", "OS": "iOS",
+          "Online": true, "TailscaleIPs": ["100.64.0.107"] }
+      }
+    }"#;
+
+    fn windows_host_view() -> tailnet::View {
+        tailnet::View::from_status(
+            Source::WindowsHost,
+            serde_json::from_str(WINDOWS_HOST_STATUS).unwrap(),
+        )
+    }
+
+    /// MiOS-DEV's selector: its Windows host's peers, the Windows host itself (never queried
+    /// as a MiOS node), and its own rows dialled through that host's port forward.
+    #[test]
+    fn a_wsl_guest_lists_its_windows_hosts_peers_and_is_reached_through_its_port_forward() {
+        let mut c = remote_cfg();
+        c.virtualization = "wsl".into();
+        let view = windows_host_view();
+        let candidates = collect_view_candidates(&c, &view);
+        let names: Vec<(&str, bool)> = candidates
+            .iter()
+            .map(|(node, configured)| (node.name.as_str(), *configured))
+            .collect();
+        assert_eq!(names, [("blade-a", false), ("win-fixture", false)]);
+        let blade = &candidates[0].0;
+        assert_eq!(blade.roles, ["blade"]);
+        assert_eq!(blade.address, "100.64.0.11");
+        let windows = &candidates[1].0;
+        assert!(windows.windows_host && windows.online);
+        assert_eq!(windows.roles, ["windows"]);
+        assert_eq!(windows.address, "100.64.0.10");
+        // The Windows host is kept without a mios-node probe or a MiOS inventory query.
+        let asked = std::sync::Mutex::new(Vec::new());
+        let nodes = query_candidate_nodes(
+            &c,
+            candidates,
+            Instant::now() + Duration::from_secs(5),
+            |_, _, _| true,
+            |_c, node, _deadline| {
+                asked.lock().unwrap().push(node.name.clone());
+                Ok::<Vec<Session>, String>(Vec::new())
+            },
+        );
+        assert_eq!(*asked.lock().unwrap(), ["blade-a"]);
+        assert!(nodes.iter().any(|n| n.name == "win-fixture" && n.error.is_none()));
+        // This guest: no tailnet node of its own, the dev role, reached through its Windows host.
+        let mut me = local(&[]);
+        me.availability = c.remote.as_ref().unwrap().assumed_report(&["dev".to_owned()]);
+        apply_self(&c, &mut me, &self_view_of(&view));
+        assert_eq!(me.roles, ["dev"]);
+        assert!(me.dns_name.is_empty());
+        assert_eq!(
+            me.tailnet.as_deref(),
+            Some("reached through the port forward of win-fixture")
+        );
+        let reach = me.availability.as_ref().unwrap().tailnet.as_ref().unwrap();
+        assert_eq!((reach.via.as_str(), reach.address.as_str()), ("windows-host", "100.64.0.10"));
+        let mut all = vec![me];
+        all.extend(nodes);
+        let hosts: Vec<Host> = all.iter().map(|node| remote_host(&c, node)).collect();
+        let mesh = Mesh {
+            gateway: hosts.first(),
+            hosts: &hosts,
+        };
+        let terminal = c
+            .remote
+            .as_ref()
+            .unwrap()
+            .resolve("tmux-os", Some(Kind::Terminal), &hosts[0], &mesh)
+            .unwrap();
+        assert_eq!(
+            terminal.app,
+            Some(format!(
+                "ssh://win-fixture.tail0000.ts.net:{}",
+                doc_port("ssh_wsl")
+            ))
+        );
+        assert!(terminal
+            .note
+            .unwrap()
+            .contains("Reached through the port forward of win-fixture"));
+        // The rows say so, and the Windows host offers no bare Tmux-OS session.
+        let table = rows(&all, false, &[], &[], None, &ASCII);
+        let text: Vec<String> = table.iter().map(|row| row.1.to_string()).collect();
+        assert!(text
+            .iter()
+            .any(|t| t.contains("this node (reached through the port forward of win-fixture)")));
+        assert!(text
+            .iter()
+            .any(|t| t.contains("100.64.0.10 (this guest's Windows host)")));
+        let windows_index = all.iter().position(|n| n.windows_host).unwrap();
+        assert!(!table
+            .iter()
+            .any(|row| row.0 == Some(Choice::New { node: windows_index })));
+        // The Windows host's own rows (Windows RDP) are offered.
+        let remote = remote_rows(&c, &all, Delivery::Both, &ASCII);
+        assert!(remote.iter().any(|row| matches!(&row.0,
+            Some(Choice::Remote { node, entry, transport: Some(Kind::Rdp) })
+                if *node == windows_index && entry == "windows")));
+    }
+
+    /// Without a tailnet view a WSL guest's rows say which piece is missing, and so does the
+    /// web terminal logon.
+    #[test]
+    fn a_wsl_guest_without_a_tailnet_view_names_the_missing_piece() {
+        let mut c = remote_cfg();
+        c.virtualization = "wsl".into();
+        let settings = tailnet::Settings {
+            source: Source::WindowsHost,
+            windows_cli: "/mnt/c/fixture/tailscale.exe".into(),
+            ..tailnet::Settings::default()
+        };
+        let view = tailnet::View::from_run(
+            &settings,
+            Err("WSL interop is off (fixture): this guest cannot ask its Windows host's tailscale"
+                .into()),
+        );
+        assert!(collect_view_candidates(&c, &view).is_empty());
+        let mut me = local(&[]);
+        me.availability = c.remote.as_ref().unwrap().assumed_report(&["dev".to_owned()]);
+        apply_self(&c, &mut me, &self_view_of(&view));
+        assert!(me
+            .tailnet
+            .as_deref()
+            .unwrap()
+            .starts_with("no tailnet view: WSL interop is off"));
+        assert!(me.availability.unwrap().tailnet.unwrap().reason.is_some());
+        let hop = web_hop(&c, &view, "dev-guest").unwrap_err();
+        assert!(hop.contains("sees no tailnet (WSL interop is off"), "{hop}");
+        // An invalid [tailscale.status] costs only the tailnet rows, with its reason.
+        c.tailnet = Err("[tailscale.status].wsl_source \"x\" must be \"windows-host\" or \"guest\"".into());
+        let invalid = discover_tailnet(&c, Instant::now() + Duration::from_secs(1));
+        assert!(invalid.status.is_none() && invalid.reason.unwrap().contains("wsl_source"));
+    }
+
+    /// The web terminal logon hops to this node's own sshd: on a Blade at its tailnet address,
+    /// on a WSL guest through its Windows host's forward of [ports].ssh_wsl, trusting the guest's
+    /// host key under the guest's own name.
+    #[test]
+    fn the_web_terminal_hop_on_a_wsl_guest_rides_its_windows_hosts_port_forward() {
+        let mut c = remote_cfg();
+        c.ssh_port = doc_port("ssh");
+        assert_ne!(c.ssh_port, doc_port("ssh_wsl"), "the two ports tell the hops apart");
+        c.known_hosts_file = Some("/etc/ssh/ssh_known_hosts".into());
+        let wsl = remote_avail::HostFacts::assumed("wsl").unwrap();
+        c.availability = Some(
+            remote_avail::report(vendor_doc(), None, &wsl, &remote_avail::Live::default(), None)
+                .unwrap(),
+        );
+        let hop = web_hop(&c, &windows_host_view(), "Dev_Guest\n").unwrap();
+        let port = doc_port("ssh_wsl").to_string();
+        let at = |flag: &str| {
+            hop.args
+                .iter()
+                .position(|a| a == flag)
+                .map(|i| hop.args[i + 1].clone())
+        };
+        assert_eq!(at("-p").as_deref(), Some(port.as_str()));
+        assert!(hop.args.iter().any(|a| a == "HostKeyAlias=dev-guest"));
+        assert!(hop.args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+        assert!(hop
+            .args
+            .iter()
+            .any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"));
+        assert_eq!(hop.args.last().map(String::as_str), Some("100.64.0.10"));
+        assert!(hop.target.contains("the port forward of win-fixture"));
+        // A Windows host that does not forward the guest's sshd is named, not dialled.
+        let mut doc = vendor_doc().clone();
+        doc["firewall"]["windows"]["expose"] = Value::Array(Vec::new());
+        c.availability = Some(
+            remote_avail::report(&doc, None, &wsl, &remote_avail::Live::default(), None).unwrap(),
+        );
+        let err = web_hop(&c, &windows_host_view(), "dev-guest").unwrap_err();
+        assert!(err.contains("does not forward [ports].ssh_wsl"), "{err}");
+        // A Blade hops to its own tailnet address on [terminal.sessions].ssh_port.
+        let blade = own_view(
+            br#"{"Self": {"HostName": "blade-a", "DNSName": "blade-a.t.ts.net.",
+                 "TailscaleIPs": ["100.64.0.11"]}}"#,
+        );
+        let hop = web_hop(&c, &blade, "blade-a").unwrap();
+        assert_eq!(hop.target, "100.64.0.11");
+        assert_eq!(
+            at_of(&hop.args, "-p"),
+            Some(doc_port("ssh").to_string())
+        );
+        assert!(!hop.args.iter().any(|a| a.starts_with("HostKeyAlias=")));
+        let none = web_hop(&c, &own_view(b"{}"), "blade-a").unwrap_err();
+        assert!(none.contains("has no tailnet address"), "{none}");
+    }
+
+    fn at_of(args: &[String], flag: &str) -> Option<String> {
+        args.iter()
+            .position(|a| a == flag)
+            .map(|i| args[i + 1].clone())
+    }
+
+    /// A read-only run of this host's real tailnet view through the selector's peer mapping, as
+    /// shipped ([tailscale.status]): it prints counts and roles only, never a name or address.
+    #[test]
+    #[ignore = "live: asks this host's real tailscale (a WSL guest's Windows host's, through interop)"]
+    fn live_tailnet_view_maps_into_selector_candidates() {
+        let facts = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
+        let mut c = remote_cfg();
+        c.virtualization = if facts.wsl { "wsl".into() } else { "none".into() };
+        let settings = tailnet::Settings::from_doc(vendor_doc(), facts.wsl).unwrap();
+        let view = tailnet::View::discover(&settings);
+        let candidates = collect_view_candidates(&c, &view);
+        let mut roles = std::collections::BTreeMap::<String, usize>::new();
+        for (node, _) in &candidates {
+            for role in &node.roles {
+                *roles.entry(role.clone()).or_default() += 1;
+            }
+        }
+        let mut me = local(&[]);
+        apply_self(&c, &mut me, &self_view_of(&view));
+        let reach = view.reach();
+        eprintln!(
+            "source={} reason={:?} tailnet_peers={} candidates={} windows_host={} roles={roles:?} self_roles={:?} reach_address={}",
+            view.source.as_str(),
+            view.reason,
+            view.peers().len(),
+            candidates.len(),
+            candidates.iter().filter(|(n, _)| n.windows_host).count(),
+            me.roles,
+            !reach.address.is_empty(),
+        );
+        assert!(view.status.is_some() || view.reason.is_some());
     }
 }
