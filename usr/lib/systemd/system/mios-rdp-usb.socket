@@ -1,6 +1,7 @@
 [Unit]
 Description=MiOS RDP USB helper socket (attach a redirected device to an already-loaded vhci_hcd port)
 Documentation=file:///usr/share/doc/mios/remote-usb.md
+ConditionFileIsExecutable=/usr/libexec/mios/rdp-native/mios-rdp-priv
 
 [Socket]
 ListenSequentialPacket=/run/mios-rdp-usb.sock

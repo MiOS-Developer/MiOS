@@ -1,6 +1,7 @@
 [Unit]
 Description=MiOS RDP root helper (one request from the native RDP server)
 Documentation=file:///usr/libexec/mios/rdp-native
+ConditionFileIsExecutable=/usr/libexec/mios/rdp-native/mios-rdp-priv
 
 # CAP_SYS_PTRACE: TLS-KEY authorizes the caller by readlink(/proc/<pid>/exe) of the operator-owned
 # mios-rdp-server; root may read another uid's exe link only with it (without it: "exe None", DENY,
@@ -15,7 +16,7 @@ TimeoutStartSec=20
 PrivateNetwork=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/run/faillock /run/mios /var/lib/mios-rdp
+ReadWritePaths=-/run/faillock /run/mios -/var/lib/mios-rdp
 ProtectHome=read-only
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

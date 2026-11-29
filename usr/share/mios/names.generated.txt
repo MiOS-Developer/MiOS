@@ -34,6 +34,8 @@ firewall.open_ports  MIOS_FIREWALL_OPEN_PORTS
 firewall.windows.expose  MIOS_FIREWALL_WINDOWS_EXPOSE
 firewall.windows.profiles  MIOS_FIREWALL_WINDOWS_PROFILES
 firewall.windows.remote_addresses  MIOS_FIREWALL_WINDOWS_REMOTE_ADDRESSES
+firewall.windows.tailnet_only  MIOS_FIREWALL_WINDOWS_TAILNET_ONLY
+firewall.windows.tailnet_interface  MIOS_FIREWALL_WINDOWS_TAILNET_INTERFACE
 ssot_consumers.doc  MIOS_SSOT_CONSUMERS_DOC
 ssot_consumers.max_unresolved  MIOS_SSOT_CONSUMERS_MAX_UNRESOLVED
 ssot_consumers.unresolved  MIOS_SSOT_CONSUMERS_UNRESOLVED
@@ -3542,6 +3544,8 @@ remote.gnome.password_key  MIOS_REMOTE_GNOME_PASSWORD_KEY
 remote.gnome.grd_user  MIOS_REMOTE_GNOME_GRD_USER
 remote.gnome.grd_service  MIOS_REMOTE_GNOME_GRD_SERVICE
 remote.gnome.display_manager  MIOS_REMOTE_GNOME_DISPLAY_MANAGER
+remote.gnome.port_key  MIOS_REMOTE_GNOME_PORT_KEY
+remote.gnome.wsl_port_key  MIOS_REMOTE_GNOME_WSL_PORT_KEY
 remote.device_forwarding.targets_file  MIOS_REMOTE_DEVICE_FORWARDING_TARGETS_FILE
 remote.device_forwarding.default_target  MIOS_REMOTE_DEVICE_FORWARDING_DEFAULT_TARGET
 remote.device_forwarding.libvirt_uris  MIOS_REMOTE_DEVICE_FORWARDING_LIBVIRT_URIS
@@ -5128,8 +5132,10 @@ units.mios-boot-display-report.service.Service.ProtectHome  MIOS_UNITS_MIOS_BOOT
 units.mios-boot-display-report.service.Service.DevicePolicy  MIOS_UNITS_MIOS_BOOT_DISPLAY_REPORT_SERVICE_SERVICE_DEVICEPOLICY
 units.mios-boot-display-report.service.Service.DeviceAllow  MIOS_UNITS_MIOS_BOOT_DISPLAY_REPORT_SERVICE_SERVICE_DEVICEALLOW
 units.mios-boot-display-report.service.Install.WantedBy  MIOS_UNITS_MIOS_BOOT_DISPLAY_REPORT_SERVICE_INSTALL_WANTEDBY
+units.mios-rdp-priv.socket.Unit.comment  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_UNIT_COMMENT
 units.mios-rdp-priv.socket.Unit.Description  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_UNIT_DESCRIPTION
 units.mios-rdp-priv.socket.Unit.Documentation  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_UNIT_DOCUMENTATION
+units.mios-rdp-priv.socket.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-rdp-priv.socket.Socket.ListenSequentialPacket  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_SOCKET_LISTENSEQUENTIALPACKET
 units.mios-rdp-priv.socket.Socket.SocketMode  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_SOCKET_SOCKETMODE
 units.mios-rdp-priv.socket.Socket.Accept  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_SOCKET_ACCEPT
@@ -5137,6 +5143,7 @@ units.mios-rdp-priv.socket.Socket.MaxConnections  MIOS_UNITS_MIOS_RDP_PRIV_SOCKE
 units.mios-rdp-priv.socket.Install.WantedBy  MIOS_UNITS_MIOS_RDP_PRIV_SOCKET_INSTALL_WANTEDBY
 units.mios-rdp-priv@.service.Unit.Description  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_UNIT_DESCRIPTION
 units.mios-rdp-priv@.service.Unit.Documentation  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_UNIT_DOCUMENTATION
+units.mios-rdp-priv@.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-rdp-priv@.service.Service.comment  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_SERVICE_COMMENT
 units.mios-rdp-priv@.service.Service.Type  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_SERVICE_TYPE
 units.mios-rdp-priv@.service.Service.ExecStart  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_SERVICE_EXECSTART
@@ -5161,6 +5168,7 @@ units.mios-rdp-priv@.service.Service.SystemCallFilter  MIOS_UNITS_MIOS_RDP_PRIV_
 units.mios-rdp-priv@.service.Service.CapabilityBoundingSet  MIOS_UNITS_MIOS_RDP_PRIV__SERVICE_SERVICE_CAPABILITYBOUNDINGSET
 units.mios-rdp-usb.socket.Unit.Description  MIOS_UNITS_MIOS_RDP_USB_SOCKET_UNIT_DESCRIPTION
 units.mios-rdp-usb.socket.Unit.Documentation  MIOS_UNITS_MIOS_RDP_USB_SOCKET_UNIT_DOCUMENTATION
+units.mios-rdp-usb.socket.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_RDP_USB_SOCKET_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-rdp-usb.socket.Socket.ListenSequentialPacket  MIOS_UNITS_MIOS_RDP_USB_SOCKET_SOCKET_LISTENSEQUENTIALPACKET
 units.mios-rdp-usb.socket.Socket.SocketMode  MIOS_UNITS_MIOS_RDP_USB_SOCKET_SOCKET_SOCKETMODE
 units.mios-rdp-usb.socket.Socket.Accept  MIOS_UNITS_MIOS_RDP_USB_SOCKET_SOCKET_ACCEPT

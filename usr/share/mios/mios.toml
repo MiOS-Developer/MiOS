@@ -94,9 +94,11 @@ open_ports = [
 # omitted (loopback-only listener). Every rule is scoped to remote_addresses;
 # an empty or unscoped list (Any, 0.0.0.0/0, ::/0) opens nothing.
 [firewall.windows]
-expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "code_server", "guacamole_web"]
+expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "code_server", "guacamole_web", "rdp", "rdp_gnome"]
 profiles         = ["Private", "Domain"]
 remote_addresses = ["LocalSubnet", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # local subnet + the tailnet (IPv4 CGNAT and IPv6 ULA)
+tailnet_only      = ["rdp", "rdp_gnome"]   # expose keys only the tailnet reaches: remote_addresses minus LocalSubnet, on tailnet_interface
+tailnet_interface = "Tailscale"            # the Windows adapter alias of the tailnet (InterfaceAlias of the tailnet_only rules)
 
 
 
@@ -7713,6 +7715,8 @@ password_key     = "MIOS_RDP_GNOME_PASSWORD"
 grd_user         = "gnome-remote-desktop"
 grd_service      = "gnome-remote-desktop.service"
 display_manager  = "gdm.service"             # started (not enabled) once the daemon is provisioned
+port_key         = "rdp_gnome"               # beside [remote.rdp]'s live MiOS desktop on [ports].rdp
+wsl_port_key     = ""                        # "rdp" = on a WSL guest GNOME takes [ports].rdp (the forwarded port) and xrdp/native stand down; "" = [ports].rdp stays the MiOS desktop's (mios-rdp-server)
 
 # ----------------------------------------------------------------------------
 # [remote.device_forwarding] -- one policy and one capability report for every
@@ -21250,8 +21254,10 @@ Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-rdp native-failed \"mios-rdp-native.service failed\""
 
 [units."mios-rdp-priv.socket".Unit]
+comment = "# AI-hint: Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail."
 Description = "MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback)"
 Documentation = "file:///usr/libexec/mios/rdp-native"
+ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
 [units."mios-rdp-priv.socket".Socket]
 ListenSequentialPacket = "/run/mios-rdp-priv.sock"
 SocketMode = "0666"
@@ -21263,6 +21269,7 @@ WantedBy = "sockets.target"
 [units."mios-rdp-priv@.service".Unit]
 Description = "MiOS RDP root helper (one request from the native RDP server)"
 Documentation = "file:///usr/libexec/mios/rdp-native"
+ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
 [units."mios-rdp-priv@.service".Service]
 comment = """# CAP_SYS_PTRACE: TLS-KEY authorizes the caller by readlink(/proc/<pid>/exe) of the operator-owned
 # mios-rdp-server; root may read another uid's exe link only with it (without it: "exe None", DENY,
@@ -21276,7 +21283,7 @@ TimeoutStartSec = 20
 PrivateNetwork = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
-ReadWritePaths = "/run/faillock /run/mios /var/lib/mios-rdp"
+ReadWritePaths = "-/run/faillock /run/mios -/var/lib/mios-rdp"
 ProtectHome = "read-only"
 ProtectKernelTunables = "yes"
 ProtectKernelModules = "yes"
@@ -21293,6 +21300,7 @@ CapabilityBoundingSet = "CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_AUDIT_WRITE CA
 [units."mios-rdp-usb.socket".Unit]
 Description = "MiOS RDP USB helper socket (attach a redirected device to an already-loaded vhci_hcd port)"
 Documentation = "file:///usr/share/doc/mios/remote-usb.md"
+ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
 [units."mios-rdp-usb.socket".Socket]
 ListenSequentialPacket = "/run/mios-rdp-usb.sock"
 SocketMode = "0666"

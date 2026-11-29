@@ -293,17 +293,22 @@ _rich() { # zone family cidr [service]
     printf 'rule family="%s" source address="%s" service name="%s" accept' "$fam" "$3" "${4:-$SVC}"
 }
 
-_fw_define() { # service port short description: a firewalld service holding exactly port/tcp
-    local p
-    if ! firewall-cmd --permanent --get-services | tr ' ' '\n' | grep -qx "$1"; then
-        _fw --permanent --new-service="$1"
+_fw_define() { # service short description port[/proto]...: a firewalld service holding exactly those ports
+    local svc="$1" short="$2" desc="$3" p
+    shift 3
+    if ! firewall-cmd --permanent --get-services | tr ' ' '\n' | grep -qx "$svc"; then
+        _fw --permanent --new-service="$svc"
     fi
-    _fw --permanent --service="$1" --set-short="$3"
-    _fw --permanent --service="$1" --set-description="$4"
-    for p in $(firewall-cmd --permanent --service="$1" --get-ports); do
-        _fw --permanent --service="$1" --remove-port="$p"
+    _fw --permanent --service="$svc" --set-short="$short"
+    _fw --permanent --service="$svc" --set-description="$desc"
+    for p in $(firewall-cmd --permanent --service="$svc" --get-ports); do
+        _fw --permanent --service="$svc" --remove-port="$p"
     done
-    _fw --permanent --service="$1" --add-port="${2}/tcp"
+    for p in "$@"; do
+        [[ "$p" == */* ]] || p="${p}/tcp"
+        [[ "$p" =~ ^[0-9]+/(tcp|udp)$ ]] && _fw --permanent --service="$svc" --add-port="$p"
+    done
+    return 0
 }
 
 # A WSL NAT guest is reached only through the Windows host's portproxy, whose forwards come
@@ -363,8 +368,8 @@ cmd_firewall() {
     load_gnome_cfg
     command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
     firewall-cmd --state >/dev/null 2>&1 || { log "firewalld not running"; exit 0; }
-    _fw_define "$SVC" "$RDP_PORT" "MiOS RDP" "RDP into the MiOS live desktop (xrdp, [remote.rdp])"
-    _fw_define "$GNOME_SVC" "$GNOME_PORT" "MiOS GNOME RDP" "RDP remote login into a headless GNOME session ([remote.gnome])"
+    _fw_define "$SVC" "MiOS RDP" "RDP into the MiOS live desktop (xrdp, [remote.rdp])" "$RDP_PORT"
+    _fw_define "$GNOME_SVC" "MiOS GNOME RDP" "RDP remote login into a headless GNOME session ([remote.gnome])" $GNOME_PORT
 
     # Scrub every zone first: both services, any rich rule naming one, a bare port
     # opening of [ports].rdp or [ports].rdp_gnome, and [remote.rdp].stale_ports
@@ -388,13 +393,16 @@ cmd_firewall() {
                  grep -F -e "service name=\"${SVC}\"" -e "service name=\"${GNOME_SVC}\"" || true)
     done
 
-    local opened=() rdp_opened=()
-    [[ "$RDP_ENABLED" == true ]] && _fw_open "$SVC"
+    local opened=() rdp_opened=() gnome_serves=false
+    [[ "$GNOME_ENABLED" == true && -x "$GRD_DAEMON" ]] && gnome_serves=true
+    [[ "$RDP_ENABLED" == true && ! ( "$gnome_serves" == true && "$GNOME_OWNS_RDP" == true ) ]] && _fw_open "$SVC"
     ((${#opened[@]})) && rdp_opened=("${opened[@]}")
     opened=()
-    [[ "$GNOME_ENABLED" == true && -x "$GRD_DAEMON" ]] && _fw_open "$GNOME_SVC"
+    [[ "$gnome_serves" == true ]] && _fw_open "$GNOME_SVC"
     _fw --reload
-    if ((${#rdp_opened[@]})); then
+    if [[ "$gnome_serves" == true && "$GNOME_OWNS_RDP" == true ]]; then
+        log "RDP ${RDP_PORT}/tcp is GNOME remote login's on this host (mios-rdp-gnome)"
+    elif ((${#rdp_opened[@]})); then
         log "RDP ${RDP_PORT}/tcp open on: ${rdp_opened[*]}"
     else
         log "RDP ${RDP_PORT}/tcp closed everywhere (enabled=${RDP_ENABLED})"
@@ -525,7 +533,9 @@ cmd_enabled() {
     if [[ "$(id -u)" != 0 && "$(id -u)" != "$RDP_OPERATOR_UID" ]]; then exit 1; fi
     case "${1:-}" in
         "") exit 0 ;;                                  # legacy: RDP enabled at all
-        xrdp|native) [[ "$(backend)" == "$1" ]] && exit 0 || exit 1 ;;
+        xrdp|native)
+            if gnome_owns_rdp_port; then log "[ports].rdp ${RDP_PORT} is GNOME remote login's on this host ([remote.gnome].wsl_port_key): ${1} stands down"; exit 1; fi
+            [[ "$(backend)" == "$1" ]] && exit 0 || exit 1 ;;
         *) log "enabled: unknown backend '${1}' (xrdp|native|gnome)"; exit 2 ;;
     esac
 }
@@ -555,8 +565,10 @@ defaults = {
     "credentials_file": "/etc/mios/secrets.env", "username_key": "MIOS_RDP_GNOME_USER",
     "password_key": "MIOS_RDP_GNOME_PASSWORD", "grd_user": "gnome-remote-desktop",
     "grd_service": "gnome-remote-desktop.service", "display_manager": "gdm.service",
+    "port_key": "rdp_gnome", "wsl_port_key": "",
 }
 shape = {
+    "port_key": r"[a-z][a-z0-9_]*", "wsl_port_key": r"([a-z][a-z0-9_]*)?",
     "state_dir": r"/[A-Za-z0-9._/-]+", "credentials_file": r"/[A-Za-z0-9._/-]+",
     "username_key": r"[A-Z][A-Z0-9_]*", "password_key": r"[A-Z][A-Z0-9_]*",
     "grd_user": r"[a-z_][a-z0-9_-]*", "grd_service": r"[A-Za-z0-9@._-]+\.service",
@@ -580,8 +592,26 @@ sys.stdout.write("\0".join(out + ["MIOS_GNOME_CONFIG_COMPLETE"]) + "\0")
         [[ "$key" =~ ^GNOME_[A-Z_]+$ ]] || { log "invalid [remote.gnome] key"; return 1; }
         printf -v "$key" '%s' "$value"
     done
-    GNOME_PORT="${MIOS_PORTS_RDP_GNOME:-$("$TOML_GET" ports rdp_gnome 8340 2>/dev/null || echo 8340)}"
-    [[ "$GNOME_PORT" =~ ^[0-9]+$ && "$GNOME_PORT" != "$RDP_PORT" ]] || { log "invalid [ports].rdp_gnome '$GNOME_PORT' (must differ from [ports].rdp)"; exit 1; }
+    # A WSL guest has no live MiOS desktop for [remote.rdp] to share, so GNOME remote login takes
+    # [remote.gnome].wsl_port_key there ([ports].rdp: the port the Windows host forwards); elsewhere port_key.
+    local var
+    if [[ -n "$GNOME_WSL_PORT_KEY" && "$(systemd-detect-virt 2>/dev/null || true)" == wsl ]]; then GNOME_PORT_KEY="$GNOME_WSL_PORT_KEY"; fi
+    var="MIOS_PORTS_${GNOME_PORT_KEY^^}"
+    GNOME_PORT="${!var:-$("$TOML_GET" ports "$GNOME_PORT_KEY" "" 2>/dev/null || true)}"
+    if [[ ! "$GNOME_PORT" =~ ^[0-9]+$ ]]; then
+        # Never fatal for the callers that only ask about [ports].rdp; GNOME remote login simply stays off.
+        log "invalid [ports].${GNOME_PORT_KEY} '${GNOME_PORT}': GNOME remote login stays off"
+        GNOME_PORT=""; GNOME_ENABLED=false
+    fi
+    GNOME_OWNS_RDP=false
+    if [[ "$GNOME_PORT" == "$RDP_PORT" ]]; then GNOME_OWNS_RDP=true; fi
+}
+
+# [ports].rdp is GNOME remote login's here (a WSL guest): xrdp and the native server stand down,
+# so one server ever binds the port. Config-only, so the operator's user units can ask it too.
+gnome_owns_rdp_port() {
+    load_gnome_cfg
+    [[ "$GNOME_OWNS_RDP" == true && "$GNOME_ENABLED" == true && -x "$GRD_DAEMON" ]]
 }
 
 _secret_value() { # file key -> the value of a bare KEY=value line (Law 10), never sourced, never logged
@@ -644,7 +674,11 @@ _native_json() {
     mons_json="$("$TOML_GET" --section desktop.hyprland.monitors 2>/dev/null || echo '{}')"
     # [remote.device_forwarding]: the generic USB policy + per-session target file shared with mios-gen device-forwarding
     df_json="$("$TOML_GET" --section remote.device_forwarding 2>/dev/null || echo '{}')"
-    printf '%s' "$RDP_JSON" | VNC_DIR="$VNC_DIR" RT="$rt" MONS_JSON="$mons_json" DF_JSON="$df_json" PORT="$RDP_PORT" BIN="$bin" python3 -I -c '
+    # A WSL NAT guest has no tailnet interface of its own: clients arrive through the Windows host's portproxy
+    # on eth0, so the listener binds no device there and the firewall admits the portproxy address alone.
+    local wsl_host=""
+    _wsl_host_source >/dev/null && wsl_host=1
+    printf '%s' "$RDP_JSON" | VNC_DIR="$VNC_DIR" RT="$rt" MONS_JSON="$mons_json" DF_JSON="$df_json" PORT="$RDP_PORT" BIN="$bin" WSL_HOST="$wsl_host" python3 -I -c '
 import json, os, sys
 c = json.load(sys.stdin)
 e = os.environ
@@ -661,7 +695,7 @@ except ValueError:
 c["device_forwarding"] = df if isinstance(df, dict) else {}
 n = c.get("native") or {}
 listen_addr = "127.0.0.1:%s" % e["PORT"] if c.get("allow_loopback") else "[::]:%s" % e["PORT"]
-bind_dev = "" if (c.get("allow_loopback") or c.get("allow_lan")) else c.get("tailscale_interface", "tailscale0")
+bind_dev = "" if (c.get("allow_loopback") or c.get("allow_lan") or e.get("WSL_HOST") == "1") else c.get("tailscale_interface", "tailscale0")
 c.update(
     listen=listen_addr, bind_device=bind_dev, runtime_dir=e["RT"], stats_path=e["VNC_DIR"] + "/stats.json",
     tls_source="priv", auth="priv", priv_socket="/run/mios-rdp-priv.sock",

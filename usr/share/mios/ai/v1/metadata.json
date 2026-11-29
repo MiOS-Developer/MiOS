@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 4470,
-  "total_metadata_entries": 3582,
-  "total_hints": 3576,
+  "total_metadata_entries": 3583,
+  "total_hints": 3577,
   "total_functions_indexed": 2364,
   "total_related_links": 7334,
   "entries": [
@@ -24639,6 +24639,15 @@
     {
       "path": "usr/lib/systemd/system/mios-rdp-gnome.service",
       "hint": "Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-priv.socket",
+      "hint": "Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail.",
       "related": [],
       "functions": [],
       "doc": null,

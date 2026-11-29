@@ -179,15 +179,28 @@ class TestGnomeFirewall(_GnomeEnv):
         self.assertIn("mios-rdp", st["zones"]["FedoraServer"]["services"])
         self.assertIn("closed everywhere (enabled=false", err)
 
+    def test_positive_wsl_gnome_owning_rdp_opens_only_mios_rdp_gnome(self):
+        self.virt("wsl", "nat")
+        st, err = self._fw({"public": self._z()}, iface={}, sections=self.sections(gnome={"wsl_port_key": "rdp"}))
+        rich = st["zones"]["public"]["rich"]
+        self.assertIn('rule family="ipv4" source address="172.25.112.1/32" service name="mios-rdp-gnome" accept', rich)
+        # On a WSL guest GNOME remote login owns [ports].rdp (the forwarded port); mios-rdp is not opened beside it.
+        self.assertEqual(st["services"]["mios-rdp-gnome"], ["8300/tcp"])
+        self.assertFalse([r for r in rich if 'service name="mios-rdp"' in r])
+        self.assertNotIn("8300/tcp", st["zones"]["public"]["ports"])
+        self.assertIn("from the WSL host 172.25.112.1/32", err)
+        self.assertIn("is GNOME remote login's on this host", err)
+
     def test_positive_wsl_nat_accepts_the_windows_portproxy_address_only(self):
         self.virt("wsl", "nat")
         st, err = self._fw({"public": self._z()}, iface={})
-        want = {f'rule family="ipv4" source address="172.25.112.1/32" service name="{s}" accept'
-                for s in ("mios-rdp", "mios-rdp-gnome")}
-        self.assertTrue(want <= set(st["zones"]["public"]["rich"]), st["zones"]["public"]["rich"])
+        self.assertIn("from the WSL host 172.25.112.1/32", err)
         self.assertNotIn("8300/tcp", st["zones"]["public"]["ports"])
         self.assertNotIn("8340/tcp", st["zones"]["public"]["ports"])
-        self.assertIn("from the WSL host 172.25.112.1/32", err)
+        self.assertEqual(st["services"]["mios-rdp-gnome"], ["8340/tcp"])
+        rich = st["zones"]["public"]["rich"]
+        for s in ("mios-rdp", "mios-rdp-gnome"):
+            self.assertIn(f'rule family="ipv4" source address="172.25.112.1/32" service name="{s}" accept', rich)
 
     def test_negative_wsl_mirrored_and_switch_off_add_no_host_rule(self):
         for kind, mode, rdp in (("wsl", "mirrored", {}), ("wsl", "nat", {"allow_wsl_host": False}),
@@ -314,12 +327,50 @@ class TestGnomeProvision(_GnomeEnv):
         self.assertEqual(self.calls("systemctl"), [])
         self.assertNotIn(SECRET, r.stderr)
 
-    def test_negative_port_collision_with_rdp_refused(self):
+    def test_wsl_guest_can_hand_gnome_the_forwarded_rdp_port(self):
         self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
-        r = self.run_rdp("gnome", MIOS_PORTS_RDP_GNOME="8300")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("must differ", r.stderr)
+        self.virt("wsl", "nat")
+        own = self.sections(gnome={"wsl_port_key": "rdp"})
+        self.assertEqual(self.run_rdp("gnome", sections=own).returncode, 0)
+        self.assertIn(["--system", "rdp", "set-port", "8300"], [c["argv"] for c in self.calls("grdctl")])
+        # ...and the [remote.rdp] servers stand down there, so one server binds [ports].rdp.
+        for backend in ("xrdp", "native"):
+            r = self.run_rdp("enabled", backend, sections=own)
+            self.assertEqual(r.returncode, 1, backend)
+            self.assertIn("stands down", r.stderr)
+
+    def test_wsl_guest_keeps_rdp_for_the_native_server_by_default(self):
+        self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
+        self.virt("wsl", "nat")
+        self.assertEqual(self.run_rdp("gnome").returncode, 0)
+        self.assertIn(["--system", "rdp", "set-port", "8340"], [c["argv"] for c in self.calls("grdctl")])
+        self.assertEqual(self.run_rdp("enabled", "xrdp").returncode, 0)
+
+    def test_native_server_binds_no_device_on_a_wsl_nat_guest(self):
+        out = os.path.join(self.tmp, "native")
+        os.mkdir(out)
+        for kind, want in (("wsl", ""), ("none", "tailscale0")):
+            with self.subTest(kind=kind):
+                self.virt(kind, "nat")
+                r = self.run_rdp("native-config", out)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                with open(os.path.join(out, "native.json")) as f:
+                    self.assertEqual(json.load(f)["bind_device"], want)
+
+    def test_bare_metal_keeps_rdp_for_the_mios_desktop(self):
+        self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
+        self.assertEqual(self.run_rdp("gnome").returncode, 0)
+        self.assertIn(["--system", "rdp", "set-port", "8340"], [c["argv"] for c in self.calls("grdctl")])
+        self.assertEqual(self.run_rdp("enabled", "xrdp").returncode, 0)  # negative control: xrdp keeps [ports].rdp
+
+    def test_negative_unknown_port_key_refused(self):
+        self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
+        r = self.run_rdp("gnome", sections=self.sections(gnome={"port_key": "no_such_port"}))
+        self.assertEqual(r.returncode, 0, r.stderr)  # fails open: GNOME stays off, the boot goes on
+        self.assertIn("invalid [ports].no_such_port", r.stderr)
         self.assertEqual(self.calls("grdctl"), [])
+        # ...and asking about [ports].rdp never dies on it (xrdp keeps its gate).
+        self.assertEqual(self.run_rdp("enabled", "xrdp", sections=self.sections(gnome={"port_key": "no_such_port"})).returncode, 0)
 
 
 class TestGnomeSurfaces(unittest.TestCase):
@@ -348,6 +399,12 @@ class TestGnomeSurfaces(unittest.TestCase):
         self.assertFalse({"password", "username", "user"} & set(g))  # pointers only (Law 11)
         self.assertTrue(g["state_dir"].startswith("/var/lib/"))
         self.assertIs(self.ssot["remote"]["rdp"]["allow_wsl_host"], True)
+        self.assertEqual((g["port_key"], g["wsl_port_key"]), ("rdp_gnome", ""))  # [ports].rdp stays mios-rdp-server's
+        fw = self.ssot["firewall"]["windows"]
+        for key in ("rdp", "rdp_gnome"):  # the Windows host forwards both, from the tailnet alone
+            self.assertIn(key, fw["expose"])
+            self.assertIn(key, fw["tailnet_only"])
+        self.assertTrue(fw["tailnet_interface"])
 
     def test_tailnet_route_is_tcp_and_off_by_default(self):
         route = self.ssot["tailscale"]["serve"]["routes"]["rdp_gnome"]

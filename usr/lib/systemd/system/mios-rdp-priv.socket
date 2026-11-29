@@ -1,6 +1,8 @@
+# AI-hint: Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail.
 [Unit]
 Description=MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback)
 Documentation=file:///usr/libexec/mios/rdp-native
+ConditionFileIsExecutable=/usr/libexec/mios/rdp-native/mios-rdp-priv
 
 [Socket]
 ListenSequentialPacket=/run/mios-rdp-priv.sock

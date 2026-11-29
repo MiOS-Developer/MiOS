@@ -289,6 +289,8 @@ class TestBackendSelection(unittest.TestCase):
         env = dict(os.environ, MIOS_TOML_GET=self.toml, MIOS_RDP_NATIVE_DIR=self.native, MIOS_RDP_STATE_DIR=self.state,
                    FAKE_SECTION_remote_rdp=json.dumps(rdp), MIOS_PORTS_RDP="8300")
         env["PATH"] = self.tmp + os.pathsep + env.get("PATH", "")
+        # Bare metal whatever host runs the suite: a WSL NAT guest binds no device (test-mios-rdp-gnome.py covers it).
+        _exe(self.tmp, "systemd-detect-virt", "print('none')\nraise SystemExit(1)\n")
         if systemctl is not None:
             _exe(self.tmp, "systemctl", systemctl)
         return subprocess.run(["bash", _RDP, *args], env=env, capture_output=True, text=True, timeout=30)
