@@ -144,10 +144,12 @@ class Ssot(unittest.TestCase):
 
     def test_port_projects_into_both_globals_twins(self):
         port = derived_ports(tomllib.loads(SSOT.read_text()))['vnc']
-        for rel, want in (('automation/lib/globals.sh', f': "${{MIOS_PORTS_VNC:={port}}}"'),
-                          ('automation/lib/globals.ps1',
-                           f"$script:MIOS_PORTS_VNC = if ($env:MIOS_PORTS_VNC) {{ $env:MIOS_PORTS_VNC }} else {{ {port} }}")):
-            self.assertTrue(want in (ROOT / rel).read_text(), f'{rel} lacks {want!r}: re-run mios-gen sync')
+        sh = (ROOT / 'automation/lib/globals.sh').read_text()
+        self.assertTrue(f': "${{MIOS_PORTS_VNC:={port}}}"' in sh.splitlines(), 'globals.sh lacks MIOS_PORTS_VNC: re-run mios-gen sync')
+        ps1 = [l for l in (ROOT / 'automation/lib/globals.ps1').read_text().splitlines()
+               if l.startswith('$script:MIOS_PORTS_VNC = ')]
+        self.assertEqual(len(ps1), 1, 'globals.ps1 must define MIOS_PORTS_VNC exactly once: re-run mios-gen sync')
+        self.assertIn(f'-Default ({port})', ps1[0])
 
 
 class Projections(unittest.TestCase):
