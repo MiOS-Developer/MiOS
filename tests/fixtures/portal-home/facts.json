@@ -1,0 +1,148 @@
+{
+  "object": "mios.portal.home.facts",
+  "ts": 1800000000,
+  "user": "mios",
+  "request": {"host": "mios-1.tail1234.ts.net", "scheme": "https"},
+  "proxy_ports": [8200, 8800],
+  "ssot": {
+    "home": {
+      "title": "MiOS",
+      "refresh_s": 15,
+      "phone_max_px": 760,
+      "nav": [
+        {"id": "overview", "label": "Overview"},
+        {"id": "apps", "label": "Apps & Services"},
+        {"id": "terminals", "label": "Terminals"},
+        {"id": "desktops", "label": "Desktops"},
+        {"id": "hosts", "label": "Hosts"},
+        {"id": "chat", "label": "AI Chat"},
+        {"id": "settings", "label": "Settings"}
+      ],
+      "lanes": ["llm_light", "cpu_node", "llm_heavy", "agent_pipe", "model_router"],
+      "hide_apps": ["portal", "chrome_cdp", "local_forge_repo", "llm_light"],
+      "labels": {
+        "open_webui": "Open WebUI", "cockpit": "Cockpit", "guacamole_web": "Guacamole", "code_server": "code-server",
+        "forge_http": "Forge", "searxng": "SearXNG", "hermes_dashboard": "Hermes dashboard", "agent_share": "Agent share",
+        "llm_light": "Light lane", "cpu_node": "CPU node", "llm_heavy": "Heavy lane", "agent_pipe": "agent-pipe",
+        "model_router": "Model router", "ttyd_bash": "Bash", "ttyd_powershell": "PowerShell"
+      },
+      "category_labels": {"webui": "Web apps", "admin": "Administration", "devtools": "Developer tools", "forge": "Source forge", "webtools": "Search", "agent": "Agent plane"},
+      "app_paths": {"guacamole_web": "/guacamole/"},
+      "hosts_show_offline": true
+    },
+    "public_host": "",
+    "ports": {
+      "ssh": 8100, "cockpit": 8110, "forge_http": 8400, "open_webui": 8200, "hermes_dashboard": 8210, "guacamole_web": 8220,
+      "ttyd_bash": 8310, "ttyd_powershell": 8320, "llm_light": 8500, "cpu_node": 8510, "llm_heavy": 8520, "agent_pipe": 8700,
+      "model_router": 8750, "agent_share": 8790, "searxng": 8800, "code_server": 8900, "chrome_cdp": 9222, "tailnet_https": 443
+    },
+    "port_categories": {
+      "admin": {"members": ["ssh", "cockpit", "cockpit_link", "ssh_ca"], "doc": "Host administration surfaces."},
+      "webui": {"members": ["open_webui", "hermes_dashboard", "guacamole_web"], "doc": "Browser-facing application UIs a human opens directly."},
+      "desktop": {"members": ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome"], "doc": "Remote desktop and browser-pty session surfaces."},
+      "forge": {"members": ["forge_http", "forge_ssh", "registry"], "doc": "Source forge and CI."},
+      "inference": {"members": ["llm_light", "cpu_node", "llm_heavy"], "doc": "Model-serving lanes."},
+      "agent": {"members": ["agent_pipe", "", "hermes", "model_router", "agent_share"], "doc": "Agent plane."},
+      "webtools": {"members": ["searxng", "crawl4ai", "firecrawl"], "doc": "Search, crawl and scrape backends."},
+      "devtools": {"members": ["code_server", "devpod_agent"], "doc": "Developer surfaces served to a browser."},
+      "sidecar": {"members": ["guacd", "chrome_cdp"], "doc": "Supporting daemons."}
+    },
+    "serve": {
+      "enabled": true,
+      "routes": {
+        "portal": {"enabled": true, "proto": "https", "path": "/", "front_door": true, "upstream": "agent_pipe", "require_auth": true},
+        "agent_share": {"enabled": true, "proto": "https", "path": "/share/", "front_door": true, "upstream": "agent_share", "require_auth": false},
+        "forge_http": {"enabled": true, "proto": "https", "path": "/", "front_door": false, "upstream": "forge_http", "require_auth": false},
+        "forge_ssh": {"enabled": true, "proto": "tcp", "path": "", "front_door": false, "upstream": "forge_ssh", "require_auth": false},
+        "code_server": {"enabled": false, "proto": "https", "path": "/", "front_door": false, "upstream": "code_server", "require_auth": true},
+        "ttyd_bash": {"enabled": true, "proto": "https", "path": "/", "front_door": false, "upstream": "ttyd_bash", "require_auth": true},
+        "open_webui": {"enabled": true, "proto": "https", "path": "", "front_door": false, "upstream": "open_webui", "require_auth": true},
+        "hermes_dashboard": {"enabled": false, "proto": "https", "path": "", "front_door": false, "upstream": "hermes_dashboard", "require_auth": true},
+        "cockpit": {"enabled": true, "proto": "https", "path": "", "front_door": false, "upstream": "cockpit", "require_auth": true},
+        "guacamole": {"enabled": true, "proto": "https", "path": "", "front_door": false, "upstream": "guacamole_web", "require_auth": true},
+        "searxng": {"enabled": false, "proto": "https", "path": "", "front_door": false, "upstream": "searxng", "require_auth": false},
+        "llm_light": {"enabled": true, "proto": "https", "path": "", "front_door": false, "upstream": "llm_light", "require_auth": false}
+      }
+    },
+    "services": {
+      "enabled": true,
+      "items": {
+        "portal": {"enabled": true, "routes": ["portal", "agent_share"]},
+        "open-webui": {"enabled": true, "routes": ["open_webui"]},
+        "forge": {"enabled": false, "routes": ["forge_http", "forge_ssh"]}
+      }
+    },
+    "urls": {
+      "forge": "http://localhost:${MIOS_PORTS_FORGE_HTTP}",
+      "cockpit": "https://localhost:${MIOS_PORTS_COCKPIT}",
+      "searxng": "http://localhost:${MIOS_PORTS_SEARXNG}",
+      "open_webui": "http://localhost:${MIOS_PORTS_OPEN_WEBUI}/",
+      "code_server": "http://localhost:${MIOS_PORTS_CODE_SERVER}/",
+      "chrome_cdp": "http://localhost:${MIOS_PORTS_CHROME_CDP}/",
+      "local_forge_repo": "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git",
+      "repo": "https://github.com/mios-developer/MiOS.git"
+    },
+    "units": {
+      "agent_pipe": "mios-agent-pipe.service", "llm_light": "mios-llm-light.service", "open_webui": "mios-open-webui.service",
+      "searxng": "mios-searxng.service", "code_server": "mios-agents.service", "ttyd_bash": "mios-ttyd-bash.service",
+      "ttyd_powershell": "mios-ttyd-powershell.service", "forge": "mios-forge.service", "user_session": "user@${MIOS_UID}.service"
+    },
+    "peers": [{"node": "x570", "label": "X570 (Windows)", "backend": "windows-interop", "address": ""}],
+    "host_tags": ["tag:mios-blade", "tag:mios-dev"],
+    "node_os": ["linux"],
+    "remote_sessions": true
+  },
+  "probes": {
+    "host": {"host": "mios-1", "load": ["0.42", "0.51", "0.60"], "cpu": 16, "mem_used_pct": 41, "mem_total_gb": 62.7, "uptime_s": 93784},
+    "tailnet": {
+      "suffix": "tail1234.ts.net",
+      "self": {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net.", "os": "linux", "tags": ["tag:mios-blade"], "online": true, "address": "100.64.0.1"},
+      "peers": [
+        {"name": "MiOS-DEV", "dns_name": "mios-dev.tail1234.ts.net.", "os": "linux", "tags": ["tag:mios-dev"], "online": true, "address": "100.64.0.2"},
+        {"name": "b550", "dns_name": "b550.tail1234.ts.net.", "os": "linux", "tags": ["tag:mios-blade"], "online": true, "address": "100.64.0.3"},
+        {"name": "mios-ps5", "dns_name": "mios-ps5.tail1234.ts.net.", "os": "linux", "tags": ["tag:mios-blade"], "online": false, "address": "100.64.0.101"},
+        {"name": "x570", "dns_name": "x570.tail1234.ts.net.", "os": "windows", "tags": [], "online": true, "address": "100.64.0.102"},
+        {"name": "iphone", "dns_name": "iphone.tail1234.ts.net.", "os": "iOS", "tags": [], "online": true, "address": "100.64.0.105"}
+      ]
+    },
+    "units": {
+      "mios-agent-pipe.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled"},
+      "mios-llm-light.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled"},
+      "mios-open-webui.service": {"load": "loaded", "active": "active", "sub": "running", "file": "generated"},
+      "mios-searxng.service": {"load": "loaded", "active": "failed", "sub": "failed", "file": "generated"},
+      "mios-agents.service": {"load": "loaded", "active": "inactive", "sub": "dead", "file": "disabled"},
+      "mios-ttyd-bash.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled"},
+      "mios-ttyd-powershell.service": {"load": "not-found", "active": "inactive", "sub": "dead", "file": ""},
+      "mios-forge.service": {"load": "loaded", "active": "active", "sub": "running", "file": "generated"}
+    },
+    "lanes": {
+      "llm_light": {"ok": true, "ms": 12, "status": 200, "models": ["mios-agent-cpu", "nomic-embed-text"]},
+      "cpu_node": {"ok": true, "ms": 9, "status": 200, "models": ["mios-agent-cpu"]},
+      "llm_heavy": {"ok": false, "ms": 3001},
+      "agent_pipe": {"ok": true, "ms": 4, "status": 200, "models": ["mios"]},
+      "model_router": {"ok": false, "ms": 2}
+    },
+    "apps": {
+      "open_webui": {"ok": true, "ms": 21, "status": 200},
+      "cockpit": {"ok": true, "ms": 8, "status": 200},
+      "guacamole_web": {"ok": true, "ms": 15, "status": 302},
+      "forge_http": {"ok": true, "ms": 30, "status": 200},
+      "searxng": {"ok": false, "ms": 3000},
+      "code_server": {"ok": false, "ms": 1}
+    },
+    "sessions": {
+      "state": "ok",
+      "detail": "snapshot fresh",
+      "age_s": 12,
+      "nodes": [
+        {"name": "mios-1", "address": "", "local": true, "online": true, "error": null,
+         "sessions": [{"name": "tmux-os", "windows": 3, "attached": true}, {"name": "tmux-os-2", "windows": 1, "attached": false}]},
+        {"name": "b550", "address": "b550.tail1234.ts.net", "local": false, "online": true, "error": null,
+         "sessions": [{"name": "tmux-os", "windows": 2, "attached": false}]},
+        {"name": "mios-ps5", "address": "mios-ps5.tail1234.ts.net", "local": false, "online": false, "error": "ssh: connect timed out", "sessions": []}
+      ],
+      "systems": [{"selector": "seat0", "label": "MiOS desktop (seat0)", "ready": true, "remote": false, "operator": true, "error": ""}],
+      "nested": []
+    }
+  }
+}

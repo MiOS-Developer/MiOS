@@ -163,6 +163,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-podman-ps.service` | `usr/lib/systemd/system` | MiOS' rootful podman snapshot for the agent-pipe portal/dashboard |
 | `mios-podman-ps.timer` | `usr/lib/systemd/system` | MiOS' refresh the podman container snapshot for the dashboard |
 | `mios-policy-arbiter.service` | `usr/lib/systemd/system` | MiOS' out-of-process HITL policy arbiter (WS-9) |
+| `mios-portal-sessions.service` | `usr/lib/systemd/user` | MiOS session inventory for the Portal home |
+| `mios-portal-sessions.timer` | `usr/lib/systemd/user` | MiOS session inventory refresh for the Portal home |
 | `mios-power-sampler.service` | `usr/lib/systemd/system` | MiOS coarse CPU package power sampler (RAPL stays root-only) |
 | `mios-powerd.service` | `usr/lib/systemd/system` | MiOS' Hardware Power Supply Monitor and Battery-Aware AI Downscaler Daemon |
 | `mios-pstore.service` | `usr/lib/systemd/system` | MiOS Persistent Kernel Crash Buffer Extractor |
@@ -250,5 +252,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (242 unit(s)) -->
+<!-- derived from tracked unit files (244 unit(s)) -->
 <!-- /MIOS-GEN:units -->

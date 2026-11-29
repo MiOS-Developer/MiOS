@@ -1,0 +1,70 @@
+{
+  "catalogue": {
+    "entries": [
+      {"id": "mios-desktop", "label": "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)", "type": "graphical", "transports": ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]},
+      {"id": "gnome", "label": "GNOME", "type": "graphical", "transports": ["rdp", "guacamole-browser"]},
+      {"id": "tmux-os", "label": "MiOS-Tmux / tmux-os sessions, apps and TUIs", "type": "terminal", "transports": ["terminal"]},
+      {"id": "windows-console", "label": "Windows desktop (live console stream)", "type": "graphical", "transports": ["sunshine", "steam", "guacamole-browser"]},
+      {"id": "windows-rdp-console", "label": "Windows RDP as the console user", "type": "graphical", "transports": ["rdp"]},
+      {"id": "windows-rdp-other", "label": "Windows RDP as another user", "type": "graphical", "transports": ["rdp"]},
+      {"id": "options", "label": "Options", "type": "options", "transports": [], "delivery": ["both", "app", "browser"]}
+    ],
+    "transports": [
+      {"id": "rdp", "label": "RDP (Windows App, mstsc, Remmina)"},
+      {"id": "vnc", "label": "VNC"},
+      {"id": "sunshine", "label": "Sunshine stream (Moonlight)"},
+      {"id": "steam", "label": "Steam Remote Play"},
+      {"id": "guacamole-browser", "label": "Browser stream (Guacamole)"},
+      {"id": "terminal", "label": "Terminal (ssh, web terminal)"}
+    ]
+  },
+  "blade": {
+    "object": "mios.portal.home.desktops", "host": "mios-1", "state": "ok", "detail": "", "windows": null,
+    "targets": [
+      {"entry": "gnome", "label": "GNOME", "transport": "guacamole-browser", "host": "mios-1", "session": "gnome",
+       "browser": "https://mios-1.tail1234.ts.net:8220/guacamole/"},
+      {"entry": "mios-desktop", "label": "MiOS desktop", "transport": "rdp", "host": "mios-1", "session": "hyprland",
+       "app": "rdp://full%20address=s:mios-1.tail1234.ts.net:8300&screen%20mode%20id=i:2&prompt%20for%20credentials=i:1",
+       "rdp_file": "full address:s:mios-1.tail1234.ts.net:8300\r\nscreen mode id:i:2\r\nprompt for credentials:i:1\r\n"},
+      {"entry": "mios-desktop", "label": "MiOS desktop", "transport": "sunshine", "host": "mios-1", "app": "moonlight://mios-1.tail1234.ts.net"},
+      {"entry": "mios-desktop", "label": "MiOS desktop", "transport": "steam", "host": "mios-1", "app": "steam://open/bigpicture",
+       "note": "Steam lists mios-1 under Remote Play once both sign in to the same Steam account."},
+      {"entry": "mios-desktop", "label": "MiOS desktop", "transport": "guacamole-browser", "host": "mios-1", "browser": "https://mios-1.tail1234.ts.net:8220/guacamole/"},
+      {"entry": "gnome", "label": "GNOME", "transport": "rdp", "host": "mios-1", "app": "rdp://full%20address=s:mios-1.tail1234.ts.net:8340",
+       "rdp_file": "full address:s:mios-1.tail1234.ts.net:8340\r\n"},
+      {"entry": "tmux-os", "label": "tmux-os", "transport": "terminal", "host": "mios-1", "app": "ssh://mios-1.tail1234.ts.net:8100",
+       "browser": "https://mios-1.tail1234.ts.net:8310/"},
+      {"entry": "mios-desktop", "label": "MiOS desktop", "transport": "vnc", "host": "mios-1", "app": "javascript:alert(1)"}
+    ]
+  },
+  "windows": {
+    "object": "mios.portal.home.desktops", "host": "x570", "state": "ok", "detail": "", "windows": null,
+    "targets": [
+      {"entry": "windows-rdp-other", "label": "Windows RDP as another user", "transport": "rdp", "host": "x570", "account": ".\\admin",
+       "app": "rdp://full%20address=s:x570.tail1234.ts.net&username=s:.%5Cadmin", "rdp_file": "full address:s:x570.tail1234.ts.net\r\nusername:s:.\\admin\r\n",
+       "warning": "Signing in as .\\admin disconnects the console session of user on X570; it stays signed in and resumes when user signs in again."},
+      {"entry": "windows-console", "label": "Windows desktop (live console stream)", "transport": "sunshine", "host": "x570", "app": "moonlight://x570.tail1234.ts.net",
+       "note": "Streams the live console session of X570; nothing is signed out."},
+      {"entry": "windows-rdp-console", "label": "Windows RDP as the console user", "transport": "rdp", "host": "x570", "account": "X570\\user",
+       "app": "rdp://full%20address=s:x570.tail1234.ts.net&username=s:X570%5Cuser", "rdp_file": "full address:s:x570.tail1234.ts.net\r\nusername:s:X570\\user\r\n",
+       "note": "Reconnects to the live console session of X570\\user on X570."},
+      {"entry": "windows-console", "label": "Windows desktop (live console stream)", "transport": "guacamole-browser", "host": "x570",
+       "browser": "https://mios-1.tail1234.ts.net:8220/guacamole/", "note": "Guacamole on mios-1 opens X570; its connection holds the sign-in."}
+    ]
+  },
+  "probe": {
+    "object": "mios.portal.home.desktops", "host": "x570", "state": "ok", "detail": "", "catalogue": null, "targets": [],
+    "windows": {
+      "host": "x570", "console_user": "user", "probed": true,
+      "options": [
+        {"id": "stream", "label": "Stream the live desktop (Moonlight)", "transport": "moonlight", "address": "x570:47989", "default": true, "disconnects": null},
+        {"id": "rdp-admin", "label": "RDP as admin", "transport": "rdp", "user": ".\\admin", "uri": "rdp://full%20address=s:x570:3389&username=s:.%5Cadmin",
+         "default": false, "explicit": true, "disconnects": "user", "warning": "this disconnects the active console session of user",
+         "rdp_file": "full address:s:x570:3389\nusername:s:.\\admin\n"},
+        {"id": "rdp-console", "label": "RDP as user (reconnects the console session)", "transport": "rdp", "user": ".\\user",
+         "uri": "rdp://full%20address=s:x570:3389&username=s:.%5Cuser", "reconnects": true, "default": false, "disconnects": null,
+         "rdp_file": "full address:s:x570:3389\nusername:s:.\\user\n"}
+      ]
+    }
+  }
+}

@@ -1,0 +1,139 @@
+// AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link.
+// AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
+// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref
+
+import type { Link, Route, Ssot } from "./facts.ts";
+
+/** What the Portal knows about where it is answering from. */
+export interface LinkContext {
+  ssot: Ssot;
+  selfDns: string;
+  suffix: string;
+  requestHost: string;
+  requestScheme: string;
+  proxyPorts: number[];
+}
+
+/** A MagicDNS name without its trailing root dot; "" for anything that is not a plain DNS name. */
+export function bareDns(name: string): string {
+  const s = String(name || "").trim().replace(/\.$/, "");
+  return /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(s) ? s : "";
+}
+
+export function isLoopback(host: string): boolean {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "" || h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h) || h === "0.0.0.0";
+}
+
+/** A host for a URL authority: IPv6 literals are bracketed; anything with URL syntax in it is refused. */
+export function hostPart(host: string): string {
+  const h = String(host || "").trim();
+  if (!h || /[\s/@?#\\]/.test(h)) return "";
+  if (h.includes(":") && !h.startsWith("[")) return "[" + h + "]";
+  return h;
+}
+
+/** A route mount path joined with an app path: "/" + "/guacamole/" is "/guacamole/", "/share/" + "/" is "/share/". */
+export function joinPath(base: string, path: string): string {
+  const b = String(base || "/").replace(/\/+$/, "");
+  const p = String(path || "/");
+  return b + (p.startsWith("/") ? p : "/" + p);
+}
+
+function portSuffix(scheme: string, port: number): string {
+  return (scheme === "https" && port === 443) || (scheme === "http" && port === 80) ? "" : ":" + port;
+}
+
+/**
+ * The tailnet URL of a serve route on `dns`: a front_door route listens on [ports].tailnet_https under its
+ * path; any other https route listens at its upstream's port number. "" when serve or the route is off.
+ */
+export function serveHref(ssot: Ssot, routeId: string, dns: string, appPath: string): string {
+  const route: Route | undefined = ssot.serve.routes[routeId];
+  const name = bareDns(dns);
+  if (!ssot.serve.enabled || !route || !route.enabled || route.proto !== "https" || !name) return "";
+  const port = route.front_door ? ssot.ports["tailnet_https"] : ssot.ports[route.upstream];
+  if (typeof port !== "number") return "";
+  return "https://" + name + portSuffix("https", port) + joinPath(route.path || "/", appPath);
+}
+
+/** A [urls] value "scheme://localhost:${MIOS_PORTS_<KEY>}/path" -> its scheme, [ports] key and path. */
+export function parseUrlTemplate(value: string): { scheme: string; portKey: string; path: string } | null {
+  const m = /^(https?):\/\/(?:localhost|127\.0\.0\.1):\$\{MIOS_PORTS_([A-Z0-9_]+)\}(\/[^\s]*)?$/.exec(String(value || ""));
+  if (!m) return null;
+  return { scheme: m[1], portKey: m[2].toLowerCase(), path: m[3] || "/" };
+}
+
+/** The named Tailscale Service carrying a route, as svc:<label> at <label>.<tailnet>. */
+function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: string): string {
+  const sfx = bareDns(suffix);
+  if (!ssot.services.enabled || !sfx) return "";
+  const route = ssot.serve.routes[routeId];
+  if (!route || route.proto !== "https") return "";
+  for (const [label, item] of Object.entries(ssot.services.items)) {
+    if (item.enabled && item.routes.includes(routeId) && bareDns(label + "." + sfx)) {
+      return "https://" + label + "." + sfx + joinPath(route.front_door ? route.path || "/" : "/", appPath);
+    }
+  }
+  return "";
+}
+
+/**
+ * Every link of one app, best first. The primary is the serve route on this node's MagicDNS name, else
+ * [portal].public_host:port, else the host the client reached the Portal by with the app's port, else
+ * localhost. Alternates: the tailnet-wide named service, then agent-pipe's same-origin proxy.
+ */
+export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: string; scheme: string; path: string }): Link[] {
+  const { ssot } = ctx;
+  const port = ssot.ports[app.portKey];
+  const out: Link[] = [];
+  const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
+  if (serve) out.push({ href: serve, via: "serve" });
+  if (typeof port === "number") {
+    const pub = hostPart(ssot.public_host);
+    const req = hostPart(ctx.requestHost);
+    if (pub) out.push({ href: "https://" + pub + ":" + port + app.path, via: "public" });
+    else if (req && !isLoopback(ctx.requestHost)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
+    else out.push({ href: app.scheme + "://localhost:" + port + app.path, via: "localhost" });
+  }
+  const svc = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path) : "";
+  if (svc) out.push({ href: svc, via: "service" });
+  if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
+    out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
+  }
+  return out;
+}
+
+/**
+ * A mesh host's own Portal root. Every MiOS host resolves the same vendor SSOT, so a peer's Portal answers
+ * where this node's does: its MagicDNS root while the portal route is a front door, else agent-pipe's port.
+ */
+export function portalRoot(ssot: Ssot, dns: string, address: string, self: boolean): string {
+  if (self) return "/";
+  const front = serveHref(ssot, "portal", dns, "/");
+  if (front) return front;
+  const host = hostPart(bareDns(dns) || address);
+  const port = ssot.ports["agent_pipe"];
+  return host && typeof port === "number" ? "http://" + host + ":" + port + "/" : "";
+}
+
+/**
+ * A host's browser terminal: its [tailscale.serve.routes.ttyd_bash] route when on, else the terminal page of
+ * its own Portal (the same-origin ttyd bridge; this host's opens inline).
+ */
+export function webTerminal(ssot: Ssot, dns: string, portal: string, self: boolean): string {
+  const port = ssot.ports["ttyd_bash"];
+  if (typeof port !== "number") return "";
+  if (self) return "/portal/terminal/" + port;
+  const serve = serveHref(ssot, "ttyd_bash", dns, "/");
+  if (serve) return serve;
+  return portal ? portal.replace(/\/$/, "") + "/portal/terminal/" + port : "";
+}
+
+/** ssh://host:[ports].ssh -- the client's SSH app signs in; the remote logon opens the session selector. */
+export function sshHref(ssot: Ssot, dns: string, address: string): string {
+  const host = hostPart(bareDns(dns) || address);
+  const port = ssot.ports["ssh"];
+  if (!host || isLoopback(host) || typeof port !== "number") return "";
+  return "ssh://" + host + ":" + port;
+}

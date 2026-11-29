@@ -1550,6 +1550,84 @@ agent_rows    = 12    # agent and subagent rows shown (online first)
 probe_timeout_s = 20  # host constant read by the root spec writer, per probe (bootc, git): 2x < the vendor tier's [units."mios-podman-ps.service"] TimeoutStopSec
 request_timeout_s = 4 # host constant, per request-path probe (mios-task next/check, systemctl is-active): 3x < refresh_s
 
+# The Portal home: what / serves (agent-pipe, so https://<host>.<tailnet>.ts.net/ behind
+# [tailscale.serve.routes.portal]). A Cockpit-style shell -- host switcher, navigation, top bar,
+# page -- written in Bun/TS (usr/lib/mios/ts/portal, bundled into usr/share/mios/portal/home.js)
+# over GET /portal/home.json, agent-pipe's whitelisted projection of this SSOT plus live probes
+# (mios_pipe/routing/portal_home.py). Every list comes from a catalogue: web apps from the https
+# [tailscale.serve.routes] and [urls], grouped by [ports.categories]; services from [units]; hosts
+# from the tailnet, [[terminal.sessions.peers]] and the global selector; tmux-os sessions from the
+# operator's published `miosd sessions --list` (mios-portal-sessions.timer writes
+# <[portal.status].snapshot_dir>/sessions-<uid>.json); desktops from [remote.sessions]
+# (`miosd remote-session`) and `mios-rdp windows-sessions`. enabled = false serves the classic
+# dashboard at /, which /portal/classic always serves.
+[portal.home]
+enabled            = true
+title              = "MiOS"
+refresh_s          = 15     # client poll cadence (paused while the page is hidden)
+cache_s            = 10     # server-side probe cache: < refresh_s
+desktops_cache_s   = 60     # one host's resolved desktop targets
+probe_timeout_s    = 3      # per probe: HTTP, systemctl, tailscale, miosd, mios-rdp
+phone_max_px       = 760    # at or below this viewport width the sidebar is a drawer (phones, portrait and landscape)
+hosts_show_offline = true   # offline mesh hosts stay listed, dimmed
+# Sidebar order and labels; each id is a section the Portal renders.
+nav = [
+  { id = "overview",  label = "Overview" },
+  { id = "apps",      label = "Apps & Services" },
+  { id = "terminals", label = "Terminals" },
+  { id = "desktops",  label = "Desktops" },
+  { id = "hosts",     label = "Hosts" },
+  { id = "chat",      label = "AI Chat" },
+  { id = "settings",  label = "Settings" },
+]
+# The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
+lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe", "model_router"]
+# Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
+hide_apps = ["portal", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
+             "chrome_cdp", "local_forge_repo"]
+
+# Tile labels by [ports] key (a key without one is title-cased).
+[portal.home.labels]
+open_webui       = "Open WebUI"
+cockpit          = "Cockpit"
+guacamole_web    = "Guacamole"
+code_server      = "code-server"
+forge_http       = "Forge"
+searxng          = "SearXNG"
+hermes_dashboard = "Hermes dashboard"
+agent_share      = "Agent share"
+adguard_ui       = "AdGuard Home"
+ceph_dashboard   = "Ceph dashboard"
+otelcol_ui       = "Tracing (Jaeger)"
+ttyd_bash        = "Bash"
+ttyd_powershell  = "PowerShell"
+llm_light        = "Light lane"
+cpu_node         = "CPU node"
+llm_heavy        = "Heavy lane"
+agent_pipe       = "agent-pipe"
+model_router     = "Model router"
+
+# Group headings by [ports.categories] table.
+[portal.home.category_labels]
+edge      = "Network edge"
+admin     = "Administration"
+webui     = "Web apps"
+desktop   = "Desktops and terminals"
+streaming = "Streaming"
+forge     = "Source forge"
+cluster   = "Cluster"
+inference = "AI lanes"
+data      = "Data"
+agent     = "Agent plane"
+webtools  = "Search"
+devtools  = "Developer tools"
+sidecar   = "Supporting daemons"
+audio     = "Speech"
+
+# An app's page under its upstream when it is not the root.
+[portal.home.app_paths]
+guacamole_web = "/guacamole/"
+
 # ----------------------------------------------------------------------------
 # [locale] -- system-wide defaults applied via systemd-localed at first boot.
 # Maps to MIOS_LOCALE_TIMEZONE, MIOS_LOCALE_KEYBOARD_LAYOUT, MIOS_LOCALE_LANGUAGE.
@@ -2025,6 +2103,7 @@ surfaces = [
   { generator = "tools/native/mios-toolchain-pin/src/main.rs", check = "check_toolchain_pin", output = "rust-toolchain.toml" },
   { generator = "tools/native/mios-ai-config/src/main.rs", check = "check_ai_config_projection", output = "etc/mios/ai/config.json, usr/share/mios/ai/v1/config.json" },
   { generator = "tools/native/xtask/src/main.rs", check = "check_artifact_prompt", output = "ARTIFACT-PROMPT.md" },
+  { generator = "usr/lib/mios/ts/portal/bundle.ts", check = "check_portal_home_bundle", output = "usr/share/mios/portal/home.js" },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_ports_category_schema", output = "usr/share/mios/mios.toml [ports] flat table, plus the port-fallback default literals across automation/ usr/ etc/ tools/" },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_edge_generators", output = "usr/share/mios/hyprland/hyprland.lua, etc/skel/.config/hypr/hyprland.lua" },
   { generator = "usr/libexec/mios/ux/wm_config_gen.py", check = "check_edge_generators", output = "usr/share/mios/hyprland/hyprland.conf, usr/share/mios/sway/config" },
@@ -2757,7 +2836,7 @@ oversize = [
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
     { path = "mios_pipe/routing/dag_exec.py",     lines =  1127 },
     { path = "mios_pipe/routing/native_loop.py",  lines =  1143 },
-    { path = "mios_pipe/routing/portal.py",       lines =  1275 },
+    { path = "mios_pipe/routing/portal.py",       lines =  1273 },
     { path = "mios_pipe/routing/refine.py",       lines =  1071 },
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
     { path = "mios_pipe/routing/web_research.py", lines =   909 },
@@ -11959,6 +12038,7 @@ auth_probe_paths = [
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0",
+  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 credential = "portal"
@@ -20183,6 +20263,7 @@ unit = [
     "tests/test-portal-policies-stability.py",
     "tests/test-bake-portal.py",
     "tests/test-portal-probe.py",
+    "tests/test-portal-home.sh",
     "tests/test-credential-ssot.py",
     "tests/test-build-github-secret.py",
     "tests/test-windows-credential-pure-render.py",
@@ -21297,6 +21378,29 @@ RestartSec = 10
 Nice = 10
 [user_units."mios-status-agents.service".Install]
 WantedBy = "default.target"
+
+[user_units."mios-portal-sessions.service".Unit]
+comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: /usr/libexec/mios/mios-portal-sessions, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
+Description = "MiOS session inventory for the Portal home"
+ConditionGroup = "mios-ai"
+ConditionPathExists = "/usr/libexec/mios/mios-portal-sessions"
+[user_units."mios-portal-sessions.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-portal-sessions"
+Nice = 10
+TimeoutStartSec = 30
+
+[user_units."mios-portal-sessions.timer".Unit]
+comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: /usr/libexec/mios/mios-portal-sessions, mios.toml [portal.home]"
+Description = "MiOS session inventory refresh for the Portal home"
+ConditionGroup = "mios-ai"
+[user_units."mios-portal-sessions.timer".Timer]
+OnActiveSec = "5s"
+OnUnitActiveSec = "30s"
+AccuracySec = "5s"
+Unit = "mios-portal-sessions.service"
+[user_units."mios-portal-sessions.timer".Install]
+WantedBy = "timers.target"
 
 [user_units."mios-shell.service".Unit]
 Description = "MiOS Quickshell desktop surfaces"

@@ -3930,6 +3930,8 @@ sys.modules["mios_portal"].configure(
 app.include_router(portal_router)
 from mios_pipe.portal_status import status_router  # noqa: E402
 app.include_router(status_router)
+from mios_pipe.routing.portal_home import home_router  # noqa: E402 -- the Portal home's facts, desktops, bundle, /portal/classic
+app.include_router(home_router)
 
 from mios_http_caps import (  # noqa: E402
     _skill_to_mcp_resource, _recipe_to_mcp_resource, _verb_to_mcp_resource,

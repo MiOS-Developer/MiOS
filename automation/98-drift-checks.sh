@@ -2047,6 +2047,26 @@ check_portal_product() {
     fi
 }
 
+# Law 8: usr/share/mios/portal/home.js is the Portal home bundle usr/lib/mios/ts/portal/bundle.ts builds
+# from the TypeScript beside it; regenerate and diff. Node strips the types (nodejs is in the image).
+check_portal_home_bundle() {
+    local flags=() out
+    if ! command -v node >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "node missing under MIOS_DRIFT_REQUIRE_TOOLS=1, so check_portal_home_bundle could not run"
+        else
+            echo "[98-drift-checks]   WARNING: node missing -- check_portal_home_bundle NOT verified" >&2
+        fi
+        return 0
+    fi
+    if node --experimental-strip-types -e 0 >/dev/null 2>&1; then flags+=(--experimental-strip-types); fi
+    if out="$(node "${flags[@]}" --no-warnings "$ROOT/usr/lib/mios/ts/portal/bundle.ts" --root "$ROOT" --check 2>&1)"; then
+        echo "[98-drift-checks]   Portal home bundle usr/share/mios/portal/home.js matches usr/lib/mios/ts/portal"
+    else
+        _violations_from "check_portal_home_bundle: " "$out"
+    fi
+}
+
 # Law 14 (TARGET-LANGUAGES) / task_3441: enforce static Linux linkage for native binaries
 # --- static linkage gate: asserts absence of PT_INTERP and DT_NEEDED on Linux release binaries ---
 check_static_linkage() {
@@ -4162,6 +4182,7 @@ main() {
     check_leaked_fixtures
     check_native_twinless
     check_portal_product
+    check_portal_home_bundle
     check_llms_txt
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 

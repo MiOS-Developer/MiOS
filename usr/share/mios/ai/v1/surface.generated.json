@@ -20,9 +20,13 @@
     "GET /portal/app/webresearch -> _page",
     "GET /portal/app/webresearch/render -> _render",
     "GET /portal/app/webresearch/stream -> _stream",
+    "GET /portal/classic -> portal_classic",
     "GET /portal/config -> get_portal_config",
     "GET /portal/config/status -> get_portal_config_status",
     "GET /portal/configurator -> portal_configurator_iframe",
+    "GET /portal/home.js -> portal_home_js",
+    "GET /portal/home.json -> portal_home_facts",
+    "GET /portal/home/desktops -> portal_home_desktops",
     "GET /portal/icon-192.png -> portal_icon_192",
     "GET /portal/icon-512.png -> portal_icon_512",
     "GET /portal/icon.svg -> portal_icon",
@@ -1363,6 +1367,7 @@
     "hitl_pending",
     "hitlflow_router",
     "hmac",
+    "home_router",
     "http_caps_router",
     "httpx",
     "iostest_page",
@@ -1481,7 +1486,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 112,
-    "provided": 1365
+    "routes": 116,
+    "provided": 1366
   }
 }

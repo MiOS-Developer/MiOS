@@ -1726,6 +1726,35 @@
             <input type="text" id="f-portal-status-docs" data-key="portal.status.goal_docs" data-inherit="true" placeholder="(vendor default)">
           </fieldset>
           <fieldset>
+            <legend>[portal.home] — the Portal home at / (each host's MagicDNS root)</legend>
+            <p style="color: var(--muted); font-size: 11.5px; margin: 0 0 8px;">
+              A Cockpit-style shell: host switcher, navigation, top bar. Its lists come from the SSOT
+              catalogues (serve routes, [urls], [ports.categories], [units], [remote.sessions]) and live
+              probes. enabled = false serves the classic dashboard at /; /portal/classic always does.
+              Empty = the vendor default.
+            </p>
+            <label for="f-portal-home-enabled">enabled (/ serves the home; false = the classic dashboard)</label>
+            <input type="text" id="f-portal-home-enabled" data-key="portal.home.enabled" data-type="bool" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-title">title (brand in the top bar and the tab)</label>
+            <input type="text" id="f-portal-home-title" data-key="portal.home.title" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-refresh">refresh_s (client poll cadence, seconds)</label>
+            <input type="text" id="f-portal-home-refresh" data-key="portal.home.refresh_s" data-type="int" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-cache">cache_s (server-side probe cache, seconds; below refresh_s)</label>
+            <input type="text" id="f-portal-home-cache" data-key="portal.home.cache_s" data-type="int" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-dcache">desktops_cache_s (one host's resolved desktop targets, seconds)</label>
+            <input type="text" id="f-portal-home-dcache" data-key="portal.home.desktops_cache_s" data-type="int" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-timeout">probe_timeout_s (per probe: HTTP, systemctl, tailscale, miosd, mios-rdp)</label>
+            <input type="text" id="f-portal-home-timeout" data-key="portal.home.probe_timeout_s" data-type="float" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-phone">phone_max_px (at or below this width the sidebar is a drawer)</label>
+            <input type="text" id="f-portal-home-phone" data-key="portal.home.phone_max_px" data-type="int" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-offline">hosts_show_offline (list offline mesh hosts, dimmed)</label>
+            <input type="text" id="f-portal-home-offline" data-key="portal.home.hosts_show_offline" data-type="bool" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-lanes">lanes (JSON array of the [ports] keys Overview probes as AI lanes)</label>
+            <input type="text" id="f-portal-home-lanes" data-key="portal.home.lanes" data-type="json-array" data-inherit="true" placeholder="(vendor default)">
+            <label for="f-portal-home-hide">hide_apps (JSON array: route ids, [urls] keys or [ports] keys that are no app tile)</label>
+            <input type="text" id="f-portal-home-hide" data-key="portal.home.hide_apps" data-type="json-array" data-inherit="true" placeholder="(vendor default)">
+          </fieldset>
+          <fieldset>
             <legend>[accounts.&lt;name&gt;] — DB-backed multi-tenant accounts (overlay template)</legend>
             <p style="color: var(--muted); font-size: 11.5px; margin: 0 0 8px;">
               Every request is owned by an ACCOUNT — a human user or a system/service
