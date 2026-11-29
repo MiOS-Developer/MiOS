@@ -4049,7 +4049,7 @@ desktop_terminal     = ["alacritty", "-e", "env", "-u", "TMUX", "-u", "TMUX_PANE
 # group that has an installed TUI, then one section per menu id listed in menu_sections.
 sections             = ["running", "ai", "apps", "menus"]
 menu_sections        = ["root", "pane", "window", "session"]
-section_titles       = { running = "Running", ai = "AI and agents", root = "Tmux-OS", pane = "Pane", window = "Window", session = "Session", mios = "MiOS", system = "System", files = "Files", dev = "Development", net = "Network", media = "Media", edit = "Editors" }
+section_titles       = { running = "Running", ai = "AI and agents", root = "Tmux-OS", pane = "Pane", window = "Window", session = "Session", mios = "MiOS", system = "System", files = "Files", dev = "Development", net = "Network", media = "Media", edit = "Editors", options = "Options" }
 # Rows of the menus that the launcher itself already is, or that only navigate between menus, are not repeated.
 skip_menu_keys       = ["e", "Space", "BSpace", "P", "W", "S"]
 empty_running        = "No running instance yet"
@@ -12840,7 +12840,7 @@ title         = "Apps"
 app_target    = "session"  # outside tmux (selector): "session" = a window in the bare [terminal.sessions].new_session_name session (created if missing); "new" = a new bare session each time
 popup_width   = "90%"
 popup_height  = "80%"
-sections      = ["mios", "system", "files", "dev", "net", "media", "edit"]
+sections      = ["mios", "system", "files", "dev", "net", "media", "edit", "options"]
 # Popup TUIs run under this scope, never in the tmux server's own cgroup (an OOM there would end every session).
 popup_scope   = ["systemd-run", "--user", "--scope", "--collect", "--quiet", "-p", "OOMPolicy=continue", "--"]
 empty_message = "No installed TUI fits this terminal"
@@ -13035,6 +13035,17 @@ mode = "popup"
 vt_ok = true
 hold = true
 argv = ["fastfetch"]
+
+# Blade options. The headless-Blade toggle ([blade.headless]): asks first, then turns this Blade
+# headless or back to graphical; from a WSL guest it toggles the Windows host that runs it.
+[[terminal.tuis]]
+id = "blade-headless"
+label = "Headless Blade (on/off)"
+section = "options"
+mode = "popup"
+vt_ok = true
+hold = true
+argv = ["/usr/bin/miosd", "headless", "toggle"]
 
 [terminal.windows]
 command_timeout_ms = 3000 # bounded control clients; never kill an existing tmux server
@@ -17440,6 +17451,109 @@ mios-userdb-render             = ["service-plane"]
 # GPU-gated service -> CPU lane, same /v1 contract. ADR-0017 D2, task_2237.
 mios-llm-heavy     = "mios-llm-light"
 "mios-llm-worker@" = "mios-llm-light"
+
+# [blade.headless] -- the headless-Blade toggle: `mios-launch --headless on|off|status|plan` on a
+# Windows Blade, `miosd headless on|off|status|toggle` on a Linux Blade (from a WSL guest it
+# forwards to the Windows host that runs it), and the "Options" entry of the global session
+# selector ([[terminal.tuis]] blade-headless). `on` closes the idle graphical shell, UI apps and
+# services and lands the console on the tmux-os global selector; `off` restores exactly what `on`
+# recorded. It never reboots, never signs a session out, never stops a compute node (the AI lanes
+# keep running), and never touches a protected name: a list that names one is refused.
+# Read by: tools/native/mios-service-core/src/headless.rs.
+[blade.headless]
+# What `miosd headless` toggles from a WSL guest: "windows" = the Windows host running the guest
+# (its [blade.headless.windows].launcher), "linux" = the guest itself.
+wsl_platform       = "windows"
+wsl_powershell_ref = "paths.powershell_exe"   # how the guest asks the host for %LOCALAPPDATA%
+
+[blade.headless.windows]
+launcher    = 'MiOS\bin\mios-launch.exe'          # under %LOCALAPPDATA%: the binary that carries --headless
+user_state  = 'MiOS\state\headless-user.json'     # under %LOCALAPPDATA%: what the user part closed
+admin_state = 'MiOS\state\headless-admin.json'    # under %ProgramData%: services and AutoRestartShell as they were
+plan        = 'MiOS\state\headless-plan.json'     # under %LOCALAPPDATA%: this table resolved, for the elevated part
+# User part (no elevation): processes of the caller's own desktop session that `on` closes. Shell
+# and COM helpers come back on demand once the shell runs again.
+close_processes = [
+  "Taskmgr", "XboxPcAppFT", "XboxPcTray", "FileExplorerGitIntegration",
+  "FileExplorerSourceControlIntegration", "OneDrive.Sync.Service", "StartMenuExperienceHost",
+  "SearchHost", "ShellHost", "TextInputHost",
+]
+# User part: apps `on` closes. `off` reopens the ones relaunch_refs names (the Xbox gaming home);
+# the rest are listed for the operator to reopen by hand.
+close_apps = ["XboxPcApp", "XboxPcAppCE", "Antigravity"]
+# Elevated part: stopped (a service whose dependents still run is retried after them), and set
+# Manual when Automatic; `off` puts back each recorded start mode and running state. A
+# TrustedInstaller-protected service (GamingServices, GamingServicesNet) refuses even an elevated
+# administrator: it is recorded as cannot-stop and left as it is.
+services = [
+  "MiOS-Wallpaper-Service", "GamingServices", "GamingServicesNet", "XboxGipSvc", "XblAuthManager",
+  "XblGameSave", "XboxNetApiSvc", "WSearch", "SysMain", "DiagTrack",
+]
+# Never touched, whatever another list says: agents and their consoles, WSL and the MiOS-DEV VM
+# (the AI lanes), the mesh, SSH, the logon and compositor, and the MiOS host terminal.
+protected_processes = [
+  "claude", "vmmemWSL", "vmmem", "vmwp", "vmcompute", "wsl", "wslhost", "wslrelay", "wslservice",
+  "tailscaled", "tailscale-ipn", "sshd", "LogonUI", "dwm", "winlogon", "csrss", "lsass", "wininit",
+  "services", "smss", "svchost", "fontdrvhost", "pwsh", "powershell", "WindowsTerminal",
+  "OpenConsole", "conhost", "mios-launch", "mios-tmux", "tmux",
+]
+protected_services = [
+  "WSLService", "LxssManager", "vmcompute", "hns", "Tailscale", "sshd", "TermService", "Schedule",
+  "Winmgmt", "RpcSs", "EventLog", "miosd", "MiOS-FhsSync", "MiOS-iGPU-Server",
+]
+# What `off` reopens: closed process -> the SSOT key of its launch target, opened through
+# relaunch_command. The Xbox app's processes reopen the Xbox gaming home ("" = none).
+relaunch_refs    = { XboxPcApp = "windows.xbox.xbox.home_app", XboxPcAppCE = "windows.xbox.xbox.home_app", XboxPcAppFT = "windows.xbox.xbox.home_app" }
+relaunch_command = ["explorer.exe", "shell:AppsFolder\\{target}"]
+# The shell. A locked session ignores the taskbar's own exit message, so the elevated part sets
+# AutoRestartShell to 0 (Winlogon never respawns the shell) and stops the shell in the operator's
+# session; `off` restores AutoRestartShell, then the user part starts the shell in that session.
+shell_process         = "explorer"
+shell_command         = ["explorer.exe"]
+shell_tray_class      = "Shell_TrayWnd"
+shell_exit_message    = 1460      # 0x5B4, the taskbar's "Exit Explorer"
+shell_exit_timeout_ms = 8000
+winlogon_key          = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'   # HKLM: AutoRestartShell; HKCU: the session shell
+auto_restart_shell    = "AutoRestartShell"
+service_timeout_ms    = 20000     # per service stop
+# Where the console lands: the MiOS-WIN profile full screen, i.e. mios-launch --host-terminal, the
+# tmux-os global session selector for every MiOS system, Blade, node and remote.
+landing_command     = ["wt.exe", "--fullscreen", "-w", "mios-headless", "-p", "{profile}"]
+landing_profile_ref = "theme.terminal.profile_name"
+# The tmux-os session type: `on` points the per-user session shell (HKCU, under winlogon_key) at
+# the landing command, its terminal by this path under %LOCALAPPDATA%, so a sign-in starts in
+# tmux-os full screen; `off` puts the recorded value back (or removes it when it was unset).
+# Recovery if it ever fails to start: Ctrl+Alt+Del -> Task Manager -> Run new task: explorer, then
+# mios-launch --headless off.
+session_shell_value    = "Shell"
+session_shell_terminal = 'Microsoft\WindowsApps\wt.exe'
+# The elevated part runs as an administrator over Windows OpenSSH (key auth from
+# C:/etc/ssh/administrators_authorized_keys): ssh -p <port> <account>@<tailnet name or IP>. Never
+# 127.0.0.1 or ::1 (wslrelay hands that port to the guest's sshd) and never port 22 (a portproxy
+# into the guest, which has no administrator).
+elevate_port_ref = "ports.ssh"
+elevate_account  = "admin"
+
+[blade.headless.linux]
+state_file      = "/var/lib/mios/headless.json"
+# Held as the boot default while the toggle is on: role-apply asks `miosd boot-target`.
+# The role and its capability markers never change, so every lane the role grants still runs.
+headless_target = "mios-headless.target"
+display_manager = "display-manager.service"   # the alias greetd (or gdm) installs
+greeter_class   = "greeter"                   # logind Class of an idle greeter: `on` may end it
+user_class      = "user"                      # logind Class of a login: never ended
+graphical_session_types = ["wayland", "x11", "mir"]
+live_session_states     = ["active", "online"]
+# The console login `on` starts on the greeter's VT once the display manager stops; its login
+# lands in the tmux-os global selector ([terminal.startup].auto_attach -> mios-terminal).
+console_unit   = "getty@tty{vt}.service"
+console_tty    = "tty{vt}"
+console_vt_ref = "desktop.greeter.vt"
+protected_units = [
+  "sshd.service", "tailscaled.service", "systemd-logind.service", "user.slice", "miosd.service",
+  "mios-llm-light.service", "mios-agent-pipe.service",
+]
+elevate = ["sudo", "--"]   # how `miosd headless` re-runs itself as root for on and off
 
 [field]
 monitor_enabled   = true

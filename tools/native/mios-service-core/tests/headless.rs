@@ -1,0 +1,1030 @@
+// AI-hint: Tests for the headless-Blade toggle core: [blade.headless] list resolution from the vendor SSOT, protected-name refusal, exact on -> off round trips for Windows and Linux Blades on in-memory hosts, the prototype's live state files, and the boot-target hand-off to role-apply.
+// AI-related: /usr/share/mios/templates/rust, tools/native/mios-service-core/src/headless.rs, usr/share/mios/mios.toml, usr/libexec/mios/role-apply
+// AI-functions: vendor, FakeWin, FakeLinux
+
+use mios_service_core::headless::*;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn vendor() -> Value {
+    let doc: toml::Value =
+        toml::from_str(include_str!("../../../../usr/share/mios/mios.toml")).unwrap();
+    serde_json::to_value(doc).unwrap()
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+// ---------------------------------------------------------------------------
+// SSOT list resolution
+// ---------------------------------------------------------------------------
+
+#[test]
+fn windows_lists_resolve_from_the_vendor_ssot() {
+    let doc = vendor();
+    let plan = WindowsPlan::from_ssot(&doc).unwrap();
+    assert_eq!(
+        plan.services,
+        strings(&[
+            "MiOS-Wallpaper-Service",
+            "GamingServices",
+            "GamingServicesNet",
+            "XboxGipSvc",
+            "XblAuthManager",
+            "XblGameSave",
+            "XboxNetApiSvc",
+            "WSearch",
+            "SysMain",
+            "DiagTrack",
+        ]),
+        "the wallpaper service is MiOS-Wallpaper-Service, never mios-wallpaperd"
+    );
+    for name in [
+        "Taskmgr",
+        "XboxPcAppFT",
+        "FileExplorerGitIntegration",
+        "FileExplorerSourceControlIntegration",
+        "OneDrive.Sync.Service",
+        "StartMenuExperienceHost",
+        "SearchHost",
+        "ShellHost",
+        "TextInputHost",
+    ] {
+        assert!(plan.close_processes.iter().any(|n| n == name), "{name}");
+    }
+    for name in [
+        "claude",
+        "vmmemWSL",
+        "wsl",
+        "wslhost",
+        "wslrelay",
+        "wslservice",
+        "tailscaled",
+        "sshd",
+        "LogonUI",
+        "dwm",
+        "pwsh",
+        "powershell",
+        "WindowsTerminal",
+        "OpenConsole",
+        "mios-launch",
+    ] {
+        assert!(plan.process_protected(name), "{name} must be protected");
+    }
+    for name in [
+        "WSLService",
+        "LxssManager",
+        "vmcompute",
+        "Tailscale",
+        "sshd",
+        "miosd",
+    ] {
+        assert!(plan.protected_services.iter().any(|n| n == name), "{name}");
+    }
+    let profile = lookup(&doc, "theme.terminal.profile_name")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(profile, "MiOS-WIN");
+    assert!(
+        plan.landing.iter().any(|a| a == profile),
+        "{:?}",
+        plan.landing
+    );
+    assert!(plan.landing[0].eq_ignore_ascii_case("wt.exe"));
+    let home = lookup(&doc, "windows.xbox.xbox.home_app")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(plan.relaunch_target("XboxPcAppFT"), Some(&home.to_owned()));
+    assert_eq!(
+        plan.relaunch_target("xboxpcapp.exe"),
+        Some(&home.to_owned())
+    );
+    assert_eq!(plan.relaunch_target("Antigravity"), None);
+    assert_eq!(
+        plan.elevate.port,
+        lookup(&doc, "ports.ssh").unwrap().to_string(),
+        "the elevated part uses the host admin sshd port"
+    );
+    assert_eq!(plan.user_state, r"MiOS\state\headless-user.json");
+    assert_eq!(plan.admin_state, r"MiOS\state\headless-admin.json");
+    assert_eq!(plan.shell.process, "explorer");
+    assert_eq!(plan.shell.auto_restart_value, "AutoRestartShell");
+    assert_eq!(plan.shell.exit_message, 0x5B4);
+}
+
+#[test]
+fn linux_lists_resolve_from_the_vendor_ssot() {
+    let doc = vendor();
+    let plan = LinuxPlan::from_ssot(&doc).unwrap();
+    let vt = lookup(&doc, "desktop.greeter.vt").unwrap();
+    assert_eq!(plan.headless_target, "mios-headless.target");
+    assert_eq!(plan.console_unit, format!("getty@tty{vt}.service"));
+    assert_eq!(plan.console_tty, format!("tty{vt}"));
+    assert_eq!(plan.display_manager, "display-manager.service");
+    assert!(plan.state_file.starts_with("/var/lib/mios/"));
+    assert!(plan.unit_protected("sshd.service"));
+    // role-apply's target for a headless boot must be a shipped unit.
+    assert!(lookup(&doc, "units")
+        .and_then(|u| u.get(plan.headless_target.as_str()))
+        .is_some());
+}
+
+#[test]
+fn the_selector_offers_the_toggle_as_an_options_entry() {
+    let doc = vendor();
+    let sections = lookup(&doc, "terminal.tui_launcher.sections").unwrap();
+    assert!(sections.as_array().unwrap().iter().any(|s| s == "options"));
+    let titles = lookup(&doc, "keybindings.tmux.launcher.section_titles").unwrap();
+    assert_eq!(titles["options"], "Options");
+    let entry = lookup(&doc, "terminal.tuis")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["section"] == "options")
+        .expect("an options entry");
+    let argv: Vec<&str> = entry["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(&argv[1..], ["headless", "toggle"]);
+    assert_eq!(
+        entry["vt_ok"], true,
+        "the toggle must work from the Linux console"
+    );
+}
+
+#[test]
+fn a_list_naming_a_protected_entry_is_refused() {
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["close_processes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("SSHD.exe"));
+    let error = WindowsPlan::from_ssot(&doc).unwrap_err();
+    assert!(error.contains("protected"), "{error}");
+
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["services"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("WSLService"));
+    assert!(WindowsPlan::from_ssot(&doc)
+        .unwrap_err()
+        .contains("protected"));
+
+    let mut doc = vendor();
+    doc["blade"]["headless"]["linux"]["protected_units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("display-manager.service"));
+    assert!(LinuxPlan::from_ssot(&doc)
+        .unwrap_err()
+        .contains("protected"));
+
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["relaunch_refs"]["NotClosed"] =
+        json!("windows.xbox.xbox.home_app");
+    assert!(WindowsPlan::from_ssot(&doc)
+        .unwrap_err()
+        .contains("never closes"));
+}
+
+#[test]
+fn stamps_archives_and_bom_state_files() {
+    assert_eq!(utc_stamp(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utc_stamp(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(utc_stamp(1_700_000_000), "2023-11-14T22:13:20Z");
+    assert_eq!(
+        archived_path(r"C:\s\headless-admin.json", "2023-11-14T22:13:20Z"),
+        r"C:\s\headless-admin.json.restored-20231114221320"
+    );
+    let state: AdminState =
+        parse_state(b"\xEF\xBB\xBF{\"mode\":\"headless\",\"services\":[]}").unwrap();
+    assert_eq!(state.mode, "headless");
+}
+
+// ---------------------------------------------------------------------------
+// Windows: an in-memory Blade
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+struct Svc {
+    mode: String,
+    delayed: bool,
+    running: bool,
+    denied: bool,
+    depends_on: Vec<String>,
+}
+
+fn svc(mode: &str, running: bool) -> Svc {
+    Svc {
+        mode: mode.into(),
+        delayed: false,
+        running,
+        denied: false,
+        depends_on: Vec::new(),
+    }
+}
+
+struct FakeWin {
+    session: u32,
+    elevated: bool,
+    locked: bool,
+    shell_up: bool,
+    next_pid: u32,
+    processes: Vec<WinProcess>,
+    terminated: Vec<String>,
+    ran: Vec<Vec<String>>,
+    services: BTreeMap<String, Svc>,
+    ars: Option<u32>,
+    session_shell: Option<String>,
+}
+
+const LOCAL: &str = r"C:\Users\user\AppData\Local";
+const LIVE_SHELL: &str = r#""C:\Users\user\AppData\Local\Microsoft\WindowsApps\wt.exe" --fullscreen -w mios-headless -p MiOS-WIN"#;
+
+impl FakeWin {
+    fn new(plan: &WindowsPlan) -> Self {
+        let mut services = BTreeMap::new();
+        services.insert("MiOS-Wallpaper-Service".into(), svc("Auto", true));
+        services.insert(
+            "GamingServices".into(),
+            Svc {
+                denied: true,
+                ..svc("Auto", true)
+            },
+        );
+        services.insert(
+            "GamingServicesNet".into(),
+            Svc {
+                denied: true,
+                ..svc("Auto", true)
+            },
+        );
+        services.insert("XboxGipSvc".into(), svc("Manual", false));
+        services.insert("XblAuthManager".into(), svc("Manual", true));
+        services.insert(
+            "XblGameSave".into(),
+            Svc {
+                depends_on: vec!["XblAuthManager".into()],
+                ..svc("Manual", true)
+            },
+        );
+        services.insert("XboxNetApiSvc".into(), svc("Manual", false));
+        services.insert(
+            "WSearch".into(),
+            Svc {
+                delayed: true,
+                ..svc("Auto", true)
+            },
+        );
+        services.insert("SysMain".into(), svc("Auto", false));
+        services.insert("DiagTrack".into(), svc("Disabled", false));
+        services.insert("sshd".into(), svc("Auto", true));
+        services.insert("WSLService".into(), svc("Auto", true));
+        let mut fake = FakeWin {
+            session: 1,
+            elevated: true,
+            locked: true,
+            shell_up: true,
+            next_pid: 100,
+            processes: Vec::new(),
+            terminated: Vec::new(),
+            ran: Vec::new(),
+            services,
+            ars: Some(1),
+            session_shell: None,
+        };
+        for (name, session) in [
+            ("explorer", 1),
+            ("Taskmgr", 1),
+            ("XboxPcAppFT", 1),
+            ("XboxPcAppCE", 1),
+            ("SearchHost", 1),
+            ("TextInputHost", 1),
+            ("Antigravity", 1),
+            ("Antigravity", 1),
+            ("claude", 1),
+            ("pwsh", 1),
+            ("WindowsTerminal", 1),
+            ("vmmemWSL", 0),
+            ("sshd", 0),
+            ("Notepad", 1),
+            ("Taskmgr", 2),
+            ("explorer", 2),
+        ] {
+            fake.spawn(name, session);
+        }
+        let _ = plan;
+        fake
+    }
+    fn spawn(&mut self, name: &str, session: u32) {
+        self.next_pid += 1;
+        self.processes.push(WinProcess {
+            pid: self.next_pid,
+            session,
+            name: name.into(),
+            path: format!(r"C:\x\{name}.exe"),
+        });
+    }
+    fn alive(&self, name: &str, session: u32) -> usize {
+        self.processes
+            .iter()
+            .filter(|p| p.session == session && windows_name_eq(&p.name, name))
+            .count()
+    }
+    fn snapshot(&self) -> BTreeMap<String, (String, bool, bool)> {
+        self.services
+            .iter()
+            .map(|(n, s)| (n.clone(), (s.mode.clone(), s.delayed, s.running)))
+            .collect()
+    }
+}
+
+impl WindowsHost for FakeWin {
+    fn now(&self) -> String {
+        utc_stamp(1_700_000_000)
+    }
+    fn session(&self) -> u32 {
+        self.session
+    }
+    fn processes(&self) -> Result<Vec<WinProcess>, String> {
+        Ok(self.processes.clone())
+    }
+    fn terminate(&mut self, pid: u32) -> Result<(), String> {
+        let i = self
+            .processes
+            .iter()
+            .position(|p| p.pid == pid)
+            .ok_or("no such pid")?;
+        let p = self.processes.remove(i);
+        if windows_name_eq(&p.name, "explorer") && p.session == self.session {
+            self.shell_up = false;
+        }
+        self.terminated.push(p.name);
+        Ok(())
+    }
+    fn shell_running(&self, _: &ShellPolicy) -> bool {
+        self.shell_up
+    }
+    fn request_shell_exit(&mut self, _: &ShellPolicy) -> Result<(), String> {
+        // A locked session ignores the taskbar's exit message (seen live on MiOS-Xbox).
+        if !self.locked {
+            let session = self.session;
+            self.processes
+                .retain(|p| !(p.session == session && p.name == "explorer"));
+            self.shell_up = false;
+        }
+        Ok(())
+    }
+    fn wait_ms(&mut self, _: u64) {}
+    fn run(&mut self, argv: &[String]) -> Result<(), String> {
+        if argv[0].eq_ignore_ascii_case("explorer.exe") && argv.len() == 1 {
+            self.shell_up = true;
+            self.spawn("explorer", self.session);
+        }
+        self.ran.push(argv.to_vec());
+        Ok(())
+    }
+    fn free_memory_mb(&self) -> Option<i64> {
+        Some(4096)
+    }
+    fn elevated(&self) -> bool {
+        self.elevated
+    }
+    fn service(&self, name: &str) -> Result<Option<WinService>, String> {
+        Ok(self.services.get(name).map(|s| WinService {
+            start_mode: s.mode.clone(),
+            delayed: s.delayed,
+            running: s.running,
+        }))
+    }
+    fn stop_service(&mut self, name: &str, _: u64) -> StopResult {
+        let dependents_running = self
+            .services
+            .values()
+            .any(|s| s.running && s.depends_on.iter().any(|d| d == name));
+        let Some(s) = self.services.get_mut(name) else {
+            return StopResult::Failed("missing".into());
+        };
+        if s.denied {
+            StopResult::AccessDenied
+        } else if !s.running {
+            StopResult::NotRunning
+        } else if dependents_running {
+            StopResult::DependentsRunning
+        } else {
+            s.running = false;
+            StopResult::Stopped
+        }
+    }
+    fn set_start_mode(&mut self, name: &str, mode: &str) -> Result<(), String> {
+        let s = self.services.get_mut(name).ok_or("missing")?;
+        if s.denied {
+            return Err("access denied".into());
+        }
+        // Like ChangeServiceConfigW: the delayed-start flag is kept as it is.
+        s.mode = mode.into();
+        Ok(())
+    }
+    fn start_service(&mut self, name: &str) -> Result<(), String> {
+        let deps = self.services.get(name).ok_or("missing")?.depends_on.clone();
+        for d in deps {
+            self.start_service(&d)?;
+        }
+        let s = self.services.get_mut(name).unwrap();
+        if s.denied {
+            return Err("access denied".into());
+        }
+        s.running = true;
+        Ok(())
+    }
+    fn auto_restart_shell(&self, _: &ShellPolicy) -> Result<Option<u32>, String> {
+        Ok(self.ars)
+    }
+    fn set_auto_restart_shell(
+        &mut self,
+        _: &ShellPolicy,
+        value: Option<u32>,
+    ) -> Result<(), String> {
+        if !self.elevated {
+            return Err("access denied".into());
+        }
+        self.ars = value;
+        Ok(())
+    }
+    fn local_app_data(&self) -> Result<String, String> {
+        Ok(LOCAL.into())
+    }
+    fn session_shell(&self, _: &WindowsPlan) -> Result<Option<String>, String> {
+        Ok(self.session_shell.clone())
+    }
+    fn set_session_shell(&mut self, _: &WindowsPlan, value: Option<&str>) -> Result<(), String> {
+        self.session_shell = value.map(str::to_owned);
+        Ok(())
+    }
+}
+
+/// Through the JSON a state file holds, as the real toggle reads it back.
+fn through_file<T: serde::Serialize + serde::de::DeserializeOwned>(state: &T) -> T {
+    parse_state(serde_json::to_string_pretty(state).unwrap().as_bytes()).unwrap()
+}
+
+#[test]
+fn windows_on_then_off_restores_exactly() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeWin::new(&plan);
+    let services_before = host.snapshot();
+
+    let (user, _) = windows_user_on(&plan, &mut host, None, true).unwrap();
+    assert_eq!(
+        user.explorer.as_deref(),
+        Some("still-running"),
+        "the session is locked"
+    );
+    for name in [
+        "Taskmgr",
+        "XboxPcAppFT",
+        "XboxPcAppCE",
+        "SearchHost",
+        "TextInputHost",
+        "Antigravity",
+    ] {
+        assert_eq!(host.alive(name, 1), 0, "{name} closed");
+    }
+    assert_eq!(host.alive("Notepad", 1), 1, "an unlisted app stays");
+    assert_eq!(
+        host.alive("Taskmgr", 2),
+        1,
+        "another session is never touched"
+    );
+    assert!(
+        host.ran.iter().any(|a| a == &plan.landing),
+        "the landing terminal opened"
+    );
+    assert!(plan.landing.iter().any(|a| a == "--fullscreen"));
+    assert_eq!(
+        host.session_shell.as_deref(),
+        Some(LIVE_SHELL),
+        "tmux-os is the session type"
+    );
+    assert_eq!(user.shell_prev.as_deref(), Some(SHELL_UNSET));
+
+    let plan_file = PlanFile {
+        plan: plan.clone(),
+        session: 1,
+        user_state: "u".into(),
+        admin_state: "a".into(),
+    };
+    let plan_file: PlanFile = through_file(&plan_file);
+    let (admin, _) = windows_admin_on(&plan_file.plan, &mut host, None, plan_file.session).unwrap();
+    assert_eq!(host.ars, Some(0));
+    assert_eq!(
+        host.alive("explorer", 1),
+        0,
+        "the elevated part stops the shell"
+    );
+    assert_eq!(
+        host.alive("explorer", 2),
+        1,
+        "only in the operator's session"
+    );
+    let outcome = |n: &str| {
+        admin
+            .services
+            .iter()
+            .find(|r| r.name == n)
+            .and_then(|r| r.outcome.clone())
+            .unwrap()
+    };
+    assert_eq!(outcome("GamingServices"), "cannot-stop");
+    assert_eq!(outcome("GamingServicesNet"), "cannot-stop");
+    assert_eq!(
+        outcome("XblAuthManager"),
+        "stopped",
+        "stopped once its dependent stopped"
+    );
+    assert_eq!(outcome("XblGameSave"), "stopped");
+    assert_eq!(outcome("MiOS-Wallpaper-Service"), "stopped");
+    assert_eq!(host.services["MiOS-Wallpaper-Service"].mode, "Manual");
+    assert_eq!(host.services["WSearch"].mode, "Manual");
+    assert_eq!(
+        host.services["SysMain"].mode, "Manual",
+        "Automatic but stopped: still Manual"
+    );
+    assert_eq!(host.services["DiagTrack"].mode, "Disabled");
+    assert!(host.services["GamingServices"].running);
+    assert!(host.services["sshd"].running && host.services["WSLService"].running);
+
+    let admin = through_file(&admin);
+    let user = through_file(&user);
+    windows_admin_off(&plan_file.plan, &mut host, &admin).unwrap();
+    windows_user_off(&plan, &mut host, Some(&user)).unwrap();
+
+    assert_eq!(
+        host.snapshot(),
+        services_before,
+        "every service back to its recorded mode and state"
+    );
+    assert_eq!(host.ars, Some(1));
+    assert!(host.shell_up);
+    assert_eq!(host.session_shell, None, "the session shell is unset again");
+    assert_eq!(host.alive("explorer", 1), 1);
+    let home = plan.relaunch_target("XboxPcAppCE").unwrap().clone();
+    let reopened: Vec<_> = host
+        .ran
+        .iter()
+        .filter(|a| a.iter().any(|x| x.contains(&home)))
+        .collect();
+    assert_eq!(
+        reopened.len(),
+        1,
+        "the Xbox gaming home reopens once: {:?}",
+        host.ran
+    );
+    assert!(!host
+        .ran
+        .iter()
+        .any(|a| a.iter().any(|x| x.contains("Antigravity"))));
+}
+
+#[test]
+fn protected_processes_and_services_are_never_touched() {
+    let mut plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    // Bypass the SSOT refusal on purpose: the toggle itself must still never touch them.
+    plan.close_processes
+        .extend(strings(&["claude", "pwsh", "vmmemWSL"]));
+    plan.close_apps.push("WindowsTerminal.exe".into());
+    plan.services.extend(strings(&["sshd", "WSLService"]));
+    let mut host = FakeWin::new(&plan);
+    let protected_pids: BTreeSet<u32> = host
+        .processes
+        .iter()
+        .filter(|p| plan.process_protected(&p.name))
+        .map(|p| p.pid)
+        .collect();
+    assert!(!protected_pids.is_empty());
+    let (user, _) = windows_user_on(&plan, &mut host, None, false).unwrap();
+    let (admin, _) = windows_admin_on(&plan, &mut host, None, 1).unwrap();
+    let alive: BTreeSet<u32> = host.processes.iter().map(|p| p.pid).collect();
+    assert!(
+        protected_pids.is_subset(&alive),
+        "a protected process was closed"
+    );
+    for name in ["claude", "pwsh", "WindowsTerminal", "vmmemWSL", "sshd"] {
+        assert!(
+            !host.terminated.iter().any(|t| windows_name_eq(t, name)),
+            "{name}"
+        );
+    }
+    assert!(user.protected_skipped.iter().any(|n| n == "claude"));
+    assert!(host.services["sshd"].running && host.services["sshd"].mode == "Auto");
+    assert!(host.services["WSLService"].running);
+    assert!(admin.protected_skipped.iter().any(|n| n == "WSLService"));
+    assert!(!admin.services.iter().any(|r| r.name == "sshd"));
+}
+
+#[test]
+fn a_second_on_keeps_the_first_record() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeWin::new(&plan);
+    let before = host.snapshot();
+    let (first, _) = windows_admin_on(&plan, &mut host, None, 1).unwrap();
+    let (second, _) = windows_admin_on(&plan, &mut host, Some(through_file(&first)), 1).unwrap();
+    assert_eq!(second.at, first.at);
+    assert_eq!(
+        second.auto_restart_shell,
+        Some(1),
+        "not the 0 the first on set"
+    );
+    let wallpaper = second
+        .services
+        .iter()
+        .find(|r| r.name == "MiOS-Wallpaper-Service")
+        .unwrap();
+    assert_eq!(
+        (wallpaper.start_mode.as_str(), wallpaper.state.as_str()),
+        ("Auto", "Running")
+    );
+    windows_admin_off(&plan, &mut host, &second).unwrap();
+    assert_eq!(host.snapshot(), before);
+    assert_eq!(host.ars, Some(1));
+}
+
+#[test]
+fn the_parts_refuse_the_wrong_context() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeWin::new(&plan);
+    host.session = 0;
+    assert!(windows_user_on(&plan, &mut host, None, true)
+        .unwrap_err()
+        .contains("session 0"));
+    host.elevated = false;
+    let before = host.snapshot();
+    assert!(windows_admin_on(&plan, &mut host, None, 1)
+        .unwrap_err()
+        .contains("--admin"));
+    assert_eq!(host.snapshot(), before);
+    assert_eq!(host.ars, Some(1));
+}
+
+/// The prototype's live state files on MiOS-Xbox (Windows PowerShell 5.1 ConvertTo-Json, BOM).
+const LIVE_ADMIN: &str = "\u{feff}{\r\n    \"mode\":  \"headless\",\r\n    \"at\":  \"2026-11-29T03:52:19.9189574Z\",\r\n    \"services\":  [\r\n                     {\r\n                         \"name\":  \"GamingServices\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"XblAuthManager\",\r\n                         \"start_mode\":  \"Manual\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"WSearch\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"SysMain\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"DiagTrack\",\r\n                         \"start_mode\":  \"Disabled\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"MiOS-Wallpaper-Service\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     }\r\n                 ],\r\n    \"auto_restart_shell\":  1\r\n}";
+
+const LIVE_USER: &str = r#"{
+  "mode": "headless",
+  "at": "2026-11-29T03:45:48.2805666Z",
+  "closed": [
+    { "name": "XboxPcAppFT", "pid": 13652, "cmd": "\"C:\\Program Files\\WindowsApps\\x\\XboxPcAppFT.exe\" -Embedding", "relaunch": false },
+    { "name": "TextInputHost", "pid": 7720, "cmd": "", "relaunch": false },
+    { "name": "Antigravity", "pid": 36136, "cmd": "x", "relaunch": true },
+    { "name": "Antigravity", "pid": 20796, "cmd": "y", "relaunch": true }
+  ],
+  "explorer": "still-running",
+  "free_mb_before": 5517,
+  "landing": "wt -p MiOS-WIN",
+  "free_mb_after": 5956,
+  "shell_prev": "<unset>",
+  "shell": "\"C:\\Users\\user\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe\" --fullscreen -w mios-headless -p MiOS-WIN"
+}"#;
+
+#[test]
+fn the_prototype_live_state_turns_off_with_the_new_code() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    let admin: AdminState = parse_state(LIVE_ADMIN.as_bytes()).unwrap();
+    let user: UserState = parse_state(LIVE_USER.as_bytes()).unwrap();
+    assert_eq!(admin.auto_restart_shell, Some(1));
+    assert_eq!(user.closed.len(), 4);
+    // The machine as the prototype left it: wallpaper and search stopped and Manual, the
+    // TrustedInstaller-protected gaming services untouched, the shell gone, AutoRestartShell 0.
+    let mut host = FakeWin::new(&plan);
+    host.services
+        .get_mut("MiOS-Wallpaper-Service")
+        .unwrap()
+        .mode = "Manual".into();
+    host.services
+        .get_mut("MiOS-Wallpaper-Service")
+        .unwrap()
+        .running = false;
+    host.services.get_mut("WSearch").unwrap().mode = "Manual".into();
+    host.services.get_mut("WSearch").unwrap().running = false;
+    host.services.get_mut("SysMain").unwrap().mode = "Manual".into();
+    host.services.get_mut("XblAuthManager").unwrap().running = false;
+    host.services.get_mut("XblGameSave").unwrap().running = false;
+    host.ars = Some(0);
+    host.shell_up = false;
+    host.session_shell = Some(LIVE_SHELL.into());
+    host.processes.retain(|p| p.name != "explorer");
+    assert_eq!(user.shell.as_deref(), Some(LIVE_SHELL));
+    assert_eq!(
+        session_shell_line(&plan, LOCAL),
+        LIVE_SHELL,
+        "the line the prototype set"
+    );
+    windows_admin_off(&plan, &mut host, &admin).unwrap();
+    windows_user_off(&plan, &mut host, Some(&user)).unwrap();
+    assert_eq!(
+        host.session_shell, None,
+        "shell_prev <unset>: the value is removed"
+    );
+    let s = &host.services;
+    assert_eq!(
+        (
+            s["MiOS-Wallpaper-Service"].mode.as_str(),
+            s["MiOS-Wallpaper-Service"].running
+        ),
+        ("Auto", true)
+    );
+    assert_eq!(
+        (s["WSearch"].mode.as_str(), s["WSearch"].running),
+        ("Auto", true)
+    );
+    assert!(
+        s["WSearch"].delayed,
+        "the delayed-start flag survives the round trip"
+    );
+    assert_eq!(
+        (s["SysMain"].mode.as_str(), s["SysMain"].running),
+        ("Auto", false)
+    );
+    assert!(s["XblAuthManager"].running);
+    assert_eq!(s["DiagTrack"].mode, "Disabled");
+    assert!(s["GamingServices"].running);
+    assert_eq!(host.ars, Some(1));
+    assert!(host.shell_up);
+    let home = plan.relaunch_target("XboxPcAppFT").unwrap();
+    assert!(host
+        .ran
+        .iter()
+        .any(|a| a.iter().any(|x| x.contains(home.as_str()))));
+    assert!(!host
+        .ran
+        .iter()
+        .any(|a| a.iter().any(|x| x.contains("Antigravity"))));
+}
+
+#[test]
+fn the_session_shell_is_recorded_and_restored() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    assert_eq!(session_shell_line(&plan, LOCAL), LIVE_SHELL);
+    assert_eq!(
+        command_line(&strings(&[
+            r"C:\a b\x.exe",
+            "plain",
+            "two words",
+            r#"q"t"#,
+            r"tail\"
+        ])),
+        r#""C:\a b\x.exe" plain "two words" "q\"t" tail\"#
+    );
+
+    // Unset before: on sets the tmux-os shell, off removes it again.
+    let mut host = FakeWin::new(&plan);
+    let (state, _) = windows_user_on(&plan, &mut host, None, false).unwrap();
+    assert_eq!(state.shell_prev.as_deref(), Some(SHELL_UNSET));
+    assert_eq!(state.shell.as_deref(), Some(LIVE_SHELL));
+    assert_eq!(host.session_shell.as_deref(), Some(LIVE_SHELL));
+    // A second on keeps the first record, never recording its own value as the previous one.
+    let (state, _) = windows_user_on(&plan, &mut host, Some(through_file(&state)), false).unwrap();
+    assert_eq!(state.shell_prev.as_deref(), Some(SHELL_UNSET));
+    windows_user_off(&plan, &mut host, Some(&through_file(&state))).unwrap();
+    assert_eq!(host.session_shell, None);
+
+    // An operator's own session shell comes back exactly.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = Some(r"C:\Tools\shell.exe /x".into());
+    let (state, _) = windows_user_on(&plan, &mut host, None, false).unwrap();
+    assert_eq!(state.shell_prev.as_deref(), Some(r"C:\Tools\shell.exe /x"));
+    assert_eq!(host.session_shell.as_deref(), Some(LIVE_SHELL));
+    windows_user_off(&plan, &mut host, Some(&state)).unwrap();
+    assert_eq!(
+        host.session_shell.as_deref(),
+        Some(r"C:\Tools\shell.exe /x")
+    );
+
+    // Already the tmux-os shell with no record (set by hand): its previous value was the default.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = Some(LIVE_SHELL.into());
+    let (state, _) = windows_user_on(&plan, &mut host, None, false).unwrap();
+    assert_eq!(state.shell_prev.as_deref(), Some(SHELL_UNSET));
+
+    // No state file at all: off still removes a tmux-os session shell, and leaves any other alone.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = Some(LIVE_SHELL.into());
+    windows_user_off(&plan, &mut host, None).unwrap();
+    assert_eq!(host.session_shell, None);
+    host.session_shell = Some(r"C:\Tools\shell.exe".into());
+    windows_user_off(&plan, &mut host, None).unwrap();
+    assert_eq!(host.session_shell.as_deref(), Some(r"C:\Tools\shell.exe"));
+}
+
+// ---------------------------------------------------------------------------
+// Linux: an in-memory Blade
+// ---------------------------------------------------------------------------
+
+struct FakeLinux {
+    default: String,
+    aliases: BTreeMap<String, String>,
+    installed: BTreeSet<String>,
+    active: BTreeSet<String>,
+    sessions: Vec<LoginSession>,
+    ended: Vec<String>,
+    console: String,
+    console_tty: String,
+}
+
+fn session(id: &str, class: &str, kind: &str, tty: &str) -> LoginSession {
+    LoginSession {
+        id: id.into(),
+        user: if class == "greeter" { "greetd" } else { "mios" }.into(),
+        class: class.into(),
+        kind: kind.into(),
+        state: "active".into(),
+        tty: tty.into(),
+        remote: false,
+    }
+}
+
+impl FakeLinux {
+    fn graphical_blade(plan: &LinuxPlan) -> Self {
+        let mut aliases = BTreeMap::new();
+        aliases.insert(
+            "display-manager.service".to_owned(),
+            "greetd.service".to_owned(),
+        );
+        FakeLinux {
+            default: "mios-hybrid.target".into(),
+            aliases,
+            installed: ["greetd.service".to_owned(), plan.console_unit.clone()].into(),
+            active: ["greetd.service".to_owned(), "sshd.service".to_owned()].into(),
+            sessions: vec![
+                session("c1", "greeter", "wayland", &plan.console_tty),
+                session("4", "user", "tty", ""),
+            ],
+            ended: Vec::new(),
+            console: plan.console_unit.clone(),
+            console_tty: plan.console_tty.clone(),
+        }
+    }
+}
+
+impl LinuxHost for FakeLinux {
+    fn now(&self) -> String {
+        utc_stamp(1_700_000_000)
+    }
+    fn default_target(&self) -> Result<String, String> {
+        Ok(self.default.clone())
+    }
+    fn set_default_target(&mut self, target: &str) -> Result<(), String> {
+        self.default = target.into();
+        Ok(())
+    }
+    fn unit_id(&self, unit: &str) -> Result<Option<String>, String> {
+        let id = self
+            .aliases
+            .get(unit)
+            .cloned()
+            .unwrap_or_else(|| unit.to_owned());
+        Ok(self.installed.contains(&id).then_some(id))
+    }
+    fn active(&self, unit: &str) -> Result<bool, String> {
+        Ok(self.active.contains(unit))
+    }
+    fn start(&mut self, unit: &str) -> Result<(), String> {
+        if unit == "greetd.service" {
+            // greetd Conflicts= the getty on its VT: starting it ends a console login there.
+            self.active.remove(&self.console.clone());
+            let tty = self.console_tty.clone();
+            let (gone, kept): (Vec<_>, Vec<_>) = self
+                .sessions
+                .drain(..)
+                .partition(|s| s.tty == tty && s.class == "user");
+            self.ended.extend(gone.into_iter().map(|s| s.id));
+            self.sessions = kept;
+            self.sessions
+                .push(session("c2", "greeter", "wayland", &tty));
+        }
+        self.active.insert(unit.into());
+        Ok(())
+    }
+    fn stop(&mut self, unit: &str) -> Result<(), String> {
+        if unit == "greetd.service" {
+            // Stopping the display manager ends every session it started.
+            let (gone, kept): (Vec<_>, Vec<_>) = self
+                .sessions
+                .drain(..)
+                .partition(|s| s.class == "greeter" || s.kind == "wayland" || s.kind == "x11");
+            self.ended
+                .extend(gone.into_iter().filter(|s| s.class == "user").map(|s| s.id));
+            self.sessions = kept;
+        }
+        self.active.remove(unit);
+        Ok(())
+    }
+    fn sessions(&self) -> Result<Vec<LoginSession>, String> {
+        Ok(self.sessions.clone())
+    }
+}
+
+#[test]
+fn linux_on_then_off_with_an_idle_greeter_restores_exactly() {
+    let plan = LinuxPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeLinux::graphical_blade(&plan);
+    let (default_before, active_before) = (host.default.clone(), host.active.clone());
+
+    let (state, _) = linux_on(&plan, &mut host, None).unwrap();
+    assert_eq!(host.default, plan.headless_target);
+    assert!(
+        !host.active.contains("greetd.service"),
+        "the idle greeter is stopped"
+    );
+    assert!(
+        host.active.contains(&plan.console_unit),
+        "the console login is up"
+    );
+    assert!(host.active.contains("sshd.service"));
+    assert!(host.ended.is_empty(), "no logged-in session ended");
+    assert_eq!(state.display_manager.as_deref(), Some("greetd.service"));
+    let state: LinuxState = through_file(&state);
+    assert_eq!(
+        linux_boot_target(&plan, Some(&state), "mios-hybrid.target"),
+        plan.headless_target
+    );
+
+    let (left, _) = linux_off(&plan, &mut host, &state).unwrap();
+    assert!(left.is_none());
+    assert_eq!(host.default, default_before);
+    assert_eq!(host.active, active_before);
+    assert!(host.ended.is_empty());
+    assert_eq!(
+        linux_boot_target(&plan, None, "mios-hybrid.target"),
+        "mios-hybrid.target"
+    );
+}
+
+#[test]
+fn linux_on_keeps_a_logged_in_graphical_session() {
+    let plan = LinuxPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeLinux::graphical_blade(&plan);
+    host.sessions = vec![session("2", "user", "wayland", &plan.console_tty)];
+    let (state, report) = linux_on(&plan, &mut host, None).unwrap();
+    assert!(
+        host.active.contains("greetd.service"),
+        "kept serving the session"
+    );
+    assert!(host.ended.is_empty());
+    assert_eq!(
+        host.default, plan.headless_target,
+        "headless from the next boot"
+    );
+    assert_eq!(state.kept_sessions.len(), 1);
+    assert!(report.iter().any(|l| l.contains("next boot")), "{report:?}");
+    let (left, _) = linux_off(&plan, &mut host, &state).unwrap();
+    assert!(left.is_none());
+    assert_eq!(host.default, "mios-hybrid.target");
+    assert!(host.ended.is_empty());
+}
+
+#[test]
+fn linux_off_never_ends_a_console_login() {
+    let plan = LinuxPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeLinux::graphical_blade(&plan);
+    let (state, _) = linux_on(&plan, &mut host, None).unwrap();
+    host.sessions
+        .push(session("7", "user", "tty", &plan.console_tty));
+    let (left, report) = linux_off(&plan, &mut host, &state).unwrap();
+    let left = left.expect("state kept while the console login is up");
+    assert!(host.ended.is_empty(), "{report:?}");
+    assert!(!host.active.contains("greetd.service"));
+    assert_eq!(
+        host.default, "mios-hybrid.target",
+        "the boot default is back already"
+    );
+    host.sessions.retain(|s| s.id != "7");
+    let (left, _) = linux_off(&plan, &mut host, &left).unwrap();
+    assert!(left.is_none());
+    assert!(host.active.contains("greetd.service"));
+    assert_eq!(host.default, "mios-hybrid.target");
+}
+
+#[test]
+fn linux_on_a_headless_guest_changes_nothing() {
+    let plan = LinuxPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeLinux::graphical_blade(&plan);
+    host.default = plan.headless_target.clone();
+    host.installed.clear();
+    host.active = ["sshd.service".to_owned()].into();
+    host.sessions.clear();
+    let (state, _) = linux_on(&plan, &mut host, None).unwrap();
+    assert!(!state.default_set && !state.display_manager_stopped);
+    assert_eq!(host.active, ["sshd.service".to_owned()].into());
+    let (left, _) = linux_off(&plan, &mut host, &state).unwrap();
+    assert!(left.is_none());
+    assert_eq!(host.default, plan.headless_target);
+}

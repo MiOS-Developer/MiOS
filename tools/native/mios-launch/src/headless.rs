@@ -1,0 +1,808 @@
+// AI-hint: mios-launch --headless: the Windows Blade half of the headless-Blade toggle. A Win32 host (Toolhelp processes, the service control manager, the Winlogon AutoRestartShell value, the shell's tray window) under the shared core in mios-service-core, and the on/off/toggle/status/plan/help verbs of the user part (the operator's desktop session) and the elevated part (--admin, over Windows OpenSSH as an administrator).
+// AI-related: tools/native/mios-service-core/src/headless.rs, tools/native/mios-launch/src/main.rs, usr/share/mios/mios.toml, src/mios-rs/miosd/src/headless.rs
+// AI-functions: run, Win32Host, usage
+
+use mios_service_core::headless::{
+    self as hl, AdminState, PlanFile, ShellPolicy, StopResult, UserState, WinProcess, WinService,
+    WindowsHost, WindowsPlan,
+};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, mem, ptr, thread};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_DEPENDENT_SERVICES_RUNNING,
+    ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+    ERROR_SERVICE_NOT_ACTIVE, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Console::{
+    AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    REG_DWORD, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+};
+use windows_sys::Win32::System::Services::*;
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+fn utf16(buf: &[u16]) -> String {
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+struct Sc(SC_HANDLE);
+impl Drop for Sc {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseServiceHandle(self.0) };
+        }
+    }
+}
+
+enum Open {
+    Ok(Sc),
+    Missing,
+    Denied,
+    Failed(String),
+}
+
+fn open_service(name: &str, access: u32) -> Open {
+    let scm = Sc(unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) });
+    if scm.0.is_null() {
+        return Open::Failed(format!("service manager: error {}", unsafe {
+            GetLastError()
+        }));
+    }
+    let name = wide(name);
+    let service = unsafe { OpenServiceW(scm.0, name.as_ptr(), access) };
+    if !service.is_null() {
+        return Open::Ok(Sc(service));
+    }
+    match unsafe { GetLastError() } {
+        ERROR_SERVICE_DOES_NOT_EXIST => Open::Missing,
+        ERROR_ACCESS_DENIED => Open::Denied,
+        e => Open::Failed(format!("open: error {e}")),
+    }
+}
+
+fn running(service: &Sc) -> Result<bool, String> {
+    let mut status: SERVICE_STATUS_PROCESS = unsafe { mem::zeroed() };
+    let mut needed = 0u32;
+    if unsafe {
+        QueryServiceStatusEx(
+            service.0,
+            SC_STATUS_PROCESS_INFO,
+            &mut status as *mut _ as *mut u8,
+            mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(format!("status: error {}", unsafe { GetLastError() }));
+    }
+    Ok(status.dwCurrentState != SERVICE_STOPPED)
+}
+
+fn start_mode_name(start: u32) -> &'static str {
+    match start {
+        SERVICE_AUTO_START => "Auto",
+        SERVICE_DEMAND_START => "Manual",
+        SERVICE_DISABLED => "Disabled",
+        SERVICE_BOOT_START => "Boot",
+        SERVICE_SYSTEM_START => "System",
+        _ => "Unknown",
+    }
+}
+
+fn start_mode_code(mode: &str) -> Option<u32> {
+    match mode {
+        "Auto" => Some(SERVICE_AUTO_START),
+        "Manual" => Some(SERVICE_DEMAND_START),
+        "Disabled" => Some(SERVICE_DISABLED),
+        "Boot" => Some(SERVICE_BOOT_START),
+        "System" => Some(SERVICE_SYSTEM_START),
+        _ => None,
+    }
+}
+
+/// The Win32 host. `session` is the desktop session this process runs in.
+pub struct Win32Host {
+    session: u32,
+    terminal: Option<PathBuf>,
+}
+
+impl Win32Host {
+    fn new(terminal: Option<PathBuf>) -> Self {
+        let mut session = 0u32;
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+        Self { session, terminal }
+    }
+}
+
+impl WindowsHost for Win32Host {
+    fn now(&self) -> String {
+        hl::utc_stamp(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default(),
+        )
+    }
+    fn session(&self) -> u32 {
+        self.session
+    }
+    fn processes(&self) -> Result<Vec<WinProcess>, String> {
+        let snap = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
+        if snap.0 == INVALID_HANDLE_VALUE {
+            return Err(format!("process snapshot: error {}", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut entry: PROCESSENTRY32W = unsafe { mem::zeroed() };
+        entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut out = Vec::new();
+        let mut more = unsafe { Process32FirstW(snap.0, &mut entry) } != 0;
+        while more {
+            let pid = entry.th32ProcessID;
+            let mut session = u32::MAX;
+            unsafe { ProcessIdToSessionId(pid, &mut session) };
+            let exe = utf16(&entry.szExeFile);
+            let name = exe
+                .strip_suffix(".exe")
+                .or_else(|| exe.strip_suffix(".EXE"))
+                .unwrap_or(&exe)
+                .to_owned();
+            let mut path = String::new();
+            let process = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
+            if !process.0.is_null() {
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                if unsafe {
+                    QueryFullProcessImageNameW(
+                        process.0,
+                        PROCESS_NAME_WIN32,
+                        buf.as_mut_ptr(),
+                        &mut len,
+                    )
+                } != 0
+                {
+                    path = String::from_utf16_lossy(&buf[..len as usize]);
+                }
+            }
+            out.push(WinProcess {
+                pid,
+                session,
+                name,
+                path,
+            });
+            more = unsafe { Process32NextW(snap.0, &mut entry) } != 0;
+        }
+        Ok(out)
+    }
+    fn terminate(&mut self, pid: u32) -> Result<(), String> {
+        let process = Handle(unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) });
+        if process.0.is_null() {
+            return Err(format!("open: error {}", unsafe { GetLastError() }));
+        }
+        if unsafe { TerminateProcess(process.0, 1) } == 0 {
+            return Err(format!("terminate: error {}", unsafe { GetLastError() }));
+        }
+        Ok(())
+    }
+    fn shell_running(&self, policy: &ShellPolicy) -> bool {
+        let class = wide(&policy.tray_class);
+        !unsafe { FindWindowW(class.as_ptr(), ptr::null()) }.is_null()
+    }
+    fn request_shell_exit(&mut self, policy: &ShellPolicy) -> Result<(), String> {
+        let class = wide(&policy.tray_class);
+        let tray = unsafe { FindWindowW(class.as_ptr(), ptr::null()) };
+        if !tray.is_null() {
+            unsafe { PostMessageW(tray, policy.exit_message, 0, 0) };
+        }
+        Ok(())
+    }
+    fn wait_ms(&mut self, ms: u64) {
+        thread::sleep(Duration::from_millis(ms));
+    }
+    fn run(&mut self, argv: &[String]) -> Result<(), String> {
+        let (program, args) = argv.split_first().ok_or("empty command")?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match command.spawn() {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // The landing terminal may live outside PATH (its package directory).
+                let terminal = self
+                    .terminal
+                    .as_ref()
+                    .filter(|t| {
+                        t.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| hl::windows_name_eq(n, program))
+                    })
+                    .ok_or_else(|| format!("{program}: {e}"))?;
+                Command::new(terminal)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("{program}: {e}"))
+            }
+            Err(e) => Err(format!("{program}: {e}")),
+        }
+    }
+    fn free_memory_mb(&self) -> Option<i64> {
+        let mut status: MEMORYSTATUSEX = unsafe { mem::zeroed() };
+        status.dwLength = mem::size_of::<MEMORYSTATUSEX>() as u32;
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0)
+            .then_some((status.ullAvailPhys / (1024 * 1024)) as i64)
+    }
+    fn elevated(&self) -> bool {
+        let mut token: HANDLE = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        let mut elevation: TOKEN_ELEVATION = unsafe { mem::zeroed() };
+        let mut len = 0u32;
+        (unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut _,
+                mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut len,
+            )
+        } != 0)
+            && elevation.TokenIsElevated != 0
+    }
+    fn service(&self, name: &str) -> Result<Option<WinService>, String> {
+        let service = match open_service(name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS) {
+            Open::Ok(s) => s,
+            Open::Missing => return Ok(None),
+            Open::Denied => return Err(format!("{name}: access denied")),
+            Open::Failed(e) => return Err(format!("{name}: {e}")),
+        };
+        let mut needed = 0u32;
+        unsafe { QueryServiceConfigW(service.0, ptr::null_mut(), 0, &mut needed) };
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8).max(1)];
+        if unsafe {
+            QueryServiceConfigW(
+                service.0,
+                buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW,
+                (buf.len() * 8) as u32,
+                &mut needed,
+            )
+        } == 0
+        {
+            return Err(format!("{name}: config: error {}", unsafe {
+                GetLastError()
+            }));
+        }
+        let start = unsafe { (*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW)).dwStartType };
+        let mut delayed: SERVICE_DELAYED_AUTO_START_INFO = unsafe { mem::zeroed() };
+        let delayed = unsafe {
+            QueryServiceConfig2W(
+                service.0,
+                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                &mut delayed as *mut _ as *mut u8,
+                mem::size_of::<SERVICE_DELAYED_AUTO_START_INFO>() as u32,
+                &mut needed,
+            )
+        } != 0
+            && delayed.fDelayedAutostart != 0;
+        Ok(Some(WinService {
+            start_mode: start_mode_name(start).into(),
+            delayed,
+            running: running(&service).map_err(|e| format!("{name}: {e}"))?,
+        }))
+    }
+    fn stop_service(&mut self, name: &str, timeout_ms: u64) -> StopResult {
+        let service = match open_service(name, SERVICE_STOP | SERVICE_QUERY_STATUS) {
+            Open::Ok(s) => s,
+            Open::Missing => return StopResult::Failed("not installed".into()),
+            Open::Denied => return StopResult::AccessDenied,
+            Open::Failed(e) => return StopResult::Failed(e),
+        };
+        let mut status: SERVICE_STATUS = unsafe { mem::zeroed() };
+        if unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } == 0 {
+            return match unsafe { GetLastError() } {
+                ERROR_SERVICE_NOT_ACTIVE => StopResult::NotRunning,
+                ERROR_DEPENDENT_SERVICES_RUNNING => StopResult::DependentsRunning,
+                ERROR_ACCESS_DENIED => StopResult::AccessDenied,
+                e => StopResult::Failed(format!("stop: error {e}")),
+            };
+        }
+        let step = (timeout_ms / 40).max(50);
+        let mut waited = 0;
+        loop {
+            match running(&service) {
+                Ok(false) => return StopResult::Stopped,
+                Ok(true) if waited < timeout_ms => {
+                    thread::sleep(Duration::from_millis(step));
+                    waited += step;
+                }
+                Ok(true) => {
+                    return StopResult::Failed(format!("still stopping after {timeout_ms} ms"))
+                }
+                Err(e) => return StopResult::Failed(e),
+            }
+        }
+    }
+    fn set_start_mode(&mut self, name: &str, mode: &str) -> Result<(), String> {
+        let code = start_mode_code(mode).ok_or_else(|| format!("unknown start mode {mode}"))?;
+        let service = match open_service(name, SERVICE_CHANGE_CONFIG) {
+            Open::Ok(s) => s,
+            Open::Missing => return Err("not installed".into()),
+            Open::Denied => return Err("access denied".into()),
+            Open::Failed(e) => return Err(e),
+        };
+        if unsafe {
+            ChangeServiceConfigW(
+                service.0,
+                SERVICE_NO_CHANGE,
+                code,
+                SERVICE_NO_CHANGE,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Err(match unsafe { GetLastError() } {
+                ERROR_ACCESS_DENIED => "access denied".into(),
+                e => format!("error {e}"),
+            });
+        }
+        Ok(())
+    }
+    fn start_service(&mut self, name: &str) -> Result<(), String> {
+        let service = match open_service(name, SERVICE_START) {
+            Open::Ok(s) => s,
+            Open::Missing => return Err("not installed".into()),
+            Open::Denied => return Err("access denied".into()),
+            Open::Failed(e) => return Err(e),
+        };
+        if unsafe { StartServiceW(service.0, 0, ptr::null()) } == 0 {
+            return match unsafe { GetLastError() } {
+                ERROR_SERVICE_ALREADY_RUNNING => Ok(()),
+                e => Err(format!("error {e}")),
+            };
+        }
+        Ok(())
+    }
+    fn auto_restart_shell(&self, policy: &ShellPolicy) -> Result<Option<u32>, String> {
+        let key = wide(&policy.winlogon_key);
+        let value = wide(&policy.auto_restart_value);
+        let mut data = 0u32;
+        let mut size = mem::size_of::<u32>() as u32;
+        match unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_DWORD,
+                ptr::null_mut(),
+                &mut data as *mut u32 as *mut _,
+                &mut size,
+            )
+        } {
+            0 => Ok(Some(data)),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            e => Err(format!("{}: error {e}", policy.auto_restart_value)),
+        }
+    }
+    fn set_auto_restart_shell(
+        &mut self,
+        policy: &ShellPolicy,
+        value: Option<u32>,
+    ) -> Result<(), String> {
+        let key = wide(&policy.winlogon_key);
+        let name = wide(&policy.auto_restart_value);
+        let rc = match value {
+            Some(v) => unsafe {
+                RegSetKeyValueW(
+                    HKEY_LOCAL_MACHINE,
+                    key.as_ptr(),
+                    name.as_ptr(),
+                    REG_DWORD,
+                    &v as *const u32 as *const _,
+                    mem::size_of::<u32>() as u32,
+                )
+            },
+            None => {
+                match unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr()) }
+                {
+                    ERROR_FILE_NOT_FOUND => 0,
+                    rc => rc,
+                }
+            }
+        };
+        match rc {
+            0 => Ok(()),
+            ERROR_ACCESS_DENIED => Err(format!("{}: access denied", policy.auto_restart_value)),
+            e => Err(format!("{}: error {e}", policy.auto_restart_value)),
+        }
+    }
+    fn local_app_data(&self) -> Result<String, String> {
+        env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA is unavailable".to_owned())
+    }
+    fn session_shell(&self, plan: &WindowsPlan) -> Result<Option<String>, String> {
+        let key = wide(&plan.shell.winlogon_key);
+        let name = wide(&plan.session_shell_value);
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+        let mut size = 0u32;
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                flags,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut size,
+            )
+        };
+        match rc {
+            0 => {}
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            e => return Err(format!("{}: error {e}", plan.session_shell_value)),
+        }
+        let mut buf = vec![0u16; size as usize / 2 + 1];
+        let mut size = (buf.len() * 2) as u32;
+        match unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                flags,
+                ptr::null_mut(),
+                buf.as_mut_ptr() as *mut _,
+                &mut size,
+            )
+        } {
+            0 => Ok(Some(utf16(&buf))),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            e => Err(format!("{}: error {e}", plan.session_shell_value)),
+        }
+    }
+    fn set_session_shell(&mut self, plan: &WindowsPlan, value: Option<&str>) -> Result<(), String> {
+        let key = wide(&plan.shell.winlogon_key);
+        let name = wide(&plan.session_shell_value);
+        let rc = match value {
+            Some(v) => {
+                let data = wide(v);
+                unsafe {
+                    RegSetKeyValueW(
+                        HKEY_CURRENT_USER,
+                        key.as_ptr(),
+                        name.as_ptr(),
+                        REG_SZ,
+                        data.as_ptr() as *const _,
+                        (data.len() * 2) as u32,
+                    )
+                }
+            }
+            None => {
+                match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) }
+                {
+                    ERROR_FILE_NOT_FOUND => 0,
+                    rc => rc,
+                }
+            }
+        };
+        match rc {
+            0 => Ok(()),
+            e => Err(format!("{}: error {e}", plan.session_shell_value)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Verbs
+// ---------------------------------------------------------------------------
+
+fn base(var: &str) -> Result<PathBuf, String> {
+    env::var_os(var)
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{var} is unavailable"))
+}
+
+use hl::{archive_state as archive, read_state as read, write_state as write};
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+fn value<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, String> {
+    match args.iter().position(|a| a == name) {
+        None => Ok(None),
+        Some(i) => args
+            .get(i + 1)
+            .map(|v| Some(v.as_str()))
+            .ok_or_else(|| format!("{name} needs a value")),
+    }
+}
+
+fn print(lines: &[String]) {
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// The usage text. `hl::CAPABILITY` is printed here, which also keeps it in the binary for the
+/// WSL guest's capability check.
+fn usage(hint: Option<String>) -> String {
+    let mut text = format!(
+        "mios-launch --headless <on|off|toggle|status|plan|help> [--admin --plan PATH] [--no-landing]   ({})\n\
+         \n\
+         Turns this Windows Blade headless without rebooting or signing anyone out, and back to the\n\
+         graphical Xbox mode. Lists, paths and commands: mios.toml [blade.headless.windows].\n\
+         \n\
+         User part, in the operator's signed-in desktop session (MiOS desktop control, or the MiOS-WIN\n\
+         terminal; never session 0): on closes the listed UI processes and apps, asks the shell to exit,\n\
+         opens the MiOS-WIN landing full screen (the tmux-os global selector) and makes tmux-os the\n\
+         session type: the per-user session shell becomes that terminal, so a sign-in starts in tmux-os.\n\
+         off restores the recorded session shell, starts the desktop shell again and reopens the Xbox\n\
+         gaming home. Each run also writes the plan file the elevated part reads.\n\
+         \n\
+         Elevated part (--admin --plan PATH): on stops the listed services and sets the Automatic ones\n\
+         Manual, sets AutoRestartShell to 0 and stops the shell in the operator's session; off restores\n\
+         every recorded start mode and state and AutoRestartShell. Order: on = user then --admin;\n\
+         off = --admin then user. From PowerShell pipe the call to Out-Host so it waits for the output.\n\
+         \n\
+         {}",
+        hl::CAPABILITY,
+        hl::RECOVERY
+    );
+    if let Some(hint) = hint {
+        text.push_str("\n\n");
+        text.push_str(&hint);
+    }
+    text
+}
+
+fn attach_console() {
+    // Over SSH or WSL interop stdout is already a pipe; only a bare console start needs attaching.
+    let out = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if out.is_null() || out == INVALID_HANDLE_VALUE {
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+pub type Resolve<'a> = &'a dyn Fn() -> Result<(Value, String), String>;
+
+/// `--headless …` (args after `--headless`). `resolve` returns the merged SSOT and the native
+/// binding's PowerShell engine; the elevated part never needs it when given --plan.
+pub fn run(args: &[String], resolve: Resolve<'_>, terminal: Option<PathBuf>) -> Result<(), String> {
+    attach_console();
+    let action = args.first().map(String::as_str).unwrap_or("help");
+    let admin = flag(args, "--admin");
+    let mut host = Win32Host::new(terminal);
+    if admin {
+        return run_admin(action, args, resolve, &mut host);
+    }
+    if action == "help" || action == "--help" {
+        let hint = resolve().ok().and_then(|(config, engine)| {
+            let plan = WindowsPlan::from_ssot(&config).ok()?;
+            let local = base("LOCALAPPDATA").ok()?;
+            let launcher = env::current_exe().ok()?;
+            Some(hl::windows_admin_hint(
+                &plan,
+                &engine,
+                &launcher.to_string_lossy(),
+                &local.join(&plan.plan).to_string_lossy(),
+                "<on|off|status>",
+            ))
+        });
+        println!("{}", usage(hint));
+        return Ok(());
+    }
+    let (config, engine) = resolve()?;
+    let plan = WindowsPlan::from_ssot(&config)?;
+    let local = base("LOCALAPPDATA")?;
+    let user_state_path = local.join(&plan.user_state);
+    let plan_path = local.join(&plan.plan);
+    let admin_state_path = base("ProgramData")?.join(&plan.admin_state);
+    let user_state: Option<UserState> = read(&user_state_path)?;
+    let admin_state_present = admin_state_path.is_file();
+    let session = match host.session() {
+        0 => unsafe { WTSGetActiveConsoleSessionId() },
+        s => s,
+    };
+    let plan_file = PlanFile {
+        plan: plan.clone(),
+        session,
+        user_state: user_state_path.to_string_lossy().into_owned(),
+        admin_state: admin_state_path.to_string_lossy().into_owned(),
+    };
+    let launcher = env::current_exe().map_err(|e| e.to_string())?;
+    let hint = |verb: &str| {
+        hl::windows_admin_hint(
+            &plan,
+            &engine,
+            &launcher.to_string_lossy(),
+            &plan_path.to_string_lossy(),
+            verb,
+        )
+    };
+    let headless = user_state
+        .as_ref()
+        .is_some_and(|s| s.mode == hl::MODE_HEADLESS);
+    let action = match action {
+        "toggle" if headless => "off",
+        "toggle" => "on",
+        other => other,
+    };
+    match action {
+        "status" => {
+            println!(
+                "{}",
+                json!({
+                    "capability": hl::CAPABILITY,
+                    "platform": "windows",
+                    "mode": if headless || admin_state_present { hl::MODE_HEADLESS } else { "graphical" },
+                    "user_state": user_state.is_some().then(|| user_state_path.to_string_lossy().into_owned()),
+                    "admin_state": admin_state_present.then(|| admin_state_path.to_string_lossy().into_owned()),
+                    "shell_running": host.shell_running(&plan.shell),
+                    "session_shell": host.session_shell(&plan).ok().flatten(),
+                    "session": session,
+                    "free_mb": host.free_memory_mb(),
+                    "plan": plan_path.to_string_lossy(),
+                })
+            );
+            Ok(())
+        }
+        "plan" => {
+            write(&plan_path, &plan_file)?;
+            println!("plan: {}", plan_path.display());
+            println!("{}", hint("<on|off|status>"));
+            Ok(())
+        }
+        "on" => {
+            write(&plan_path, &plan_file)?;
+            let (state, report) =
+                hl::windows_user_on(&plan, &mut host, user_state, !flag(args, "--no-landing"))?;
+            write(&user_state_path, &state)?;
+            print(&report);
+            println!("state: {}", user_state_path.display());
+            println!("{}", hint("on"));
+            Ok(())
+        }
+        "off" => {
+            write(&plan_path, &plan_file)?;
+            let report = hl::windows_user_off(&plan, &mut host, user_state.as_ref())?;
+            print(&report);
+            if user_state_path.is_file() {
+                println!("archived: {}", archive(&user_state_path, &host.now())?);
+            }
+            if admin_state_present {
+                println!("the elevated part is still recorded; restore its services and AutoRestartShell:");
+                println!("{}", hint("off"));
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "unknown --headless action {other:?}\n{}",
+            usage(None)
+        )),
+    }
+}
+
+fn run_admin(
+    action: &str,
+    args: &[String],
+    resolve: Resolve<'_>,
+    host: &mut Win32Host,
+) -> Result<(), String> {
+    let plan_file: PlanFile = match value(args, "--plan")? {
+        Some(path) => read(Path::new(path))?.ok_or_else(|| format!("{path}: no such plan file"))?,
+        None => {
+            // An elevated account usually cannot reach the operator's WSL guest: say how instead.
+            let (config, _) = resolve().map_err(|e| {
+                format!(
+                    "{e}\nthe elevated part needs --plan <path>: the user part writes it \
+                     (mios-launch --headless plan) and prints the exact command"
+                )
+            })?;
+            let plan = WindowsPlan::from_ssot(&config)?;
+            PlanFile {
+                user_state: base("LOCALAPPDATA")?
+                    .join(&plan.user_state)
+                    .to_string_lossy()
+                    .into_owned(),
+                admin_state: base("ProgramData")?
+                    .join(&plan.admin_state)
+                    .to_string_lossy()
+                    .into_owned(),
+                session: unsafe { WTSGetActiveConsoleSessionId() },
+                plan,
+            }
+        }
+    };
+    let plan = &plan_file.plan;
+    let state_path = PathBuf::from(&plan_file.admin_state);
+    let state: Option<AdminState> = read(&state_path)?;
+    match action {
+        "status" => {
+            println!(
+                "{}",
+                json!({
+                    "capability": hl::CAPABILITY,
+                    "elevated": host.elevated(),
+                    "admin_state": state.is_some().then(|| plan_file.admin_state.clone()),
+                    "auto_restart_shell": host.auto_restart_shell(&plan.shell).ok().flatten(),
+                    "session": plan_file.session,
+                })
+            );
+            Ok(())
+        }
+        "on" => {
+            let (state, report) = hl::windows_admin_on(plan, host, state, plan_file.session)?;
+            write(&state_path, &state)?;
+            print(&report);
+            println!("state: {}", state_path.display());
+            Ok(())
+        }
+        "off" => {
+            let Some(state) = state else {
+                println!(
+                    "no recorded admin state at {}; nothing to restore",
+                    state_path.display()
+                );
+                return Ok(());
+            };
+            let report = hl::windows_admin_off(plan, host, &state)?;
+            print(&report);
+            println!("archived: {}", archive(&state_path, &host.now())?);
+            println!(
+                "now run the user part in the desktop session to start the shell and reopen the Xbox gaming home: \
+                 mios-launch --headless off"
+            );
+            Ok(())
+        }
+        "help" | "--help" => {
+            println!("{}", usage(None));
+            Ok(())
+        }
+        other => Err(format!("unknown --headless action {other:?}")),
+    }
+}

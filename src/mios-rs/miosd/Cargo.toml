@@ -21,6 +21,8 @@ flate2 = "1"
 mios-build = { path = "../mios-build" }
 mios-config = { path = "../mios-config" }
 mios-unit-gen = { path = "../../../tools/native/mios-unit-gen" }
+# The headless-Blade toggle core, shared with mios-launch (`miosd headless`).
+mios-service-core = { path = "../../../tools/native/mios-service-core" }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 x11rb = "0.14.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }

@@ -14,6 +14,8 @@ mod drift;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
+mod headless;
+#[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
@@ -553,6 +555,31 @@ enum Commands {
     /// Internal greetd PAM session ownership handoff for the controlling Linux VT
     #[cfg(target_os = "linux")]
     ConsoleSession,
+    /// Headless-Blade toggle ([blade.headless]): on, off, toggle (asks first), status.
+    /// From a WSL guest it toggles the Windows host (mios-launch --headless) unless --platform linux.
+    #[cfg(target_os = "linux")]
+    Headless {
+        #[arg(value_parser = ["on", "off", "toggle", "status"])]
+        action: String,
+        #[arg(long, default_value = "auto", value_parser = ["auto", "linux", "windows"])]
+        platform: String,
+        /// Do not ask (toggle asks on a terminal)
+        #[arg(long)]
+        yes: bool,
+        /// Windows: do not open the landing terminal now
+        #[arg(long)]
+        no_landing: bool,
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// The boot default role-apply holds: the role's own target, or the headless-Blade toggle's while it is on
+    #[cfg(target_os = "linux")]
+    BootTarget {
+        #[arg(long)]
+        role_target: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
     /// The tmux-os launcher: one organised popup for apps, TUIs, running instances and the tmux-os actions ([keybindings.tmux.launcher])
     #[cfg(target_os = "linux")]
     Launcher {
@@ -1999,6 +2026,34 @@ async fn main() {
                 eprintln!("[miosd] console session: {error}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Headless {
+            action,
+            platform,
+            yes,
+            no_landing,
+            root,
+        } => match headless::run(
+            std::path::Path::new(root),
+            action,
+            platform,
+            *yes,
+            *no_landing,
+        ) {
+            Ok(0) => {}
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("[miosd] headless: {error}");
+                std::process::exit(1);
+            }
+        },
+        #[cfg(target_os = "linux")]
+        Commands::BootTarget { role_target, root } => {
+            println!(
+                "{}",
+                headless::boot_target(std::path::Path::new(root), role_target)
+            );
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {

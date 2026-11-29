@@ -188,6 +188,17 @@ grep -q -- '--no-start) START_ON_CHANGE=0' "$SCRIPT" \
     || die "role-apply no longer maps --no-start onto the deferred start"
 ok "role-apply starts a changed target unless --no-start"
 
+# --- the headless-Blade toggle moves only the boot default ------------------
+# `miosd boot-target` (tested in mios-service-core) answers the role's own target unless the
+# toggle is on; role.active, and so the role and its markers, keep the role's.
+grep -qF 'miosd boot-target --role-target "$TARGET"' "$SCRIPT" \
+    || die "role-apply no longer asks the headless toggle for the boot default"
+grep -qF 'set-default --no-block "$BOOT_TARGET"' "$SCRIPT" \
+    || die "role-apply must hold the boot default the toggle answers"
+grep -qxF 'TARGET=$TARGET' "$SCRIPT" \
+    || die "role.active must keep the role's own target"
+ok "the headless toggle holds only the boot default; the role target is unchanged"
+
 unset HW_ROOT SSOT_WSL_GPU_FALLBACK SSOT_WSL_GPU_NODE SSOT_WSL_GPU_LIB_DIR SSOT_WSL_GPU_LIBCUDA VIRT IS_BLACKWELL
 _hw_demotion() { :; }
 
@@ -259,4 +270,4 @@ while IFS= read -r _line; do
 done <<<"$_want"
 ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, and [blade].wsl_gpu_fallback reaches it"
 
-log "PASS: ${PASS}/22 assertions"
+log "PASS: ${PASS}/23 assertions"
