@@ -4804,11 +4804,44 @@ mod tests {
             .iter()
             .any(|t| t.contains("Windows RDP as another user")
                 && t.contains("[warning: confirm first]")));
-        // Vendor serve routes are off: a browser stream is a notice naming the route to enable.
+        // As shipped the Guacamole serve route is on (the operator's "Enable serve"): the browser
+        // stream resolves, on the host itself and relayed for the Windows host.
+        assert!(remote(0).contains(&("gnome".into(), Some(Kind::GuacamoleBrowser))));
+        assert!(remote(2).contains(&("windows-console".into(), Some(Kind::GuacamoleBrowser))));
+        let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
+        let mesh = Mesh {
+            gateway: hosts.first(),
+            hosts: &hosts,
+        };
+        let catalogue = c.remote.as_ref().unwrap();
+        let browser = catalogue
+            .resolve("gnome", Some(Kind::GuacamoleBrowser), &hosts[0], &mesh)
+            .unwrap()
+            .browser
+            .unwrap();
         assert!(
-            rows.iter().any(|row| matches!(&row.0,
+            browser.starts_with("https://mios-dev.tailnet.ts.net:"),
+            "{browser}"
+        );
+        // Forced off, a browser stream is a notice naming the route to enable.
+        let mut off = cfg(3);
+        let mut doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        doc["tailscale"]["serve"]["routes"]["guacamole"]["enabled"] = Value::Boolean(false);
+        off.remote = Catalogue::from_doc(&doc).unwrap();
+        let rows_off = remote_rows(&off, &nodes, Delivery::Both, &ASCII);
+        assert!(
+            rows_off.iter().any(|row| matches!(&row.0,
             Some(Choice::Notice(reason)) if reason.contains("[tailscale.serve.routes.guacamole]")))
         );
+        assert!(!rows_off.iter().any(|row| matches!(
+            &row.0,
+            Some(Choice::Remote {
+                transport: Some(Kind::GuacamoleBrowser),
+                ..
+            })
+        )));
         assert_eq!(
             rows.iter()
                 .filter(|row| row.0 == Some(Choice::RemoteOptions))
