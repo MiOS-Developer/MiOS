@@ -1584,9 +1584,11 @@ mod tests {
             resolve_one("MIOS_PORTS_KEEP", &keep, &exports, &sidecars).unwrap(),
             "${MIOS_PORTS_KEEP}"
         );
+        // Every other port takes the canonical placeholder whose fallback is the
+        // layered SSOT value.
         assert_eq!(
             resolve_one("MIOS_PORTS_TEST", &keep, &exports, &sidecars).unwrap(),
-            "19001"
+            "${MIOS_PORTS_TEST:-19001}"
         );
     }
 
