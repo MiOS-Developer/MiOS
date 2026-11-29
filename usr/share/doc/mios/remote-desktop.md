@@ -46,6 +46,15 @@ with the first of these reasons that applies:
 lists the `[streaming.hosts.*]` launch hints under `streams`, each gated by the
 `[streaming].capability` marker.
 
+The session selector probes its own node the same way when it starts. Every
+other MiOS node answers the selector's `miosd sessions --list --local` with its
+own probe (the node's `availability`), so a peer's rows say what that peer can
+serve now. A node that sends none (an older miosd) is judged on its role's
+hardware alone: a `dev` host as a WSL guest, a `blade` host as bare metal. A
+Windows host's rows are not judged. A row the report rules out stays in the
+selector, dimmed, with the reason; `miosd remote-session resolve` judges the
+host it is given on its roles the same way.
+
 | Session type | Compositor | Transports (first available is the default) |
 |---|---|---|
 | `mios`: Hyprland + extensions + Quickshell, GTK/Qt apps | `hyprland` | `rdp-live` (`[ports].rdp`, `[remote.rdp]`), `vnc` (`[ports].vnc`, `[remote.vnc]`) |

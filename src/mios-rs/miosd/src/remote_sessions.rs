@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use mios_service_core::remote_avail::{stream_launch, StreamLaunch};
+use mios_service_core::remote_avail::{
+    report, stream_launch, HostFacts, Live, Report, StreamLaunch,
+};
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
@@ -201,6 +203,11 @@ pub struct Catalogue {
     values: BTreeMap<String, String>,
     /// [streaming.hosts.<name>] launch hints the stream transports name.
     streams: BTreeMap<String, StreamLaunch>,
+    /// [guacamole.sessions.<entry>].port_key: the server a browser row's connection dials.
+    guacamole_ports: BTreeMap<String, String>,
+    /// The availability report of a host nobody probed, by its roles' virtualization class
+    /// ("wsl" = MiOS-DEV, "none" = a Blade): hardware assumed, nothing live.
+    assumed: BTreeMap<String, Report>,
 }
 
 /// What discovery knows about a host; roles_for turns it into catalogue roles.
@@ -223,6 +230,10 @@ pub struct Host {
     pub dns_name: String,
     pub address: String,
     pub roles: Vec<String>,
+    /// What the host can serve ([remote.sessions] availability): its own probe when it reported
+    /// one, else its roles' assumed hardware; None = nothing known, no row is gated.
+    #[serde(skip)]
+    pub availability: Option<Report>,
 }
 
 /// The mesh a target is resolved in: this node (which relays browser streams of hosts that
@@ -421,8 +432,30 @@ impl Catalogue {
             routes: BTreeMap::new(),
             values: BTreeMap::new(),
             streams: BTreeMap::new(),
+            guacamole_ports: BTreeMap::new(),
+            assumed: BTreeMap::new(),
         };
         catalogue.validate(doc)?;
+        // A browser row opens the entry's own Guacamole connection (entry ids are its sessions).
+        for entry in &catalogue.entries {
+            if let Some(key) = at(doc, &format!("guacamole.sessions.{}.port_key", entry.id))
+                .and_then(Value::as_str)
+            {
+                catalogue
+                    .guacamole_ports
+                    .insert(entry.id.clone(), key.to_owned());
+            }
+        }
+        // Without the type map ([remote.sessions].order) there is nothing to judge a host by.
+        if table.get("order").is_some() {
+            for virt in catalogue.roles.iter().flat_map(|role| &role.virtualization) {
+                if let Some(facts) = HostFacts::assumed(virt) {
+                    let assumed = report(doc, None, &facts, &Live::default(), None)
+                        .map_err(|e| format!("remote.sessions availability: {e}"))?;
+                    catalogue.assumed.insert(virt.clone(), assumed);
+                }
+            }
+        }
         Ok(Some(catalogue))
     }
 
@@ -746,6 +779,18 @@ impl Catalogue {
             .unwrap_or_else(|| vec![Delivery::Both])
     }
 
+    /// The report a host with these roles is judged by when it reported none of its own: the
+    /// first role whose virtualization class has assumed hardware (MiOS-DEV's WSL guest, a
+    /// Blade's bare metal). None = nothing is assumed (a hosted node, a Windows host).
+    pub fn assumed_report(&self, roles: &[String]) -> Option<Report> {
+        self.roles
+            .iter()
+            .filter(|role| roles.contains(&role.id))
+            .flat_map(|role| &role.virtualization)
+            .find_map(|virt| self.assumed.get(virt))
+            .cloned()
+    }
+
     /// Every role whose match rule holds; none = the default role.
     pub fn roles_for(&self, facts: &Facts) -> Vec<String> {
         let mut roles: Vec<String> = self
@@ -835,6 +880,65 @@ impl Catalogue {
             None
         } else {
             self.ports.get(key).copied()
+        }
+    }
+
+    /// What `host`'s availability says about `entry` over `kind`: Err(reason) when the server
+    /// behind the row cannot answer there; Ok(Some(port)) = the port a client app reaches that
+    /// server on there. The server is the type map's transport on the row's [ports] key (a
+    /// browser row: the key its Guacamole connection dials), or the stream's [streaming.hosts]
+    /// surface. A host with no availability, or a row the type map does not describe (a Windows
+    /// host's, a relayed browser stream), is not judged here.
+    fn served(
+        &self,
+        entry: &Entry,
+        kind: Kind,
+        transport: &Transport,
+        host: &Host,
+    ) -> Result<Option<u16>, String> {
+        let Some(report) = &host.availability else {
+            return Ok(None);
+        };
+        let key = match kind {
+            Kind::Sunshine | Kind::Steam => {
+                return match report.stream(&transport.stream_host) {
+                    Some(stream) if !stream.available => Err(stream
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| format!("{} is closed here", transport.stream_host))),
+                    _ => Ok(None),
+                };
+            }
+            Kind::GuacamoleBrowser => {
+                if transport
+                    .relay_roles
+                    .iter()
+                    .any(|role| host.roles.contains(role))
+                {
+                    return Ok(None);
+                }
+                match self.guacamole_ports.get(&entry.id) {
+                    Some(key) => key.clone(),
+                    None => return Ok(None),
+                }
+            }
+            Kind::Rdp | Kind::Vnc | Kind::Terminal => {
+                if transport.port.is_empty() {
+                    return Ok(None);
+                }
+                entry.port.clone().unwrap_or_else(|| transport.port.clone())
+            }
+        };
+        if key.is_empty() {
+            return Ok(None);
+        }
+        match report.transport(&entry.id, &key) {
+            Some(served) if !served.available => Err(served
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("{} cannot serve it", served.name))),
+            Some(served) if kind != Kind::GuacamoleBrowser => Ok(Some(served.port)),
+            _ => Ok(None),
         }
     }
 
@@ -929,7 +1033,13 @@ impl Catalogue {
         let transport = self
             .transport(kind)
             .ok_or_else(|| format!("transport {} is not declared", kind.as_str()))?;
-        let port = self.app_port(entry, transport);
+        // A row whose server cannot answer on this host is unavailable, with the host's reason;
+        // one that can is dialled on the port that server is reached on there (a WSL guest's
+        // forwarded key).
+        let port = match self.served(entry, kind, transport, host)? {
+            Some(port) => Some(port),
+            None => self.app_port(entry, transport),
+        };
         let with_port = |reach: &str| match port {
             Some(port) => format!("{}:{port}", bracket(reach)),
             None => bracket(reach),
@@ -1274,12 +1384,16 @@ pub fn run(action: Action) -> Result<(), String> {
             } else {
                 roles
             };
+            // Nobody probed this host here: it is judged on its roles' assumed hardware, as the
+            // selector judges a peer that reports no availability of its own.
+            let availability = catalogue.assumed_report(&roles);
             let host = Host {
                 name: host,
                 host_name,
                 dns_name,
                 address,
                 roles,
+                availability,
             };
             let gateway = (!gateway_name.is_empty()).then(|| Host {
                 name: gateway_name,
@@ -1516,6 +1630,7 @@ delivery = ["both", "app", "browser"]
             dns_name: format!("{name}.tailnet.ts.net."),
             address: "100.64.0.108".into(),
             roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+            availability: None,
         }
     }
 
@@ -1782,6 +1897,7 @@ delivery = ["both", "app", "browser"]
             dns_name: "mios-1.tailnet.ts.net".into(),
             address: "100.64.0.129".into(),
             roles: vec!["windows".into()],
+            availability: None,
         };
         let console = c
             .resolve("windows", Some(Kind::Rdp), &windows, &Mesh::default())
@@ -2027,6 +2143,107 @@ delivery = ["both", "app", "browser"]
             .contains("no tailnet address"));
         let options = c.resolve("options", None, &node, &Mesh::default()).unwrap();
         assert!(options.app.is_none() && options.browser.is_none());
+    }
+
+    /// One served transport of a host's availability report, as `mios-gen remote-desktop
+    /// transports` prints it.
+    fn served(kind: &str, name: &str, key: &str, port: u16, reason: Option<&str>) -> Report {
+        serde_json::from_value(serde_json::json!({
+            "object": "list",
+            "host": {"wsl": false, "kms": true, "render_node": true},
+            "probed": true,
+            "data": [{
+                "object": "mios.remote_session", "type": kind, "label": kind,
+                "desktop_names": [], "session_files": [], "compositor": "",
+                "available": reason.is_none(), "reason": reason, "default": null,
+                "transports": [{
+                    "object": "mios.remote_transport", "name": name, "protocol": "rdp",
+                    "declared_port_key": key, "port_key": key, "port": port,
+                    "uri_template": "", "unit": "x.service", "scope": "system",
+                    "provided_by": "", "clients": [], "available": reason.is_none(),
+                    "reason": reason
+                }]
+            }],
+            "streams": [{"object": "mios.stream.launch_hint", "id": "mios-sunshine",
+                         "available": false, "reason": "no stream-host marker"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hosts_availability_gates_its_rows_with_the_reason() {
+        let c = catalogue();
+        let stopped = Host {
+            availability: Some(served(
+                "mios",
+                "rdp-live",
+                "rdp",
+                8300,
+                Some("the MiOS desktop is not running"),
+            )),
+            ..host("mios-b550", &["blade"])
+        };
+        assert_eq!(
+            c.resolve("mios", Some(Kind::Rdp), &stopped, &Mesh::default())
+                .unwrap_err(),
+            "the MiOS desktop is not running"
+        );
+        // A closed stream surface names its reason too; a transport the report does not
+        // describe (gnome here) is not judged.
+        assert_eq!(
+            c.resolve("mios", Some(Kind::Sunshine), &stopped, &Mesh::default())
+                .unwrap_err(),
+            "no stream-host marker"
+        );
+        assert!(c
+            .resolve("gnome", Some(Kind::Rdp), &stopped, &Mesh::default())
+            .is_ok());
+        // A served transport is dialled on the port it is reached on there (a WSL forward).
+        let forwarded = Host {
+            availability: Some(served("tmux-os", "ssh", "ssh", 22, None)),
+            ..host("mios-dev", &["dev"])
+        };
+        assert_eq!(
+            c.resolve(
+                "tmux-os",
+                Some(Kind::Terminal),
+                &forwarded,
+                &Mesh::default()
+            )
+            .unwrap()
+            .app
+            .as_deref(),
+            Some("ssh://mios-dev.tailnet.ts.net:22")
+        );
+        // The browser row asks for the server its Guacamole connection dials.
+        let text = format!(
+            "{}\n[guacamole.sessions.gnome]\nport_key = \"rdp\"\n",
+            fixture()
+        );
+        let with_guac = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
+        let dead = Host {
+            availability: Some(served(
+                "gnome",
+                "grd",
+                "rdp",
+                8300,
+                Some("GRD is not serving"),
+            )),
+            ..host("mios-dev", &["dev"])
+        };
+        assert_eq!(
+            with_guac
+                .resolve(
+                    "gnome",
+                    Some(Kind::GuacamoleBrowser),
+                    &dead,
+                    &Mesh::default()
+                )
+                .unwrap_err(),
+            "GRD is not serving"
+        );
+        // No type map in this fixture: nothing is assumed about an unprobed host.
+        assert!(c.assumed_report(&["dev".to_owned()]).is_none());
     }
 
     #[test]

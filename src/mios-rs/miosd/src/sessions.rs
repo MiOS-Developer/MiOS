@@ -26,6 +26,7 @@ use ratatui::Frame;
 use toml::Value;
 
 use crate::remote_sessions::{Catalogue, Delivery, Facts, Host, Kind, Mesh};
+use mios_service_core::remote_avail::{self, Report};
 
 const TERMINAL: &str = "/usr/libexec/mios/mios-terminal";
 const FORMAT: &str = "#{session_name}\t#{session_windows}\t#{session_attached}";
@@ -81,6 +82,9 @@ struct Config {
     remote_error: Option<String>,
     /// systemd-detect-virt of this node (a [[remote.sessions.roles]] match input).
     virtualization: String,
+    /// What this node can serve now ([remote.sessions] availability, probed here): its own rows'
+    /// gate, and what `--list --local` reports to the selector of every other node.
+    availability: Option<Report>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -199,6 +203,10 @@ pub struct Node {
     /// [[remote.sessions.roles]] this host holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     roles: Vec<String>,
+    /// What the host can serve, probed on the host itself (this node, or a peer's own
+    /// `--list --local` report); absent from an older peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    availability: Option<Report>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -509,6 +517,13 @@ fn config(root: &Path) -> Result<Config, String> {
         } else {
             String::new()
         },
+        // The same report `mios-gen remote-desktop transports` prints: hardware, units,
+        // programs, the Windows forward of a WSL guest, and what is live here now.
+        availability: remote.as_ref().and_then(|_| {
+            let host = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
+            let live = remote_avail::Live::probe(&v, root, Path::new("/proc"));
+            remote_avail::report(&v, Some(root), &host, &live, None).ok()
+        }),
         remote,
         remote_error,
     })
@@ -813,14 +828,56 @@ fn windows_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Se
     Ok(sessions)
 }
 
-fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Session>, String> {
+/// A peer's answer: its sessions and, from a MiOS node new enough to say, what it can serve.
+#[derive(Default)]
+struct PeerInventory {
+    sessions: Vec<Session>,
+    availability: Option<Report>,
+}
+
+impl From<Vec<Session>> for PeerInventory {
+    fn from(sessions: Vec<Session>) -> Self {
+        Self {
+            sessions,
+            availability: None,
+        }
+    }
+}
+
+/// A peer's `sessions --list --local` answer: its own node's sessions and availability probe.
+fn peer_inventory(c: &Config, value: &serde_json::Value) -> Result<PeerInventory, String> {
+    let mut sessions = Vec::new();
+    let mut availability = None;
+    for node in value["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|node| node["local"] == true)
+    {
+        for item in node["sessions"].as_array().into_iter().flatten() {
+            sessions.push(
+                serde_json::from_value::<Session>(item.clone())
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+        // The peer's own probe: an unreadable one is the same as none (its roles decide).
+        availability = availability
+            .or_else(|| serde_json::from_value::<Report>(node["availability"].clone()).ok());
+    }
+    Ok(PeerInventory {
+        sessions: visible_sessions(c, sessions),
+        availability,
+    })
+}
+
+fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInventory, String> {
     if peer_config(c, &node.name, &node.address).is_some_and(|peer| {
         matches!(
             peer.backend,
             PeerBackend::WindowsInterop | PeerBackend::NativeWindows
         )
     }) {
-        return windows_sessions(c, node, deadline);
+        return windows_sessions(c, node, deadline).map(PeerInventory::from);
     }
 
     let program = peer_config(c, &node.name, &node.address)
@@ -837,21 +894,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Ses
     if out.status.success() {
         let value: serde_json::Value = serde_json::from_slice(&out.stdout)
             .map_err(|error| format!("native session inventory: {error}"))?;
-        let mut sessions = Vec::new();
-        for node in value["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|node| node["local"] == true)
-        {
-            for item in node["sessions"].as_array().into_iter().flatten() {
-                sessions.push(
-                    serde_json::from_value::<Session>(item.clone())
-                        .map_err(|error| error.to_string())?,
-                );
-            }
-        }
-        return Ok(visible_sessions(c, sessions));
+        return peer_inventory(c, &value);
     }
     let error = String::from_utf8_lossy(&out.stderr);
     if out.status.code() != Some(2) || !error.contains("unexpected argument '--local'") {
@@ -878,10 +921,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Ses
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().into());
     }
-    Ok(visible_sessions(
-        c,
-        parse_sessions(&String::from_utf8_lossy(&out.stdout)),
-    ))
+    Ok(visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout))).into())
 }
 
 /// Deadline for one whole tailnet sweep (see PEER_DEADLINE_GRACE).
@@ -908,6 +948,7 @@ fn local_node(c: &Config) -> Node {
         error,
         sessions,
         roles: local_roles(c, &[]),
+        availability: c.availability.clone(),
         ..Node::default()
     }
 }
@@ -958,13 +999,20 @@ fn apply_self(c: &Config, local: &mut Node, view: &SelfView) {
     local.roles = local_roles(c, &view.tags);
 }
 
-fn remote_host(node: &Node) -> Host {
+/// The selector's view of a node: its own availability report when it gave one, else what its
+/// roles' hardware is assumed to allow (MiOS-DEV's WSL guest, a Blade's bare metal).
+fn remote_host(c: &Config, node: &Node) -> Host {
     Host {
         name: node.name.clone(),
         host_name: node.host_name.clone(),
         dns_name: node.dns_name.clone(),
         address: node.address.clone(),
         roles: node.roles.clone(),
+        availability: node.availability.clone().or_else(|| {
+            c.remote
+                .as_ref()
+                .and_then(|catalogue| catalogue.assumed_report(&node.roles))
+        }),
     }
 }
 
@@ -1282,6 +1330,7 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
                             dns_name: field(peer, "DNSName").trim_end_matches('.').to_owned(),
                             host_name: field(peer, "HostName"),
                             roles: peer_roles(c, &tags, &os, backend),
+                            availability: None,
                         },
                         configured,
                     )
@@ -1308,6 +1357,7 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
                     dns_name: String::new(),
                     host_name: route.node.clone(),
                     roles: peer_roles(c, &[], "", &route.backend),
+                    availability: None,
                 },
                 true,
             ));
@@ -1338,7 +1388,7 @@ fn peer_roles(c: &Config, tags: &[String], os: &str, backend: &PeerBackend) -> V
         .unwrap_or_default()
 }
 
-fn query_candidate_nodes<P, Q>(
+fn query_candidate_nodes<P, Q, R>(
     c: &Config,
     candidates: Vec<(Node, bool)>,
     deadline: Instant,
@@ -1347,7 +1397,8 @@ fn query_candidate_nodes<P, Q>(
 ) -> Vec<Node>
 where
     P: Fn(&str, u16, Instant) -> bool + Sync,
-    Q: Fn(&Config, &Node, Instant) -> Result<Vec<Session>, String> + Sync,
+    Q: Fn(&Config, &Node, Instant) -> Result<R, String> + Sync,
+    R: Into<PeerInventory>,
 {
     let mut slots: Vec<(Node, bool, bool)> = candidates
         .into_iter()
@@ -1366,8 +1417,14 @@ where
                     *keep = false;
                     return;
                 }
-                match query_fn(c, node, deadline) {
-                    Ok(list) => node.sessions = list,
+                match query_fn(c, node, deadline).map(Into::into) {
+                    Ok(PeerInventory {
+                        sessions,
+                        availability,
+                    }) => {
+                        node.sessions = sessions;
+                        node.availability = availability;
+                    }
                     Err(e) => node.error = Some(e),
                 }
             });
@@ -1607,7 +1664,7 @@ fn remote_rows(
     let Some(catalogue) = &c.remote else {
         return out;
     };
-    let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
+    let hosts: Vec<Host> = nodes.iter().map(|node| remote_host(c, node)).collect();
     let mesh = Mesh {
         gateway: hosts.first(),
         hosts: &hosts,
@@ -3029,12 +3086,12 @@ fn remote_handoff(
     let (Some(catalogue), Some(chosen)) = (&c.remote, nodes.get(node)) else {
         return "Remote sessions are not configured".into();
     };
-    let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
+    let hosts: Vec<Host> = nodes.iter().map(|node| remote_host(c, node)).collect();
     let mesh = Mesh {
         gateway: hosts.first(),
         hosts: &hosts,
     };
-    let target = match catalogue.resolve(entry, kind, &remote_host(chosen), &mesh) {
+    let target = match catalogue.resolve(entry, kind, &remote_host(c, chosen), &mesh) {
         Ok(target) => target,
         Err(error) => return error,
     };
@@ -3339,7 +3396,7 @@ fn remote_inventory(c: &Config, nodes: &[Node]) -> serde_json::Value {
     let Some(catalogue) = &c.remote else {
         return serde_json::json!({ "error": c.remote_error });
     };
-    let known: Vec<Host> = nodes.iter().map(remote_host).collect();
+    let known: Vec<Host> = nodes.iter().map(|node| remote_host(c, node)).collect();
     let mesh = Mesh {
         gateway: known.first(),
         hosts: &known,
@@ -4081,6 +4138,7 @@ mod tests {
             remote: None,
             remote_error: None,
             virtualization: String::new(),
+            availability: None,
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -4868,7 +4926,23 @@ mod tests {
         };
         // The Blade owns the hardware: its desktop streams; MiOS-DEV's never does.
         assert!(remote(1).contains(&("mios".into(), Some(Kind::Sunshine))));
-        assert!(remote(0).contains(&("mios".into(), Some(Kind::Rdp))));
+        assert!(remote(1).contains(&("mios".into(), Some(Kind::Rdp))));
+        // MiOS-DEV (reporting no probe here, so judged as the WSL guest its role is) cannot run
+        // Hyprland: its MiOS rows stay, unavailable, naming what is missing and how it is served.
+        assert!(!remote(0).iter().any(|(entry, _)| entry == "mios"));
+        let mios_dev: Vec<&String> = rows
+            .iter()
+            .filter_map(|row| match &row.0 {
+                Some(Choice::Notice(reason)) if row.1.to_string().contains("MiOS desktop") => {
+                    Some(reason)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!mios_dev.is_empty());
+        assert!(mios_dev
+            .iter()
+            .all(|reason| reason.contains("WSL guest") && reason.contains("miosd desktop")));
         assert!(remote(0).contains(&("gnome".into(), Some(Kind::Rdp))));
         assert!(!remote(0)
             .iter()
@@ -4885,7 +4959,7 @@ mod tests {
         // stream resolves, on the host itself and relayed for the Windows host.
         assert!(remote(0).contains(&("gnome".into(), Some(Kind::GuacamoleBrowser))));
         assert!(remote(2).contains(&("windows".into(), Some(Kind::GuacamoleBrowser))));
-        let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
+        let hosts: Vec<Host> = nodes.iter().map(|node| remote_host(&c, node)).collect();
         let mesh = Mesh {
             gateway: hosts.first(),
             hosts: &hosts,
@@ -4938,6 +5012,54 @@ mod tests {
             .1
             .to_string()
             .contains("Remote sessions unavailable"));
+    }
+
+    /// A peer's `--list --local` carries its own probe, which gates its rows; an older peer that
+    /// reports none is judged on its roles' hardware alone.
+    #[test]
+    fn a_peers_own_probe_gates_its_rows_and_an_old_peer_falls_back_to_its_roles() {
+        let c = remote_cfg();
+        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let blade = remote_avail::HostFacts::assumed("none").unwrap();
+        let mut report =
+            remote_avail::report(&doc, None, &blade, &remote_avail::Live::default(), None).unwrap();
+        let stopped = "the MiOS desktop is not running: uid 1000 has no live Hyprland session";
+        for transport in report.data.iter_mut().flat_map(|s| s.transports.iter_mut()) {
+            if transport.name == "rdp-live" {
+                transport.available = false;
+                transport.reason = Some(stopped.into());
+            }
+        }
+        let probed = Node {
+            name: "mios-b550".into(),
+            local: true,
+            online: true,
+            roles: vec!["blade".into()],
+            availability: Some(report.clone()),
+            ..Node::default()
+        };
+        let inventory = peer_inventory(&c, &serde_json::json!({ "nodes": [probed] })).unwrap();
+        assert_eq!(inventory.availability.as_ref(), Some(&report));
+        let peer_node = Node {
+            availability: inventory.availability,
+            ..with_host(peer("mios-b550"), &["blade"], "mios-b550.tailnet.ts.net")
+        };
+        let nodes = [
+            with_host(local(&[]), &["blade"], "mios-x.tailnet.ts.net"),
+            peer_node,
+        ];
+        let rows = remote_rows(&c, &nodes, Delivery::Both, &ASCII);
+        assert!(rows
+            .iter()
+            .any(|row| row.0 == Some(Choice::Notice(stopped.into()))));
+        assert!(rows.iter().any(|row| matches!(&row.0,
+            Some(Choice::Remote { node: 1, entry, transport: Some(Kind::Vnc) }) if entry == "mios")));
+        // An older peer says nothing about what it serves: no availability, roles decide.
+        let old = serde_json::json!({ "nodes": [{ "name": "b", "address": "", "local": true,
+            "online": true, "error": null, "sessions": [] }] });
+        assert!(peer_inventory(&c, &old).unwrap().availability.is_none());
     }
 
     /// The selector's entries are the session types: the type map's and Guacamole's, one id each.
@@ -5025,6 +5147,7 @@ mod tests {
             dns_name: "b550.t.ts.net".into(),
             address: "100.64.0.102".into(),
             roles: vec!["blade".into()],
+            ..Host::default()
         };
         let catalogue = c.remote.as_ref().unwrap();
         let sun = catalogue

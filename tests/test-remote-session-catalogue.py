@@ -211,6 +211,13 @@ else:
               and t.get('help') == fill(hint['launch_help']), out.stdout)
         out, _ = resolve('mios', 'sunshine', 'mios-dev', '--tag', 'tag:mios-dev')
         check('MiOS-DEV (a guest) is refused a GPU stream', out.returncode != 0 and 'not offered' in out.stderr, out.stderr)
+        # An unprobed host is judged on its role's hardware: MiOS-DEV is the WSL guest.
+        out, _ = resolve('mios', 'rdp', 'mios-dev', '--role', 'dev')
+        check("MiOS-DEV's MiOS desktop row names what is missing and how it is served instead",
+              out.returncode != 0 and 'WSL guest' in out.stderr and 'miosd desktop' in out.stderr, out.stderr)
+        out, t = resolve('tmux-os', 'terminal', 'mios-dev', '--role', 'dev')
+        check("MiOS-DEV's sshd is dialled on the port its Windows host forwards ([ports].ssh_wsl)",
+              t.get('app') == 'ssh://mios-dev.tailnet.ts.net:%d' % at('ports.ssh_wsl'), out.stdout + out.stderr)
         out, t = resolve('windows', 'steam', 'mios-1', '--os', 'windows')
         check('Windows console streams to Steam, signing nobody in', t.get('app', '').startswith('steam://')
               and 'account' not in t, out.stderr)
