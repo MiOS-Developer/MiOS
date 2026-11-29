@@ -741,6 +741,27 @@ class TestAgentProjection(unittest.TestCase):
             self.assertEqual(tomllib.loads(codex.read_text())["model_provider"], "user-provider")
             self.assertEqual(json.loads(opencode.read_text())["model"], "user-provider/user-model")
 
+    def test_agent_cli_env_is_validated(self):
+        """[agent_cli].tools env: UPPER_CASE names to strings, nothing else."""
+        def cfg(env):
+            row = {"name": "tool", "kind": "npm", "launch_template": "tool {task}"}
+            if env is not None:
+                row["env"] = env
+            return {"agent_cli": {"enabled": True, "tools": [row]}}
+        for good in (None, {}, {"DISABLE_AUTOUPDATER": "1"}):
+            with patch.object(relay.mios_toml, "load_merged", return_value=cfg(good)):
+                relay._agent_cli_config()
+        for bad in ({"lower": "1"}, {"OK": 1}, ["DISABLE_AUTOUPDATER"], {"BAD-NAME": "1"}):
+            with patch.object(relay.mios_toml, "load_merged", return_value=cfg(bad)):
+                with self.assertRaises(ValueError):
+                    relay._agent_cli_config()
+
+    def test_vendor_ssot_disables_self_update_for_read_only_payload(self):
+        vendor = tomllib.loads((Path(__file__).resolve().parents[3] / "share/mios/mios.toml").read_text())
+        rows = {row["name"]: row for row in vendor["agent_cli"]["tools"]}
+        for name in ("claude", "claude-cloud"):
+            self.assertEqual(rows[name]["env"]["DISABLE_AUTOUPDATER"], "1")
+
 
 class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
