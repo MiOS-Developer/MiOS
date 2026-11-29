@@ -3213,7 +3213,7 @@ def check_council_gate_ssot() -> int:
     return 0
 
 def check_test_hermeticity() -> int:
-    import os, sys, glob, re
+    import ast, os, sys, re
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     search_dirs = [
@@ -3221,6 +3221,18 @@ def check_test_hermeticity() -> int:
         os.path.join(root, "tests"),
     ]
 
+    # A live resource is a CALL that opens one. A reference is not: an offline
+    # test that replaces socket.socket to block egress, or patch("urllib...")
+    # naming the function as a string, touches no network.
+    live_calls = {
+        "psycopg.connect", "psycopg2.connect",
+        "requests.get", "requests.post", "requests.put", "requests.delete",
+        "requests.patch", "requests.head", "requests.request",
+        "urllib.request.urlopen", "urllib.request.build_opener",
+        "http.client.HTTPConnection", "http.client.HTTPSConnection",
+        "socket.socket", "socket.create_connection",
+    }
+    loopback = {"127.0.0.1", "::1", "localhost"}
     patterns = [
         re.compile(r"\bpsycopg\.connect\b"),
         re.compile(r"\brequests\.(get|post|put|delete)\b"),
@@ -3228,8 +3240,74 @@ def check_test_hermeticity() -> int:
         re.compile(r"\burllib\.request\b"),
         re.compile(r"\bhttp\.client\b"),
     ]
-
     guard_re = re.compile(r"(SkipTest|skipUnless|skipIf|setUpModule|@unittest\.skip|MIOS_" + r"TEST_LIVE|MIOS_" + r"TEST_DB)")
+    # An explicit opt-in read of a live-tier env switch, as a string literal.
+    live_opt_in = re.compile(r"MIOS_" + r"LIVE_[A-Z_]+")
+
+    def dotted(node, aliases):
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return None
+        parts.append(aliases.get(node.id, node.id))
+        return ".".join(reversed(parts))
+
+    def is_loopback_addr(node):
+        return (isinstance(node, ast.Tuple) and node.elts
+                and isinstance(node.elts[0], ast.Constant)
+                and node.elts[0].value in loopback)
+
+    def live_sites(tree):
+        aliases = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.asname:
+                        aliases[a.asname] = a.name
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                for a in n.names:
+                    aliases[a.asname or a.name] = n.module + "." + a.name
+        # Names a test binds to a loopback address: a private fixture listener.
+        loopback_names = set()
+        for n in ast.walk(tree):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "bind" and isinstance(n.func.value, ast.Name)
+                    and n.args and is_loopback_addr(n.args[0])):
+                loopback_names.add(n.func.value.id)
+        fixture_calls = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.With):
+                for item in n.items:
+                    if isinstance(item.optional_vars, ast.Name) and item.optional_vars.id in loopback_names:
+                        fixture_calls.add(id(item.context_expr))
+            elif isinstance(n, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id in loopback_names for t in n.targets):
+                    fixture_calls.add(id(n.value))
+        sites = []
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Call):
+                continue
+            name = dotted(n.func, aliases)
+            if name not in live_calls or id(n) in fixture_calls:
+                continue
+            if name == "socket.socket":
+                family = n.args[0] if n.args else next(
+                    (k.value for k in n.keywords if k.arg == "family"), None)
+                if family is not None and dotted(family, aliases) in ("socket.AF_UNIX", "AF_UNIX"):
+                    continue    # a private AF_UNIX fixture, not the network
+            if name == "socket.create_connection" and n.args and is_loopback_addr(n.args[0]):
+                continue
+            sites.append((n.lineno, name))
+        return sites
+
+    def guarded(content, tree):
+        if guard_re.search(content):
+            return True
+        return tree is not None and any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and live_opt_in.fullmatch(n.value)
+            for n in ast.walk(tree))
 
     bad = []
 
@@ -3245,19 +3323,20 @@ def check_test_hermeticity() -> int:
                     try:
                         with open(path, "r", encoding="utf-8", errors="ignore") as fh:
                             content = fh.read()
-
-                        has_live_call = False
-                        for p in patterns:
-                            if p.search(content):
-                                has_live_call = True
-                                break
-
-                        if has_live_call:
-                            if not guard_re.search(content):
-                                rel = os.path.relpath(path, root).replace("\\", "/")
-                                bad.append(f"{rel} calls live network/DB resource without a SkipTest/guard sentinel")
                     except OSError:
-                        pass
+                        continue
+                    rel = os.path.relpath(path, root).replace("\\", "/")
+                    try:
+                        tree = ast.parse(content, filename=rel)
+                    except (SyntaxError, ValueError):
+                        tree = None    # unparseable: fall back to the textual scan
+                    if tree is not None:
+                        sites = live_sites(tree)
+                    else:
+                        sites = [(0, p.pattern) for p in patterns if p.search(content)][:1]
+                    if sites and not guarded(content, tree):
+                        line, name = sites[0]
+                        bad.append(f"{rel}:{line} calls live network/DB resource ({name}) without a SkipTest/guard sentinel")
 
     if bad:
         for b in bad:
