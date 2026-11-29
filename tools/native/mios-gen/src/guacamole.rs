@@ -198,8 +198,38 @@ pub struct Settings {
     pub web_port: Option<u16>,
 }
 
-fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
+/// A guacd parameter table: string, integer or boolean values, never a key the renderer owns.
+fn parameters_of(
+    p: Option<&Value>,
+    at: &str,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(p) = p.and_then(Value::as_table) {
+        for (k, v) in p {
+            if RESERVED.contains(&k.as_str()) {
+                return Err(format!(
+                    "{at}.{k}: the renderer sets it (a credential is a secrets.env key, never an SSOT value)"
+                ));
+            }
+            let v = scalar(v)
+                .ok_or_else(|| format!("{at}.{k} must be a string, integer or boolean"))?;
+            out.insert(k.clone(), v);
+        }
+    }
+    Ok(())
+}
+
+/// One [guacamole.sessions.<key>] table over [guacamole.defaults]: a session key overrides the
+/// default of the same name; parameters start from the protocol's defaults and the session's own
+/// override them per parameter.
+fn session_of(
+    data: &Value,
+    key: &str,
+    t: &Value,
+    defaults: Option<&Value>,
+) -> Result<Session, String> {
     let at = |k: &str| format!("[guacamole.sessions.{key}].{k}");
+    let field = |k: &str| t.get(k).or_else(|| defaults.and_then(|d| d.get(k)));
     if label(key) != key {
         return Err(format!(
             "[guacamole.sessions.{key}]: a session key is a lowercase [a-z0-9-] label"
@@ -217,7 +247,7 @@ fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
     if port_key.is_empty() {
         return Err(format!("{} must name a [ports] key", at("port_key")));
     }
-    let username = match text(t.get("username_source")).as_str() {
+    let username = match text(field("username_source")).as_str() {
         "" => String::new(),
         src => text(get(data, src)),
     };
@@ -240,23 +270,14 @@ fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
         },
     };
     let mut parameters = BTreeMap::new();
-    if let Some(p) = t.get("parameters").and_then(Value::as_table) {
-        for (k, v) in p {
-            if RESERVED.contains(&k.as_str()) {
-                return Err(format!(
-                    "{}.{k}: the renderer sets it (a credential is a secrets.env key, never an SSOT value)",
-                    at("parameters")
-                ));
-            }
-            let v = scalar(v).ok_or_else(|| {
-                format!(
-                    "{}.{k} must be a string, integer or boolean",
-                    at("parameters")
-                )
-            })?;
-            parameters.insert(k.clone(), v);
-        }
-    }
+    parameters_of(
+        defaults
+            .and_then(|d| d.get("parameters"))
+            .and_then(|p| p.get(&protocol)),
+        &format!("[guacamole.defaults.parameters.{protocol}]"),
+        &mut parameters,
+    )?;
+    parameters_of(t.get("parameters"), &at("parameters"), &mut parameters)?;
     Ok(Session {
         key: key.to_string(),
         label: match text(t.get("label")).as_str() {
@@ -302,8 +323,9 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
         .and_then(Value::as_table)
         .filter(|t| !t.is_empty())
         .ok_or("guacamole.sessions must hold at least one session table")?;
+    let defaults = g.get("defaults").filter(|d| d.is_table());
     for (key, t) in table {
-        sessions.insert(key.clone(), session_of(data, key, t)?);
+        sessions.insert(key.clone(), session_of(data, key, t, defaults)?);
     }
 
     let mut offer = BTreeMap::new();
@@ -1632,6 +1654,77 @@ warning = "disconnects the console session"
         );
         let bad = SSOT.replace("protocol = \"vnc\"", "protocol = \"telnet\"");
         assert!(settings(&toml::from_str::<Value>(&bad).unwrap()).is_err());
+    }
+
+    #[test]
+    fn sessions_take_the_shared_defaults_and_override_them() {
+        let ssot = SSOT
+            .replace(
+                "[guacamole.offer]",
+                "[guacamole.defaults]\nusername_source = \"identity.admin_username\"\n[guacamole.defaults.parameters.rdp]\nsecurity = \"nla\"\nresize-method = \"display-update\"\n\n[guacamole.offer]",
+            )
+            .replace(
+                "username_source = \"identity.username\"\nusername_key = \"MIOS_GUACAMOLE_RDP_USER\"",
+                "username_key = \"MIOS_GUACAMOLE_RDP_USER\"",
+            );
+        let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
+        let gnome = &st.sessions["gnome"];
+        assert_eq!(
+            gnome.username, "admin",
+            "the default's account where the session names none"
+        );
+        assert_eq!(
+            st.sessions["mios"].username, "user",
+            "a session's own source wins"
+        );
+        // rdp parameters: the defaults, then the session's own per parameter.
+        assert_eq!(gnome.parameters["security"], "any");
+        assert_eq!(gnome.parameters["resize-method"], "display-update");
+        assert_eq!(gnome.parameters["ignore-cert"], "true");
+        assert_eq!(st.sessions["windows"].parameters["security"], "nla");
+        // Defaults are per protocol: VNC and SSH sessions take no rdp parameter.
+        assert!(st.sessions["mios"].parameters.is_empty());
+        assert!(!st.sessions["tmux-os"].parameters.contains_key("security"));
+        // A credential is never an SSOT value, in the defaults either.
+        let bad = ssot.replace("security = \"nla\"", "password = \"hunter2\"");
+        let err = settings(&toml::from_str::<Value>(&bad).unwrap()).unwrap_err();
+        assert!(
+            err.contains("[guacamole.defaults.parameters.rdp].password"),
+            "{err}"
+        );
+    }
+
+    /// The shipped sessions declare their shared values once ([guacamole.defaults]).
+    #[test]
+    fn the_shipped_sessions_inherit_one_copy_of_their_shared_values() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        let user = text(get(&data, "identity.username"));
+        for (session, account, security) in [
+            ("gnome", user.clone(), "any"),
+            ("windows", user.clone(), "nla"),
+            (
+                "windows-admin",
+                text(get(&data, "identity.admin_username")),
+                "nla",
+            ),
+        ] {
+            let s = &st.sessions[session];
+            assert_eq!(s.username, account, "{session}");
+            assert_eq!(s.parameters["security"], security, "{session}");
+            assert_eq!(s.parameters["ignore-cert"], "true", "{session}");
+            assert_eq!(s.parameters["resize-method"], "display-update", "{session}");
+        }
+        for (key, t) in get(&data, "guacamole.sessions")
+            .and_then(Value::as_table)
+            .unwrap()
+        {
+            assert!(
+                t.get("username_source").is_none() || key == "windows-admin",
+                "[guacamole.sessions.{key}] repeats the default username_source"
+            );
+        }
     }
 
     #[cfg(unix)]

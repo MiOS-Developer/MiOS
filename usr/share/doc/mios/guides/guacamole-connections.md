@@ -48,6 +48,14 @@ Session types (`[guacamole.sessions.*]`):
 | `windows` | RDP | `[ports].windows_rdp`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
 | `windows-admin` | RDP | `[ports].windows_rdp`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |
 
+Values the sessions share are declared once in `[guacamole.defaults]`: the
+login source (`username_source`, the operator's own account) and every RDP
+session's guacd parameters (`[guacamole.defaults.parameters.rdp]`: `security =
+"nla"`, `ignore-cert`, `resize-method = "display-update"`). A session's own key
+overrides its default, and its `parameters` override the protocol's defaults one
+parameter at a time: GNOME sets only `security = "any"`, `windows-admin` only its
+`username_source`.
+
 A session whose `port_key` is not in `[ports]` is skipped, and the render says
 which key is missing. `vnc` is the port `[remote.transports.vnc]` serves;
 `windows_rdp` is the Windows host's own RDP listener (protocol-pinned). The Blade owns the
