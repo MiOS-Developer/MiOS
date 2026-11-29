@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4397,
-  "total_metadata_entries": 3523,
-  "total_hints": 3517,
+  "total_files_scanned": 4398,
+  "total_metadata_entries": 3524,
+  "total_hints": 3518,
   "total_functions_indexed": 2309,
   "total_related_links": 7199,
   "entries": [
@@ -607,6 +607,15 @@
     {
       "path": ".research/README.md",
       "hint": "Rules for root research staging: evidence and drafts here, durable reports in docs/research/, primary sources cited, no secrets.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": ".research/day0-overlay-audit.md",
+      "hint": "Audit of the mutable state that accumulates on a MiOS node under /etc, /var and user tiers, classified as legitimate config vs drift, plus the design of a dry-run-first \"neutralize to vendor Day-0\" verb with a receipt.",
       "related": [],
       "functions": [],
       "doc": null,
