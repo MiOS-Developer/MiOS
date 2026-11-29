@@ -511,7 +511,13 @@ class TestServerPsiIntegration(unittest.TestCase):
     def test_server_is_inference_throttled_reflects_psi_state(self) -> None:
         """Positive control: server.is_inference_throttled() dynamically responds to PSI pressure."""
         import server
+        from unittest import mock
         mon = get_psi_monitor()
+        # CPU stalls become CRITICAL only with corroborating host CPU use (mios_psi). Pin the
+        # host as saturated so this control measures the server hook, not this host's load.
+        pinned = mock.patch.object(mon, "_read_cpu_busy_pct", return_value=100.0)
+        pinned.start()
+        self.addCleanup(pinned.stop)
 
         # Normal state
         mon.set_mock_pressure("cpu", some_avg10=10.0)
