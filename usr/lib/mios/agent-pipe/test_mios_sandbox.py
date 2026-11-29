@@ -412,10 +412,21 @@ def t_fapolicyd_rules_structure():
     _check_mcp_sandbox("fapolicyd-rules: contains /srv/ai/mcp/ allow rule",
           "dir=/srv/ai/mcp/" in content)
 
+    import re
     lines = [l.strip() for l in content.strip().splitlines()
              if l.strip() and not l.strip().startswith("#")]
-    _check_mcp_sandbox("fapolicyd-rules: last rule is deny_audit",
-          lines[-1].startswith("deny_audit"), f"got: {lines[-1]}")
+    # fapolicyd applies the first matching rule. Every execute allow must come
+    # before the deny_audit execute catch-all, and nothing after it may grant
+    # execution: only the data-read allow (perm=open) follows it, as in the
+    # upstream deny-execute / allow-open rule pair.
+    catch_all = [i for i, l in enumerate(lines)
+                 if re.fullmatch(r"deny_audit\s+perm=execute\s+all\s*:\s*all", l)]
+    _check_mcp_sandbox("fapolicyd-rules: one deny_audit execute catch-all",
+          len(catch_all) == 1, f"got: {[lines[i] for i in catch_all]}")
+    after = lines[catch_all[-1] + 1:] if catch_all else lines
+    _check_mcp_sandbox("fapolicyd-rules: nothing after the catch-all grants execution",
+          bool(catch_all) and all(re.match(r"allow\s+perm=open\s", l) for l in after),
+          f"got: {after}")
 
 def _main_mcp_sandbox():
     print("=== Running task_32 Hermetic MCP Sandboxing Tests ===")

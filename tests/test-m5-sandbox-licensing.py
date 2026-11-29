@@ -236,17 +236,32 @@ class M5Validator:
 
     @staticmethod
     def validate_fapolicyd_rules(rules_text: str) -> Tuple[bool, str]:
-        """Validates that fapolicyd enforces deny_audit perm=execute : all outside /usr."""
-        has_deny_audit = bool(re.search(r"deny_audit\s+perm=execute\s*:\s*all", rules_text))
-        has_root_trust = bool(re.search(r"allow\s+perm=any\s+uid=0\s+trust=1\s*:\s*all", rules_text))
-        has_exec_trust = bool(re.search(r"allow\s+perm=execute\s*:\s*ftype=application/x-executable\s+trust=1", rules_text))
+        """Validates that fapolicyd runs only trusted objects and ends execution in deny_audit perm=execute all : all.
 
-        if not has_deny_audit:
-            return False, "Missing catch-all 'deny_audit perm=execute : all' rule"
-        if not has_root_trust:
-            return False, "Missing root constraint 'allow perm=any uid=0 trust=1 : all'"
-        if not has_exec_trust:
-            return False, "Missing RPM trust requirement 'allow perm=execute : ... trust=1'"
+        Trust is an object predicate (after the colon): a trusted caller alone does not
+        trust its target, so `uid=0 trust=1 : all` is as open as `uid=0 : all`.
+        """
+        rules = [l.strip() for l in rules_text.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+        def first(pattern: str) -> Optional[int]:
+            return next((i for i, rule in enumerate(rules) if re.fullmatch(pattern, rule)), None)
+
+        deny = first(r"deny_audit\s+perm=execute\s+all\s*:\s*all")
+        root_trust = first(r"allow\s+perm=any\s+uid=0\s*:\s*trust=1")
+        exec_trust = first(r"allow\s+perm=execute\s+all\s*:\s*trust=1")
+        if deny is None:
+            return False, "Missing catch-all 'deny_audit perm=execute all : all' rule"
+        if root_trust is None:
+            return False, "Missing root constraint 'allow perm=any uid=0 : trust=1'"
+        if exec_trust is None:
+            return False, "Missing file trust requirement 'allow perm=execute all : trust=1'"
+        bypass = [rule for rule in rules if re.match(r"allow\s+perm=(?:any|execute)\b[^:]*:\s*all\b", rule)]
+        if bypass:
+            return False, f"Unconditional allow bypasses the trust requirement: {bypass[0]}"
+        if not (root_trust < deny and exec_trust < deny):
+            return False, "Trust allows must precede the deny_audit catch-all"
+        if any(not re.match(r"allow\s+perm=open\s", rule) for rule in rules[deny + 1:]):
+            return False, "A rule after the deny_audit catch-all can grant execution"
         return True, "Valid fapolicyd execution perimeter"
 
 
@@ -644,7 +659,7 @@ class TestMilestoneM5SandboxLicensing(unittest.TestCase):
     # =========================================================================
 
     def test_fapolicyd_execution_perimeter_rules(self):
-        """fapolicyd: Verify etc/fapolicyd/fapolicyd.rules enforces deny_audit perm=execute : all outside /usr."""
+        """fapolicyd: Verify etc/fapolicyd/fapolicyd.rules enforces deny_audit perm=execute all : all outside /usr."""
         fapol_path = find_file(["etc/fapolicyd/fapolicyd.rules"])
         self.assertIsNotNone(fapol_path, "etc/fapolicyd/fapolicyd.rules must exist")
         with open(fapol_path, "r", encoding="utf-8") as f:
@@ -652,6 +667,14 @@ class TestMilestoneM5SandboxLicensing(unittest.TestCase):
 
         ok, msg = self.validator.validate_fapolicyd_rules(content)
         self.assertTrue(ok, f"fapolicyd rules validation failed: {msg}")
+
+        # PLANTED NEGATIVE CONTROLS: an active unconditional root rule, the caller-trust
+        # form, and an execute allow after the catch-all each fail RED.
+        for rule, planted in (("allow perm=any uid=0 : all", "allow perm=any uid=0 : all\n" + content),
+                              ("allow perm=any uid=0 trust=1 : all", "allow perm=any uid=0 trust=1 : all\n" + content),
+                              ("allow perm=execute all : dir=/tmp/", content + "allow perm=execute all : dir=/tmp/\n")):
+            ok, msg = self.validator.validate_fapolicyd_rules(planted)
+            self.assertFalse(ok, f"planted fapolicyd defect passed: {rule}")
 
         # Verify explicit deny in 90-mios-deny.rules
         deny_path = find_file(["usr/lib/fapolicyd/rules.d/90-mios-deny.rules"])
