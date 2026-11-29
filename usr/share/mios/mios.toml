@@ -21178,6 +21178,7 @@ tier = "unit"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
+"tests/fixtures/mios-rdp/camlab.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/tmux/client-focus.py" = "tests/test-tmux-os.py"
 "tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
 
