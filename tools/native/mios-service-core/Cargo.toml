@@ -9,6 +9,8 @@ description = "Shared daemon, relay, and service helpers for MiOS native binarie
 
 [dependencies]
 mios-unit-gen = { path = "../mios-unit-gen" }
+# [ports].stack_id's shift for the remote-session availability report (remote_avail.rs).
+mios-resolver = { path = "../mios-resolver" }
 anyhow = "1.0"
 serde.workspace = true
 serde_json.workspace = true

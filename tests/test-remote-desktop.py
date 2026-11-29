@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Contract test for the remote desktop transports: the SSOT ([ports].vnc in the desktop band, [remote.vnc] never unauthenticated, [remote.sessions] -> [remote.transports] closure with GNOME on the GRD remote login at [ports].rdp), the mios-vnc.service / mios-vnc-firewall.service projections, the port projection into the globals twins, the configurator, and the `mios-gen remote-desktop` verbs: transports (session type -> transport map on a fake Blade and a fake WSL guest), vnc-config / vnc-enabled (auth, TLS paths, refusal without wayvnc or PAM) and firewall (tailnet-only opening, WSL host gateway, disabled scrub) against a recording fake firewall-cmd. Negative control: the pre-change tree fails the same contract.
 # AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/share/doc/mios/remote-desktop.md
-# AI-functions: ssot_checks, unit_ini, FakeRoot, Ssot, Projections, Transports, VncVerbs, RenderedConfigOnRealWayvnc, FirewallVerb, PreChangeNegative
+# AI-functions: ssot_checks, unit_ini, FakeRoot, listen_table, Ssot, Projections, Transports, VncVerbs, RenderedConfigOnRealWayvnc, FirewallVerb, PreChangeNegative
 # Never touches the live firewall, session or display: every verb runs against a scratch root, a fake
 # sysfs/procfs and a recording firewall-cmd; the real wayvnc runs only detached (-D) on a private loopback port.
 # MIOS_GEN_BIN selects the candidate mios-gen (default: PATH), MIOS_WAYVNC_BIN the wayvnc build;
@@ -237,18 +237,25 @@ save()
 class FakeRoot:
     """A scratch SSOT root (the repo's vendor mios.toml + an optional host tier), fake sysfs/procfs and units."""
 
-    def __init__(self, host_toml='', units=(), wsl=False, kms=True):
+    def __init__(self, host_toml='', units=(), wsl=False, kms=True, binaries=(), secrets=()):
         self.dir = Path(tempfile.mkdtemp(prefix='mios-rd-'))
         self.root = self.dir / 'root'
         (self.root / 'usr/share/mios').mkdir(parents=True)
         (self.root / 'usr/share/mios/mios.toml').symlink_to(SSOT)
+        (self.root / 'etc/mios').mkdir(parents=True)
         if host_toml:
-            (self.root / 'etc/mios').mkdir(parents=True)
             (self.root / 'etc/mios/mios.toml').write_text(host_toml)
         for u in units:
             p = self.root / u
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('[Unit]\n')
+        for b in binaries:
+            self.exe(b.lstrip('/'))
+        if secrets:
+            # Stub sign-in keys (names only matter): root's 0600 secrets.env, as Law 11 keeps it.
+            f = self.root / 'etc/mios/secrets.env'
+            f.write_text(''.join(f'{k}=stub-not-a-credential\n' for k in secrets))
+            f.chmod(0o600)
         self.sys = self.dir / 'sys'
         drm = self.sys / 'class/drm'
         (drm / 'card0').mkdir(parents=True)
@@ -278,6 +285,19 @@ class FakeRoot:
 BLADE_UNITS = ('usr/lib/systemd/system/xrdp.service', 'usr/lib/systemd/user/mios-vnc.service',
                'usr/lib/systemd/system/gnome-remote-desktop.service', 'usr/lib/systemd/system/sshd.service',
                'usr/lib/systemd/system/mios-ttyd-bash.service')
+PORTS = derived_ports(tomllib.loads(SSOT.read_text()))
+_TRANSPORTS = tomllib.loads(SSOT.read_text())['remote']['transports']
+# Every server program the transports name ([remote.transports.*].binaries), installed.
+BLADE_BINARIES = tuple(b for t in _TRANSPORTS.values() for b in t.get('binaries', []))
+# The secrets.env keys the GNOME remote login signs in with ([remote.transports.grd-remote-login].secrets).
+_REMOTE = tomllib.loads(SSOT.read_text())['remote']
+GNOME_SECRETS = tuple(_REMOTE['gnome'][p.split('.')[-1]] for p in _TRANSPORTS['grd-remote-login']['secrets'])
+
+
+def listen_table(*ports):
+    """A /proc/net/tcp body with one LISTEN (0A) socket per port."""
+    rows = ''.join(f'   {i}: 00000000:{p:04X} 00000000:0000 0A\n' for i, p in enumerate(ports))
+    return '  sl  local_address rem_address   st\n' + rows
 
 
 @unittest.skipUnless(GEN and os.access(GEN, os.X_OK), 'mios-gen not built (set MIOS_GEN_BIN)')
@@ -290,7 +310,7 @@ class Transports(unittest.TestCase):
         return d, {s['type']: s for s in d['data']}
 
     def test_blade_defaults(self):
-        fr = FakeRoot(units=BLADE_UNITS)
+        fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS)
         try:
             d, by = self.report(fr)
             self.assertEqual([s['type'] for s in d['data']], ['mios', 'gnome', 'tmux-os'])
@@ -308,16 +328,62 @@ class Transports(unittest.TestCase):
             fr.close()
 
     def test_wsl_guest_blocks_hyprland_and_serves_headless_gnome(self):
-        fr = FakeRoot(units=BLADE_UNITS, wsl=True, kms=False)
+        fr = FakeRoot(units=BLADE_UNITS, wsl=True, kms=False, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS)
         try:
             d, by = self.report(fr)
             self.assertEqual(d['host'], {'wsl': True, 'kms': False, 'render_node': True})
             self.assertFalse(by['mios']['available'])
             self.assertIsNone(by['mios']['default'])
             self.assertIn('WSL', by['mios']['reason'])
+            # The MiOS row stays and says how MiOS-DEV serves it instead.
+            self.assertIn('miosd desktop', by['mios']['reason'])
             self.assertTrue(all(not t['available'] for t in by['mios']['transports']))
             self.assertTrue(by['gnome']['available'])
             self.assertEqual(by['gnome']['default'], 'grd-remote-login')
+            self.assertEqual(by['tmux-os']['default'], 'ssh')
+            # Its sshd is reached on the port the Windows host forwards, not [ports].ssh.
+            ssh = by['tmux-os']['transports'][0]
+            self.assertEqual((ssh['declared_port_key'], ssh['port_key'], ssh['port']),
+                             ('ssh', 'ssh_wsl', PORTS['ssh_wsl']))
+            # A port the Windows host does not forward is named with the key to add.
+            ttyd = {t['name']: t for t in by['tmux-os']['transports']}['ttyd']
+            self.assertFalse(ttyd['available'])
+            self.assertIn('[firewall.windows].expose does not list ttyd_bash', ttyd['reason'])
+        finally:
+            fr.close()
+
+    def test_missing_program_and_unset_sign_in_are_named(self):
+        fr = FakeRoot(units=BLADE_UNITS)
+        try:
+            _, by = self.report(fr)
+            rdp = {t['name']: t for t in by['mios']['transports']}['rdp-live']
+            self.assertFalse(rdp['available'])
+            self.assertEqual(rdp['reason'], ' or '.join(_TRANSPORTS['rdp-live']['binaries']) + ' is not installed')
+        finally:
+            fr.close()
+        fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES)
+        try:
+            _, by = self.report(fr, '--session', 'gnome')
+            grd = by['gnome']['transports'][0]
+            self.assertFalse(grd['available'])
+            for key in GNOME_SECRETS:
+                self.assertIn(key, grd['reason'])
+            self.assertIn('not set in /etc/mios/secrets.env', grd['reason'])
+        finally:
+            fr.close()
+
+    def test_live_facts_name_a_stopped_desktop_and_a_silent_port(self):
+        fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS)
+        try:
+            (fr.proc / 'net/tcp').write_text(listen_table(PORTS['rdp'], PORTS['ssh']))
+            (fr.root / 'run/user' / str(tomllib.loads(SSOT.read_text())['remote']['vnc']['operator_uid'])).mkdir(parents=True)
+            d, by = self.report(fr)
+            self.assertTrue(d['probed'])
+            mios = {t['name']: t for t in by['mios']['transports']}
+            self.assertIn('the MiOS desktop is not running', mios['rdp-live']['reason'])
+            self.assertIsNone(by['mios']['default'])
+            grd = by['gnome']['transports'][0]
+            self.assertIn(f"nothing listens on [ports].rdp_gnome ({PORTS['rdp_gnome']})", grd['reason'])
             self.assertEqual(by['tmux-os']['default'], 'ssh')
         finally:
             fr.close()

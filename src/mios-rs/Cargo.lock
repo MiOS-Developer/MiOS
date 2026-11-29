@@ -1315,6 +1315,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "libc",
+ "mios-resolver",
  "mios-unit-gen",
  "serde",
  "serde_json",

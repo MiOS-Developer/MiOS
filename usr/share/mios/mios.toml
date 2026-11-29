@@ -7996,6 +7996,8 @@ desktop_names = ["Hyprland"]
 session_files = ["hyprland.desktop", "mios-desktop-dgpu.desktop"]
 compositor    = "hyprland"
 transports    = ["rdp-live", "vnc"]
+# How a WSL guest (MiOS-DEV) serves this session instead: appended to the compositor's reason there.
+wsl_hint      = "Here the MiOS terminal desktop (miosd desktop, opened through the root -> runuser -l logind hand-off that gives it a Class=user session) serves the MiOS session over the tmux-os row; the graphical MiOS desktop streams from a Blade"
 
 [remote.sessions.gnome]
 label         = "GNOME"
@@ -8013,13 +8015,23 @@ transports    = ["ssh", "ttyd"]
 
 # [remote.transports.<name>] -- how a client reaches a session: protocol, the [ports]
 # key it listens on, the unit serving it (scope system|user) and the SSOT table whose
-# `enabled` gates it (provided_by; "" = provisioned outside this map).
+# `enabled` gates it (provided_by; "" = provisioned outside this map). What makes it
+# serve on a host, each checked by the availability report (the session selector, the
+# Guacamole render and `mios-gen remote-desktop transports` share it):
+#   binaries      the server program, any one of these absolute paths installed
+#   secrets       dotted SSOT paths naming the secrets.env keys the server signs in with
+#   live_session  it shares the provider's operator_uid's LIVE session: no session, no service
+#   wsl_port      the [ports] key a WSL guest's Windows host forwards for it (the provider's
+#                 own wsl_port_key wins); on a WSL guest the key must be in [firewall.windows].expose
+# Probed on the host itself, a port nothing listens on is reported too.
 [remote.transports.rdp-live]
 protocol    = "rdp"
 port        = "rdp"
 unit        = "xrdp.service"            # [remote.rdp].server = "native" serves the same port from user mios-rdp-native.service
 scope       = "system"
 provided_by = "remote.rdp"
+live_session = true
+binaries    = ["/usr/sbin/xrdp"]
 clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
 
 [remote.transports.vnc]
@@ -8028,6 +8040,9 @@ port        = "vnc"
 unit        = "mios-vnc.service"
 scope       = "user"
 provided_by = "remote.vnc"
+live_session = true
+# [remote.vnc].wayvnc_binary = "auto" takes the first installed: the upstream build, then the distro package.
+binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
 clients     = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
 
 # GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
@@ -8041,6 +8056,8 @@ port        = "rdp_gnome"
 unit        = "gnome-remote-desktop.service"
 scope       = "system"
 provided_by = "remote.gnome"
+binaries    = ["/usr/libexec/gnome-remote-desktop-daemon"]
+secrets     = ["remote.gnome.username_key", "remote.gnome.password_key"]   # mios-rdp gnome provisions nothing without them
 clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
 
 [remote.transports.ssh]
@@ -8049,6 +8066,8 @@ port        = "ssh"
 unit        = "sshd.service"
 scope       = "system"
 provided_by = ""
+binaries    = ["/usr/sbin/sshd"]
+wsl_port    = "ssh_wsl"                 # a Windows host forwards MiOS-DEV's sshd on the protocol port (its own OpenSSH holds [ports].ssh)
 clients     = ["OpenSSH", "Windows Terminal"]
 
 [remote.transports.ttyd]
@@ -8057,6 +8076,7 @@ port        = "ttyd_bash"
 unit        = "mios-ttyd-bash.service"
 scope       = "system"
 provided_by = ""
+binaries    = ["/usr/bin/ttyd"]
 clients     = ["browser"]
 
 # ----------------------------------------------------------------------------
