@@ -280,10 +280,10 @@ pub fn resolve_one(
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Ok(format!("${{{inner}}}"));
     }
-    // Quadlet and systemd parse these fields without a shell. A Bash default
-    // such as ${MIOS_PORTS_NODE:-8650} otherwise reaches Podman literally.
-    // Resolve ports from the layered SSOT, never a stale template fallback or
-    // ambient login-shell export. The singular prefix is a legacy alias.
+    // Ports keep the placeholder so 34-render-quadlets bakes the layered SSOT
+    // value; the fallback is the resolved SSOT value, never a stale template
+    // default or an ambient login-shell export. The singular prefix is a
+    // legacy alias and is emitted under its canonical name.
     if name.starts_with("MIOS_PORTS_") || name.starts_with("MIOS_PORT_") {
         let canonical = name
             .strip_prefix("MIOS_PORT_")
@@ -300,7 +300,7 @@ pub fn resolve_one(
             .ok()
             .filter(|port| *port > 0)
             .ok_or_else(|| format!("Quadlet port {name} is not an integer in 1..=65535"))?;
-        return Ok(port.to_string());
+        return Ok(format!("${{{canonical}:-{port}}}"));
     }
     if placeholders.contains(name) {
         let def_expanded = if sep {
@@ -1542,26 +1542,44 @@ mod tests {
                 &load_sidecars(&doc),
             )
             .unwrap();
-            assert!(!rendered.contains("${MIOS_PORT"), "{rendered}");
+            // Every port is the canonical placeholder whose fallback is the
+            // layered SSOT value; no literal and no stale template default.
+            // Built with format! because the sync port-default stage rewrites
+            // a literal placeholder's fallback in source to the vendor value.
+            let ph = |key: &str, port: u16| format!("${{MIOS_PORTS_{key}:-{port}}}");
+            assert!(!rendered.contains("${MIOS_PORT_"), "{rendered}");
+            for stale in [":-8510}", ":-8650}"] {
+                assert!(!rendered.contains(stale), "{stale} in {rendered}");
+            }
+            assert!(!rendered.contains("18510:"), "{rendered}");
             if name == "mios-cpu-node" {
-                assert!(rendered.contains("--port 18510 "), "{rendered}");
+                assert!(
+                    rendered.contains(&format!("--port {} ", ph("CPU_NODE", 18510))),
+                    "{rendered}"
+                );
                 let model = doc["nodes"]["local-cpu"]["model"].as_str().unwrap();
                 assert!(
                     rendered.contains(&format!("--alias {model} ")),
                     "{rendered}"
                 );
                 assert!(
-                    rendered.contains("http://localhost:18510/health"),
+                    rendered.contains(&format!(
+                        "http://localhost:{}/health",
+                        ph("CPU_NODE", 18510)
+                    )),
                     "{rendered}"
                 );
             } else {
                 assert!(
-                    rendered.contains("Environment=MIOS_PORT=18650\n"),
+                    rendered.contains(&format!("Environment=MIOS_PORT={}\n", ph("NODE", 18650))),
                     "{rendered}"
                 );
                 for protocol in ["tcp", "udp"] {
                     assert!(
-                        rendered.contains(&format!("PublishPort=18650:18650/{protocol}\n")),
+                        rendered.contains(&format!(
+                            "PublishPort={0}:{0}/{protocol}\n",
+                            ph("NODE", 18650)
+                        )),
                         "{rendered}"
                     );
                 }
@@ -1581,7 +1599,7 @@ mod tests {
         ] {
             assert_eq!(
                 expand_str(template, &placeholders, &exports, &sidecars).unwrap(),
-                "19001"
+                "${MIOS_PORTS_TEST:-19001}"
             );
         }
         for invalid in ["", "0", "65536", "-1", "8510:8510", "not-a-port"] {
@@ -1600,12 +1618,12 @@ mod tests {
         exports.insert("MIOS_PORTS_TEST".into(), "65535".into());
         assert_eq!(
             expand_str("${MIOS_PORTS_TEST}", &placeholders, &exports, &sidecars).unwrap(),
-            "65535"
+            "${MIOS_PORTS_TEST:-65535}"
         );
         exports.insert("MIOS_PORTS_TEST".into(), "+19001".into());
         assert_eq!(
             expand_str("${MIOS_PORTS_TEST}", &placeholders, &exports, &sidecars).unwrap(),
-            "19001"
+            "${MIOS_PORTS_TEST:-19001}"
         );
         exports.clear();
         assert!(expand_str(
