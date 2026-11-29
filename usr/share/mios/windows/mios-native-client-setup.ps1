@@ -189,6 +189,12 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'MiOS terminal runtime repair rejected; existing sessions preserved' }
 }
 if ($config['terminal']['start_directory'] -isnot [string] -or -not $config['terminal']['start_directory'].StartsWith('/')) { throw '[terminal].start_directory must be an absolute MiOS path' }
+# The terminal verbs' logind hand-off ([terminal.windows].login_*): recorded in the binding on every run, so a
+# reinstall or -RuntimeOnly regenerates the entry with it.
+$loginHandoff = $config['terminal']['windows']['login_handoff']
+$loginHelper = @($config['terminal']['windows']['login_helper'])
+if ($loginHandoff -isnot [bool]) { throw '[terminal.windows].login_handoff must be a boolean' }
+if ($loginHandoff -and (-not $loginHelper.Count -or -not ([string]$loginHelper[0]).StartsWith('/'))) { throw '[terminal.windows].login_helper must start with an absolute guest path' }
 $mcpPython = $config['mcp']['python']
 $check = & wsl.exe -d $Distro -u $LinuxUser -- $mcpPython -c 'import os; from mcp import Client; assert os.getuid()!=0; assert os.access("/usr/libexec/mios/tmux-mcp",os.X_OK); print("native-ready")'
 if ($LASTEXITCODE -ne 0 -or $check -notcontains 'native-ready') { throw 'Install native MiOS-MCP in this WSL distribution first' }
@@ -349,6 +355,8 @@ if ($RuntimeOnly -and $binding) {
     $binding.linuxUser = $LinuxUser
     $binding | Add-Member -NotePropertyName mcpPython -NotePropertyValue $mcpPython -Force
     $binding | Add-Member -NotePropertyName terminalDirectory -NotePropertyValue $config['terminal']['start_directory'] -Force
+    $binding | Add-Member -NotePropertyName loginHandoff -NotePropertyValue $loginHandoff -Force
+    $binding | Add-Member -NotePropertyName loginHelper -NotePropertyValue $loginHelper -Force
     Save-MiosJson (Join-Path $env:LOCALAPPDATA 'MiOS\native-binding.json') ($binding | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable)
     Save-MiosJson $installedBinding ($binding | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable)
 }
@@ -441,6 +449,10 @@ if (-not $directory -or $directory.TrimEnd('\') -eq $PSScriptRoot.TrimEnd('\') -
 }
 $remote = @('/usr/bin/env','MIOS_TERMINAL_DIRECTORY=.')
 if ($env:SSH_CONNECTION -or $env:SSH_CLIENT -or $env:SSH_TTY) { $remote += 'MIOS_REMOTE_TERMINAL=1' }
+# The terminal verbs need a logind user session (desktop, user units). With the SSOT hand-off they enter as root
+# through the login helper (miosd wsl-login), which drops to the MiOS login with runuser -l; -e keeps arguments apart.
+$login = @('-d', $binding.distro, '-u', $binding.linuxUser, '--cd', $directory, '--')
+if ($binding.loginHandoff) { $login = @('-d', $binding.distro, '-u', 'root', '--cd', $directory, '-e') + @($binding.loginHelper) + @('--user', $binding.linuxUser, '--') }
 switch ($verb) {
     'project' { exit 0 }
     'btop' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- btop @rest; exit $LASTEXITCODE }
@@ -448,8 +460,8 @@ switch ($verb) {
     'dash' { . (Join-Path $PSScriptRoot 'mios-native-shell.ps1'); Invoke-MiosNativeDashboard -Arguments $rest; exit $LASTEXITCODE }
     'mon' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- /usr/bin/mios mon @rest; exit $LASTEXITCODE }
     'monitor' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- /usr/bin/mios mon @rest; exit $LASTEXITCODE }
-    'terminal' { & wsl.exe -d $binding.distro -u $binding.linuxUser --cd $directory -- @remote /usr/libexec/mios/mios-terminal @rest; exit $LASTEXITCODE }
-    'ai-terminal' { & wsl.exe -d $binding.distro -u $binding.linuxUser --cd $directory -- @remote /usr/libexec/mios/mios-ai-terminal @rest; exit $LASTEXITCODE }
+    'terminal' { & wsl.exe @login @remote /usr/libexec/mios/mios-terminal @rest; exit $LASTEXITCODE }
+    'ai-terminal' { & wsl.exe @login @remote /usr/libexec/mios/mios-ai-terminal @rest; exit $LASTEXITCODE }
     'ai' { & wsl.exe -d $binding.distro -u $binding.linuxUser --cd $directory -- @remote /usr/bin/mios ai @rest; exit $LASTEXITCODE }
     'agent' { & wsl.exe -d $binding.distro -u $binding.linuxUser --cd $directory -- @remote /usr/bin/mios agent @rest; exit $LASTEXITCODE }
     'agents' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- /usr/bin/mios agents @rest; exit $LASTEXITCODE }
@@ -540,7 +552,7 @@ $nativeDirectory = Join-Path $SourceRoot "tools\native\target\$($windowsBuild['t
     & $nativeManager native-runtime-check --root $SourceRoot --platform windows --bin-dir $BinDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Installed Windows native catalog failed SSOT artifact verification' }
 }
-Save-MiosJson (Join-Path $BinDirectory 'native-binding.json') @{distro=$Distro; linuxUser=$LinuxUser; windowsHub=$hub; engine=$engine; mcpPython=$mcpPython;terminalDirectory=$config['terminal']['start_directory']; scope=$Scope; profilePath=$ProfilePath}
+Save-MiosJson (Join-Path $BinDirectory 'native-binding.json') @{distro=$Distro; linuxUser=$LinuxUser; windowsHub=$hub; engine=$engine; mcpPython=$mcpPython;terminalDirectory=$config['terminal']['start_directory']; loginHandoff=$loginHandoff; loginHelper=$loginHelper; scope=$Scope; profilePath=$ProfilePath}
 if (Test-MiosMachineAction $Scope 'OS-control broker task (mios-oscontrol-server.ps1 -Install)') {
     & (Join-Path $BinDirectory 'mios-oscontrol-server.ps1') -Install
 }

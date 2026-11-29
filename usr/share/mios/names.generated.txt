@@ -8838,6 +8838,11 @@ terminal.windows.socket_name  MIOS_TERMINAL_WINDOWS_SOCKET_NAME
 terminal.windows.glyph_mode  MIOS_TERMINAL_WINDOWS_GLYPH_MODE
 terminal.windows.session_name  MIOS_TERMINAL_WINDOWS_SESSION_NAME
 terminal.windows.shell  MIOS_TERMINAL_WINDOWS_SHELL
+terminal.windows.login_handoff  MIOS_TERMINAL_WINDOWS_LOGIN_HANDOFF
+terminal.windows.login_helper  MIOS_TERMINAL_WINDOWS_LOGIN_HELPER
+terminal.windows.login_runuser  MIOS_TERMINAL_WINDOWS_LOGIN_RUNUSER
+terminal.windows.login_cwd_env  MIOS_TERMINAL_WINDOWS_LOGIN_CWD_ENV
+terminal.windows.login_preserve_env  MIOS_TERMINAL_WINDOWS_LOGIN_PRESERVE_ENV
 terminal.gui_min.width  MIOS_TERMINAL_GUI_MIN_WIDTH
 terminal.gui_min.height  MIOS_TERMINAL_GUI_MIN_HEIGHT
 terminal.install.cols  MIOS_TERMINAL_INSTALL_COLS
