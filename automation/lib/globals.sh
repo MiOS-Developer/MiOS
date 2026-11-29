@@ -3117,7 +3117,7 @@ _mios_input MIOS_PORTS_IGPU MIOS_PORT_IGPU MIOS_IGPU_PORT || { return 1 2>/dev/n
 : "${MIOS_IMAGES_MIOS_MICRO_IMAGE_POLICY:=missing}"
 : "${MIOS_IMAGES_MIOS_MICRO_SERVICE_TIMEOUTSTARTSEC:=3600}"
 : "${MIOS_IMAGE_NAME:=ghcr.io/mios-developer/mios}"
-: "${MIOS_IMAGE_REF:=ghcr.io/mios-developer/mios:latest}"
+: "${MIOS_IMAGE_REF:=ghcr.io/mios-dev/mios:latest}"
 : "${MIOS_IMAGE_TAG:=latest}"
 _mios_input MIOS_PATHS_INSTALL_ENV MIOS_INSTALL_ENV || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_INSTALL_ENV:=/etc/mios/install.env}"

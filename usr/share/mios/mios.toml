@@ -8623,7 +8623,9 @@ remote      = "flathub"
 description = "adw-gtk3 theme extension (light variant, kept for apps that auto-switch)."
 
 [image]
-ref            = "ghcr.io/mios-developer/mios:latest"
+# The consumer reference: what the devcontainer, installers and hosts pull.
+# It must name a repository in `released` below (tools/ci-suites.py).
+ref            = "ghcr.io/mios-dev/mios:latest"
 branch         = "main"
 # Base OCI image. The script auto-picks NVIDIA vs non-NVIDIA at install
 # time based on detected GPU; both variants are listed here so operators
@@ -8638,6 +8640,10 @@ bib            = "quay.io/centos-bootc/bootc-image-builder:latest"
 # The publisher follows the repository owner. The pull ref above stays on
 # the released target until the new tag is published and operator-key verified.
 name           = "ghcr.io/mios-developer/mios"
+# Repositories whose `tag` is published and operator-key verified. Add `name`
+# here only after an anonymous pull of name:tag succeeds and its signature
+# verifies; only then may `ref` and the devcontainer FROM move to it.
+released       = ["ghcr.io/mios-dev/mios"]
 tag            = "latest"
 local_tag      = "localhost/mios:latest"
 dev_local_tag  = "localhost/mios-devcontainer:latest"

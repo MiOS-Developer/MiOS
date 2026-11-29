@@ -513,6 +513,52 @@ def devcontainer_violations(text: str, image_ref: str) -> list:
     return viol
 
 
+def image_repository(ref: str) -> str:
+    """The repository of an OCI reference: `ref` without its digest or tag."""
+    name = ref.split("@", 1)[0]
+    head, sep, tail = name.rpartition(":")
+    return head if sep and "/" not in tail else name
+
+
+def image_release_violations(image: dict, dev_default=None) -> list:
+    """[image].ref, and the dev Containerfile's ARG default, must pull a released image.
+
+    During a registry migration [image].name is the publication target and may
+    not exist yet; a consumer pointed at it fails before any step runs (the dev
+    container dies at FROM and opens in a recovery container). [image].released
+    records which repositories are published and verified, so moving the
+    consumer to the new owner is an explicit, reviewed SSOT edit.
+    """
+    released = image.get("released")
+    if not isinstance(released, list) or not released or not all(isinstance(r, str) and r for r in released):
+        return ["[image].released must list the published, verified repositories -- an absent"
+                " release record is a broken gate, not an open one"]
+    viol = []
+    target = image.get("name")
+    for label, ref in (("[image].ref", image.get("ref")),
+                       (f"{DEV_CONTAINERFILE} ARG MIOS_IMAGE_REF default", dev_default)):
+        if ref is None and label != "[image].ref":
+            continue
+        repo = image_repository(ref or "")
+        if repo in released:
+            continue
+        why = (f"it is the publication target [image].name {target!r}, which is not yet released"
+               if repo == target else "that repository is not in [image].released")
+        viol.append(f"{label} {ref!r} does not pull a released image: {why}; consume a"
+                    f" repository in [image].released {released!r} until the new image is"
+                    f" published and verified")
+    return viol
+
+
+def devcontainer_arg_default(text: str):
+    """The dev Containerfile's `ARG MIOS_IMAGE_REF=` default, or None."""
+    for raw in text.splitlines():
+        m = re.match(r"\s*ARG\s+MIOS_IMAGE_REF=(\S+)", raw, re.I)
+        if m:
+            return m.group(1).strip("'\"")
+    return None
+
+
 def devcontainer_check(root: str) -> list:
     """The repo's dev Containerfile against the SSOT, and the local build's layering."""
     with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
@@ -523,7 +569,9 @@ def devcontainer_check(root: str) -> list:
     path = os.path.join(root, DEV_CONTAINERFILE)
     if not os.path.isfile(path):
         return [f"{DEV_CONTAINERFILE} is missing"]
-    viol = devcontainer_violations(Path(path).read_text(encoding="utf-8"), ref)
+    text = Path(path).read_text(encoding="utf-8")
+    viol = devcontainer_violations(text, ref)
+    viol.extend(image_release_violations(data.get("image") or {}, devcontainer_arg_default(text)))
     images = (data.get("build") or {}).get("images") or {}
     dev_arg = ((images.get("devcontainer") or {}).get("build_args") or {}).get("MIOS_IMAGE_REF")
     if dev_arg != "build.images.os" or not (images.get("os") or {}).get("tag_key"):

@@ -479,6 +479,41 @@ class TestDevImageWiring(unittest.TestCase):
                 self.assertNotEqual(text, cf, name)
                 self.assertNotEqual(self.ci.devcontainer_violations(text, self.ref), [], name)
 
+    def test_dev_image_pulls_a_released_repository(self):
+        """[image].ref and the Containerfile default name a published, verified repository."""
+        with open(TOML, "rb") as f:
+            image = tomllib.load(f)["image"]
+        default = self.ci.devcontainer_arg_default(_read(DEV_CF))
+        self.assertEqual(default, image["ref"])
+        self.assertIn(self.ci.image_repository(image["ref"]), image["released"])
+        self.assertEqual(self.ci.image_release_violations(image, default), [])
+
+    def test_unreleased_consumer_mutants_fail(self):
+        """A consumer on the not-yet-released publication target fails before a build tries it."""
+        with open(TOML, "rb") as f:
+            image = tomllib.load(f)["image"]
+        # The pre-release state of the migration, whether or not it has finished.
+        image = {**image, "released": [r for r in image["released"] if r != image["name"]]}
+        target = image["name"] + ":" + image["tag"]
+        mutants = {
+            "ref on the publication target": ({**image, "ref": target}, None),
+            "Containerfile default on the publication target": (image, target),
+            "a digest-pinned publication target": ({**image, "ref": image["name"] + "@sha256:" + "0" * 64}, None),
+            "no release record": ({k: v for k, v in image.items() if k != "released"}, None),
+            "an empty release record": ({**image, "released": []}, None),
+            "a release record that is not a list": ({**image, "released": "ghcr.io/mios-dev/mios"}, None),
+        }
+        for name, (img, default) in mutants.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.ci.image_release_violations(img, default), [], name)
+        cf = _read(DEV_CF).replace("MIOS_IMAGE_REF=" + self.ref, "MIOS_IMAGE_REF=" + target)
+        self.assertNotEqual(cf, _read(DEV_CF))
+        self.assertEqual(self.ci.devcontainer_arg_default(cf), target)
+        # Recording the target as released is what lets the consumer move: the gate
+        # reads the record, it does not ban the new owner.
+        moved = {**image, "ref": target, "released": image["released"] + [image["name"]]}
+        self.assertEqual(self.ci.image_release_violations(moved, target), [])
+
     def test_setup_verify_is_fatal_and_install_is_reported(self):
         sh = _read(os.path.join(ROOT, ".devcontainer/setup-devcontainer.sh"))
         verify = [ln for ln in sh.splitlines() if '"$VSCODE_CSS_TOOL" verify' in ln]

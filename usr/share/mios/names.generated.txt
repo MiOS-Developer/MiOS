@@ -3479,6 +3479,7 @@ image.base_nvidia  MIOS_IMAGE_BASE_NVIDIA
 image.base_no_nvidia  MIOS_IMAGE_BASE_NO_NVIDIA
 image.bib  MIOS_IMAGE_BIB
 image.name  MIOS_IMAGE_NAME
+image.released  MIOS_IMAGE_RELEASED
 image.tag  MIOS_IMAGE_TAG
 image.local_tag  MIOS_IMAGE_LOCAL_TAG
 image.dev_local_tag  MIOS_IMAGE_DEV_LOCAL_TAG
