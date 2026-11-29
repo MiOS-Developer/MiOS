@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_files_scanned": 4473,
+  "total_metadata_entries": 3582,
+  "total_hints": 3576,
+  "total_functions_indexed": 2382,
+  "total_related_links": 7346,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -10826,6 +10826,33 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-remote-desktop.py",
+      "hint": "Contract test for the remote desktop transports: the SSOT ([ports].vnc in the desktop band, [remote.vnc] never unauthenticated, [remote.sessions] -> [remote.transports] closure with GNOME on the GRD remote login at [ports].rdp), the mios-vnc.service / mios-vnc-firewall.service projections, the port projection into the globals twins, the configurator, and the `mios-gen remote-desktop` verbs: transports (session type -> transport map on a fake Blade and a fake WSL guest), vnc-config / vnc-enabled (auth, TLS paths, refusal without wayvnc or PAM) and firewall (tailnet-only opening, WSL host gateway, disabled scrub) against a recording fake firewall-cmd. Negative control: the pre-change tree fails the same contract.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/mios-vnc-firewall.service",
+        "usr/lib/pam.d/wayvnc",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "ssot_checks",
+        "unit_ini",
+        "FakeRoot",
+        "Ssot",
+        "Projections",
+        "Transports",
+        "VncVerbs",
+        "RenderedConfigOnRealWayvnc",
+        "FirewallVerb",
+        "PreChangeNegative"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-reputation.py",
       "hint": "Tests for task_288: mios_reputation \u2014 IntrospecLOO marginal contribution.",
       "related": [
@@ -13966,6 +13993,32 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/remote_desktop.rs",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions] [remote.transports] [remote.vnc] [ports].vnc",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/mios-vnc-firewall.service",
+        "usr/lib/pam.d/wayvnc",
+        "usr/libexec/mios/mios-rdp",
+        "tests/test-remote-desktop.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "Vnc",
+        "wayvnc_config",
+        "wayvnc_argv",
+        "HostFacts",
+        "sessions_report",
+        "Firewall",
+        "firewall_apply",
+        "run"
+      ],
+      "doc": null,
       "comment_style": "slash",
       "has_shebang": false
     },
@@ -39819,6 +39872,23 @@
         "usr/bin/mios-camera-v4l2",
         "tests/fixtures/mios-rdp/camera.py",
         "tests/fixtures/mios-rdp/obs.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/remote-desktop.md",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/mios-vnc-firewall.service",
+        "usr/lib/pam.d/wayvnc",
+        "usr/libexec/mios/mios-rdp",
+        "tests/test-remote-desktop.py"
       ],
       "functions": [],
       "doc": null,

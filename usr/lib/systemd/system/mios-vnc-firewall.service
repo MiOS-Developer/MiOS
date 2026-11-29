@@ -1,0 +1,14 @@
+[Unit]
+Description=MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc])
+Documentation=file:///usr/share/doc/mios/remote-desktop.md
+After=firewalld.service
+Wants=firewalld.service
+ConditionPathExists=/usr/bin/firewall-cmd
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mios-gen remote-desktop firewall
+
+[Install]
+WantedBy=multi-user.target
