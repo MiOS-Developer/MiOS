@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -213,19 +216,39 @@ class FlatpakAppsLaunchSuite(unittest.TestCase):
         self.assertTrue(receipt_file.exists(), "App failed to survive parent shell termination / restart")
         self.assertIn("SURVIVED_SHELL_RESTART", receipt_file.read_text())
 
-    def test_positive_control_mios_env_stripping(self) -> None:
-        """Positive Control: Verifies that mios-desktop-launch strips MIOS_* variables
+    def _scoped_generated_exports(self, env: dict) -> dict[str, str]:
+        """The generated MIOS_* exports the application boundary scopes out, with their values.
 
-        while preserving non-MIOS variables to prevent bubblewrap argument overflow."""
+        `mios-resolver --emit=login-shell` writes them as `KEY=value; export -n KEY`:
+        unchanged SSOT configuration that applications do not inherit. Runtime-catalog
+        names, [env] declarations and caller overrides stay exported (068422d83).
+        """
+        resolver = shutil.which("mios-resolver", path=env.get("PATH"))
+        self.assertIsNotNone(resolver, "mios-resolver must be on the launcher's PATH")
+        result = subprocess.run([resolver, "--root", env.get("MIOS_TOML_ROOT") or "/", "--emit=login-shell"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scoped = {}
+        for line in result.stdout.splitlines():
+            match = re.fullmatch(r"(MIOS_[A-Z0-9_]+)=(.*); export -n \1", line)
+            if match:
+                value = shlex.split(match.group(2))
+                if len(value) == 1:
+                    scoped[match.group(1)] = value[0]
+        return scoped
+
+    def test_positive_control_mios_env_stripping(self) -> None:
+        """Positive Control: Verifies that mios-desktop-launch strips generated MIOS_* configuration
+
+        while preserving custom and overridden MIOS_* values and non-MIOS variables, so a large
+        inherited SSOT environment cannot overflow the bubblewrap argument list."""
         probe_script = self.test_path / "env_probe.py"
-        probe_env_out = self.test_path / "env_out.txt"
+        probe_env_out = self.test_path / "env_out.json"
         probe_script.write_text(
-            "import os, sys\n"
-            "leaked = [k for k in os.environ if k.startswith('MIOS_')]\n"
-            "preserved = os.environ.get('KEEP_ME_NON_MIOS')\n"
+            "import json, os, sys\n"
+            "seen = {k: v for k, v in os.environ.items() if k.startswith('MIOS_') or k == 'KEEP_ME_NON_MIOS'}\n"
             f"with open({str(probe_env_out)!r}, 'w') as f:\n"
-            "    f.write(f'LEAKED:{len(leaked)}\\n')\n"
-            "    f.write(f'PRESERVED:{preserved}\\n')\n"
+            "    json.dump(seen, f)\n"
             "sys.exit(0)\n"
         )
         probe_script.chmod(0o755)
@@ -238,11 +261,17 @@ class FlatpakAppsLaunchSuite(unittest.TestCase):
             f"Exec={sys.executable} {probe_script}\n"
         )
 
-        # Inject fake MIOS_* variables into environment
+        # Inject 100 generated MIOS_* exports with their SSOT values, one generated name
+        # with a caller override, and a custom MIOS_* runtime value.
         fake_env = self.dispatch_env()
-        for i in range(100):
-            fake_env[f"MIOS_TEST_INJECT_{i}"] = f"val_{i}"
         fake_env["KEEP_ME_NON_MIOS"] = "intact_value"
+        generated = sorted(self._scoped_generated_exports(fake_env).items())
+        self.assertGreater(len(generated), 100, "the SSOT must generate more than 100 scoped exports")
+        injected = dict(generated[:100])
+        override_name, override_value = generated[100][0], generated[100][1] + "-caller-override"
+        fake_env.update(injected)
+        fake_env[override_name] = override_value
+        fake_env["MIOS_TEST_CUSTOM_APP_VALUE"] = "custom value"
 
         res = subprocess.run([str(_LAUNCHER), "launch", str(desktop_file)], env=fake_env, capture_output=True, text=True, timeout=10)
         self.assertEqual(res.returncode, 0, f"Launcher failed: {res.stderr}")
@@ -252,9 +281,20 @@ class FlatpakAppsLaunchSuite(unittest.TestCase):
             time.sleep(0.05)
 
         self.assertTrue(probe_env_out.exists(), "Environment probe did not write output")
-        content = probe_env_out.read_text()
-        self.assertIn("LEAKED:0", content, f"Leaked MIOS_* variables detected: {content}")
-        self.assertIn("PRESERVED:intact_value", content, "Non-MIOS variable was erroneously dropped")
+        deadline = time.time() + 5.0
+        while True:
+            try:
+                seen = json.loads(probe_env_out.read_text())
+                break
+            except ValueError:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.05)
+        leaked = sorted(set(injected) & set(seen))
+        self.assertEqual(leaked, [], f"Generated MIOS_* configuration reached the application: {leaked[:10]}")
+        self.assertEqual(seen.get(override_name), override_value, "A caller override of a generated name was dropped")
+        self.assertEqual(seen.get("MIOS_TEST_CUSTOM_APP_VALUE"), "custom value", "A custom MIOS_* value was dropped")
+        self.assertEqual(seen.get("KEEP_ME_NON_MIOS"), "intact_value", "Non-MIOS variable was erroneously dropped")
 
     def test_positive_control_exit_code_propagation(self) -> None:
         """Positive Control: Verifies that mios-desktop-launch propagates non-zero exit codes
