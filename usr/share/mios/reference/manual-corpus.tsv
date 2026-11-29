@@ -22454,8 +22454,8 @@ tools/native/mios-task/src/record.rs	897	897	1	18	30789de28f3e	STAY	local-scoped
 tools/native/mios-task/src/record.rs	907	907	1	16	149b86a3175f	STAY	local-scoped		0				0
 tools/native/mios-task/src/record.rs	915	917	3	57	ae0c2b5a8318	STAY	midsize-why		0				0
 tools/native/mios-task/src/record.rs	953	953	1	7	8d5424d64a76	STAY	local-scoped		0				0
-tools/native/mios-task/src/record.rs	979	979	1	13	6a58f28d048b	STAY	local-scoped		0				0
-tools/native/mios-task/src/record.rs	1065	1065	1	18	c26e740594f7	STAY	local-scoped		0				0
+tools/native/mios-task/src/record.rs	979	984	6	73	2223f346e935	MIGRATE	narrative-rationale		0				0
+tools/native/mios-task/src/record.rs	1079	1079	1	18	c26e740594f7	STAY	local-scoped		0				0
 tools/native/mios-task/tests/cli.rs	1	3	3	48	4c7c44bcac0e	STAY	ai-header		0				0
 tools/native/mios-task/tests/cli.rs	20	20	1	10	eac2e811f4db	STAY	local-scoped		0				0
 tools/native/mios-task/tests/cli.rs	49	49	1	12	1a35684d453e	STAY	local-scoped		0				0
