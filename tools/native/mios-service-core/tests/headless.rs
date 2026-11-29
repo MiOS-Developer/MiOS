@@ -67,7 +67,6 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
         "XboxPcApp",
         "OneDrive",
         "ms-teams",
-        "steam",
         "EpicGamesLauncher",
         "EADesktop",
         "Battle.net",
@@ -78,6 +77,16 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
     assert!(
         !plan.closes("msedge"),
         "the operator's browser windows are never closed"
+    );
+    for name in ["steam", "steam.exe", "steamwebhelper", "sunshine", "sunshinesvc"] {
+        assert!(
+            plan.process_protected(name) && !plan.closes(name),
+            "{name}: remote play keeps every Blade reachable over the mesh"
+        );
+    }
+    assert!(
+        plan.protected_services.iter().any(|n| n == "SunshineService"),
+        "the Sunshine service is never stopped"
     );
     for name in ["XblAuthManager", "GamingServices", "GamingServicesNet"] {
         assert!(
@@ -731,6 +740,17 @@ fn the_parts_refuse_the_wrong_context() {
 
 /// The prototype's live state files on MiOS-Xbox (Windows PowerShell 5.1 ConvertTo-Json, BOM).
 const LIVE_ADMIN: &str = "\u{feff}{\r\n    \"mode\":  \"headless\",\r\n    \"at\":  \"2026-11-29T03:52:19.9189574Z\",\r\n    \"services\":  [\r\n                     {\r\n                         \"name\":  \"GamingServices\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"XblAuthManager\",\r\n                         \"start_mode\":  \"Manual\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"WSearch\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"SysMain\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"DiagTrack\",\r\n                         \"start_mode\":  \"Disabled\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"MiOS-Wallpaper-Service\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     }\r\n                 ],\r\n    \"auto_restart_shell\":  1\r\n}";
+
+#[test]
+fn a_list_that_closes_steam_is_refused() {
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["close_apps"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::String("steam".into()));
+    let err = WindowsPlan::from_ssot(&doc).unwrap_err();
+    assert!(err.contains("steam") && err.contains("protected"), "{err}");
+}
 
 #[test]
 fn a_trustedinstaller_protected_service_is_cannot_stop_and_left_alone() {

@@ -18097,9 +18097,9 @@ close_processes = [
 # the rest are listed for the operator to reopen by hand. Edge (msedge) is not listed: closing it
 # would close the operator's browser windows, not only its background processes.
 close_apps = [
-  "XboxPcApp", "XboxPcAppCE", "Antigravity", "OneDrive", "ms-teams", "Teams", "steam",
-  "steamwebhelper", "EpicGamesLauncher", "EpicWebHelper", "EADesktop", "EABackgroundService",
-  "Battle.net", "upc", "GalaxyClient",
+  "XboxPcApp", "XboxPcAppCE", "Antigravity", "OneDrive", "ms-teams", "Teams",
+  "EpicGamesLauncher", "EpicWebHelper", "EADesktop", "EABackgroundService", "Battle.net", "upc",
+  "GalaxyClient",
 ]
 # Elevated part: stopped (a service whose dependents still run is retried after them), and set
 # Manual when Automatic; `off` puts back each recorded start mode and running state. A
@@ -18113,17 +18113,20 @@ services = [
 ]
 # Never touched, whatever another list says: agents and their consoles, WSL and the MiOS-DEV VM
 # (the AI lanes), the mesh, SSH, the logon and compositor, and the MiOS host terminal. The Xbox
-# sign-in and Gaming Services stay up in headless mode too (operator choice, 2026-11-29).
+# sign-in and Gaming Services stay up in headless mode too (operator choice, 2026-11-29), and so
+# do the remote-play hosts: Steam (Remote Play / Steam Link / VR needs the client running) and
+# Sunshine, so every Blade stays reachable over the mesh.
 protected_processes = [
   "claude", "vmmemWSL", "vmmem", "vmwp", "vmcompute", "wsl", "wslhost", "wslrelay", "wslservice",
   "tailscaled", "tailscale-ipn", "sshd", "LogonUI", "dwm", "winlogon", "csrss", "lsass", "wininit",
   "services", "smss", "svchost", "fontdrvhost", "pwsh", "powershell", "WindowsTerminal",
-  "OpenConsole", "conhost", "mios-launch", "mios-tmux", "tmux",
+  "OpenConsole", "conhost", "mios-launch", "mios-tmux", "tmux", "steam", "steamwebhelper",
+  "sunshine", "sunshinesvc",
 ]
 protected_services = [
   "WSLService", "LxssManager", "vmcompute", "hns", "Tailscale", "sshd", "TermService", "Schedule",
   "Winmgmt", "RpcSs", "EventLog", "miosd", "MiOS-FhsSync", "MiOS-iGPU-Server", "XblAuthManager",
-  "GamingServices", "GamingServicesNet",
+  "GamingServices", "GamingServicesNet", "SunshineService",
 ]
 # What `off` reopens: closed process -> the SSOT key of its launch target, opened through
 # relaunch_command. The Xbox app's processes reopen the Xbox gaming home ("" = none).
