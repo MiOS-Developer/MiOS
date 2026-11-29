@@ -16,15 +16,27 @@ import json
 import os
 import sys
 
-_PIPE = os.environ.get("MIOS_AGENT_PIPE_DIR", "/usr/lib/mios/agent-pipe")
+def _root_arg(argv) -> str:
+    """`--root DIR` re-anchors every default path under a checkout (mios-gen sync)."""
+    for i, arg in enumerate(argv):
+        if arg == "--root" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith("--root="):
+            return arg.split("=", 1)[1]
+    return "/"
+
+
+_ROOT = _root_arg(sys.argv[1:])
+_PIPE = os.environ.get("MIOS_AGENT_PIPE_DIR",
+                       os.path.join(_ROOT, "usr/lib/mios/agent-pipe"))
 if _PIPE not in sys.path:
     sys.path.insert(0, _PIPE)
 
 import mios_manifest as man  # noqa: E402  -- the pure projection core
 
-TOML = os.environ.get("MIOS_TOML", "/usr/share/mios/mios.toml")
+TOML = os.environ.get("MIOS_TOML", os.path.join(_ROOT, "usr/share/mios/mios.toml"))
 OUT = os.environ.get("MIOS_VERB_MANIFEST",
-                     "/usr/share/mios/ai/v1/tools.generated.json")
+                     os.path.join(_ROOT, "usr/share/mios/ai/v1/tools.generated.json"))
 
 
 def _generate() -> dict:

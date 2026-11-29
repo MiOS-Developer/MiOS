@@ -2068,6 +2068,35 @@ def check_verb_stub_backends() -> int:
                     if res and rel not in REGISTERED_STUBS:
                         violations.append(f"{rel}: {res}")
 
+    # A native backend is not a tracked file: [build.native.categories.*] installs
+    # it at bake into its install_dir (and compat_dirs). It counts as present only
+    # when the catalog places it at exactly that path AND a workspace crate builds it.
+    native = data.get("build", {}).get("native", {})
+    built = set()
+    for ws in native.get("workspaces", []):
+        try:
+            with open(os.path.join(root, ws, "Cargo.toml"), "rb") as f:
+                members = tomllib.load(f).get("workspace", {}).get("members", [])
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for member in members:
+            try:
+                with open(os.path.join(root, ws, member, "Cargo.toml"), "rb") as f:
+                    crate = tomllib.load(f)
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+            if "name" in crate.get("package", {}):
+                built.add(crate["package"]["name"])
+            built.update(b["name"] for b in crate.get("bin", []) if "name" in b)
+    native_installed = set()
+    for cat in (native.get("categories") or {}).values():
+        if not isinstance(cat, dict):
+            continue
+        dirs = [cat.get("install_dir", "")] + list(cat.get("compat_dirs", []))
+        for binary in cat.get("binaries", []):
+            if binary in built:
+                native_installed.update(f"{d.rstrip('/')}/{binary}" for d in dirs if d)
+
     def walk_verbs(prefix, d):
         for k, v in d.items():
             if k == "_defaults":
@@ -2081,8 +2110,10 @@ def check_verb_stub_backends() -> int:
                     if first.startswith("/usr/libexec/mios/") or first.startswith("/installation/"):
                         rel_path = first.lstrip("/")
                         full = os.path.join(root, rel_path)
-                        if not os.path.exists(full):
-                            violations.append(f"Verb {full_name} backend script missing: {rel_path}")
+                        if not os.path.exists(full) and first not in native_installed:
+                            violations.append(
+                                f"Verb {full_name} backend script missing: {rel_path} "
+                                "(neither tracked nor a buildable [build.native] catalog binary installed there)")
                 elif any(isinstance(val, dict) for val in v.values()):
                     walk_verbs(full_name, v)
 
