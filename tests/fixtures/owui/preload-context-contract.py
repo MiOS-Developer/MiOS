@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Offline contract tests for pinned OWUI preload patch and actual gateway message repair.
+# AI-hint: Offline contract tests for the OWUI preload patch (latest upstream) and actual gateway message repair.
 # AI-related: usr/share/mios/open-webui/patches/preload-context.patch, mios_pipe/routing/vision_context.py
 # AI-doc: usr/share/doc/mios/owui-preload-context.md
 import argparse

@@ -64,16 +64,20 @@ calls; and failed results. All 12 pass on the candidate. The original middleware
 fails four assertions and three missing-context checks. Peak child RSS was
 40,828 KiB under a 256 MiB address-space limit, with a 15-second deadline per run.
 
-`tests/test-owui-preload-context.py` (unit tier) runs this proof. It reads the
-original middleware and misc modules out of the image `[owui.preload_context]`
-pins, through a `podman run` that never pulls and has no network, requires both
-to match the recorded hashes, applies the patch exactly (`git apply`, no fuzz)
-and requires the recorded candidate hash. The contract,
-`tests/fixtures/owui/preload-context-contract.py`, must then pass on the
-candidate and fail on the original (the required negative control), against
-this tree's `routing/vision_context.py`. Mismatched upstream source is rejected
-instead of patched approximately. Where no podman is usable or local storage
-does not hold the pinned image, the suite skips as not runnable on that host.
+`tests/test-owui-preload-context.py` (unit tier) runs this proof. MiOS tracks
+the latest upstream release, so no release is frozen: `[owui.preload_context]`
+names the image the SSOT runs (`image_key` = `[image.sidecars].open_webui`, the
+floating `:main`). The suite reads the original middleware and misc modules out
+of the newest local copy of that image, through a `podman run` with no pull and
+no network, records the image ID and both module hashes it read, applies the
+patch exactly (`git apply`, no fuzz) and requires that it changed the module.
+The contract, `tests/fixtures/owui/preload-context-contract.py`, must then pass
+on the candidate and fail on the original (the required negative control),
+against this tree's `routing/vision_context.py`. Upstream source the patch no
+longer applies to is rejected instead of patched approximately; the patch is
+then re-cut against the new release. `MIOS_TEST_PULL_LATEST=1` pulls the image
+first; without it, where no podman is usable or local storage lacks the image
+(an offline CI), the suite skips as not runnable on that host.
 
 The contract also runs by hand against explicit copies:
 
@@ -93,10 +97,11 @@ or browser acceptance has been performed for the patch.
 The current MiOS native SSOT selects the upstream Open WebUI image through
 `images.open_webui` and `[containers.mios-open-webui.Container]`; existing OWUI
 helpers configure supported APIs. No middleware patch hook or custom OWUI image
-build was found. A reviewed future image can apply this version-pinned patch.
+build was found. The patch follows the latest image and is re-cut when upstream
+moves (last against `:main` image 65a622149557, Open WebUI 0.13.5).
 For a reversible host trial, the existing native `Volume` projection can add
-one read-only mount of the patched module into its exact container path, while
-preserving every existing mount and the immutable image digest. That would need
+one read-only mount of the module patched from that same image into its exact
+container path, while preserving every existing mount. That would need
 a separately reviewed source/hash backup, native projection and Open WebUI-only
 restart; no such deployment is included here. Do not overlay the entire app,
 replace existing Volume entries, or silently patch a newer image.

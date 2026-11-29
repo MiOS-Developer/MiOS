@@ -1,6 +1,6 @@
 --- a/open_webui/utils/middleware.py
 +++ b/open_webui/utils/middleware.py
-@@ -3016,8 +3016,13 @@
+@@ -3084,8 +3084,13 @@
              )
          )
      if initial_output:
@@ -15,12 +15,10 @@
          )
      metadata['initial_output'] = initial_output
  
-@@ -3033,6 +3038,57 @@
-     sent = ''.join(f'{result}\n' for result in get_tool_results(messages, 'recall_memories'))
-     result = await recall_memories(request, messages, user, model, sent=sent)
+@@ -3103,6 +3108,57 @@
      return hidden_tool_result('recall_memories', result) if result else []
-+
-+
+ 
+ 
 +def split_preloaded_context(output: list[dict]) -> tuple[str | None, list[dict]]:
 +    """Present automatic recall/manifests as data, not an answer to this turn.
 +
@@ -70,6 +68,8 @@
 +        )
 +    ]
 +    return context, reply_output
- 
- 
++
++
  def hidden_tool_result(name: str, result: str) -> list[dict]:
+     """Use ordinary saved tool output for internal context without displaying it in chat."""
+     call_id = output_id('fc')
