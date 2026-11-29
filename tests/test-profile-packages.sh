@@ -186,7 +186,7 @@ hyprland_bake_checks() (
     cp "$TMP/fixture/lib/common.sh" "$fixture/lib/"
     # Run the real bake through compositor and plugin creation, with package
     # operations and the native builder stubbed inside this private fixture.
-    python3 - "$ROOT/automation/65-bake-hyprland.sh" "$fixture/phase.sh" "$fixture/bin/mios-gen" <<'PYTEST'
+    python3 - "$ROOT/automation/65-bake-hyprland.sh" "$fixture/phase.sh" "$fixture/bin/mios-gen" "$fixture/bin/mios-bake-plan" <<'PYTEST'
 from pathlib import Path
 import sys
 # Stop before the greeter rebuild: it needs the real SSOT tools and its own build, outside this
@@ -199,6 +199,7 @@ theme_start=source.index('# Render each imperative generator')
 plugin_start=source.index('/usr/libexec/mios/mios-gen build-hyprglass')
 source=source[:theme_start]+source[plugin_start:]
 source=source.replace('/usr/libexec/mios/mios-gen',sys.argv[3])
+source=source.replace('/usr/libexec/mios/mios-bake-plan',sys.argv[4])
 Path(sys.argv[2]).write_text(source)
 PYTEST
     cat > "$fixture/bin/mios-gen" <<'GEN'
@@ -206,6 +207,23 @@ PYTEST
 set -euo pipefail
 verb="$1"; shift
 if [[ "$verb" == build-hyprland && " $* " == *" --package-spec "* ]]; then echo hyprland-0.56.2; exit; fi
+if [[ "$verb" == rpm-artifacts ]]; then
+    # Scoped RPM signing and retention: every named RPM must exist when it is signed or retained.
+    action=""; files=()
+    while (( $# )); do
+        case "$1" in
+            --root|--source-root|--producer) shift 2;;
+            --rpm|--source-rpm) shift;;
+            sign|retain|seal) action="$1"; shift;;
+            *) files+=("$1"); shift;;
+        esac
+    done
+    for file in "${files[@]}"; do [[ -f "$file" ]] || exit 44; done
+    printf '%s' "$action" >> "$MIOS_TEST_RPM_LOG"
+    for file in "${files[@]}"; do printf ' %s' "${file##*/}" >> "$MIOS_TEST_RPM_LOG"; done
+    printf '\n' >> "$MIOS_TEST_RPM_LOG"
+    exit 0
+fi
 source_path=""; out=""
 while (( $# )); do
     case "$1" in
@@ -225,6 +243,20 @@ else
 fi
 GEN
     chmod +x "$fixture/bin/mios-gen"
+    # The bake cache ([build.bake_cache.units.hyprland]) keys the build, misses, and
+    # records what it stores: the unsigned build output, before signing.
+    cat > "$fixture/bin/mios-bake-plan" <<'CACHE'
+#!/bin/bash
+set -euo pipefail
+[[ "$1" == cache ]] || exit 64
+case "$2" in
+    key) echo fixture-hyprland-key ;;
+    restore) exit 1 ;;
+    save) (cd "$5" && find . -type f | LC_ALL=C sort | tr '\n' ' '; echo) >> "$MIOS_TEST_CACHE_LOG" ;;
+    *) exit 64 ;;
+esac
+CACHE
+    chmod +x "$fixture/bin/mios-bake-plan"
     cat > "$fixture/bin/rpm" <<'RPM'
 #!/bin/sh
 printf '%s\n' hyprland
@@ -234,7 +266,7 @@ RPM
     chmod +x "$fixture/bin/systemctl"
     : > "$TMP/dnf.log"
     export PATH="$fixture/bin:$TMP/bin:$PATH" MIOS_TOML="$ROOT/usr/share/mios/mios.toml"
-    export MIOS_TEST_SDK_LOG="$fixture/sdk.log"
+    export MIOS_TEST_SDK_LOG="$fixture/sdk.log" MIOS_TEST_RPM_LOG="$fixture/rpm.log" MIOS_TEST_CACHE_LOG="$fixture/cache.log"
     if ! bash "$fixture/phase.sh" > "$fixture/positive.log" 2>&1; then
         cat "$fixture/positive.log" >&2
         fail "compositor/plugin source-lifetime fixture failed"
@@ -243,6 +275,11 @@ RPM
     if [[ "$(wc -l < "$fixture/sdk.log")" == 4 && "$(awk '{print $2}' "$fixture/sdk.log" | sort -u | wc -l)" == 1 ]]; then
         pass "all four plugin builds reuse the original compositor SDK source"
     else fail "plugins lost their matching SDK source"; return 1; fi
+    if grep -qx 'sign hyprland-0.56.2-2.mios2.fc44.x86_64.rpm' "$fixture/rpm.log" \
+        && grep -qx 'retain hyprland-0.56.2-2.mios2.fc44.x86_64.rpm hyprland-0.56.2-2.fc44.src.rpm' "$fixture/rpm.log" \
+        && grep -qx './hyprland-0.56.2-2.mios2.fc44.x86_64.rpm ./source/hyprland-0.56.2-2.fc44.src.rpm ' "$fixture/cache.log"; then
+        pass "the rebuilt compositor is cached unsigned, then signed and retained with its SDK source"
+    else cat "$fixture/rpm.log" "$fixture/cache.log" >&2; fail "compositor signing, retention or cache storage was lost"; return 1; fi
     : > "$fixture/sdk.log"
     if MIOS_TEST_MISSING_SDK=1 bash "$fixture/phase.sh" > "$fixture/negative.log" 2>&1; then
         fail "missing compositor SDK source was accepted"; return 1
