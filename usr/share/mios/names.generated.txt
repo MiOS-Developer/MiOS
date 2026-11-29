@@ -8359,6 +8359,9 @@ tailscale.advertise_exit_node  MIOS_TAILSCALE_ADVERTISE_EXIT_NODE
 tailscale.shields_up  MIOS_TAILSCALE_SHIELDS_UP
 tailscale.auth_key_file  MIOS_TAILSCALE_AUTH_KEY_FILE
 tailscale.socks5_server  MIOS_TAILSCALE_SOCKS5_SERVER
+tailscale.status.timeout_ms  MIOS_TAILSCALE_STATUS_TIMEOUT_MS
+tailscale.status.wsl_source  MIOS_TAILSCALE_STATUS_WSL_SOURCE
+tailscale.status.windows_cli  MIOS_TAILSCALE_STATUS_WINDOWS_CLI
 tailscale.auth_key_mint.enabled  MIOS_TAILSCALE_AUTH_KEY_MINT_ENABLED
 tailscale.auth_key_mint.api  MIOS_TAILSCALE_AUTH_KEY_MINT_API
 tailscale.auth_key_mint.tailnet  MIOS_TAILSCALE_AUTH_KEY_MINT_TAILNET

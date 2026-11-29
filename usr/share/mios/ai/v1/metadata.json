@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4529,
-  "total_metadata_entries": 3634,
-  "total_hints": 3628,
-  "total_functions_indexed": 2600,
-  "total_related_links": 7592,
+  "total_files_scanned": 4530,
+  "total_metadata_entries": 3635,
+  "total_hints": 3629,
+  "total_functions_indexed": 2613,
+  "total_related_links": 7598,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -16118,6 +16118,7 @@
       "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
       "related": [
         "usr/share/mios/mios.toml",
+        "tools/native/mios-service-core/src/tailnet.rs",
         "tools/native/mios-gen/src/remote_desktop.rs",
         "tools/native/mios-gen/src/guacamole.rs",
         "tools/native/mios-gen/src/stream_hosts.rs",
@@ -16144,6 +16145,35 @@
         "connection_id",
         "client_identifier",
         "client_path"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/tailnet.rs",
+      "hint": "This host's view of the tailnet (`tailscale status --json`), shared by the session selector (miosd sessions and its web terminal logon), mios-gen render-guacamole and the availability report: this node's own tailscaled, or -- on a WSL guest such as MiOS-DEV, which runs none -- its Windows host's tailscale.exe through WSL interop, run as [os_control].windows_interop_user and bounded by [tailscale.status].timeout_ms. That status's Self is then the Windows host: the mesh host whose port forward ([firewall.windows].expose) reaches the guest. A call that gives no view says which piece is missing (interop, the Windows tailscale, the interop account).",
+      "related": [
+        "usr/share/mios/mios.toml [tailscale.status] [os_control]",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/mios/mios_oscontrol_client.py"
+      ],
+      "functions": [
+        "Settings::from_doc",
+        "invocation",
+        "run_bounded",
+        "View::discover",
+        "View::discover_until",
+        "View::from_run",
+        "View::from_status",
+        "View::peers",
+        "View::own",
+        "View::windows_host",
+        "View::reach",
+        "ipv4",
+        "guest_alias"
       ],
       "doc": null,
       "comment_style": "slash",

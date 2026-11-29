@@ -12547,6 +12547,20 @@ shields_up = false
 auth_key_file = ""
 socks5_server = ""
 
+# This host's tailnet view (`tailscale status --json`) for the session selector, its web
+# terminal logon, render-guacamole and the availability report (mios-service-core tailnet.rs).
+# A WSL guest (MiOS-DEV) runs no tailscaled: wsl_source = "windows-host" asks its Windows
+# host's tailscale (windows_cli, run through WSL interop as [os_control].windows_interop_user;
+# root drops to that account, any other caller uses sudo -n). Its peers are the Windows host's
+# peers, and the Windows host itself (that status's Self) is the mesh host whose port forward
+# ([firewall.windows].expose) reaches the guest: its rows dial that host's tailnet address on
+# the forwarded ports. wsl_source = "guest" is a guest that runs its own tailscaled (the
+# `tailscale` CLI, a tailnet node of its own, as a Blade). timeout_ms bounds one status call.
+[tailscale.status]
+timeout_ms  = 2000
+wsl_source  = "windows-host"     # "windows-host" | "guest"
+windows_cli = "/mnt/c/Program Files/Tailscale/tailscale.exe"
+
 # A logged-out node with no pre-auth key (no auth_key_file, no key in the
 # environment) mints one for that single enrollment from <api>/tailnet/<tailnet>/keys
 # when enabled. The request carries no credential unless token_file names a 0600
