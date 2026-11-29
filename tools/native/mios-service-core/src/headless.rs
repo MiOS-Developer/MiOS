@@ -268,6 +268,19 @@ pub struct WindowsPlan {
     pub shell: ShellPolicy,
     pub service_timeout_ms: u64,
     pub elevate: Elevate,
+    /// Sign-in auto-starts `on` turns off (StartupApproved), in HKCU and HKLM.
+    #[serde(default)]
+    pub startup: StartupPolicy,
+    /// Per-user DWORDs `on` sets (Game Mode, Game Bar).
+    #[serde(default)]
+    pub user_values: Vec<UserValue>,
+    /// Scheduled tasks `on` disables: a full task path or a prefix of one.
+    #[serde(default)]
+    pub task_prefixes: Vec<String>,
+    #[serde(default)]
+    pub power: PowerPolicy,
+    #[serde(default)]
+    pub features: FeaturePolicy,
 }
 
 /// One Windows command line from an argv (CommandLineToArgvW rules). The program is always
@@ -330,6 +343,38 @@ impl WindowsPlan {
         refuse_overlap(&close_processes, &protected_processes, "close_processes")?;
         refuse_overlap(&close_apps, &protected_processes, "close_apps")?;
         refuse_overlap(&services, &protected_services, "services")?;
+        let startup = StartupPolicy {
+            approved_key: text(t, path, "startup_approved_key")?,
+            run_keys: string_table(t, path, "startup_run_keys")?,
+            disable: names(t, path, "startup_disable", true)?,
+        };
+        refuse_patterns(&startup.disable, &protected_processes, "startup_disable")?;
+        let mut user_values = Vec::new();
+        for (i, v) in tables(t, path, "user_values")?.iter().enumerate() {
+            let at = format!("{path}.user_values[{i}]");
+            user_values.push(UserValue {
+                key: text(v, &at, "key")?,
+                name: text(v, &at, "name")?,
+                value: dword(v, &at, "value")?,
+            });
+        }
+        let task_prefixes = task_paths(t, path, "task_prefixes")?;
+        let mut power = PowerPolicy {
+            prefer_schemes: guids(t, path, "power_prefer_schemes")?,
+            ac: Vec::new(),
+        };
+        for (i, v) in tables(t, path, "power_ac")?.iter().enumerate() {
+            let at = format!("{path}.power_ac[{i}]");
+            power.ac.push(PowerSetting {
+                subgroup: guid_key(v, &at, "subgroup")?,
+                setting: guid_key(v, &at, "setting")?,
+                ac: dword(v, &at, "value")?,
+            });
+        }
+        let features = FeaturePolicy {
+            apply: bool_key(t, path, "features_apply")?,
+            disable: names(t, path, "features_disable", true)?,
+        };
         let shell = ShellPolicy {
             process: text(t, path, "shell_process")?,
             command: argv(t, path, "shell_command")?,
@@ -406,11 +451,34 @@ impl WindowsPlan {
             shell,
             service_timeout_ms: number(t, path, "service_timeout_ms", 300_000)?,
             elevate,
+            startup,
+            user_values,
+            task_prefixes,
+            power,
+            features,
         })
     }
 
     pub fn closes(&self, name: &str) -> bool {
         listed(&self.close_processes, name) || listed(&self.close_apps, name)
+    }
+
+    /// A Run entry `on` disables at sign-in: listed, and never one named for a protected process
+    /// (Steam: Remote Play needs it at sign-in).
+    pub fn disables_startup(&self, name: &str) -> bool {
+        !self.process_protected(name)
+            && self
+                .startup
+                .disable
+                .iter()
+                .any(|p| pattern_matches(p, name))
+    }
+
+    /// A scheduled task `on` disables: its full path starts with a listed path.
+    pub fn task_listed(&self, path: &str) -> bool {
+        self.task_prefixes
+            .iter()
+            .any(|p| starts_with_ignore_case(path, p))
     }
 
     pub fn process_protected(&self, name: &str) -> bool {
@@ -494,6 +562,54 @@ pub trait WindowsHost {
     fn session_shell(&self, plan: &WindowsPlan) -> Result<Option<String>, String>;
     /// None deletes the value: the machine shell (explorer) applies again at the next sign-in.
     fn set_session_shell(&mut self, plan: &WindowsPlan, value: Option<&str>) -> Result<(), String>;
+    /// The values of every `policy.run_keys` key in HKLM (`machine`) or HKCU, each with its
+    /// StartupApproved bytes (None = no value, so enabled).
+    fn startup_entries(
+        &self,
+        machine: bool,
+        policy: &StartupPolicy,
+    ) -> Result<Vec<StartupEntry>, String>;
+    fn startup_approved(
+        &self,
+        machine: bool,
+        policy: &StartupPolicy,
+        kind: &str,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>, String>;
+    /// None deletes the StartupApproved value (Windows treats the entry as enabled).
+    fn set_startup_approved(
+        &mut self,
+        machine: bool,
+        policy: &StartupPolicy,
+        kind: &str,
+        name: &str,
+        value: Option<&[u8]>,
+    ) -> Result<(), String>;
+    /// A DWORD under HKCU; None = absent.
+    fn user_dword(&self, key: &str, name: &str) -> Result<Option<u32>, String>;
+    /// None deletes the value.
+    fn set_user_dword(&mut self, key: &str, name: &str, value: Option<u32>) -> Result<(), String>;
+    /// Every scheduled task by full path.
+    fn tasks(&self) -> Result<Vec<WinTask>, String>;
+    fn set_task_enabled(&mut self, path: &str, enabled: bool) -> Result<(), String>;
+    /// The active power scheme (lower-case GUID).
+    fn power_active(&self) -> Result<String, String>;
+    fn power_scheme_exists(&self, scheme: &str) -> bool;
+    fn power_ac(&self, scheme: &str, subgroup: &str, setting: &str) -> Result<u32, String>;
+    fn set_power_ac(
+        &mut self,
+        scheme: &str,
+        subgroup: &str,
+        setting: &str,
+        value: u32,
+    ) -> Result<(), String>;
+    fn set_power_active(&mut self, scheme: &str) -> Result<(), String>;
+    /// An optional feature's state ("Enabled", "Disabled", "Disable Pending", ...); None = not
+    /// on this build.
+    fn feature_state(&self, name: &str) -> Result<Option<String>, String>;
+    /// Enable or disable a feature without ever restarting; Ok(true) = Windows finishes the
+    /// change at the next reboot.
+    fn set_feature(&mut self, name: &str, enable: bool) -> Result<bool, String>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +653,12 @@ pub struct UserState {
     pub free_mb_before: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_mb_after: Option<i64>,
+    /// HKCU sign-in auto-starts `on` disabled, with their StartupApproved bytes before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup: Vec<StartupRecord>,
+    /// HKCU values `on` set, with what they were before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<ValueRecord>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +700,17 @@ pub struct AdminState {
     pub protected_skipped: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// HKLM sign-in auto-starts `on` disabled, with their StartupApproved bytes before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup: Vec<StartupRecord>,
+    /// Scheduled tasks `on` disabled (each was enabled).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<TaskRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<PowerRecord>,
+    /// Optional features `on` disabled (each was enabled).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<FeatureRecord>,
 }
 
 pub const RUNNING: &str = "Running";
@@ -585,6 +718,653 @@ pub const STOPPED: &str = "Stopped";
 const AUTO: &str = "Auto";
 const MANUAL: &str = "Manual";
 const OUTCOME_CANNOT_STOP: &str = "cannot-stop";
+const FEATURE_ENABLED: &str = "Enabled";
+
+/// The StartupApproved bytes Task Manager writes for a disabled entry (here with no timestamp).
+pub const STARTUP_DISABLED: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// `[blade.headless.windows]` startup_*: the hive-relative keys and the Run value names to disable.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupPolicy {
+    /// StartupApproved key; each kind ("Run", "Run32") is a subkey of it.
+    pub approved_key: String,
+    /// Kind -> its Run key, under the same hive.
+    pub run_keys: BTreeMap<String, String>,
+    /// Run value names; a trailing `*` matches a prefix.
+    pub disable: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserValue {
+    pub key: String,
+    pub name: String,
+    pub value: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerSetting {
+    pub subgroup: String,
+    pub setting: String,
+    pub ac: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerPolicy {
+    /// The first of these present becomes active; else the active scheme is kept.
+    pub prefer_schemes: Vec<String>,
+    pub ac: Vec<PowerSetting>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeaturePolicy {
+    /// Opt-in: a feature change can need a reboot to finish, and the toggle never reboots.
+    pub apply: bool,
+    /// In disable order (children first); `off` re-enables in reverse.
+    pub disable: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupEntry {
+    pub kind: String,
+    pub name: String,
+    pub approved: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WinTask {
+    pub path: String,
+    /// None = a state this host cannot read (the task is left alone).
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupRecord {
+    pub kind: String,
+    pub name: String,
+    /// The StartupApproved bytes before `on`, as hex; None = there was no value.
+    #[serde(default)]
+    pub approved: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueRecord {
+    pub key: String,
+    pub name: String,
+    /// None = the value was absent.
+    #[serde(default)]
+    pub before: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRecord {
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerValueRecord {
+    pub subgroup: String,
+    pub setting: String,
+    pub before: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerRecord {
+    pub active_before: String,
+    /// The scheme `on` made active and wrote the values to.
+    pub scheme: String,
+    pub values: Vec<PowerValueRecord>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureRecord {
+    pub name: String,
+    /// The state before `on` (always Enabled: only enabled features are disabled).
+    pub state: String,
+    /// Windows finishes the change at the next reboot (never started by the toggle).
+    #[serde(default)]
+    pub reboot_pending: bool,
+}
+
+/// A name pattern: a trailing `*` matches a prefix, otherwise Windows name equality.
+pub fn pattern_matches(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => starts_with_ignore_case(name, prefix),
+        None => windows_name_eq(pattern, name),
+    }
+}
+
+fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn refuse_patterns(list: &[String], protected: &[String], what: &str) -> Result<(), String> {
+    for pattern in list {
+        if let Some(p) = protected.iter().find(|p| pattern_matches(pattern, p)) {
+            return Err(format!(
+                "SSOT {TABLE}: {what} names {pattern}, which matches the protected {p}; a protected name is never touched"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn bool_key(t: &Value, path: &str, key: &str) -> Result<bool, String> {
+    t.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("SSOT {path}.{key} must be true or false"))
+}
+
+fn dword(t: &Value, path: &str, key: &str) -> Result<u32, String> {
+    t.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| format!("SSOT {path}.{key} must be an integer in 0..=4294967295"))
+}
+
+fn tables<'a>(t: &'a Value, path: &str, key: &str) -> Result<&'a Vec<Value>, String> {
+    t.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("SSOT {path}.{key} must be an array of tables"))
+}
+
+fn string_table(t: &Value, path: &str, key: &str) -> Result<BTreeMap<String, String>, String> {
+    let table = t
+        .get(key)
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("SSOT {path}.{key} must be a table"))?;
+    let mut out = BTreeMap::new();
+    for (k, v) in table {
+        let value = v
+            .as_str()
+            .filter(|s| printable(s))
+            .ok_or_else(|| format!("SSOT {path}.{key}.{k} must be text"))?;
+        out.insert(k.clone(), value.to_owned());
+    }
+    if out.is_empty() {
+        return Err(format!("SSOT {path}.{key} must not be empty"));
+    }
+    Ok(out)
+}
+
+/// A GUID in its 8-4-4-4-12 text form.
+pub fn is_guid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn guid_key(t: &Value, path: &str, key: &str) -> Result<String, String> {
+    let g = text(t, path, key)?;
+    if !is_guid(&g) {
+        return Err(format!("SSOT {path}.{key} must be a GUID"));
+    }
+    Ok(g.to_ascii_lowercase())
+}
+
+fn guids(t: &Value, path: &str, key: &str) -> Result<Vec<String>, String> {
+    let list = t
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("SSOT {path}.{key} must be an array of GUIDs"))?;
+    list.iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| is_guid(s))
+                .map(str::to_ascii_lowercase)
+                .ok_or_else(|| format!("SSOT {path}.{key} holds a non-GUID: {v}"))
+        })
+        .collect()
+}
+
+fn task_paths(t: &Value, path: &str, key: &str) -> Result<Vec<String>, String> {
+    let list = t
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("SSOT {path}.{key} must be an array of task paths"))?;
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let p = item
+            .as_str()
+            .filter(|s| printable(s) && s.starts_with('\\') && s.len() > 1)
+            .ok_or_else(|| format!("SSOT {path}.{key} holds an invalid task path: {item}"))?;
+        if out.iter().any(|o| o.eq_ignore_ascii_case(p)) {
+            return Err(format!("SSOT {path}.{key} names {p} twice"));
+        }
+        out.push(p.to_owned());
+    }
+    Ok(out)
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err(format!("recorded bytes are not hex: {text}"));
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| {
+            text.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| format!("recorded bytes are not hex: {text}"))
+        })
+        .collect()
+}
+
+/// Whether StartupApproved bytes leave the entry enabled (no value, or an even first byte).
+pub fn startup_enabled(approved: Option<&[u8]>) -> bool {
+    approved.and_then(|b| b.first()).is_none_or(|b| b & 1 == 0)
+}
+
+fn csv_fields(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.trim_end_matches('\r').chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// `schtasks /Query /FO CSV /NH` rows ("\Path\Name","Next Run Time","Status"). Only the English
+/// status words are read; any other spelling (a localized build) is None, so the task is left alone.
+pub fn parse_schtasks_csv(text: &str) -> Vec<WinTask> {
+    text.lines()
+        .filter_map(|line| {
+            let fields = csv_fields(line);
+            let path = fields.first()?;
+            if !path.starts_with('\\') {
+                return None;
+            }
+            let enabled = match fields.get(2).map(String::as_str) {
+                Some("Ready" | "Running" | "Queued") => Some(true),
+                Some("Disabled") => Some(false),
+                _ => None,
+            };
+            Some(WinTask {
+                path: path.clone(),
+                enabled,
+            })
+        })
+        .collect()
+}
+
+/// The `State : ...` line of `dism /English /Online /Get-FeatureInfo`.
+pub fn parse_dism_state(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == "State").then(|| value.trim().to_owned())
+        })
+        .filter(|s| !s.is_empty())
+}
+
+fn scope_name(machine: bool) -> &'static str {
+    if machine {
+        "machine"
+    } else {
+        "user"
+    }
+}
+
+/// Disable the listed sign-in auto-starts that are enabled now, recording their bytes. One
+/// already recorded (a second `on`) keeps its first record.
+fn startup_on(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+    machine: bool,
+    records: &mut Vec<StartupRecord>,
+    report: &mut Vec<String>,
+) {
+    if plan.startup.disable.is_empty() {
+        return;
+    }
+    let scope = scope_name(machine);
+    let entries = match host.startup_entries(machine, &plan.startup) {
+        Ok(entries) => entries,
+        Err(e) => {
+            report.push(format!("startup ({scope}): {e}; left as it is"));
+            return;
+        }
+    };
+    for e in entries {
+        if !plan.disables_startup(&e.name)
+            || records.iter().any(|r| {
+                r.kind.eq_ignore_ascii_case(&e.kind) && r.name.eq_ignore_ascii_case(&e.name)
+            })
+            || !startup_enabled(e.approved.as_deref())
+        {
+            continue;
+        }
+        match host.set_startup_approved(
+            machine,
+            &plan.startup,
+            &e.kind,
+            &e.name,
+            Some(&STARTUP_DISABLED),
+        ) {
+            Ok(()) => {
+                report.push(format!("startup ({scope} {}): {} disabled", e.kind, e.name));
+                records.push(StartupRecord {
+                    approved: e.approved.as_deref().map(to_hex),
+                    kind: e.kind,
+                    name: e.name,
+                });
+            }
+            Err(err) => report.push(format!("startup ({scope} {}): {}: {err}", e.kind, e.name)),
+        }
+    }
+}
+
+/// Put every recorded StartupApproved value back byte for byte (or remove it when there was none).
+fn startup_off(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+    machine: bool,
+    records: &[StartupRecord],
+    report: &mut Vec<String>,
+) {
+    let scope = scope_name(machine);
+    for r in records {
+        let want = match r.approved.as_deref().map(from_hex).transpose() {
+            Ok(want) => want,
+            Err(e) => {
+                report.push(format!("startup ({scope} {}): {}: {e}", r.kind, r.name));
+                continue;
+            }
+        };
+        let line = match host.startup_approved(machine, &plan.startup, &r.kind, &r.name) {
+            Ok(cur) if cur == want => "already as recorded".to_owned(),
+            Ok(_) => match host.set_startup_approved(
+                machine,
+                &plan.startup,
+                &r.kind,
+                &r.name,
+                want.as_deref(),
+            ) {
+                Ok(()) => "restored".to_owned(),
+                Err(e) => format!("restore failed: {e}"),
+            },
+            Err(e) => format!("unreadable: {e}"),
+        };
+        report.push(format!("startup ({scope} {}): {}: {line}", r.kind, r.name));
+    }
+}
+
+/// Set the listed HKCU values, recording what each was. A value already recorded is set again
+/// without a new record, so a second `on` keeps the first.
+fn values_on(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+    records: &mut Vec<ValueRecord>,
+    report: &mut Vec<String>,
+) {
+    for v in &plan.user_values {
+        let recorded = records
+            .iter()
+            .any(|r| r.key.eq_ignore_ascii_case(&v.key) && r.name.eq_ignore_ascii_case(&v.name));
+        match host.user_dword(&v.key, &v.name) {
+            Ok(cur) if cur == Some(v.value) => {}
+            Ok(cur) => match host.set_user_dword(&v.key, &v.name, Some(v.value)) {
+                Ok(()) => {
+                    report.push(format!("{}\\{} = {}", v.key, v.name, v.value));
+                    if !recorded {
+                        records.push(ValueRecord {
+                            key: v.key.clone(),
+                            name: v.name.clone(),
+                            before: cur,
+                        });
+                    }
+                }
+                Err(e) => report.push(format!("{}\\{}: {e}", v.key, v.name)),
+            },
+            Err(e) => report.push(format!("{}\\{}: {e}; left as it is", v.key, v.name)),
+        }
+    }
+}
+
+fn values_off(host: &mut impl WindowsHost, records: &[ValueRecord], report: &mut Vec<String>) {
+    for r in records {
+        let line = match host.set_user_dword(&r.key, &r.name, r.before) {
+            Ok(()) => r
+                .before
+                .map(|v| format!("restored to {v}"))
+                .unwrap_or_else(|| "removed (was absent)".into()),
+            Err(e) => format!("restore failed: {e}"),
+        };
+        report.push(format!("{}\\{}: {line}", r.key, r.name));
+    }
+}
+
+/// Disable the listed scheduled tasks that are enabled now. A task whose state cannot be read is
+/// left alone and reported.
+fn tasks_on(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+    records: &mut Vec<TaskRecord>,
+    report: &mut Vec<String>,
+) {
+    if plan.task_prefixes.is_empty() {
+        return;
+    }
+    let tasks = match host.tasks() {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            report.push(format!("scheduled tasks: {e}; left as they are"));
+            return;
+        }
+    };
+    for t in tasks {
+        if !plan.task_listed(&t.path)
+            || records.iter().any(|r| r.path.eq_ignore_ascii_case(&t.path))
+        {
+            continue;
+        }
+        match t.enabled {
+            Some(true) => match host.set_task_enabled(&t.path, false) {
+                Ok(()) => {
+                    report.push(format!("task {}: disabled", t.path));
+                    records.push(TaskRecord { path: t.path });
+                }
+                Err(e) => report.push(format!("task {}: {e}", t.path)),
+            },
+            Some(false) => {}
+            None => report.push(format!("task {}: state unreadable; left as it is", t.path)),
+        }
+    }
+}
+
+fn tasks_off(host: &mut impl WindowsHost, records: &[TaskRecord], report: &mut Vec<String>) {
+    for r in records {
+        let line = match host.set_task_enabled(&r.path, true) {
+            Ok(()) => "enabled again".to_owned(),
+            Err(e) => format!("enable failed: {e}"),
+        };
+        report.push(format!("task {}: {line}", r.path));
+    }
+}
+
+/// Make the first preferred scheme present active (else keep the active one) and write the AC
+/// values to it. The first `on` records the active scheme and every value it changes; a second
+/// `on` re-applies to the recorded scheme and keeps that record.
+fn power_on(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+    record: &mut Option<PowerRecord>,
+    report: &mut Vec<String>,
+) {
+    if plan.power.ac.is_empty() {
+        return;
+    }
+    let rec = match record.take() {
+        Some(rec) => rec,
+        None => {
+            let active = match host.power_active() {
+                Ok(active) => active,
+                Err(e) => {
+                    report.push(format!("power: {e}; left as it is"));
+                    return;
+                }
+            };
+            let scheme = plan
+                .power
+                .prefer_schemes
+                .iter()
+                .find(|s| host.power_scheme_exists(s))
+                .cloned()
+                .unwrap_or_else(|| active.clone());
+            let mut values = Vec::new();
+            for s in &plan.power.ac {
+                match host.power_ac(&scheme, &s.subgroup, &s.setting) {
+                    Ok(before) => values.push(PowerValueRecord {
+                        subgroup: s.subgroup.clone(),
+                        setting: s.setting.clone(),
+                        before,
+                    }),
+                    Err(e) => report.push(format!(
+                        "power {}/{}: {e}; left as it is",
+                        s.subgroup, s.setting
+                    )),
+                }
+            }
+            PowerRecord {
+                active_before: active,
+                scheme,
+                values,
+            }
+        }
+    };
+    let mut set = 0;
+    for s in &plan.power.ac {
+        let recorded = rec.values.iter().any(|v| {
+            v.subgroup.eq_ignore_ascii_case(&s.subgroup)
+                && v.setting.eq_ignore_ascii_case(&s.setting)
+        });
+        if !recorded {
+            continue;
+        }
+        match host.set_power_ac(&rec.scheme, &s.subgroup, &s.setting, s.ac) {
+            Ok(()) => set += 1,
+            Err(e) => report.push(format!("power {}/{}: {e}", s.subgroup, s.setting)),
+        }
+    }
+    match host.set_power_active(&rec.scheme) {
+        Ok(()) => report.push(format!(
+            "power: scheme {} active (was {}), {set} AC value(s) set",
+            rec.scheme, rec.active_before
+        )),
+        Err(e) => report.push(format!("power: activating {}: {e}", rec.scheme)),
+    }
+    *record = Some(rec);
+}
+
+fn power_off(host: &mut impl WindowsHost, record: Option<&PowerRecord>, report: &mut Vec<String>) {
+    let Some(rec) = record else {
+        return;
+    };
+    for v in &rec.values {
+        if let Err(e) = host.set_power_ac(&rec.scheme, &v.subgroup, &v.setting, v.before) {
+            report.push(format!(
+                "power {}/{}: restore failed: {e}",
+                v.subgroup, v.setting
+            ));
+        }
+    }
+    match host.set_power_active(&rec.active_before) {
+        Ok(()) => report.push(format!(
+            "power: {} value(s) restored, scheme {} active again",
+            rec.values.len(),
+            rec.active_before
+        )),
+        Err(e) => report.push(format!("power: activating {}: {e}", rec.active_before)),
+    }
+}
+
+/// Disable the listed optional features that are enabled, only when features_apply opts in:
+/// a feature change can need a reboot to finish, and the toggle never reboots.
+fn features_on(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+    records: &mut Vec<FeatureRecord>,
+    report: &mut Vec<String>,
+) {
+    if plan.features.disable.is_empty() {
+        return;
+    }
+    if !plan.features.apply {
+        report.push(
+            "optional features: untouched (features_apply = false; a feature change can need a reboot to finish)"
+                .into(),
+        );
+        return;
+    }
+    for name in &plan.features.disable {
+        if records.iter().any(|r| windows_name_eq(&r.name, name)) {
+            continue;
+        }
+        match host.feature_state(name) {
+            Ok(None) => report.push(format!("feature {name}: not on this build")),
+            Ok(Some(state)) if state == FEATURE_ENABLED => match host.set_feature(name, false) {
+                Ok(reboot) => {
+                    report.push(format!(
+                        "feature {name}: disabled{}",
+                        if reboot {
+                            " (finishes at the next reboot; the toggle never reboots)"
+                        } else {
+                            ""
+                        }
+                    ));
+                    records.push(FeatureRecord {
+                        name: name.clone(),
+                        state: state.clone(),
+                        reboot_pending: reboot,
+                    });
+                }
+                Err(e) => report.push(format!("feature {name}: {e}")),
+            },
+            Ok(Some(state)) => report.push(format!("feature {name}: {state}; left as it is")),
+            Err(e) => report.push(format!("feature {name}: {e}; left as it is")),
+        }
+    }
+}
+
+/// Re-enable what `on` disabled, parents first (the reverse of the disable order).
+fn features_off(host: &mut impl WindowsHost, records: &[FeatureRecord], report: &mut Vec<String>) {
+    for r in records.iter().rev() {
+        if r.state != FEATURE_ENABLED {
+            continue;
+        }
+        let line = match host.feature_state(&r.name) {
+            Ok(Some(state)) if state == FEATURE_ENABLED => "already enabled".to_owned(),
+            Ok(_) => match host.set_feature(&r.name, true) {
+                Ok(true) => "enabled again (finishes at the next reboot; the toggle never reboots)"
+                    .to_owned(),
+                Ok(false) => "enabled again".to_owned(),
+                Err(e) => format!("enable failed: {e}"),
+            },
+            Err(e) => format!("unreadable: {e}"),
+        };
+        report.push(format!("feature {}: {line}", r.name));
+    }
+}
 
 fn shell_wait(plan: &WindowsPlan, host: &mut impl WindowsHost, want_running: bool) -> bool {
     let step = (plan.shell.exit_timeout_ms / 16).max(1);
@@ -664,6 +1444,8 @@ pub fn windows_user_on(
             Err(e) => report.push(format!("could not close {} ({}): {e}", p.name, p.pid)),
         }
     }
+    startup_on(plan, host, false, &mut state.startup, &mut report);
+    values_on(plan, host, &mut state.values, &mut report);
     let explorer = if !host.shell_running(&plan.shell) {
         "absent"
     } else {
@@ -761,6 +1543,8 @@ pub fn windows_user_off(
         report.push("no recorded user state; nothing else to reopen".into());
         return Ok(report);
     };
+    startup_off(plan, host, false, &state.startup, &mut report);
+    values_off(host, &state.values, &mut report);
     let mut opened: Vec<String> = Vec::new();
     let mut left: Vec<String> = Vec::new();
     for c in &state.closed {
@@ -947,6 +1731,10 @@ pub fn windows_admin_on(
             state.protected_skipped.join(", ")
         ));
     }
+    startup_on(plan, host, true, &mut state.startup, &mut report);
+    tasks_on(plan, host, &mut state.tasks, &mut report);
+    power_on(plan, host, &mut state.power, &mut report);
+    features_on(plan, host, &mut state.features, &mut report);
     host.set_auto_restart_shell(&plan.shell, Some(0))?;
     report.push(format!(
         "{} = 0 (was {})",
@@ -1011,6 +1799,10 @@ pub fn windows_admin_off(
             }
         ));
     }
+    startup_off(plan, host, true, &state.startup, &mut report);
+    tasks_off(host, &state.tasks, &mut report);
+    power_off(host, state.power.as_ref(), &mut report);
+    features_off(host, &state.features, &mut report);
     host.set_auto_restart_shell(&plan.shell, state.auto_restart_shell)?;
     report.push(format!(
         "{} restored ({})",

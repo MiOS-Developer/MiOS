@@ -18113,7 +18113,7 @@ services = [
 ]
 # Never touched, whatever another list says: agents and their consoles, WSL and the MiOS-DEV VM
 # (the AI lanes), the mesh, SSH, the logon and compositor, and the MiOS host terminal. The Xbox
-# sign-in and Gaming Services stay up in headless mode too (operator choice, 2026-11-29), and so
+# sign-in and Gaming Services stay up in headless mode too, and so
 # do the remote-play hosts: Steam (Remote Play / Steam Link / VR needs the client running) and
 # Sunshine, so every Blade stays reachable over the mesh.
 protected_processes = [
@@ -18160,6 +18160,54 @@ session_shell_terminal = 'Microsoft\WindowsApps\wt.exe'
 # into the guest, which has no administrator).
 elevate_port_ref = "ports.ssh"
 elevate_account  = "admin"
+# Sign-in auto-starts `on` turns off the way Task Manager does: the StartupApproved value of each
+# listed Run entry, in HKCU (user part) and HKLM (elevated part). `off` puts back the exact bytes,
+# or removes the value when there was none. A trailing * matches a prefix. A name that matches a
+# protected process is refused here and never disabled (Steam: Remote Play needs it at sign-in).
+startup_approved_key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+startup_run_keys     = { Run = 'Software\Microsoft\Windows\CurrentVersion\Run', Run32 = 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' }
+startup_disable      = [
+  "OneDrive", "Teams", "ms-teams", "com.squirrel.Teams.Teams", "MicrosoftEdgeAutoLaunch_*",
+  "EpicGamesLauncher", "EADesktop", "Battle.net", "GalaxyClient",
+]
+# Per-user DWORDs `on` sets (HKCU, user part): Game Mode and the Game Bar off. `off` puts each
+# recorded value back, or removes it when it was absent.
+user_values = [
+  { key = 'Software\Microsoft\GameBar', name = "AutoGameModeEnabled", value = 0 },
+  { key = 'Software\Microsoft\GameBar', name = "AllowAutoGameMode", value = 0 },
+  { key = 'Software\Microsoft\GameBar', name = "UseNexusForGameBarEnabled", value = 0 },
+  { key = 'Software\Microsoft\GameBar', name = "ShowStartupPanel", value = 0 },
+  { key = 'System\GameConfigStore', name = "GameDVR_Enabled", value = 0 },
+  { key = 'Software\Microsoft\Windows\CurrentVersion\GameDVR', name = "AppCaptureEnabled", value = 0 },
+]
+# Scheduled tasks `on` disables (elevated part) when enabled: a full task path or a prefix of one
+# (the OneDrive tasks end in the owner's SID). `off` enables exactly the ones it disabled. A task
+# whose state the host cannot read is left alone.
+task_prefixes = [
+  '\Microsoft\XblGameSave\XblGameSaveTask', '\OneDrive Reporting Task', '\OneDrive Startup Task',
+  '\OneDrive Standalone Update Task', '\OneDrive Per-Machine Standalone Update Task',
+]
+# Power (elevated part): the first of these schemes present becomes active (Ultimate, then High
+# performance), else the active one is kept, and these AC values are written to it. `off` writes
+# every recorded value back and reactivates the scheme that was active.
+power_prefer_schemes = ["e9a42b02-d5df-448d-aa00-03f14749eb61", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"]
+power_ac = [
+  # Display: turn off after 60 s.
+  { subgroup = "7516b95f-f776-4464-8c53-06167f40cc99", setting = "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e", value = 60 },
+  # Sleep: never sleep.
+  { subgroup = "238c9fa8-0aad-41ed-83f4-97be242c8f20", setting = "29f6c1db-86da-48c5-9fdb-f2b67b1f44da", value = 0 },
+  # Sleep: never hibernate.
+  { subgroup = "238c9fa8-0aad-41ed-83f4-97be242c8f20", setting = "9d7815a6-7ee4-497e-8888-515a05f02364", value = 0 },
+]
+# Optional features (elevated part), in disable order (children first). Disabling or re-enabling
+# one can need a reboot to finish and the toggle never reboots, so none is touched unless
+# features_apply = true. `off` re-enables what `on` disabled (dism /NoRestart), parents first,
+# and reports what finishes at the next reboot.
+features_apply   = false
+features_disable = [
+  "Printing-PrintToPDFServices-Features", "Printing-Foundation-InternetPrinting-Client",
+  "Printing-Foundation-Features", "WorkFolders-Client", "WindowsMediaPlayer", "MediaPlayback",
+]
 
 [blade.headless.linux]
 state_file      = "/var/lib/mios/headless.json"
