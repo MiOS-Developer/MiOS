@@ -20,6 +20,10 @@ from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
+# The SSOT under test is this checkout's, never the host's installed copy: mios_toml.load_vendor() (used by the
+# config materializer and pgvector maintenance) would otherwise read /usr/share/mios/mios.toml and its drop-ins.
+os.environ["MIOS_VENDOR_TOML"] = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+os.environ["MIOS_VENDOR_TOML_D"] = os.path.join(_ROOT, "usr", "lib", "mios", "mios.d")
 # Every top-level table of the vendor SSOT; a round trip must keep them all.
 with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as _fh:
     _VENDOR_TABLES = len(__import__("tomllib").load(_fh))
