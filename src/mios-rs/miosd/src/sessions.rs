@@ -2826,30 +2826,94 @@ fn portal_selection(c: &Config) -> Result<Selection, String> {
 }
 
 /// `list` prints the discovery as JSON (scripts, Portal); otherwise run the selector and exec the choice.
+/// The `--list` inventory: this node's (and, unless `local_only`, every tailnet MiOS node's) sessions,
+/// nested sessions, launcher apps and the global menu, as pretty JSON.
+fn inventory_json(c: &Config, local_only: bool) -> Result<String, String> {
+    let nested = discover_nested(c);
+    let nodes = if local_only {
+        vec![local_node(c)]
+    } else {
+        discover(c)
+    };
+    let global = if local_only {
+        MenuDiscovery::default()
+    } else {
+        menu_inventory(c)
+    };
+    let out = serde_json::json!({ "nodes": nodes, "nested": nested, "apps": c.apps,
+        "uid": unsafe { libc::getuid() }, "global": global });
+    serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
+}
+
+/// `miosd sessions --publish`: the `--list` inventory, exactly as `--list` prints it, published for
+/// the Portal home -- which runs as an unprivileged service user and can reach neither this caller's
+/// tmux sockets nor its mesh SSH identity -- as `<dir>/sessions-<uid>.json`: written beside it as
+/// 0644, synced, then renamed into place, so a reader never sees a partial inventory.
+fn publish_inventory(dir: &Path, uid: u32, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let writable = std::ffi::CString::new(dir.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0);
+    if !dir.is_dir() || !writable {
+        return Err(format!(
+            "{} is not a writable directory (tmpfiles creates it for the mios-ai group)",
+            dir.display()
+        ));
+    }
+    let target = dir.join(format!("sessions-{uid}.json"));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let staged = dir.join(format!(".sessions-{uid}.{}.{nonce:x}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&staged)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644)))
+        .and_then(|()| std::fs::rename(&staged, &target));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("cannot publish {}: {error}", target.display()));
+    }
+    Ok(target)
+}
+
 pub fn run(
     root: &Path,
     list: bool,
     local_only: bool,
+    publish: bool,
     selection_output: Option<&Path>,
 ) -> Result<(), String> {
     let c = config(root)?;
     if list {
-        let nested = discover_nested(&c);
-        let nodes = if local_only {
-            vec![local_node(&c)]
-        } else {
-            discover(&c)
-        };
-        let global = if local_only {
-            MenuDiscovery::default()
-        } else {
-            menu_inventory(&c)
-        };
-        let out = serde_json::json!({ "nodes": nodes, "nested": nested, "apps": c.apps,
-            "uid": unsafe { libc::getuid() }, "global": global });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        println!("{}", inventory_json(&c, local_only)?);
+        return Ok(());
+    }
+    if publish {
+        let v = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+        let dir = text(&v, "portal.status.snapshot_dir")
+            .ok()
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if dir.is_empty() {
+            return Err("[portal.status].snapshot_dir is not set".into());
+        }
+        let inventory = inventory_json(&c, false)?;
+        let target = publish_inventory(Path::new(dir), unsafe { libc::getuid() }, &inventory)?;
+        eprintln!(
+            "[miosd] sessions --publish: published {} bytes to {}",
+            inventory.len() + 1,
+            target.display()
         );
         return Ok(());
     }
@@ -2897,6 +2961,59 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn publish_writes_the_inventory_atomically_as_0644_and_replaces_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let first = publish_inventory(dir.path(), 4242, "{\n  \"nodes\": []\n}").unwrap();
+        assert_eq!(first, dir.path().join("sessions-4242.json"));
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            "{\n  \"nodes\": []\n}\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        publish_inventory(dir.path(), 4242, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "{}\n");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["sessions-4242.json"],
+            "no staged file is left behind"
+        );
+    }
+
+    #[test]
+    fn publish_refuses_a_missing_or_non_directory_snapshot_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent");
+        let error = publish_inventory(&missing, 1, "{}").unwrap_err();
+        assert!(error.contains("is not a writable directory"), "{error}");
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(publish_inventory(&file, 1, "{}").is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn publish_refuses_a_directory_this_caller_cannot_write() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root writes anywhere; the refusal is the unprivileged user's case
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let error = publish_inventory(dir.path(), 1, "{}").unwrap_err();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(error.contains("is not a writable directory"), "{error}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     fn selector_table(c: &Config) -> Vec<(Option<Choice>, Line<'static>, Style)> {
         let names: Vec<_> = (0..80).map(|index| format!("session-{index:03}")).collect();

@@ -1,5 +1,5 @@
 # AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.
-# AI-related: /usr/libexec/mios/mios-portal-sessions, mios.toml [portal.home]
+# AI-related: /usr/bin/miosd (sessions --publish), mios.toml [portal.home]
 [Unit]
 Description=MiOS session inventory refresh for the Portal home
 ConditionGroup=mios-ai

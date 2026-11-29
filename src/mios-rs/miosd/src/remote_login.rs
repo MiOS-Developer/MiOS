@@ -1151,7 +1151,7 @@ fn open(root: &Path, client: Option<&str>) -> Result<(), String> {
     // a user-layer flag or loader pointer cannot bypass an enabled greeter.
     if !remote_enabled()? {
         if at(&trusted_document()?, "terminal.sessions.selector")?.as_bool() == Some(true) {
-            return crate::sessions::run(root, false, false, None);
+            return crate::sessions::run(root, false, false, false, None);
         }
         return crate::desktop::open(root, false);
     }

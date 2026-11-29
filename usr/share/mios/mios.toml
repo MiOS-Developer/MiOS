@@ -1557,8 +1557,8 @@ request_timeout_s = 4 # host constant, per request-path probe (mios-task next/ch
 # (mios_pipe/routing/portal_home.py). Every list comes from a catalogue: web apps from the https
 # [tailscale.serve.routes] and [urls], grouped by [ports.categories]; services from [units]; hosts
 # from the tailnet, [[terminal.sessions.peers]] and the global selector; tmux-os sessions from the
-# operator's published `miosd sessions --list` (mios-portal-sessions.timer writes
-# <[portal.status].snapshot_dir>/sessions-<uid>.json); desktops from [remote.sessions]
+# operator's published `miosd sessions --list` (mios-portal-sessions.timer runs `miosd sessions
+# --publish`, which writes <[portal.status].snapshot_dir>/sessions-<uid>.json); desktops from [remote.sessions]
 # (`miosd remote-session`) and `mios-rdp windows-sessions`. enabled = false serves the classic
 # dashboard at /, which /portal/classic always serves.
 [portal.home]
@@ -12642,6 +12642,8 @@ drive_mounts = ["/mnt/c", "/mnt/m"]
 [wsl2.dev_vm.heavy_resource_guard]
 # Startup margin is separate from the unchanged running protection floor.
 # Host setup must supply its existing Windows memory probe paths in an overlay.
+# Entry point: `mios-gpu-passthrough --heavy-guard check` before mios-llm-heavy starts and
+# `... --heavy-guard watch` while it runs (ai/heavy-resource-guard.sh).
 enabled = true
 windows_start_min_mib = 4096
 windows_run_min_mib = 2048
@@ -21494,18 +21496,18 @@ Nice = 10
 WantedBy = "default.target"
 
 [user_units."mios-portal-sessions.service".Unit]
-comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: /usr/libexec/mios/mios-portal-sessions, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
+comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: /usr/bin/miosd, src/mios-rs/miosd/src/sessions.rs, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
 Description = "MiOS session inventory for the Portal home"
 ConditionGroup = "mios-ai"
-ConditionPathExists = "/usr/libexec/mios/mios-portal-sessions"
+ConditionPathExists = "/usr/bin/miosd"
 [user_units."mios-portal-sessions.service".Service]
 Type = "oneshot"
-ExecStart = "/usr/libexec/mios/mios-portal-sessions"
+ExecStart = "/usr/bin/miosd sessions --publish --root /"
 Nice = 10
 TimeoutStartSec = 30
 
 [user_units."mios-portal-sessions.timer".Unit]
-comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: /usr/libexec/mios/mios-portal-sessions, mios.toml [portal.home]"
+comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: /usr/bin/miosd (sessions --publish), mios.toml [portal.home]"
 Description = "MiOS session inventory refresh for the Portal home"
 ConditionGroup = "mios-ai"
 [user_units."mios-portal-sessions.timer".Timer]

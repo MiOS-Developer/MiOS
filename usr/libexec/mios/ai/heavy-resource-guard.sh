@@ -1,6 +1,6 @@
 #!/bin/bash
-# AI-hint: Existing WSL heavy guard, reading admission and running limits through the native layered SSOT resolver.
-# AI-related: usr/share/mios/mios.toml [wsl2.dev_vm.heavy_resource_guard], tests/test-heavy-resource-guard.py
+# AI-hint: Existing WSL heavy guard, reading admission and running limits through the native layered SSOT resolver. Sourced, not run: `mios-gpu-passthrough --heavy-guard check|watch` is its entry point.
+# AI-related: usr/libexec/mios/mios-gpu-passthrough, usr/share/mios/mios.toml [wsl2.dev_vm.heavy_resource_guard], tests/test-heavy-resource-guard.py
 # AI-functions: load_config, check_start, watch_running, main
 
 set -uo pipefail
@@ -75,8 +75,7 @@ watch_running() {
 }
 
 main() {
-    case "${1:-check}" in check|watch) ;; *) echo 'usage: mios-heavy-resource-gate check|watch' >&2; return 2;; esac
+    case "${1:-check}" in check|watch) ;; *) echo 'usage: mios-gpu-passthrough --heavy-guard check|watch' >&2; return 2;; esac
     load_config || return 1
     case "${1:-check}" in check) check_start;; watch) watch_running;; esac
 }
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

@@ -2500,7 +2500,7 @@ pub fn login(root: &Path) -> Result<(), String> {
         .and_then(Value::as_bool)
         == Some(true)
     {
-        return crate::sessions::run(root, false, false, None);
+        return crate::sessions::run(root, false, false, false, None);
     }
     open(root, false)
 }

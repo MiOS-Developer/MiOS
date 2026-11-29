@@ -537,6 +537,10 @@ enum Commands {
         /// Limit JSON inventory to this node; used by bounded mesh discovery
         #[arg(long, requires = "list")]
         local: bool,
+        /// Publish the --list inventory to <[portal.status].snapshot_dir>/sessions-<uid>.json for the
+        /// Portal home (atomic, 0644); run by the mios-portal-sessions.timer user unit
+        #[arg(long, conflicts_with_all = ["list", "local", "selection_output", "attach_socket", "attach_session"])]
+        publish: bool,
         /// Internal private native-tmux selector result channel
         #[arg(long, hide = true, conflicts_with_all = ["list", "local", "attach_socket", "attach_session"])]
         selection_output: Option<std::path::PathBuf>,
@@ -1994,6 +1998,7 @@ async fn main() {
             root,
             list,
             local,
+            publish,
             selection_output,
             attach_socket,
             attach_session,
@@ -2005,6 +2010,7 @@ async fn main() {
                     std::path::Path::new(root),
                     *list,
                     *local,
+                    *publish,
                     selection_output.as_deref(),
                 )
             };

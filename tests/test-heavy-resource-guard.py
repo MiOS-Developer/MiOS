@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Offline admission and runtime guard tests using the installed native resolver; all probes, sleeps and service actions are mocked.
-# AI-related: usr/libexec/mios/mios-heavy-resource-gate, usr/share/mios/mios.toml
-# AI-functions: HeavyResourceGuardTests
+# AI-related: usr/libexec/mios/ai/heavy-resource-guard.sh, usr/libexec/mios/mios-gpu-passthrough, usr/share/mios/mios.toml
+# AI-functions: HeavyResourceGuardTests, HeavyGuardEntryPointTests
 
 import json
 import os
@@ -13,7 +13,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-GUARD = Path(os.environ.get("MIOS_TEST_HEAVY_GUARD", ROOT / "usr/libexec/mios/mios-heavy-resource-gate"))
+GUARD = Path(os.environ.get("MIOS_TEST_HEAVY_GUARD", ROOT / "usr/libexec/mios/ai/heavy-resource-guard.sh"))
+GPU_PASSTHROUGH = ROOT / "usr/libexec/mios/mios-gpu-passthrough"
 SECTION = "wsl2.dev_vm.heavy_resource_guard"
 DEFAULTS = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["wsl2"]["dev_vm"]["heavy_resource_guard"]
 NUMERIC = tuple(key for key, value in DEFAULTS.items() if type(value) is int)
@@ -195,6 +196,28 @@ class HeavyResourceGuardTests(unittest.TestCase):
         html = (ROOT / "usr/share/mios/configurator/mios.html").read_text()
         for key in DEFAULTS:
             self.assertEqual(html.count(f'data-key="{SECTION}.{key}"'), 1, key)
+
+
+class HeavyGuardEntryPointTests(unittest.TestCase):
+    """`mios-gpu-passthrough --heavy-guard` is the guard's only entry point."""
+
+    def run_entry(self, *args):
+        env = {"PATH": "/usr/bin:/bin", "MIOS_GPU_PASSTHROUGH_CONF": "/nonexistent", "MIOS_HEAVY_GUARD_LIB": str(GUARD)}
+        return subprocess.run(["bash", str(GPU_PASSTHROUGH), *args], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_the_mode_reaches_the_guard_and_refuses_an_unknown_action(self):
+        result = self.run_entry("--heavy-guard", "start")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("usage: mios-gpu-passthrough --heavy-guard check|watch", result.stderr)
+
+    def test_the_library_is_sourced_not_run(self):
+        self.assertFalse(os.access(GUARD, os.X_OK), "the guard is a sourced library of mios-gpu-passthrough")
+        self.assertNotIn('BASH_SOURCE[0]', GUARD.read_text(encoding="utf-8"))
+        self.assertTrue(os.access(GPU_PASSTHROUGH, os.X_OK))
+
+    def test_an_unknown_option_is_still_refused(self):
+        result = self.run_entry("--bogus")
+        self.assertEqual(result.returncode, 2, result)
 
 
 if __name__ == "__main__":
