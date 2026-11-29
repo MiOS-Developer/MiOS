@@ -530,6 +530,7 @@ WantedBy = "multi-user.target"
 # Runs on every host, so a host that lost [streaming].capability (a hosted guest,
 # a Blade without an encoder, a seat) closes what an earlier role left open.
 [units."mios-stream-firewall.service".Unit]
+comment = "# AI-hint: Reconciles the [streaming.hosts.*] firewalld services (Sunshine, Steam Remote Play) at every boot: tailnet-only where this host holds [streaming].capability, removed from every zone elsewhere -- `mios-gen stream-firewall --apply`.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/stream_hosts.rs, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml"
 Description = "MiOS streaming firewall: open [streaming.hosts.*] on the tailnet only, where this host holds [streaming].capability"
 Documentation = "file:///usr/share/mios/mios.toml"
 After = "firewalld.service mios-role.service"
