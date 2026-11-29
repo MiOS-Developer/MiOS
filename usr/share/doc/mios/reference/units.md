@@ -255,5 +255,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (244 unit(s)) -->
+<!-- derived from tracked unit files (247 unit(s)) -->
 <!-- /MIOS-GEN:units -->
