@@ -75,7 +75,9 @@ PY
 )"
 # The TCP listener is loopback-only (task_3562): [network].loopback + [ports].agent_pipe.
 grep -qx "ListenStream=${AGENT_PIPE_LISTEN}" "${RENDERED_SOCKET}" || { echo "ERROR: socket unit does not listen on SSOT [network].loopback:[ports].agent_pipe (${AGENT_PIPE_LISTEN})"; exit 1; }
-grep -q "ListenStream=/run/mios/agent-pipe.sock" "${SOCKET_UNIT}"
+# The Unix listener sits in its own mios-ai-owned runtime directory (5d13e7009).
+grep -qx "ListenStream=/run/mios-agent-pipe/agent-pipe.sock" "${RENDERED_SOCKET}" \
+    || { echo "ERROR: socket unit has no Unix listener at /run/mios-agent-pipe/agent-pipe.sock"; exit 1; }
 if command -v systemd-analyze >/dev/null 2>&1; then
     cp "${ROOT}/usr/lib/systemd/system/mios-agent-pipe.service" "${MOCK_DIR}/"
     systemd-analyze verify --man=no "${RENDERED_SOCKET}" || { echo "ERROR: systemd-analyze verify rejected the rendered socket unit"; exit 1; }
