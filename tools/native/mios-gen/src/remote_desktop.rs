@@ -1588,12 +1588,15 @@ clients = ["browser"]
         assert_eq!(default_route("Iface\tDestination\tGateway\n"), None);
     }
 
+    /// One fake zone's permanent state: (services, ports, rich rules).
+    type Zone = (Vec<String>, Vec<String>, Vec<String>);
+
     /// In-memory firewalld: zones, interface bindings, services and rich rules.
     #[derive(Default)]
     struct FakeFw {
         running: bool,
         default: String,
-        zones: BTreeMap<String, (Vec<String>, Vec<String>, Vec<String>)>, // services, ports, rich rules
+        zones: BTreeMap<String, Zone>,
         iface: BTreeMap<String, String>,
         services: Vec<String>,
         log: Vec<String>,
