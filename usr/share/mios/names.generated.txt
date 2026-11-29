@@ -8290,6 +8290,9 @@ tailscale.services.pgvector.data  MIOS_TAILSCALE_SERVICES_PGVECTOR_DATA
 tailscale.services.rdp.enabled  MIOS_TAILSCALE_SERVICES_RDP_ENABLED
 tailscale.services.rdp.routes  MIOS_TAILSCALE_SERVICES_RDP_ROUTES
 tailscale.services.rdp.data  MIOS_TAILSCALE_SERVICES_RDP_DATA
+tailscale.services.rdp-gnome.enabled  MIOS_TAILSCALE_SERVICES_RDP_GNOME_ENABLED
+tailscale.services.rdp-gnome.routes  MIOS_TAILSCALE_SERVICES_RDP_GNOME_ROUTES
+tailscale.services.rdp-gnome.data  MIOS_TAILSCALE_SERVICES_RDP_GNOME_DATA
 tailscale.services.searxng.enabled  MIOS_TAILSCALE_SERVICES_SEARXNG_ENABLED
 tailscale.services.searxng.routes  MIOS_TAILSCALE_SERVICES_SEARXNG_ROUTES
 tailscale.services.searxng.data  MIOS_TAILSCALE_SERVICES_SEARXNG_DATA

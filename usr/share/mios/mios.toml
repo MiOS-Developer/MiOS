@@ -11820,16 +11820,18 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 # -- never a path handler on a directory (tailscaled runs as root and follows symlinks). A
 # route listens on the tailnet at its upstream's port number, or, with front_door = true, on
 # [ports].tailnet_https under its path. Only the enabled toggles follow the operator tier
-# ([security.operator_tier]); everything else is vendor/host. Off by default.
+# ([security.operator_tier]); everything else is vendor/host.
+# Serve is ON (operator decision) where tailscaled runs (Blades, Linux nodes). MiOS-DEV has none: a Windows host
+# serves it through its portproxy and the direct host:port ([firewall.windows] tailnet_only), never `tailscale serve`.
 [tailscale.serve]
-enabled    = false
+enabled    = true
 
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
 # handshake) must answer 401 or a login redirect anonymously, and a `credential` still on
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
 # agent-pipe's route table; anonymous agent-pipe routes keep it refused (task_3809).
 [tailscale.serve.routes.portal]
-enabled = false
+enabled = true
 proto = "https"
 front_door = true
 path = "/"
@@ -11883,7 +11885,7 @@ credential = "code_server"
 # Phone access to the loopback bash terminal (was [ttyd].tailnet_expose and the retired
 # mios-ttyd-expose.service, whose handler the sync adopts once and then follows this toggle).
 [tailscale.serve.routes.ttyd_bash]
-enabled = false
+enabled = true
 proto = "https"
 path = "/"
 upstream = "ttyd_bash"
@@ -11950,7 +11952,7 @@ require_auth = true
 auth_probe_paths = ["/cockpit/login"]
 
 [tailscale.serve.routes.guacamole]
-enabled = false
+enabled = true
 proto = "https"
 upstream = "guacamole_web"
 require_auth = true
@@ -12020,6 +12022,8 @@ enabled = false
 proto = "tcp"
 upstream = "pgvector"
 
+# The node-name RDP routes stay off: the RDP servers already listen on the tailnet themselves (tailnet-only
+# firewalld), and a serve TCP route on the same port would shadow mios-rdp-server's tailscale0-only listener.
 [tailscale.serve.routes.rdp]
 enabled = false
 proto = "tcp"
@@ -12061,7 +12065,7 @@ upstream = "rdp_gnome"
 # autoApprovers.services / grants / service definitions these need, for the operator to
 # apply in the admin console. Only the enabled toggles follow the operator tier.
 [tailscale.services]
-enabled     = false
+enabled     = true
 host_tags   = ["tag:mios-blade", "tag:mios-dev"]
 clients     = ["autogroup:member"]
 tag_owners  = ["autogroup:admin"]
@@ -12159,9 +12163,15 @@ enabled = false
 routes  = ["pgvector"]
 data    = "per-host"
 
+# svc:rdp stays off: mios-rdp-server binds tailscale0 only, so a service's loopback proxy never reaches it.
 [tailscale.services.rdp]
 enabled = false
-routes  = ["rdp", "rdp_gnome"]
+routes  = ["rdp"]
+data    = "per-host"
+
+[tailscale.services.rdp-gnome]
+enabled = true
+routes  = ["rdp_gnome"]
 data    = "per-host"
 
 [tailscale.services.searxng]
@@ -20068,6 +20078,7 @@ unit = [
     "tests/test-mios-rdp-gnome.py",
     "tests/test-mios-rdp-windows.py",
     "tests/test-mios-services-firewall.py",
+    "tests/test-mios-serve-defaults.py",
     "tests/test-mios-xbox-conform.py",
     "tests/test-mios-xbox-features-fragment.py",
     "tests/test-mios-xbox-no-pin.sh",

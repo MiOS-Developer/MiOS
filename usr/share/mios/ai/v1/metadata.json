@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4473,
-  "total_metadata_entries": 3586,
-  "total_hints": 3580,
+  "total_files_scanned": 4474,
+  "total_metadata_entries": 3587,
+  "total_hints": 3581,
   "total_functions_indexed": 2364,
-  "total_related_links": 7342,
+  "total_related_links": 7346,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9709,6 +9709,20 @@
         "usr/libexec/mios/mios-rdp",
         "usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
         "tests/test-mios-rdp-gnome.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-serve-defaults.py",
+      "hint": "Tests for the vendor serve defaults (operator decision \"Enable serve\"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV through its tailnet-only portproxy, never `tailscale serve`.",
+      "related": [
+        "usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [firewall.windows]",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "Get-MiOS.ps1",
+        "build-mios.ps1"
       ],
       "functions": [],
       "doc": null,
