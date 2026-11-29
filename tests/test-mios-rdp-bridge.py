@@ -385,13 +385,17 @@ class _FakeEnv(unittest.TestCase):
         _bin(self.bin, "firewall-cmd", FAKE_FW)
         _bin(self.bin, "mios-toml-get", FAKE_TOML)
         _bin(self.bin, "getent", FAKE_GETENT)
+        # Bare metal, so the WSL-host opening stays out of these suites (test-mios-rdp-gnome.py covers it).
+        _bin(self.bin, "systemd-detect-virt", "#!/bin/sh\necho none\nexit 1\n")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def env(self, **extra):
+        # MIOS_GRD_DAEMON absent: [remote.gnome] has no daemon here, so only mios-rdp is opened.
         e = {"PATH": self.bin + ":/usr/bin:/bin", "MIOS_TOML_GET": os.path.join(self.bin, "mios-toml-get"),
-             "MIOS_PORTS_RDP": "8300", "HOME": self.tmp, "LANG": "C"}
+             "MIOS_PORTS_RDP": "8300", "MIOS_PORTS_RDP_GNOME": "8340",
+             "MIOS_GRD_DAEMON": os.path.join(self.tmp, "no-grd-daemon"), "HOME": self.tmp, "LANG": "C"}
         e.update(extra)
         return e
 

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
+  "total_files_scanned": 4470,
+  "total_metadata_entries": 3582,
+  "total_hints": 3576,
   "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_related_links": 7334,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1670,11 +1670,12 @@
     },
     {
       "path": "automation/58-gnome-remote-desktop.sh",
-      "hint": "Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS) plus mios-rdp-firewall.service (RDP port on the tailnet zone only); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before.",
+      "hint": "Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before. mios-rdp-firewall.service (both RDP ports on the tailnet zone only, closing what is disabled) and mios-rdp-gnome.service (GNOME remote login, [remote.gnome], gated at runtime on its credentials) are enabled either way.",
       "related": [
         "xrdp.service",
         "xrdp-sesman.service",
         "mios-rdp-firewall.service",
+        "mios-rdp-gnome.service",
         "/usr/lib/systemd/user/mios-rdp-vnc.service",
         "/usr/libexec/mios/mios-rdp",
         "/usr/share/mios/mios.toml"
@@ -9656,6 +9657,21 @@
         "/usr/lib/systemd/system-preset/90-mios.preset",
         "automation/45-firewall.sh",
         "/usr/share/mios/mios.toml [remote.rdp]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-rdp-gnome.py",
+      "hint": "Tests for GNOME remote login over RDP ([remote.gnome], usr/libexec/mios/mios-rdp gnome | enabled gnome | firewall): the firewall opens [ports].rdp_gnome only on the tailnet zone, adds the Windows host's portproxy address on a WSL NAT guest (never in mirrored mode or when allow_wsl_host is off) and scrubs stale openings; the gate fails open with a message naming the secrets.env keys when credentials are unset, refuses a group/world-readable secrets file and non-root callers; provisioning hands the password to grdctl on stdin only (never argv or logs), generates the host TLS cert at runtime, pins the SSOT port and starts GDM + the daemon. Fake firewall-cmd/grdctl/systemctl/id/ip only: no real firewalld, GDM or GRD.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome",
+        "usr/lib/systemd/system/mios-rdp-gnome.service",
+        "usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
+        "tests/test-mios-rdp-bridge.py"
       ],
       "functions": [],
       "doc": null,
@@ -23061,6 +23077,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
+      "hint": "The GNOME Remote Desktop system daemon serves only once mios-rdp-gnome.service provisioned it ([remote.gnome]); the condition runs as root because it reads /etc/mios/secrets.env.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/greenboot-healthcheck.service.d/10-network-online.conf",
       "hint": "Configuration profile for 10-network-online.conf in the MiOS operating system.",
       "related": [
@@ -24606,6 +24631,15 @@
         "mios-ras-check.service",
         "timers.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-gnome.service",
+      "hint": "Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -30600,9 +30634,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-rdp",
-      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp only on the tailnet zone; `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
+      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: GNOME Remote Desktop system daemon + GDM, credentials only from secrets.env); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
       "related": [
-        "/usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [ports].rdp [packages.remote-desktop]",
+        "/usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop]",
+        "/usr/lib/systemd/system/mios-rdp-gnome.service",
+        "/usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
         "/usr/lib/systemd/system/xrdp.service.d/10-mios.conf",
         "/usr/lib/systemd/system/xrdp-sesman.service.d/10-mios.conf",
         "/usr/lib/systemd/system/mios-rdp-firewall.service",

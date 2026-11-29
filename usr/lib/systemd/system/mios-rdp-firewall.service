@@ -1,5 +1,5 @@
 [Unit]
-Description=MiOS RDP firewall: open [ports].rdp on the tailnet zone only ([remote.rdp])
+Description=MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome])
 Documentation=file:///usr/libexec/mios/mios-rdp
 After=firewalld.service
 Wants=firewalld.service

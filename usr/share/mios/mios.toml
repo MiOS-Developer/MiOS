@@ -515,7 +515,7 @@ ExecStartPre = "/usr/libexec/mios/mios-rdp render"
 ExecStart = ["", "/usr/bin/xrdp-sesman --nodaemon --config /run/mios/rdp/sesman.ini"]
 
 [units."mios-rdp-firewall.service".Unit]
-Description = "MiOS RDP firewall: open [ports].rdp on the tailnet zone only ([remote.rdp])"
+Description = "MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome])"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 After = "firewalld.service"
 Wants = "firewalld.service"
@@ -526,6 +526,28 @@ RemainAfterExit = "yes"
 ExecStart = "/usr/libexec/mios/mios-rdp firewall"
 [units."mios-rdp-firewall.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-rdp-gnome.service".Unit]
+comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset."
+Description = "MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM)"
+Documentation = "file:///usr/libexec/mios/mios-rdp"
+After = ["network-online.target", "dbus.service", "mios-rdp-firewall.service"]
+Wants = "network-online.target"
+ConditionPathExists = ["/usr/libexec/gnome-remote-desktop-daemon", "/usr/bin/grdctl"]
+ConditionVirtualization = "!container"
+[units."mios-rdp-gnome.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecCondition = "/usr/libexec/mios/mios-rdp enabled gnome"
+ExecStart = "/usr/libexec/mios/mios-rdp gnome"
+[units."mios-rdp-gnome.service".Install]
+WantedBy = "multi-user.target"
+
+[units."gnome-remote-desktop.service.d/20-mios.conf".Unit]
+comment = "# AI-hint: The GNOME Remote Desktop system daemon serves only once mios-rdp-gnome.service provisioned it ([remote.gnome]); the condition runs as root because it reads /etc/mios/secrets.env."
+After = "mios-rdp-gnome.service"
+[units."gnome-remote-desktop.service.d/20-mios.conf".Service]
+ExecCondition = "+/usr/libexec/mios/mios-rdp enabled gnome"
 
 [units."mios-bootc-switch.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors /var/lib/mios/forge-runner/last-build.txt to trigger mios-bootc-switch.service, automating the bootc kernel/image switch immediately after a Forgejo Runner build completes.\n# AI-related: /usr/libexec/mios/bootc-switch-from-build.sh, mios-bootc-switch, mios-bootc-switch.service, multi-user.target\n# /usr/lib/systemd/system/mios-bootc-switch.path\n# Watches the build-output sentinel that the Forgejo Runner workflow\n# writes after a successful `podman build`. PathChanged fires on\n# either creation or modification, so re-running the workflow with\n# the same image ref still triggers a re-stage (bootc switch is\n# idempotent on identical refs -- this is fine)."
@@ -7543,6 +7565,7 @@ tailscale_interface = "tailscale0"
 tailscale_cidrs     = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
 allow_lan           = false         # opt-in: also accept RDP from lan_cidrs (source-restricted rich rule)
 lan_cidrs           = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
+allow_wsl_host      = true          # WSL NAT guest only: accept [ports].rdp and [ports].rdp_gnome from the Windows host's WSL gateway address (its portproxy), which [firewall.windows].tailnet_only scopes to the tailnet
 security_layer      = "tls"         # xrdp security_layer: "tls" refuses legacy RDP-standard encryption
 tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
@@ -7675,6 +7698,21 @@ pen_device          = "MiOS Remote Pen"     # Hyprland device name mios-remote-p
 microphone_source_prefix = "mios-remote-microphone" # unique native source per connected microphone
 speaker_sink_prefix = "mios-remote-speaker" # unique native sink per connected RDP audio client
 camera_source_prefix = "mios-remote-camera" # unique Video/Source node per selected remote camera
+
+# [remote.gnome] -- RDP remote login into a NEW headless GNOME session: the GNOME Remote
+# Desktop system daemon hands each NLA-authenticated client to a GDM remote display.
+# Needs no seat or GPU encoder, so a guest (MiOS-DEV) serves it. Consumer: mios-rdp
+# (gnome | enabled gnome | firewall); [ports].rdp_gnome opens on the tailnet only.
+[remote.gnome]
+enabled          = true
+state_dir        = "/var/lib/gnome-remote-desktop/mios-tls"   # host-generated TLS cert + key (never baked), owned by grd_user
+cert_days        = 3650
+credentials_file = "/etc/mios/secrets.env"   # Law 11: the RDP (NLA) login lives only here, set by the operator
+username_key     = "MIOS_RDP_GNOME_USER"     # unset -> GNOME remote login stays off, with a message
+password_key     = "MIOS_RDP_GNOME_PASSWORD"
+grd_user         = "gnome-remote-desktop"
+grd_service      = "gnome-remote-desktop.service"
+display_manager  = "gdm.service"             # started (not enabled) once the daemon is provisioned
 
 # ----------------------------------------------------------------------------
 # [remote.device_forwarding] -- one policy and one capability report for every
@@ -10588,7 +10626,8 @@ k3s_api            = 8450     # K3s Kubernetes API
 guacamole_web      = 8220     # mios-guacamole browser desktop
 ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
-rdp                = 8300     # GNOME Remote Desktop / xRDP
+rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
+rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
@@ -10662,8 +10701,8 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal"]
-doc     = "Remote desktop and browser-pty session surfaces."
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome"]
+doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome)."
 
 [ports.categories.forge]
 base    = 8400
@@ -10799,7 +10838,7 @@ non_addressable = [
   "firecrawl",
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
-  "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "redis", "registry", "registry_internal",
+  "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
 ]
 
@@ -11931,6 +11970,11 @@ enabled = false
 proto = "tcp"
 upstream = "rdp"
 
+[tailscale.serve.routes.rdp_gnome]
+enabled = false
+proto = "tcp"
+upstream = "rdp_gnome"
+
 # Tailscale Services: [tailscale.services.<label>] is the tailnet-wide named service
 # svc:<label> -- its own TailVIP and MagicDNS name <label>.<tailnet>.ts.net, the <label>
 # being the table key (a lowercase DNS label). `routes` names the [tailscale.serve.routes.*]
@@ -12062,7 +12106,7 @@ data    = "per-host"
 
 [tailscale.services.rdp]
 enabled = false
-routes  = ["rdp"]
+routes  = ["rdp", "rdp_gnome"]
 data    = "per-host"
 
 [tailscale.services.searxng]
@@ -19966,6 +20010,7 @@ unit = [
     "tests/test-mios-gpu-driver.py",
     "tests/test-mios-portal-build.sh",
     "tests/test-mios-rdp-bridge.py",
+    "tests/test-mios-rdp-gnome.py",
     "tests/test-mios-xbox-conform.py",
     "tests/test-mios-xbox-features-fragment.py",
     "tests/test-mios-xbox-no-pin.sh",
