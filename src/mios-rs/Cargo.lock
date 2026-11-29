@@ -1310,6 +1310,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-service-core"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "mios-unit-gen",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "toml",
+ "unicode-width 0.1.14",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "mios-ssot-walk"
 version = "0.3.0"
 dependencies = [
@@ -1340,6 +1355,7 @@ dependencies = [
  "mios-build",
  "mios-config",
  "mios-resolver",
+ "mios-service-core",
  "mios-unit-gen",
  "ratatui",
  "regex",

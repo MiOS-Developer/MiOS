@@ -218,17 +218,27 @@ PREV_TARGET=""
 [[ -r "$STATE_DIR/role.active" ]] && PREV_TARGET="$(_conf_get "$STATE_DIR/role.active" TARGET)"
 CUR_DEFAULT="$(systemctl get-default 2>/dev/null || echo "")"
 
+# The headless-Blade toggle ([blade.headless]) holds the boot default at its target while it is
+# on; `miosd boot-target` answers which. Only the boot default moves: the role, its markers and
+# role.active stay the role's. Any failure keeps the role's own target.
+BOOT_TARGET="$TARGET"
+if [[ -n "$TARGET" && -x /usr/bin/miosd ]]; then
+    BOOT_TARGET="$(/usr/bin/miosd boot-target --role-target "$TARGET" 2>/dev/null)" || BOOT_TARGET="$TARGET"
+    [[ "$BOOT_TARGET" =~ ^[A-Za-z0-9@._-]+\.target$ ]] || BOOT_TARGET="$TARGET"
+    [[ "$BOOT_TARGET" == "$TARGET" ]] || log "Boot default held at $BOOT_TARGET by the Blade toggle (role target $TARGET)"
+fi
+
 if [[ -z "$TARGET" ]]; then
     warn "no role target resolved; leaving the boot default at ${CUR_DEFAULT:-unknown}"
-elif [[ "$PREV_TARGET" != "$TARGET" || "$CUR_DEFAULT" != "$TARGET" ]]; then
-    log "Setting default target to $TARGET (was: ${CUR_DEFAULT:-unknown})"
-    systemctl set-default --no-block "$TARGET" 2>/dev/null || warn "set-default $TARGET failed"
+elif [[ "$PREV_TARGET" != "$TARGET" || "$CUR_DEFAULT" != "$BOOT_TARGET" ]]; then
+    log "Setting default target to $BOOT_TARGET (was: ${CUR_DEFAULT:-unknown})"
+    systemctl set-default --no-block "$BOOT_TARGET" 2>/dev/null || warn "set-default $BOOT_TARGET failed"
 fi
 
 case "$(_target_action "$PREV_TARGET" "$TARGET" "$START_ON_CHANGE")" in
     start)
-        log "Role changed (${PREV_TARGET:-first run} -> $TARGET); activating it in this boot"
-        systemctl start --no-block "$TARGET" 2>/dev/null || warn "start $TARGET failed"
+        log "Role changed (${PREV_TARGET:-first run} -> $TARGET); activating $BOOT_TARGET in this boot"
+        systemctl start --no-block "$BOOT_TARGET" 2>/dev/null || warn "start $BOOT_TARGET failed"
         ;;
     defer)
         log "Role changed (${PREV_TARGET:-first run} -> $TARGET); --no-start: it takes effect at the next boot"
