@@ -3005,7 +3005,7 @@
         <label for="f-owui-display-name">Open WebUI workspace display name</label>
         <input type="text" id="f-owui-display-name" data-key="owui.display_name" placeholder="MiOS AI">
         <label for="f-owui-tools-managed">Manage Open WebUI tool visibility from this configuration</label>
-        <input type="text" id="f-owui-tools-managed" data-key="owui.tool_search.managed" data-type="bool" placeholder="false">
+        <input type="text" id="f-owui-tools-managed" data-key="owui.tool_search.managed" data-type="bool" placeholder="true">
         <label for="f-owui-tools-search">Enable discovery for deferred tools</label>
         <input type="text" id="f-owui-tools-search" data-key="owui.tool_search.enabled" data-type="bool" placeholder="true">
         <label for="f-owui-tools-native">Keep MiOS functions directly available</label>
@@ -3013,9 +3013,13 @@
         <label for="f-owui-tools-builtin">Defer built-in functions, including memory, to tool discovery</label>
         <input type="text" id="f-owui-tools-builtin" data-key="owui.tool_search.defer_builtin_tools" data-type="bool" placeholder="true">
         <label for="f-owui-tools-threshold">Defer tools at this schema size (0 keeps only selected tools direct)</label>
-        <input type="number" id="f-owui-tools-threshold" data-key="owui.tool_search.defer_threshold" data-type="int" min="0" placeholder="400">
+        <input type="number" id="f-owui-tools-threshold" data-key="owui.tool_search.defer_threshold" data-type="int" min="0" placeholder="0">
         <label for="f-owui-tools-always">Additional tools to keep directly available (names or patterns)</label>
         <input type="text" id="f-owui-tools-always" data-key="owui.tool_search.always_loaded" data-array="csv" placeholder="">
+        <label for="f-owui-verbs-extra">mios_verbs extra verbs (beside the [ai.tool_catalogue] verbs, comma-separated)</label>
+        <input type="text" id="f-owui-verbs-extra" data-key="owui.verbs_tool.extra_verbs" data-array="csv" placeholder="mios_apps,mios_find">
+        <label for="f-owui-verbs-owned">Names other Open WebUI tools already serve (skipped in mios_verbs, kept loaded)</label>
+        <input type="text" id="f-owui-verbs-owned" data-key="owui.verbs_tool.owned_elsewhere" data-array="csv" placeholder="run_command,read_file">
         <label><input type="checkbox" data-key="owui.native_mcp.enabled" data-type="bool"> Connect native MiOS tools to Open WebUI</label>
         <label>Native tool connection ID<input type="text" data-key="owui.native_mcp.id"></label>
         <label>Native tool connection name<input type="text" data-key="owui.native_mcp.name"></label>

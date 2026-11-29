@@ -6677,13 +6677,29 @@ model_id = "mios-ai"
 display_name = "${MIOS_AI_AGENT_MODEL}"
 
 [owui.tool_search]
-# Explicit host opt-in: the helper owns only these tool-search settings.
-managed = false
+# The helper (mios-owui-apply-system-prompt --tool-visibility-only) owns only these
+# tool-search settings. Every MiOS tool-catalogue tool stays loaded and the rest is
+# reachable through tool search. The loaded set is DERIVED: the installed mios_verbs
+# specs (native_tools_direct; themselves derived from [ai.tool_catalogue]), the Open
+# WebUI tools that serve a catalogue category ([owui.verbs_tool].owned_elsewhere) and,
+# with [owui.native_mcp] on, the catalogue's terminal mcp_tools under that connection.
+managed = true
 enabled = true
-native_tools_direct = true       # derive always-loaded names from installed mios_verbs specs
+native_tools_direct = true       # keep every installed mios_verbs spec loaded
 defer_builtin_tools = true       # builtin exceptions use always_loaded; false exposes all enabled builtins
-defer_threshold = 400            # schema characters; 0 defers every tool except explicit always_loaded names
-always_loaded = []               # additional exact names or glob patterns; native names are appended
+defer_threshold = 0              # schema characters; 0 defers every tool except the always-loaded set
+always_loaded = ["search_memories", "list_memory_paths", "read_memory_path", "list_memories", "update_memory", "add_memory", "replace_memory_content", "delete_memory"]   # Open WebUI memory builtins (no catalogue category); exact names or glob patterns
+
+[owui.verbs_tool]
+# The mios_verbs tool's spec list is DERIVED by mios-owui-install-tools, never kept
+# by hand: every [ai.tool_catalogue] verb plus extra_verbs, minus what owned_elsewhere
+# names (by verb key or model-facing name). A verb the Tools class implements keeps
+# its in-container method and name; any other verb is offered under its model-facing
+# name and runs through agent-pipe /v1/dispatch, with the dispatcher, approval gate
+# and unavailable reasons every MiOS AI entry point shares.
+extra_verbs = ["mios_apps", "app_search", "mios_find", "everything_search", "fs_search", "directory_lookup", "knowledge_search", "system_status", "service_status", "service_restart", "process_list", "container_status", "container_restart", "screen_layout", "focus_window", "move_window", "close_window"]
+# Open WebUI's terminal builtins and the mios_computer_use tool already serve these.
+owned_elsewhere = ["run_command", "list_files", "read_file", "write_file", "cu_screenshot", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo"]
 
 [owui.native_mcp]
 # Reuse the installed native endpoint; host opt-in connects only the canonical model.

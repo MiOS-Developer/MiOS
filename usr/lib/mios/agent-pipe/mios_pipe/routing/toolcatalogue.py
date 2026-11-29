@@ -1,6 +1,6 @@
 # AI-hint: The ONE MiOS tool catalogue every AI entry point exposes (SSOT [ai.tool_catalogue]): catalogue verbs and OpenAI tool specs, action-intent matching for routing, the shared capability grounding, refusal detection, the [computer_use] approval gate and executor-unavailable annotation.
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/ai/tool-grounding.md, mios_pipe/routing/native_loop.py, mios_pipe/routing/vision.py, mios_pipe/routing/toolsurface.py, mios_pipe/routing/chat.py, mios_dispatch.py, usr/libexec/mios/mios-mcp-server, usr/libexec/mios/mios-hermes-firstboot, test_mios_tool_catalogue.py
-# AI-functions: reload, enabled, categories, catalogue_verbs, ranked_verbs, compact_tool_cap, model_names, mcp_tool_names, scope_names, catalogue_tools, tool_name, merge_catalogue_tools, match_categories, action_match, ensure_action_route, grounding_text, compact_grounding, is_refusal, refusal_correction, approval_required, approval_reason, annotate_unavailable, unavailable_text, conversation_key, approval_note, pending_approval_note
+# AI-functions: reload, enabled, categories, catalogue_verbs, ranked_verbs, compact_tool_cap, model_names, mcp_tool_names, mcp_tools_of, scope_names, catalogue_tools, tool_name, merge_catalogue_tools, match_categories, action_match, ensure_action_route, grounding_text, compact_grounding, is_refusal, refusal_correction, approval_required, approval_reason, annotate_unavailable, unavailable_text, conversation_key, approval_note, pending_approval_note
 """The single MiOS tool catalogue, shared by every AI entry point.
 
 Every front end (terminal `@`, agent-pipe /v1, Hermes TUI, Open WebUI, the
@@ -186,6 +186,21 @@ def mcp_tool_names(cats: Optional[Iterable[str]] = None) -> list:
         for name in (table.get(c) or {}).get("mcp_tools") or []:
             if name not in out:
                 out.append(name)
+    return out
+
+
+def mcp_tools_of(sec) -> list:
+    """Ordered native MCP-server tool names an [ai.tool_catalogue] table names (pure;
+    for callers holding a merged config rather than this module's SSOT view)."""
+    out: list = []
+    if not isinstance(sec, dict):
+        return out
+    for name in sec.get("categories") or []:
+        raw = sec.get(name)
+        for tool in (raw.get("mcp_tools") or []) if isinstance(raw, dict) else []:
+            tool = str(tool).strip()
+            if tool and tool not in out:
+                out.append(tool)
     return out
 
 

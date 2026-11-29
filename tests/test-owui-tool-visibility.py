@@ -1,4 +1,4 @@
-# AI-hint: Hermetic contracts for Open WebUI native tool visibility managed from explicit host policy; no service, credential or tool run.
+# AI-hint: Hermetic contracts for Open WebUI native tool visibility: the vendor [owui] default derived from [ai.tool_catalogue] and explicit policy; no service, credential or tool run.
 # AI-related: usr/share/mios/mios.toml [owui]
 """Hermetic native config API contracts; no service, credentials or tool execution."""
 import contextlib
@@ -115,5 +115,44 @@ class VisibilityPolicy(unittest.TestCase):
         self.assertIn('HTTP 401',output.getvalue())
         self.assertNotIn('private',output.getvalue())
 
+
+class VendorCatalogueDefault(unittest.TestCase):
+    """The vendor [owui] default derives from [ai.tool_catalogue] what the MiOS-DEV host
+    drop-in 56-owui-tool-visibility.toml used to list by hand, so it can be retired."""
+    RETIRED_ALWAYS_LOADED = [
+        "search_memories", "list_memory_paths", "read_memory_path", "list_memories", "update_memory",
+        "add_memory", "replace_memory_content", "delete_memory", "run_command", "list_files", "read_file",
+        "write_file", "cu_window_list", "cu_screenshot", "mios_native_mios_tmux_session_open",
+        "mios_native_mios_tmux_execute_command", "mios_native_mios_tmux_session_close"]
+
+    def test_vendor_default_supersedes_the_host_drop_in(self):
+        import tomllib
+        config = tomllib.loads((ROOT/'usr/share/mios/mios.toml').read_text())
+        config['owui']['native_mcp']['enabled'] = True   # as MiOS-DEV's 66-owui-native-mcp.toml sets
+        policy = helper.policy_from_config(config)
+        self.assertEqual((policy['enabled'], policy['native_tools_direct'], policy['defer_builtin_tools'],
+                          policy['defer_threshold']), (True, True, True, 0))
+        loader = importlib.machinery.SourceFileLoader('owui_installer_visibility',
+                                                      str(ROOT/'usr/libexec/mios/mios-owui-install-tools'))
+        installer = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(installer)
+        specs, _ = installer.derive_specs(config=config,
+                                          source=(ROOT/'usr/share/mios/owui/tools/mios_verbs.py').read_text())
+        loaded = helper.desired_settings(policy, {'specs': specs})['chat.tool_search.always_loaded']
+        self.assertEqual(len(loaded), len(set(loaded)))
+        missing = set(self.RETIRED_ALWAYS_LOADED) - set(loaded)
+        self.assertFalse(missing, f'the vendor default lost what the host drop-in kept loaded: {missing}')
+        for name in ('windows_desktop_type_text', 'windows_desktop_press_key', 'open_app', 'create_file',
+                     'cu_type', 'mios_native_mios_tmux_capture_pane'):
+            self.assertIn(name, loaded)
+        config['owui']['native_mcp']['enabled'] = False
+        unconnected = helper.desired_settings(helper.policy_from_config(config), {'specs': specs})
+        self.assertFalse([n for n in unconnected['chat.tool_search.always_loaded'] if n.startswith('mios_native_')])
+
+    def test_owned_names_are_validated(self):
+        for owned in ('read_file', [''], [None]):
+            with self.subTest(owned=owned), self.assertRaises(ValueError):
+                helper.policy_from_config({'owui': {'tool_search': {'managed': True},
+                                                    'verbs_tool': {'owned_elsewhere': owned}}})
 
 if __name__=='__main__':unittest.main(verbosity=2)

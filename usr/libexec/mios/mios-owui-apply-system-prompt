@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import copy
 import contextlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -142,11 +143,35 @@ def policy_from_config(config):
     if not isinstance(patterns, list) or any(not isinstance(value, str) or not value.strip() for value in patterns):
         raise ValueError("always_loaded must contain nonempty tool-name patterns")
     result["always_loaded"] = list(dict.fromkeys(value.strip() for value in patterns))
+    result["derived"] = catalogue_loaded_names(config)
     return result
 
 
+def catalogue_loaded_names(config):
+    """The always-loaded names the MiOS tool catalogue derives: the Open WebUI tools
+    that serve a catalogue category ([owui.verbs_tool].owned_elsewhere) and, with
+    [owui.native_mcp] on, the catalogue's terminal mcp_tools under that connection."""
+    owui = config.get("owui", {})
+    owned = (owui.get("verbs_tool") or {}).get("owned_elsewhere", [])
+    if not isinstance(owned, list) or any(not isinstance(value, str) or not value.strip() for value in owned):
+        raise ValueError("owned_elsewhere must contain nonempty tool names")
+    names = [value.strip() for value in owned]
+    native = owui.get("native_mcp") or {}
+    if native.get("enabled") is True:
+        prefix = native.get("id")
+        if not isinstance(prefix, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,23}", prefix):
+            raise ValueError("native MCP ID must be a short provider-safe identifier")
+        path = Path(__file__).resolve().parents[2] / "lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py"
+        spec = importlib.util.spec_from_file_location("mios_tool_catalogue_visibility", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sec = (config.get("ai") or {}).get("tool_catalogue") or {}
+        names += [f"{prefix}_{tool}" for tool in module.mcp_tools_of(sec)]
+    return list(dict.fromkeys(names))
+
+
 def desired_settings(policy, native_tool=None):
-    patterns = list(policy["always_loaded"])
+    patterns = list(policy["always_loaded"]) + list(policy.get("derived") or [])
     if policy["native_tools_direct"]:
         specs = native_tool.get("specs") if isinstance(native_tool, dict) else None
         if not isinstance(specs, list) or not specs:

@@ -3,8 +3,12 @@
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/ai/hermes-soul.md, usr/share/mios/ai/tool-grounding.md, usr/libexec/mios/mios-hermes-soul-sync, usr/libexec/mios/hermes-worker-firstboot, usr/libexec/mios/mios-mcp-server, usr/share/mios/hermes/config-worker.yaml, usr/bin/hermes, usr/bin/@, usr/share/mios/open-webui/system-prompts/mios-agent.md, usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py
 """Every AI entry point outside agent-pipe gets the same catalogue and grounding."""
 
+import asyncio
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import re
 import subprocess
@@ -170,6 +174,126 @@ class TestMcpScope(unittest.TestCase):
             self.assertFalse(mod._scope_allows(name), name)
         unscoped = _load_mcp("mios_mcp_server_unscoped", None)
         self.assertTrue(unscoped._scope_allows("agent_route"))
+
+
+def _load_source(name, rel):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / rel))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _catalogue_reader():
+    spec = importlib.util.spec_from_file_location("mios_tool_catalogue_test_reader", CATALOGUE_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._ai_section = lambda name: VENDOR.get(name) or {}
+    mod.reload()
+    return mod
+
+
+class TestOwuiVerbsTool(unittest.TestCase):
+    """The Open WebUI mios_verbs spec list is derived from [ai.tool_catalogue]; these
+    fail the moment the installed list and the catalogue drift apart."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ.update(VENDOR_ONLY)
+        cls.installer = _load_source("mios_owui_install_tools_drift", "usr/libexec/mios/mios-owui-install-tools")
+        cls.source = (ROOT / "usr/share/mios/owui/tools/mios_verbs.py").read_text()
+        cls.specs, cls.dispatch = cls.installer.derive_specs(config=VENDOR, source=cls.source)
+        cls.methods = cls.installer.method_args(cls.source)
+
+    def test_every_catalogue_and_extra_verb_is_offered_once(self):
+        names = [s["name"] for s in self.specs]
+        self.assertEqual(len(names), len(set(names)), "a spec name must appear once")
+        owui = VENDOR["owui"]["verbs_tool"]
+        owned = set(owui["owned_elsewhere"])
+        catalogue = _catalogue_reader()
+        for key in catalogue.catalogue_verbs(verb_catalog=VENDOR["verbs"]) + owui["extra_verbs"]:
+            cfg = VENDOR["verbs"][key]
+            facing = str(cfg.get("model_name") or "").strip() or key
+            if key in owned or facing in owned:
+                self.assertNotIn(facing, names, f"{key} is served by another Open WebUI tool")
+                continue
+            self.assertTrue(key in names or facing in names, f"{key} ({facing}) missing from mios_verbs")
+        for need in ("windows_desktop_type_text", "windows_desktop_press_key", "windows_desktop_click",
+                     "windows_desktop_screenshot", "open_app", "list_windows", "create_file",
+                     "file_edit", "web_search", "open_url", "run_in_shell"):
+            self.assertIn(need, names)
+
+    def test_every_spec_runs_a_method_or_the_agent_pipe_dispatcher(self):
+        for spec in self.specs:
+            name = spec["name"]
+            props = set(spec["parameters"]["properties"])
+            self.assertTrue(set(spec["parameters"]["required"]) <= props, name)
+            if name in self.methods:
+                self.assertNotIn(name, self.dispatch)
+                self.assertTrue(props <= set(self.methods[name][0]),
+                                f"{name}: spec parameters the method does not take: {props - set(self.methods[name][0])}")
+            else:
+                self.assertIn(name, self.dispatch, f"{name} has neither a method nor a dispatch verb")
+                self.assertIn(self.dispatch[name]["verb"], VENDOR["verbs"])
+                self.assertTrue(self.dispatch[name]["doc"], f"{name}: Open WebUI replaces an empty doc with the name")
+
+    def test_installer_writes_exactly_the_derived_list_and_map(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "webui.db"
+            con = sqlite3.connect(db)
+            con.executescript(
+                "CREATE TABLE tool (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, content TEXT, specs TEXT,"
+                " meta TEXT, created_at INTEGER, updated_at INTEGER);"
+                "CREATE TABLE model (id TEXT PRIMARY KEY, meta TEXT, updated_at INTEGER);"
+                "CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);"
+                "INSERT INTO user VALUES ('admin-fixture', 'admin', 1);"
+                "INSERT INTO model VALUES ('mios-ai', '{}', 1);")
+            con.commit()
+            con.close()
+            inst = self.installer
+            saved = (inst.DB_PATH, inst.SRC_PATH, inst.model_targets, inst.derive_specs)
+            inst.DB_PATH, inst.model_targets = db, (lambda: ["mios-ai"])
+            inst.SRC_PATH = ROOT / "usr/share/mios/owui/tools/mios_verbs.py"
+            inst.derive_specs = lambda source=None: saved[3](config=VENDOR, source=source)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(inst.install_local_tools(), 0)
+            finally:
+                inst.DB_PATH, inst.SRC_PATH, inst.model_targets, inst.derive_specs = saved
+            con = sqlite3.connect(db)
+            content, specs = con.execute("SELECT content, specs FROM tool WHERE id='mios_verbs'").fetchone()
+            con.close()
+        self.assertEqual(json.loads(specs), self.specs, "installed specs drifted from [ai.tool_catalogue]")
+        self.assertIn("_CATALOGUE_DISPATCH = " + repr(self.dispatch), content)
+        self.assertTrue(content.startswith(self.source.rstrip("\n")))
+
+    def test_derived_names_dispatch_through_agent_pipe_under_the_chat_key(self):
+        try:
+            import pydantic  # noqa: F401 -- the Open WebUI tool needs it
+        except ImportError:
+            self.skipTest("pydantic is not installed")
+        content = self.installer.with_dispatch_map(self.source, self.dispatch)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mios_verbs_installed.py"
+            path.write_text(content)
+            loader = importlib.machinery.SourceFileLoader("mios_verbs_installed", str(path))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        seen = []
+        mod._dispatch_verb = lambda verb, args, conversation, timeout: seen.append(
+            (verb, args, conversation)) or {"success": True, "output": "fixture"}
+        tool = mod.Tools()
+        fn = tool.windows_desktop_type_text
+        self.assertEqual(fn.__doc__, VENDOR["verbs"]["pc_type"]["desc"])
+        out = asyncio.run(fn(__metadata__={"chat_id": "chat-1"}, text="hello", hwnd=None))
+        self.assertEqual(json.loads(out)["output"], "fixture")
+        key = _catalogue_reader().conversation_key({}, {"x-openwebui-chat-id": "chat-1"})
+        self.assertEqual(seen, [("pc_type", {"text": "hello"}, key)])
+        self.assertFalse(hasattr(tool, "not_a_catalogue_tool"))
+        self.assertFalse(hasattr(tool, "file_handler"))
+        self.assertTrue(callable(tool.open_app), "an implemented verb keeps its own method")
 
 
 class TestFrontEnds(unittest.TestCase):
