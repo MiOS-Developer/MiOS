@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_files_scanned": 4469,
+  "total_metadata_entries": 3581,
+  "total_hints": 3575,
+  "total_functions_indexed": 2369,
+  "total_related_links": 7333,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6097,12 +6097,32 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/remote_sessions.rs",
+      "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions] [tailscale.serve.routes] [ports] [identity]",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "src/mios-rs/miosd/src/remote_login.rs"
+      ],
+      "functions": [
+        "Catalogue::from_doc",
+        "Catalogue::roles_for",
+        "Catalogue::offers",
+        "Catalogue::resolve",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/sessions.rs",
-      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section; keyboard, controller vocabulary and mouse driven, Linux-console safe.",
+      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-terminal",
-        "tools/native/mios-resolver/src/terminal_tuis.rs"
+        "tools/native/mios-resolver/src/terminal_tuis.rs",
+        "src/mios-rs/miosd/src/remote_sessions.rs"
       ],
       "functions": [],
       "doc": null,
@@ -10822,6 +10842,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-remote-session-catalogue.py",
+      "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]): every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions] [terminal.remote_login]",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },

@@ -3539,6 +3539,11 @@ remote.device_forwarding.exclude_domains  MIOS_REMOTE_DEVICE_FORWARDING_EXCLUDE_
 remote.device_forwarding.usb.allow  MIOS_REMOTE_DEVICE_FORWARDING_USB_ALLOW
 remote.device_forwarding.usb.deny  MIOS_REMOTE_DEVICE_FORWARDING_USB_DENY
 remote.device_forwarding.usb.max_devices  MIOS_REMOTE_DEVICE_FORWARDING_USB_MAX_DEVICES
+remote.sessions.enabled  MIOS_REMOTE_SESSIONS_ENABLED
+remote.sessions.title  MIOS_REMOTE_SESSIONS_TITLE
+remote.sessions.roles  MIOS_REMOTE_SESSIONS_ROLES
+remote.sessions.transports  MIOS_REMOTE_SESSIONS_TRANSPORTS
+remote.sessions.entries  MIOS_REMOTE_SESSIONS_ENTRIES
 flatpak.prefer_beta  MIOS_FLATPAK_PREFER_BETA
 flatpak.default_remote  MIOS_FLATPAK_DEFAULT_REMOTE
 flatpak.default_scope  MIOS_FLATPAK_DEFAULT_SCOPE
