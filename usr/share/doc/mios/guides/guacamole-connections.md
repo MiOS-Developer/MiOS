@@ -43,14 +43,14 @@ Session types (`[guacamole.sessions.*]`):
 | Session | Protocol | Target port (`port_key`) | Login |
 |---|---|---|---|
 | `mios` | VNC | `[ports].vnc`: wayvnc on the live MiOS (Hyprland) session (`[remote.vnc]`, `mios-vnc.service`; VeNCrypt TLS, PAM) | `[identity].username`, `MIOS_GUACAMOLE_VNC_PASSWORD` (that account's own password: wayvnc checks it through PAM) |
-| `gnome` | RDP | `[ports].rdp`: GNOME Remote Desktop | `MIOS_GUACAMOLE_RDP_USER` (else `[identity].username`), `MIOS_GUACAMOLE_RDP_PASSWORD` |
+| `gnome` | RDP | `[ports].rdp_gnome`: GNOME Remote Desktop's remote login (`[remote.gnome]`) | `MIOS_GUACAMOLE_RDP_USER` (else `[identity].username`), `MIOS_GUACAMOLE_RDP_PASSWORD` |
 | `tmux-os` | SSH | `[ports].ssh`, running `[terminal.remote_login].session_command` (the MiOS Session Selector) | `[identity].username`, `MIOS_GUACAMOLE_SSH_KEY`, `MIOS_GUACAMOLE_SSH_PASSPHRASE` |
-| `windows` | RDP | `[ports].rdp_windows`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
-| `windows-admin` | RDP | `[ports].rdp_windows`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |
+| `windows` | RDP | `[ports].windows_rdp`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
+| `windows-admin` | RDP | `[ports].windows_rdp`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |
 
 A session whose `port_key` is not in `[ports]` is skipped, and the render says
 which key is missing. `vnc` is the port `[remote.transports.vnc]` serves;
-`rdp_windows` is the key the Windows-side work adds. The Blade owns the
+`windows_rdp` is the Windows host's own RDP listener (protocol-pinned). The Blade owns the
 hardware: a hosted guest has no GPU encoder or display, so its desktops are
 software VNC/RDP; the Blade's own
 hardware-encoded streams are Sunshine's, not Guacamole's.

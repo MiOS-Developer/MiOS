@@ -1221,7 +1221,7 @@ command_source = "terminal.remote_login.session_command"
 [guacamole.sessions.windows]
 label = "Windows (console user)"
 protocol = "rdp"
-port_key = "rdp_windows"
+port_key = "windows_rdp"
 username_source = "identity.username"
 domain = "{host}"
 password_key = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
@@ -1229,7 +1229,7 @@ password_key = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
 [guacamole.sessions.windows-admin]
 label = "Windows (admin)"
 protocol = "rdp"
-port_key = "rdp_windows"
+port_key = "windows_rdp"
 username_source = "identity.admin_username"
 domain = "."
 password_key = "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD"
@@ -1368,7 +1368,7 @@ warning = "disconnects the console session"
         ]);
         let (xml, cat, notes) = rendered(&st, &s, &secrets_all());
         // Self over loopback, the Blade peer, the Windows host's MiOS-DEV guest; mios is
-        // skipped (no [ports].vnc here) and so are the Windows sessions (no rdp_windows).
+        // skipped (no [ports].vnc here) and so are the Windows sessions (no windows_rdp).
         assert_eq!(
             ids(&cat),
             [
@@ -1387,7 +1387,7 @@ warning = "disconnects the console session"
         assert!(
             notes
                 .iter()
-                .any(|n| n.contains("[ports].rdp_windows is not set")),
+                .any(|n| n.contains("[ports].windows_rdp is not set")),
             "{notes:?}"
         );
         assert!(!xml.contains("us-nyc") && !xml.contains("friend-box") && !xml.contains("phone"));
@@ -1438,7 +1438,7 @@ warning = "disconnects the console session"
     fn a_session_whose_port_key_resolves_renders_on_every_kind_that_offers_it() {
         let ssot = SSOT.replace(
             "guacamole_web = 8220",
-            "guacamole_web = 8220\nvnc = 8350\nrdp_windows = 3389",
+            "guacamole_web = 8220\nvnc = 8350\nwindows_rdp = 3389",
         );
         let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
         let s = status(&[("X570", "windows", "100.64.0.103")]);
@@ -1736,6 +1736,25 @@ warning = "disconnects the console session"
                 "{want} not planned: {notes:?}"
             );
         }
+        // The Windows sessions dial the declared [ports].windows_rdp, so they render too.
+        let mut notes = Vec::new();
+        let hosts = super::hosts(
+            &st,
+            Some(&status(&[("X570", "windows", "100.64.0.103")])),
+            "",
+            &mut notes,
+        );
+        let planned = plan(&st, &hosts, &mut notes);
+        let windows_rdp = get(&data, "ports.windows_rdp").and_then(Value::as_integer);
+        for want in ["windows@x570", "windows-admin@x570"] {
+            let p = planned.iter().find(|p| p.id == want);
+            assert!(p.is_some(), "{want} not planned: {notes:?}");
+            assert_eq!(p.map(|p| i64::from(p.port)), windows_rdp, "{want}");
+        }
+        assert!(
+            !notes.iter().any(|n| n.contains("is not set")),
+            "no shipped session names an undeclared port: {notes:?}"
+        );
         for s in st.sessions.values() {
             assert!(
                 st.offer.values().any(|o| o.contains(&s.key)),

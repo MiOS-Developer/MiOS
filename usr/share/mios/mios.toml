@@ -8361,7 +8361,7 @@ parameters      = { terminal-type = "xterm-256color" }
 [guacamole.sessions.windows]
 label           = "Windows (console user)"
 protocol        = "rdp"
-port_key        = "rdp_windows"          # the Windows host's own RDP listener: the [ports] key the Windows-side work adds
+port_key        = "windows_rdp"          # the Windows host's own RDP listener (Remote Desktop Services, protocol-pinned)
 username_source = "identity.username"
 domain          = "{host}"
 password_key    = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
@@ -8370,7 +8370,7 @@ parameters      = { security = "nla", ignore-cert = "true", resize-method = "dis
 [guacamole.sessions.windows-admin]
 label           = "Windows (.\\admin)"
 protocol        = "rdp"
-port_key        = "rdp_windows"
+port_key        = "windows_rdp"
 username_source = "identity.admin_username"
 domain          = "."
 password_key    = "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD"
