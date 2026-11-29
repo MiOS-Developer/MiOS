@@ -20013,6 +20013,7 @@ unit = [
     "tests/test-nested-multiuse-live.py",
     "tests/test-nested-session-scaling.py",
     "tests/test-pip-gravity-drawer-live.py",
+    "tests/test-pip-resize-gravity.py",
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
     "tests/test-keymap-overlay.py",
@@ -21346,6 +21347,10 @@ spring_damping = 22.0
 throw_min_speed_px_s = 400.0       # gentle drags keep the nearest-rail gravity; 0 disables throwing
 throw_max_speed_px_s = 6000.0      # cap release velocity (logical pixels/s), including delayed/jumped frames
 throw_deceleration_px_s2 = 3200.0 # unit-area stopping force; larger panes carry more inertia than small panes
+resize_snap_proximity_px = 32      # magnet-resize: a PiP's free edge within this many px of a non-PiP window on the active workspace (or of the work area) snaps to it, stack_gap off a facing edge; 0 = off
+rail_swap_px = 120                 # a drag this far from where it started toward the other rail swaps rails before the centre line; 0 = the nearer half only
+rail_swap_travel_frac = 0.25       # ...capped at this fraction of the pane's free travel between the rails
+mass_model = "inertia"             # inertia: a released throw carries farther the larger the pane (throw_*); flick: larger panes swap rails on less flick and settle softer ([desktop.pip_gravity.flick])
 settle_ms = 350                      # operator must hold still this long before gravity pulls
 idle_poll_ms = 120
 active_poll_ms = 16
@@ -21363,6 +21368,17 @@ match = [
   { class = "(?i)^(discord|discordptb|discordcanary|vesktop|com\\.discordapp\\.discord(ptb|canary)?)$", initial_title = "^Discord Popout$" },
   { class = "^(chromium-browser|Chromium-browser|chromium)$", sibling_class = "(?i)^(spotify|com\\.spotify\\.client)$" },
 ]
+
+# mass_model = "flick": every factor [a, b] is a + b/m, with m the pane's area over the output's, clamped to
+# [min_mass, 1], so smaller panes pull and spring snappier and larger ones swap rails on less flick. There is no
+# throw projection under this model: the drag speed swaps rails directly.
+[desktop.pip_gravity.flick]
+min_mass = 0.1
+swap_speed_px_s = [150.0, 30.0]    # drag speed toward the other rail that swaps rails (logical px/s)
+swap_distance = [0.5, 0.05]        # factor on rail_swap_px
+pull = [0.6, 0.04]                 # factor on attract_px
+stiffness = [0.7, 0.03]            # factor on spring_stiffness
+velocity_smoothing = 0.6           # weight of the newest drag sample in the drag-speed estimate
 
 # The dock: the localhost/sessions half of the HUD (apps, windows, sessions, VMs and moving windows between them);
 # the topbar is the other half (inbound, external, notifications, systems). usr/share/doc/mios/guides/hud.md.

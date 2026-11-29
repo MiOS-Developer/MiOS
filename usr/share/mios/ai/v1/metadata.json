@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_files_scanned": 4468,
+  "total_metadata_entries": 3580,
+  "total_hints": 3574,
+  "total_functions_indexed": 2367,
+  "total_related_links": 7332,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -10488,6 +10488,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-pip-resize-gravity.py",
+      "hint": "Two-sided CLI gate for the PiP handling merged from mios-pip-resize-gravity: `mios-pip-gravity check` reports the shipped magnet-resize, rail swap and inertia mass model, selects the flick model, and refuses broken values.",
+      "related": [
+        "tools/native/mios-pip-gravity/src/main.rs",
+        "tools/native/mios-pip-gravity/src/gravity.rs",
+        "usr/share/mios/mios.toml [desktop.pip_gravity]",
+        "usr/share/doc/mios/desktop-pip.md"
+      ],
+      "functions": [
+        "find_binary",
+        "section",
+        "TestPipResizeGravity"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-piper-latest.py",
       "hint": "Hermetic two-sided tests for usr/share/mios/piper/install-piper.py: with a mocked PyPI JSON API (file://) and a fake pip (no network), \"latest\" resolves to PyPI's current release, the wheel is checked against PyPI's published sha256 before install and the resolved version is recorded; a wheel whose sha256 differs aborts with nothing installed. Also gates the Containerfile on the installer.",
       "related": [
@@ -15166,7 +15184,7 @@
     },
     {
       "path": "tools/native/mios-pip-gravity/src/gravity.rs",
-      "hint": "Pure geometry + spring physics for PiP gravity (no I/O). Computes magnetic flank-rail targets packed across both rails, HUD avoidance/magnetism, aspect-aware size clamping with min/launch/max size magnets, an exact integer fixed-point plan from natural sizes (a settled layout never moves again), and a damped-spring step. Fully unit-tested.",
+      "hint": "Pure geometry + spring physics for PiP gravity (no I/O). Computes magnetic flank-rail targets packed across both rails (top/bottom rails on portrait outputs), a motion-anchored rail choice, magnet-resize against non-PiP windows, HUD avoidance/magnetism, aspect-aware size clamping with min/launch/max size magnets, the inertia or flick mass model, an exact integer fixed-point plan from natural sizes (a settled layout never moves again), and a damped-spring step. Fully unit-tested.",
       "related": [
         "tools/native/mios-pip-gravity/src/main.rs",
         "usr/share/mios/mios.toml [desktop.pip_gravity]"
@@ -15194,10 +15212,11 @@
     },
     {
       "path": "tools/native/mios-pip-gravity/src/main.rs",
-      "hint": "mios-pip-gravity daemon -- gives floating Picture-in-Picture windows soft magnetic flank rails (left/right columns stacked top-to-bottom, packed across both rails), HUD (topbar/dock) magnetism without hiding them, aspect-aware sizing with min/launch/max size magnets on each PiP's natural size, and a springy settle. Adopts Spotify/Discord/browser PiP windows on map, keeps them on top through Hyprland's native pinned layer, and never moves them for maximize/fullscreen/Theatre. Woken by compositor events (paced), polling as the fallback; flat placement pauses while Hypr3D is active and resumes from the kept slots. Config comes only from the layered SSOT table [desktop.pip_gravity].",
+      "hint": "mios-pip-gravity daemon -- gives floating Picture-in-Picture windows soft magnetic flank rails (left/right columns stacked top-to-bottom, packed across both rails), HUD (topbar/dock) magnetism without hiding them, aspect-aware sizing with min/launch/max size magnets on each PiP's natural size, magnet-resize against the non-PiP windows of the active workspace, top/bottom rails on portrait outputs, a motion-anchored rail choice under the inertia or flick mass model, and a springy settle. Adopts Spotify/Discord/browser PiP windows on map, keeps them on top through Hyprland's native pinned layer, and never moves them for maximize/fullscreen/Theatre. Woken by compositor events (paced), polling as the fallback; flat placement pauses while Hypr3D is active and resumes from the kept slots. Config comes only from the layered SSOT table [desktop.pip_gravity].",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/lib/systemd/user/mios-pip-gravity.service",
+        "tests/test-pip-resize-gravity.py",
         "tools/native/mios-pip-gravity/src/gravity.rs",
         "tools/native/mios-pip-gravity/src/matrix.rs",
         "tools/native/mios-pip-gravity/src/window.rs",
@@ -36293,6 +36312,7 @@
         "tools/native/mios-pip-gravity/src/gravity.rs",
         "tools/native/mios-pip-gravity/src/matrix.rs",
         "tests/test-pip-behaviours-live.py",
+        "tests/test-pip-resize-gravity.py",
         "usr/share/mios/quickshell/DockPopup.qml",
         "usr/share/mios/mios.toml",
         "usr/share/doc/mios/README.md"
