@@ -27,6 +27,8 @@ mod remote_sessions;
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
+#[cfg(target_os = "linux")]
+mod wsl_login;
 use miosd::fhs_sync;
 use miosd::native_generator;
 use miosd::rde;
@@ -616,6 +618,16 @@ enum Commands {
     Appmenu {
         #[command(subcommand)]
         action: appmenu::AppmenuAction,
+    },
+    /// From root on a WSL guest, open a logind session for the MiOS login and run a command in it
+    #[cfg(target_os = "linux")]
+    WslLogin {
+        /// The MiOS login (the Windows host's recorded binding, from [identity].username)
+        #[arg(long)]
+        user: String,
+        /// The command and its arguments, after --
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
     },
     /// Verify or explicitly repair the SSOT tmux namespace without restarting sessions
     TerminalRuntimeCheck {
@@ -2106,6 +2118,13 @@ async fn main() {
         Commands::Appmenu { action } => {
             if let Err(error) = appmenu::run(action).await {
                 eprintln!("[miosd] appmenu: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::WslLogin { user, command } => {
+            if let Err(error) = wsl_login::run(user, command) {
+                eprintln!("[miosd] wsl-login: {error}");
                 std::process::exit(1);
             }
         }

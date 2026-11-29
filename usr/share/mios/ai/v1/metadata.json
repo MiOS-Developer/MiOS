@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
+  "total_files_scanned": 4532,
+  "total_metadata_entries": 3639,
+  "total_hints": 3633,
   "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_related_links": 7609,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6276,6 +6276,18 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/wsl_login.rs",
+      "hint": "`miosd wsl-login`: the Windows host's root entry into a logind user session on a WSL guest. Runs as root",
+      "related": [
+        "usr/share/mios/mios.toml [terminal.windows]",
+        "usr/share/mios/windows/mios-native-client-setup.ps1"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/root.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/tests/integration.rs",
       "hint": "Integration tests for miosd: build progress CLI and adapter, drift-check registry, render-kargs unmanaged-karg preservation, and the resolver inline-table twin (Law 13).",
       "related": [
@@ -6880,6 +6892,20 @@
       "related": [
         "usr/share/mios/windows/mios-native-client-setup.ps1",
         "tests/powershell/NativeProfile.Tests.ps1"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/NativeLoginHandoff.Tests.ps1",
+      "hint": "Execute the generated Windows entry (mios-native-entry.ps1) against a stub wsl.exe: the terminal verbs enter the guest as root through the SSOT login helper (logind hand-off, arguments kept apart), other verbs and a binding without the hand-off stay on wsl.exe -u <login>; the setup records the hand-off in the binding on install and on -RuntimeOnly, and rewrites the entry on both.",
+      "related": [
+        "usr/share/mios/windows/mios-native-client-setup.ps1",
+        "usr/share/mios/mios.toml [terminal.windows]",
+        "src/mios-rs/miosd/src/wsl_login.rs",
+        "tools/native/mios-service-core/src/launcher.rs"
       ],
       "functions": [],
       "doc": null,

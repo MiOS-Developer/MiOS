@@ -66,6 +66,156 @@ pub fn terminal_config(
     ])
 }
 
+/// The wsl.exe arguments that run `command` in the guest for the Windows host. A `login` command (the
+/// terminal verbs) needs a logind user session: with [terminal.windows].login_handoff it enters as root
+/// through login_helper (`miosd wsl-login`), which opens a pam_systemd session for `user` with
+/// `runuser -l`; `wsl.exe -u <user>` lands outside logind. `-e` keeps every argument separate (no shell).
+/// Other commands, and every command with the hand-off off, run directly as `user`.
+pub fn guest_command_args(
+    config: &Value,
+    distro: &str,
+    user: &str,
+    directory: &str,
+    login: bool,
+    command: &[String],
+) -> Result<Vec<String>, String> {
+    if distro.is_empty() || distro.chars().any(char::is_control) {
+        return Err("Invalid WSL distribution name".into());
+    }
+    if user.is_empty()
+        || user == "root"
+        || !user
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return Err("The guest login must be an unprivileged account name".into());
+    }
+    if command.is_empty() {
+        return Err("No guest command".into());
+    }
+    let handoff = login
+        && config
+            .pointer("/terminal/windows/login_handoff")
+            .and_then(Value::as_bool)
+            .ok_or("SSOT terminal.windows.login_handoff must be a boolean")?;
+    let mut args: Vec<String> = vec!["-d".into(), distro.into()];
+    if handoff {
+        let helper = config
+            .pointer("/terminal/windows/login_helper")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|h| h.first().is_some_and(|p| p.starts_with('/')))
+            .ok_or("SSOT terminal.windows.login_helper must start with an absolute guest path")?;
+        args.extend([
+            "-u".into(),
+            "root".into(),
+            "--cd".into(),
+            directory.into(),
+            "-e".into(),
+        ]);
+        args.extend(helper);
+        args.extend(["--user".into(), user.into(), "--".into()]);
+    } else {
+        args.extend([
+            "-u".into(),
+            user.into(),
+            "--cd".into(),
+            directory.into(),
+            "--".into(),
+        ]);
+    }
+    args.extend(command.iter().cloned());
+    Ok(args)
+}
+
+#[cfg(test)]
+mod guest_command_tests {
+    use super::guest_command_args;
+    use serde_json::json;
+
+    fn config(handoff: bool) -> serde_json::Value {
+        json!({"terminal": {"windows": {"login_handoff": handoff, "login_helper": ["/usr/bin/miosd", "wsl-login"]}}})
+    }
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn terminal_verbs_enter_through_the_login_helper_as_root() {
+        let got = guest_command_args(
+            &config(true),
+            "MiOS-DEV",
+            "user",
+            "/home/user",
+            true,
+            &strings(&["/usr/libexec/mios/mios-terminal", "a b", "$HOME"]),
+        )
+        .expect("args");
+        assert_eq!(
+            got,
+            strings(&[
+                "-d",
+                "MiOS-DEV",
+                "-u",
+                "root",
+                "--cd",
+                "/home/user",
+                "-e",
+                "/usr/bin/miosd",
+                "wsl-login",
+                "--user",
+                "user",
+                "--",
+                "/usr/libexec/mios/mios-terminal",
+                "a b",
+                "$HOME",
+            ])
+        );
+    }
+
+    #[test]
+    fn other_commands_and_the_hand_off_off_run_as_the_user() {
+        let direct = strings(&[
+            "-d",
+            "MiOS-DEV",
+            "-u",
+            "user",
+            "--cd",
+            "/",
+            "--",
+            "/usr/bin/btop",
+        ]);
+        let cmd = strings(&["/usr/bin/btop"]);
+        assert_eq!(
+            guest_command_args(&config(true), "MiOS-DEV", "user", "/", false, &cmd).expect("off"),
+            direct
+        );
+        assert_eq!(
+            guest_command_args(&config(false), "MiOS-DEV", "user", "/", true, &cmd).expect("off"),
+            direct
+        );
+    }
+
+    #[test]
+    fn negative_bad_inputs_and_ssot_are_refused() {
+        let cmd = strings(&["/bin/true"]);
+        assert!(guest_command_args(&config(true), "MiOS-DEV", "root", "/", true, &cmd).is_err());
+        assert!(guest_command_args(&config(true), "MiOS-DEV", "a;b", "/", true, &cmd).is_err());
+        assert!(guest_command_args(&config(true), "", "user", "/", true, &cmd).is_err());
+        assert!(guest_command_args(&config(true), "MiOS-DEV", "user", "/", true, &[]).is_err());
+        let relative = json!({"terminal": {"windows": {"login_handoff": true, "login_helper": ["miosd", "wsl-login"]}}});
+        assert!(guest_command_args(&relative, "MiOS-DEV", "user", "/", true, &cmd).is_err());
+        let missing = json!({"terminal": {"windows": {}}});
+        assert!(guest_command_args(&missing, "MiOS-DEV", "user", "/", true, &cmd).is_err());
+    }
+}
+
 /// The Windows host tmux: the native MiOS-Tmux under %LOCALAPPDATA% ([terminal.windows].mios_tmux)
 /// when it is installed, else [terminal.windows].executable from PATH.
 pub fn host_tmux_executable(

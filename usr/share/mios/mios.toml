@@ -13645,6 +13645,15 @@ socket_name = "mios-windows"
 glyph_mode = "auto" # nerd only after the native client font is verified; ascii is always safe
 session_name = "MiOS-WIN"
 shell = "cmd.exe"
+# The terminal verbs need a logind user session (the terminal desktop, systemd --user units), and
+# `wsl.exe -u <user>` lands outside logind. With login_handoff they enter the guest as root through
+# login_helper, which runs login_runuser -l for the MiOS login (pam_systemd, Class=user). login_cwd_env
+# carries the working directory across the login; login_preserve_env are the client variables kept.
+login_handoff = true
+login_helper = ["/usr/bin/miosd", "wsl-login"]
+login_runuser = "/usr/sbin/runuser"
+login_cwd_env = "MIOS_LOGIN_CWD"
+login_preserve_env = ["WT_SESSION", "WT_PROFILE_ID", "WSLENV", "COLORTERM"]
 
 [terminal.gui_min]
 width               = 1600

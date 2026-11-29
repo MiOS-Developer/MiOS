@@ -421,16 +421,14 @@ mod desktop {
     fn guest_terminal(config: &Value, binding: &Value) -> Result<(), String> {
         let policy = mios_service_core::launcher::terminal_config(config, "", false)?;
         let status = Command::new("wsl.exe")
-            .args([
-                "-d",
+            .args(mios_service_core::launcher::guest_command_args(
+                config,
                 text(binding, "distro")?,
-                "-u",
                 text(binding, "linuxUser")?,
-                "--cd",
                 &policy[7],
-                "--",
-                "/usr/libexec/mios/mios-terminal",
-            ])
+                true,
+                &["/usr/libexec/mios/mios-terminal".into()],
+            )?)
             .status()
             .map_err(|e| e.to_string())?;
         if !status.success() {
@@ -588,16 +586,14 @@ mod desktop {
             };
             let policy = mios_service_core::launcher::terminal_config(config, "", false)?;
             let status = Command::new("wsl.exe")
-                .args([
-                    "-d",
+                .args(mios_service_core::launcher::guest_command_args(
+                    config,
                     text(&binding, "distro")?,
-                    "-u",
                     text(&binding, "linuxUser")?,
-                    "--cd",
                     &policy[7],
-                    "--",
-                ])
-                .args(command)
+                    matches!(verb, "terminal" | "ai-terminal"),
+                    &command,
+                )?)
                 .status()
                 .map_err(|e| e.to_string())?;
             if !status.success() {
