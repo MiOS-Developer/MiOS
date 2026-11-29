@@ -914,7 +914,11 @@ impl Catalogue {
             } else {
                 Some(value(&entry.session_key))
             },
-            account: account.clone(),
+            // Only a client that signs in to the desktop server is told an account: a stream
+            // shows the session as it is, and Guacamole's connection holds its own sign-in.
+            account: account
+                .clone()
+                .filter(|_| matches!(kind, Some(Kind::Rdp | Kind::Vnc))),
             note: fill(&entry.note),
             warning: fill(&entry.warning),
             ..Target::default()
@@ -1442,7 +1446,7 @@ port = "ssh"
 route = "ttyd_bash"
 
 [[remote.sessions.entries]]
-id = "mios-desktop"
+id = "mios"
 label = "MiOS desktop"
 type = "graphical"
 session_key = "desktop.greeter.default_session"
@@ -1465,29 +1469,22 @@ roles = ["blade", "dev", "node", "windows"]
 transports = ["terminal"]
 
 [[remote.sessions.entries]]
-id = "windows-console"
-label = "Windows desktop (live console stream)"
+id = "windows"
+label = "Windows desktop (console user)"
 type = "graphical"
 roles = ["windows"]
-transports = ["sunshine", "steam", "guacamole-browser"]
-
-[[remote.sessions.entries]]
-id = "windows-rdp-console"
-label = "Windows RDP as the console user"
-type = "graphical"
-roles = ["windows"]
-transports = ["rdp"]
+transports = ["sunshine", "steam", "guacamole-browser", "rdp"]
 port = ""
 account_key = "identity.username"
 account_format = "{{host}}\\{{account}}"
-note = "Reconnects to the live console session of {{account}} on {{host}}."
+note = "The live console session of {{account}} on {{host}}."
 
 [[remote.sessions.entries]]
-id = "windows-rdp-other"
+id = "windows-admin"
 label = "Windows RDP as another user"
 type = "graphical"
 roles = ["windows"]
-transports = ["rdp"]
+transports = ["rdp", "guacamole-browser"]
 port = ""
 account_key = "identity.admin_username"
 account_format = ".\\{{account}}"
@@ -1536,12 +1533,11 @@ delivery = ["both", "app", "browser"]
         assert_eq!(
             ids,
             [
-                "mios-desktop",
+                "mios",
                 "gnome",
                 "tmux-os",
-                "windows-console",
-                "windows-rdp-console",
-                "windows-rdp-other",
+                "windows",
+                "windows-admin",
                 "options"
             ]
         );
@@ -1701,14 +1697,14 @@ delivery = ["both", "app", "browser"]
                 .collect()
         };
         let blade = pairs(&["blade"], Delivery::Both);
-        assert!(blade.contains(&("mios-desktop".into(), Some(Kind::Sunshine))));
-        assert!(blade.contains(&("mios-desktop".into(), Some(Kind::Steam))));
+        assert!(blade.contains(&("mios".into(), Some(Kind::Sunshine))));
+        assert!(blade.contains(&("mios".into(), Some(Kind::Steam))));
         assert!(blade.contains(&("gnome".into(), Some(Kind::Rdp))));
         assert!(!blade.iter().any(|(e, _)| e.starts_with("windows")));
         // Disabled transports are never offered.
         assert!(!blade.iter().any(|(_, k)| *k == Some(Kind::Vnc)));
         let dev = pairs(&["dev"], Delivery::Both);
-        assert!(dev.contains(&("mios-desktop".into(), Some(Kind::Rdp))));
+        assert!(dev.contains(&("mios".into(), Some(Kind::Rdp))));
         assert!(dev.contains(&("gnome".into(), Some(Kind::GuacamoleBrowser))));
         assert!(!dev
             .iter()
@@ -1723,11 +1719,11 @@ delivery = ["both", "app", "browser"]
         );
         let windows = pairs(&["windows"], Delivery::Both);
         assert_eq!(windows[0], (String::from("tmux-os"), Some(Kind::Terminal)));
-        assert!(windows.contains(&("windows-console".into(), Some(Kind::Sunshine))));
-        assert!(windows.contains(&("windows-rdp-other".into(), Some(Kind::Rdp))));
+        assert!(windows.contains(&("windows".into(), Some(Kind::Sunshine))));
+        assert!(windows.contains(&("windows-admin".into(), Some(Kind::Rdp))));
         // One role must offer both halves: dev's desktop never borrows windows' encoder.
         let mixed = pairs(&["dev", "windows"], Delivery::Both);
-        assert!(!mixed.contains(&("mios-desktop".into(), Some(Kind::Sunshine))));
+        assert!(!mixed.contains(&("mios".into(), Some(Kind::Sunshine))));
         // Delivery filters rows: app-only drops browser streams, browser-only keeps terminals.
         assert!(!pairs(&["blade"], Delivery::App)
             .iter()
@@ -1738,7 +1734,7 @@ delivery = ["both", "app", "browser"]
             .all(|(_, k)| matches!(k, None | Some(Kind::GuacamoleBrowser | Kind::Terminal))));
         assert!(c
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Sunshine),
                 &host("mios-dev", &["dev"]),
                 &Mesh::default()
@@ -1752,7 +1748,7 @@ delivery = ["both", "app", "browser"]
         let c = catalogue();
         let t = c
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Rdp),
                 &host("mios-b550", &["blade"]),
                 &Mesh::default(),
@@ -1788,18 +1784,13 @@ delivery = ["both", "app", "browser"]
             roles: vec!["windows".into()],
         };
         let console = c
-            .resolve(
-                "windows-rdp-console",
-                Some(Kind::Rdp),
-                &windows,
-                &Mesh::default(),
-            )
+            .resolve("windows", Some(Kind::Rdp), &windows, &Mesh::default())
             .unwrap();
         assert_eq!(console.account.as_deref(), Some("MIOS-1\\user"));
         assert!(console.warning.is_none());
         assert_eq!(
             console.note.as_deref(),
-            Some("Reconnects to the live console session of MIOS-1\\user on MIOS-1.")
+            Some("The live console session of MIOS-1\\user on MIOS-1.")
         );
         // Windows' own listener: the client's protocol default, never MiOS-DEV's [ports].rdp.
         let file = console.rdp_file.as_deref().unwrap();
@@ -1813,12 +1804,7 @@ delivery = ["both", "app", "browser"]
             .unwrap()
             .contains("username=s:MIOS-1%5Cuser"));
         let other = c
-            .resolve(
-                "windows-rdp-other",
-                Some(Kind::Rdp),
-                &windows,
-                &Mesh::default(),
-            )
+            .resolve("windows-admin", Some(Kind::Rdp), &windows, &Mesh::default())
             .unwrap();
         assert_eq!(other.account.as_deref(), Some(".\\admin"));
         assert_eq!(
@@ -1829,6 +1815,12 @@ delivery = ["both", "app", "browser"]
             let json = serde_json::to_string(target).unwrap();
             assert!(!json.contains(SECRET) && !json.contains('@'), "{json}");
         }
+        // The console user's stream shows the same session and signs nobody in.
+        let stream = c
+            .resolve("windows", Some(Kind::Sunshine), &windows, &Mesh::default())
+            .unwrap();
+        assert_eq!(stream.account, None);
+        assert_eq!(stream.note, console.note);
     }
 
     #[test]
@@ -1837,24 +1829,14 @@ delivery = ["both", "app", "browser"]
         let windows = host("mios-1", &["windows"]);
         let dev = host("mios-dev", &["dev"]);
         assert_eq!(
-            c.resolve(
-                "windows-console",
-                Some(Kind::Sunshine),
-                &windows,
-                &Mesh::default()
-            )
-            .unwrap()
-            .app
-            .as_deref(),
+            c.resolve("windows", Some(Kind::Sunshine), &windows, &Mesh::default())
+                .unwrap()
+                .app
+                .as_deref(),
             Some("moonlight://mios-1.tailnet.ts.net:47989/Desktop")
         );
         let steam = c
-            .resolve(
-                "windows-console",
-                Some(Kind::Steam),
-                &windows,
-                &Mesh::default(),
-            )
+            .resolve("windows", Some(Kind::Steam), &windows, &Mesh::default())
             .unwrap();
         assert_eq!(steam.app.as_deref(), Some("steam://open/bigpicture"));
         assert_eq!(
@@ -1864,7 +1846,7 @@ delivery = ["both", "app", "browser"]
         // A Windows host runs no Guacamole: this node's serves its browser stream.
         assert!(c
             .resolve(
-                "windows-console",
+                "windows",
                 Some(Kind::GuacamoleBrowser),
                 &windows,
                 &Mesh::default()
@@ -1872,7 +1854,7 @@ delivery = ["both", "app", "browser"]
             .is_err());
         let relayed = c
             .resolve(
-                "windows-console",
+                "windows",
                 Some(Kind::GuacamoleBrowser),
                 &windows,
                 &Mesh {
@@ -1935,7 +1917,7 @@ delivery = ["both", "app", "browser"]
         let c = catalogue();
         let t = c
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Sunshine),
                 &host("mios-b550", &["blade"]),
                 &Mesh::default(),
@@ -2023,7 +2005,7 @@ delivery = ["both", "app", "browser"]
         let vnc = Catalogue::from_doc(&doc(&vnc)).unwrap().unwrap();
         let target = vnc
             .resolve(
-                "mios-desktop",
+                "mios",
                 Some(Kind::Vnc),
                 &Host {
                     dns_name: String::new(),
@@ -2040,7 +2022,7 @@ delivery = ["both", "app", "browser"]
             ..host("self", &["blade"])
         };
         assert!(c
-            .resolve("mios-desktop", Some(Kind::Rdp), &local, &Mesh::default())
+            .resolve("mios", Some(Kind::Rdp), &local, &Mesh::default())
             .unwrap_err()
             .contains("no tailnet address"));
         let options = c.resolve("options", None, &node, &Mesh::default()).unwrap();
@@ -2070,7 +2052,7 @@ delivery = ["both", "app", "browser"]
             .iter()
             .any(|offer| offer.transport == Some(Kind::Vnc)));
         assert_eq!(
-            on.resolve("mios-desktop", Some(Kind::Vnc), &blade, &Mesh::default())
+            on.resolve("mios", Some(Kind::Vnc), &blade, &Mesh::default())
                 .unwrap()
                 .app
                 .as_deref(),
@@ -2084,7 +2066,7 @@ delivery = ["both", "app", "browser"]
             .iter()
             .any(|offer| offer.transport == Some(Kind::Vnc)));
         assert!(off
-            .resolve("mios-desktop", Some(Kind::Vnc), &blade, &Mesh::default())
+            .resolve("mios", Some(Kind::Vnc), &blade, &Mesh::default())
             .unwrap_err()
             .contains("not offered"));
         let error = Catalogue::from_doc(&doc(&with("enabled = \"yes\""))).unwrap_err();
@@ -2109,9 +2091,7 @@ delivery = ["both", "app", "browser"]
             gateway: Some(&dev),
             hosts: &[dev.clone(), blade, windows],
         };
-        let rdp = c
-            .resolve("mios-desktop", Some(Kind::Rdp), &dev, &mesh)
-            .unwrap();
+        let rdp = c.resolve("mios", Some(Kind::Rdp), &dev, &mesh).unwrap();
         assert!(rdp
             .rdp_file
             .unwrap()
@@ -2125,7 +2105,7 @@ delivery = ["both", "app", "browser"]
             .resolve("gnome", Some(Kind::GuacamoleBrowser), &dev, &mesh)
             .is_err());
         // Without a forwarding host in the mesh the target stays unavailable, with the reason.
-        let alone = c.resolve("mios-desktop", Some(Kind::Rdp), &dev, &Mesh::default());
+        let alone = c.resolve("mios", Some(Kind::Rdp), &dev, &Mesh::default());
         assert!(alone.unwrap_err().contains("no tailnet address"));
         // Only declared roles forward: a hosted node is never dialled through a Blade.
         let guest = Host {

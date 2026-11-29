@@ -71,8 +71,8 @@ check('vnc transport dials [remote.transports.vnc] and follows its server switch
       and transports['vnc'].get('provided_by') == rt.get('vnc', {}).get('provided_by') and 'enabled' not in transports['vnc'],
       transports['vnc'])
 
-required = {'mios-desktop': 'graphical', 'gnome': 'graphical', 'tmux-os': 'terminal', 'windows-console': 'graphical',
-            'windows-rdp-console': 'graphical', 'windows-rdp-other': 'graphical', 'options': 'options'}
+required = {'mios': 'graphical', 'gnome': 'graphical', 'tmux-os': 'terminal', 'windows': 'graphical',
+            'windows-admin': 'graphical', 'options': 'options'}
 check('catalogue has the required entries and types', all(entries.get(i, {}).get('type') == k for i, k in required.items()),
       sorted(entries))
 for eid, e in entries.items():
@@ -88,20 +88,28 @@ for eid, e in entries.items():
         check(f'entry {eid}: account_format places the account without a domain suffix',
               '{account}' in e['account_format'] and '@' not in e['account_format'])
 
-mios = entries['mios-desktop']
+# The entry ids are the session types: the type map's ([remote.sessions].order) and the ones
+# Guacamole streams ([guacamole.sessions]), so a browser row opens that <id>@<host> connection.
+sessions = {i for i, e in entries.items() if e['type'] != 'options'}
+check('entry ids are the session types Guacamole streams', sessions == set(at('guacamole.sessions') or {}),
+      sorted(sessions))
+check('every type-map session type is an entry', set(at('remote.sessions.order') or []) <= sessions)
+mios = entries['mios']
 check('MiOS desktop session is the greeter default (Hyprland)', mios.get('session_key') == 'desktop.greeter.default_session')
 check('MiOS desktop and GNOME are offered on Blades and MiOS-DEV',
       {'blade', 'dev'} <= set(mios['roles']) and {'blade', 'dev'} <= set(entries['gnome']['roles']))
 check('tmux-os is offered on every role', set(entries['tmux-os']['roles']) == set(roles))
-console, other = entries['windows-rdp-console'], entries['windows-rdp-other']
-check('Windows console stream is the default live-desktop path',
-      entries['windows-console']['transports'][0] in DISPLAY_KINDS and 'guacamole-browser' in entries['windows-console']['transports'])
+console, other = entries['windows'], entries['windows-admin']
+check('Windows console stream is the default live-desktop path, RDP as the console user beside it',
+      console['transports'][0] in DISPLAY_KINDS and {'guacamole-browser', 'rdp'} <= set(console['transports']))
 check('Windows RDP as the console user signs in as <host>\\user without a warning',
       console['account_key'] == 'identity.username' and console['account_format'] == '{host}\\{account}' and not console.get('warning'))
 check('Windows RDP as another user signs in as .\\admin and warns about the console session',
       other['account_key'] == 'identity.admin_username' and other['account_format'] == '.\\{account}'
       and '{console}' in other.get('warning', '') and other.get('console_key') == 'identity.username')
-check("Windows RDP uses Windows' own listener (the client's protocol default)", console.get('port') == '' and other.get('port') == '')
+check("Windows RDP dials Windows' own listener, the port Guacamole's windows sessions dial",
+      console.get('port') == other.get('port') == 'windows_rdp'
+      == at('guacamole.sessions.windows.port_key') == at('guacamole.sessions.windows-admin.port_key'))
 
 # No guest role ever reaches a GPU-encoded stream through any entry (offer = one role in both lists).
 leaks = [(eid, k, r) for eid, e in entries.items() for k in e.get('transports', []) for r in e['roles']
@@ -185,11 +193,11 @@ else:
             return out, (json.loads(out.stdout) if out.returncode == 0 else {})
 
         rdp_port = at('ports.rdp')
-        out, t = resolve('mios-desktop', 'rdp', 'mios-b550', '--role', 'blade')
+        out, t = resolve('mios', 'rdp', 'mios-b550', '--role', 'blade')
         check('MiOS desktop over RDP resolves to an rdp:// URI and .rdp on [ports].rdp',
               t.get('app', '').startswith(f'rdp://full%20address=s:mios-b550.tailnet.ts.net:{rdp_port}')
               and t.get('rdp_file', '').startswith(f'full address:s:mios-b550.tailnet.ts.net:{rdp_port}\r\n'), out.stderr)
-        out, t = resolve('mios-desktop', 'sunshine', 'mios-b550', '--tag', 'tag:mios-blade')
+        out, t = resolve('mios', 'sunshine', 'mios-b550', '--tag', 'tag:mios-blade')
         hint = at('streaming.hosts.mios-sunshine')
         want = hint['launch_uri'].replace('{host}', 'mios-b550.tailnet.ts.net').replace(
             '{port}', str(at(f"ports.{hint['launch_port']}")))
@@ -201,21 +209,24 @@ else:
               t.get('launch') == fill(hint['launch_cli']).split()
               and t.get('endpoint') == fill('{host}:{port}') and t.get('application') == 'Desktop'
               and t.get('help') == fill(hint['launch_help']), out.stdout)
-        out, _ = resolve('mios-desktop', 'sunshine', 'mios-dev', '--tag', 'tag:mios-dev')
+        out, _ = resolve('mios', 'sunshine', 'mios-dev', '--tag', 'tag:mios-dev')
         check('MiOS-DEV (a guest) is refused a GPU stream', out.returncode != 0 and 'not offered' in out.stderr, out.stderr)
-        out, t = resolve('windows-console', 'steam', 'mios-1', '--os', 'windows')
-        check('Windows console streams to Steam', t.get('app', '').startswith('steam://'), out.stderr)
-        out, t = resolve('windows-rdp-console', 'rdp', 'mios-1', '--backend', 'native-windows', '--host-name', 'MIOS-1')
+        out, t = resolve('windows', 'steam', 'mios-1', '--os', 'windows')
+        check('Windows console streams to Steam, signing nobody in', t.get('app', '').startswith('steam://')
+              and 'account' not in t, out.stderr)
+        out, t = resolve('windows', 'rdp', 'mios-1', '--backend', 'native-windows', '--host-name', 'MIOS-1')
         check('Windows console RDP signs in as MIOS-1\\user with no warning',
               t.get('account') == 'MIOS-1\\' + at('identity.username') and 'warning' not in t, out.stderr)
-        out, t = resolve('windows-rdp-other', 'rdp', 'mios-1', '--backend', 'native-windows', '--host-name', 'MIOS-1')
+        check("Windows console RDP dials [ports].windows_rdp",
+              t.get('rdp_file', '').startswith(f"full address:s:mios-1.tailnet.ts.net:{at('ports.windows_rdp')}\r\n"), t)
+        out, t = resolve('windows-admin', 'rdp', 'mios-1', '--backend', 'native-windows', '--host-name', 'MIOS-1')
         check('Windows RDP as another user warns before disconnecting the console session',
               t.get('account') == '.\\' + at('identity.admin_username') and 'disconnects' in t.get('warning', ''), out.stderr)
-        rdp = miosd('resolve', '--root', str(ROOT), '--entry', 'windows-rdp-other', '--transport', 'rdp', '--host', 'mios-1',
+        rdp = miosd('resolve', '--root', str(ROOT), '--entry', 'windows-admin', '--transport', 'rdp', '--host', 'mios-1',
                     '--dns-name', 'mios-1.tailnet.ts.net', '--role', 'windows', '--format', 'rdp')
         check('the generated .rdp prompts for the password and carries none',
               rdp.returncode == 0 and 'prompt for credentials:i:1' in rdp.stdout and 'password' not in rdp.stdout.lower(), rdp.stderr)
-        out, t = resolve('windows-console', 'guacamole-browser', 'mios-1', '--role', 'windows', '--gateway-name', 'mios-dev',
+        out, t = resolve('windows', 'guacamole-browser', 'mios-1', '--role', 'windows', '--gateway-name', 'mios-dev',
                          '--gateway-dns-name', 'mios-dev.tailnet.ts.net', '--gateway-role', 'dev')
         enabled = bool(at('tailscale.serve.routes.guacamole.enabled'))
         check('a Windows browser stream is relayed by this node or names the serve route to enable',

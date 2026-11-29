@@ -4867,14 +4867,14 @@ mod tests {
                 .collect()
         };
         // The Blade owns the hardware: its desktop streams; MiOS-DEV's never does.
-        assert!(remote(1).contains(&("mios-desktop".into(), Some(Kind::Sunshine))));
-        assert!(remote(0).contains(&("mios-desktop".into(), Some(Kind::Rdp))));
+        assert!(remote(1).contains(&("mios".into(), Some(Kind::Sunshine))));
+        assert!(remote(0).contains(&("mios".into(), Some(Kind::Rdp))));
         assert!(remote(0).contains(&("gnome".into(), Some(Kind::Rdp))));
         assert!(!remote(0)
             .iter()
             .any(|(_, k)| matches!(k, Some(Kind::Sunshine | Kind::Steam))));
-        assert!(remote(2).contains(&("windows-console".into(), Some(Kind::Sunshine))));
-        assert!(remote(2).contains(&("windows-rdp-console".into(), Some(Kind::Rdp))));
+        assert!(remote(2).contains(&("windows".into(), Some(Kind::Sunshine))));
+        assert!(remote(2).contains(&("windows".into(), Some(Kind::Rdp))));
         assert!(remote(3).iter().all(|(_, k)| *k == Some(Kind::Terminal)));
         let text: Vec<String> = rows.iter().map(|row| row.1.to_string()).collect();
         assert!(text
@@ -4884,7 +4884,7 @@ mod tests {
         // As shipped the Guacamole serve route is on (the operator's "Enable serve"): the browser
         // stream resolves, on the host itself and relayed for the Windows host.
         assert!(remote(0).contains(&("gnome".into(), Some(Kind::GuacamoleBrowser))));
-        assert!(remote(2).contains(&("windows-console".into(), Some(Kind::GuacamoleBrowser))));
+        assert!(remote(2).contains(&("windows".into(), Some(Kind::GuacamoleBrowser))));
         let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
         let mesh = Mesh {
             gateway: hosts.first(),
@@ -4938,6 +4938,34 @@ mod tests {
             .1
             .to_string()
             .contains("Remote sessions unavailable"));
+    }
+
+    /// The selector's entries are the session types: the type map's and Guacamole's, one id each.
+    #[test]
+    fn vendor_entry_ids_are_the_session_types() {
+        let c = remote_cfg();
+        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let ids: std::collections::BTreeSet<&str> = c
+            .remote
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| e.kind != crate::remote_sessions::SessionType::Options)
+            .map(|e| e.id.as_str())
+            .collect();
+        let guacamole: std::collections::BTreeSet<&str> = doc["guacamole"]["sessions"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(ids, guacamole);
+        for session in doc["remote"]["sessions"]["order"].as_array().unwrap() {
+            assert!(ids.contains(session.as_str().unwrap()), "{session}");
+        }
     }
 
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -5000,12 +5028,7 @@ mod tests {
         };
         let catalogue = c.remote.as_ref().unwrap();
         let sun = catalogue
-            .resolve(
-                "mios-desktop",
-                Some(Kind::Sunshine),
-                &blade,
-                &Mesh::default(),
-            )
+            .resolve("mios", Some(Kind::Sunshine), &blade, &Mesh::default())
             .unwrap();
         let endpoint = format!("b550.t.ts.net:{port}");
         assert_eq!(
@@ -5025,7 +5048,7 @@ mod tests {
         assert_eq!(sun.application.as_deref(), Some("Desktop"));
         assert!(sun.help.unwrap().contains(&endpoint));
         let steam = catalogue
-            .resolve("mios-desktop", Some(Kind::Steam), &blade, &Mesh::default())
+            .resolve("mios", Some(Kind::Steam), &blade, &Mesh::default())
             .unwrap();
         assert_eq!(steam.app.as_deref(), Some("steam://open/bigpicture"));
         assert_eq!(steam.endpoint, None, "a steam:// hint dials no host");

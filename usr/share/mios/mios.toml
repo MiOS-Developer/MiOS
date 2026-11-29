@@ -7969,7 +7969,9 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 #   enabled, title + [[remote.sessions.roles|transports|entries]]  the session
 #       selector's catalogue of client launch targets further down:
 #       `miosd remote-session` and the selector rows. enabled gates that half only.
-# The session types (mios, gnome, tmux-os) are the ones [guacamole.sessions] streams.
+# The selector's entry ids ARE the session types: mios, gnome and tmux-os (this type map),
+# windows and windows-admin (a Windows host's), the ones [guacamole.sessions] streams, so a
+# browser row opens Guacamole's own <id>@<host> connection.
 #
 # The type map is what a remote login (the tuigreet/greetd-remote selector, the
 # Portal, Guacamole connections) reads after a session is chosen:
@@ -8188,7 +8190,7 @@ port  = "ssh"
 route = "ttyd_bash"
 
 [[remote.sessions.entries]]
-id          = "mios-desktop"
+id          = "mios"
 label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
 type        = "graphical"
 session_key = "desktop.greeter.default_session"
@@ -8211,36 +8213,29 @@ type       = "terminal"
 roles      = ["blade", "dev", "node", "windows"]
 transports = ["terminal"]
 
-# Windows hosts: the live console session streams by default; RDP signs in only
-# with the local MiOS accounts of [identity], never a Microsoft account. Windows'
-# own RDP listener is the client's protocol default (port ""): [ports].rdp on a
-# Windows host's address forwards to its MiOS-DEV guest.
+# Windows hosts: the live console session streams by default (nothing is signed out);
+# RDP signs in only with the local MiOS accounts of [identity], never a Microsoft account,
+# on Windows' own listener ([ports].windows_rdp, as Guacamole's windows sessions dial it).
+# windows = the console user (a stream shows the live session, RDP reconnects to it);
+# windows-admin = another account, which disconnects the console, so it warns first.
 [[remote.sessions.entries]]
-id         = "windows-console"
-label      = "Windows desktop (live console stream)"
-type       = "graphical"
-roles      = ["windows"]
-transports = ["sunshine", "steam", "guacamole-browser"]
-note       = "Streams the live console session of {host}; nothing is signed out."
-
-[[remote.sessions.entries]]
-id             = "windows-rdp-console"
-label          = "Windows RDP as the console user"
+id             = "windows"
+label          = "Windows desktop (console user)"
 type           = "graphical"
 roles          = ["windows"]
-transports     = ["rdp"]
-port           = ""
+transports     = ["sunshine", "steam", "guacamole-browser", "rdp"]
+port           = "windows_rdp"
 account_key    = "identity.username"
 account_format = "{host}\\{account}"
-note           = "Reconnects to the live console session of {account} on {host}."
+note           = "The live console session of {account} on {host}: a stream shows it as it is and RDP reconnects to it; nothing is signed out."
 
 [[remote.sessions.entries]]
-id             = "windows-rdp-other"
+id             = "windows-admin"
 label          = "Windows RDP as another user"
 type           = "graphical"
 roles          = ["windows"]
-transports     = ["rdp"]
-port           = ""
+transports     = ["rdp", "guacamole-browser"]
+port           = "windows_rdp"
 account_key    = "identity.admin_username"
 account_format = ".\\{account}"
 console_key    = "identity.username"
