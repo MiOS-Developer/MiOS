@@ -16,8 +16,17 @@ ROOT = Path(__file__).resolve().parent.parent
 CANARY = 'private-internal-path-and-credential-canary'
 
 class Response:
-    def __init__(self, content, status_code=200, **kwargs):
+    def __init__(self, content=None, status_code=200, **kwargs):
         self.content, self.status_code = content, status_code
+
+class Upstream:
+    """An upstream response the router reads whole (non-streaming) and closes."""
+    status_code = 200
+    content = b'{"ok":true}'
+    async def aread(self):
+        return self.content
+    async def aclose(self):
+        return None
 
 class Client:
     def __init__(self, failure):
@@ -31,19 +40,41 @@ class Client:
             raise RuntimeError(CANARY)
         return types.SimpleNamespace(status_code=200, content=b'{"ok":true}', json=lambda: {
             'choices': [{'message': {'content': 'public response'}}], 'usage': {'total_tokens': 1}})
+    # The model router builds its upstream request and sends it while it watches
+    # the caller for a disconnect (68fd2cd5b).
+    def build_request(self, method, url, **kwargs):
+        return types.SimpleNamespace(method=method, url=url, **kwargs)
+    async def send(self, request, stream=False):
+        if self.failure:
+            raise RuntimeError(CANARY)
+        return Upstream()
 
 class Request:
     headers = {}
+    client = None
 
     async def body(self):
         return b'{"model":"mios-orchestrator","input":"hello"}'
 
+    async def is_disconnected(self):
+        return False
 
-def handler(path, name, env):
+    async def receive(self):
+        # The caller stays connected: no http.disconnect message ever arrives.
+        await asyncio.Event().wait()
+
+
+def handler(path, name, env, *helpers):
+    """One top-level async handler (and the named module helpers it calls), executed alone."""
     tree = ast.parse((ROOT / path).read_text(encoding='utf-8'))
     function = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+    support = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+               and n.name in helpers]
+    missing = set(helpers) - {n.name for n in support}
+    if missing:
+        raise AssertionError(f"{path} no longer defines {sorted(missing)}")
     prefix = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
-    code = ast.fix_missing_locations(ast.Module(body=[prefix, function], type_ignores=[]))
+    code = ast.fix_missing_locations(ast.Module(body=[prefix, *support, function], type_ignores=[]))
     exec(compile(code, str(path), 'exec'), env)
     return env[name]
 
@@ -64,8 +95,9 @@ class TestRelayErrors(unittest.TestCase):
                      _TOOL_BACKEND='http://localhost/v1', _BACKEND_KEY='', _AUTH_HOSTPORTS=set(),
                      _prune_request_to_context_budget=lambda body, **kw:body, _safe_get_client=get_client))
             router = handler('usr/libexec/mios/mios-model-router', '_passthrough',
-                dict(common, _cool=Mock(), _candidates=lambda model:[{
-                    'name':'local', 'model':'mios-orchestrator', 'base':'http://localhost/v1'}]))
+                dict(common, asyncio=asyncio, _cool=Mock(), _candidates=lambda model:[{
+                    'name':'local', 'model':'mios-orchestrator', 'base':'http://localhost/v1'}]),
+                '_ClientDisconnected', '_upstream_while_connected')
             return [await chat(Request()), await vision({}, False), await router('/chat/completions', Request())]
         for failure in (False, True):
             responses = asyncio.run(run(failure))
