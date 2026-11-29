@@ -760,6 +760,8 @@ usr/lib/pam.d/*
 !/usr/lib/pam.d/mios-rdp
 !/usr/lib/pam.d/password-auth
 !/usr/lib/pam.d/system-auth
+# wayvnc's own PAM service name ([remote.vnc], mios-vnc.service)
+!/usr/lib/pam.d/wayvnc
 
 !/usr/lib/profile.d/
 !/usr/lib/profile.d/**

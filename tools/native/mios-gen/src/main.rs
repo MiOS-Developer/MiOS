@@ -39,6 +39,7 @@ mod metal_vs_hosted;
 mod nested_devices;
 mod nested_session;
 mod pod_quadlets;
+mod remote_desktop;
 mod render;
 mod session_scale;
 mod sync;
@@ -688,6 +689,33 @@ enum Commands {
         /// Skip the libvirt domain inventory.
         #[arg(long)]
         no_libvirt: bool,
+    },
+
+    /// Remote desktop transports ([remote.sessions], [remote.transports], [remote.vnc]): the session type -> transport map with per-host availability (transports); the VNC transport into the live MiOS (Hyprland) session on a HEADLESS-* output (vnc-enabled, vnc-config, vnc-serve, vnc-stop); its tailnet-only firewalld allowance (firewall, root).
+    #[command(name = "remote-desktop")]
+    RemoteDesktop {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(value_parser=["transports","vnc-enabled","vnc-config","vnc-serve","vnc-stop","firewall"])]
+        action: String,
+        /// transports: only this session type (a [remote.sessions].order entry).
+        #[arg(long)]
+        session: Option<String>,
+        /// vnc-*: runtime directory for the wayvnc config and control socket (default $XDG_RUNTIME_DIR/mios-vnc).
+        #[arg(long)]
+        runtime_dir: Option<PathBuf>,
+        /// vnc-*: directory of the generated TLS material (default $XDG_STATE_HOME/<[remote.vnc].cert_dir>).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Alternative sysfs root for the read-only host probes (tests).
+        #[arg(long)]
+        sys: Option<PathBuf>,
+        /// Alternative procfs root for the read-only host probes (tests).
+        #[arg(long = "proc")]
+        proc_dir: Option<PathBuf>,
+        /// firewall: the firewall-cmd executable (tests pass a recording fake).
+        #[arg(long)]
+        firewall_cmd: Option<PathBuf>,
     },
 
     /// Print the Super+Escape overlay rows (JSON [{keys,label}]) generated from the binding tables; writes nothing.
@@ -2525,6 +2553,30 @@ fn main() -> ExitCode {
                 runtime_dir,
                 sys,
                 no_libvirt,
+            )
+            .map_err(|e| (e, 1)),
+        ),
+        Commands::RemoteDesktop {
+            root,
+            action,
+            session,
+            runtime_dir,
+            state_dir,
+            sys,
+            proc_dir,
+            firewall_cmd,
+        } => (
+            "remote-desktop",
+            "remote",
+            remote_desktop::run(
+                &root.unwrap_or_else(|| PathBuf::from("/")),
+                &action,
+                session.as_deref(),
+                runtime_dir,
+                state_dir,
+                sys,
+                proc_dir,
+                firewall_cmd,
             )
             .map_err(|e| (e, 1)),
         ),
