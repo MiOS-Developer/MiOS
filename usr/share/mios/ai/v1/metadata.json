@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4473,
-  "total_metadata_entries": 3586,
-  "total_hints": 3580,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7342,
+  "total_files_scanned": 4505,
+  "total_metadata_entries": 3615,
+  "total_hints": 3609,
+  "total_functions_indexed": 2498,
+  "total_related_links": 7492,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1526,7 +1526,7 @@
     },
     {
       "path": "automation/44-firewall-ports.sh",
-      "hint": "Configures firewalld rules via firewall-offline-cmd to open specific TCP ports for MiOS services (Hermes, Open We...",
+      "hint": "Bakes the [firewall] openings, tailnet only, via miosd firewall-ports (firewall-offline-cmd): service mios-services holds [firewall].open_ports; it and [firewall].tailnet_services are admitted from the tailnet ranges alone. Only AdGuard DNS and the LAN PXE hub stay plain.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -1535,7 +1535,7 @@
     },
     {
       "path": "automation/45-firewall.sh",
-      "hint": "Configures the system firewall by generating a persistent firewalld init script that maps resolved environment ports (SSH, RDP,...",
+      "hint": "Bake-time check of the declarative nftables container isolation (mios-firewall-isolate --apply --dry-run): a declared [network.firewall.container_matrix] port_key that does not resolve fails the bake. Firewalld openings are not made here: miosd firewall-ports (step 44) and mios-firewall-ports.service open [firewall] tailnet only.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -6695,6 +6695,28 @@
       "has_shebang": true
     },
     {
+      "path": "tests/portal-home/home.test.ts",
+      "hint": "Unit suite for the MiOS Portal home (usr/lib/mios/ts/portal): renders every section from fixture SSOT/catalogue facts, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "related": [
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/links.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/bundle.ts",
+        "/tests/fixtures/portal-home/facts.json",
+        "/tests/fixtures/portal-home/desktops.json",
+        "/tests/test-portal-home.sh"
+      ],
+      "functions": [
+        "facts",
+        "desktops"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/Challenge_AST_M2.Tests.ps1",
       "hint": "Validates installer and exporter PowerShell AST structure and syntax.",
       "related": [],
@@ -7216,6 +7238,27 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ai-tool-catalogue.py",
+      "hint": "Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the MCP scope admits exactly the catalogue, the hermes wrapper wires Hermes's web tools, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/ai/hermes-soul.md",
+        "usr/share/mios/ai/tool-grounding.md",
+        "usr/libexec/mios/mios-hermes-soul-sync",
+        "usr/libexec/mios/hermes-worker-firstboot",
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/share/mios/hermes/config-worker.yaml",
+        "usr/bin/hermes",
+        "usr/bin/@",
+        "usr/share/mios/open-webui/system-prompts/mios-agent.md",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-ai.py",
       "hint": "Consolidated MiOS AI-stack unit tests: accelerator router, audit chain, GPU sched, model matrix, paged attention, prompt cache, self-heal, skills, spec decoding, synthetic QA, kernels, TTS, visual RAG, VRAM.",
       "related": [],
@@ -7616,10 +7659,11 @@
     },
     {
       "path": "tests/test-chrony-ptp-dropin.sh",
-      "hint": "bash Runs mios-chrony-ptp-dropin against fixture PTP clocks: a Hyper-V or KVM clock gets the PHC refclock drop-in; a bare-metal NIC PHC, an unnamed clock or no /dev/ptp0 gets none, and a drop-in an earlier boot wrote on bare metal is removed.",
+      "hint": "bash Runs mios-chrony-ptp-dropin against fixture PTP clocks: a Hyper-V or KVM clock on any ptpN with a device node gets exactly its PHC refclock drop-in; a bare-metal NIC PHC, an unnamed clock, a clock without a node or no PTP class gets none; reruns are no-ops, a drop-in it owns is retired once the hypervisor clock is gone, a foreign one is left alone, and the baked chrony.conf loads the drop-in through /etc/chrony.d without baking a refclock.",
       "related": [
         "usr/libexec/mios/mios-chrony-ptp-dropin",
-        "usr/lib/systemd/system/mios-chrony-ptp.service"
+        "usr/lib/systemd/system/mios-chrony-ptp.service",
+        "etc/chrony.conf"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -9638,6 +9682,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mios-mon-shared-probe.py",
+      "hint": "Verifies that every open MiOS monitor dashboard shares one git/observer probe per interval instead of each spawning its own (CPU and battery regression guard).",
+      "related": [
+        "/usr/libexec/mios/mios-mon.py",
+        "usr/share/mios/mios.toml [terminal.monitor].git_poll_s agent_poll_s"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-mios-mons-runtime.py",
       "hint": "Replay MiOS-Mons resize and scroll regressions in owned Linux PTYs.",
       "related": [
@@ -9720,6 +9776,35 @@
       "related": [
         "usr/libexec/mios/mios-rdp",
         "usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
+        "tests/test-mios-rdp-gnome.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-serve-defaults.py",
+      "hint": "Tests for the vendor serve defaults (operator decision \"Enable serve\"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV through its tailnet-only portproxy, never `tailscale serve`.",
+      "related": [
+        "usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [firewall.windows]",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "Get-MiOS.ps1",
+        "build-mios.ps1"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-services-firewall.py",
+      "hint": "Tests for the tailnet-only service ports and serve defaults (operator decisions): `mios-rdp services-firewall` opens every [firewall].open_ports key as firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows portproxy address on a WSL NAT guest), scrubs every plain opening of those ports from every zone, keeps only AdGuard DNS plain, opens no LAN exception; the unit and SSOT document the console break-glass; the Windows rules are tightened by stable rule Name, never Tailscale-In. Fake firewall-cmd/mios-toml-get only.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [firewall] [firewall.windows]",
+        "usr/lib/systemd/system/mios-firewall-ports.service",
+        "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
         "tests/test-mios-rdp-gnome.py"
       ],
       "functions": [],
@@ -10455,7 +10540,7 @@
     },
     {
       "path": "tests/test-owui-tool-visibility.py",
-      "hint": "Hermetic contracts for Open WebUI native tool visibility managed from explicit host policy; no service, credential or tool run.",
+      "hint": "Hermetic contracts for Open WebUI native tool visibility: the vendor [owui] default derived from [ai.tool_catalogue] and explicit policy; no service, credential or tool run.",
       "related": [
         "usr/share/mios/mios.toml [owui]"
       ],
@@ -10552,6 +10637,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-pip-resize-gravity.py",
+      "hint": "Two-sided CLI gate for the PiP handling merged from mios-pip-resize-gravity: `mios-pip-gravity check` reports the shipped magnet-resize, rail swap and inertia mass model, selects the flick model, and refuses broken values.",
+      "related": [
+        "tools/native/mios-pip-gravity/src/main.rs",
+        "tools/native/mios-pip-gravity/src/gravity.rs",
+        "usr/share/mios/mios.toml [desktop.pip_gravity]",
+        "usr/share/doc/mios/desktop-pip.md"
+      ],
+      "functions": [
+        "find_binary",
+        "section",
+        "TestPipResizeGravity"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-piper-latest.py",
       "hint": "Hermetic two-sided tests for usr/share/mios/piper/install-piper.py: with a mocked PyPI JSON API (file://) and a fake pip (no network), \"latest\" resolves to PyPI's current release, the wheel is checked against PyPI's published sha256 before install and the resolved version is recorded; a wheel whose sha256 differs aborts with nothing installed. Also gates the Containerfile on the installer.",
       "related": [
@@ -10587,6 +10690,23 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-home.sh",
+      "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
+      "related": [
+        "/usr/share/mios/templates/bash",
+        "/tests/portal-home/home.test.ts",
+        "/usr/lib/mios/ts/portal/bundle.ts",
+        "/usr/share/mios/portal/home.js",
+        "/usr/share/mios/mios.toml [ci.tiers]"
+      ],
+      "functions": [
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -11409,6 +11529,32 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test-sync-dotfiles-native.py",
+      "hint": "Regression gate for `mios-gen sync-dotfiles`: over hermetic scenarios its exit code, output and the tree it leaves equal the golden the retired Python leg recorded at parity; the real tree checks in sync; a changed input goes red.",
+      "related": [
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
+        "tools/test_sync-dotfiles.py",
+        "tests/golden/sync-dotfiles/scenarios.json",
+        "tests/golden/README.md",
+        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]"
+      ],
+      "functions": [
+        "load_fixtures",
+        "leg_env",
+        "run_leg",
+        "snapshot",
+        "digest_tree",
+        "Scenarios",
+        "record",
+        "compare",
+        "update_golden",
+        "TestSyncDotfilesNative"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-sys-sync-live-reload.sh",
       "hint": "Automated zero-reboot sysctl parameter application (<50ms) and live udev test suite (task_767).",
       "related": [],
@@ -12014,6 +12160,7 @@
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp"
       ],
       "functions": [
+        "plugin_kind",
         "run_pass",
         "main"
       ],
@@ -13636,7 +13783,8 @@
         "usr/share/mios/mios.toml [generation.sync]",
         "automation/98-drift-checks.sh (check_ai_metadata_fresh)",
         "tests/test-ai-metadata-native-parity.py",
-        "tests/golden/README.md"
+        "tests/golden/README.md",
+        "tools/native/mios-gen/src/pyfmt.rs"
       ],
       "functions": [
         "tracked_file_modes",
@@ -13775,6 +13923,32 @@
         "extract_ai_hint",
         "standardize_content",
         "run_standardize_docs"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/dotfiles_sync.rs",
+      "hint": "Native dotfiles.projection stage (`mios-gen sync-dotfiles`): syncs the .dotfiles VS Code / code-server settings SSOT to its byte copies, the skeleton and HOME profiles, renders the [theme.edge] and [keybindings] keys into the sources, and merges the ADR-0024 client-portable subset plus the [dotfiles.devcontainer]/[workspace] owned keys into every devcontainer.json / *.code-workspace -- the Rust port of the retired tools/sync-dotfiles.py, held to the golden that leg recorded.",
+      "related": [
+        "tools/test_sync-dotfiles.py",
+        "tests/test-sync-dotfiles-native.py",
+        "tests/golden/sync-dotfiles/scenarios.json",
+        ".devcontainer/boot-mios-systems.sh",
+        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
+        "automation/98-drift-checks.sh (check_dotfiles_projection)",
+        "tools/native/mios-gen/src/pyfmt.rs",
+        "tests/golden/README.md (sync-dotfiles)"
+      ],
+      "functions": [
+        "run",
+        "Outcome",
+        "devcontainer_projection",
+        "project_edge_settings",
+        "load_policy",
+        "project_json_merges",
+        "write_atomic"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -14030,6 +14204,25 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/pyfmt.rs",
+      "hint": "Python-compatible renderings shared by the ports of Python generators: json.dumps(v, indent=2) with ensure_ascii, repr() of JSON-shaped values and float repr, and Python's == over JSON values (1 == 1.0 == True, dicts unordered), so a port reproduces its adapter's bytes and messages exactly.",
+      "related": [
+        "tools/native/mios-gen/src/ai_metadata.rs",
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
+        "tests/golden/README.md"
+      ],
+      "functions": [
+        "dumps",
+        "json_string",
+        "repr",
+        "float_repr",
+        "py_eq"
+      ],
+      "doc": null,
       "comment_style": "slash",
       "has_shebang": false
     },
@@ -15230,7 +15423,7 @@
     },
     {
       "path": "tools/native/mios-pip-gravity/src/gravity.rs",
-      "hint": "Pure geometry + spring physics for PiP gravity (no I/O). Computes magnetic flank-rail targets packed across both rails, HUD avoidance/magnetism, aspect-aware size clamping with min/launch/max size magnets, an exact integer fixed-point plan from natural sizes (a settled layout never moves again), and a damped-spring step. Fully unit-tested.",
+      "hint": "Pure geometry + spring physics for PiP gravity (no I/O). Computes magnetic flank-rail targets packed across both rails (top/bottom rails on portrait outputs), a motion-anchored rail choice, magnet-resize against non-PiP windows, HUD avoidance/magnetism, aspect-aware size clamping with min/launch/max size magnets, the inertia or flick mass model, an exact integer fixed-point plan from natural sizes (a settled layout never moves again), and a damped-spring step. Fully unit-tested.",
       "related": [
         "tools/native/mios-pip-gravity/src/main.rs",
         "usr/share/mios/mios.toml [desktop.pip_gravity]"
@@ -15258,10 +15451,11 @@
     },
     {
       "path": "tools/native/mios-pip-gravity/src/main.rs",
-      "hint": "mios-pip-gravity daemon -- gives floating Picture-in-Picture windows soft magnetic flank rails (left/right columns stacked top-to-bottom, packed across both rails), HUD (topbar/dock) magnetism without hiding them, aspect-aware sizing with min/launch/max size magnets on each PiP's natural size, and a springy settle. Adopts Spotify/Discord/browser PiP windows on map, keeps them on top through Hyprland's native pinned layer, and never moves them for maximize/fullscreen/Theatre. Woken by compositor events (paced), polling as the fallback; flat placement pauses while Hypr3D is active and resumes from the kept slots. Config comes only from the layered SSOT table [desktop.pip_gravity].",
+      "hint": "mios-pip-gravity daemon -- gives floating Picture-in-Picture windows soft magnetic flank rails (left/right columns stacked top-to-bottom, packed across both rails), HUD (topbar/dock) magnetism without hiding them, aspect-aware sizing with min/launch/max size magnets on each PiP's natural size, magnet-resize against the non-PiP windows of the active workspace, top/bottom rails on portrait outputs, a motion-anchored rail choice under the inertia or flick mass model, and a springy settle. Adopts Spotify/Discord/browser PiP windows on map, keeps them on top through Hyprland's native pinned layer, and never moves them for maximize/fullscreen/Theatre. Woken by compositor events (paced), polling as the fallback; flat placement pauses while Hypr3D is active and resumes from the kept slots. Config comes only from the layered SSOT table [desktop.pip_gravity].",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/lib/systemd/user/mios-pip-gravity.service",
+        "tests/test-pip-resize-gravity.py",
         "tools/native/mios-pip-gravity/src/gravity.rs",
         "tools/native/mios-pip-gravity/src/matrix.rs",
         "tools/native/mios-pip-gravity/src/window.rs",
@@ -16370,6 +16564,51 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-wl-fixtures/Cargo.toml",
+      "hint": "Cargo manifest for mios-wl-fixtures -- Wayland test clients for MiOS live tests: mios-subsurface-churn, a",
+      "related": [
+        "tools/native/Cargo.toml",
+        "tools/native/mios-wl-fixtures/src/lib.rs",
+        "tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs",
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
+        "tests/test-window-fps-live.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs",
+      "hint": "mios-subsurface-churn: an xdg toplevel (app_id mios-subsurface-churn) that repaints at <fps> and, every",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp"
+      ],
+      "functions": [
+        "main",
+        "run",
+        "buffer"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-wl-fixtures/src/lib.rs",
+      "hint": "mios-wl-fixtures library: the pure argument contract of the Wayland test clients (examples/), host-tested.",
+      "related": [
+        "tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs",
+        "tests/test-window-fps-live.py"
+      ],
+      "functions": [
+        "parse_args"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/xtask/Cargo.toml",
       "hint": "Cargo xtask crate for cross-platform build, install, and artifact regeneration tasks, including the artifact-prompt generator for the repo-root ARTIFACT-PROMPT.md.",
       "related": [
@@ -16492,15 +16731,6 @@
         "tools/native/mios-gen/src/bootstrap_sync.rs",
         "usr/share/mios/mios.toml"
       ],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tools.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tools/sync-dotfiles.py",
-      "hint": "Syncs the .dotfiles SSOT to IDE profiles and skel; merges its client-portable subset (ADR-0024) into each devcontainer.json / *.code-workspace and projects [dotfiles.devcontainer] and [workspace] keys into them.",
-      "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
       "comment_style": "hash",
@@ -16756,15 +16986,17 @@
     },
     {
       "path": "tools/test_sync-dotfiles.py",
-      "hint": "Hermetic fixtures for sync-dotfiles.py: ADR-0024 prune and --check both ways, surface mode kept, empty partition fails loud, forwardPorts/containerEnv projected from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.",
+      "hint": "Hermetic fixtures for `mios-gen sync-dotfiles`: ADR-0024 prune and --check both ways, surface modes, empty partition fails loud, forwardPorts/containerEnv from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.",
       "related": [
-        "tools/sync-dotfiles.py",
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
+        "tests/test-sync-dotfiles-native.py",
         "usr/share/mios/mios.toml",
         "automation/98-drift-checks.sh",
         "tests/drift-gate-negatives.sh"
       ],
       "functions": [
         "main",
+        "native_gen",
         "test_rewrite_keeps_surface_mode",
         "test_new_surface_gets_umask_mode",
         "test_forward_ports_projection",
@@ -19579,6 +19811,41 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/share/mios/portal/home.js",
+        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
+      ],
+      "functions": [
+        "home_config",
+        "ssot_facts",
+        "boot_payload",
+        "shell_html",
+        "parse_tailnet",
+        "parse_units",
+        "parse_sessions",
+        "app_probe_targets",
+        "read_sessions",
+        "collect_probes",
+        "collect_facts",
+        "host_index",
+        "catalogue_roles",
+        "desktop_facts",
+        "home_enabled",
+        "shell_response",
+        "home_or_classic"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
       "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
@@ -19724,6 +19991,54 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py",
+      "hint": "The ONE MiOS tool catalogue every AI entry point exposes (SSOT [ai.tool_catalogue]): catalogue verbs and OpenAI tool specs, action-intent matching for routing, the shared capability grounding, refusal detection, the [computer_use] approval gate and executor-unavailable annotation.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/ai/tool-grounding.md",
+        "mios_pipe/routing/native_loop.py",
+        "mios_pipe/routing/vision.py",
+        "mios_pipe/routing/toolsurface.py",
+        "mios_pipe/routing/chat.py",
+        "mios_dispatch.py",
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/libexec/mios/mios-hermes-firstboot",
+        "test_mios_tool_catalogue.py"
+      ],
+      "functions": [
+        "reload",
+        "enabled",
+        "categories",
+        "catalogue_verbs",
+        "ranked_verbs",
+        "compact_tool_cap",
+        "model_names",
+        "mcp_tool_names",
+        "mcp_tools_of",
+        "scope_names",
+        "catalogue_tools",
+        "tool_name",
+        "merge_catalogue_tools",
+        "match_categories",
+        "action_match",
+        "ensure_action_route",
+        "grounding_text",
+        "compact_grounding",
+        "is_refusal",
+        "refusal_correction",
+        "approval_required",
+        "approval_reason",
+        "annotate_unavailable",
+        "unavailable_text",
+        "conversation_key",
+        "approval_note",
+        "pending_approval_note"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -21490,6 +21805,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [portal.home]",
+        "/tests/fixtures/portal-home/desktops.json"
+      ],
+      "functions": [
+        "TestPortalHome"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_preempt.py",
       "hint": "Standalone assert-script unit test for mios_preempt (WS-A12 RR-preemption state machine + snapshot contract, PLUS the task_19/...",
       "related": [],
@@ -21915,6 +22246,27 @@
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py",
+      "hint": "Regression suite for the ONE MiOS tool catalogue: every agent-pipe entry (native loop, Hermes TUI / Open WebUI client-tools turns) gets the full SSOT catalogue and the shared grounding, desktop/app/file intents route to a tool lane, refusal-type answers are caught, and the computer-use approval gate and unavailable reasons hold.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py",
+        "/usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py",
+        "mios_pipe/routing/vision.py",
+        "mios_pipe/routing/native_loop.py",
+        "mios_pipe/routing/chat.py",
+        "mios_pipe/routing/toolsurface.py",
+        "mios_dispatch.py",
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/ai/tool-grounding.md"
+      ],
+      "functions": [
+        "TestToolCatalogue"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_tool_timeout.py",
@@ -22679,6 +23031,175 @@
       ],
       "functions": [
         "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/app.ts",
+      "hint": "MiOS Portal home browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden), routes #/<nav id> (and /configure) to its page, opens the phone drawer, and keeps the existing Portal features -- status and goals (status.js), configuration and swarm cards, discovered services with details and logs, installed-app and web search, inline ttyd terminals, Open WebUI chat, the configurator, PWA install and logout.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/share/mios/portal/home.js"
+      ],
+      "functions": [
+        "bootPortalHome"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/bundle.ts",
+      "hint": "Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports and export keywords, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).",
+      "related": [
+        "/usr/share/mios/portal/home.js",
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/automation/98-drift-checks.sh",
+        "/tests/test-portal-home.sh"
+      ],
+      "functions": [
+        "MODULES",
+        "stripTypes",
+        "bundleModule",
+        "buildBundle",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/desktops.ts",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.",
+      "related": [
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/libexec/mios/mios-rdp",
+        "/usr/share/mios/mios.toml [remote.sessions] [windows.remote]"
+      ],
+      "functions": [
+        "appLabel",
+        "rdpFilename",
+        "deliveryChoices",
+        "desktopOptions",
+        "filterDelivery"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/facts.ts",
+      "hint": "The MiOS Portal home's data contract: the facts agent-pipe serves at GET /portal/home.json (a whitelisted projection of the layered mios.toml plus live probes) and GET /portal/home/desktops, and the view model the Portal builds from them. Types only, plus the payload object names.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/share/mios/mios.toml [portal.home]"
+      ],
+      "functions": [
+        "FACTS_OBJECT",
+        "DESKTOPS_OBJECT"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/links.ts",
+      "hint": "MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link.",
+      "related": [
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]"
+      ],
+      "functions": [
+        "bareDns",
+        "isLoopback",
+        "hostPart",
+        "joinPath",
+        "serveHref",
+        "parseUrlTemplate",
+        "appLinks",
+        "portalRoot",
+        "webTerminal",
+        "sshHref"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/render.ts",
+      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options.",
+      "related": [
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/app.ts"
+      ],
+      "functions": [
+        "esc",
+        "dot",
+        "fmtUptime",
+        "renderHostList",
+        "renderNav",
+        "renderShell",
+        "renderOverview",
+        "renderApps",
+        "renderTerminals",
+        "renderDesktops",
+        "renderDesktopOptions",
+        "renderHosts",
+        "renderSection"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/styles.ts",
+      "hint": "The MiOS Portal home stylesheet: a Cockpit-style shell (left navigation with the host switcher, a top bar, the page area) that becomes a single column with an off-canvas drawer at or below [portal.home].phone_max_px. Colours come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut, --subtle, --silver); every other shade is derived from them, never a literal.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/share/mios/mios.toml [colors] [portal.home]"
+      ],
+      "functions": [
+        "homeCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/view.ts",
+      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.",
+      "related": [
+        "/usr/lib/mios/ts/portal/facts.ts",
+        "/usr/lib/mios/ts/portal/links.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]"
+      ],
+      "functions": [
+        "titleCase",
+        "unitTone",
+        "unitRow",
+        "hostRows",
+        "appGroups",
+        "laneRows",
+        "unitRows",
+        "terminalView",
+        "chatHref",
+        "stubView",
+        "buildView"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -23882,10 +24403,10 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-firewall-ports.service",
-      "hint": "Ensures critical MiOS service ports (resolved from the `[ports]` SSOT: open_webui, hermes, searxng, cockpit and peers, plus DNS 53) are opened in firewalld at boot to prevent connectivity loss for Open WebUI, Hermes, Cockpit, and...",
+      "hint": "Opens the MiOS service ports ([firewall].open_ports, resolved from [ports]) on the TAILNET ONLY at every boot: firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows host's portproxy address on a WSL NAT guest), and scrubs every plain opening of them. AdGuard DNS stays open for the Blade's own LAN clients.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
+      "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -25716,6 +26237,31 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/user.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-portal-sessions.service",
+      "hint": "Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.",
+      "related": [
+        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "mios.toml [portal.home] [portal.status] [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-portal-sessions.timer",
+      "hint": "Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.",
+      "related": [
+        "/usr/libexec/mios/mios-portal-sessions",
+        "mios.toml [portal.home]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -28388,12 +28934,12 @@
     },
     {
       "path": "usr/libexec/mios/mios-chrony-ptp-dropin",
-      "hint": "Generates /etc/chrony.d/10-ptp.conf when /dev/ptp0 is a hypervisor clock (Hyper-V/WSL2 \"hyperv\", KVM \"KVM virtual PTP\"); on bare metal /dev/ptp0 is a free-running NIC PHC, so it writes nothing and removes a drop-in an earlier boot left.",
+      "hint": "Writes /etc/chrony.d/10-ptp.conf with a PHC refclock only when a /sys/class/ptp/ptpN clock is a hypervisor's (Hyper-V/WSL2 \"hyperv\", KVM \"KVM virtual PTP\") and /dev/ptpN exists, naming that device; on bare metal (a free-running NIC PHC) it writes nothing and retires a drop-in it owns, leaving a foreign one alone.",
       "related": [
         "/etc/chrony.d/10-ptp.conf",
         "mios-chrony-ptp.service",
-        "/dev/ptp0",
-        "/sys/class/ptp/ptp0/clock_name",
+        "etc/chrony.conf",
+        "/sys/class/ptp",
         "tests/test-chrony-ptp-dropin.sh"
       ],
       "functions": [],
@@ -30409,7 +30955,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-owui-install-tools",
-      "hint": "Registers the MiOS Verbs toolset into the webui.db database to provide the LLM with native typed tool_calls for actions like launch_app and mios_find, bypassing terminal-mediated execution.",
+      "hint": "Registers the MiOS Verbs toolset into webui.db with a spec list DERIVED from mios.toml [ai.tool_catalogue] + [owui.verbs_tool] (never kept by hand), so Open WebUI's native tool_calls match every other MiOS AI entry point; verbs without a Tools method dispatch through agent-pipe /v1/dispatch.",
       "related": [
         "/usr/share/mios/owui/tools/mios_verbs.py",
         "/usr/share/mios/owui/tools/mios_verbs.py.",
@@ -30576,6 +31122,25 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-portal-sessions",
+      "hint": "Publishes the caller's global session inventory -- `miosd sessions --list`: tmux-os sessions on this node and every tailnet MiOS node, desktop systems and nested sessions -- to <[portal.status].snapshot_dir>/sessions-<uid>.json (atomic, 0644) for the Portal home, which runs as an unprivileged service user and can reach neither the caller's tmux sockets nor its mesh SSH identity. Run by the mios-portal-sessions.timer user unit.",
+      "related": [
+        "/usr/share/mios/templates/bash-tool",
+        "/usr/share/mios/mios.toml [portal.status] [portal.home] [terminal.sessions]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/systemd/user/mios-portal-sessions.service"
+      ],
+      "functions": [
+        "main",
+        "parse_args",
+        "log_info",
+        "log_error"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -35429,11 +35994,11 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0024-vscode-client-scoped-settings.md",
-      "hint": "ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; sync-dotfiles.py prunes, check_dotfiles_projection gates.",
+      "hint": "ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; mios-gen sync-dotfiles prunes, check_dotfiles_projection gates.",
       "related": [
         "usr/share/mios/mios.toml [dotfiles.vscode]",
         ".dotfiles/vscode/settings.json",
-        "tools/sync-dotfiles.py",
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
         "usr/libexec/mios/mios-dotfiles-render",
         "automation/98-drift-checks.sh (check_dotfiles_projection)",
         "tests/drift-gate-negatives.sh (test_dotfiles_projection)",
@@ -36374,6 +36939,7 @@
         "tools/native/mios-pip-gravity/src/gravity.rs",
         "tools/native/mios-pip-gravity/src/matrix.rs",
         "tests/test-pip-behaviours-live.py",
+        "tests/test-pip-resize-gravity.py",
         "usr/share/mios/quickshell/DockPopup.qml",
         "usr/share/mios/mios.toml",
         "usr/share/doc/mios/README.md"
@@ -40528,7 +41094,7 @@
     },
     {
       "path": "usr/share/mios/ai/hermes-soul.md",
-      "hint": "MiOS architectural documentation: SYSTEM INSTRUCTION: MiOS-Hermes (Soul).",
+      "hint": "MiOS architectural documentation: the MiOS-Hermes soul, persona and execution rules for every Hermes home.",
       "related": [
         "mios-window-active",
         "mios-steamcmd",
@@ -40578,6 +41144,20 @@
         "mios-searxng",
         "mios-open-webui",
         "mios-bootstrap"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ai/tool-grounding.md",
+      "hint": "Shared MiOS AI capability grounding, injected by agent-pipe into every turn and seeded into the Hermes soul; the SSOT key is [ai.tool_catalogue].grounding_file and {catalogue} renders the live tool names.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py",
+        "usr/libexec/mios/mios-hermes-firstboot",
+        "usr/libexec/mios/hermes-worker-firstboot"
       ],
       "functions": [],
       "doc": null,
@@ -42380,6 +42960,23 @@
       "hint": "Provides the FitAddon for the xterm.js terminal component to automatically calculate and resize the terminal grid based on the parent container's CSS dimensions and padding.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/portal/home.js",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/share/mios/mios.toml [portal.home]"
+      ],
+      "functions": [
+        "FACTS_OBJECT",
+        "DESKTOPS_OBJECT"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false

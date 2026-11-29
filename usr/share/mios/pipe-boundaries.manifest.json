@@ -1421,6 +1421,38 @@
       ],
       "public_symbols": []
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "action_match",
+        "annotate_unavailable",
+        "approval_note",
+        "approval_reason",
+        "approval_required",
+        "catalogue_tools",
+        "catalogue_verbs",
+        "categories",
+        "compact_grounding",
+        "compact_tool_cap",
+        "conversation_key",
+        "enabled",
+        "ensure_action_route",
+        "grounding_text",
+        "is_refusal",
+        "match_categories",
+        "mcp_tool_names",
+        "mcp_tools_of",
+        "merge_catalogue_tools",
+        "model_names",
+        "pending_approval_note",
+        "ranked_verbs",
+        "refusal_correction",
+        "reload",
+        "scope_names",
+        "tool_name",
+        "unavailable_text"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/toolconflict.py": {
       "configure_kwargs": [],
       "public_symbols": [
