@@ -108,6 +108,13 @@ leaks = [(eid, k, r) for eid, e in entries.items() for k in e.get('transports', 
          if k in DISPLAY_KINDS and r in transports[k]['roles'] and not roles[r].get('owns_display')]
 check('no entry offers a display stream on a role without hardware', not leaks, leaks)
 
+# The Moonlight and Steam rows open the streaming launch hints ([streaming.hosts.*]), never a copy.
+sun, steam = at('streaming.hosts.mios-sunshine') or {}, at('streaming.hosts.mios-steam-remote-play') or {}
+check('sunshine transport dials the streaming launch port and opens its application',
+      transports['sunshine'].get('port') == sun.get('launch_port')
+      and sun.get('launch_uri') == 'moonlight://{host}:{port}/' + transports['sunshine'].get('path', ''), transports['sunshine'])
+check('steam transport opens the streaming launch hint', steam.get('launch_uri') == 'steam://' + transports['steam'].get('path', ''))
+
 check('[terminal.remote_login].web_entry opens the remote logon from the web terminal',
       at('terminal.remote_login.web_entry') is True and at('ttyd.bash_shell') == '')
 launch = (ROOT / 'usr/libexec/mios/mios-ttyd-launch').read_text()
@@ -162,7 +169,11 @@ else:
               t.get('app', '').startswith(f'rdp://full%20address=s:mios-b550.tailnet.ts.net:{rdp_port}')
               and t.get('rdp_file', '').startswith(f'full address:s:mios-b550.tailnet.ts.net:{rdp_port}\r\n'), out.stderr)
         out, t = resolve('mios-desktop', 'sunshine', 'mios-b550', '--tag', 'tag:mios-blade')
-        check('a tagged Blade streams to Moonlight', t.get('app') == 'moonlight://mios-b550.tailnet.ts.net', out.stderr)
+        hint = at('streaming.hosts.mios-sunshine')
+        want = hint['launch_uri'].replace('{host}', 'mios-b550.tailnet.ts.net').replace(
+            '{port}', str(at(f"ports.{hint['launch_port']}")))
+        check('a tagged Blade streams to Moonlight at its streaming launch hint', t.get('app') == want,
+              f"{t.get('app')} != {want} {out.stderr}")
         out, _ = resolve('mios-desktop', 'sunshine', 'mios-dev', '--tag', 'tag:mios-dev')
         check('MiOS-DEV (a guest) is refused a GPU stream', out.returncode != 0 and 'not offered' in out.stderr, out.stderr)
         out, t = resolve('windows-console', 'steam', 'mios-1', '--os', 'windows')

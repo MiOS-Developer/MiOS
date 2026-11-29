@@ -7933,7 +7933,9 @@ provided_by = "remote.vnc"          # the server's own switch: this row follows 
 [[remote.sessions.transports]]
 id    = "sunshine"
 label = "Sunshine stream (Moonlight)"
-roles = ["blade", "windows"]        # port "" = Moonlight's own default for the host
+roles = ["blade", "windows"]
+port  = "sunshine"                  # Sunshine's base port, the one Moonlight dials: [streaming.hosts.mios-sunshine].launch_port
+path  = "Desktop"                   # moonlight://<host>:<port>/Desktop, the form of that host's launch_uri (Desktop = Sunshine's default app)
 
 [[remote.sessions.transports]]
 id    = "steam"

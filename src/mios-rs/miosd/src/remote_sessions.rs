@@ -906,7 +906,15 @@ impl Catalogue {
                 target.app = Some(format!("vnc://{user}{}", with_port(&dial()?)));
             }
             Kind::Sunshine => {
-                target.app = Some(format!("moonlight://{}", with_port(&dial()?)));
+                // The Sunshine application after the address: moonlight://<host>:<port>/<app>,
+                // the form of the streaming launch hint ([streaming.hosts.*].launch_uri).
+                let app = transport.path.trim_start_matches('/');
+                let app = if app.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{app}")
+                };
+                target.app = Some(format!("moonlight://{}{app}", with_port(&dial()?)));
             }
             Kind::Steam => {
                 target.app = Some(format!(
@@ -1837,6 +1845,34 @@ delivery = ["both", "app", "browser"]
             )
             .unwrap_err()
             .contains("[tailscale.serve.routes.guacamole]"));
+    }
+
+    #[test]
+    fn moonlight_targets_carry_the_launch_port_and_application() {
+        let text = fixture()
+            .replacen(
+                "id = \"sunshine\"\nlabel = \"Sunshine\"\nroles = [\"blade\", \"windows\"]",
+                "id = \"sunshine\"\nlabel = \"Sunshine\"\nroles = [\"blade\", \"windows\"]\nport = \"sunshine\"\npath = \"Desktop\"",
+                1,
+            )
+            .replacen("ttyd_bash = 8310", "ttyd_bash = 8310\nsunshine = 47989", 1);
+        let c = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
+        assert_eq!(
+            c.resolve(
+                "mios-desktop",
+                Some(Kind::Sunshine),
+                &host("mios-b550", &["blade"]),
+                &Mesh::default()
+            )
+            .unwrap()
+            .app
+            .as_deref(),
+            Some("moonlight://mios-b550.tailnet.ts.net:47989/Desktop")
+        );
+        let bad = text.replacen("path = \"Desktop\"", "path = \"two words\"", 1);
+        assert!(Catalogue::from_doc(&doc(&bad))
+            .unwrap_err()
+            .contains("plain URL path"));
     }
 
     #[test]
