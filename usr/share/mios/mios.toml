@@ -7869,7 +7869,9 @@ clients     = ["browser"]
 # never carries a credential: the client signs in at the remote side.
 #
 # Every reference names an SSOT key: a transport's port is a [ports] key ("" =
-# the client's protocol default), its route a [tailscale.serve.routes] key; an
+# the client's protocol default), its route a [tailscale.serve.routes] key, its
+# provided_by the table whose boolean enabled switches its server (one copy of the
+# switch: a false there hides the transport here); an
 # entry's account_key / console_key / session_key name SSOT keys. A host holds
 # every role whose rule matches: its tailnet tag (one of
 # [tailscale.services].host_tags), its [terminal.sessions.peers] backend, its
@@ -7922,10 +7924,11 @@ port     = "rdp"
 settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credentials:i:1", "authentication level:i:2"]
 
 [[remote.sessions.transports]]
-id      = "vnc"
-label   = "VNC"
-enabled = false                     # no tailnet VNC listener: wayvnc serves only the RDP bridge and [remote.rdp].stale_ports scrubs 5900-5999
-roles   = ["blade", "dev"]
+id          = "vnc"
+label       = "VNC (TigerVNC, Remmina)"
+roles       = ["blade", "dev"]
+port        = "vnc"                 # wayvnc into the live MiOS session, VeNCrypt TLS + PAM: [remote.transports.vnc].port
+provided_by = "remote.vnc"          # the server's own switch: this row follows [remote.vnc].enabled
 
 [[remote.sessions.transports]]
 id    = "sunshine"

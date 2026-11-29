@@ -141,6 +141,10 @@ pub struct Transport {
     /// Host roles that run no browser-stream server: this node's (the gateway's) serves them.
     #[serde(default)]
     pub relay_roles: Vec<String>,
+    /// Dotted SSOT path of the table whose boolean `enabled` switches this transport's server
+    /// (e.g. "remote.vnc"); its false disables the transport here. "" = `enabled` alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provided_by: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -467,6 +471,7 @@ impl Catalogue {
             .map(|role| (role.id.as_str(), role.owns_display))
             .collect();
         let mut kinds = BTreeSet::new();
+        let mut switched_off = Vec::new();
         for transport in &self.transports {
             let id = transport.id.as_str();
             if !kinds.insert(transport.id) || !printable(&transport.label) {
@@ -527,6 +532,27 @@ impl Catalogue {
                 return Err(format!(
                     "remote.sessions transport {id}: settings are .rdp name:type:value lines without credentials"
                 ));
+            }
+            if !transport.provided_by.is_empty() {
+                let switch = at(doc, &transport.provided_by)
+                    .and_then(Value::as_table)
+                    .and_then(|table| table.get("enabled"))
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        format!(
+                            "remote.sessions transport {id}: provided_by names [{}], which has no boolean enabled",
+                            transport.provided_by
+                        )
+                    })?;
+                if !switch {
+                    switched_off.push(transport.id);
+                }
+            }
+        }
+        // One copy of each server switch: the provider's enabled = false hides its transport.
+        for transport in &mut self.transports {
+            if switched_off.contains(&transport.id) {
+                transport.enabled = false;
             }
         }
         let mut entry_ids = BTreeSet::new();
@@ -1868,6 +1894,53 @@ delivery = ["both", "app", "browser"]
             .contains("no tailnet address"));
         let options = c.resolve("options", None, &node, &Mesh::default()).unwrap();
         assert!(options.app.is_none() && options.browser.is_none());
+    }
+
+    #[test]
+    fn a_transport_follows_its_providers_switch() {
+        // [remote.vnc].enabled is the VNC server's own switch; the catalogue keeps no copy of it.
+        let with = |switch: &str| {
+            let text = fixture()
+                .replacen(
+                    "enabled = false\nroles = [\"blade\", \"dev\"]",
+                    "roles = [\"blade\", \"dev\"]\nport = \"vnc\"\nprovided_by = \"remote.vnc\"",
+                    1,
+                )
+                .replacen("ttyd_bash = 8310", "ttyd_bash = 8310\nvnc = 8340", 1);
+            format!("{text}\n[remote.vnc]\n{switch}\n")
+        };
+        let blade = host("b550", &["blade"]);
+        let roles = vec!["blade".to_owned()];
+        let on = Catalogue::from_doc(&doc(&with("enabled = true")))
+            .unwrap()
+            .unwrap();
+        assert!(on
+            .offers(&roles, Delivery::Both)
+            .iter()
+            .any(|offer| offer.transport == Some(Kind::Vnc)));
+        assert_eq!(
+            on.resolve("mios-desktop", Some(Kind::Vnc), &blade, &Mesh::default())
+                .unwrap()
+                .app
+                .as_deref(),
+            Some("vnc://b550.tailnet.ts.net:8340")
+        );
+        let off = Catalogue::from_doc(&doc(&with("enabled = false")))
+            .unwrap()
+            .unwrap();
+        assert!(!off
+            .offers(&roles, Delivery::Both)
+            .iter()
+            .any(|offer| offer.transport == Some(Kind::Vnc)));
+        assert!(off
+            .resolve("mios-desktop", Some(Kind::Vnc), &blade, &Mesh::default())
+            .unwrap_err()
+            .contains("not offered"));
+        let error = Catalogue::from_doc(&doc(&with("enabled = \"yes\""))).unwrap_err();
+        assert!(
+            error.contains("provided_by") && error.contains("[remote.vnc]"),
+            "{error}"
+        );
     }
 
     #[test]

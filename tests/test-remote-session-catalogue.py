@@ -55,12 +55,21 @@ for tid, t in transports.items():
         route = at(f"tailscale.serve.routes.{t['route']}")
         check(f'transport {tid}: route names an https serve route', isinstance(route, dict)
               and route.get('proto') == 'https' and isinstance(at(f"ports.{route.get('upstream')}"), int), t['route'])
+    if t.get('provided_by'):
+        check(f'transport {tid}: provided_by names a server switch (a table with a boolean enabled)',
+              isinstance(at(f"{t['provided_by']}.enabled"), bool), t['provided_by'])
     if tid in DISPLAY_KINDS:
         check(f'transport {tid}: only hardware-owning roles (the Blade owns the hardware)',
               all(roles[r].get('owns_display') for r in t['roles']), t['roles'])
     check(f'transport {tid}: .rdp settings carry no password',
           all('password' not in line.lower() and ':b:' not in line for line in t.get('settings', [])))
 check('guacamole browser stream is served through a tailscale serve route', bool(transports['guacamole-browser'].get('route')))
+# The VNC row is the wayvnc server's: its port and switch are [remote.transports.vnc]'s, never copies.
+rt = at('remote.transports') or {}
+check('vnc transport dials [remote.transports.vnc] and follows its server switch',
+      transports['vnc'].get('port') == rt.get('vnc', {}).get('port')
+      and transports['vnc'].get('provided_by') == rt.get('vnc', {}).get('provided_by') and 'enabled' not in transports['vnc'],
+      transports['vnc'])
 
 required = {'mios-desktop': 'graphical', 'gnome': 'graphical', 'tmux-os': 'terminal', 'windows-console': 'graphical',
             'windows-rdp-console': 'graphical', 'windows-rdp-other': 'graphical', 'options': 'options'}
