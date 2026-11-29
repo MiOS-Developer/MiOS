@@ -294,3 +294,7 @@ MIOS_REMOTE_GNOME_PORT_KEY	MIOS_GUACAMOLE_SESSIONS_GNOME_PORT_KEY	keep-distinct	
 MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_UPSTREAM	MIOS_REMOTE_TRANSPORTS_TTYD_PORT	keep-distinct	# two consumers referencing the one [ports].ttyd_bash key
 MIOS_REMOTE_RDP_KEYBOARD_LAYOUT	MIOS_REMOTE_VNC_KEYBOARD_LAYOUT	keep-distinct	# each server's own keymap, set independently like [remote.rdp]'s
 MIOS_IDENTITY_USERNAME	MIOS_REMOTE_TRANSPORTS_VNC_SCOPE	keep-distinct	# the operator's account name vs the systemd scope ('user') of the VNC serving unit
+# mios-remote-polish: references to one key by separate consumers.
+MIOS_GUACAMOLE_SESSIONS_WINDOWS_PORT_KEY	MIOS_GUACAMOLE_SESSIONS_WINDOWS_ADMIN_PORT_KEY	keep-distinct	# the console-user and the admin Windows sessions each name the port they dial; both reach the host's own RDP listener ([ports].windows_rdp)
+MIOS_WINDOWS_XBOX_USERS_DESKTOP_NAME_REF	MIOS_GUACAMOLE_LOGIN_USER_SOURCE	keep-distinct	# consumers referencing the one [identity].username key: the Guacamole web sign-in account vs the Xbox desktop user
+MIOS_WINDOWS_XBOX_USERS_DESKTOP_NAME_REF	MIOS_GUACAMOLE_DEFAULTS_USERNAME_SOURCE	keep-distinct	# consumers referencing the one [identity].username key: the account Guacamole sessions sign in as by default vs the Xbox desktop user
