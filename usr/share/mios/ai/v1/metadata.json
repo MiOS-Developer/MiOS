@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4472,
-  "total_metadata_entries": 3585,
-  "total_hints": 3579,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7337,
+  "total_files_scanned": 4476,
+  "total_metadata_entries": 3589,
+  "total_hints": 3583,
+  "total_functions_indexed": 2392,
+  "total_related_links": 7355,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5999,6 +5999,30 @@
         "usr/share/mios/mios.toml [desktop.framerate]"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/headless.rs",
+      "hint": "miosd headless: the Linux Blade half of the headless-Blade toggle (systemctl and loginctl under the shared core in mios-service-core), the boot target role-apply asks for (`miosd boot-target`), and the forward to the Windows host's mios-launch --headless from a WSL guest. The global session selector's Options entry runs `miosd headless toggle`.",
+      "related": [
+        "tools/native/mios-service-core/src/headless.rs",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/role-apply",
+        "tools/native/mios-launch/src/headless.rs",
+        "src/mios-rs/miosd/src/sessions.rs"
+      ],
+      "functions": [
+        "run",
+        "boot_target",
+        "SystemdHost",
+        "properties",
+        "session_ids",
+        "platform_for",
+        "carries_capability",
+        "confirm"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -14828,6 +14852,24 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-launch/src/headless.rs",
+      "hint": "mios-launch --headless: the Windows Blade half of the headless-Blade toggle. A Win32 host (Toolhelp processes, the service control manager, the Winlogon AutoRestartShell value, the shell's tray window) under the shared core in mios-service-core, and the on/off/toggle/status/plan/help verbs of the user part (the operator's desktop session) and the elevated part (--admin, over Windows OpenSSH as an administrator).",
+      "related": [
+        "tools/native/mios-service-core/src/headless.rs",
+        "tools/native/mios-launch/src/main.rs",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/headless.rs"
+      ],
+      "functions": [
+        "run",
+        "Win32Host",
+        "usage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-launch/src/main.rs",
       "hint": "Native Windows terminal launcher: render layered MiOS SSOT before launching and center the visible frame on the current monitor work area.",
       "related": [
@@ -15606,6 +15648,36 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-service-core/src/headless.rs",
+      "hint": "Headless-Blade toggle core shared by mios-launch (Windows Blades) and miosd (Linux Blades): resolve [blade.headless] per platform from the merged SSOT, plan `on` against a live snapshot without ever touching a protected name, record exactly what changed (reading the prototype's state files too), and restore it on `off`. Hosts plug in through the WindowsHost and LinuxHost traits, so every rule is tested without touching a machine.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-launch/src/main.rs",
+        "src/mios-rs/miosd/src/headless.rs",
+        "usr/libexec/mios/role-apply",
+        "tools/native/mios-service-core/tests/headless.rs"
+      ],
+      "functions": [
+        "lookup",
+        "utc_stamp",
+        "archived_path",
+        "parse_state",
+        "WindowsPlan::from_ssot",
+        "LinuxPlan::from_ssot",
+        "windows_user_on",
+        "windows_user_off",
+        "windows_admin_on",
+        "windows_admin_off",
+        "windows_admin_hint",
+        "linux_on",
+        "linux_off",
+        "linux_boot_target"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-service-core/src/launcher.rs",
       "hint": "Shared native terminal policy and monitor layouts for Windows and Linux consumers.",
       "related": [
@@ -15656,6 +15728,24 @@
         "usr/share/mios/quickshell/Sidebar.qml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/tests/headless.rs",
+      "hint": "Tests for the headless-Blade toggle core: [blade.headless] list resolution from the vendor SSOT, protected-name refusal, exact on -> off round trips for Windows and Linux Blades on in-memory hosts, the prototype's live state files, and the boot-target hand-off to role-apply.",
+      "related": [
+        "/usr/share/mios/templates/rust",
+        "tools/native/mios-service-core/src/headless.rs",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/role-apply"
+      ],
+      "functions": [
+        "vendor",
+        "FakeWin",
+        "FakeLinux"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
