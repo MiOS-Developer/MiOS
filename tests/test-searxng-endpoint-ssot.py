@@ -1199,10 +1199,18 @@ class TestDefaultConsumers(Base):
         self.assertIn("SEARXNG_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}", hermes)
         self.assertFalse([entry for entry in hermes if "MIOS_PORTS_SEARXNG:-" in entry], hermes)
         fw = units["mios-firewall-ports.service"]["Service"]["ExecStart"]
-        # The port reaches firewalld by its [ports] key, resolved from install.env at runtime.
-        self.assertIn("MIOS_FIREWALL_OPEN_PORTS", fw)
-        self.assertIn('var="MIOS_PORTS_$${key^^}"', fw)
+        # The unit hands [firewall].open_ports to mios-rdp services-firewall (tailnet only), which
+        # reaches each port by its [ports] key at runtime: the environment, else the layered SSOT.
+        self.assertIn("mios-rdp services-firewall", fw)
         self.assertNotIn("MIOS_PORTS_SEARXNG:-", fw)
+        with open(os.path.join(_ROOT, "usr/libexec/mios/mios-rdp"), encoding="utf-8") as f:
+            rdp = f.read()
+        body = rdp[rdp.index("\ncmd_services_firewall() {\n"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn('d.get("open_ports", [])', body)
+        self.assertIn('var="MIOS_PORTS_${key^^}"', body)
+        self.assertIn('port="${!var:-$("$TOML_GET" ports "$key" "" 2>/dev/null || true)}"', body)
+        self.assertNotIn("MIOS_PORTS_SEARXNG", body)
 
     def test_gateway_agent(self):
         r = gateway_url(self.stack())
