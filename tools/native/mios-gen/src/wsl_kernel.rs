@@ -110,7 +110,9 @@ pub fn versions(elf: &[u8]) -> Vec<(String, u32)> {
     let Some(s) = elf_section(elf, "__versions") else {
         return Vec::new();
     };
-    s.chunks_exact(64)
+    s.as_chunks::<64>()
+        .0
+        .iter()
         .filter_map(|e| {
             let crc = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
             let name = &e[8..];
@@ -212,12 +214,10 @@ pub fn module_refusals(
         .filter(|line| {
             let sym = line.split(':').next().unwrap_or_default();
             let (a, b) = (base.get(sym), new.get(sym));
-            let allowed = match (a.map(String::as_str), b.map(String::as_str)) {
-                (None, _) => true,
-                (Some("n"), Some("m")) => true,
-                _ => false,
-            };
-            !allowed
+            !matches!(
+                (a.map(String::as_str), b.map(String::as_str)),
+                (None, _) | (Some("n"), Some("m"))
+            )
         })
         .collect()
 }
@@ -1452,7 +1452,7 @@ mod tests {
         }
         let shstr_off = body.len();
         body.extend_from_slice(&shstr);
-        while body.len() % 8 != 0 {
+        while !body.len().is_multiple_of(8) {
             body.push(0);
         }
         let shoff = body.len();
@@ -1621,7 +1621,7 @@ mod tests {
         let exported = symvers(
             "0x00001111\tinput_register_device\tvmlinux\tEXPORT_SYMBOL\t\n0x00002222\tkfree\tvmlinux\tEXPORT_SYMBOL\t\n0x00000009\tfoo_mod_sym\tdrivers/foo\tEXPORT_SYMBOL_GPL\t\n",
         );
-        let a = abi_check(&[ko.clone()], &exported);
+        let a = abi_check(std::slice::from_ref(&ko), &exported);
         assert_eq!(
             (a.stock_modules, a.symbols, a.matched, a.vermagic.as_str()),
             (1, 2, 2, VERMAGIC)
