@@ -48,7 +48,10 @@ class TestWallpaperService(unittest.TestCase):
         publishes it, and registers the service, only after the native PE check passes."""
         with open(_SSOT, "rb") as fh:
             native = tomllib.load(fh)["build"]["native"]
-        self.assertIn("mios-wallpaperd", native["windows_only"], "mios-wallpaperd must be a catalogued Windows executable")
+        # The fleet catalogue builds mios-wallpaperd for both platforms (windows_shared);
+        # either Windows category makes it a catalogued Windows executable.
+        self.assertIn("mios-wallpaperd", native["windows_only"] + native["windows_shared"],
+                      "mios-wallpaperd must be a catalogued Windows executable")
         target = native["windows"]["target"]
 
         self.assertTrue(os.path.exists(_BUILD_PS1))
