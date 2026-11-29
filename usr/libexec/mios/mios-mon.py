@@ -109,7 +109,6 @@ _SYS_INFO_CACHE = None
 _USB_INFO_CACHE = "Scanning USB..."
 _GIT_STATUS_CACHE = "[dim]Git state loading...[/]"
 _GIT_STATUS_CACHE_TS = 0.0
-_GIT_STATUS_TTL_S = 30.0
 _GIT_STATUS_LOCK = threading.Lock()
 _GIT_STATUS_REFRESH_LOCK = threading.Lock()
 _ENGINE_ONLINE_CACHE = None
@@ -501,31 +500,121 @@ def _resolve_git_dir():
         if c and os.path.isdir(os.path.join(c, ".git")): return c
     return None
 
+def _monitor_interval(key, default):
+    """A positive [terminal.monitor] cadence, in seconds, from the layered SSOT."""
+    value = float(monitor_config().get("terminal", {}).get("monitor", {}).get(key, default))
+    if not 0 < value < float("inf"):
+        raise ValueError(f"terminal.monitor.{key} must be positive")
+    return value
+
+def _shared_probe_dir():
+    """This user's private probe cache, or None without a trustworthy runtime directory."""
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if IS_WINDOWS or not base or not os.path.isabs(base) or not os.path.isdir(base):
+        return None
+    directory = os.path.join(base, "mios-mon")
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        meta = os.lstat(directory)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) & 0o077:
+        return None
+    return directory
+
+def _shared_probe(name, interval, produce):
+    """Run one probe per interval for ALL of this user's dashboards.
+
+    Every open dashboard used to spawn its own probe (a whole-root git status,
+    a cold-started observer); a dozen panes multiplied that into sustained CPU
+    and battery drain. The winner of a non-blocking lock publishes the result in
+    the private runtime directory; every other dashboard reuses it. While a peer
+    is probing, its last published result (None before the first) is returned.
+    """
+    directory = _shared_probe_dir()
+    if directory is None:
+        return produce()
+    import fcntl
+    path = os.path.join(directory, f"{name}.json")
+
+    def published(max_age=None):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, encoding="utf-8") as handle:
+                if max_age is not None and time.time() - os.fstat(handle.fileno()).st_mtime >= max_age:
+                    return False, None
+                return True, json.load(handle)["value"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False, None
+
+    ok, value = published(interval)
+    if ok:
+        return value
+    try:
+        lock = os.fdopen(os.open(path + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "w")
+    except OSError:
+        return produce()
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            # Another dashboard is probing right now: show its last result.
+            return published()[1]
+        ok, value = published(interval)
+        if ok:
+            return value
+        value = produce()
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"value": value}, handle)
+            os.replace(tmp, path)
+        except (OSError, TypeError, ValueError):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        return value
+
+def _git_status_text(d):
+    try:
+        out = subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain", "-b"], cwd=d, text=True, timeout=2.0, stderr=subprocess.DEVNULL)
+        lines = out.splitlines()
+        branch = lines[0].replace("##", "").strip() if lines and "##" in lines[0] else (lines[0].strip() if lines else "unknown")
+        staged = sum(1 for l in lines[1:] if l and l[0] not in (" ", "?"))
+        mod = sum(1 for l in lines[1:] if l and l[:2] != "??" and l[1] != " ")
+        untr = sum(1 for l in lines[1:] if l and l[:2] == "??")
+        return f"Branch: {branch} | [green]{staged} staged[/] | [yellow]{mod} mod[/] | [dim]{untr} untracked[/]"
+    except Exception:
+        return "[dim]Git state unavailable[/]"
+
 def _resolve_git_status(force=False):
+    """Root-tree status, scanned at most once per [terminal.monitor].git_poll_s for all dashboards."""
     global _GIT_STATUS_CACHE, _GIT_STATUS_CACHE_TS
+    ttl = _monitor_interval("git_poll_s", 30)
     if not force:
         with _GIT_STATUS_LOCK:
-            if _GIT_STATUS_CACHE_TS > 0.0 and (time.monotonic() - _GIT_STATUS_CACHE_TS) < _GIT_STATUS_TTL_S:
+            if _GIT_STATUS_CACHE_TS > 0.0 and (time.monotonic() - _GIT_STATUS_CACHE_TS) < ttl:
                 return _GIT_STATUS_CACHE
     with _GIT_STATUS_REFRESH_LOCK:
         if not force:
             with _GIT_STATUS_LOCK:
-                if _GIT_STATUS_CACHE_TS > 0.0 and (time.monotonic() - _GIT_STATUS_CACHE_TS) < _GIT_STATUS_TTL_S:
+                if _GIT_STATUS_CACHE_TS > 0.0 and (time.monotonic() - _GIT_STATUS_CACHE_TS) < ttl:
                     return _GIT_STATUS_CACHE
         d = _resolve_git_dir()
         if not d:
             val = "[dim]Git repo not found[/]"
+        elif force:
+            val = _git_status_text(d)
         else:
-            try:
-                out = subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain", "-b"], cwd=d, text=True, timeout=2.0, stderr=subprocess.DEVNULL)
-                lines = out.splitlines()
-                branch = lines[0].replace("##", "").strip() if lines and "##" in lines[0] else (lines[0].strip() if lines else "unknown")
-                staged = sum(1 for l in lines[1:] if l and l[0] not in (" ", "?"))
-                mod = sum(1 for l in lines[1:] if l and l[:2] != "??" and l[1] != " ")
-                untr = sum(1 for l in lines[1:] if l and l[:2] == "??")
-                val = f"Branch: {branch} | [green]{staged} staged[/] | [yellow]{mod} mod[/] | [dim]{untr} untracked[/]"
-            except Exception:
-                val = "[dim]Git state unavailable[/]"
+            import hashlib
+            key = "git-status-" + hashlib.sha256(os.path.realpath(d).encode()).hexdigest()[:16]
+            val = _shared_probe(key, ttl, lambda: _git_status_text(d))
+            if not isinstance(val, str):
+                # A peer is mid-scan with nothing published yet: keep this line and ask again next pass.
+                with _GIT_STATUS_LOCK:
+                    return _GIT_STATUS_CACHE
         with _GIT_STATUS_LOCK:
             _GIT_STATUS_CACHE = val
             _GIT_STATUS_CACHE_TS = time.monotonic()
@@ -538,7 +627,11 @@ def _bg_update_git():
                 _resolve_git_status()
         except Exception:
             pass
-        time.sleep(30)
+        try:
+            interval = _monitor_interval("git_poll_s", 30)
+        except Exception:
+            interval = 30
+        time.sleep(interval)
 
 def start_status_collectors():
     """Only the legacy USB/Git widgets need these persistent background loops."""
@@ -624,14 +717,17 @@ def get_sys_info_table():
     return t
 
 def get_agent_and_mcp_data():
-    """Bound native observation startup cost independently of UI frame rate."""
+    """Bound native observation startup cost independently of UI frame rate: one observer run per interval for all dashboards."""
     global _AGENT_SNAPSHOT_CACHE
-    interval = float(monitor_config().get("terminal", {}).get("monitor", {}).get("agent_poll_s", 5))
-    if interval <= 0:
-        raise ValueError("terminal.monitor.agent_poll_s must be positive")
+    interval = _monitor_interval("agent_poll_s", 5)
     now = time.monotonic()
     if _AGENT_SNAPSHOT_CACHE is None or now - _AGENT_SNAPSHOT_CACHE[0] >= interval:
-        _AGENT_SNAPSHOT_CACHE = (now, _collect_agent_and_mcp_data())
+        shared = _shared_probe("agents-observe", interval, lambda: list(_collect_agent_and_mcp_data()))
+        if isinstance(shared, list) and len(shared) == 3:
+            _AGENT_SNAPSHOT_CACHE = (now, tuple(shared))
+        else:
+            # A peer is mid-probe with nothing published yet: keep this view and ask again next frame.
+            _AGENT_SNAPSHOT_CACHE = (float("-inf"), _AGENT_SNAPSHOT_CACHE[1] if _AGENT_SNAPSHOT_CACHE else ([], [], []))
     return _AGENT_SNAPSHOT_CACHE[1]
 
 def _collect_agent_and_mcp_data():

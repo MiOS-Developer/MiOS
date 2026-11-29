@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
+  "total_files_scanned": 4468,
+  "total_metadata_entries": 3580,
+  "total_hints": 3574,
   "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_related_links": 7328,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9612,6 +9612,18 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-mon-shared-probe.py",
+      "hint": "Verifies that every open MiOS monitor dashboard shares one git/observer probe per interval instead of each spawning its own (CPU and battery regression guard).",
+      "related": [
+        "/usr/libexec/mios/mios-mon.py",
+        "usr/share/mios/mios.toml [terminal.monitor].git_poll_s agent_poll_s"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
