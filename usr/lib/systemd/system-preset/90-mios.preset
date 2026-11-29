@@ -432,6 +432,10 @@ enable mios-fhs-sync.service
 enable mios-rdp-firewall.service
 # GNOME remote login ([remote.gnome]); inert until secrets.env holds its RDP credentials.
 enable mios-rdp-gnome.service
+# Reconcile [remote.vnc] the same way: [ports].vnc on the tailnet zone only, or closed everywhere.
+enable mios-vnc-firewall.service
+# Reconcile [streaming.hosts.*]: tailnet-only on a stream-host Blade, closed elsewhere.
+enable mios-stream-firewall.service
 # The SSOT attaches the enforcement plane to multi-user/default; its unit conditions
 # keep unsupported WSL/container substrates inert.
 enable mios-enforcer.service

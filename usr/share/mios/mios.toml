@@ -118,7 +118,6 @@ disable_rules     = ["RemoteDesktop-Shadow-In-TCP", "MiOS-WSL-SSH"]
 rollback_file     = "C:\\ProgramData\\MiOS\\state\\firewall-rollback.json"
 
 
-
 # ----------------------------------------------------------------------------
 # [ssot_consumers] -- Shrink-only register: config keys a consumer reads that
 # the SSOT does not declare at that path.
@@ -566,6 +565,35 @@ After = "mios-rdp-gnome.service"
 [units."gnome-remote-desktop.service.d/20-mios.conf".Service]
 ExecCondition = "+/usr/libexec/mios/mios-rdp enabled gnome"
 
+[units."mios-vnc-firewall.service".Unit]
+Description = "MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc])"
+Documentation = "file:///usr/share/doc/mios/remote-desktop.md"
+After = "firewalld.service"
+Wants = "firewalld.service"
+ConditionPathExists = "/usr/bin/firewall-cmd"
+[units."mios-vnc-firewall.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/bin/mios-gen remote-desktop firewall"
+[units."mios-vnc-firewall.service".Install]
+WantedBy = "multi-user.target"
+
+# Runs on every host, so a host that lost [streaming].capability (a hosted guest,
+# a Blade without an encoder, a seat) closes what an earlier role left open.
+[units."mios-stream-firewall.service".Unit]
+comment = "# AI-hint: Reconciles the [streaming.hosts.*] firewalld services (Sunshine, Steam Remote Play) at every boot: tailnet-only where this host holds [streaming].capability, removed from every zone elsewhere -- `mios-gen stream-firewall --apply`.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/stream_hosts.rs, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml"
+Description = "MiOS streaming firewall: open [streaming.hosts.*] on the tailnet only, where this host holds [streaming].capability"
+Documentation = "file:///usr/share/mios/mios.toml"
+After = "firewalld.service mios-role.service"
+Wants = "firewalld.service"
+ConditionPathExists = "/usr/bin/firewall-cmd"
+[units."mios-stream-firewall.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/bin/mios-gen stream-firewall --root / --apply"
+[units."mios-stream-firewall.service".Install]
+WantedBy = "multi-user.target"
+
 [units."mios-bootc-switch.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors /var/lib/mios/forge-runner/last-build.txt to trigger mios-bootc-switch.service, automating the bootc kernel/image switch immediately after a Forgejo Runner build completes.\n# AI-related: /usr/libexec/mios/bootc-switch-from-build.sh, mios-bootc-switch, mios-bootc-switch.service, multi-user.target\n# /usr/lib/systemd/system/mios-bootc-switch.path\n# Watches the build-output sentinel that the Forgejo Runner workflow\n# writes after a successful `podman build`. PathChanged fires on\n# either creation or modification, so re-running the workflow with\n# the same image ref still triggers a re-stage (bootc switch is\n# idempotent on identical refs -- this is fine)."
 Description = "'MiOS' watch for Forgejo Runner build output -> bootc switch"
@@ -924,7 +952,6 @@ RemainAfterExit = "yes"
 
 [units."mios-xdg-userdir-init.service".Install]
 WantedBy = "default.target"
-
 
 
 # ----------------------------------------------------------------------------
@@ -2121,6 +2148,9 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/docs.rs", check = "check_sync_wiki", output = "README.md, specs/Home.md, usr/share/mios/ai/INDEX.md and the specs/ pages that embed version metadata" },
   { generator = "tools/native/mios-gen/src/bootstrap_sync.rs", check = "check_bootstrap_sync", output = "the [bootstrap.sync] mirror files in mios-bootstrap" },
   { generator = "tools/native/mios-gen/src/env_snapshot.rs", check = "check_resolved_env_lossless", output = "usr/share/mios/reference/env-baseline.txt" },
+  { generator = "tools/native/mios-gen/src/stream_hosts.rs", check = "check_remote_projections", output = "usr/lib/firewalld/services/mios-sunshine.xml and mios-steam-remote-play.xml (stream-firewall); the live tailnet-only openings and the stream launch hints at runtime" },
+  { generator = "tools/native/mios-gen/src/remote_desktop.rs", check = "check_remote_projections", output = "the session -> transport map (remote-desktop transports); the wayvnc config and the mios-vnc firewalld service at runtime" },
+  { generator = "tools/native/mios-gen/src/guacamole.rs", check = "check_remote_projections", output = "GUACAMOLE_HOME (user-mapping.xml, connections.json) under /run at runtime, dry-run from the shipped SSOT" },
   { generator = "tools/native/mios-gen/src/dotfiles_sync.rs", check = "check_dotfiles_projection", output = ".dotfiles/{vscode,code-server}/settings.json byte copies, the client-portable settings of .devcontainer/devcontainer.json and *.code-workspace (mios-gen sync-dotfiles, which replaced tools/sync-dotfiles.py)" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_dotfiles_projection", output = "the Python-compatible JSON rendering (json.dumps indent=2, ensure_ascii) of the sync-dotfiles settings projections" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_ai_metadata_fresh", output = "the Python-compatible JSON rendering of usr/share/mios/ai/v1/metadata.json" },
@@ -2254,6 +2284,14 @@ keys = [
   "MIOS_PORTAL_PASSWORD",
   "MIOS_TTYD_AUTH_PASS",
   "MIOS_OWUI_ADMIN_PASSWORD",
+  # guacd's server-side logins ([guacamole] login_password_keys and [guacamole.sessions.*])
+  "MIOS_GUACAMOLE_PASSWORD",
+  "MIOS_GUACAMOLE_VNC_PASSWORD",
+  "MIOS_GUACAMOLE_RDP_PASSWORD",
+  "MIOS_GUACAMOLE_SSH_KEY",
+  "MIOS_GUACAMOLE_SSH_PASSPHRASE",
+  "MIOS_GUACAMOLE_WINDOWS_PASSWORD",
+  "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD",
 ]
 
 # Dotted SSOT paths whose VALUE is a secret: GET /portal/config and miosd's GET
@@ -2364,7 +2402,6 @@ max_path_bytes = 400
 enable = false
 
 
-
 [security.mcp_sandbox]
 enable = false
 write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]
@@ -2430,7 +2467,8 @@ auth_pass          = ""
 ssl_cert           = ""
 ssl_key            = ""
 # Per-instance shell overrides. Empty = use the per-service default
-# (mios-ttyd-bash -> /bin/bash; mios-ttyd-powershell ->
+# (mios-ttyd-bash -> the remote logon when [terminal.remote_login].web_entry,
+# else /bin/bash; mios-ttyd-powershell ->
 # /usr/libexec/mios/mios-powershell --shell which resolves pwsh.exe).
 bash_shell         = ""
 powershell_shell   = ""
@@ -2559,8 +2597,6 @@ strengths = ["reasoning", "second_opinion", "summarize", "planning",
 failover_agents = ["hermes"]
 
 
-
-
 [agents.ai-local]
 endpoint    = ""
 model       = "qwen2.5-3b-instruct-4bit"
@@ -2583,7 +2619,6 @@ health_gate     = true
 lane            = "edge"
 api             = "http"
 strengths       = ["wasm_sandboxing", "crdt_state_sync", "peer_discovery", "task_offloading", "ed25519_verification"]
-
 
 
 [gateway]
@@ -3619,7 +3654,6 @@ sha256 = "8779b1bde1d39f8d420e3b57aa657b39891af434d3de44a919044cec06785921"
 [agent_cli.zcode.node_assets.win-x64]
 url = "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip"
 sha256 = "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
-
 
 
 # Native terminal tools are served by the SAME MiOS MCP endpoint. Each MCP
@@ -7879,6 +7913,323 @@ console_probe      = "/mnt/c/Windows/System32/query.exe"         # `query user` 
 other_user_warning = "this disconnects the active console session of {console_user}"
 
 # ----------------------------------------------------------------------------
+# [remote.vnc] -- VNC (RFB 3.8) into the operator's LIVE MiOS session (Hyprland +
+# extensions + Quickshell, GTK/Qt apps) for VeNCrypt-capable VNC clients: TigerVNC,
+# Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot drive Hyprland, so
+# this is the wlroots-protocol path: wayvnc (the upstream build of
+# automation/70-bake-wayvnc-upstream.sh when installed) captures a dedicated
+# HEADLESS-* output of the same Hyprland (mode "virtual"), so a Blade with no
+# monitor attached still serves a desktop -- the output exists without a display.
+# Unit: user mios-vnc.service (PartOf mios-desktop.target): creates the output,
+# renders the wayvnc config into $XDG_RUNTIME_DIR/mios-vnc (0600) and execs wayvnc
+# on listen_address:[ports].vnc; stopping it removes the output.
+# Auth: never rendered without it. auth = "pam" (the only mode): wayvnc
+# enable_auth + enable_pam against PAM service usr/lib/pam.d/wayvnc with the
+# operator's own account password -- wayvnc runs as the operator, so no other
+# account's password can verify. Encryption: VeNCrypt X.509 TLS (X509Plain, the only
+# security type offered) with a self-signed host certificate generated on first start
+# under $XDG_STATE_HOME/<cert_dir> (0600, 0700 dir), never baked into the image.
+# RSA-AES is not offered: the shipped wayvnc build refuses every RSA key and exits.
+# Firewall: system mios-vnc-firewall.service opens [ports].vnc ONLY on the zone that
+# holds [remote.rdp].tailscale_interface (else source rich rules for
+# [remote.rdp].tailscale_cidrs) -- the tailnet definition is [remote.rdp]'s, one copy;
+# allow_lan adds [remote.rdp].lan_cidrs; on a WSL guest with NAT (MiOS-DEV) the
+# tailnet ends on the Windows host, whose portproxy connects from the guest's
+# default-route gateway, so allow_hosting_gateway admits that ONE address (never the
+# NAT subnet). Consumer: tools/native/mios-gen/src/remote_desktop.rs
+# (`mios-gen remote-desktop vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`).
+# ----------------------------------------------------------------------------
+[remote.vnc]
+enabled             = true
+operator_uid        = 1000          # desktop operator; its live Hyprland session is the one shared (as [remote.rdp].operator_uid)
+mode                = "virtual"     # "virtual" = a dedicated HEADLESS-* output of the live session (no physical display needed) | "mirror" = share a physical output
+virtual_output      = "HEADLESS-MIOS-VNC"   # must start with HEADLESS- and differ from [remote.rdp].virtual_output
+virtual_mode        = "1920x1080@60"  # fixed WxH[@Hz] of the virtual output; wayvnc runs --disable-resizing (a wlr-output-management resize re-lists every head and Hyprland replaced the physical monitor's rule)
+virtual_position    = "auto"        # "auto" = Hyprland places it | "XxY" = fixed logical position
+virtual_workspace   = "vnc"         # default workspace of the virtual output (named; "" = none)
+output              = ""            # mode = "mirror": the output to share; "" = the focused output at start
+keep_virtual_output = false         # true = leave the virtual output in place when the unit stops
+listen_address      = "::"          # wayvnc address ("::" = every IPv6 and v4-mapped IPv4 address; "0.0.0.0" on a host without IPv6); the firewall decides who reaches it
+max_fps             = 60            # wayvnc -f
+keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
+capture_dmabuf      = true          # wayvnc -g: capture into GPU dmabufs (no CPU readback on the Hyprland main loop)
+auth                = "pam"         # the only mode: the operator's account password over TLS
+cert_dir            = "mios/vnc"    # relative to $XDG_STATE_HOME (~/.local/state): cert.pem + key.pem (VeNCrypt X.509 TLS)
+cert_days           = 3650
+wayvnc_binary       = "auto"        # "auto" = /usr/libexec/mios/wayvnc/wayvnc (upstream build) when installed, else /usr/bin/wayvnc; or an absolute path
+allow_tailscale     = true
+allow_lan           = false         # opt-in: also accept VNC from [remote.rdp].lan_cidrs (source-restricted rich rules)
+allow_hosting_gateway = true        # WSL guest only: admit the single default-route gateway address the Windows host's portproxy connects from
+
+# ----------------------------------------------------------------------------
+# [remote.sessions] -- the remote sessions of a mesh host. One table, two halves,
+# two consumers:
+#   order + [remote.sessions.<type>]  the desktop session type -> server transport
+#       map below ([remote.transports.*]): `mios-gen remote-desktop transports`.
+#   enabled, title + [[remote.sessions.roles|transports|entries]]  the session
+#       selector's catalogue of client launch targets further down:
+#       `miosd remote-session` and the selector rows. enabled gates that half only.
+# The session types (mios, gnome, tmux-os) are the ones [guacamole.sessions] streams.
+#
+# The type map is what a remote login (the tuigreet/greetd-remote selector, the
+# Portal, Guacamole connections) reads after a session is chosen:
+# `mios-gen remote-desktop transports [--session T]`
+# prints it as an OpenAI-shaped list with every transport resolved for THIS host
+# (port, unit, available + reason) and a session's default = its first available
+# transport. Availability follows the hardware: Hyprland needs a KMS device (a
+# Blade's GPU, a VM's virtio-gpu) even with no monitor attached; a WSL guest has
+# none (vgem only, no vkms) and its parent compositors fail Hyprland's backend
+# (WSLg offers no linux-dmabuf, a headless mutter parent only linux-dmabuf v3), so
+# MiOS-DEV serves the GNOME and MiOS-Tmux sessions; GNOME runs headless (mutter
+# --headless renders through GBM on vgem) behind the GRD remote login.
+# compositor: "hyprland" | "mutter" | "" (no compositor). session_files are looked up
+# in the greeter's session_dirs; desktop_names match XDG_CURRENT_DESKTOP.
+# ----------------------------------------------------------------------------
+[remote.sessions]
+enabled = true
+title   = "Remote sessions"
+order   = ["mios", "gnome", "tmux-os"]
+
+[remote.sessions.mios]
+label         = "MiOS (Hyprland + extensions + Quickshell, GTK/Qt apps)"
+desktop_names = ["Hyprland"]
+session_files = ["hyprland.desktop", "mios-desktop-dgpu.desktop"]
+compositor    = "hyprland"
+transports    = ["rdp-live", "vnc"]
+
+[remote.sessions.gnome]
+label         = "GNOME"
+desktop_names = ["GNOME"]
+session_files = ["gnome.desktop", "gnome-wayland.desktop"]
+compositor    = "mutter"
+transports    = ["grd-remote-login"]
+
+[remote.sessions.tmux-os]
+label         = "MiOS-Tmux console (tmux-os sessions, apps and TUIs)"
+desktop_names = []
+session_files = ["tmux-console.desktop"]
+compositor    = ""
+transports    = ["ssh", "ttyd"]
+
+# [remote.transports.<name>] -- how a client reaches a session: protocol, the [ports]
+# key it listens on, the unit serving it (scope system|user) and the SSOT table whose
+# `enabled` gates it (provided_by; "" = provisioned outside this map).
+[remote.transports.rdp-live]
+protocol    = "rdp"
+port        = "rdp"
+unit        = "xrdp.service"            # [remote.rdp].server = "native" serves the same port from user mios-rdp-native.service
+scope       = "system"
+provided_by = "remote.rdp"
+clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+
+[remote.transports.vnc]
+protocol    = "vnc"
+port        = "vnc"
+unit        = "mios-vnc.service"
+scope       = "user"
+provided_by = "remote.vnc"
+clients     = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
+
+# GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
+# and GDM starts a headless GNOME session (mutter --headless, a seatless logind
+# session), handed over to the user's gnome-remote-desktop. The server on [ports].rdp_gnome,
+# its TLS, credentials and GDM belong to [remote.gnome] (mios-rdp-gnome.service); this
+# entry wires only the session type to it. [ports].rdp stays the live MiOS desktop's.
+[remote.transports.grd-remote-login]
+protocol    = "rdp"
+port        = "rdp_gnome"
+unit        = "gnome-remote-desktop.service"
+scope       = "system"
+provided_by = "remote.gnome"
+clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+
+[remote.transports.ssh]
+protocol    = "ssh"
+port        = "ssh"
+unit        = "sshd.service"
+scope       = "system"
+provided_by = ""
+clients     = ["OpenSSH", "Windows Terminal"]
+
+[remote.transports.ttyd]
+protocol    = "http"                    # loopback; the tailnet reaches it through [tailscale.serve.routes.ttyd_bash]
+port        = "ttyd_bash"
+unit        = "mios-ttyd-bash.service"
+scope       = "system"
+provided_by = ""
+clients     = ["browser"]
+
+# ----------------------------------------------------------------------------
+# [remote.sessions] catalogue half -- the session selector's launch targets
+# (enabled and title sit in the shared [remote.sessions] header above). The flow:
+# a terminal on the
+# mesh (SSH, the Portal terminal, [tailscale.serve.routes.ttyd_bash]) opens the
+# remote logon ([terminal.remote_login]: tuigreet over real PAM is the single
+# sign-on), whose session command is the global session selector
+# (miosd sessions, [terminal.sessions]) across Blades, nodes and MiOS-DEV. Next
+# to each host's tmux sessions, apps and TUIs the selector lists what this
+# catalogue offers there; a graphical choice resolves to a launch target for
+# the client's default app (an rdp:// URI plus a generated .rdp, moonlight://,
+# steam://, ssh://) and/or a browser stream on the host's serve route. A target
+# never carries a credential: the client signs in at the remote side.
+#
+# Every reference names an SSOT key: a transport's port is a [ports] key ("" =
+# the client's protocol default), its route a [tailscale.serve.routes] key, its
+# provided_by the table whose boolean enabled switches its server (one copy of the
+# switch: a false there hides the transport here); an
+# entry's account_key / console_key / session_key name SSOT keys. A host holds
+# every role whose rule matches: its tailnet tag (one of
+# [tailscale.services].host_tags), its [terminal.sessions.peers] backend, its
+# tailnet OS, or -- this node only -- systemd-detect-virt; no match = the
+# default role. A host offers an entry over a transport only when ONE of its
+# roles is in both lists. The Blade owns the hardware: a transport of kind
+# sunshine or steam may list only roles with owns_display = true (GPU encoders
+# and displays exist on Blades and physical hosts; hosted guests have none).
+# relay_roles run no browser-stream server: this node's Guacamole serves them.
+# A role's reach_via: a host of it with no tailnet address of its own is dialled
+# (app targets only) through a mesh host of those roles -- its port forward.
+# The servers themselves -- RDP and its TLS/secrets ([remote.rdp]), Guacamole,
+# Windows portproxy/firewall/local accounts and Sunshine on Windows -- are
+# provisioned elsewhere; this table only names them.
+# Consumer: src/mios-rs/miosd/src/remote_sessions.rs (`miosd remote-session`,
+# the selector rows); tests: tests/test-remote-session-catalogue.py.
+# ----------------------------------------------------------------------------
+[[remote.sessions.roles]]
+id             = "blade"
+label          = "MiOS Blade"
+tailscale_tag  = "tag:mios-blade"
+virtualization = ["none"]           # this node on bare metal owns its GPUs and displays
+owns_display   = true
+
+[[remote.sessions.roles]]
+id             = "dev"
+label          = "MiOS-DEV"
+tailscale_tag  = "tag:mios-dev"
+virtualization = ["wsl"]            # the WSL guest on its Windows host: no encoder, no display
+reach_via      = ["windows"]        # behind NAT, its clients dial the Windows host's port forward
+
+[[remote.sessions.roles]]
+id      = "node"
+label   = "Hosted node"
+default = true                      # untagged hosts: no hardware is assumed
+
+[[remote.sessions.roles]]
+id            = "windows"
+label         = "Windows host"
+peer_backends = ["windows-interop", "native-windows"]
+tailscale_os  = ["windows"]
+owns_display  = true
+
+[[remote.sessions.transports]]
+id       = "rdp"
+label    = "RDP (Windows App, mstsc, Remmina)"
+roles    = ["blade", "dev", "windows"]
+port     = "rdp"
+# Lines added to the generated .rdp and rdp:// URI. Never a password: the client prompts.
+settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credentials:i:1", "authentication level:i:2"]
+
+[[remote.sessions.transports]]
+id          = "vnc"
+label       = "VNC (TigerVNC, Remmina)"
+roles       = ["blade", "dev"]
+port        = "vnc"                 # wayvnc into the live MiOS session, VeNCrypt TLS + PAM: [remote.transports.vnc].port
+provided_by = "remote.vnc"          # the server's own switch: this row follows [remote.vnc].enabled
+
+[[remote.sessions.transports]]
+id    = "sunshine"
+label = "Sunshine stream (Moonlight)"
+roles = ["blade", "windows"]
+port  = "sunshine"                  # Sunshine's base port, the one Moonlight dials: [streaming.hosts.mios-sunshine].launch_port
+path  = "Desktop"                   # moonlight://<host>:<port>/Desktop, the form of that host's launch_uri (Desktop = Sunshine's default app)
+
+[[remote.sessions.transports]]
+id    = "steam"
+label = "Steam Remote Play"
+roles = ["blade", "windows"]
+path  = "open/bigpicture"           # steam://<path>: the host appears under Remote Play on the same Steam account
+
+[[remote.sessions.transports]]
+id          = "guacamole-browser"
+label       = "Browser stream (Guacamole)"
+roles       = ["blade", "dev", "windows"]
+relay_roles = ["windows"]
+route       = "guacamole"
+path        = "/guacamole/"
+
+[[remote.sessions.transports]]
+id    = "terminal"
+label = "Terminal (ssh, web terminal)"
+roles = ["blade", "dev", "node", "windows"]
+port  = "ssh"
+route = "ttyd_bash"
+
+[[remote.sessions.entries]]
+id          = "mios-desktop"
+label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
+type        = "graphical"
+session_key = "desktop.greeter.default_session"
+roles       = ["blade", "dev"]
+transports  = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]
+
+[[remote.sessions.entries]]
+id         = "gnome"
+label      = "GNOME"
+type       = "graphical"
+session    = "gnome"                # wayland-sessions id of gnome-session-wayland-session
+port       = "rdp_gnome"            # GNOME remote login ([remote.gnome]), not the MiOS desktop's [ports].rdp
+roles      = ["blade", "dev"]
+transports = ["rdp", "guacamole-browser"]
+
+[[remote.sessions.entries]]
+id         = "tmux-os"
+label      = "MiOS-Tmux / tmux-os sessions, apps and TUIs"
+type       = "terminal"
+roles      = ["blade", "dev", "node", "windows"]
+transports = ["terminal"]
+
+# Windows hosts: the live console session streams by default; RDP signs in only
+# with the local MiOS accounts of [identity], never a Microsoft account. Windows'
+# own RDP listener is the client's protocol default (port ""): [ports].rdp on a
+# Windows host's address forwards to its MiOS-DEV guest.
+[[remote.sessions.entries]]
+id         = "windows-console"
+label      = "Windows desktop (live console stream)"
+type       = "graphical"
+roles      = ["windows"]
+transports = ["sunshine", "steam", "guacamole-browser"]
+note       = "Streams the live console session of {host}; nothing is signed out."
+
+[[remote.sessions.entries]]
+id             = "windows-rdp-console"
+label          = "Windows RDP as the console user"
+type           = "graphical"
+roles          = ["windows"]
+transports     = ["rdp"]
+port           = ""
+account_key    = "identity.username"
+account_format = "{host}\\{account}"
+note           = "Reconnects to the live console session of {account} on {host}."
+
+[[remote.sessions.entries]]
+id             = "windows-rdp-other"
+label          = "Windows RDP as another user"
+type           = "graphical"
+roles          = ["windows"]
+transports     = ["rdp"]
+port           = ""
+account_key    = "identity.admin_username"
+account_format = ".\\{account}"
+console_key    = "identity.username"
+warning        = "Signing in as {account} disconnects the console session of {console} on {host}; it stays signed in and resumes when {console} signs in again."
+
+[[remote.sessions.entries]]
+id       = "options"
+label    = "Options"
+type     = "options"
+roles    = ["blade", "dev", "node", "windows"]
+delivery = ["both", "app", "browser"]   # where graphical sessions open; the first is the default
+
+# ----------------------------------------------------------------------------
 # [remote.device_forwarding] -- one policy and one capability report for every
 # remote/VM generic-USB path on MiOS: RDP URBDRC (MS-RDPEUSB -> USB/IP vhci,
 # [remote.rdp.redirect].usb), SPICE usbredir (remote-viewer / QEMU usb-redir) and
@@ -7897,6 +8248,172 @@ exclude_domains = ["mios-xbox*"]    # glob; never inspected and never selectable
 allow       = []                    # "VVVV:PPPP", "VVVV:*" or "class:CC" (hex); empty = nothing is forwarded
 deny        = ["class:09", "class:03", "class:e0"]   # hubs, HID (keyboards/mice/pads inject input), wireless controllers; deny wins over allow
 max_devices = 4                     # redirected devices per session, 1..16
+
+# ----------------------------------------------------------------------------
+# [guacamole] -- browser streams of every mesh host's sessions through mios-guacamole.
+# `mios-gen render-guacamole --root /` (the Quadlet's ExecStartPre, as root) renders the
+# GUACAMOLE_HOME template the image reads at start into /run/<runtime_dir>:
+#   user-mapping.xml  -- one connection per mesh host and session type (Guacamole's file
+#                        provider, data source data_source), root:<file_group> 0640, never
+#                        in the image. guacd connects server-side with the credentials the
+#                        session names, read from <[paths].etc_dir>/secrets.env at render
+#                        time, so the stream opens without a second login.
+#   connections.json  -- the secret-free catalog (an OpenAI-style list) the session selector
+#                        links from: id, host, session, label, client path and URL.
+# A credential key left unset renders the connection without it and Guacamole asks for it;
+# an SSH session without its key is skipped (sshd takes public keys only). No login has
+# no file login: Guacamole still starts. Credentials never reach the repo, a log or the browser.
+# Connection id "<session>@<host>" (host = lowercase [a-z0-9-] label) is stable for as long
+# as the host's label and the session key are. Client URL:
+#   <origin><url_path>/#/client/<cid>   cid = base64("<id>" NUL "c" NUL "<data_source>"),
+#                                        '+' '/' '=' percent-encoded
+# `mios-gen guacamole-url --host <host> --session <session>` prints it from the SSOT alone.
+# ----------------------------------------------------------------------------
+[guacamole]
+connections         = true               # false = render no connections (the login still renders)
+runtime_dir         = "mios-guacamole"   # /run/<runtime_dir>: the Quadlet's RuntimeDirectory= and the rendered template
+template_mount      = "/etc/guacamole"   # where the image reads its GUACAMOLE_HOME template from (the Quadlet mounts /run/<runtime_dir> here)
+file_group        = "mios-guacamole"   # the only group that may read user-mapping.xml (the container's Group=)
+data_source         = "default"          # the file provider's identifier, part of every client URL
+url_path            = "/guacamole"       # the web app's path on [ports].guacamole_web
+serve_route         = "guacamole"        # [tailscale.serve.routes.<serve_route>]: the catalog's URL origin (its service, else its node route)
+login_user_source   = "identity.username"   # dotted SSOT path of the Guacamole login name
+login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]   # secrets.env keys, first set wins; none set = no file login
+skip_if_unavailable = "postgresql"       # SKIP_IF_UNAVAILABLE: providers whose failure must not block the file login (the JDBC schema is not seeded)
+self_name           = ""                 # this host's label; "" = its tailnet HostName, else the OS hostname
+self_kind           = "blade"            # offer list this host takes; a MiOS-DEV host tier sets "guest"
+discover            = true               # add tailnet peers (`tailscale status --json`) the session selector lists ([terminal.sessions] node_host_glob)
+guest_suffix        = "-dev"             # a Windows peer also carries its MiOS-DEV guest, labelled "<host><guest_suffix>"; "" = none
+# Host tier: hosts tailnet discovery cannot see (a host without the tailscale CLI, such as
+# MiOS-DEV, sees none), each a table:
+#   [[guacamole.hosts]]
+#   name     = "b550"
+#   address  = "b550.<tailnet>.ts.net"   # or its tailnet IP
+#   kind     = "blade"                   # an [guacamole.offer] list
+#   sessions = ["gnome", "tmux-os"]      # optional: overrides the offer
+hosts               = []
+
+# Session types each kind of host offers. blade: a MiOS Blade or node (tailnet OS linux);
+# windows: a Windows host's own console; guest: the MiOS-DEV WSL guest a Windows host
+# carries, reached at that host's tailnet address through its portproxy (NAT). The Blade
+# owns the hardware: a hosted guest has no GPU encoder or display, so its desktops are
+# software VNC/RDP; the Blade's own hardware streams are Sunshine's, not Guacamole's.
+[guacamole.offer]
+blade   = ["mios", "gnome", "tmux-os"]
+windows = ["windows", "windows-admin"]
+guest   = ["mios", "gnome", "tmux-os"]
+
+# One table per session type. protocol: rdp | vnc | ssh. port_key: the [ports] key of its
+# listener on the target; an absent key skips the session with a message. username_source:
+# dotted SSOT path of the login name. username_key, password_key, private_key_key (base64 of
+# the private key: secrets.env holds one line per key) and passphrase_key: secrets.env keys
+# ("" = none). domain: RDP domain, "{host}" = the host's label. command_source: dotted SSOT
+# path of an SSH session's command. parameters: further guacd parameters, never a credential.
+# warning: what the session selector shows before it opens the stream. ignore-cert: every
+# RDP server here presents a self-signed host certificate generated on first start and
+# guacd keeps no trust store; the tailnet (WireGuard, node-key authenticated) is the transport.
+[guacamole.sessions.mios]
+label           = "MiOS (Hyprland)"
+protocol        = "vnc"
+port_key        = "vnc"                  # wayvnc on the live MiOS session: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
+username_source = "identity.username"
+password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
+
+[guacamole.sessions.gnome]
+label           = "GNOME"
+protocol        = "rdp"
+port_key        = "rdp_gnome"            # GNOME remote login: GNOME Remote Desktop + GDM ([remote.gnome]), beside the MiOS desktop on [ports].rdp
+username_source = "identity.username"
+username_key    = "MIOS_GUACAMOLE_RDP_USER"
+password_key    = "MIOS_GUACAMOLE_RDP_PASSWORD"
+parameters      = { security = "any", ignore-cert = "true", resize-method = "display-update" }
+
+[guacamole.sessions.tmux-os]
+label           = "tmux-os (MiOS Session Selector)"
+protocol        = "ssh"
+port_key        = "ssh"
+username_source = "identity.username"
+private_key_key = "MIOS_GUACAMOLE_SSH_KEY"
+passphrase_key  = "MIOS_GUACAMOLE_SSH_PASSPHRASE"
+command_source  = "terminal.remote_login.session_command"
+parameters      = { terminal-type = "xterm-256color" }
+
+[guacamole.sessions.windows]
+label           = "Windows (console user)"
+protocol        = "rdp"
+port_key        = "rdp_windows"          # the Windows host's own RDP listener: the [ports] key the Windows-side work adds
+username_source = "identity.username"
+domain          = "{host}"
+password_key    = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
+parameters      = { security = "nla", ignore-cert = "true", resize-method = "display-update" }
+
+[guacamole.sessions.windows-admin]
+label           = "Windows (.\\admin)"
+protocol        = "rdp"
+port_key        = "rdp_windows"
+username_source = "identity.admin_username"
+domain          = "."
+password_key    = "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD"
+warning         = "Signs in as a different user than the console session, which Windows then disconnects."
+parameters      = { security = "nla", ignore-cert = "true", resize-method = "display-update" }
+
+# ----------------------------------------------------------------------------
+# [streaming] -- game, desktop and VR streaming from a Blade across the mesh.
+# A Blade owns the GPU encoder and the display; a hosted guest has neither, so
+# every streaming host surface requires the `capability` marker, which role-apply
+# materializes only where [blade.hardware_caps] proves the encoder. Sunshine is
+# [containers.mios-sunshine], the Moonlight host: a user unit streaming the
+# logged-in session. Pairing a client is the operator's, in Sunshine's own UI.
+# ----------------------------------------------------------------------------
+[streaming]
+capability = "stream-host"   # the /etc/mios/blade.d marker every streaming host surface requires
+# The tailnet every allowance opens on, named by SSOT path rather than copied:
+# [remote.rdp] declares the tailnet interface and its address ranges once.
+tailnet_interface = "remote.rdp.tailscale_interface"
+tailnet_cidrs     = "remote.rdp.tailscale_cidrs"
+
+# PCI vendor IDs (/sys/class/drm/renderD*/device/vendor) whose render nodes carry
+# a hardware video encoder Sunshine drives: AMD VCN through VA-API (the B550 dGPU,
+# the PS5 APU), Intel Quick Sync through VA-API, and NVIDIA NVENC.
+[streaming.encoder]
+vendors = ["0x1002", "0x8086", "0x10de"]
+
+# [streaming.hosts.<name>] -- one streaming host surface and the firewalld service
+# `mios-gen stream-firewall` renders for it (usr/lib/firewalld/services/<name>.xml).
+# mios-stream-firewall.service opens that service on the tailnet only -- in the zone
+# holding the tailnet interface, else through rich rules for the tailnet ranges --
+# on a host holding the [streaming].capability marker, and removes it from every
+# zone on any other host (a seat, a hosted guest, a Blade without an encoder). It
+# is never opened plainly in the public or default zone, nor on the LAN.
+#   tcp / udp   [ports] keys; "lo..hi" is the inclusive range between two keys
+#   local_only  [ports] keys the host binds that stay off the tailnet
+#   when        a dotted SSOT boolean that must also be true
+# The session selector's launch hints (`mios-gen stream-hints`; contract: ch80):
+#   launch_uri  the hint; {host} is the host's tailnet name, {port} is launch_port
+#   launch_cli  the same launch as a client command line
+#   launch_port the [ports] key {port} names, opened over TCP on the tailnet
+[streaming.hosts.mios-sunshine]
+short       = "MiOS Sunshine"
+description = "Moonlight clients of the Blade's Sunshine host ([containers.mios-sunshine]) across the tailnet."
+tcp         = ["sunshine_https", "sunshine", "sunshine_rtsp"]
+udp         = ["sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp"]
+local_only  = ["sunshine_web"]   # pairing (the PIN) is the operator's, in Sunshine's own UI on the Blade
+# Moonlight registers no URI handler: the selector maps moonlight:// to launch_cli
+# (Moonlight's `stream` command). Desktop is Sunshine's default application.
+launch_uri  = "moonlight://{host}:{port}/Desktop"
+launch_cli  = "moonlight stream {host}:{port} Desktop"
+launch_port = "sunshine"
+
+[streaming.hosts.mios-steam-remote-play]
+short       = "MiOS Steam Remote Play"
+description = "Steam Remote Play and Steam Link clients, Steam Link VR on a headset included, of the Blade's Steam across the tailnet."
+when        = "packages.steam.enable"
+tcp         = ["steam_remote_play..steam_stream_tcp"]
+udp         = ["steam_stream_udp..steam_remote_play"]
+# steam:// names no host: the client's Steam lists the Remote Play hosts signed in
+# to its account and streams from the one the operator picks.
+launch_uri  = "steam://open/bigpicture"
+launch_cli  = "steam steam://open/bigpicture"
 
 
 [flatpak]
@@ -8773,7 +9290,6 @@ sections = [
     "cockpit-plugins-build", "k3s-selinux-build", "uki",
     "docgen",
 ]
-
 
 
 [packages.repos]
@@ -10836,8 +11352,6 @@ pkgs = [
 ]
 
 
-
-
 [ports]
 stack_id           = 0        # Multiplier offset: ports dynamically shift by +(stack_id * 10000)
 ssh_wsl            = 22       # MiOS-DEV's sshd on the protocol port: a Windows host forwards it ([firewall.windows]) because its own OpenSSH holds [ports].ssh
@@ -10868,8 +11382,8 @@ ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
 rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
 rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
+vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
-sunshine           = 47989    # Sunshine's base (its `port`, HTTP): Moonlight streams the live console from it; the other ports are [remote.sunshine] offsets
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
@@ -10906,6 +11420,16 @@ field_live_chat  = 8642    # field live chat
 node             = 8650    # mios-node edge daemon
 whisper            = 8178     # mios-whisper: whisper.cpp streaming STT engine (audio band, index 0). Was a DEAD key: mios-whisper.container carried :-8178 with no SSOT row, so nothing could tune or collision-check it.
 piper              = 8179     # mios-piper: Piper streaming TTS engine (audio band, index 1). Was a DEAD key: mios-piper.container carried :-8179 with no SSOT row.
+sunshine_https     = 47984    # mios-sunshine HTTPS: Moonlight pairing + serverinfo over TLS (Sunshine's port - 5; stream band index 0). Tailnet only ([streaming.hosts.mios-sunshine])
+sunshine           = 47989    # mios-sunshine HTTP: Moonlight discovery + serverinfo. Sunshine's own `port`, from which it derives every port of the stream band ([ports.categories.stream]); a Windows host opens the same band from [remote.sunshine] offsets
+sunshine_web       = 47990    # mios-sunshine web UI (pairing PIN, applications; port + 1). Stays LOCAL: never opened on the tailnet
+sunshine_video     = 47998    # mios-sunshine video stream, UDP (port + 9)
+sunshine_control   = 47999    # mios-sunshine control stream, UDP (port + 10)
+sunshine_audio     = 48000    # mios-sunshine audio stream, UDP (port + 11)
+sunshine_rtsp      = 48010    # mios-sunshine RTSP session setup, TCP; Moonlight also probes it over UDP (port + 21)
+steam_stream_udp   = 27031    # Steam Remote Play / Steam Link: first port of Valve's UDP stream range (27031 up to steam_remote_play). Valve-pinned
+steam_remote_play  = 27036    # Steam Remote Play discovery (UDP) and control (TCP); the top of the UDP stream range. Valve-pinned
+steam_stream_tcp   = 27037    # Steam Remote Play streaming, TCP. Valve-pinned
 
 # Files pairing a MIOS_PORT_* name with a literal that disagrees with this table.
 # SHRINK-ONLY (gate: check_port_fallbacks), and currently EMPTY -- a new entry
@@ -10943,15 +11467,9 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome"]
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc"]
 pinned  = { windows_rdp = 3389 }
-doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome). A Windows host's own RDP listener is protocol-pinned at 3389."
-
-[ports.categories.streaming]
-base    = 47989
-stride  = 1
-members = ["sunshine"]
-doc     = "Live-desktop streaming. Sunshine derives every other port from this base ([remote.sunshine] offsets), and Moonlight clients assume that layout, so only the base is allocated."
+doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into the live MiOS session (vnc). A Windows host's own RDP listener is protocol-pinned at 3389."
 
 [ports.categories.forge]
 base    = 8400
@@ -11026,6 +11544,23 @@ stride  = 1
 members = ["whisper", "piper"]
 doc     = "Streaming speech engines in the mios-ai pod: whisper.cpp STT, then Piper TTS. The base is where the pair's shipped Quadlets already bound (their :-N fallbacks predate this row), so registering them moved nothing; retarget the base to move both."
 
+# Sunshine derives every port from one base (its `port`, here [ports].sunshine) at
+# fixed offsets, so the members ARE that offset table: index = port - 47984. Moving
+# the base moves the whole band, which is exactly what Sunshine does. Index 18
+# (48002, port + 13) is Sunshine's unused microphone stream: left empty, never opened.
+[ports.categories.stream]
+base    = 47984
+stride  = 1
+members = [
+  "sunshine_https", "", "", "", "",                          # 47984 .. 47988
+  "sunshine", "sunshine_web", "", "", "", "", "", "", "",   # 47989 .. 47997
+  "sunshine_video", "sunshine_control", "sunshine_audio",   # 47998 .. 48000
+  "", "", "", "", "", "", "", "", "",                       # 48001 .. 48009
+  "sunshine_rtsp",                                          # 48010
+]
+pinned  = { steam_stream_udp = 27031, steam_remote_play = 27036, steam_stream_tcp = 27037 }
+doc     = "Game, desktop and VR streaming from a Blade ([streaming]): the Sunshine band Moonlight clients dial, derived from Sunshine's base port, and Valve's fixed Steam Remote Play / Steam Link ports, pinned like DNS because Steam clients assume them."
+
 
 [units]
 forge              = "mios-forge.service"
@@ -11078,6 +11613,10 @@ bootstrap_repo     = "https://github.com/mios-developer/mios-bootstrap.git"
 # route and tailnet_https the listener `tailscale serve` opens on the node's
 # MagicDNS name: both are addressed through [tailscale.serve.routes.*].
 # ssh_ca is the user SSH CA signer: a POST-only certificate API, not a page.
+# The stream band ([ports.categories.stream]) is Moonlight's and Steam Remote
+# Play's own protocols, addressed by the [streaming.hosts.*] launch hints; the one
+# page in it, sunshine_web (Sunshine's pairing UI), stays local_only on the Blade.
+# vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "ai_legacy", "arbiter", "ceph_dashboard",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
@@ -11090,6 +11629,9 @@ non_addressable = [
   "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "sunshine", "windows_rdp", "ssh_wsl",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
+  "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
+  "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp",
+  "vnc",
 ]
 
 # ----------------------------------------------------------------------------
@@ -11102,7 +11644,10 @@ placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FED
   "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE",
   "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE",
   "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE",
-  "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB"]
+  "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB",
+  # mios-sunshine.container (a user Quadlet): its port and web-UI port stay [ports] references in
+  # the tracked file, never literals; automation/34-render-quadlets.sh bakes them.
+  "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
 
 [versions]
 fedora                   = "45"   # the base image's Fedora release; 05-repos.sh refuses a build where they differ
@@ -11462,7 +12007,6 @@ cmd_exe = "/mnt/c/Windows/System32/cmd.exe"
 # Operator-side launcher broker socket. Cross-user dispatch from agent
 # context -> operator's interactive Windows session.
 launcher_socket = "/run/mios-launcher/launcher.sock"
-
 
 
 [[desktop.app_types]]
@@ -12795,6 +13339,11 @@ probe_program = "/usr/libexec/mios/mios-computer-use"
 # Privileged readers use only root-owned vendor/host layers; no user overrides.
 [terminal.remote_login]
 enabled = true
+# The web terminal (ttyd bash: the Portal terminal and [tailscale.serve.routes.ttyd_bash])
+# opens this same logon: `miosd remote-login web` hops over this node's own sshd on its
+# tailnet address with the account's mesh SSH identity (as for [terminal.sessions] peers),
+# so tuigreet over real PAM stays the single sign-on. An explicit [ttyd].bash_shell wins.
+web_entry = true
 minimum_uid = 1000
 maximum_uid = 60000
 state_directory = "/run/mios-remote-login"
@@ -15150,7 +15699,6 @@ schema_name = "mios_daily_artifact_manifest"
 describe    = "Run manifest, JSON valid against the OpenAI strict json_schema below"
 
 
-
 [verbs.find_file]
 section = "Discovery / resolution"
 sig = "query, scope"
@@ -16148,7 +16696,9 @@ Environment = [
   "POSTGRESQL_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}",
   "GUACD_HOSTNAME=localhost",
   "GUACD_PORT=${MIOS_PORTS_GUACD:-8560}",
-  "CATALINA_OPTS=-Dmios.guacamole.port=${MIOS_PORTS_GUACAMOLE_WEB:-8220}"
+  "CATALINA_OPTS=-Dmios.guacamole.port=${MIOS_PORTS_GUACAMOLE_WEB:-8220}",
+  "GUACAMOLE_HOME=${MIOS_GUACAMOLE_TEMPLATE_MOUNT:-/etc/guacamole}",
+  "SKIP_IF_UNAVAILABLE=${MIOS_GUACAMOLE_SKIP_IF_UNAVAILABLE:-postgresql}"
 ]
 EnvironmentFile = "/etc/mios/install.env"
 Group = "${MIOS_GUACAMOLE_GID:-810}"
@@ -16160,15 +16710,23 @@ Label = [
 ]
 Pod = "mios-system.pod"
 User = "${MIOS_GUACAMOLE_UID:-810}"
-Volume = "/usr/share/mios/guacamole/server.xml:/usr/local/tomcat/conf/server.xml:ro"
+# The GUACAMOLE_HOME template: user-mapping.xml + connections.json from `mios-gen render-guacamole` ([guacamole]).
+Volume = [
+  "/usr/share/mios/guacamole/server.xml:/usr/local/tomcat/conf/server.xml:ro",
+  "/run/${MIOS_GUACAMOLE_RUNTIME_DIR:-mios-guacamole}:${MIOS_GUACAMOLE_TEMPLATE_MOUNT:-/etc/guacamole}:ro,z"
+]
 
 [containers.mios-guacamole.Install]
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-guacamole.Service]
 Delegate = "yes"
+# Rendered as root before every start (it reads secrets.env); "-": a failed render never blocks Guacamole.
+ExecStartPre = "-/usr/bin/mios-gen render-guacamole --root /"
 Restart = "on-failure"
 RestartSec = "10"
+RuntimeDirectory = "${MIOS_GUACAMOLE_RUNTIME_DIR:-mios-guacamole}"
+RuntimeDirectoryMode = "0755"
 
 [containers.mios-guacamole.Unit]
 After = "network-online.target mios-pgvector.service"
@@ -16575,7 +17133,6 @@ Conflicts = "mios-node.service"
 After = "network-online.target mios-webtools-firstboot.service"
 Description = "'MiOS' Distributed Edge Micro-Node Quadlet Service"
 Wants = "network-online.target"
-
 
 
 [containers.mios-open-webui.Container]
@@ -17083,10 +17640,12 @@ Environment = [
   "LANG=C.UTF-8",
   "XDG_CACHE_HOME=%h/.config/sunshine/cache"
 ]
-Exec = "capture=portal"
+# Sunshine takes `key=value` config overrides as arguments: its base port is
+# [ports].sunshine, and the rest of [ports.categories.stream] follows from it.
+Exec = "capture=portal port=${MIOS_PORTS_SUNSHINE}"
 Group = "%G"
 GroupAdd = "keep-groups"
-HealthCmd = "curl -kfsS --max-time 5 https://localhost:47990/api/configLocale >/dev/null"
+HealthCmd = "curl -kfsS --max-time 5 https://localhost:${MIOS_PORTS_SUNSHINE_WEB}/api/configLocale >/dev/null"
 HealthInterval = "30s"
 HealthRetries = 3
 HealthStartPeriod = "20s"
@@ -17351,16 +17910,20 @@ wired_by = "usr/share/containers/systemd/mios-llm-light.container"
 
 # An archetype expands to the capabilities its blade activates. An archetype
 # with NO capabilities is a SEAT: it runs the UX and consumes remote addresses.
+# stream-host: the Blade's own GPU encoder and display serve game, desktop and VR
+# streams across the mesh ([streaming]: Sunshine for Moonlight, Steam Remote Play).
+# The GPU and desktop archetypes grant it, and role-apply materializes it only where
+# [blade.hardware_caps] proves the encoder: a hosted guest never holds it.
 [blade.archetypes]
-hybrid     = ["gpu-serving", "controller", "service-plane"]
-compute    = ["gpu-serving", "service-plane"]
+hybrid     = ["gpu-serving", "controller", "service-plane", "stream-host"]
+compute    = ["gpu-serving", "service-plane", "stream-host"]
 controller = ["controller", "service-plane"]
 headless   = ["service-plane"]
 # agent-browser: the headless ChromeDev (CDP) the Hermes agent tools drive. A seat
 # (no capabilities) runs it; among Blades only a desktop grants it, and any other
 # Blade that should keep it adds FEATURES=agent-browser to /etc/mios/role.conf
 # (or mios.features= on the kernel command line).
-desktop    = ["service-plane", "agent-browser"]
+desktop    = ["service-plane", "agent-browser", "stream-host"]
 endpoint   = []
 # Cluster roles. They already shipped mios-k3s-master.target / mios-ha-node.target
 # and role-apply already selected them from a `k3s*`/`ha*` glob -- but they were
@@ -17376,6 +17939,17 @@ ha-node    = ["controller", "service-plane"]
 [blade.role_aliases]
 k3s = "k3s-master"
 ha  = "ha-node"
+
+# Capabilities an archetype grants only where the box proves the hardware behind
+# them: capability = proof. role-apply withholds the marker, from the archetype and
+# from FEATURES alike, and `mios blade add-capability` refuses it, when the proof
+# fails -- the Blade owns the hardware, so a hosted guest (WSL, a VM, a container)
+# can never claim a hardware-facing role. Proofs are implemented once, in
+# usr/lib/mios/blade.sh (_hw_withheld):
+#   gpu-encoder -- bare metal (systemd-detect-virt: none) with a DRM render node
+#                  whose PCI vendor is one of [streaming.encoder].vendors.
+[blade.hardware_caps]
+stream-host = "gpu-encoder"
 
 [blade.requires]
 # GPU lanes: gpu-serving AND service-plane (repeated ConditionPathExists is AND).
@@ -17409,7 +17983,7 @@ mios-powerd                    = ["service-plane"]   # pauses the LLM lane on ba
 mios-pxe-hub       = ["controller", "service-plane"]
 mios-radosgw                   = ["service-plane"]
 mios-self-heal                 = ["service-plane"]
-mios-sunshine                  = ["service-plane"]
+mios-sunshine                  = ["service-plane", "stream-host"]   # a user unit: the fanout drops these under usr/lib/systemd/user ([quadlets.scope].user)
 mios-whisper                   = ["service-plane"]
 mios-webtools-crawl4ai         = ["service-plane"]
 miosd                          = ["service-plane"]   # supervises the AI plane
@@ -20449,6 +21023,7 @@ unit = [
     "tests/test-keymap-overlay.py",
     "tests/test-mios-controls.py",
     "tests/test-session-selector-controller.py",
+    "tests/test-remote-session-catalogue.py",
     "tests/test-tmux-menu-alias.py",
     "tests/test-tmux-workspace-hook-storm.py",
     "tests/test-mcp-federation.py",
@@ -20497,6 +21072,10 @@ unit = [
     "tests/test-design-language-live.py",
     "tests/test-design-language.py",
     "tests/test-device-forwarding.py",
+    "tests/test-remote-desktop.py",
+    "tests/test-stream-host-capability.py",
+    "tests/test-stream-ports-firewall.py",
+    "tests/test-stream-launch-hints.py",
     "tests/test-dock-hud.py",
     "tests/test-gpu-display-routing.py",
     "tests/test-hyprland-capture-patch-live.py",
@@ -21256,6 +21835,9 @@ calls = [{ tool = "mios-gen", args = ["light-tiers", "--root", "{root}"] }]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
 [[generation.sync.steps]]
+id = "firewalld.streaming"
+calls = [{ tool = "mios-gen", args = ["stream-firewall", "--root", "{root}"] }]
+[[generation.sync.steps]]
 id = "quadlets.projection"
 calls = [{ tool = "mios-gen", args = ["pod-quadlets", "--root", "{root}"] }]
 [[generation.sync.steps]]
@@ -21458,7 +22040,7 @@ bevel_alpha = 1.0
 
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -21664,6 +22246,29 @@ Documentation = "file:///usr/libexec/mios/mios-rdp"
 [user_units."mios-rdp-native-failed.service".Service]
 Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-rdp native-failed \"mios-rdp-native.service failed\""
+
+# [remote.vnc]: wayvnc into the live Hyprland session on a dedicated HEADLESS-* output (no physical
+# display needed), PAM over TLS on [ports].vnc. ExecCondition skips the unit (with the reason in the
+# journal) when the transport is disabled, wayvnc is missing or the PAM service is absent -- an
+# unauthenticated listener is never started. Stopping the unit removes the output.
+[user_units."mios-vnc.service".Unit]
+Description = "MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc])"
+Documentation = "man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target"
+Requisite = "graphical-session.target"
+StartLimitIntervalSec = 120
+StartLimitBurst = 10
+[user_units."mios-vnc.service".Service]
+Type = "exec"
+ExecCondition = "/usr/bin/mios-gen remote-desktop vnc-enabled"
+ExecStart = "/usr/bin/mios-gen remote-desktop vnc-serve"
+ExecStopPost = "/usr/bin/mios-gen remote-desktop vnc-stop"
+Restart = "on-failure"
+RestartSec = 5
+Nice = 5
+[user_units."mios-vnc.service".Install]
+WantedBy = "mios-desktop.target"
 
 [units."mios-rdp-priv.socket".Unit]
 comment = "# AI-hint: Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail."

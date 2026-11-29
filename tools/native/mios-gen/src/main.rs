@@ -24,6 +24,7 @@ mod flatpak_overrides;
 mod gpu_topology;
 mod greeter;
 mod grub;
+mod guacamole;
 mod hypr3d_spawn;
 mod hyprland_build;
 mod rpm_artifacts;
@@ -41,8 +42,10 @@ mod nested_devices;
 mod nested_session;
 mod pod_quadlets;
 mod pyfmt;
+mod remote_desktop;
 mod render;
 mod session_scale;
+mod stream_hosts;
 mod sync;
 mod terminal;
 mod tmux_desktop;
@@ -708,6 +711,33 @@ enum Commands {
         no_libvirt: bool,
     },
 
+    /// Remote desktop transports ([remote.sessions], [remote.transports], [remote.vnc]): the session type -> transport map with per-host availability (transports); the VNC transport into the live MiOS (Hyprland) session on a HEADLESS-* output (vnc-enabled, vnc-config, vnc-serve, vnc-stop); its tailnet-only firewalld allowance (firewall, root).
+    #[command(name = "remote-desktop")]
+    RemoteDesktop {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(value_parser=["transports","vnc-enabled","vnc-config","vnc-serve","vnc-stop","firewall"])]
+        action: String,
+        /// transports: only this session type (a [remote.sessions].order entry).
+        #[arg(long)]
+        session: Option<String>,
+        /// vnc-*: runtime directory for the wayvnc config and control socket (default $XDG_RUNTIME_DIR/mios-vnc).
+        #[arg(long)]
+        runtime_dir: Option<PathBuf>,
+        /// vnc-*: directory of the generated TLS material (default $XDG_STATE_HOME/<[remote.vnc].cert_dir>).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Alternative sysfs root for the read-only host probes (tests).
+        #[arg(long)]
+        sys: Option<PathBuf>,
+        /// Alternative procfs root for the read-only host probes (tests).
+        #[arg(long = "proc")]
+        proc_dir: Option<PathBuf>,
+        /// firewall: the firewall-cmd executable (tests pass a recording fake).
+        #[arg(long)]
+        firewall_cmd: Option<PathBuf>,
+    },
+
     /// Print the Super+Escape overlay rows (JSON [{keys,label}]) generated from the binding tables; writes nothing.
     #[command(name = "keymap-overlay")]
     KeymapOverlay {
@@ -881,6 +911,66 @@ enum Commands {
         /// Fail when the committed rule is stale instead of writing it.
         #[arg(long)]
         check: bool,
+    },
+    /// Render mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml
+    /// (guacd's server-side credentials from secrets.env) and the connections.json catalog.
+    #[command(name = "render-guacamole")]
+    RenderGuacamole {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Directory to write into (default: /run/<[guacamole].runtime_dir> under the root).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// secrets.env to read (default: <[paths].etc_dir>/secrets.env under the root).
+        #[arg(long)]
+        secrets: Option<PathBuf>,
+        /// `tailscale status --json` output to use instead of asking tailscaled.
+        #[arg(long)]
+        tailscale_status: Option<PathBuf>,
+        /// Print the catalog and the notes; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Print the stable Guacamole connection id and client URL of a host's session type.
+    #[command(name = "guacamole-url")]
+    GuacamoleUrl {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// The host's label or tailnet HostName.
+        #[arg(long)]
+        host: String,
+        /// A [guacamole.sessions] key.
+        #[arg(long)]
+        session: String,
+        /// Origin to prefix, e.g. https://guacamole.<tailnet>.ts.net
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// [streaming.hosts.*] firewalld services: render usr/lib/firewalld/services/<name>.xml from
+    /// [ports], or with --apply open each on the tailnet only where this host holds
+    /// [streaming].capability and remove it from every zone elsewhere.
+    #[command(name = "stream-firewall")]
+    StreamFirewall {
+        /// Repository root to render into, or with --apply the live root (default $MIOS_ROOT or /)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Fail when a committed service file is stale or orphaned instead of writing it.
+        #[arg(long, conflicts_with = "apply")]
+        check: bool,
+        /// Reconcile the live firewalld with the layered SSOT under --root.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Launch hints (moonlight://, steam://) of the [streaming.hosts.*] surfaces as an
+    /// OpenAI-format list: this host's, saying whether each is open here, or --host's.
+    #[command(name = "stream-hints")]
+    StreamHints {
+        /// Root whose layered SSOT and capability markers are read (default $MIOS_ROOT or /)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Fill the templates for this tailnet host instead of describing this one
+        #[arg(long)]
+        host: Option<String>,
     },
     #[command(name = "render-tuned")]
     RenderTuned {
@@ -2578,6 +2668,30 @@ fn main() -> ExitCode {
             )
             .map_err(|e| (e, 1)),
         ),
+        Commands::RemoteDesktop {
+            root,
+            action,
+            session,
+            runtime_dir,
+            state_dir,
+            sys,
+            proc_dir,
+            firewall_cmd,
+        } => (
+            "remote-desktop",
+            "remote",
+            remote_desktop::run(
+                &root.unwrap_or_else(|| PathBuf::from("/")),
+                &action,
+                session.as_deref(),
+                runtime_dir,
+                state_dir,
+                sys,
+                proc_dir,
+                firewall_cmd,
+            )
+            .map_err(|e| (e, 1)),
+        ),
         Commands::KeymapOverlay { root, from_json } => (
             "keymap-overlay",
             "desktop",
@@ -2795,6 +2909,102 @@ fn main() -> ExitCode {
                     })
                     .map_err(|message| (message, 1)),
             )
+        }
+        Commands::RenderGuacamole {
+            root,
+            out,
+            secrets,
+            tailscale_status,
+            dry_run,
+        } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            let opts = guacamole::Options {
+                out,
+                secrets,
+                tailscale_status,
+                dry_run,
+            };
+            (
+                "render-guacamole",
+                guacamole::TARGET,
+                guacamole::run_render(&root, &opts)
+                    .map(|report| println!("{report}"))
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::GuacamoleUrl {
+            root,
+            host,
+            session,
+            base,
+        } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            (
+                "guacamole-url",
+                guacamole::TARGET,
+                guacamole::run_url(&root, &host, &session, base.as_deref())
+                    .map(|url| println!("{url}"))
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::StreamFirewall { root, check, apply } => {
+            if apply {
+                let root = root
+                    .or_else(|| {
+                        env::var_os("MIOS_ROOT")
+                            .filter(|v| !v.is_empty())
+                            .map(PathBuf::from)
+                    })
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                return match stream_hosts::run_apply(&root) {
+                    Ok(report) => {
+                        for line in report {
+                            println!("[stream-firewall] {line}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(message) => {
+                        eprintln!("[stream-firewall] {message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            let r = resolve_root(root);
+            (
+                "stream-firewall",
+                stream_hosts::SERVICES_DIR,
+                stream_hosts::run_render(&r, check)
+                    .map(|changed| {
+                        println!(
+                            "[stream-firewall] {}",
+                            if changed {
+                                "wrote the streaming firewalld services"
+                            } else {
+                                "streaming firewalld services are current"
+                            }
+                        )
+                    })
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::StreamHints { root, host } => {
+            let root = root
+                .or_else(|| {
+                    env::var_os("MIOS_ROOT")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| PathBuf::from("/"));
+            return match stream_hosts::run_hints(&root, host.as_deref()) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("[stream-hints] {message}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Commands::RenderTuned { root, check } => {
             let r = resolve_root(root);

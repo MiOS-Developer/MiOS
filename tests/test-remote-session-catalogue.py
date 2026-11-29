@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
+# AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-ttyd-launch
+# Env: MIOSD = the candidate miosd (explicit, otherwise a built or installed one; without any the target checks are reported as not run).
+import json, os, subprocess, sys, tempfile, tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DOC = tomllib.loads((ROOT / 'usr/share/mios/mios.toml').read_text())
+KINDS = {'rdp', 'vnc', 'sunshine', 'steam', 'guacamole-browser', 'terminal'}
+DISPLAY_KINDS = {'sunshine', 'steam'}
+res = []
+
+
+def check(name, ok, detail=''):
+    res.append(bool(ok))
+    print(f"{'PASS' if ok else 'FAIL'} {name} {detail}", flush=True)
+    return ok
+
+
+def at(key):
+    value = DOC
+    for part in key.split('.'):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def local_account(value):
+    return isinstance(value, str) and value != '' and all(c.isalnum() or c in '._-' for c in value)
+
+
+cat = DOC['remote']['sessions']
+roles = {r['id']: r for r in cat['roles']}
+transports = {t['id']: t for t in cat['transports']}
+entries = {e['id']: e for e in cat['entries']}
+
+check('catalogue is enabled with a title', cat.get('enabled') is True and bool(cat.get('title')))
+check('transports cover exactly the transport vocabulary', set(transports) == KINDS, sorted(transports))
+check('exactly one default role', sum(1 for r in roles.values() if r.get('default')) == 1)
+host_tags = set(at('tailscale.services.host_tags') or [])
+check('role tags are [tailscale.services].host_tags',
+      all(r['tailscale_tag'] in host_tags for r in roles.values() if r.get('tailscale_tag')))
+check('Blades own displays; MiOS-DEV and hosted nodes do not',
+      roles['blade'].get('owns_display') is True and not roles['dev'].get('owns_display')
+      and not roles['node'].get('owns_display'))
+
+for tid, t in transports.items():
+    check(f'transport {tid}: roles are declared roles', set(t['roles']) | set(t.get('relay_roles', [])) <= set(roles)
+          and set(t.get('relay_roles', [])) <= set(t['roles']))
+    if t.get('port'):
+        check(f'transport {tid}: port names a [ports] key', isinstance(at(f"ports.{t['port']}"), int), t['port'])
+    if t.get('route'):
+        route = at(f"tailscale.serve.routes.{t['route']}")
+        check(f'transport {tid}: route names an https serve route', isinstance(route, dict)
+              and route.get('proto') == 'https' and isinstance(at(f"ports.{route.get('upstream')}"), int), t['route'])
+    if t.get('provided_by'):
+        check(f'transport {tid}: provided_by names a server switch (a table with a boolean enabled)',
+              isinstance(at(f"{t['provided_by']}.enabled"), bool), t['provided_by'])
+    if tid in DISPLAY_KINDS:
+        check(f'transport {tid}: only hardware-owning roles (the Blade owns the hardware)',
+              all(roles[r].get('owns_display') for r in t['roles']), t['roles'])
+    check(f'transport {tid}: .rdp settings carry no password',
+          all('password' not in line.lower() and ':b:' not in line for line in t.get('settings', [])))
+check('guacamole browser stream is served through a tailscale serve route', bool(transports['guacamole-browser'].get('route')))
+# The VNC row is the wayvnc server's: its port and switch are [remote.transports.vnc]'s, never copies.
+rt = at('remote.transports') or {}
+check('vnc transport dials [remote.transports.vnc] and follows its server switch',
+      transports['vnc'].get('port') == rt.get('vnc', {}).get('port')
+      and transports['vnc'].get('provided_by') == rt.get('vnc', {}).get('provided_by') and 'enabled' not in transports['vnc'],
+      transports['vnc'])
+
+required = {'mios-desktop': 'graphical', 'gnome': 'graphical', 'tmux-os': 'terminal', 'windows-console': 'graphical',
+            'windows-rdp-console': 'graphical', 'windows-rdp-other': 'graphical', 'options': 'options'}
+check('catalogue has the required entries and types', all(entries.get(i, {}).get('type') == k for i, k in required.items()),
+      sorted(entries))
+for eid, e in entries.items():
+    check(f'entry {eid}: roles and transports are declared',
+          set(e['roles']) <= set(roles) and set(e.get('transports', [])) <= set(transports))
+    if e.get('session_key'):
+        check(f'entry {eid}: session_key names a session id', isinstance(at(e['session_key']), str), e['session_key'])
+    for key in ('account_key', 'console_key'):
+        if e.get(key):
+            check(f'entry {eid}: {key} is a local [identity] account, never a Microsoft account',
+                  e[key].startswith('identity.') and local_account(at(e[key])), e[key])
+    if e.get('account_format'):
+        check(f'entry {eid}: account_format places the account without a domain suffix',
+              '{account}' in e['account_format'] and '@' not in e['account_format'])
+
+mios = entries['mios-desktop']
+check('MiOS desktop session is the greeter default (Hyprland)', mios.get('session_key') == 'desktop.greeter.default_session')
+check('MiOS desktop and GNOME are offered on Blades and MiOS-DEV',
+      {'blade', 'dev'} <= set(mios['roles']) and {'blade', 'dev'} <= set(entries['gnome']['roles']))
+check('tmux-os is offered on every role', set(entries['tmux-os']['roles']) == set(roles))
+console, other = entries['windows-rdp-console'], entries['windows-rdp-other']
+check('Windows console stream is the default live-desktop path',
+      entries['windows-console']['transports'][0] in DISPLAY_KINDS and 'guacamole-browser' in entries['windows-console']['transports'])
+check('Windows RDP as the console user signs in as <host>\\user without a warning',
+      console['account_key'] == 'identity.username' and console['account_format'] == '{host}\\{account}' and not console.get('warning'))
+check('Windows RDP as another user signs in as .\\admin and warns about the console session',
+      other['account_key'] == 'identity.admin_username' and other['account_format'] == '.\\{account}'
+      and '{console}' in other.get('warning', '') and other.get('console_key') == 'identity.username')
+check("Windows RDP uses Windows' own listener (the client's protocol default)", console.get('port') == '' and other.get('port') == '')
+
+# No guest role ever reaches a GPU-encoded stream through any entry (offer = one role in both lists).
+leaks = [(eid, k, r) for eid, e in entries.items() for k in e.get('transports', []) for r in e['roles']
+         if k in DISPLAY_KINDS and r in transports[k]['roles'] and not roles[r].get('owns_display')]
+check('no entry offers a display stream on a role without hardware', not leaks, leaks)
+
+# The Moonlight and Steam rows open the streaming launch hints ([streaming.hosts.*]), never a copy.
+sun, steam = at('streaming.hosts.mios-sunshine') or {}, at('streaming.hosts.mios-steam-remote-play') or {}
+check('sunshine transport dials the streaming launch port and opens its application',
+      transports['sunshine'].get('port') == sun.get('launch_port')
+      and sun.get('launch_uri') == 'moonlight://{host}:{port}/' + transports['sunshine'].get('path', ''), transports['sunshine'])
+check('steam transport opens the streaming launch hint', steam.get('launch_uri') == 'steam://' + transports['steam'].get('path', ''))
+
+check('[terminal.remote_login].web_entry opens the remote logon from the web terminal',
+      at('terminal.remote_login.web_entry') is True and at('ttyd.bash_shell') == '')
+launch = (ROOT / 'usr/libexec/mios/mios-ttyd-launch').read_text()
+check('ttyd bash launcher runs `remote-login web` by default', 'remote-login web --root /' in launch
+      and 'MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY' in launch)
+check('the remote logon session command is the global session selector',
+      at('terminal.remote_login.session_command')[1:2] == ['sessions'])
+
+# The selector's other server references are the serving areas' own keys as well.
+check('rdp transport dials the live MiOS desktop ([remote.transports.rdp-live])',
+      rt.get('rdp-live', {}).get('port') == transports['rdp']['port'])
+check('the gnome entry dials GNOME remote login on its own key ([remote.transports.grd-remote-login], [remote.gnome])',
+      entries['gnome'].get('port') == rt.get('grd-remote-login', {}).get('port')
+      == at('remote.gnome.port_key') == 'rdp_gnome'
+      and rt.get('grd-remote-login', {}).get('provided_by') == 'remote.gnome')
+check('terminal transport is sshd, its web terminal ttyd ([remote.transports.ssh|ttyd])',
+      transports['terminal']['port'] == rt.get('ssh', {}).get('port')
+      and at(f"tailscale.serve.routes.{transports['terminal']['route']}.upstream") == rt.get('ttyd', {}).get('port'))
+guac = at('guacamole') or {}
+check("guacamole-browser transport is Guacamole's own serve route and web path ([guacamole])",
+      transports['guacamole-browser']['route'] == guac.get('serve_route')
+      and transports['guacamole-browser']['path'].rstrip('/') == guac.get('url_path'))
+check('every desktop session type of [remote.sessions].order is one Guacamole streams',
+      set(at('remote.sessions.order') or []) <= set(at('guacamole.sessions') or {}))
+
+
+def candidate():
+    explicit = os.environ.get('MIOSD')
+    if explicit:
+        return explicit  # An explicit missing candidate fails; never silently run another binary.
+    for path in (ROOT / 'src/mios-rs/target/release/miosd', ROOT / 'src/mios-rs/target/debug/miosd',
+                 ROOT / 'tools/native/target/x86_64-unknown-linux-musl/release/miosd', Path('/usr/bin/miosd')):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return ''
+
+
+MIOSD = candidate()
+why = 'no miosd (set MIOSD or build src/mios-rs)'
+if MIOSD and not os.environ.get('MIOSD') and subprocess.run([MIOSD, 'remote-session', '--help'],
+                                                             capture_output=True).returncode != 0:
+    why, MIOSD = f'{MIOSD} predates `miosd remote-session` (set MIOSD to the candidate)', ''
+if not MIOSD:
+    print(f'NOT RUN target resolution: {why}')
+else:
+    with tempfile.TemporaryDirectory() as home:
+        # Hermetic: the tree's tiers only. A login shell's MIOS_TOML/MIOS_VENDOR_TOML would point
+        # the resolver at the installed vendor file instead of this tree.
+        env = {k: v for k, v in os.environ.items() if not k.startswith('MIOS_')}
+        env.update(HOME=home, XDG_CONFIG_HOME=os.path.join(home, '.config'),
+                   MIOS_USER_TOML=os.path.join(home, 'none.toml'), MIOS_USER_TOML_D=os.path.join(home, 'none.d'))
+        def miosd(*args):
+            return subprocess.run([MIOSD, 'remote-session', *args], env=env, capture_output=True, text=True)
+        listing = miosd('catalogue', '--root', str(ROOT))
+        if check('miosd validates the vendor catalogue', listing.returncode == 0, listing.stderr.strip()):
+            check('miosd lists every vendor entry', [e['id'] for e in json.loads(listing.stdout)['entries']] == list(entries))
+
+        def resolve(entry, transport, host, *extra):
+            args = ['resolve', '--root', str(ROOT), '--entry', entry, '--host', host, '--dns-name', f'{host}.tailnet.ts.net',
+                    '--address', '100.64.0.105', *extra]
+            if transport:
+                args += ['--transport', transport]
+            out = miosd(*args)
+            return out, (json.loads(out.stdout) if out.returncode == 0 else {})
+
+        rdp_port = at('ports.rdp')
+        out, t = resolve('mios-desktop', 'rdp', 'mios-b550', '--role', 'blade')
+        check('MiOS desktop over RDP resolves to an rdp:// URI and .rdp on [ports].rdp',
+              t.get('app', '').startswith(f'rdp://full%20address=s:mios-b550.tailnet.ts.net:{rdp_port}')
+              and t.get('rdp_file', '').startswith(f'full address:s:mios-b550.tailnet.ts.net:{rdp_port}\r\n'), out.stderr)
+        out, t = resolve('mios-desktop', 'sunshine', 'mios-b550', '--tag', 'tag:mios-blade')
+        hint = at('streaming.hosts.mios-sunshine')
+        want = hint['launch_uri'].replace('{host}', 'mios-b550.tailnet.ts.net').replace(
+            '{port}', str(at(f"ports.{hint['launch_port']}")))
+        check('a tagged Blade streams to Moonlight at its streaming launch hint', t.get('app') == want,
+              f"{t.get('app')} != {want} {out.stderr}")
+        out, _ = resolve('mios-desktop', 'sunshine', 'mios-dev', '--tag', 'tag:mios-dev')
+        check('MiOS-DEV (a guest) is refused a GPU stream', out.returncode != 0 and 'not offered' in out.stderr, out.stderr)
+        out, t = resolve('windows-console', 'steam', 'mios-1', '--os', 'windows')
+        check('Windows console streams to Steam', t.get('app', '').startswith('steam://'), out.stderr)
+        out, t = resolve('windows-rdp-console', 'rdp', 'mios-1', '--backend', 'native-windows', '--host-name', 'MIOS-1')
+        check('Windows console RDP signs in as MIOS-1\\user with no warning',
+              t.get('account') == 'MIOS-1\\' + at('identity.username') and 'warning' not in t, out.stderr)
+        out, t = resolve('windows-rdp-other', 'rdp', 'mios-1', '--backend', 'native-windows', '--host-name', 'MIOS-1')
+        check('Windows RDP as another user warns before disconnecting the console session',
+              t.get('account') == '.\\' + at('identity.admin_username') and 'disconnects' in t.get('warning', ''), out.stderr)
+        rdp = miosd('resolve', '--root', str(ROOT), '--entry', 'windows-rdp-other', '--transport', 'rdp', '--host', 'mios-1',
+                    '--dns-name', 'mios-1.tailnet.ts.net', '--role', 'windows', '--format', 'rdp')
+        check('the generated .rdp prompts for the password and carries none',
+              rdp.returncode == 0 and 'prompt for credentials:i:1' in rdp.stdout and 'password' not in rdp.stdout.lower(), rdp.stderr)
+        out, t = resolve('windows-console', 'guacamole-browser', 'mios-1', '--role', 'windows', '--gateway-name', 'mios-dev',
+                         '--gateway-dns-name', 'mios-dev.tailnet.ts.net', '--gateway-role', 'dev')
+        enabled = bool(at('tailscale.serve.routes.guacamole.enabled'))
+        check('a Windows browser stream is relayed by this node or names the serve route to enable',
+              (enabled and t.get('browser', '').startswith('https://mios-dev.tailnet.ts.net:'))
+              or (not enabled and '[tailscale.serve.routes.guacamole]' in out.stderr), out.stderr)
+        out, t = resolve('tmux-os', 'terminal', 'kvm-1')
+        check('an untagged host is a hosted node offering the terminal over ssh',
+              t.get('app') == 'ssh://kvm-1.tailnet.ts.net:%d' % at('ports.ssh'), out.stderr)
+        out, _ = resolve('gnome', 'rdp', 'kvm-1')
+        check('a hosted node is never offered a graphical session', out.returncode != 0, out.stderr)
+        everything = ''.join(miosd('resolve', '--root', str(ROOT), '--entry', e, '--transport', k, '--host', 'h',
+                                   '--dns-name', 'h.tailnet.ts.net', '--role', r).stdout
+                             for e, entry in entries.items() for k in entry.get('transports', []) for r in entry['roles'])
+        # The Rust unit tests plant a fixture secret; here no target field may name one at all.
+        check('no resolved target carries a credential', bool(everything) and 'password' not in everything.lower()
+              and 'secret' not in everything.lower())
+
+print(f"{sum(res)}/{len(res)} passed")
+sys.exit(0 if all(res) else 1)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-hint: Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml, then execs it through mios-credential exec ttyd, which adds ttyd's own login from the credstore root writes.
+# AI-hint: Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml (the bash terminal opens the remote logon, `miosd remote-login web`, unless [ttyd].bash_shell is set or [terminal.remote_login].web_entry is off), then execs it through mios-credential exec ttyd, which adds ttyd's own login from the credstore root writes.
 # AI-related: /usr/libexec/mios/mios-ttyd-launch, /etc/mios/userenv.sh, /usr/libexec/mios/mios-powershell, /usr/libexec/mios/mios-credential, /usr/libexec/mios/mios-toml-get, /etc/mios/mios.toml, /usr/share/mios/mios.toml, mios-powershell
 set -euo pipefail
 if [[ -r /etc/mios/userenv.sh ]]; then source /etc/mios/userenv.sh; fi
@@ -23,7 +23,23 @@ esac
 
 if [[ "$VARIANT" == "bash" ]]; then
     PORT="${MIOS_PORTS_TTYD_BASH:-8310}"
-    SHELL_CMD="${MIOS_TTYD_BASH_SHELL:-/bin/bash}"
+    SHELL_CMD="${MIOS_TTYD_BASH_SHELL:-}"
+    if [[ -z "$SHELL_CMD" ]]; then
+        # No explicit [ttyd].bash_shell: the web terminal opens the remote logon
+        # ([terminal.remote_login].web_entry) -- tuigreet over real PAM is the single
+        # sign-on, then the global session selector -- or, with web_entry off, bash.
+        _web="${MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY:-$("$_here/mios-toml-get" terminal.remote_login web_entry 2>/dev/null || true)}"
+        if [[ "$_web" == true ]]; then
+            _worker="${MIOS_TERMINAL_REMOTE_LOGIN_WORKER:-$("$_here/mios-toml-get" terminal.remote_login worker 2>/dev/null || true)}"
+            if [[ "$_worker" != /* ]]; then
+                echo "Mios-ttyd-launch: the web terminal logon needs an absolute [terminal.remote_login].worker" >&2
+                exit 2
+            fi
+            SHELL_CMD="$_worker remote-login web --root /"
+        else
+            SHELL_CMD=/bin/bash
+        fi
+    fi
 else
     PORT="${MIOS_PORTS_TTYD_POWERSHELL:-8320}"
     SHELL_CMD="${MIOS_TTYD_POWERSHELL_SHELL:-/usr/libexec/mios/mios-powershell --shell}"

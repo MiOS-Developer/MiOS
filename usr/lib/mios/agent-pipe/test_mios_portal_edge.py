@@ -1,4 +1,4 @@
-# AI-hint: Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring and the patched ttyd page and its golden.
+# AI-hint: Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py, /usr/lib/mios/agent-pipe/test_mios_portal_edge.py
 # AI-functions: TestPortalEdge
 
@@ -209,6 +209,43 @@ class TestPortalEdge(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertIn("explicit page is not readable", bad.stderr)
             self.assertEqual(bad.stdout, "")
+
+    def test_bash_terminal_opens_the_remote_logon_unless_a_shell_is_set(self):
+        # [terminal.remote_login].web_entry: the web terminal's shell is the remote logon
+        # (tuigreet over real PAM, then the session selector); [ttyd].bash_shell still wins.
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = os.path.join(tmp, "ttyd")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write("#!" + sys.executable + "\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+            os.chmod(fake, 0o700)
+            creds = os.path.join(tmp, "creds")
+            os.mkdir(creds)
+            for name, text in (("mios.ttyd.password", "fixture-edge-login"), ("mios.ttyd.user", "fixop")):
+                with open(os.path.join(creds, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            launcher = os.path.join(ROOT, "usr/libexec/mios/mios-ttyd-launch")
+            env = {k: v for k, v in os.environ.items() if k != "MIOS_TTYD_BASH_SHELL"}
+            env.update(PATH=tmp + os.pathsep + os.environ["PATH"], CREDENTIALS_DIRECTORY=creds,
+                       MIOS_TTYD_PAGE_PATH="", MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY="true",
+                       MIOS_TERMINAL_REMOTE_LOGIN_WORKER="/usr/bin/miosd")
+
+            def launch(**extra):
+                return subprocess.run(["bash", launcher, "bash"], env=dict(env, **extra),
+                                      capture_output=True, text=True)
+
+            web = launch()
+            self.assertEqual(web.returncode, 0, web.stderr)
+            argv = json.loads(web.stdout)
+            self.assertEqual(argv[-5:], ["/usr/bin/miosd", "remote-login", "web", "--root", "/"])
+            off = launch(MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY="false")
+            self.assertEqual((off.returncode, json.loads(off.stdout)[-1]), (0, "/bin/bash"), off.stderr)
+            explicit = launch(MIOS_TTYD_BASH_SHELL="/bin/zsh -l")
+            self.assertEqual(json.loads(explicit.stdout)[-2:], ["/bin/zsh", "-l"])
+            # Negative: a relative worker is refused before ttyd starts, never resolved on PATH.
+            relative = launch(MIOS_TERMINAL_REMOTE_LOGIN_WORKER="miosd")
+            self.assertEqual((relative.returncode, relative.stdout), (2, ""))
+            self.assertIn("absolute [terminal.remote_login].worker", relative.stderr)
 
     def test_ttyd_page_fails_loud(self):
         moved = html_h(PAGE.replace("padding:5px", "padding:6px"))

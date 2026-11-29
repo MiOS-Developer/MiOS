@@ -199,6 +199,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-status-agents.service` | `usr/lib/systemd/user` | MiOS agent relay observation for the Portal status view |
 | `mios-steam-bridge.service` | `usr/lib/systemd/user` | MiOS Steam Notification Bridge |
 | `mios-storage-link.service` | `usr/lib/systemd/system` | MiOS' USB storage link check |
+| `mios-stream-firewall.service` | `usr/lib/systemd/system` | MiOS streaming firewall: open [streaming.hosts.*] on the tailnet only, where this host holds [streaming].capability |
 | `mios-suggestion-refresh.service` | `usr/lib/systemd/system` | MiOS' starter-chip refresh (revolving suggestions) |
 | `mios-suggestion-refresh.timer` | `usr/lib/systemd/system` | MiOS' starter-chip refresh cadence |
 | `mios-swarm-pack-firstboot.service` | `usr/lib/systemd/system` | MiOS' swarm small-model pack arming (gpu_profile=swarm only) |
@@ -218,6 +219,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-verify-root.service` | `usr/lib/systemd/system` | MiOS' Root Filesystem Verification |
 | `mios-verify.service` | `usr/lib/systemd/system` | MiOS' Cryptographic Integrity Audit (fs-verity) |
 | `mios-vfio-setup.service` | `usr/lib/systemd/system` | MiOS VFIO & Looking Glass B6 IVSHMEM Setup |
+| `mios-vnc-firewall.service` | `usr/lib/systemd/system` | MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc]) |
+| `mios-vnc.service` | `usr/lib/systemd/user` | MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc]) |
 | `mios-vpn-killswitch.service` | `usr/lib/systemd/system` | MiOS Declarative nftables VPN Kill-Switch and Split-Tunnel Guard |
 | `mios-wakeword.service` | `usr/lib/systemd/user` | MiOS Three-Stage Acoustic Wake-Word Daemon |
 | `mios-wallpaper.service` | `usr/lib/systemd/user` | MiOS shared Windows and Linux living wallpaper |

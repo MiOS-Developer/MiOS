@@ -21,7 +21,7 @@ elif [[ -r "$_BLADE_LIB" ]]; then
 fi
 
 SSOT_TYPE=""; SSOT_ARCHETYPES=""; SSOT_CAPS_LEGAL=""; SSOT_ALIASES=""
-SSOT_FALLBACK=""; SSOT_WSL_GPU_FALLBACK=""
+SSOT_FALLBACK=""; SSOT_WSL_GPU_FALLBACK=""; SSOT_HW_CAPS=""; SSOT_ENCODER_VENDORS=""
 _load_ssot() {
     declare -F _ssot_query >/dev/null || return 0
     while read -r _line || [[ -n "$_line" ]]; do
@@ -53,10 +53,16 @@ _require_archetype() {
 # Capabilities are a CLOSED set -- the union of [blade.archetypes]. A marker no
 # ConditionPathExists ever asks for is dead weight; a typo used to create one.
 _require_capability() {
-    local cap="$1"
+    local cap="$1" why
     [[ -n "${SSOT_CAPS_LEGAL:-}" ]] || return 0
     _is_legal_cap "$cap" \
         || die "'$cap' is not a blade capability. Legal: ${SSOT_CAPS_LEGAL// /, }"
+    # [blade.hardware_caps]: role-apply would withhold the marker at the next run,
+    # so refuse it now instead of touching one this box cannot hold.
+    declare -F _hw_withheld >/dev/null || return 0
+    VIRT="$(systemd-detect-virt 2>/dev/null)" || true
+    why="$(_hw_withheld "$cap")"
+    [[ -z "$why" ]] || die "'$cap' needs hardware this box cannot prove: ${why}"
 }
 
 _role_apply() {
@@ -147,6 +153,12 @@ case "$cmd" in
             done
         fi
         printf 'Capabilities\n  %s\n' "${SSOT_CAPS_LEGAL:-<none>}"
+        if [[ -n "${SSOT_HW_CAPS:-}" ]]; then
+            printf 'Hardware-proven capabilities (withheld where the proof fails)\n'
+            for pair in $SSOT_HW_CAPS; do
+                printf '  %-12s proof: %s\n' "${pair%%=*}" "${pair#*=}"
+            done
+        fi
         printf 'Hardware demotion of the vendor tier\n'
         printf '  %-28s -> %s\n' "wsl, no-drm, blackwell-safety" \
             "${SSOT_FALLBACK:-<none> -- the vendor tier is never demoted}"

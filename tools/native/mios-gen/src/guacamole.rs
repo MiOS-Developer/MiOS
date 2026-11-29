@@ -1,0 +1,1776 @@
+// AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
+// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md
+// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, plan, render, run_render, run_url
+use serde_json::{json, Value as Json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use toml::Value;
+
+/// The JSON report's target label (the real path is /run/<[guacamole].runtime_dir>/).
+pub const TARGET: &str = "/run/<guacamole.runtime_dir>/user-mapping.xml";
+pub const MAPPING_FILE: &str = "user-mapping.xml";
+pub const CATALOG_FILE: &str = "connections.json";
+/// The type field of a Guacamole client identifier: a connection, not a group.
+const CONNECTION_TYPE: &str = "c";
+const PROTOCOLS: [&str; 3] = ["rdp", "vnc", "ssh"];
+/// guacd parameters a session table may not set: the renderer owns the target and
+/// every credential comes from secrets.env, never from an SSOT value.
+const RESERVED: [&str; 7] = [
+    "hostname",
+    "port",
+    "username",
+    "password",
+    "domain",
+    "private-key",
+    "passphrase",
+];
+
+fn get<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(data, |v, k| v.get(k))
+}
+
+fn text(v: Option<&Value>) -> String {
+    v.and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+fn texts(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A non-empty string at a dotted SSOT path.
+fn required(data: &Value, path: &str) -> Result<String, String> {
+    match text(get(data, path)) {
+        v if v.is_empty() => Err(format!("{path} must be a non-empty string in the SSOT")),
+        v => Ok(v),
+    }
+}
+
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Integer(n) => Some(n.to_string()),
+        Value::Boolean(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// A host label: lowercase ASCII letters, digits and single dashes.
+pub fn label(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// The stable connection id: "<session>@<host>".
+pub fn connection_id(session: &str, host: &str) -> String {
+    format!("{session}@{host}")
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Standard or URL-safe base64, whitespace ignored; None on any other byte.
+fn b64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in input.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        if c == b'=' {
+            break;
+        }
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1u32 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Guacamole's client identifier of connection `id` in data source `data_source`:
+/// base64("<id>" NUL "c" NUL "<data_source>"), as guacamole-client's ClientIdentifier
+/// builds it, with '+', '/' and '=' percent-encoded as its own links carry it.
+pub fn client_identifier(id: &str, data_source: &str) -> String {
+    b64_encode(format!("{id}\0{CONNECTION_TYPE}\0{data_source}").as_bytes())
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D")
+}
+
+/// "<url_path>/#/client/<cid>": the client URL below the web app's origin.
+pub fn client_path(url_path: &str, id: &str, data_source: &str) -> String {
+    format!(
+        "{}/#/client/{}",
+        url_path.trim_end_matches('/'),
+        client_identifier(id, data_source)
+    )
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Single-quote a word for the SSH session's remote shell unless it is plain.
+fn shell_word(w: &str) -> String {
+    if !w.is_empty()
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-=:,+@".contains(c))
+    {
+        w.to_string()
+    } else {
+        format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}
+
+/// `*` and `?` glob over a host label.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    let (mut pi, mut ni, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub key: String,
+    pub label: String,
+    pub protocol: String,
+    pub port_key: String,
+    /// The login name [guacamole.sessions.*].username_source resolves to.
+    pub username: String,
+    pub username_key: String,
+    pub password_key: String,
+    pub private_key_key: String,
+    pub passphrase_key: String,
+    pub domain: String,
+    /// The SSH command [guacamole.sessions.*].command_source resolves to.
+    pub command: String,
+    pub warning: String,
+    pub parameters: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Host {
+    pub name: String,
+    pub address: String,
+    pub kind: String,
+    pub sessions: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub connections: bool,
+    pub runtime_dir: String,
+    pub file_group: String,
+    pub data_source: String,
+    pub url_path: String,
+    pub login_user: String,
+    pub login_password_keys: Vec<String>,
+    pub self_name: String,
+    pub self_kind: String,
+    pub discover: bool,
+    pub guest_suffix: String,
+    pub offer: BTreeMap<String, Vec<String>>,
+    pub sessions: BTreeMap<String, Session>,
+    pub hosts: Vec<Host>,
+    pub ports: BTreeMap<String, u16>,
+    pub loopback: String,
+    pub host_glob: String,
+    pub etc_dir: String,
+    /// svc:<label> of the enabled Tailscale Service that carries serve_route.
+    pub service: Option<String>,
+    /// [tailscale.serve.routes.<serve_route>] is on: the web app on this node's name.
+    pub node_route: bool,
+    pub web_port: Option<u16>,
+}
+
+fn session_of(data: &Value, key: &str, t: &Value) -> Result<Session, String> {
+    let at = |k: &str| format!("[guacamole.sessions.{key}].{k}");
+    if label(key) != key {
+        return Err(format!(
+            "[guacamole.sessions.{key}]: a session key is a lowercase [a-z0-9-] label"
+        ));
+    }
+    let protocol = text(t.get("protocol"));
+    if !PROTOCOLS.contains(&protocol.as_str()) {
+        return Err(format!(
+            "{} = {protocol:?}: one of {}",
+            at("protocol"),
+            PROTOCOLS.join(", ")
+        ));
+    }
+    let port_key = text(t.get("port_key"));
+    if port_key.is_empty() {
+        return Err(format!("{} must name a [ports] key", at("port_key")));
+    }
+    let username = match text(t.get("username_source")).as_str() {
+        "" => String::new(),
+        src => text(get(data, src)),
+    };
+    let command = match text(t.get("command_source")).as_str() {
+        "" => String::new(),
+        src => match get(data, src) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(shell_word)
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => {
+                return Err(format!(
+                    "{} = {src:?} names no string or array in the SSOT",
+                    at("command_source")
+                ))
+            }
+        },
+    };
+    let mut parameters = BTreeMap::new();
+    if let Some(p) = t.get("parameters").and_then(Value::as_table) {
+        for (k, v) in p {
+            if RESERVED.contains(&k.as_str()) {
+                return Err(format!(
+                    "{}.{k}: the renderer sets it (a credential is a secrets.env key, never an SSOT value)",
+                    at("parameters")
+                ));
+            }
+            let v = scalar(v).ok_or_else(|| {
+                format!(
+                    "{}.{k} must be a string, integer or boolean",
+                    at("parameters")
+                )
+            })?;
+            parameters.insert(k.clone(), v);
+        }
+    }
+    Ok(Session {
+        key: key.to_string(),
+        label: match text(t.get("label")).as_str() {
+            "" => key.to_string(),
+            l => l.to_string(),
+        },
+        protocol,
+        port_key,
+        username,
+        username_key: text(t.get("username_key")),
+        password_key: text(t.get("password_key")),
+        private_key_key: text(t.get("private_key_key")),
+        passphrase_key: text(t.get("passphrase_key")),
+        domain: text(t.get("domain")),
+        command,
+        warning: text(t.get("warning")),
+        parameters,
+    })
+}
+
+/// [guacamole] and everything it names, from a merged SSOT.
+pub fn settings(data: &Value) -> Result<Settings, String> {
+    let g = data
+        .get("guacamole")
+        .filter(|g| g.is_table())
+        .ok_or("[guacamole] is missing from the SSOT")?;
+    let need = |k: &str| -> Result<String, String> {
+        match text(g.get(k)) {
+            v if v.is_empty() => Err(format!("[guacamole].{k} must be a non-empty string")),
+            v => Ok(v),
+        }
+    };
+    let runtime_dir = need("runtime_dir")?;
+    if runtime_dir.contains('/') || runtime_dir.starts_with('.') {
+        return Err(format!(
+            "[guacamole].runtime_dir = {runtime_dir:?}: one directory name under /run"
+        ));
+    }
+
+    let mut sessions = BTreeMap::new();
+    let table = g
+        .get("sessions")
+        .and_then(Value::as_table)
+        .filter(|t| !t.is_empty())
+        .ok_or("guacamole.sessions must hold at least one session table")?;
+    for (key, t) in table {
+        sessions.insert(key.clone(), session_of(data, key, t)?);
+    }
+
+    let mut offer = BTreeMap::new();
+    if let Some(t) = g.get("offer").and_then(Value::as_table) {
+        for (kind, list) in t {
+            offer.insert(kind.clone(), texts(Some(list)));
+        }
+    }
+
+    let mut hosts = Vec::new();
+    for (i, h) in g
+        .get("hosts")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let name = label(&text(h.get("name")));
+        let address = text(h.get("address"));
+        if name.is_empty() || address.is_empty() {
+            return Err(format!("guacamole.hosts[{i}] needs a name and an address"));
+        }
+        let kind = match text(h.get("kind")).as_str() {
+            "" => "blade".to_string(),
+            k => k.to_string(),
+        };
+        let sessions = match h.get("sessions") {
+            Some(list) => texts(Some(list)),
+            None => offer.get(&kind).cloned().unwrap_or_default(),
+        };
+        hosts.push(Host {
+            name,
+            address,
+            kind,
+            sessions,
+        });
+    }
+
+    let offset = mios_resolver::stack_offset_of(data);
+    let mut ports = BTreeMap::new();
+    if let Some(t) = data.get("ports").and_then(Value::as_table) {
+        for (k, v) in t {
+            if k == "stack_id" {
+                continue;
+            }
+            if let Some(p) = v
+                .as_integer()
+                .and_then(|n| u16::try_from(n + offset).ok())
+                .filter(|p| *p > 0)
+            {
+                ports.insert(k.clone(), p);
+            }
+        }
+    }
+
+    let route = text(g.get("serve_route"));
+    let on = |path: &str| get(data, path).and_then(Value::as_bool) == Some(true);
+    let service = if on("tailscale.services.enabled") && !route.is_empty() {
+        get(data, "tailscale.services")
+            .and_then(Value::as_table)
+            .and_then(|t| {
+                t.iter().find(|(_, svc)| {
+                    svc.get("enabled").and_then(Value::as_bool) == Some(true)
+                        && texts(svc.get("routes")).contains(&route)
+                })
+            })
+            .map(|(k, _)| k.clone())
+    } else {
+        None
+    };
+    let route_path = format!("tailscale.serve.routes.{route}");
+    let node_route =
+        !route.is_empty() && on("tailscale.serve.enabled") && on(&format!("{route_path}.enabled"));
+    let web_port = ports
+        .get(&text(get(data, &format!("{route_path}.upstream"))))
+        .copied();
+
+    let login_user = match text(g.get("login_user_source")).as_str() {
+        "" => String::new(),
+        src => text(get(data, src)),
+    };
+    let host_glob = match text(get(data, "terminal.sessions.node_host_glob")).as_str() {
+        "" => "*".to_string(),
+        g => g.to_string(),
+    };
+
+    Ok(Settings {
+        connections: g
+            .get("connections")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        runtime_dir,
+        file_group: need("file_group")?,
+        data_source: need("data_source")?,
+        url_path: need("url_path")?,
+        login_user,
+        login_password_keys: texts(g.get("login_password_keys")),
+        self_name: label(&text(g.get("self_name"))),
+        self_kind: match text(g.get("self_kind")).as_str() {
+            "" => "blade".to_string(),
+            k => k.to_string(),
+        },
+        discover: g.get("discover").and_then(Value::as_bool).unwrap_or(true),
+        guest_suffix: text(g.get("guest_suffix")),
+        offer,
+        sessions,
+        hosts,
+        ports,
+        loopback: required(data, "network.loopback")?,
+        host_glob,
+        etc_dir: required(data, "paths.etc_dir")?,
+        service,
+        node_route,
+        web_port,
+    })
+}
+
+fn status_text<'a>(status: Option<&'a Json>, path: &[&str]) -> &'a str {
+    let mut v = match status {
+        Some(v) => v,
+        None => return "",
+    };
+    for k in path {
+        v = match v.get(k) {
+            Some(n) => n,
+            None => return "",
+        };
+    }
+    v.as_str().unwrap_or("")
+}
+
+/// A peer's tailnet address: its first IPv4, else its first address, else its DNS name.
+fn tailnet_address(peer: &Json) -> Option<String> {
+    let ips: Vec<&str> = peer
+        .get("TailscaleIPs")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(Json::as_str).collect())
+        .unwrap_or_default();
+    ips.iter()
+        .find(|ip| ip.contains('.'))
+        .or_else(|| ips.first())
+        .map(|ip| ip.to_string())
+        .or_else(|| {
+            peer.get("DNSName")
+                .and_then(Json::as_str)
+                .map(|d| d.trim_end_matches('.').to_string())
+                .filter(|d| !d.is_empty())
+        })
+}
+
+/// Every mesh host, sorted by label: this host (over loopback), the host tier's
+/// [[guacamole.hosts]], then tailnet peers (`status` = `tailscale status --json`) of
+/// tailnet OS linux (kind blade) or windows (kind windows, plus its MiOS-DEV guest).
+/// Shared nodes and hosted exit nodes (a Location) are no MiOS hosts and are left out.
+pub fn hosts(
+    st: &Settings,
+    status: Option<&Json>,
+    os_hostname: &str,
+    notes: &mut Vec<String>,
+) -> Vec<Host> {
+    let offer = |kind: &str| st.offer.get(kind).cloned().unwrap_or_default();
+    let mut by_name: BTreeMap<String, Host> = BTreeMap::new();
+    if st.discover {
+        if let Some(peers) = status.and_then(|s| s.get("Peer")).and_then(Json::as_object) {
+            for peer in peers.values() {
+                if peer.get("ShareeNode").and_then(Json::as_bool) == Some(true)
+                    || peer.get("Location").is_some_and(|l| !l.is_null())
+                {
+                    continue;
+                }
+                let name = label(peer.get("HostName").and_then(Json::as_str).unwrap_or(""));
+                if name.is_empty() || !glob_match(&st.host_glob, &name) {
+                    continue;
+                }
+                let kind = match peer.get("OS").and_then(Json::as_str).unwrap_or("") {
+                    "linux" => "blade",
+                    "windows" => "windows",
+                    _ => continue,
+                };
+                let Some(address) = tailnet_address(peer) else {
+                    notes.push(format!("tailnet peer {name}: no address -- skipped"));
+                    continue;
+                };
+                if kind == "windows" && !st.guest_suffix.is_empty() && !offer("guest").is_empty() {
+                    let guest = label(&format!("{name}{}", st.guest_suffix));
+                    by_name.insert(
+                        guest.clone(),
+                        Host {
+                            name: guest,
+                            address: address.clone(),
+                            kind: "guest".to_string(),
+                            sessions: offer("guest"),
+                        },
+                    );
+                }
+                by_name.insert(
+                    name.clone(),
+                    Host {
+                        name,
+                        address,
+                        kind: kind.to_string(),
+                        sessions: offer(kind),
+                    },
+                );
+            }
+        }
+    }
+    for h in &st.hosts {
+        by_name.insert(h.name.clone(), h.clone());
+    }
+    let me = [
+        st.self_name.clone(),
+        label(status_text(status, &["Self", "HostName"])),
+        label(os_hostname),
+    ]
+    .into_iter()
+    .find(|n| !n.is_empty());
+    match me {
+        Some(name) => {
+            let sessions = st
+                .hosts
+                .iter()
+                .find(|h| h.name == name)
+                .map(|h| h.sessions.clone())
+                .unwrap_or_else(|| offer(&st.self_kind));
+            by_name.insert(
+                name.clone(),
+                Host {
+                    name,
+                    address: st.loopback.clone(),
+                    kind: st.self_kind.clone(),
+                    sessions,
+                },
+            );
+        }
+        None => notes.push(
+            "this host has no label (set [guacamole].self_name) -- its own sessions are skipped"
+                .to_string(),
+        ),
+    }
+    by_name.into_values().collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub id: String,
+    pub host: Host,
+    pub session: Session,
+    pub port: u16,
+}
+
+/// One connection per host and offered session whose [ports] key resolves, sorted by id.
+pub fn plan(st: &Settings, hosts: &[Host], notes: &mut Vec<String>) -> Vec<Planned> {
+    let mut out = Vec::new();
+    let mut no_port: BTreeSet<(String, String)> = BTreeSet::new();
+    for h in hosts {
+        for key in &h.sessions {
+            let Some(session) = st.sessions.get(key) else {
+                notes.push(format!(
+                    "{}: session {key:?} has no [guacamole.sessions.{key}] table -- skipped",
+                    h.name
+                ));
+                continue;
+            };
+            let Some(port) = st.ports.get(&session.port_key) else {
+                no_port.insert((key.clone(), session.port_key.clone()));
+                continue;
+            };
+            out.push(Planned {
+                id: connection_id(key, &h.name),
+                host: h.clone(),
+                session: session.clone(),
+                port: *port,
+            });
+        }
+    }
+    for (key, port_key) in no_port {
+        notes.push(format!(
+            "session {key:?}: [ports].{port_key} is not set -- its connections are skipped until it is"
+        ));
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+fn sha256_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The value of secrets.env key `key`; None for no key, an absent key or an empty value.
+fn secret<'a>(secrets: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    if key.is_empty() {
+        return None;
+    }
+    secrets
+        .get(key)
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+}
+
+/// user-mapping.xml and the catalog. `secrets` are the secrets.env pairs; `origin` the
+/// catalog's URL origin. Notes name keys and connections, never a value.
+pub fn render(
+    st: &Settings,
+    planned: &[Planned],
+    secrets: &BTreeMap<String, String>,
+    origin: Option<&str>,
+    notes: &mut Vec<String>,
+) -> (String, Json) {
+    let secret = |key: &str| secret(secrets, key);
+    let password = st.login_password_keys.iter().find_map(|k| secret(k));
+    let login = match (st.login_user.is_empty(), password) {
+        (false, Some(p)) => Some((st.login_user.clone(), sha256_hex(p))),
+        (true, _) => {
+            notes.push(
+                "[guacamole].login_user_source names no login -- no file login is rendered"
+                    .to_string(),
+            );
+            None
+        }
+        (false, None) => {
+            notes.push(format!(
+                "no Guacamole login: set one of {} in secrets.env -- no file login is rendered",
+                st.login_password_keys.join(", ")
+            ));
+            None
+        }
+    };
+
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!-- GENERATED by `mios-gen render-guacamole` from mios.toml [guacamole] and secrets.env -- do not edit; re-render. -->\n\
+         <user-mapping>\n",
+    );
+    let mut entries = Vec::new();
+    let mut body = String::new();
+    for p in planned {
+        let s = &p.session;
+        let mut params: BTreeMap<String, String> = s.parameters.clone();
+        params.insert("hostname".into(), p.host.address.clone());
+        params.insert("port".into(), p.port.to_string());
+        let mut prompts = Vec::new();
+        let user = secret(&s.username_key)
+            .map(str::to_string)
+            .unwrap_or_else(|| s.username.clone());
+        if !user.is_empty() {
+            params.insert("username".into(), user);
+        }
+        if !s.domain.is_empty() {
+            params.insert("domain".into(), s.domain.replace("{host}", &p.host.name));
+        }
+        if !s.command.is_empty() {
+            params.insert("command".into(), s.command.clone());
+        }
+        if !s.password_key.is_empty() {
+            match secret(&s.password_key) {
+                Some(v) => {
+                    params.insert("password".into(), v.to_string());
+                }
+                None => prompts.push(s.password_key.clone()),
+            }
+        }
+        if !s.private_key_key.is_empty() {
+            let key = secret(&s.private_key_key)
+                .map(|v| b64_decode(v).and_then(|b| String::from_utf8(b).ok()));
+            match key {
+                Some(Some(pem)) if !pem.trim().is_empty() => {
+                    params.insert("private-key".into(), pem);
+                }
+                Some(_) => {
+                    notes.push(format!(
+                        "{}: {} is not the base64 of a text private key -- skipped",
+                        p.id, s.private_key_key
+                    ));
+                    continue;
+                }
+                None if s.protocol == "ssh" => {
+                    notes.push(format!(
+                        "{}: {} is unset in secrets.env and sshd takes public keys only -- skipped",
+                        p.id, s.private_key_key
+                    ));
+                    continue;
+                }
+                None => prompts.push(s.private_key_key.clone()),
+            }
+            if let Some(v) = secret(&s.passphrase_key) {
+                params.insert("passphrase".into(), v.to_string());
+            }
+        }
+        if !prompts.is_empty() {
+            notes.push(format!(
+                "{}: {} unset in secrets.env -- Guacamole asks for it",
+                p.id,
+                prompts.join(", ")
+            ));
+        }
+        body.push_str(&format!(
+            "    <connection name=\"{}\">\n      <protocol>{}</protocol>\n",
+            xml_escape(&p.id),
+            xml_escape(&s.protocol)
+        ));
+        for (k, v) in &params {
+            body.push_str(&format!(
+                "      <param name=\"{}\">{}</param>\n",
+                xml_escape(k),
+                xml_escape(v)
+            ));
+        }
+        body.push_str("    </connection>\n");
+        let path = client_path(&st.url_path, &p.id, &st.data_source);
+        entries.push(json!({
+            "id": p.id,
+            "object": "guacamole.connection",
+            "host": p.host.name,
+            "kind": p.host.kind,
+            "session": s.key,
+            "label": s.label,
+            "protocol": s.protocol,
+            "path": path,
+            "url": origin.map(|o| format!("{}{path}", o.trim_end_matches('/'))),
+            "credentials": if prompts.is_empty() { "server" } else { "prompt" },
+            "warning": (!s.warning.is_empty()).then(|| s.warning.clone()),
+        }));
+    }
+    match &login {
+        Some((user, hash)) => {
+            xml.push_str(&format!(
+                "  <authorize username=\"{}\" password=\"{hash}\" encoding=\"sha256\">\n",
+                xml_escape(user)
+            ));
+            xml.push_str(&body);
+            xml.push_str("  </authorize>\n");
+        }
+        None => xml.push_str("  <!-- no login: see [guacamole].login_password_keys -->\n"),
+    }
+    xml.push_str("</user-mapping>\n");
+    let catalog = json!({
+        "object": "list",
+        "data_source": st.data_source,
+        "login": if login.is_some() { "configured" } else { "unset" },
+        "data": if login.is_some() { entries } else { Vec::new() },
+    });
+    (xml, catalog)
+}
+
+/// KEY=value pairs of a root-owned 0600 secrets.env (mios_credentials._env_file's
+/// rules); anything else is refused and reads as no credential set.
+#[cfg(unix)]
+fn read_secrets(path: &Path, notes: &mut Vec<String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    {
+        use rustix::fs::{Mode, OFlags};
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let fd = match rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(e) => {
+                notes.push(format!(
+                    "{}: not readable ({e}) -- no credential is set",
+                    path.display()
+                ));
+                return out;
+            }
+        };
+        let mut file = fs::File::from(fd);
+        let refuse = match file.metadata() {
+            Err(e) => Some(format!("cannot stat it ({e})")),
+            Ok(m) if !m.is_file() => Some("not a regular file".to_string()),
+            Ok(m) if m.mode() & 0o7777 != 0o600 => {
+                Some(format!("mode {:04o}, want 0600", m.mode() & 0o7777))
+            }
+            Ok(m) if m.uid() != 0 && m.uid() != rustix::process::geteuid().as_raw() => {
+                Some(format!("owned by uid {}, want root", m.uid()))
+            }
+            Ok(_) => None,
+        };
+        if let Some(why) = refuse {
+            notes.push(format!(
+                "refusing {}: {why} -- no credential is set",
+                path.display()
+            ));
+            return out;
+        }
+        let mut raw = String::new();
+        if file.read_to_string(&mut raw).is_err() {
+            notes.push(format!(
+                "{}: not UTF-8 -- no credential is set",
+                path.display()
+            ));
+            return out;
+        }
+        for line in raw.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let mut v = v.trim();
+            if v.len() >= 2 && (v.starts_with('"') || v.starts_with('\'')) && v.ends_with(&v[..1]) {
+                v = &v[1..v.len() - 1];
+            }
+            out.insert(k.trim().to_string(), v.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(not(unix))]
+fn read_secrets(path: &Path, notes: &mut Vec<String>) -> BTreeMap<String, String> {
+    notes.push(format!(
+        "{}: secrets.env is read on Linux only -- no credential is set",
+        path.display()
+    ));
+    BTreeMap::new()
+}
+
+/// The catalog's URL origin: the Tailscale Service carrying serve_route, else this
+/// node's route; None while neither is published or the tailnet name is unknown.
+pub fn origin(st: &Settings, status: Option<&Json>) -> Option<String> {
+    let suffix = status_text(status, &["MagicDNSSuffix"]).trim_matches('.');
+    if let Some(svc) = &st.service {
+        if !suffix.is_empty() {
+            return Some(format!("https://{svc}.{suffix}"));
+        }
+    }
+    let dns = status_text(status, &["Self", "DNSName"]).trim_end_matches('.');
+    match (st.node_route, dns.is_empty(), st.web_port) {
+        (true, false, Some(port)) => Some(format!("https://{dns}:{port}")),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn group_id(root: &Path, name: &str) -> Option<u32> {
+    ["etc/group", "usr/lib/group"].iter().find_map(|f| {
+        fs::read_to_string(root.join(f)).ok().and_then(|t| {
+            t.lines().find_map(|line| {
+                let mut it = line.split(':');
+                (it.next() == Some(name))
+                    .then(|| it.nth(1).and_then(|g| g.trim().parse().ok()))
+                    .flatten()
+            })
+        })
+    })
+}
+
+fn os_hostname(root: &Path) -> String {
+    let mut name = fs::read_to_string(root.join("etc/hostname")).unwrap_or_default();
+    if name.trim().is_empty() && root == Path::new("/") {
+        name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    }
+    name.lines().next().unwrap_or("").trim().to_string()
+}
+
+fn load_status(path: Option<&Path>, notes: &mut Vec<String>) -> Option<Json> {
+    let raw = match path {
+        Some(p) => match fs::read_to_string(p) {
+            Ok(t) => t,
+            Err(e) => {
+                notes.push(format!("{}: {e} -- no tailnet peers", p.display()));
+                return None;
+            }
+        },
+        None => match std::process::Command::new("tailscale")
+            .args(["status", "--json"])
+            .output()
+        {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+            Ok(o) => {
+                notes.push(format!(
+                    "tailscale status --json failed ({}) -- no tailnet peers",
+                    o.status
+                ));
+                return None;
+            }
+            Err(e) => {
+                notes.push(format!(
+                    "tailscale CLI unavailable ({e}) -- no tailnet peers"
+                ));
+                return None;
+            }
+        },
+    };
+    match serde_json::from_str(&raw) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            notes.push(format!(
+                "tailscale status is not JSON ({e}) -- no tailnet peers"
+            ));
+            None
+        }
+    }
+}
+
+/// Write `body` to dir/name through a same-directory rename, so Guacamole (which re-reads
+/// user-mapping.xml when it changes) never reads half a file. `group` = Some(gid) makes
+/// it root:<gid> 0640; None keeps it 0600, readable by nobody but root.
+#[cfg(unix)]
+fn write_atomic(
+    dir: &Path,
+    name: &str,
+    body: &str,
+    private: bool,
+    group: Option<u32>,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
+    let fin = dir.join(name);
+    let res = (|| -> std::io::Result<()> {
+        let _ = fs::remove_file(&tmp);
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?;
+        let mode = match (private, group) {
+            (false, _) => 0o644,
+            (true, Some(gid)) => {
+                std::os::unix::fs::chown(&tmp, None, Some(gid))?;
+                0o640
+            }
+            (true, None) => 0o600,
+        };
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+        fs::rename(&tmp, &fin)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res.map_err(|e| format!("{}: {e}", fin.display()))
+}
+
+/// user-mapping.xml (root:<file_group> 0640) and connections.json (0644) into `dir`.
+#[cfg(unix)]
+fn write_template(
+    root: &Path,
+    dir: &Path,
+    st: &Settings,
+    xml: &str,
+    catalog: &Json,
+    report: &mut Vec<String>,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !dir.is_dir() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let gid = group_id(root, &st.file_group);
+    if gid.is_none() {
+        report.push(format!(
+            "[render-guacamole] group {:?} is unknown -- {MAPPING_FILE} stays root-only 0600 and Guacamole cannot read it",
+            st.file_group
+        ));
+    }
+    write_atomic(dir, MAPPING_FILE, xml, true, gid)?;
+    let mut cat = serde_json::to_string_pretty(catalog).map_err(|e| e.to_string())?;
+    cat.push('\n');
+    write_atomic(dir, CATALOG_FILE, &cat, false, None)
+}
+
+#[cfg(not(unix))]
+fn write_template(
+    _root: &Path,
+    _dir: &Path,
+    _st: &Settings,
+    _xml: &str,
+    _catalog: &Json,
+    _report: &mut Vec<String>,
+) -> Result<(), String> {
+    Err("render-guacamole writes the GUACAMOLE_HOME template on Linux only".to_string())
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Options {
+    pub out: Option<PathBuf>,
+    pub secrets: Option<PathBuf>,
+    pub tailscale_status: Option<PathBuf>,
+    pub dry_run: bool,
+}
+
+/// `mios-gen render-guacamole`: vendor + host tiers only (root code takes nothing from a
+/// user tier). Fails open: a missing credential, peer list or group is a note, and
+/// Guacamole still starts with whatever rendered.
+pub fn run_render(root: &Path, opts: &Options) -> Result<String, String> {
+    let data = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
+    let st = settings(&data)?;
+    let mut notes = Vec::new();
+    let status = load_status(opts.tailscale_status.as_deref(), &mut notes);
+    let hosts = hosts(&st, status.as_ref(), &os_hostname(root), &mut notes);
+    let planned = if st.connections {
+        plan(&st, &hosts, &mut notes)
+    } else {
+        notes.push("[guacamole].connections = false -- no connections rendered".to_string());
+        Vec::new()
+    };
+    let secrets_path = opts.secrets.clone().unwrap_or_else(|| {
+        root.join(st.etc_dir.trim_start_matches('/'))
+            .join("secrets.env")
+    });
+    let secrets = read_secrets(&secrets_path, &mut notes);
+    let (xml, catalog) = render(
+        &st,
+        &planned,
+        &secrets,
+        origin(&st, status.as_ref()).as_deref(),
+        &mut notes,
+    );
+    let count = catalog["data"].as_array().map_or(0, Vec::len);
+    let mut report: Vec<String> = notes
+        .iter()
+        .map(|n| format!("[render-guacamole] {n}"))
+        .collect();
+    if opts.dry_run {
+        report.push(serde_json::to_string_pretty(&catalog).map_err(|e| e.to_string())?);
+        return Ok(report.join("\n"));
+    }
+    let dir = opts
+        .out
+        .clone()
+        .unwrap_or_else(|| root.join("run").join(&st.runtime_dir));
+    write_template(root, &dir, &st, &xml, &catalog, &mut report)?;
+    report.push(format!(
+        "[render-guacamole] {count} connection(s) for {} host(s) into {} (login {})",
+        hosts.len(),
+        dir.display(),
+        catalog["login"].as_str().unwrap_or("unset")
+    ));
+    Ok(report.join("\n"))
+}
+
+/// `mios-gen guacamole-url`: one connection's id and client path (and URL under `base`),
+/// from the SSOT alone -- no secret, no tailnet state.
+pub fn run_url(
+    root: &Path,
+    host: &str,
+    session: &str,
+    base: Option<&str>,
+) -> Result<String, String> {
+    let data = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
+    let st = settings(&data)?;
+    if !st.sessions.contains_key(session) {
+        return Err(format!(
+            "session {session:?} is not one of [guacamole.sessions]: {}",
+            st.sessions.keys().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let host = label(host);
+    if host.is_empty() {
+        return Err("--host must contain a letter or digit".to_string());
+    }
+    let id = connection_id(session, &host);
+    let path = client_path(&st.url_path, &id, &st.data_source);
+    let url = base.map(|b| format!("{}{path}", b.trim_end_matches('/')));
+    Ok(json!({
+        "id": id,
+        "object": "guacamole.connection",
+        "host": host,
+        "session": session,
+        "path": path,
+        "url": url,
+    })
+    .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal SSOT shaped like the shipped [guacamole] block.
+    const SSOT: &str = r#"
+[identity]
+username = "user"
+admin_username = "admin"
+
+[network]
+loopback = "127.0.0.1"
+
+[paths]
+etc_dir = "/etc/mios"
+
+[ports]
+ssh = 8100
+rdp = 8300
+guacamole_web = 8220
+
+[terminal.sessions]
+node_host_glob = "*"
+
+[terminal.remote_login]
+session_command = ["/usr/bin/miosd", "sessions", "--root", "/"]
+
+[tailscale.serve]
+enabled = false
+[tailscale.serve.routes.guacamole]
+enabled = false
+upstream = "guacamole_web"
+[tailscale.services]
+enabled = true
+[tailscale.services.guacamole]
+enabled = true
+routes = ["guacamole"]
+
+[guacamole]
+connections = true
+runtime_dir = "mios-guacamole"
+file_group = "mios-guacamole"
+data_source = "default"
+url_path = "/guacamole"
+serve_route = "guacamole"
+login_user_source = "identity.username"
+login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]
+self_name = ""
+self_kind = "blade"
+discover = true
+guest_suffix = "-dev"
+hosts = []
+
+[guacamole.offer]
+blade = ["mios", "gnome", "tmux-os"]
+windows = ["windows", "windows-admin"]
+guest = ["mios", "gnome", "tmux-os"]
+
+[guacamole.sessions.mios]
+label = "MiOS (Hyprland)"
+protocol = "vnc"
+port_key = "vnc"
+username_source = "identity.username"
+password_key = "MIOS_GUACAMOLE_VNC_PASSWORD"
+
+[guacamole.sessions.gnome]
+label = "GNOME"
+protocol = "rdp"
+port_key = "rdp"
+username_source = "identity.username"
+username_key = "MIOS_GUACAMOLE_RDP_USER"
+password_key = "MIOS_GUACAMOLE_RDP_PASSWORD"
+parameters = { security = "any", ignore-cert = "true" }
+
+[guacamole.sessions.tmux-os]
+label = "tmux-os"
+protocol = "ssh"
+port_key = "ssh"
+username_source = "identity.username"
+private_key_key = "MIOS_GUACAMOLE_SSH_KEY"
+passphrase_key = "MIOS_GUACAMOLE_SSH_PASSPHRASE"
+command_source = "terminal.remote_login.session_command"
+
+[guacamole.sessions.windows]
+label = "Windows (console user)"
+protocol = "rdp"
+port_key = "rdp_windows"
+username_source = "identity.username"
+domain = "{host}"
+password_key = "MIOS_GUACAMOLE_WINDOWS_PASSWORD"
+
+[guacamole.sessions.windows-admin]
+label = "Windows (admin)"
+protocol = "rdp"
+port_key = "rdp_windows"
+username_source = "identity.admin_username"
+domain = "."
+password_key = "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD"
+warning = "disconnects the console session"
+"#;
+
+    const PEM: &str =
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nstub-not-a-key\n-----END OPENSSH PRIVATE KEY-----\n";
+    /// Stub values only: the renderer must carry them into user-mapping.xml and
+    /// nowhere else (not the catalog, not a note).
+    const STUB_LOGIN: &str = "stub-login-<&\"'>";
+    const STUB_RDP: &str = "stub-rdp-pass";
+    const STUB_VNC: &str = "stub-vnc-pass";
+    const STUB_WIN: &str = "stub-win-pass";
+
+    fn status(peers: &[(&str, &str, &str)]) -> Json {
+        let mut map = serde_json::Map::new();
+        for (i, (host, os, ip)) in peers.iter().enumerate() {
+            map.insert(
+                format!("nodekey:{i}"),
+                json!({"HostName": host, "OS": os, "TailscaleIPs": [ip, "fd7a::1"], "DNSName": format!("{host}.tail0000.ts.net.")}),
+            );
+        }
+        // An exit node a VPN provider hosts, and a node shared in from another tailnet.
+        map.insert(
+            "nodekey:mullvad".into(),
+            json!({"HostName": "us-nyc-wg-301", "OS": "linux", "TailscaleIPs": ["100.64.0.122"], "Location": {"City": "New York"}}),
+        );
+        map.insert(
+            "nodekey:shared".into(),
+            json!({"HostName": "friend-box", "OS": "linux", "TailscaleIPs": ["100.64.0.121"], "ShareeNode": true}),
+        );
+        json!({
+            "MagicDNSSuffix": "tail0000.ts.net",
+            "Self": {"HostName": "B550", "DNSName": "b550.tail0000.ts.net.", "OS": "linux"},
+            "Peer": map,
+        })
+    }
+
+    fn st() -> Settings {
+        settings(&toml::from_str::<Value>(SSOT).unwrap()).unwrap()
+    }
+
+    fn secrets_all() -> BTreeMap<String, String> {
+        [
+            ("MIOS_GUACAMOLE_PASSWORD", STUB_LOGIN.to_string()),
+            ("MIOS_GUACAMOLE_RDP_PASSWORD", STUB_RDP.to_string()),
+            ("MIOS_GUACAMOLE_VNC_PASSWORD", STUB_VNC.to_string()),
+            ("MIOS_GUACAMOLE_WINDOWS_PASSWORD", STUB_WIN.to_string()),
+            ("MIOS_GUACAMOLE_SSH_KEY", b64_encode(PEM.as_bytes())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+    }
+
+    fn rendered(
+        st: &Settings,
+        status: &Json,
+        secrets: &BTreeMap<String, String>,
+    ) -> (String, Json, Vec<String>) {
+        let mut notes = Vec::new();
+        let hosts = hosts(st, Some(status), "", &mut notes);
+        let planned = plan(st, &hosts, &mut notes);
+        let (xml, cat) = render(
+            st,
+            &planned,
+            secrets,
+            origin(st, Some(status)).as_deref(),
+            &mut notes,
+        );
+        (xml, cat, notes)
+    }
+
+    fn ids(cat: &Json) -> Vec<String> {
+        cat["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn client_identifiers_are_fixed_vectors() {
+        // base64("gnome@b550\0c\0default") and base64("tmux-os@x570-dev\0c\0default"):
+        // a change here breaks every link the session selector already handed out.
+        assert_eq!(
+            client_identifier("gnome@b550", "default"),
+            "Z25vbWVAYjU1MABjAGRlZmF1bHQ%3D"
+        );
+        assert_eq!(
+            client_path("/guacamole/", "tmux-os@x570-dev", "default"),
+            "/guacamole/#/client/dG11eC1vc0B4NTcwLWRldgBjAGRlZmF1bHQ%3D"
+        );
+        // Every base64 byte that is not URL-safe is percent-encoded.
+        let cid = client_identifier("?>?@a", "default");
+        assert!(!cid.contains(['+', '/', '=']), "{cid}");
+        assert_eq!(
+            b64_decode(
+                &cid.replace("%2B", "+")
+                    .replace("%2F", "/")
+                    .replace("%3D", "=")
+            )
+            .unwrap(),
+            b"?>?@a\0c\0default"
+        );
+    }
+
+    #[test]
+    fn base64_round_trips() {
+        for s in ["", "a", "ab", "abc", "abcd", PEM] {
+            assert_eq!(b64_decode(&b64_encode(s.as_bytes())).unwrap(), s.as_bytes());
+        }
+        assert_eq!(b64_encode(b"user"), "dXNlcg==");
+        assert!(b64_decode("not base64!").is_none());
+    }
+
+    #[test]
+    fn labels_and_globs() {
+        assert_eq!(label("MiOS_DEV.local"), "mios-dev-local");
+        assert_eq!(label("--X570--"), "x570");
+        assert!(glob_match("*", "b550"));
+        assert!(glob_match("mios-*", "mios-1"));
+        assert!(!glob_match("mios-*", "b550"));
+        assert!(glob_match("b5?0", "b550"));
+    }
+
+    #[test]
+    fn every_mesh_host_gets_its_sessions_with_server_side_credentials() {
+        let st = st();
+        let s = status(&[
+            ("PS5", "linux", "100.64.0.102"),
+            ("X570", "windows", "100.64.0.103"),
+            ("phone", "iOS", "100.64.0.105"),
+        ]);
+        let (xml, cat, notes) = rendered(&st, &s, &secrets_all());
+        // Self over loopback, the Blade peer, the Windows host's MiOS-DEV guest; mios is
+        // skipped (no [ports].vnc here) and so are the Windows sessions (no rdp_windows).
+        assert_eq!(
+            ids(&cat),
+            [
+                "gnome@b550",
+                "gnome@ps5",
+                "gnome@x570-dev",
+                "tmux-os@b550",
+                "tmux-os@ps5",
+                "tmux-os@x570-dev"
+            ]
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("[ports].vnc is not set")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("[ports].rdp_windows is not set")),
+            "{notes:?}"
+        );
+        assert!(!xml.contains("us-nyc") && !xml.contains("friend-box") && !xml.contains("phone"));
+        // guacd holds the logins; the browser-facing catalog and the notes hold none.
+        assert!(xml.contains(&format!(
+            "password=\"{}\" encoding=\"sha256\"",
+            sha256_hex(STUB_LOGIN)
+        )));
+        assert!(!xml.contains("stub-login"), "the login is stored hashed");
+        assert!(xml.contains(&format!("<param name=\"password\">{STUB_RDP}</param>")));
+        assert!(xml.contains("<param name=\"private-key\">-----BEGIN OPENSSH PRIVATE KEY-----"));
+        assert!(xml.contains("<param name=\"command\">/usr/bin/miosd sessions --root /</param>"));
+        assert!(xml.contains("<param name=\"hostname\">127.0.0.1</param>"));
+        assert!(
+            xml.contains("<param name=\"hostname\">100.64.0.103</param>"),
+            "the guest rides its Windows host's address"
+        );
+        assert!(xml.contains("<param name=\"ignore-cert\">true</param>"));
+        let public = format!("{cat}{}", notes.join("\n"));
+        for stub in [
+            STUB_LOGIN,
+            STUB_RDP,
+            STUB_VNC,
+            STUB_WIN,
+            "stub-not-a-key",
+            "BEGIN OPENSSH",
+        ] {
+            assert!(
+                !public.contains(stub),
+                "{stub} leaked into the catalog or a note"
+            );
+        }
+        let first = &cat["data"][0];
+        assert_eq!(first["credentials"], "server");
+        assert_eq!(
+            first["path"],
+            "/guacamole/#/client/Z25vbWVAYjU1MABjAGRlZmF1bHQ%3D"
+        );
+        assert_eq!(
+            first["url"],
+            "https://guacamole.tail0000.ts.net/guacamole/#/client/Z25vbWVAYjU1MABjAGRlZmF1bHQ%3D"
+        );
+        assert_eq!(cat["object"], "list");
+        assert_eq!(cat["login"], "configured");
+    }
+
+    #[test]
+    fn a_session_whose_port_key_resolves_renders_on_every_kind_that_offers_it() {
+        let ssot = SSOT.replace(
+            "guacamole_web = 8220",
+            "guacamole_web = 8220\nvnc = 8350\nrdp_windows = 3389",
+        );
+        let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
+        let s = status(&[("X570", "windows", "100.64.0.103")]);
+        let (xml, cat, _) = rendered(&st, &s, &secrets_all());
+        let ids = ids(&cat);
+        for want in [
+            "mios@b550",
+            "mios@x570-dev",
+            "windows@x570",
+            "windows-admin@x570",
+        ] {
+            assert!(
+                ids.contains(&want.to_string()),
+                "{want} missing from {ids:?}"
+            );
+        }
+        assert!(xml.contains("<param name=\"domain\">x570</param>"));
+        assert!(xml.contains("<param name=\"domain\">.</param>"));
+        assert!(xml.contains("<param name=\"username\">admin</param>"));
+        let admin = cat["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "windows-admin@x570")
+            .unwrap();
+        assert_eq!(admin["warning"], "disconnects the console session");
+        assert_eq!(admin["credentials"], "prompt", "its password key is unset");
+    }
+
+    #[test]
+    fn unset_credentials_fail_open_with_named_keys() {
+        let st = st();
+        let s = status(&[("PS5", "linux", "100.64.0.102")]);
+        let (xml, cat, notes) = rendered(&st, &s, &BTreeMap::new());
+        assert!(
+            !xml.contains("<authorize"),
+            "no file login without a password"
+        );
+        assert!(xml.contains("<user-mapping>") && xml.ends_with("</user-mapping>\n"));
+        assert_eq!(cat["login"], "unset");
+        assert!(
+            notes.iter().any(|n| n.contains("MIOS_GUACAMOLE_PASSWORD")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("tmux-os@ps5") && n.contains("MIOS_GUACAMOLE_SSH_KEY")),
+            "{notes:?}"
+        );
+
+        // A login but no session credentials: RDP renders and asks, SSH is skipped.
+        let only_login: BTreeMap<_, _> =
+            [("MIOS_OPERATOR_PASSWORD".to_string(), "stub".to_string())].into();
+        let (xml, cat, notes) = rendered(&st, &s, &only_login);
+        assert_eq!(ids(&cat), ["gnome@b550", "gnome@ps5"]);
+        assert!(cat["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["credentials"] == "prompt"));
+        assert!(!xml.contains("name=\"password\""));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("gnome@ps5: MIOS_GUACAMOLE_RDP_PASSWORD unset")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn values_are_escaped_into_the_xml() {
+        let st = st();
+        let mut secrets = secrets_all();
+        secrets.insert("MIOS_GUACAMOLE_RDP_PASSWORD".into(), "a<b&c\"d'e>".into());
+        let (xml, _, _) = rendered(&st, &status(&[]), &secrets);
+        assert!(
+            xml.contains("<param name=\"password\">a&lt;b&amp;c&quot;d&apos;e&gt;</param>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn ids_and_urls_are_stable_across_renders_and_peer_order() {
+        let st = st();
+        let a = status(&[
+            ("PS5", "linux", "100.64.0.102"),
+            ("X570", "windows", "100.64.0.103"),
+        ]);
+        let b = status(&[
+            ("X570", "windows", "100.64.0.103"),
+            ("PS5", "linux", "100.64.0.102"),
+        ]);
+        let (xa, ca, _) = rendered(&st, &a, &secrets_all());
+        let (xb, cb, _) = rendered(&st, &b, &secrets_all());
+        assert_eq!(xa, xb);
+        assert_eq!(ca, cb);
+        // A peer coming or going never renames anyone else's connection.
+        let (_, cc, _) = rendered(
+            &st,
+            &status(&[("PS5", "linux", "100.64.0.102")]),
+            &secrets_all(),
+        );
+        for e in cc["data"].as_array().unwrap() {
+            assert!(ca["data"].as_array().unwrap().contains(e), "{e} changed");
+        }
+    }
+
+    #[test]
+    fn host_tier_hosts_and_self_name_override_discovery() {
+        let ssot = SSOT
+            .replace("self_name = \"\"", "self_name = \"x570-dev\"\nself_kind = \"guest\"")
+            .replace("self_kind = \"blade\"\n", "")
+            .replace(
+                "hosts = []",
+                "hosts = [{ name = \"B550\", address = \"b550.tail0000.ts.net\", kind = \"blade\", sessions = [\"gnome\"] }]",
+            );
+        let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
+        let mut notes = Vec::new();
+        // MiOS-DEV has no tailscale CLI: no status at all.
+        let hosts = hosts(&st, None, "mios-dev", &mut notes);
+        let names: Vec<_> = hosts
+            .iter()
+            .map(|h| (h.name.as_str(), h.address.as_str(), h.kind.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("b550", "b550.tail0000.ts.net", "blade"),
+                ("x570-dev", "127.0.0.1", "guest")
+            ]
+        );
+        assert_eq!(hosts[0].sessions, ["gnome"]);
+        assert_eq!(origin(&st, None), None, "no tailnet name, no absolute URL");
+    }
+
+    #[test]
+    fn a_credential_in_the_ssot_is_refused() {
+        let bad = SSOT.replace(
+            "parameters = { security = \"any\", ignore-cert = \"true\" }",
+            "parameters = { security = \"any\", password = \"hunter2\" }",
+        );
+        let err = settings(&toml::from_str::<Value>(&bad).unwrap()).unwrap_err();
+        assert!(
+            err.contains("secrets.env key") && !err.contains("hunter2"),
+            "{err}"
+        );
+        let bad = SSOT.replace("protocol = \"vnc\"", "protocol = \"telnet\"");
+        assert!(settings(&toml::from_str::<Value>(&bad).unwrap()).is_err());
+    }
+
+    #[cfg(unix)]
+    fn root_with(ssot: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
+        fs::create_dir_all(d.path().join("etc/mios")).unwrap();
+        fs::write(d.path().join("usr/share/mios/mios.toml"), ssot).unwrap();
+        fs::write(d.path().join("etc/hostname"), "B550\n").unwrap();
+        let gid = rustix::process::getgid().as_raw();
+        fs::write(
+            d.path().join("etc/group"),
+            format!("wheel:x:10:\nmios-guacamole:x:{gid}:\n"),
+        )
+        .unwrap();
+        let secrets = d.path().join("etc/mios/secrets.env");
+        let mut body = String::from("# stub credentials\n");
+        for (k, v) in secrets_all() {
+            body.push_str(&format!("{k}={v}\n"));
+        }
+        fs::write(&secrets, body).unwrap();
+        fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(
+            d.path().join("status.json"),
+            status(&[("PS5", "linux", "100.64.0.102")]).to_string(),
+        )
+        .unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_render_writes_a_private_mapping_and_a_public_catalog() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let d = root_with(SSOT);
+        let opts = Options {
+            tailscale_status: Some(d.path().join("status.json")),
+            ..Default::default()
+        };
+        let report = run_render(d.path(), &opts).unwrap();
+        let dir = d.path().join("run/mios-guacamole");
+        let mapping = fs::metadata(dir.join(MAPPING_FILE)).unwrap();
+        assert_eq!(mapping.mode() & 0o777, 0o640);
+        assert_eq!(mapping.gid(), rustix::process::getgid().as_raw());
+        assert_eq!(
+            fs::metadata(dir.join(CATALOG_FILE)).unwrap().mode() & 0o777,
+            0o644
+        );
+        let xml = fs::read_to_string(dir.join(MAPPING_FILE)).unwrap();
+        assert!(xml.contains(STUB_RDP));
+        let cat = fs::read_to_string(dir.join(CATALOG_FILE)).unwrap();
+        for stub in [STUB_RDP, STUB_VNC, "stub-login", "stub-not-a-key"] {
+            assert!(
+                !cat.contains(stub) && !report.contains(stub),
+                "{stub} leaked"
+            );
+        }
+        assert!(report.contains("4 connection(s) for 2 host(s)"), "{report}");
+        // Re-rendering is byte-identical; a dry run writes nothing.
+        run_render(d.path(), &opts).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(MAPPING_FILE)).unwrap(), xml);
+        let other = d.path().join("dry");
+        let dry = run_render(
+            d.path(),
+            &Options {
+                out: Some(other.clone()),
+                dry_run: true,
+                ..opts.clone()
+            },
+        )
+        .unwrap();
+        assert!(!other.exists() && dry.contains("\"object\": \"list\""));
+        // A secrets.env anyone can read is refused, and every credential reads as unset.
+        let secrets = d.path().join("etc/mios/secrets.env");
+        fs::set_permissions(&secrets, fs::Permissions::from_mode(0o644)).unwrap();
+        let report = run_render(d.path(), &opts).unwrap();
+        assert!(report.contains("mode 0644, want 0600"), "{report}");
+        assert!(!fs::read_to_string(dir.join(MAPPING_FILE))
+            .unwrap()
+            .contains(STUB_RDP));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unknown_group_keeps_the_mapping_root_only() {
+        use std::os::unix::fs::MetadataExt;
+        let d = root_with(&SSOT.replace(
+            "file_group = \"mios-guacamole\"",
+            "file_group = \"no-such-group\"",
+        ));
+        let opts = Options {
+            tailscale_status: Some(d.path().join("status.json")),
+            ..Default::default()
+        };
+        let report = run_render(d.path(), &opts).unwrap();
+        assert!(report.contains("\"no-such-group\" is unknown"), "{report}");
+        let m = fs::metadata(d.path().join("run/mios-guacamole").join(MAPPING_FILE)).unwrap();
+        assert_eq!(m.mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guacamole_url_matches_the_rendered_catalog() {
+        let d = root_with(SSOT);
+        let opts = Options {
+            tailscale_status: Some(d.path().join("status.json")),
+            dry_run: true,
+            ..Default::default()
+        };
+        let dry = run_render(d.path(), &opts).unwrap();
+        let url: Json = serde_json::from_str(
+            &run_url(
+                d.path(),
+                "PS5",
+                "gnome",
+                Some("https://guacamole.tail0000.ts.net/"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(url["id"], "gnome@ps5");
+        assert!(dry.contains(url["path"].as_str().unwrap()));
+        assert!(dry.contains(url["url"].as_str().unwrap()));
+        assert!(run_url(d.path(), "ps5", "no-such", None).is_err());
+    }
+
+    /// The shipped vendor SSOT parses, and its sessions plan for a Blade.
+    #[test]
+    fn the_shipped_ssot_plans_mesh_connections() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        assert_eq!(st.data_source, "default");
+        let mut notes = Vec::new();
+        let hosts = hosts(
+            &st,
+            Some(&status(&[("PS5", "linux", "100.64.0.102")])),
+            "",
+            &mut notes,
+        );
+        let planned = plan(&st, &hosts, &mut notes);
+        for want in ["mios@ps5", "gnome@ps5", "tmux-os@ps5"] {
+            assert!(
+                planned.iter().any(|p| p.id == want),
+                "{want} not planned: {notes:?}"
+            );
+        }
+        for s in st.sessions.values() {
+            assert!(
+                st.offer.values().any(|o| o.contains(&s.key)),
+                "{} is offered nowhere",
+                s.key
+            );
+        }
+    }
+
+    /// Each shipped Linux session dials the port and protocol of the server that serves it
+    /// ([remote.transports.*]): MiOS the wayvnc listener, GNOME the GRD remote login, tmux-os sshd.
+    #[test]
+    fn the_shipped_sessions_dial_their_remote_transports() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        for (session, transport) in [
+            ("mios", "vnc"),
+            ("gnome", "grd-remote-login"),
+            ("tmux-os", "ssh"),
+        ] {
+            let s = &st.sessions[session];
+            let t = |key: &str| {
+                get(&data, &format!("remote.transports.{transport}.{key}")).and_then(Value::as_str)
+            };
+            assert_eq!(
+                Some(s.port_key.as_str()),
+                t("port"),
+                "[guacamole.sessions.{session}].port_key vs [remote.transports.{transport}].port"
+            );
+            assert_eq!(
+                Some(s.protocol.as_str()),
+                t("protocol"),
+                "[guacamole.sessions.{session}].protocol vs [remote.transports.{transport}].protocol"
+            );
+        }
+    }
+}

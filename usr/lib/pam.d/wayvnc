@@ -1,0 +1,9 @@
+#%PAM-1.0
+# MiOS VNC ([remote.vnc], user unit mios-vnc.service): wayvnc checks the VNC client's username and
+# password here, inside VeNCrypt X.509 TLS. wayvnc runs as the desktop operator, so only the
+# operator's own account password verifies (pam_unix asks unix_chkpwd, which checks the caller's
+# account only). No session phase: the session is the operator's own live one. System accounts and
+# root are refused.
+auth       include      password-auth
+account    required     pam_succeed_if.so uid >= 1000 quiet
+account    include      password-auth

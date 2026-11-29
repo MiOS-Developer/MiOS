@@ -3384,6 +3384,33 @@ check_usr_over_etc() {
     fi
 }
 
+# [remote.*], [guacamole] and [streaming.hosts.*] (Law 8): the committed firewalld service files are what
+# stream-firewall renders, and the remote-desktop transport map and the Guacamole catalog both resolve
+# from the shipped SSOT (a dry run: nothing is written, no secret or tailnet is read).
+check_remote_projections() {
+    echo "[98-drift-checks] remote-desktop, Guacamole and streaming projections resolve from SSOT"
+    local bin out status
+    bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    if ! out=$(cd "$ROOT" && "$bin" stream-firewall --root "$ROOT" --check 2>&1); then
+        _violations_from "check_remote_projections: stream-firewall: " "$out"
+        return
+    fi
+    if ! out=$(cd "$ROOT" && "$bin" remote-desktop --root "$ROOT" transports 2>&1 >/dev/null); then
+        _violations_from "check_remote_projections: remote-desktop transports: " "$out"
+        return
+    fi
+    status="$(mktemp)" || { _violation "check_remote_projections: no temporary file for the tailnet status"; return; }
+    printf '{}' > "$status"
+    if ! out=$(cd "$ROOT" && "$bin" render-guacamole --root "$ROOT" --dry-run --tailscale-status "$status" \
+            --secrets /dev/null 2>&1 >/dev/null); then
+        rm -f -- "$status"
+        _violations_from "check_remote_projections: render-guacamole: " "$out"
+        return
+    fi
+    rm -f -- "$status"
+    echo "[98-drift-checks]   streaming firewalld services current; the transport map and the Guacamole catalog resolve"
+}
+
 check_projection_registry() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py projection-registry
@@ -4110,6 +4137,7 @@ main() {
     check_btop_theme
     check_fastfetch
     check_guacamole_consistency
+    check_remote_projections
     check_no_inert_ssot_tables
     check_profile_integrity
     check_doc_refs_resolve

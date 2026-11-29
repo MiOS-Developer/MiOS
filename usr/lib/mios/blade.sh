@@ -50,11 +50,18 @@ arche = blade.get("archetypes") or {}
 alias = blade.get("role_aliases") or {}
 # The CUDA heavy engine's WSL transport: the same keys its admission proves.
 wsl = ((merged.get("llamacpp") or {}).get("heavy_wsl") or {})
+# Hardware-proven capabilities, and the encoder vendors the gpu-encoder proof reads.
+hw_caps = blade.get("hardware_caps") or {}
+encoder = ((merged.get("streaming") or {}).get("encoder") or {})
 
 def flat(value):
     return [value] if isinstance(value, str) else list(value or [])
 
 legal = sorted({c for caps in arche.values() for c in flat(caps) if c})
+print("SSOT_HW_CAPS=%s" % shlex.quote(" ".join(
+    "%s=%s" % (k, v) for k, v in sorted(hw_caps.items()) if isinstance(v, str) and v)))
+print("SSOT_ENCODER_VENDORS=%s" % shlex.quote(" ".join(
+    str(v).strip().lower() for v in flat(encoder.get("vendors")) if str(v).strip())))
 print("SSOT_TYPE=%s" % shlex.quote(str(blade.get("type") or "")))
 print("SSOT_FALLBACK=%s" % shlex.quote(str(blade.get("fallback") or "")))
 print("SSOT_WSL_GPU_FALLBACK=%s" % shlex.quote(str(blade.get("wsl_gpu_fallback") or "")))
@@ -188,6 +195,68 @@ _is_legal_cap() {
         [[ "$cap" == "$known" ]] && return 0
     done
     return 1
+}
+
+# The proof [blade.hardware_caps] names for a capability, or nothing.
+_hw_proof_for() {
+    local cap="$1" pair
+    for pair in ${SSOT_HW_CAPS:-}; do
+        if [[ "$cap" == "${pair%%=*}" ]]; then
+            printf '%s' "${pair#*=}"
+            return 0
+        fi
+    done
+}
+
+# Does this box own a hardware video encoder? Bare metal only (VIRT, from
+# systemd-detect-virt, is "none"), with a DRM render node whose PCI vendor is one
+# of [streaming.encoder].vendors. A hosted guest owns no encoder and no display,
+# whatever device nodes it was handed.
+_gpu_encoder_owned() {
+    [[ "${VIRT:-}" == none && -n "${SSOT_ENCODER_VENDORS:-}" ]] || return 1
+    local node vendor want
+    for node in "${HW_ROOT}"/sys/class/drm/renderD[0-9]*; do
+        [[ -r "${node}/device/vendor" ]] || continue
+        vendor="$(tr '[:upper:]' '[:lower:]' < "${node}/device/vendor")"
+        for want in $SSOT_ENCODER_VENDORS; do
+            [[ "$vendor" == "$want" ]] && return 0
+        done
+    done
+    return 1
+}
+
+# Why this box may not hold a capability, or nothing when it may. Only the
+# capabilities [blade.hardware_caps] names are ever withheld. Callers set VIRT.
+_hw_withheld() {
+    local proof
+    proof="$(_hw_proof_for "$1")"
+    [[ -n "$proof" ]] || return 0
+    case "$proof" in
+        gpu-encoder)
+            if [[ "${VIRT:-}" != none ]]; then
+                printf 'a hosted guest (virtualization: %s) owns no GPU encoder' "${VIRT:-unknown}"
+            elif ! _gpu_encoder_owned; then
+                printf 'no DRM render node of an encoder vendor (%s)' "${SSOT_ENCODER_VENDORS:-none declared}"
+            fi
+            ;;
+        *) printf 'unknown hardware proof %s' "$proof" ;;
+    esac
+}
+
+# The capabilities among "$@" this box may hold, space-separated; each one it may
+# not hold is reported on stderr with the reason.
+_proven_caps() {
+    local cap why kept=()
+    for cap in "$@"; do
+        [[ -n "$cap" ]] || continue
+        why="$(_hw_withheld "$cap")"
+        if [[ -n "$why" ]]; then
+            printf '[mios-role] WARN: withholding capability %s: %s\n' "$cap" "$why" >&2
+            continue
+        fi
+        kept+=("$cap")
+    done
+    printf '%s' "${kept[*]}"
 }
 
 # FEATURES are UNIONED across tiers, never replaced: blade.d is wiped on every

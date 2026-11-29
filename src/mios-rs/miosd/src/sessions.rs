@@ -1,5 +1,5 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section; keyboard, controller vocabulary and mouse driven, Linux-console safe.
-// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, tools/native/mios-resolver/src/terminal_tuis.rs
+// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs
 //! Global tmux session selector (`miosd sessions`): the default entry of every interactive
 //! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
 //! nodes ([terminal.sessions]), starts new bare Tmux-OS sessions, opens the MiOS AI workspace
@@ -24,6 +24,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 use toml::Value;
+
+use crate::remote_sessions::{Catalogue, Delivery, Facts, Host, Kind, Mesh};
 
 const TERMINAL: &str = "/usr/libexec/mios/mios-terminal";
 const FORMAT: &str = "#{session_name}\t#{session_windows}\t#{session_attached}";
@@ -74,6 +76,11 @@ struct Config {
     host_ca_enabled: bool,
     node_port: u16,
     require_node_probe: bool,
+    /// [remote.sessions]: None when disabled; an invalid catalogue keeps the selector and says why.
+    remote: Option<Catalogue>,
+    remote_error: Option<String>,
+    /// systemd-detect-virt of this node (a [[remote.sessions.roles]] match input).
+    virtualization: String,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -175,7 +182,7 @@ pub struct Session {
     pub unavailable: Option<String>,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct Node {
     name: String,
     address: String,
@@ -183,6 +190,15 @@ pub struct Node {
     online: bool,
     error: Option<String>,
     sessions: Vec<Session>,
+    /// MagicDNS name (tailnet HTTPS certificates are issued for it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    dns_name: String,
+    /// OS hostname: a Windows computer name prefixes its local accounts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    host_name: String,
+    /// [[remote.sessions.roles]] this host holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roles: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -231,6 +247,14 @@ enum Choice {
         id: String,
     },
     Shell,
+    /// A [remote.sessions] entry on one host over one transport (None = no transport).
+    Remote {
+        node: usize,
+        entry: String,
+        transport: Option<Kind>,
+    },
+    /// Cycle where graphical selections open ([remote.sessions] options entry).
+    RemoteOptions,
 }
 
 /// Glyphs that the Linux console font cannot draw get ASCII stand-ins there.
@@ -393,6 +417,11 @@ fn config(root: &Path) -> Result<Config, String> {
             return Err("terminal.sessions.peers needs unique node names, valid identities and absolute inventory programs".into());
         }
     }
+    // The selector is every login's entry: a bad catalogue removes only its own rows.
+    let (remote, remote_error) = match Catalogue::from_doc(&v) {
+        Ok(remote) => (remote, None),
+        Err(error) => (None, Some(error)),
+    };
     Ok(Config {
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
@@ -475,7 +504,37 @@ fn config(root: &Path) -> Result<Config, String> {
             .and_then(|s| s.get("require_node_probe"))
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        virtualization: if remote.is_some() {
+            detect_virtualization()
+        } else {
+            String::new()
+        },
+        remote,
+        remote_error,
     })
+}
+
+/// systemd-detect-virt prints "none" on bare metal (exiting 1); an absent tool is unknown.
+fn detect_virtualization() -> String {
+    run_bounded(
+        &mut Command::new("systemd-detect-virt"),
+        Instant::now() + LOCAL_DEADLINE,
+    )
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    .unwrap_or_default()
+}
+
+fn local_roles(c: &Config, tags: &[String]) -> Vec<String> {
+    c.remote
+        .as_ref()
+        .map(|catalogue| {
+            catalogue.roles_for(&Facts {
+                tags,
+                virtualization: Some(c.virtualization.as_str()).filter(|v| !v.is_empty()),
+                ..Facts::default()
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// Internal sessions (float shells, worker parking) are never offered for attaching.
@@ -841,12 +900,71 @@ fn local_node(c: &Config) -> Node {
         Err(e) => (Vec::new(), Some(e)),
     };
     Node {
+        host_name: host.clone(),
         name: host,
         address: String::new(),
         local: true,
         online: true,
         error,
         sessions,
+        roles: local_roles(c, &[]),
+        ..Node::default()
+    }
+}
+
+/// This node's tailnet identity, from the same `tailscale status --json` as the peer sweep.
+#[derive(Clone, Default)]
+struct SelfView {
+    dns_name: String,
+    host_name: String,
+    address: String,
+    tags: Vec<String>,
+}
+
+fn string_list(value: &serde_json::Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn self_view(status_stdout: &[u8]) -> SelfView {
+    let status: serde_json::Value = serde_json::from_slice(status_stdout).unwrap_or_default();
+    let me = &status["Self"];
+    SelfView {
+        dns_name: me["DNSName"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_owned(),
+        host_name: me["HostName"].as_str().unwrap_or_default().to_owned(),
+        address: string_list(me, "TailscaleIPs")
+            .into_iter()
+            .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+            .unwrap_or_default(),
+        tags: string_list(me, "Tags"),
+    }
+}
+
+/// The local node learns its MagicDNS name and tag roles when the tailnet view arrives.
+fn apply_self(c: &Config, local: &mut Node, view: &SelfView) {
+    local.dns_name = view.dns_name.clone();
+    local.roles = local_roles(c, &view.tags);
+}
+
+fn remote_host(node: &Node) -> Host {
+    Host {
+        name: node.name.clone(),
+        host_name: node.host_name.clone(),
+        dns_name: node.dns_name.clone(),
+        address: node.address.clone(),
+        roles: node.roles.clone(),
     }
 }
 
@@ -987,8 +1105,11 @@ fn discover_nested(c: &Config) -> Vec<NestedSession> {
 
 /// This node first, then tailnet MiOS nodes queried in parallel (bounded by peer_deadline).
 fn discover(c: &Config) -> Vec<Node> {
-    let mut nodes = vec![local_node(c)];
-    nodes.extend(remote_nodes(c, Instant::now() + peer_deadline(c)));
+    let mut local = local_node(c);
+    let (view, peers) = tailnet_view(c, Instant::now() + peer_deadline(c));
+    apply_self(c, &mut local, &view);
+    let mut nodes = vec![local];
+    nodes.extend(peers);
     nodes
 }
 
@@ -1133,16 +1254,23 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
                 .map(str::to_owned)
                 .unwrap_or_else(|| field(peer, "DNSName").trim_end_matches('.').to_owned());
             let names: Vec<_> = if routes.is_empty() {
-                vec![name]
+                vec![(name, &PeerBackend::Native)]
             } else {
                 routes
                     .iter()
-                    .map(|route| route.label.clone().unwrap_or_else(|| name.clone()))
+                    .map(|route| {
+                        (
+                            route.label.clone().unwrap_or_else(|| name.clone()),
+                            &route.backend,
+                        )
+                    })
                     .collect()
             };
+            let tags = string_list(peer, "Tags");
+            let os = field(peer, "OS");
             names
                 .into_iter()
-                .map(|name| {
+                .map(|(name, backend)| {
                     (
                         Node {
                             name,
@@ -1151,6 +1279,9 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
                             online,
                             error: None,
                             sessions: Vec::new(),
+                            dns_name: field(peer, "DNSName").trim_end_matches('.').to_owned(),
+                            host_name: field(peer, "HostName"),
+                            roles: peer_roles(c, &tags, &os, backend),
                         },
                         configured,
                     )
@@ -1174,12 +1305,37 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
                     online: true,
                     error: None,
                     sessions: Vec::new(),
+                    dns_name: String::new(),
+                    host_name: route.node.clone(),
+                    roles: peer_roles(c, &[], "", &route.backend),
                 },
                 true,
             ));
         }
     }
     remote
+}
+
+fn backend_name(backend: &PeerBackend) -> &'static str {
+    match backend {
+        PeerBackend::Native => "native",
+        PeerBackend::WindowsInterop => "windows-interop",
+        PeerBackend::NativeWindows => "native-windows",
+    }
+}
+
+fn peer_roles(c: &Config, tags: &[String], os: &str, backend: &PeerBackend) -> Vec<String> {
+    c.remote
+        .as_ref()
+        .map(|catalogue| {
+            catalogue.roles_for(&Facts {
+                tags,
+                os,
+                backend: backend_name(backend),
+                virtualization: None,
+            })
+        })
+        .unwrap_or_default()
 }
 
 fn query_candidate_nodes<P, Q>(
@@ -1225,29 +1381,33 @@ where
     remote
 }
 
-/// Tailnet MiOS nodes, every query concurrent and finished (or killed) by `deadline`.
-fn remote_nodes(c: &Config, deadline: Instant) -> Vec<Node> {
+/// This node's tailnet identity and the tailnet MiOS nodes, every query concurrent and
+/// finished (or killed) by `deadline`.
+fn tailnet_view(c: &Config, deadline: Instant) -> (SelfView, Vec<Node>) {
     let status = run_bounded(
         Command::new("tailscale").args(["status", "--json"]),
         deadline.min(Instant::now() + TAILSCALE_DEADLINE),
     );
     let stdout = status.map(|o| o.stdout).unwrap_or_default();
     let candidates = collect_tailscale_candidates(c, &stdout);
-    query_candidate_nodes(
-        c,
-        candidates,
-        deadline,
-        probe_mios_node_udp,
-        remote_sessions,
+    (
+        self_view(&stdout),
+        query_candidate_nodes(
+            c,
+            candidates,
+            deadline,
+            probe_mios_node_udp,
+            remote_sessions,
+        ),
     )
 }
 
 /// Query the tailnet on a worker thread; the selector polls the receiver between frames.
-fn spawn_remote(c: &Config) -> mpsc::Receiver<Vec<Node>> {
+fn spawn_remote(c: &Config) -> mpsc::Receiver<(SelfView, Vec<Node>)> {
     let (tx, rx) = mpsc::channel();
     let c = c.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(remote_nodes(&c, Instant::now() + peer_deadline(&c)));
+        let _ = tx.send(tailnet_view(&c, Instant::now() + peer_deadline(&c)));
     });
     rx
 }
@@ -1423,6 +1583,112 @@ struct MenuContext<'a> {
     query: &'a str,
     selected: Option<&'a DesktopSystem>,
     g: &'a Glyphs,
+    delivery: Delivery,
+}
+
+/// [remote.sessions] rows: per host, every entry and transport its roles offer, each resolved
+/// now so an unreachable target is a notice with its reason; then the options row once.
+fn remote_rows(
+    c: &Config,
+    nodes: &[Node],
+    delivery: Delivery,
+    g: &Glyphs,
+) -> Vec<(Option<Choice>, Line<'static>, Style)> {
+    let mut out = Vec::new();
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    if let Some(error) = &c.remote_error {
+        out.push((
+            Some(Choice::Notice(error.clone())),
+            Line::from(format!("Remote sessions unavailable: {error}")),
+            dim,
+        ));
+    }
+    let Some(catalogue) = &c.remote else {
+        return out;
+    };
+    let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
+    let mesh = Mesh {
+        gateway: hosts.first(),
+        hosts: &hosts,
+    };
+    let mut options = None;
+    for (index, (node, host)) in nodes.iter().zip(&hosts).enumerate() {
+        let offers = catalogue.offers(&host.roles, delivery);
+        let mut header = false;
+        for offer in offers {
+            let Some(kind) = offer.transport else {
+                if index == 0 {
+                    options = Some(offer.entry);
+                }
+                continue;
+            };
+            if !header {
+                let roles: Vec<_> = host
+                    .roles
+                    .iter()
+                    .map(|role| catalogue.role_label(role))
+                    .collect();
+                out.push((
+                    None,
+                    Line::from(menu_text(
+                        &format!(
+                            "{}{}{} ({})",
+                            catalogue.title,
+                            g.sep,
+                            node.name,
+                            roles.join(", ")
+                        ),
+                        c.console,
+                    )),
+                    bold,
+                ));
+                header = true;
+            }
+            let label = menu_text(
+                &format!(
+                    "    {} {} {}",
+                    catalogue.entry_label(&offer.entry),
+                    g.sep.trim(),
+                    catalogue.transport_label(kind)
+                ),
+                c.console,
+            );
+            match catalogue.resolve(&offer.entry, Some(kind), host, &mesh) {
+                Ok(target) => out.push((
+                    Some(Choice::Remote {
+                        node: index,
+                        entry: offer.entry,
+                        transport: Some(kind),
+                    }),
+                    Line::from(if target.warning.is_some() {
+                        format!("{label} [warning: confirm first]")
+                    } else {
+                        label
+                    }),
+                    Style::default(),
+                )),
+                Err(reason) => out.push((
+                    Some(Choice::Notice(reason.clone())),
+                    Line::from(format!("{label} [unavailable: {reason}]")),
+                    dim,
+                )),
+            }
+        }
+    }
+    if let Some(entry) = options {
+        out.push((
+            Some(Choice::RemoteOptions),
+            Line::from(format!(
+                "{}{}open graphical sessions in: {}",
+                menu_text(catalogue.entry_label(&entry), c.console),
+                g.sep,
+                delivery.label()
+            )),
+            bold,
+        ));
+    }
+    out
 }
 
 fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, Style)> {
@@ -1436,6 +1702,7 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
         query,
         selected,
         g,
+        delivery,
     } = context;
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut out = vec![
@@ -1506,6 +1773,7 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
                 Style::default(),
             ));
         }
+        body.extend(remote_rows(c, nodes, delivery, g));
     }
     if *view != MenuView::Systems {
         body.push((
@@ -2222,11 +2490,18 @@ fn pick(c: &Config) -> Result<(Choice, Vec<Node>), String> {
     let mut remembered: Option<Choice> = None;
     let mut last_click: Option<(usize, Instant)> = None;
     let g = if c.console { &ASCII } else { &UNICODE };
+    let deliveries = c
+        .remote
+        .as_ref()
+        .map(Catalogue::delivery_choices)
+        .unwrap_or_default();
+    let mut delivery = deliveries.first().copied().unwrap_or(Delivery::Both);
     let result = loop {
         if let Some(rx) = &pending {
             match rx.try_recv() {
-                Ok(remote) => {
+                Ok((view, remote)) => {
                     nodes.truncate(1);
+                    apply_self(c, &mut nodes[0], &view);
                     nodes.extend(remote);
                     pending = None;
                 }
@@ -2291,6 +2566,7 @@ fn pick(c: &Config) -> Result<(Choice, Vec<Node>), String> {
             query: &query,
             selected: target,
             g,
+            delivery,
         });
         state.select(
             remembered
@@ -2427,6 +2703,14 @@ fn pick(c: &Config) -> Result<(Choice, Vec<Node>), String> {
                     }
                     Choice::Notice(message) => {
                         status = message;
+                    }
+                    Choice::RemoteOptions => {
+                        let at = deliveries.iter().position(|d| *d == delivery).unwrap_or(0);
+                        delivery = deliveries
+                            .get((at + 1) % deliveries.len().max(1))
+                            .copied()
+                            .unwrap_or(Delivery::Both);
+                        status = format!("Graphical sessions open in: {}", delivery.label());
                     }
                     Choice::SelectSystem(selector) => {
                         if discovery
@@ -2585,9 +2869,14 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             .arg(name)
             .env("MIOS_EXECUTION_SESSION", session)
             .exec(),
-        Choice::View(_) | Choice::SelectSystem(_) | Choice::Notice(_) => {
+        Choice::View(_) | Choice::SelectSystem(_) | Choice::Notice(_) | Choice::RemoteOptions => {
             return "Menu selection is not an execution request".into()
         }
+        Choice::Remote {
+            node,
+            entry,
+            transport,
+        } => return remote_handoff(c, nodes, node, &entry, transport),
         Choice::Attach { node, session } if nodes[node].local => {
             Command::new(TERMINAL).args(["--session", &session]).exec()
         }
@@ -2665,6 +2954,149 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
         Choice::Shell => Command::new(TERMINAL).arg("--bare").exec(),
     };
     format!("exec failed: {err}")
+}
+
+/// A terminal hyperlink (OSC 8) whose text is the URL itself, so a terminal without OSC 8
+/// still shows something to copy; the Linux console gets the plain URL.
+fn link(url: &str, console: bool) -> String {
+    if console {
+        url.to_owned()
+    } else {
+        format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\")
+    }
+}
+
+fn read_answer() -> String {
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    line.trim().to_ascii_lowercase()
+}
+
+/// Print a resolved remote target for the client's default app and/or browser, confirming a
+/// warning first, then return to the selector. The terminal is cooked here (the selector ran in
+/// its own private tmux); no credential is ever printed: the client signs in at the remote side.
+fn remote_handoff(
+    c: &Config,
+    nodes: &[Node],
+    node: usize,
+    entry: &str,
+    kind: Option<Kind>,
+) -> String {
+    use std::io::Write;
+    let (Some(catalogue), Some(chosen)) = (&c.remote, nodes.get(node)) else {
+        return "Remote sessions are not configured".into();
+    };
+    let hosts: Vec<Host> = nodes.iter().map(remote_host).collect();
+    let mesh = Mesh {
+        gateway: hosts.first(),
+        hosts: &hosts,
+    };
+    let target = match catalogue.resolve(entry, kind, &remote_host(chosen), &mesh) {
+        Ok(target) => target,
+        Err(error) => return error,
+    };
+    let mut out = std::io::stdout();
+    let title = match kind {
+        Some(kind) => format!(
+            "{} on {} via {}",
+            target.label,
+            target.host,
+            catalogue.transport_label(kind)
+        ),
+        None => format!("{} on {}", target.label, target.host),
+    };
+    let _ = writeln!(out, "\n{}", menu_text(&title, c.console));
+    let proceed = match &target.warning {
+        Some(warning) => {
+            let _ = write!(out, "\nWARNING: {warning}\nContinue? [y/N] ");
+            let _ = out.flush();
+            matches!(read_answer().as_str(), "y" | "yes")
+        }
+        None => true,
+    };
+    if proceed {
+        if let Some(account) = &target.account {
+            let _ = writeln!(
+                out,
+                "  Sign in as:        {account} (the client asks for the password)"
+            );
+        }
+        if let Some(app) = &target.app {
+            let _ = writeln!(out, "  Default app:       {}", link(app, c.console));
+        }
+        if let Some(file) = &target.rdp_file {
+            let _ = writeln!(out, "  .rdp file (save as a .rdp to open it):");
+            for line in file.lines() {
+                let _ = writeln!(out, "      {line}");
+            }
+        }
+        if let Some(browser) = &target.browser {
+            let _ = writeln!(out, "  Browser stream:    {}", link(browser, c.console));
+        }
+        if let Some(note) = &target.note {
+            let _ = writeln!(out, "  {note}");
+        }
+    } else {
+        let _ = writeln!(out, "Cancelled; nothing was opened.");
+    }
+    let _ = write!(out, "\nEnter: back to the session selector ");
+    let _ = out.flush();
+    let _ = read_answer();
+    let error = match std::env::current_exe() {
+        Ok(selector) => Command::new(selector)
+            .args(["sessions", "--root"])
+            .arg(&c.root)
+            .exec(),
+        Err(error) => error,
+    };
+    format!("exec failed: {error}")
+}
+
+/// The web terminal's logon ([terminal.remote_login].web_entry; the ttyd bash terminal and the
+/// Portal terminal run it). ttyd's own login authenticated only the browser transport, so this
+/// hops over this node's own sshd on its tailnet address with the account's mesh SSH identity
+/// (as for [terminal.sessions] peers, never a password): there the unchanged SSH-origin remote
+/// login runs tuigreet over real PAM, the single sign-on, and its session command opens this
+/// selector. Policy is read only from the trusted vendor and host tiers.
+pub fn web_entry(root: &Path) -> Result<(), String> {
+    let trusted = mios_resolver::resolve_projection(Path::new("/"))
+        .map_err(|error| format!("trusted web terminal policy: {error}"))?;
+    let enabled = trusted
+        .get("terminal")
+        .and_then(|t| t.get("remote_login"))
+        .and_then(|r| r.get("web_entry"))
+        .and_then(Value::as_bool);
+    if enabled != Some(true) {
+        return Err("the web terminal logon is off ([terminal.remote_login].web_entry)".into());
+    }
+    if unsafe { libc::isatty(0) } != 1 || unsafe { libc::isatty(1) } != 1 {
+        return Err("the web terminal logon needs an interactive terminal".into());
+    }
+    let c = config(root)?;
+    let status = run_bounded(
+        Command::new("tailscale").args(["status", "--json"]),
+        Instant::now() + TAILSCALE_DEADLINE,
+    )?;
+    let me = self_view(&status.stdout);
+    if me.address.is_empty() {
+        return Err("this node has no tailnet address; the web terminal logon reaches the remote login through this node's sshd on the tailnet".into());
+    }
+    let name = peer_name(&me.dns_name, &me.host_name);
+    let code = Command::new("ssh")
+        .arg("-tt")
+        .args(ssh_args(&c, &me.address, &name))
+        .arg(TERMINAL)
+        .status()
+        .map_err(|error| format!("ssh: {error}"))?
+        .code();
+    // 255 is ssh's own failure; any other status is how the signed-in session ended.
+    if code == Some(255) {
+        return Err(format!(
+            "ssh to this node ({}) was refused: the web terminal logon needs this account's mesh SSH identity and a trusted host key, as for [terminal.sessions] peers",
+            me.address
+        ));
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -2825,6 +3257,38 @@ fn portal_selection(c: &Config) -> Result<Selection, String> {
     result
 }
 
+/// Every host's offered [remote.sessions] targets (or why each is unavailable), credential-free.
+fn remote_inventory(c: &Config, nodes: &[Node]) -> serde_json::Value {
+    let Some(catalogue) = &c.remote else {
+        return serde_json::json!({ "error": c.remote_error });
+    };
+    let known: Vec<Host> = nodes.iter().map(remote_host).collect();
+    let mesh = Mesh {
+        gateway: known.first(),
+        hosts: &known,
+    };
+    let hosts: Vec<_> = nodes
+        .iter()
+        .zip(&known)
+        .map(|(node, host)| {
+            let targets: Vec<_> = catalogue
+                .offers(&host.roles, Delivery::Both)
+                .into_iter()
+                .filter(|offer| offer.transport.is_some())
+                .map(
+                    |offer| match catalogue.resolve(&offer.entry, offer.transport, host, &mesh) {
+                        Ok(target) => serde_json::json!(target),
+                        Err(error) => serde_json::json!({ "entry": offer.entry,
+                            "transport": offer.transport, "unavailable": error }),
+                    },
+                )
+                .collect();
+            serde_json::json!({ "node": node.name, "roles": node.roles, "targets": targets })
+        })
+        .collect();
+    serde_json::json!({ "title": catalogue.title, "hosts": hosts })
+}
+
 /// `list` prints the discovery as JSON (scripts, Portal); otherwise run the selector and exec the choice.
 /// The `--list` inventory: this node's (and, unless `local_only`, every tailnet MiOS node's) sessions,
 /// nested sessions, launcher apps and the global menu, as pretty JSON.
@@ -2841,7 +3305,8 @@ fn inventory_json(c: &Config, local_only: bool) -> Result<String, String> {
         menu_inventory(c)
     };
     let out = serde_json::json!({ "nodes": nodes, "nested": nested, "apps": c.apps,
-        "uid": unsafe { libc::getuid() }, "global": global });
+        "uid": unsafe { libc::getuid() }, "global": global,
+        "remote": if local_only { serde_json::Value::Null } else { remote_inventory(c, &nodes) } });
     serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
 }
 
@@ -3028,6 +3493,7 @@ mod tests {
             query: "",
             selected: None,
             g: &ASCII,
+            delivery: Delivery::Both,
         })
     }
 
@@ -3302,6 +3768,7 @@ mod tests {
             query: "",
             selected: Some(&system),
             g: &ASCII,
+            delivery: Delivery::Both,
         });
         assert_eq!(table[0].0, Some(Choice::View(MenuView::Apps)));
         assert_eq!(table[1].0, Some(Choice::View(MenuView::Systems)));
@@ -3325,6 +3792,7 @@ mod tests {
             query: "",
             selected: None,
             g: &ASCII,
+            delivery: Delivery::Both,
         });
         assert!(
             !blocked
@@ -3366,6 +3834,7 @@ mod tests {
             query: "fixture application",
             selected: Some(&system),
             g: &ASCII,
+            delivery: Delivery::Both,
         });
         assert!(table.iter().any(|r| r.0
             == Some(Choice::GlobalLaunch {
@@ -3382,6 +3851,7 @@ mod tests {
             query: "Another requested application",
             selected: Some(&system),
             g: &ASCII,
+            delivery: Delivery::Both,
         });
         assert!(requested.iter().any(|r| r.0
             == Some(Choice::GlobalLaunch {
@@ -3401,6 +3871,7 @@ mod tests {
             query: "Any",
             selected: Some(&unavailable),
             g: &ASCII,
+            delivery: Delivery::Both,
         });
         assert!(!blocked
             .iter()
@@ -3530,6 +4001,9 @@ mod tests {
             host_ca_enabled: false,
             node_port: 8650,
             require_node_probe: true,
+            remote: None,
+            remote_error: None,
+            virtualization: String::new(),
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -3706,6 +4180,7 @@ mod tests {
             online: true,
             error: None,
             sessions: vec![],
+            ..Default::default()
         };
         assert!(
             rows(std::slice::from_ref(&local), true, &[], &[], None, &UNICODE)
@@ -3726,6 +4201,7 @@ mod tests {
             online,
             error,
             sessions: vec![],
+            ..Default::default()
         };
         let table = rows(
             &[
@@ -3774,6 +4250,7 @@ mod tests {
                     unavailable: None,
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -3785,6 +4262,7 @@ mod tests {
             online: true,
             error: None,
             sessions: vec![],
+            ..Default::default()
         }
     }
 
@@ -4211,6 +4689,7 @@ mod tests {
                     online: true,
                     error: None,
                     sessions: Vec::new(),
+                    ..Default::default()
                 },
                 false,
             ),
@@ -4222,6 +4701,7 @@ mod tests {
                     online: true,
                     error: None,
                     sessions: Vec::new(),
+                    ..Default::default()
                 },
                 false,
             ),
@@ -4233,6 +4713,7 @@ mod tests {
                     online: true,
                     error: None,
                     sessions: Vec::new(),
+                    ..Default::default()
                 },
                 true,
             ),
@@ -4265,5 +4746,144 @@ mod tests {
             .find(|n| n.name == "mios-1 Â· Windows")
             .unwrap();
         assert_eq!(win.error.as_deref(), Some("Host key verification failed."));
+    }
+
+    /// The selector with the vendor [remote.sessions] catalogue, as shipped.
+    fn remote_cfg() -> Config {
+        let mut c = cfg(3);
+        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        c.remote = Catalogue::from_doc(&doc).unwrap();
+        assert!(c.remote.is_some(), "the vendor catalogue is enabled");
+        c
+    }
+
+    fn with_host(mut node: Node, roles: &[&str], dns_name: &str) -> Node {
+        node.roles = roles.iter().map(|r| (*r).to_owned()).collect();
+        node.dns_name = dns_name.into();
+        node
+    }
+
+    #[test]
+    fn remote_rows_offer_role_gated_targets_and_keep_unavailable_reasons() {
+        let c = remote_cfg();
+        let mut windows = with_host(peer("mios-1"), &["windows"], "mios-1.tailnet.ts.net");
+        windows.host_name = "MIOS-1".into();
+        let nodes = [
+            with_host(local(&[]), &["dev"], "mios-dev.tailnet.ts.net"),
+            with_host(peer("mios-b550"), &["blade"], "mios-b550.tailnet.ts.net"),
+            windows,
+            with_host(peer("kvm-1"), &["node"], ""),
+        ];
+        let rows = remote_rows(&c, &nodes, Delivery::Both, &ASCII);
+        let remote = |node: usize| -> Vec<(String, Option<Kind>)> {
+            rows.iter()
+                .filter_map(|row| match &row.0 {
+                    Some(Choice::Remote {
+                        node: n,
+                        entry,
+                        transport,
+                    }) if *n == node => Some((entry.clone(), *transport)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The Blade owns the hardware: its desktop streams; MiOS-DEV's never does.
+        assert!(remote(1).contains(&("mios-desktop".into(), Some(Kind::Sunshine))));
+        assert!(remote(0).contains(&("mios-desktop".into(), Some(Kind::Rdp))));
+        assert!(remote(0).contains(&("gnome".into(), Some(Kind::Rdp))));
+        assert!(!remote(0)
+            .iter()
+            .any(|(_, k)| matches!(k, Some(Kind::Sunshine | Kind::Steam))));
+        assert!(remote(2).contains(&("windows-console".into(), Some(Kind::Sunshine))));
+        assert!(remote(2).contains(&("windows-rdp-console".into(), Some(Kind::Rdp))));
+        assert!(remote(3).iter().all(|(_, k)| *k == Some(Kind::Terminal)));
+        let text: Vec<String> = rows.iter().map(|row| row.1.to_string()).collect();
+        assert!(text
+            .iter()
+            .any(|t| t.contains("Windows RDP as another user")
+                && t.contains("[warning: confirm first]")));
+        // Vendor serve routes are off: a browser stream is a notice naming the route to enable.
+        assert!(
+            rows.iter().any(|row| matches!(&row.0,
+            Some(Choice::Notice(reason)) if reason.contains("[tailscale.serve.routes.guacamole]")))
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.0 == Some(Choice::RemoteOptions))
+                .count(),
+            1
+        );
+        let app = remote_rows(&c, &nodes, Delivery::App, &ASCII);
+        assert!(!app
+            .iter()
+            .any(|row| row.1.to_string().contains("Browser stream")));
+        // A broken catalogue costs only its own rows, with the reason.
+        let mut broken = cfg(3);
+        broken.remote_error = Some("remote.sessions.title must be printable text".into());
+        let rows = remote_rows(&broken, &nodes, Delivery::Both, &ASCII);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0]
+            .1
+            .to_string()
+            .contains("Remote sessions unavailable"));
+    }
+
+    #[test]
+    fn tailnet_self_view_gives_this_node_its_magicdns_name_and_tag_roles() {
+        let c = remote_cfg();
+        let status = serde_json::json!({ "Self": {
+            "DNSName": "mios-b550.tailnet.ts.net.",
+            "HostName": "mios-b550",
+            "TailscaleIPs": ["fd7a:115c:a1e0::5", "100.64.0.102"],
+            "Tags": ["tag:mios-blade"]
+        }});
+        let view = self_view(status.to_string().as_bytes());
+        assert_eq!(view.address, "100.64.0.102");
+        assert_eq!(view.dns_name, "mios-b550.tailnet.ts.net");
+        let mut node = local(&[]);
+        apply_self(&c, &mut node, &view);
+        assert_eq!(node.roles, ["blade"]);
+        assert_eq!(node.dns_name, "mios-b550.tailnet.ts.net");
+        // Untagged with no known virtualization: the default role, never a hardware role.
+        apply_self(&c, &mut node, &SelfView::default());
+        assert_eq!(node.roles, ["node"]);
+        let mut wsl = remote_cfg();
+        wsl.virtualization = "wsl".into();
+        apply_self(&wsl, &mut node, &SelfView::default());
+        assert_eq!(node.roles, ["dev"]);
+    }
+
+    #[test]
+    fn tailnet_peers_take_catalogue_roles_from_tags_os_and_configured_backends() {
+        let mut c = remote_cfg();
+        c.peers = vec![PeerConfig {
+            node: "mios-1".into(),
+            backend: PeerBackend::NativeWindows,
+            ..PeerConfig::default()
+        }];
+        let status = serde_json::json!({ "Peer": {
+            "a": { "DNSName": "mios-b550.t.ts.net.", "HostName": "mios-b550", "OS": "linux",
+                   "Online": true, "Tags": ["tag:mios-blade"], "TailscaleIPs": ["100.64.0.1"] },
+            "b": { "DNSName": "kvm-1.t.ts.net.", "HostName": "kvm-1", "OS": "linux",
+                   "Online": true, "TailscaleIPs": ["100.64.0.2"] },
+            "c": { "DNSName": "mios-1.t.ts.net.", "HostName": "MIOS-1", "OS": "windows",
+                   "Online": true, "TailscaleIPs": ["100.64.0.3"] }
+        }});
+        let nodes = collect_tailscale_candidates(&c, status.to_string().as_bytes());
+        let node = |name: &str| {
+            nodes
+                .iter()
+                .find(|(node, _)| node.name == name)
+                .map(|(node, _)| node.clone())
+                .unwrap()
+        };
+        assert_eq!(node("mios-b550").roles, ["blade"]);
+        assert_eq!(node("kvm-1").roles, ["node"]);
+        let windows = node("mios-1");
+        assert_eq!(windows.roles, ["windows"]);
+        assert_eq!(windows.host_name, "MIOS-1");
+        assert_eq!(windows.dns_name, "mios-1.t.ts.net");
     }
 }

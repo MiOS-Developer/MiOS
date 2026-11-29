@@ -242,6 +242,64 @@ _is_legal_cap "service-plane" || die "service-plane must be legal"
 ! _is_legal_cap "k3s"         || die "'k3s' must be refused as a capability"
 ok "unknown capability names are refused"
 
+# --- [blade.hardware_caps]: a hosted guest never holds a hardware-facing role --
+# A fixture sysfs holding one DRM render node of the given PCI vendor (or none).
+export SSOT_HW_CAPS="stream-host=gpu-encoder"
+export SSOT_ENCODER_VENDORS="0x1002 0x8086 0x10de"
+ENC="${FIXTURE}/enc"
+enc_node() {
+    rm -rf "${ENC}/sys/class/drm"
+    mkdir -p "${ENC}/sys/class/drm"
+    [[ -n "$1" ]] || return 0
+    mkdir -p "${ENC}/sys/class/drm/renderD128/device"
+    printf '%s\n' "$1" > "${ENC}/sys/class/drm/renderD128/device/vendor"
+}
+kept() { (export VIRT="$1"; shift; _proven_caps "$@" 2>/dev/null); }
+export HW_ROOT="$ENC"
+
+enc_node 0x1002
+[[ "$(kept none service-plane stream-host)" == "service-plane stream-host" ]] \
+    || die "bare metal with an AMD render node (VCN: the B550 dGPU, the PS5 APU) must hold stream-host"
+enc_node 0x10DE
+[[ "$(kept none stream-host)" == "stream-host" ]] \
+    || die "the vendor match must ignore the case sysfs reports it in"
+ok "a Blade that owns an encoder holds stream-host"
+
+enc_node 0x1002
+for v in wsl kvm microsoft container None; do
+    [[ "$(kept "$v" gpu-serving service-plane stream-host)" == "gpu-serving service-plane" ]] \
+        || die "a hosted guest (${v}) must lose stream-host and keep every other capability"
+done
+why="$(export VIRT=wsl; _hw_withheld stream-host)"
+[[ "$why" == *"hosted guest"* && "$why" == *wsl* ]] || die "the withheld reason must name the guest, got '$why'"
+_proven_caps stream-host 2>&1 >/dev/null | grep -q 'withholding capability stream-host' \
+    || die "a withheld capability must be reported on stderr"
+ok "a hosted guest -- WSL, a VM, a container -- never holds stream-host, whatever node it was handed"
+
+enc_node ""
+[[ -z "$(kept none stream-host)" ]] || die "bare metal with no render node must not hold stream-host"
+enc_node 0x1af4
+[[ -z "$(kept none stream-host)" ]] || die "a render node of a non-encoder vendor (virtio-gpu) must not prove an encoder"
+enc_node 0x1002
+[[ -z "$(export SSOT_ENCODER_VENDORS=""; kept none stream-host)" ]] \
+    || die "with no [streaming.encoder].vendors nothing can prove an encoder"
+ok "no render node, a non-encoder vendor or no vendor list proves nothing"
+
+[[ "$(kept wsl service-plane gpu-serving controller)" == "service-plane gpu-serving controller" ]] \
+    || die "a capability [blade.hardware_caps] does not name must never be withheld"
+[[ "$(export SSOT_HW_CAPS="stream-host=no-such-proof"; kept none stream-host)" == "" ]] \
+    || die "an unknown proof must withhold, never pass"
+ok "only the capabilities [blade.hardware_caps] names are withheld, and an unknown proof fails closed"
+
+# role-apply filters the archetype's capabilities AND FEATURES through it, and
+# its bare-metal verdict is the single word systemd-detect-virt prints.
+grep -qF 'CAPS="$(_proven_caps $CAPS)"' "$SCRIPT" || die "role-apply no longer withholds archetype capabilities"
+grep -qF '[[ -n "$(_proven_caps "$f")" ]] || continue' "$SCRIPT" || die "role-apply no longer withholds FEATURES"
+grep -qF 'VIRT=$(systemd-detect-virt 2>/dev/null) || true' "$SCRIPT" \
+    || die "role-apply's VIRT must be systemd-detect-virt's own verdict (it exits non-zero on bare metal)"
+ok "role-apply withholds unproven capabilities from the archetype and from FEATURES"
+unset HW_ROOT SSOT_HW_CAPS SSOT_ENCODER_VENDORS
+
 # --- the target is derived, not enumerated ----------------------------------
 [[ "$(_target_for headless)" == "mios-headless.target" ]] || die "_target_for is wrong"
 for a in $SSOT_ARCHETYPES; do
@@ -263,11 +321,17 @@ w, b = d["llamacpp"]["heavy_wsl"], d["blade"]
 for k, v in (("SSOT_WSL_GPU_FALLBACK", b["wsl_gpu_fallback"]), ("SSOT_WSL_GPU_NODE", w["device_node"]),
              ("SSOT_WSL_GPU_LIB_DIR", w["lib_dir"]), ("SSOT_WSL_GPU_LIBCUDA", w["libcuda"])):
     print("%s=%s" % (k, shlex.quote(str(v))))
+hw = " ".join("%s=%s" % (k, v) for k, v in sorted(b["hardware_caps"].items()))
+vendors = " ".join(v.lower() for v in d["streaming"]["encoder"]["vendors"])
+print("SSOT_HW_CAPS=%s" % shlex.quote(hw))
+print("SSOT_ENCODER_VENDORS=%s" % shlex.quote(vendors))
 PY
 )"
 while IFS= read -r _line; do
-    grep -qxF -- "$_line" <<<"$_q" || die "the SSOT query does not emit '${_line}' from [llamacpp.heavy_wsl]/[blade]"
+    grep -qxF -- "$_line" <<<"$_q" || die "the SSOT query does not emit '${_line}' from [llamacpp.heavy_wsl]/[blade]/[streaming]"
 done <<<"$_want"
-ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, and [blade].wsl_gpu_fallback reaches it"
+grep -qx 'SSOT_HW_CAPS=stream-host=gpu-encoder' <<<"$_q" \
+    || die "the shipped SSOT must gate stream-host on the gpu-encoder proof"
+ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, [blade].wsl_gpu_fallback reaches it, and [blade.hardware_caps] + [streaming.encoder] reach the encoder proof"
 
-log "PASS: ${PASS}/23 assertions"
+log "PASS: ${PASS}/28 assertions"
