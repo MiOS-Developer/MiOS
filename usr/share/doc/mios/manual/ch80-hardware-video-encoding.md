@@ -207,11 +207,14 @@ hint. The session selector consumes these names:
 | `[streaming.hosts.<name>].launch_uri` | the launch hint; `{host}` is the host's tailnet name, `{port}` is `launch_port` |
 | `[streaming.hosts.<name>].launch_cli` | the same launch as a client command line, split on whitespace |
 | `[streaming.hosts.<name>].launch_port` | the `[ports]` key `{port}` names; it must be opened over TCP on the tailnet |
+| `[streaming.hosts.<name>].launch_help` | what to do where the selector cannot launch the client itself (a remote terminal): the pairing or sign-in steps, over the same `{host}` and `{port}` |
 | `[streaming.hosts.<name>].when` | an SSOT boolean the host must also have true (`packages.steam.enable` for Steam) |
 
 The resolver projects them like every SSOT key, for example
 `MIOS_STREAMING_CAPABILITY` and `MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_URI`
-(`_LAUNCH_CLI`, `_LAUNCH_PORT`).
+(`_LAUNCH_CLI`, `_LAUNCH_PORT`, `_LAUNCH_HELP`). The parsing and the capability
+gate are one library shared with the selector and `mios-gen remote-desktop
+transports` (`tools/native/mios-service-core/src/remote_avail.rs`).
 
 The shipped hints:
 
@@ -240,6 +243,7 @@ layered SSOT and prints them as an OpenAI-format list:
       "uri": "moonlight://<name>:47989/Desktop",
       "command": ["moonlight", "stream", "<name>:47989", "Desktop"],
       "port": 47989,
+      "help": "Moonlight registers no moonlight:// handler: add the host <name>:47989 in Moonlight ...",
       "requires": { "capability": "stream-host", "when": null },
       "available": true,
       "reason": null

@@ -37,7 +37,9 @@ class LaunchHints(unittest.TestCase):
 
     def test_templates_use_only_host_and_port(self):
         for name, spec in self.hosts.items():
-            for template in (spec["launch_uri"], spec["launch_cli"]):
+            # launch_help is what a remote terminal prints instead of launching the client.
+            self.assertTrue(spec.get("launch_help", "").strip(), "%s: launch_help" % name)
+            for template in (spec["launch_uri"], spec["launch_cli"], spec["launch_help"]):
                 rest = template.replace("{host}", "").replace("{port}", "")
                 self.assertNotRegex(rest, r"[{}]", "%s: %s" % (name, template))
                 if "{port}" in template:
@@ -51,7 +53,7 @@ class LaunchHints(unittest.TestCase):
 
     def test_the_contract_is_documented_where_the_selector_reads_it(self):
         doc = DOC.read_text()
-        for name in ("[streaming].capability", "launch_uri", "launch_cli", "launch_port",
+        for name in ("[streaming].capability", "launch_uri", "launch_cli", "launch_port", "launch_help",
                      "mios-gen stream-hints", "mios.stream.launch_hint", "\"requires\""):
             self.assertIn(name, doc, name)
         for spec in self.hosts.values():

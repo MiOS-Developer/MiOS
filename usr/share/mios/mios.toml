@@ -8415,6 +8415,7 @@ vendors = ["0x1002", "0x8086", "0x10de"]
 #   launch_uri  the hint; {host} is the host's tailnet name, {port} is launch_port
 #   launch_cli  the same launch as a client command line
 #   launch_port the [ports] key {port} names, opened over TCP on the tailnet
+#   launch_help what a client the selector cannot launch does instead (a remote terminal)
 [streaming.hosts.mios-sunshine]
 short       = "MiOS Sunshine"
 description = "Moonlight clients of the Blade's Sunshine host ([containers.mios-sunshine]) across the tailnet."
@@ -8426,6 +8427,7 @@ local_only  = ["sunshine_web"]   # pairing (the PIN) is the operator's, in Sunsh
 launch_uri  = "moonlight://{host}:{port}/Desktop"
 launch_cli  = "moonlight stream {host}:{port} Desktop"
 launch_port = "sunshine"
+launch_help = "Moonlight registers no moonlight:// handler: add the host {host}:{port} in Moonlight if it is not listed, pair it (type the PIN Moonlight shows into Sunshine's own web UI on {host}, which stays local), then open Desktop."
 
 [streaming.hosts.mios-steam-remote-play]
 short       = "MiOS Steam Remote Play"
@@ -8437,6 +8439,7 @@ udp         = ["steam_stream_udp..steam_remote_play"]
 # to its account and streams from the one the operator picks.
 launch_uri  = "steam://open/bigpicture"
 launch_cli  = "steam steam://open/bigpicture"
+launch_help = "steam:// names no host: sign in to the same Steam account here and on {host}; {host} then appears under Remote Play in Big Picture."
 
 
 [flatpak]
