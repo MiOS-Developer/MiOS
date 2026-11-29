@@ -502,7 +502,8 @@ class TestStaticSurfaces(unittest.TestCase):
         code = self._code(os.path.join(_ROOT, "automation", "45-firewall.sh"))
         bad = [l for l in code if "firewall-cmd" in l and re.search(r"RDP|3389|3390|59\d\d", l)]
         self.assertEqual(bad, [])
-        self.assertTrue(any("--add-port=${MIOS_PORTS_SSH}/tcp" in l for l in code))
+        # No plain opening at all any more: [firewall] is opened tailnet only (miosd firewall-ports, services-firewall).
+        self.assertFalse([l for l in code if "firewall-cmd" in l or "mios-firewall-init" in l])
 
     def test_ssot_defaults(self):
         import tomllib

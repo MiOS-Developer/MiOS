@@ -176,11 +176,11 @@ semodule -l | grep mios
 
 ## Firewall
 
-`firewalld` default-deny: default zone `drop` (all inbound denied), with an
-explicit allow-list rendered into `/usr/libexec/mios-firewall-init` by
-`automation/33-firewall.sh`. All port values resolve through the layered SSOT
-(`mios.toml [ports]` → `tools/lib/userenv.sh` → `MIOS_PORT_*` env vars) and are
-baked into the runtime script at build time — hardcoded port literals are bugs.
+`firewalld`, tailnet only: `[firewall].open_ports` and `[firewall].tailnet_services` are admitted from the
+tailnet ranges alone, baked by `miosd firewall-ports` (step 44) and re-asserted at every boot by
+`mios-firewall-ports.service` (`mios-rdp services-firewall`), which also scrubs any plain opening. Only AdGuard
+DNS and the LAN PXE hub stay plain. All port values resolve through the layered SSOT (`mios.toml [ports]`);
+hardcoded port literals are bugs. Break-glass while Tailscale is down is the Blade console.
 
 Allowed services: `cockpit`, `ssh`, `mdns`, `samba`, `nfs`, `rpc-bind`,
 `mountd`. Allowed ports include the host admin sshd (`MIOS_PORTS_SSH`, hardened

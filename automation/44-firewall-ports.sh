@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Configures firewalld rules via firewall-offline-cmd to open specific TCP ports for MiOS services (Hermes, Open We...
+# AI-hint: Bakes the [firewall] openings, tailnet only, via miosd firewall-ports (firewall-offline-cmd): service mios-services holds [firewall].open_ports; it and [firewall].tailnet_services are admitted from the tailnet ranges alone. Only AdGuard DNS and the LAN PXE hub stay plain.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
 # shellcheck source=usr/lib/mios/log.sh
@@ -8,7 +8,7 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 source "$(dirname "$0")/lib/common.sh"
 
-mios_log "Configuring firewalld ports for 'MiOS' services"
+mios_log "Baking the tailnet-only firewalld openings for 'MiOS' services"
 
 # Absolute path, never `command -v`: miosd installs to /usr/libexec/mios, which
 # is not on PATH at bake time, so the lookup this replaced could never succeed
@@ -28,5 +28,5 @@ if [ -z "$_miosd" ]; then
 fi
 
 "$_miosd" firewall-ports
-mios_ok "Configured firewalld ports via miosd"
+mios_ok "Baked the tailnet-only firewalld openings via miosd"
 

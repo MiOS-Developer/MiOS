@@ -3641,51 +3641,213 @@ fn run_cosign_policy(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     native_generator::run(std::path::Path::new(&root), "cosign-policy", check)
 }
 
-fn run_firewall_ports() -> Result<(), Box<dyn std::error::Error>> {
-    let ports = vec![
-        ("HERMES", "tcp"),
-        ("OPEN_WEBUI", "tcp"),
-        ("CODE_SERVER", "tcp"),
-        ("GUACAMOLE", "tcp"),
-        ("CEPH_DASHBOARD", "tcp"),
-        ("K3S_API", "tcp"),
-        // RDP is deliberately absent: mios-rdp-firewall.service opens [ports].rdp on the
-        // tailnet zone only ([remote.rdp]); it must never be opened in the public zone.
-        ("FORGE_HTTP", "tcp"),
-        ("FORGE_SSH", "tcp"),
-        ("COCKPIT_LINK", "tcp"),
-        ("ADGUARD_UI", "tcp"),
-        ("ADGUARD_DNS", "tcp"),
-        ("ADGUARD_DNS", "udp"),
-        ("SSH", "tcp"),
-        ("COCKPIT", "tcp"),
-        ("SSH_CA", "tcp"),
-    ];
-
-    if std::path::Path::new("/usr/bin/firewall-offline-cmd").exists() {
-        for (svc, proto) in ports {
-            let port = std::env::var(format!("MIOS_PORTS_{svc}"))
-                .or_else(|_| std::env::var(format!("MIOS_PORT_{svc}")));
-            if let Ok(port_val) = port {
-                let arg = format!("--add-port={}/{}", port_val, proto);
-                let _ = std::process::Command::new("/usr/bin/firewall-offline-cmd")
-                    .arg("--zone=public")
-                    .arg(arg)
-                    .status();
-            }
+/// The bake-time half of [firewall], tailnet only (the boot unit, `mios-rdp services-firewall`, is the
+/// other half): every [firewall].open_ports port goes into firewalld service mios-services, and that service
+/// and every [firewall].tailnet_services service are admitted from [remote.rdp].tailscale_cidrs alone, as
+/// rich rules on the image's public zone. Only AdGuard DNS and the LAN PXE hub stay plain openings.
+/// Pure: the firewall-offline-cmd argument lists, from the projected MIOS_* environment.
+fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Vec<Vec<String>> {
+    const SVC: &str = "mios-services";
+    let list = |key: &str| -> Vec<String> {
+        env(key)
+            .unwrap_or_default()
+            .split([',', ' '])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let digits =
+        |v: &String| !v.is_empty() && v.len() <= 5 && v.bytes().all(|c| c.is_ascii_digit());
+    let mut plan: Vec<Vec<String>> = vec![vec![format!("--new-service={SVC}")]];
+    for key in list("MIOS_FIREWALL_OPEN_PORTS") {
+        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            continue;
         }
-        let _ = std::process::Command::new("/usr/bin/firewall-offline-cmd")
-            .arg("--zone=public")
-            .arg("--add-service=ssh")
-            .status();
-        let _ = std::process::Command::new("/usr/bin/firewall-offline-cmd")
-            .arg("--zone=public")
-            .arg("--add-service=mios-pxe")
-            .status();
-    } else {
+        if let Some(port) = env(&format!("MIOS_PORTS_{}", key.to_ascii_uppercase())).filter(digits)
+        {
+            plan.push(vec![
+                format!("--service={SVC}"),
+                format!("--add-port={port}/tcp"),
+            ]);
+        }
+    }
+    let mut services = vec![SVC.to_owned()];
+    for name in list("MIOS_FIREWALL_TAILNET_SERVICES") {
+        let ok = name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+        if ok && !name.starts_with("mios-") && !services.contains(&name) {
+            services.push(name);
+        }
+    }
+    for cidr in list("MIOS_REMOTE_RDP_TAILSCALE_CIDRS") {
+        if !cidr.contains('/')
+            || !cidr
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, b'.' | b':' | b'/'))
+        {
+            continue;
+        }
+        let family = if cidr.contains(':') { "ipv6" } else { "ipv4" };
+        for svc in &services {
+            plan.push(vec![
+                "--zone=public".to_owned(),
+                format!("--add-rich-rule=rule family=\"{family}\" source address=\"{cidr}\" service name=\"{svc}\" accept"),
+            ]);
+        }
+    }
+    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(digits) {
+        plan.push(vec![
+            "--zone=public".to_owned(),
+            format!("--add-port={dns}/tcp"),
+        ]);
+        plan.push(vec![
+            "--zone=public".to_owned(),
+            format!("--add-port={dns}/udp"),
+        ]);
+    }
+    plan.push(vec![
+        "--zone=public".to_owned(),
+        "--add-service=mios-pxe".to_owned(),
+    ]);
+    plan
+}
+
+fn run_firewall_ports() -> Result<(), Box<dyn std::error::Error>> {
+    if !std::path::Path::new("/usr/bin/firewall-offline-cmd").exists() {
         println!("[miosd] firewall-ports: firewall-offline-cmd not found, skipped offline firewall rules.");
+        return Ok(());
+    }
+    let env = |key: &str| std::env::var(key).ok();
+    for args in firewall_ports_plan(&env) {
+        let _ = std::process::Command::new("/usr/bin/firewall-offline-cmd")
+            .args(&args)
+            .status();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod firewall_ports_tests {
+    use super::firewall_ports_plan;
+    use std::collections::HashMap;
+
+    fn plan(pairs: &[(&str, &str)]) -> Vec<Vec<String>> {
+        let env: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        firewall_ports_plan(&|k: &str| env.get(k).cloned())
+    }
+
+    fn fixture() -> Vec<Vec<String>> {
+        plan(&[
+            (
+                "MIOS_FIREWALL_OPEN_PORTS",
+                "ssh,cockpit,guacamole_web,bad;key",
+            ),
+            ("MIOS_PORTS_SSH", "8100"),
+            ("MIOS_PORTS_COCKPIT", "8110"),
+            ("MIOS_PORTS_GUACAMOLE_WEB", "8220"),
+            (
+                "MIOS_FIREWALL_TAILNET_SERVICES",
+                "ssh,samba,high-availability,kubelet,mios-evil,Bad",
+            ),
+            (
+                "MIOS_REMOTE_RDP_TAILSCALE_CIDRS",
+                "100.64.0.0/10,fd7a:115c:a1e0::/48,0.0.0.0 evil",
+            ),
+            ("MIOS_PORTS_ADGUARD_DNS", "53"),
+        ])
+    }
+
+    #[test]
+    fn open_ports_go_into_the_tailnet_service_never_a_zone() {
+        let p = fixture();
+        for port in ["8100", "8110", "8220"] {
+            assert!(
+                p.contains(&vec![
+                    "--service=mios-services".to_owned(),
+                    format!("--add-port={port}/tcp")
+                ]),
+                "{port}"
+            );
+        }
+        let plain: Vec<&Vec<String>> = p
+            .iter()
+            .filter(|a| {
+                a.iter().any(|x| x == "--zone=public")
+                    && a.iter().any(|x| x.starts_with("--add-port="))
+            })
+            .collect();
+        assert_eq!(
+            plain.len(),
+            2,
+            "only AdGuard DNS is a plain opening: {plain:?}"
+        );
+        assert!(plain.iter().all(|a| a[1].starts_with("--add-port=53/")));
+        assert!(
+            !p.iter().any(|a| a.iter().any(|x| x == "--add-service=ssh")),
+            "ssh is never a plain service"
+        );
+    }
+
+    #[test]
+    fn services_are_admitted_from_the_tailnet_cidrs_alone() {
+        let p = fixture();
+        let rich: Vec<&str> = p
+            .iter()
+            .filter_map(|a| a.get(1))
+            .filter_map(|x| x.strip_prefix("--add-rich-rule="))
+            .collect();
+        for svc in [
+            "mios-services",
+            "ssh",
+            "samba",
+            "high-availability",
+            "kubelet",
+        ] {
+            assert!(rich.contains(&format!("rule family=\"ipv4\" source address=\"100.64.0.0/10\" service name=\"{svc}\" accept").as_str()), "{svc}");
+            assert!(rich.contains(&format!("rule family=\"ipv6\" source address=\"fd7a:115c:a1e0::/48\" service name=\"{svc}\" accept").as_str()), "{svc}");
+        }
+        assert_eq!(
+            rich.len(),
+            10,
+            "two tailnet ranges x five services: {rich:?}"
+        );
+        assert!(!rich
+            .iter()
+            .any(|r| r.contains("evil") || r.contains("mios-evil") || r.contains("Bad")));
+    }
+
+    #[test]
+    fn the_service_exists_before_its_rules_and_pxe_stays_on_the_lan() {
+        let p = fixture();
+        assert_eq!(p[0], vec!["--new-service=mios-services".to_owned()]);
+        assert_eq!(
+            p.last().unwrap(),
+            &vec![
+                "--zone=public".to_owned(),
+                "--add-service=mios-pxe".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_projection_opens_nothing_but_the_lan_pxe_hub() {
+        let p = plan(&[]);
+        assert_eq!(
+            p,
+            vec![
+                vec!["--new-service=mios-services".to_owned()],
+                vec![
+                    "--zone=public".to_owned(),
+                    "--add-service=mios-pxe".to_owned()
+                ]
+            ]
+        );
+    }
 }
 
 fn run_render_nut(toml_path: &str, conf_dir: &str) -> Result<(), Box<dyn std::error::Error>> {

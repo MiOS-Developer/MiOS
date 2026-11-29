@@ -1526,7 +1526,7 @@
     },
     {
       "path": "automation/44-firewall-ports.sh",
-      "hint": "Configures firewalld rules via firewall-offline-cmd to open specific TCP ports for MiOS services (Hermes, Open We...",
+      "hint": "Bakes the [firewall] openings, tailnet only, via miosd firewall-ports (firewall-offline-cmd): service mios-services holds [firewall].open_ports; it and [firewall].tailnet_services are admitted from the tailnet ranges alone. Only AdGuard DNS and the LAN PXE hub stay plain.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -1535,7 +1535,7 @@
     },
     {
       "path": "automation/45-firewall.sh",
-      "hint": "Configures the system firewall by generating a persistent firewalld init script that maps resolved environment ports (SSH, RDP,...",
+      "hint": "Bake-time check of the declarative nftables container isolation (mios-firewall-isolate --apply --dry-run): a declared [network.firewall.container_matrix] port_key that does not resolve fails the bake. Firewalld openings are not made here: miosd firewall-ports (step 44) and mios-firewall-ports.service open [firewall] tailnet only.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",

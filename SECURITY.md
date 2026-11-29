@@ -42,7 +42,7 @@ lives in the canonical FHS doc location:
 That guide is the defense-in-depth map: each control is tied to the exact file
 that enforces it (`usr/lib/bootc/kargs.d/*.toml`, the SELinux modules under
 `usr/share/selinux/packages/mios/`, the `33-firewall`/`37-selinux` automation
-steps, and the `mios-hardening`/`mios-firewall-init` units), with the admin
+steps, and the `mios-hardening` unit and the tailnet-only `mios-firewall-ports` unit), with the admin
 override for each.
 
 ## Audit record
