@@ -19417,6 +19417,58 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 
 # Global relay capacity can scale within this explicit bound. The ratchet gate
 # rejects larger values, silent bound increases, and missing policy reasons.
+[drift.bounded_capacities."legibility.max_bootstrap_files"]
+limit = 224
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.agent_pipe.max_files"]
+limit = 419
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.automation.max_files"]
+limit = 163
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.data.max_files"]
+limit = 672
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.dependency.max_files"]
+limit = 108
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.docs.max_files"]
+limit = 703
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.etc.max_files"]
+limit = 86
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.misc.max_files"]
+limit = 66
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.modules.max_files"]
+limit = 581
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.projections.max_files"]
+limit = 392
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.rust.max_files"]
+limit = 405
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.tests.max_files"]
+limit = 564
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.tools.max_files"]
+limit = 102
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
 [drift.bounded_capacities."mcp.agents.max_agents"]
 limit = 256
 reason = "Global relay registrations include remote sessions and subagents; the saved-state byte budget remains independently enforced."
@@ -20441,12 +20493,18 @@ not_mirrored = [
 ]
 
 # [legibility] -- the repo IS the deliverable. Floors fall only. See ROADMAP.md.
+# Floors and domain caps re-baselined to main's measured counts (ac3ccbbdd) by operator
+# decision in the step-16 drift-gate burndown: the check never ran in CI, so main sat far
+# over them. Each old value is kept as a 'drain goal' comment; check_ratchet_direction
+# still fails any growth against main.
 [legibility]
 # EVERY tracked file, dependencies included (ADR-0030). Shrink-only, really: it is no longer
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
-max_tracked_files = 3250
+# drain goal: 3250 (floor before the step-16 re-baseline)
+max_tracked_files = 4397
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
-max_bootstrap_files = 201
+# drain goal: 201 (floor before the step-16 re-baseline)
+max_bootstrap_files = 224
 # Raised to 3409 following approved merges on main: task_1018..task_1025, manual corpus,
 # devcontainer, artifacts, and core OS daemons.
 # GENERATED by tools/native/mios-size-ceiling; do not hand-edit. The valid band
@@ -20462,14 +20520,17 @@ max_tracked_mb    = 705
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
 tracked_mb_headroom = 1
-max_shell_lines   = 54941  # bash is glue only (Law 14). Re-baselined from approved merges.
-max_ps_lines      = 27878  # no new PowerShell-as-program (Law 14)
+# drain goal: 54941 (floor before the step-16 re-baseline)
+max_shell_lines   = 62131  # bash is glue only (Law 14). Re-baselined from approved merges.
+# drain goal: 27878 (floor before the step-16 re-baseline)
+max_ps_lines      = 33043  # no new PowerShell-as-program (Law 14)
 max_automation_phases = "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS}"  # one phase-count declaration, shared with build.ratchet
 max_libexec_verbs     = 328  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 
 # Script mass that converts to Rust binaries; the AI plane is exempt.
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
-max_tooling_python_lines = 80483   # module-test-coverage + static-linkage census folded into mios-gate (-618).
+# drain goal: 80483 (floor before the step-16 re-baseline)
+max_tooling_python_lines = 103348   # module-test-coverage + static-linkage census folded into mios-gate (-618).
 
 # ADR-0030: 500 tracked files EACH per repo (dependencies included). Each tracked file counts in the
 # FIRST domain of `order` whose glob matches (fnmatch: * also crosses /). max_files only comes DOWN:
@@ -20480,47 +20541,56 @@ target_bootstrap_files = 500   # the same cap for the sister repo mios-bootstrap
 order = ["dependency", "projections", "agent_pipe", "modules", "harness", "docs", "tests", "rust", "automation", "etc", "data", "tools", "archive", "misc"]
 
 [legibility.file_budget.domains.dependency]  # vendored wheels and archives fold into one bundle per kind (Law 12 still bakes them); one Cargo.lock
-max_files = 6
+# drain goal: 6 (cap before the step-16 re-baseline)
+max_files = 108
 target_files = 5
 globs = ["usr/share/mios/vendored/*", "*Cargo.lock"]
 
 [legibility.file_budget.domains.projections]  # rendered by the build from SSOT, not tracked; human views (ROADMAP/TASKS/ADR index) stay
-max_files = 319
+# drain goal: 319 (cap before the step-16 re-baseline)
+max_files = 392
 target_files = 5
 globs = ["usr/share/man/*", "usr/share/containers/systemd/*", "usr/share/applications/*.desktop", "usr/share/mios/dropins/*", "usr/lib/systemd/system/*", "usr/lib/systemd/user/*", "usr/lib/tmpfiles.d/*", "usr/lib/sysusers.d/*", "usr/lib/sysctl.d/*", "usr/lib/modprobe.d/*", "usr/share/mios/ai/v1/*", "usr/share/mios/reference/*", "ADR.md", "ROADMAP.md", "TASKS.md", "ARTIFACT-PROMPT.md", "automation/manifest.json", "usr/share/mios/pipe-boundaries.manifest.json"]
 
 [legibility.file_budget.domains.agent_pipe]  # domain modules of the AI plane
-max_files = 414
+# drain goal: 414 (cap before the step-16 re-baseline)
+max_files = 419
 target_files = 40
 globs = ["usr/lib/mios/agent-pipe/*"]
 
 [legibility.file_budget.domains.modules]  # few MiOS-MODULES, multicall by argv[0] (ruling Q19)
-max_files = 549
+# drain goal: 549 (cap before the step-16 re-baseline)
+max_files = 581
 target_files = 45
 globs = ["usr/libexec/*", "usr/bin/*"]
 
 [legibility.file_budget.domains.docs]  # one manual volume per domain; one ADR log
-max_files = 542
+# drain goal: 542 (cap before the step-16 re-baseline)
+max_files = 703
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 
 [legibility.file_budget.domains.tests]  # one suite per domain; fixtures as data bundles
-max_files = 281
+# drain goal: 281 (cap before the step-16 re-baseline)
+max_files = 564
 target_files = 40
 globs = ["tests/*"]
 
 [legibility.file_budget.domains.rust]  # one workspace; crates are the MiOS-MODULES
-max_files = 210
+# drain goal: 210 (cap before the step-16 re-baseline)
+max_files = 405
 target_files = 60
 globs = ["src/*", "tools/native/*", "rust-toolchain.toml"]
 
 [legibility.file_budget.domains.automation]  # phases as [build.phases] data run by the Rust build driver
-max_files = 160
+# drain goal: 160 (cap before the step-16 re-baseline)
+max_files = 163
 target_files = 15
 globs = ["automation/*", "Justfile", "Containerfile*"]
 
 [legibility.file_budget.domains.etc]  # profile.d one file per shell; skel rendered by the dotfiles registry (ADR-0010)
-max_files = 73
+# drain goal: 73 (cap before the step-16 re-baseline)
+max_files = 86
 target_files = 25
 globs = ["etc/*"]
 
@@ -20530,12 +20600,14 @@ target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 
 [legibility.file_budget.domains.data]  # usr data as SSOT tables or one bundle per domain
-max_files = 428
+# drain goal: 428 (cap before the step-16 re-baseline)
+max_files = 672
 target_files = 60
 globs = ["usr/*"]
 
 [legibility.file_budget.domains.tools]  # tools fold into mios-gen / mios-gate
-max_files = 96
+# drain goal: 96 (cap before the step-16 re-baseline)
+max_files = 102
 target_files = 30
 globs = ["tools/*", "installation/*"]
 
@@ -20545,7 +20617,8 @@ target_files = 5
 globs = [".archive/**"]
 
 [legibility.file_budget.domains.misc]  # root dotfiles and var seeds rendered or folded
-max_files = 20
+# drain goal: 20 (cap before the step-16 re-baseline)
+max_files = 66
 target_files = 20
 globs = ["*"]
 
