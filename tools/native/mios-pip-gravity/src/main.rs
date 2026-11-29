@@ -1,11 +1,11 @@
-// AI-hint: mios-pip-gravity daemon -- gives floating Picture-in-Picture windows soft magnetic flank rails (left/right columns stacked top-to-bottom, packed across both rails), HUD (topbar/dock) magnetism without hiding them, aspect-aware sizing with min/launch/max size magnets on each PiP's natural size, and a springy settle. Adopts Spotify/Discord/browser PiP windows on map, keeps them on top through Hyprland's native pinned layer, and never moves them for maximize/fullscreen/Theatre. Woken by compositor events (paced), polling as the fallback; flat placement pauses while Hypr3D is active and resumes from the kept slots. Config comes only from the layered SSOT table [desktop.pip_gravity].
-// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/user/mios-pip-gravity.service, tools/native/mios-pip-gravity/src/gravity.rs, tools/native/mios-pip-gravity/src/matrix.rs, tools/native/mios-pip-gravity/src/window.rs, tools/native/mios-pip-gravity/src/hud.rs, usr/share/mios/hyprland/hyprland.lua, usr/share/doc/mios/desktop-pip.md, tests/test-pip-behaviours-live.py
+// AI-hint: mios-pip-gravity daemon -- gives floating Picture-in-Picture windows soft magnetic flank rails (left/right columns stacked top-to-bottom, packed across both rails), HUD (topbar/dock) magnetism without hiding them, aspect-aware sizing with min/launch/max size magnets on each PiP's natural size, magnet-resize against the non-PiP windows of the active workspace, top/bottom rails on portrait outputs, a motion-anchored rail choice under the inertia or flick mass model, and a springy settle. Adopts Spotify/Discord/browser PiP windows on map, keeps them on top through Hyprland's native pinned layer, and never moves them for maximize/fullscreen/Theatre. Woken by compositor events (paced), polling as the fallback; flat placement pauses while Hypr3D is active and resumes from the kept slots. Config comes only from the layered SSOT table [desktop.pip_gravity].
+// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/user/mios-pip-gravity.service, tests/test-pip-resize-gravity.py, tools/native/mios-pip-gravity/src/gravity.rs, tools/native/mios-pip-gravity/src/matrix.rs, tools/native/mios-pip-gravity/src/window.rs, tools/native/mios-pip-gravity/src/hud.rs, usr/share/mios/hyprland/hyprland.lua, usr/share/doc/mios/desktop-pip.md, tests/test-pip-behaviours-live.py
 mod gravity;
 mod hud;
 mod matrix;
 mod window;
 
-use gravity::{plan, spring_step, Params, Rect};
+use gravity::{spring_step, Flick, Handling, MassModel, Params, Rect};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -31,6 +31,8 @@ struct Cfg {
     throw_min_speed: f64,
     throw_max_speed: f64,
     throw_deceleration: f64,
+    /// Magnet-resize, the motion-anchored rail choice and the mass model.
+    handling: Handling,
     settle_ms: u128,
     idle_ms: u64,
     config_poll_ms: u64,
@@ -93,6 +95,10 @@ const OPTIONAL_KEYS: &[&str] = &[
     "throw_min_speed_px_s",
     "throw_max_speed_px_s",
     "throw_deceleration_px_s2",
+    "resize_snap_proximity_px",
+    "rail_swap_px",
+    "rail_swap_travel_frac",
+    "mass_model",
 ];
 fn load_cfg() -> Result<Cfg, String> {
     let doc = mios_resolver::resolve_merged(None, false).map_err(|e| e.to_string())?;
@@ -147,6 +153,7 @@ fn cfg_from(doc: &toml::Value) -> Result<Cfg, String> {
     if throw_min > 0.0 && (throw_max < throw_min || throw_deceleration <= 0.0) {
         return Err("PiP throw requires maximum >= minimum speed and positive deceleration".into());
     }
+    let handling = handling_from(acc, &f)?;
     Ok(Cfg {
         enabled: acc
             .get("enabled")
@@ -199,10 +206,78 @@ fn cfg_from(doc: &toml::Value) -> Result<Cfg, String> {
         throw_min_speed: throw_min,
         throw_max_speed: throw_max,
         throw_deceleration,
+        handling,
         settle_ms: f("settle_ms")? as u128,
         idle_ms: f("idle_poll_ms")? as u64,
         config_poll_ms: f("config_poll_ms")? as u64,
         active_ms: f("active_poll_ms")? as u64,
+    })
+}
+
+/// `[desktop.pip_gravity]` magnet-resize, rail swap and mass model, and `[desktop.pip_gravity.flick]`. A missing key
+/// turns its feature off (OPTIONAL_KEYS); `mass_model = "flick"` needs the flick table, which is validated whenever it
+/// is present.
+fn handling_from(
+    acc: &toml::Value,
+    f: &dyn Fn(&str) -> Result<f64, String>,
+) -> Result<Handling, String> {
+    let rail_swap = f("rail_swap_px")?;
+    let rail_swap_travel_frac = f("rail_swap_travel_frac")?;
+    if rail_swap > 0.0 && !(rail_swap_travel_frac > 0.0 && rail_swap_travel_frac <= 1.0) {
+        return Err("PiP rail_swap_px requires rail_swap_travel_frac in (0, 1]".into());
+    }
+    let flick = acc.get("flick").map(flick_from).transpose()?;
+    let mass = match acc.get("mass_model").map(|v| v.as_str()) {
+        None | Some(Some("inertia")) => MassModel::Inertia,
+        Some(Some("flick")) => MassModel::Flick(
+            flick.ok_or("PiP mass_model \"flick\" needs [desktop.pip_gravity.flick]")?,
+        ),
+        Some(_) => {
+            return Err("[desktop.pip_gravity].mass_model must be \"inertia\" or \"flick\"".into())
+        }
+    };
+    Ok(Handling {
+        resize_snap: f("resize_snap_proximity_px")?,
+        rail_swap,
+        rail_swap_travel_frac,
+        mass,
+    })
+}
+
+/// `[desktop.pip_gravity.flick]`: every factor `[a, b]` is `a + b / m` (m = pane area over output area, clamped to
+/// `[min_mass, 1]`), with non-negative terms and a positive sum.
+fn flick_from(t: &toml::Value) -> Result<Flick, String> {
+    let num = |v: &toml::Value| {
+        v.as_float()
+            .or(v.as_integer().map(|i| i as f64))
+            .filter(|v| v.is_finite())
+    };
+    let one = |k: &str| -> Result<f64, String> {
+        t.get(k)
+            .and_then(num)
+            .filter(|v| *v > 0.0 && *v <= 1.0)
+            .ok_or(format!("[desktop.pip_gravity.flick].{k} must be in (0, 1]"))
+    };
+    let pair = |k: &str| -> Result<[f64; 2], String> {
+        let bad = || {
+            format!("[desktop.pip_gravity.flick].{k} must be [a, b] with a, b >= 0 and a + b > 0")
+        };
+        let a = t.get(k).and_then(|v| v.as_array()).ok_or_else(bad)?;
+        match a.as_slice() {
+            [x, y] => match (num(x), num(y)) {
+                (Some(x), Some(y)) if x >= 0.0 && y >= 0.0 && x + y > 0.0 => Ok([x, y]),
+                _ => Err(bad()),
+            },
+            _ => Err(bad()),
+        }
+    };
+    Ok(Flick {
+        min_mass: one("min_mass")?,
+        swap_speed: pair("swap_speed_px_s")?,
+        swap_distance: pair("swap_distance")?,
+        pull: pair("pull")?,
+        stiffness: pair("stiffness")?,
+        velocity_smoothing: one("velocity_smoothing")?,
     })
 }
 
@@ -337,6 +412,14 @@ struct Track {
     /// Just released by the room: settle only on the exact kept slot. The room's close can leave a window a pixel or
     /// two off (inside SETTLE_PX), which the ordinary settle tolerance would keep for good.
     exact: bool,
+    /// The geometry the operator's current drag (a move, not a resize) started from; None once it settled.
+    anchor: Option<Rect>,
+    /// The rail the drag started on, or the PiP last settled on (gravity::rail_side).
+    anchor_rail: Option<bool>,
+    /// The drag velocity (px/s), smoothed with `velocity_smoothing` (the flick model's rail choice reads it).
+    drag_velocity: [f64; 2],
+    /// Weight of the newest drag sample in `drag_velocity` (Handling::velocity_smoothing, set by the daemon).
+    velocity_smoothing: f64,
 }
 
 /// Room ownership of one PiP. While the room is active, and after it closed until the window has been geometrically
@@ -371,13 +454,33 @@ impl Track {
             anim: None,
             room: None,
             exact: false,
+            anchor: None,
+            anchor_rail: None,
+            drag_velocity: [0.0; 2],
+            velocity_smoothing: 1.0,
         }
+    }
+    /// The drag state the rail choice reads.
+    fn motion(&self) -> gravity::Motion {
+        gravity::Motion {
+            anchor: self.anchor,
+            anchor_rail: self.anchor_rail,
+            velocity: self.drag_velocity,
+        }
+    }
+    /// Settled (or the drag otherwise ended) on `at`: no drag in progress; the rail it rests on is the new anchor.
+    fn settle_on(&mut self, at: Rect, mon: Rect) {
+        self.anchor = None;
+        self.drag_velocity = [0.0; 2];
+        self.anchor_rail = Some(gravity::rail_side(at, mon));
     }
     /// The room took over placement this tick. The kept slot is the last flat geometry; re-entering the room before a
     /// release finished keeps the original slot (the window is still where the room left it).
     fn enter_room(&mut self) {
         self.release_velocity = [0.0; 2];
         self.throw_goal = None;
+        self.anchor = None;
+        self.drag_velocity = [0.0; 2];
         let slot = self.room.map_or(self.last, |h| h.slot);
         self.room = Some(RoomHold {
             slot,
@@ -406,7 +509,8 @@ impl Track {
     /// After the existing stillness/release interval, freeze the inertial endpoint until the spring settles.
     /// Own animation frames, resizes and room geometry never seed a throw.
     fn project_throw(&mut self, cur: Rect, now: Instant, cfg: &Cfg, mon: Rect) {
-        if self.held()
+        if !cfg.handling.throws()
+            || self.held()
             || self.settled
             || self.anim.is_some()
             || self.throw_goal.is_some()
@@ -532,6 +636,19 @@ impl Track {
             } else {
                 [0.0; 2]
             };
+            // A move starts (or continues) a drag from where the window was; a resize is never a drag, so dragging
+            // an inner edge never swaps the rail by its displacement.
+            if resized {
+                self.drag_velocity = [0.0; 2];
+            } else {
+                if self.anchor.is_none() {
+                    self.anchor = Some(self.last);
+                }
+                let w = self.velocity_smoothing.clamp(0.0, 1.0);
+                for (v, sample) in self.drag_velocity.iter_mut().zip(self.release_velocity) {
+                    *v = *v * (1.0 - w) + sample * w;
+                }
+            }
             self.throw_goal = None;
             self.anim = None;
             self.settled = false;
@@ -807,11 +924,17 @@ fn main() {
         match load_cfg() {
             Ok(c) => {
                 println!(
-                    "ok enabled={} rails L={} R={} matchers={}",
+                    "ok enabled={} rails L={} R={} matchers={} resize_snap={} rail_swap={} mass_model={}",
                     c.enabled,
                     c.params.left,
                     c.params.right,
-                    c.matchers.len()
+                    c.matchers.len(),
+                    c.handling.resize_snap,
+                    c.handling.rail_swap,
+                    match c.handling.mass {
+                        MassModel::Inertia => "inertia",
+                        MassModel::Flick(_) => "flick",
+                    }
                 );
                 if let Ok(doc) = mios_resolver::resolve_merged(None, false) {
                     let off = missing_optional(&doc);
@@ -930,10 +1053,14 @@ fn main() {
                         .and_then(|s| s.as_f64())
                         .unwrap_or(1.0)
                         .max(0.1);
-                    Some((
-                        m.get("name")?.as_str()?.to_string(),
-                        m.get("height")?.as_f64()? / sc,
-                    ))
+                    // A rotated output's logical height is its mode width.
+                    let rotated = m.get("transform").and_then(Value::as_i64).unwrap_or(0) % 2 != 0;
+                    let raw = if rotated {
+                        m.get("width")
+                    } else {
+                        m.get("height")
+                    };
+                    Some((m.get("name")?.as_str()?.to_string(), raw?.as_f64()? / sc))
                 })
                 .collect();
             let mut samples = Vec::new();
@@ -964,6 +1091,19 @@ fn main() {
         // candidate PiPs, grouped by monitor id; `frozen` marks a maximized/fullscreen PiP whose pre-fullscreen slot
         // stays reserved (planned around, never moved) so its neighbours hold still and it restores into it.
         let mut by_mon: HashMap<i64, Vec<(String, Rect, bool)>> = HashMap::new();
+        // The non-PiP windows on each output's active workspace (not fullscreen): magnet-resize targets.
+        let active_ws: HashMap<i64, i64> = mons
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                Some((
+                    m.get("id")?.as_i64()?,
+                    m.get("activeWorkspace")?.get("id")?.as_i64()?,
+                ))
+            })
+            .collect();
+        let mut others_by_mon: HashMap<i64, Vec<Rect>> = HashMap::new();
         for c in clients.as_array().into_iter().flatten() {
             let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
             let b = |k: &str| c.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -976,6 +1116,23 @@ fn main() {
                 continue;
             }
             if window::has_tag(c, window::OPT_OUT) || !window::has_tag(c, window::MANAGED) {
+                let at = c.get("at").cloned().unwrap_or_default();
+                let sz = c.get("size").cloned().unwrap_or_default();
+                let rect = Rect::new(num(&at, 0), num(&at, 1), num(&sz, 0), num(&sz, 1));
+                let field = c.get("monitor").and_then(|m| m.as_i64()).unwrap_or(0);
+                let mid = monitor_at(&mons, rect.cx(), rect.cy()).unwrap_or(field);
+                let ws_id = c
+                    .get("workspace")
+                    .and_then(|w| w.get("id"))
+                    .and_then(|i| i.as_i64());
+                if rect.w > 0.0
+                    && rect.h > 0.0
+                    && c.get("fullscreen").and_then(|f| f.as_i64()).unwrap_or(0) == 0
+                    && ws_id.is_some()
+                    && active_ws.get(&mid).copied() == ws_id
+                {
+                    others_by_mon.entry(mid).or_default().push(rect);
+                }
                 continue;
             }
             if c.get("fullscreen").and_then(|f| f.as_i64()).unwrap_or(0) != 0 {
@@ -1003,6 +1160,7 @@ fn main() {
             let t = tracks
                 .entry(s("address").to_string())
                 .or_insert_with(|| Track::new(rect, now));
+            t.velocity_smoothing = cfg.handling.velocity_smoothing();
             t.observe(rect, now, Duration::from_millis(cfg.settle_ms as u64));
             if let Some(m) = mons
                 .as_array()
@@ -1146,7 +1304,23 @@ fn main() {
                     None => *r,
                 })
                 .collect();
-            let targets = plan(&rects, mon, &mon_huds, &rail_params(&cfg, mon));
+            let motions: Vec<gravity::Motion> = pips
+                .iter()
+                .map(|(a, _, frozen)| match tracks.get(a) {
+                    Some(t) if !*frozen => t.motion(),
+                    _ => gravity::Motion::default(),
+                })
+                .collect();
+            let others = others_by_mon.get(&mid).map_or(&[][..], |v| v.as_slice());
+            let targets = gravity::plan_with_motion(
+                &rects,
+                &motions,
+                mon,
+                &mon_huds,
+                others,
+                &rail_params(&cfg, mon),
+                &cfg.handling,
+            );
             for ((addr, cur, frozen), tgt) in pips.iter().zip(targets) {
                 if *frozen {
                     continue;
@@ -1154,6 +1328,9 @@ fn main() {
                 let t = tracks
                     .entry(addr.clone())
                     .or_insert_with(|| Track::new(*cur, now));
+                if t.anchor_rail.is_none() {
+                    t.anchor_rail = Some(gravity::rail_side(*cur, mon));
+                }
                 if t.natural != (cur.w, cur.h) {
                     trace(&format!(
                         "  ^ {addr} fullscreen={} anim={}",
@@ -1171,18 +1348,17 @@ fn main() {
                     continue;
                 }
                 t.step_toward(*cur, tgt, now, Duration::from_millis(cfg.settle_ms as u64));
+                if t.settled && t.anim.is_none() {
+                    t.settle_on(tgt, mon);
+                }
                 if let Some((p, v, tg)) = t.anim.as_mut() {
+                    let goal_rect = *tg;
                     let goal = [tg.x, tg.y, tg.w, tg.h];
                     let mut done = true;
+                    let stiffness = cfg.handling.stiffness(cfg.stiffness, p[2], p[3], mon);
                     for i in 0..4 {
-                        done &= spring_step(
-                            &mut p[i],
-                            &mut v[i],
-                            goal[i],
-                            cfg.stiffness,
-                            cfg.damping,
-                            dt,
-                        );
+                        done &=
+                            spring_step(&mut p[i], &mut v[i], goal[i], stiffness, cfg.damping, dt);
                     }
                     let r = Rect::new(
                         p[0].round(),
@@ -1219,6 +1395,7 @@ fn main() {
                         t.exact = false;
                         t.throw_goal = None;
                         t.release_velocity = [0.0; 2];
+                        t.settle_on(goal_rect, mon);
                     }
                 }
             }
@@ -1271,6 +1448,83 @@ mod track_tests {
         t.enter_room();
         assert_eq!(t.release_velocity, [0.0; 2]);
         assert!(t.throw_goal.is_none());
+    }
+
+    #[test]
+    fn a_move_records_its_anchor_and_smoothed_velocity_but_a_resize_never_does() {
+        let t0 = Instant::now();
+        let r0 = Rect::new(10.0, 10.0, 200.0, 100.0);
+        let mut t = Track::new(r0, t0);
+        t.settled = true;
+        t.velocity_smoothing = 0.6;
+        assert_eq!(t.motion(), gravity::Motion::default());
+        let t1 = t0 + Duration::from_millis(50);
+        t.observe(Rect::new(60.0, 10.0, 200.0, 100.0), t1, SETTLE);
+        assert_eq!(t.anchor, Some(r0), "the anchor is where the drag started");
+        assert!(
+            (t.drag_velocity[0] - 0.6 * 1000.0).abs() < 1e-6,
+            "{:?}",
+            t.drag_velocity
+        );
+        let t2 = t1 + Duration::from_millis(50);
+        t.observe(Rect::new(120.0, 10.0, 200.0, 100.0), t2, SETTLE);
+        assert_eq!(t.anchor, Some(r0), "kept across drag steps");
+        assert!(t.motion().velocity[0] > 500.0);
+        t.settle_on(
+            Rect::new(1448.0, 10.0, 200.0, 100.0),
+            Rect::new(0.0, 0.0, 1920.0, 1080.0),
+        );
+        assert_eq!(
+            (t.anchor, t.drag_velocity, t.anchor_rail),
+            (None, [0.0; 2], Some(true))
+        );
+        // A resize is not a drag: no anchor, no speed.
+        let mut r = Track::new(r0, t0);
+        r.settled = true;
+        r.observe(Rect::new(10.0, 10.0, 300.0, 150.0), t1, SETTLE);
+        assert_eq!((r.anchor, r.drag_velocity), (None, [0.0; 2]));
+        assert_eq!(
+            r.natural,
+            (300.0, 150.0),
+            "an operator resize is the natural size"
+        );
+    }
+    /// The magnet-resized size the daemon dispatches is its own frame: it never becomes the natural size, so the next
+    /// plan starts from the size the operator chose and reproduces the snapped target.
+    #[test]
+    fn a_magnet_resized_frame_never_becomes_the_natural_size() {
+        let t0 = Instant::now();
+        let natural = Rect::new(982.0, 100.0, 930.0, 523.0);
+        let mut t = Track::new(natural, t0);
+        t.settled = true;
+        let snapped = Rect::new(978.0, 100.0, 934.0, 523.0);
+        t.dispatched(snapped, t0 + Duration::from_millis(16));
+        t.observe(snapped, t0 + Duration::from_millis(32), SETTLE);
+        assert_eq!(t.natural, (930.0, 523.0));
+        assert_eq!(t.plan_input(snapped), Rect::new(978.0, 100.0, 930.0, 523.0));
+        assert_eq!(t.anchor, None, "our own frame is not a drag");
+    }
+    #[test]
+    fn the_flick_model_never_projects_a_throw() {
+        let mut doc: toml::Value =
+            toml::from_str(include_str!("../../../../usr/share/mios/mios.toml")).unwrap();
+        doc["desktop"]["pip_gravity"]
+            .as_table_mut()
+            .unwrap()
+            .insert("mass_model".into(), toml::Value::String("flick".into()));
+        let cfg = cfg_from(&doc).unwrap();
+        let t0 = Instant::now();
+        let mut t = Track::new(Rect::new(100.0, 300.0, 400.0, 225.0), t0);
+        let moved = Rect::new(260.0, 300.0, 400.0, 225.0);
+        t.observe(moved, t0 + Duration::from_millis(40), SETTLE);
+        let released = t0 + Duration::from_millis(40) + SETTLE;
+        t.observe(moved, released, SETTLE);
+        t.project_throw(moved, released, &cfg, Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        assert!(
+            t.throw_goal.is_none(),
+            "the drag speed enters the rail choice instead"
+        );
+        assert!(t.motion().anchor.is_some());
     }
 
     /// Settled in a squeezed slot (our own plan) with the natural size the operator chose, then the room ran.
@@ -1612,6 +1866,61 @@ mod pacing_tests {
             assert!(!WAKE_EVENTS.contains(&e), "{e} must not wake the loop");
         }
     }
+    /// Hyprland's socket2 has no resize event, and `movewindow` duplicates `movewindowv2`: a geometry change wakes the
+    /// active poll (`active_poll_ms`) while a PiP is unsettled, never a made-up event name that can never arrive.
+    #[test]
+    fn every_wake_event_is_a_real_socket2_event() {
+        const SOCKET2: &[&str] = &[
+            "workspace",
+            "workspacev2",
+            "focusedmon",
+            "focusedmonv2",
+            "activewindow",
+            "activewindowv2",
+            "fullscreen",
+            "monitorremoved",
+            "monitorremovedv2",
+            "monitoradded",
+            "monitoraddedv2",
+            "createworkspace",
+            "createworkspacev2",
+            "destroyworkspace",
+            "destroyworkspacev2",
+            "moveworkspace",
+            "moveworkspacev2",
+            "renameworkspace",
+            "activespecial",
+            "activespecialv2",
+            "activelayout",
+            "openwindow",
+            "closewindow",
+            "movewindow",
+            "movewindowv2",
+            "openlayer",
+            "closelayer",
+            "submap",
+            "changefloatingmode",
+            "urgent",
+            "screencast",
+            "windowtitle",
+            "windowtitlev2",
+            "togglegroup",
+            "moveintogroup",
+            "moveoutofgroup",
+            "ignoregrouplock",
+            "lockgroups",
+            "configreloaded",
+            "pin",
+            "minimized",
+            "bell",
+        ];
+        for e in WAKE_EVENTS {
+            assert!(SOCKET2.contains(e), "{e} is not a Hyprland socket2 event");
+        }
+        for e in ["resizewindow", "resizewindowv2"] {
+            assert!(!WAKE_EVENTS.contains(&e), "{e} does not exist");
+        }
+    }
     #[test]
     fn without_events_the_poll_timeout_still_ticks() {
         let (_tx, rx) = mpsc::sync_channel::<()>(1);
@@ -1760,6 +2069,74 @@ mod cfg_tests {
             (160.0, 24.0, Duration::from_millis(600))
         );
         assert!(missing_optional(&shipped()).is_empty());
+        // Merged from mios-pip-resize-gravity, on by default; the default mass model stays inertia.
+        assert_eq!(
+            (
+                c.handling.resize_snap,
+                c.handling.rail_swap,
+                c.handling.rail_swap_travel_frac
+            ),
+            (32.0, 120.0, 0.25)
+        );
+        assert_eq!(c.handling.mass, MassModel::Inertia);
+        assert!(
+            shipped()["desktop"]["pip_gravity"].get("flick").is_some(),
+            "the flick table ships"
+        );
+    }
+    #[test]
+    fn the_flick_model_is_selected_by_the_ssot_and_validated() {
+        let with = |k: &str, v: toml::Value| {
+            let mut doc = shipped();
+            doc["desktop"]["pip_gravity"]
+                .as_table_mut()
+                .unwrap()
+                .insert(k.into(), v);
+            doc
+        };
+        let c = cfg_from(&with("mass_model", toml::Value::String("flick".into()))).unwrap();
+        let MassModel::Flick(f) = &c.handling.mass else {
+            panic!("flick not selected")
+        };
+        assert_eq!(
+            (
+                f.min_mass,
+                f.swap_speed,
+                f.swap_distance,
+                f.pull,
+                f.stiffness,
+                f.velocity_smoothing
+            ),
+            (
+                0.1,
+                [150.0, 30.0],
+                [0.5, 0.05],
+                [0.6, 0.04],
+                [0.7, 0.03],
+                0.6
+            )
+        );
+        assert!(cfg_from(&with("mass_model", toml::Value::String("heavy".into()))).is_err());
+        let mut no_table = with("mass_model", toml::Value::String("flick".into()));
+        no_table["desktop"]["pip_gravity"]
+            .as_table_mut()
+            .unwrap()
+            .remove("flick");
+        assert!(cfg_from(&no_table).is_err(), "flick needs its table");
+        let mut bad = shipped();
+        bad["desktop"]["pip_gravity"]["flick"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "pull".into(),
+                toml::Value::Array(vec![toml::Value::Float(-1.0), toml::Value::Float(0.1)]),
+            );
+        assert!(
+            cfg_from(&bad).is_err(),
+            "a malformed flick table is refused even under inertia"
+        );
+        assert!(cfg_from(&with("rail_swap_travel_frac", toml::Value::Float(0.0))).is_err());
+        assert!(cfg_from(&with("resize_snap_proximity_px", toml::Value::Integer(-1))).is_err());
     }
     /// The binary installed before the SSOT that introduced its newer keys (deployment order): those features are off,
     /// the daemon (and `check`, the service's ExecStartPre) still runs.
@@ -1774,6 +2151,11 @@ mod cfg_tests {
         assert_eq!(
             (c.params.min_w_px, c.params.size_snap, c.fullscreen_release),
             (0.0, 0.0, Duration::ZERO)
+        );
+        assert_eq!(
+            c.handling,
+            Handling::default(),
+            "no magnet-resize, nearer-half rails, inertia"
         );
         assert_eq!(missing_optional(&doc), OPTIONAL_KEYS.to_vec());
         // negative controls: an invalid value is still rejected, and so is a missing original key

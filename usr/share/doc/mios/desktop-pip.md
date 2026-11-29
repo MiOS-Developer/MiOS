@@ -1,5 +1,5 @@
 <!-- AI-hint: Per-window Picture-in-Picture on the MiOS desktop: any Hyprland window can be PiP-ified from the dock preview settings, reversibly, with the original geometry stored on the window itself; mios-pip-gravity owns the magnetic layout. -->
-<!-- AI-related: tools/native/mios-pip-gravity/src/main.rs, tools/native/mios-pip-gravity/src/window.rs, tools/native/mios-pip-gravity/src/gravity.rs, tools/native/mios-pip-gravity/src/matrix.rs, tests/test-pip-behaviours-live.py, usr/share/mios/quickshell/DockPopup.qml, usr/share/mios/mios.toml, usr/share/doc/mios/README.md -->
+<!-- AI-related: tools/native/mios-pip-gravity/src/main.rs, tools/native/mios-pip-gravity/src/window.rs, tools/native/mios-pip-gravity/src/gravity.rs, tools/native/mios-pip-gravity/src/matrix.rs, tests/test-pip-behaviours-live.py, tests/test-pip-resize-gravity.py, usr/share/mios/quickshell/DockPopup.qml, usr/share/mios/mios.toml, usr/share/doc/mios/README.md -->
 
 # Desktop Picture-in-Picture (any window)
 
@@ -32,6 +32,8 @@ shader controls sit together per window.
   `[desktop.pip_gravity]`. Compositor events (window map/close, focus, pin, fullscreen,
   layer changes) wake the daemon at once, paced to at most one tick per `active_poll_ms`;
   title changes are not wake events (a client may retitle every frame); polling (`idle_poll_ms`) is the fallback.
+  Hyprland reports no event for an interactive move or resize: the poll notices a dragged or resized PiP within
+  `idle_poll_ms` and follows it at `active_poll_ms` while it is unsettled.
 
 ## Interaction model
 
@@ -78,10 +80,41 @@ the daemon dispatched counts as its own for one second after its newest
 dispatch (a busy compositor applies frames a few ticks late); after that an
 operator resize to the same size is the operator's.
 
-`min_width_px`, `size_snap_px` and `fullscreen_release_ms` were added after the
-first shipped table. An SSOT without them (the binary installed before its SSOT)
-turns that feature off -- no absolute minimum, no size magnets, no release delay
--- and `check` notes it on stderr; a present but invalid value is still rejected.
+`min_width_px`, `size_snap_px`, `fullscreen_release_ms`, the `throw_*` keys,
+`resize_snap_proximity_px`, `rail_swap_px`, `rail_swap_travel_frac` and
+`mass_model` were added after the first shipped table. An SSOT without them (the
+binary installed before its SSOT) turns that feature off -- no absolute minimum,
+no size magnets, no release delay, no throw, no magnet-resize, nearer-half rails,
+the inertia model -- and `check` notes it on stderr; a present but invalid value
+is still rejected. `check` prints the handling it resolved
+(`resize_snap=… rail_swap=… mass_model=…`).
+
+**Magnet-resize.** A PiP's free edge (the one not resting on its rail) within
+`resize_snap_proximity_px` of a non-PiP window on the output's active workspace
+snaps to it: `stack_gap` off a facing edge, or aligned with a parallel one. The
+work area (inside the HUD bars) is a target too, and no target outside it ever
+pulls a PiP out, nor is a snap taken that would make two PiPs overlap. Only that
+edge moves, so the aspect is the window's own choice.
+The snap is applied to each plan from the natural size and the planned position,
+and the frames it dispatches are the daemon's own, so a snapped width never
+becomes the natural size and re-planning a settled layout reproduces it exactly.
+
+**Rails on portrait outputs.** On an output taller than wide, every PiP also takes
+the top or bottom rail of its column (the nearer half, or the one a drag chose); a
+single configured flank still forces the column.
+
+**Rail choice and mass.** The rail is the nearer half of the output, unless a drag
+(a move, never a resize) is in progress: a drag of `rail_swap_px` from where it
+started toward the other rail, capped at `rail_swap_travel_frac` of the pane's
+free travel, swaps rails before the centre line. `mass_model` decides how size
+enters: `inertia` (the default) projects a released throw through
+`throw_projection`, so a larger pane carries farther, and leaves the swap
+distance, the magnet pull and the spring independent of size; `flick` makes a
+larger pane swap rails on less drag and less speed (a drag speed of
+`[desktop.pip_gravity.flick].swap_speed_px_s` toward the other rail swaps it) and
+settle softer, and a smaller one pull and spring snappier, with no throw
+projection. Each flick factor `[a, b]` is `a + b/m`, `m` being the pane's area over
+the output's, clamped to `[min_mass, 1]`.
 
 **Packing.** Several PiPs stack top-to-bottom on their rail; an overfull rail
 moves PiPs to the other flank before both columns are squeezed at one uniform
