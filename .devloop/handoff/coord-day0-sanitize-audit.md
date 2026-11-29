@@ -185,12 +185,12 @@ No ratchet is raised and no exemption is added.
 
 **Day-N follow-on:** after Phase 6, add one standing `day0-clean` gate that bundles the identity, org, fleet-name, tailnet and date checks. A fresh-operator smoke test then runs a `just build` with a synthetic `[identity]` (`alice`, an unknown host, no `M:`) and asserts that nothing from the old operator survives.
 
-## Owner decisions this plan needs
+## Owner decisions (answered by the operator)
 
-1. **Canonical org:** `mios-dev` or `MiOS-Developer`/`mios-developer` (Phase 2).
-2. **History purge:** whether to rewrite history to purge the personal data in A11 and E1-E4 from both repos (Phase 0).
-3. **Vendored payloads:** keep `usr/share/mios/vendored/` (about 570 MB) in git with a hash manifest, or move it to Git LFS or OCI artifacts (C11).
-4. **Default login:** whether the vendor default login stays `"user"` (Phase 1).
+1. **Canonical org: `MiOS-Developer`** (`github.com/MiOS-Developer`, `ghcr.io/mios-developer`). Phase 2 rewrites every `mios-dev` and `MiOS-DEV` reference to it and adds a drift check that rejects any other spelling.
+2. **History purge: untrack only.** Phase 0 removes the personal data from the current tree. Git history is not rewritten, so no force-push is needed.
+3. **Vendored payloads: move them out** to Git LFS or OCI artifacts that the build pulls by digest (C11, Phase 4).
+4. **Default login: change it to `mios`.** Phase 1 sets `[identity].username = "mios"` as the vendor default, which most shipped files already assume. It still renders every account, home and unit reference from `[identity].username`, so a Day-0 operator who picks another login works too. A2's static `mios` sysusers account becomes the rendered default instead of a second, conflicting copy. The fresh-operator smoke test still runs with a non-`mios` login.
 
 ## Not verified
 
