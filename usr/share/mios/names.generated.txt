@@ -3045,6 +3045,13 @@ owui.native_mcp.id  MIOS_OWUI_NATIVE_MCP_ID
 owui.native_mcp.name  MIOS_OWUI_NATIVE_MCP_NAME
 owui.native_mcp.description  MIOS_OWUI_NATIVE_MCP_DESCRIPTION
 owui.native_mcp.url  MIOS_OWUI_NATIVE_MCP_URL
+owui.preload_context.image  MIOS_OWUI_PRELOAD_CONTEXT_IMAGE
+owui.preload_context.patch  MIOS_OWUI_PRELOAD_CONTEXT_PATCH
+owui.preload_context.middleware  MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE
+owui.preload_context.middleware_sha256  MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE_SHA256
+owui.preload_context.patched_sha256  MIOS_OWUI_PRELOAD_CONTEXT_PATCHED_SHA256
+owui.preload_context.misc  MIOS_OWUI_PRELOAD_CONTEXT_MISC
+owui.preload_context.misc_sha256  MIOS_OWUI_PRELOAD_CONTEXT_MISC_SHA256
 owui.system_prompt.user_section_path  MIOS_OWUI_SYSTEM_PROMPT_USER_SECTION_PATH
 owui.system_prompt.template  MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE
 recipes.open-folder.description  MIOS_RECIPES_OPEN_FOLDER_DESCRIPTION
@@ -13499,6 +13506,7 @@ ci.fixture_helpers.tests/fixtures/mios-rdp/cap-meter.sh  MIOS_CI_FIXTURE_HELPERS
 ci.fixture_helpers.tests/fixtures/mios-rdp/e2e.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_E2E_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_METER_SH
 ci.fixture_helpers.tests/fixtures/tmux/client-focus.py  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_TMUX_CLIENT_FOCUS_PY
+ci.fixture_helpers.tests/fixtures/owui/preload-context-contract.py  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_OWUI_PRELOAD_CONTEXT_CONTRACT_PY
 ci.tool_skips.tests/test-composefs-seal.sh  MIOS_CI_TOOL_SKIPS_TESTS_TEST_COMPOSEFS_SEAL_SH
 variants.max_design_variants  MIOS_VARIANTS_MAX_DESIGN_VARIANTS
 variants.naming.prefix  MIOS_VARIANTS_NAMING_PREFIX

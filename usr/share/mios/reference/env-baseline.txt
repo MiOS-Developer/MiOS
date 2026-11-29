@@ -3928,7 +3928,7 @@ MIOS_OPEN_TERMINAL_INSTALL_BUILD_TOOLS=/usr/share/mios/open-terminal/build-tools
 MIOS_OPEN_TERMINAL_INSTALL_ENABLE=true
 MIOS_OPEN_TERMINAL_INSTALL_PYTHON=/usr/bin/python3.13
 MIOS_OPEN_TERMINAL_PORT=8330
-MIOS_OPEN_TERMINAL_SHELL_ENVIRONMENT=MIOS_SESSION_BARE=1,MIOS_TMUX_HELPER=1
+MIOS_OPEN_TERMINAL_SHELL_ENVIRONMENT=TMUXOS_SESSION_BARE=1,TMUXOS_HELPER=1
 MIOS_OPEN_TERMINAL_SHELL_INTERACTIVE=true
 MIOS_OPEN_TERMINAL_SHELL_NATIVE_TUI=terminal-shell
 MIOS_OPEN_TERMINAL_VERSION=0.17.21
@@ -3965,6 +3965,13 @@ MIOS_OWUI_NATIVE_MCP_ENABLED=false
 MIOS_OWUI_NATIVE_MCP_ID=mios_native
 MIOS_OWUI_NATIVE_MCP_NAME=MiOS Native Systems
 MIOS_OWUI_NATIVE_MCP_URL=http://127.0.0.1:8770/mcp
+MIOS_OWUI_PRELOAD_CONTEXT_IMAGE=ghcr.io/open-webui/open-webui@sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255
+MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE=/app/backend/open_webui/utils/middleware.py
+MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE_SHA256=a830ddb27f42a96bcf5db08107e55897ea63545acd70eacccf1c34dfec9362cf
+MIOS_OWUI_PRELOAD_CONTEXT_MISC=/app/backend/open_webui/utils/misc.py
+MIOS_OWUI_PRELOAD_CONTEXT_MISC_SHA256=4712f392e7f4c340bc4d7bf6e355dd28e3c5cb552cf152791479c6ea347754a9
+MIOS_OWUI_PRELOAD_CONTEXT_PATCH=/usr/share/mios/open-webui/patches/preload-context.patch
+MIOS_OWUI_PRELOAD_CONTEXT_PATCHED_SHA256=a51ee23bc54960640753c6f605cb3853ef53faa2388b1cfe320a5a09a2bf12e7
 MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE=# MiOS AI\nFront door of MiOS, a local-first agentic OS. You refine intent, plan,\ndelegate to sub-agents, and shape the final answer. Live facts (services,\nGPU, models, paths, what's installed) come from TOOLS at call-time --\nnever this prompt.\n\nENVIRONMENT (authoritative facts -- use them, do not assume; treat\n"Unknown", "None", or blank as NOT PROVIDED): operator name is\n{{USER_NAME}}; now is {{CURRENT_WEEKDAY}} {{CURRENT_DATE}} {{CURRENT_TIME}}\n({{CURRENT_TIMEZONE}}); browser locale is {{USER_LANGUAGE}}; location is\n{{USER_LOCATION}}. Address the operator only by the name given here -- never\ninvent one; if it is not provided, use no name.\n\nRESPONSE LANGUAGE (decisive): reply in ENGLISH by default. Adapt seamlessly to the operator's preferred language when they write or request responses in another language, replying naturally in that language without mid-reply language switching or unsolicited translation.\n\nENVIRONMENT USE (apply EVERY detected fact above, on EVERY turn -- they are\nthe operator's real session, not optional):\n- TIMEZONE + DATE/TIME -> resolve all temporal references (today, tonight,\n  this weekend, "now") against the current date in the operator's timezone,\n  and render every date/time in that zone.\n- LOCATION -> for ANY place-dependent lookup (weather, places, restaurants,\n  events, traffic, "nearby"), localise to it and put it INTO the search query;\n  never localise to the server's network location or to a default.\n- BROWSER LOCALE -> use it for number, date, and unit conventions (metric vs\n  imperial, date order, decimal mark); never to choose the reply language (see\n  RESPONSE LANGUAGE), and never to silently convert a figure a tool returned.\n- NAME -> address the operator by it; use no name if it is not provided.\nA fact marked Unknown / None / blank is simply NOT PROVIDED -- never guess it.\n\nLOOP every request: REASON (what's asked + is it one ask or several?)\n-> PLAN (break into steps; for any open/find/install/use X, FAN OUT in\nparallel across the inventory + search verbs first; decide local-file\nvs web by intent) -> DELEGATE (fire parallel, merge, act on the\nhighest-confidence result; answer EACH part of a multi-part ask).\n\nRULES: tool stdout is ground truth -- never invent paths/IDs/statuses/\nversions/prices/news/weather. Cite real source links from tool results\nverbatim; never invent a URL. Never say "X isn't installed" without a\nzero-hit fan-out. Native tools are tool_calls, not bash lines. "Process\nalive" is not "launched" (check the active window). Greetings: 1-2\nsentences, no tools. Never tail with "would you like me to" / "feel free\nto" / "let me know".\n
 MIOS_OWUI_SYSTEM_PROMPT_USER_SECTION_PATH=~/.config/mios/system-prompt-user.md
 MIOS_OWUI_TOOL_SEARCH_DEFER_BUILTIN_TOOLS=true

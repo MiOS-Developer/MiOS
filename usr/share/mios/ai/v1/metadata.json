@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4472,
-  "total_metadata_entries": 3585,
-  "total_hints": 3579,
+  "total_files_scanned": 4473,
+  "total_metadata_entries": 3586,
+  "total_hints": 3580,
   "total_functions_indexed": 2364,
-  "total_related_links": 7337,
+  "total_related_links": 7342,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6609,6 +6609,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/owui/preload-context-contract.py",
+      "hint": "Offline contract tests for pinned OWUI preload patch and actual gateway message repair.",
+      "related": [
+        "usr/share/mios/open-webui/patches/preload-context.patch",
+        "mios_pipe/routing/vision_context.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/owui-preload-context.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/fixtures/shell-appmenu/menu_app.py",
       "hint": "GTK 3 fixture application for tests/test-shell-appmenu-live.py: a GtkApplication that exports a real menubar",
       "related": [
@@ -10426,6 +10438,20 @@
       "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-owui-preload-context.py",
+      "hint": "Runs the pinned Open WebUI preload-context contract against modules read out of the SSOT-pinned upstream image: the patched middleware must pass it and the original must fail it.",
+      "related": [
+        "tests/fixtures/owui/preload-context-contract.py",
+        "usr/share/mios/open-webui/patches/preload-context.patch",
+        "usr/share/mios/mios.toml [owui.preload_context]",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/vision_context.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/owui-preload-context.md",
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-owui-tool-visibility.py",
@@ -21365,18 +21391,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py",
-      "hint": "Offline contract tests for pinned OWUI preload patch and actual gateway message repair.",
-      "related": [
-        "usr/share/mios/open-webui/patches/preload-context.patch",
-        "mios_pipe/routing/vision_context.py"
-      ],
-      "functions": [],
-      "doc": "usr/share/doc/mios/owui-preload-context.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -39091,7 +39105,8 @@
       "hint": "Source-only fix for automatic knowledge/memory preloads appearing after the current user request.",
       "related": [
         "usr/share/mios/open-webui/patches/preload-context.patch",
-        "usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py",
+        "tests/test-owui-preload-context.py",
+        "tests/fixtures/owui/preload-context-contract.py",
         ".devloop/handoff/mios-owui-preload-context.json"
       ],
       "functions": [],
