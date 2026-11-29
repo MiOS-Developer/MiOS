@@ -4631,8 +4631,6 @@ units.mios-tailscale-sync.service.Unit.Description  MIOS_UNITS_MIOS_TAILSCALE_SY
 units.mios-tailscale-sync.service.Unit.After  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_AFTER
 units.mios-tailscale-sync.service.Unit.Wants  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_WANTS
 units.mios-tailscale-sync.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_CONDITIONPATHEXISTS
-units.mios-tailscale-sync.service.Unit.comment1  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_COMMENT1
-units.mios-tailscale-sync.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-tailscale-sync.service.Service.Type  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_TYPE
 units.mios-tailscale-sync.service.Service.ExecStart  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_EXECSTART
 units.mios-tailscale-sync.service.Service.RuntimeDirectory  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_RUNTIMEDIRECTORY
@@ -4729,8 +4727,6 @@ units.mios-agent-share.service.Unit.Description  MIOS_UNITS_MIOS_AGENT_SHARE_SER
 units.mios-agent-share.service.Unit.Documentation  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_UNIT_DOCUMENTATION
 units.mios-agent-share.service.Unit.After  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_UNIT_AFTER
 units.mios-agent-share.service.Unit.Requires  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_UNIT_REQUIRES
-units.mios-agent-share.service.Unit.comment1  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_UNIT_COMMENT1
-units.mios-agent-share.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-agent-share.service.Service.Type  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_SERVICE_TYPE
 units.mios-agent-share.service.Service.comment1  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_SERVICE_COMMENT1
 units.mios-agent-share.service.Service.DynamicUser  MIOS_UNITS_MIOS_AGENT_SHARE_SERVICE_SERVICE_DYNAMICUSER

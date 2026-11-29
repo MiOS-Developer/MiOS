@@ -6,9 +6,6 @@ After=tailscaled.service
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/usr/bin/tailscale
-# An image without the helper skips the unit (a clean "condition failed") instead of
-# failing 203/EXEC on every timer tick.
-ConditionFileIsExecutable=/usr/libexec/mios/mios-tailscale-sync
 
 [Service]
 Type=oneshot

@@ -5,9 +5,6 @@ Description='MiOS' read-only inter-agent share (loopback static server behind th
 Documentation=file:///usr/libexec/mios/mios-tailscale-sync
 After=local-fs.target systemd-tmpfiles-setup.service mios-agent-share-config.service
 Requires=mios-agent-share-config.service
-# The server IS mios-tailscale-sync: an image without it skips the unit (condition failed)
-# instead of crash-looping 203/EXEC every RestartSec.
-ConditionFileIsExecutable=/usr/libexec/mios/mios-tailscale-sync
 
 [Service]
 Type=simple
