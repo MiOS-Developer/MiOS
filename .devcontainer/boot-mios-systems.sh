@@ -195,6 +195,7 @@ start_mios_mcp_gateway() {
 }
 
 connect_remote_agy_blade() {
+    local root="${1:-/workspaces/MiOS}"
     local mcp_py="/usr/lib/mios/mcp/.venv/bin/python3"
     local state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/mios"
     mkdir -p "$state_dir"
@@ -209,8 +210,20 @@ print(peers[0]["ip"] if peers else "")
 ' 2>/dev/null || true)"
     fi
     if [[ -n "$blade_host" ]]; then
-        local blade_mcp="${MIOS_BLADE_MCP_URL:-http://${blade_host}:8770/mcp}"
-        local blade_ai="http://${blade_host}:8700/v1"
+        # The Blade serves the same [ports] the checkout declares; an env export
+        # wins, then the resolver. No literal fallback: an unresolved port is a
+        # session file that names nothing, so it is not written.
+        local toml_get="${root}/usr/libexec/mios/mios-toml-get"
+        [[ -f "$toml_get" ]] || toml_get=/usr/libexec/mios/mios-toml-get
+        local mcp_port="${MIOS_PORTS_MCP:-}" pipe_port="${MIOS_PORTS_AGENT_PIPE:-}"
+        [[ -n "$mcp_port" ]] || mcp_port="$(python3 "$toml_get" ports mcp 2>/dev/null || true)"
+        [[ -n "$pipe_port" ]] || pipe_port="$(python3 "$toml_get" ports agent_pipe 2>/dev/null || true)"
+        if [[ -z "$mcp_port" || -z "$pipe_port" ]]; then
+            echo "[devcontainer:blade] WARN: [ports].mcp/agent_pipe did not resolve from ${root}; blade session not written" >&2
+            return 0
+        fi
+        local blade_mcp="${MIOS_BLADE_MCP_URL:-http://${blade_host}:${mcp_port}/mcp}"
+        local blade_ai="http://${blade_host}:${pipe_port}/v1"
         {
             printf 'export MIOS_BLADE_HOST=%q\n' "$blade_host"
             printf 'export MIOS_BLADE_MCP_URL=%q\n' "$blade_mcp"
@@ -251,7 +264,7 @@ mios_start() {
     start_tailscale_mesh
     bash "${ROOT}/.devcontainer/mios-agent-pipe-dev" start
     start_mios_mcp_gateway "$ROOT"
-    connect_remote_agy_blade
+    connect_remote_agy_blade "$ROOT"
     /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --project-agent-clients
 
     # Re-seed the live editor Machine/settings.json from .dotfiles on every start:
