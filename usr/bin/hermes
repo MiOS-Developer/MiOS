@@ -11,4 +11,30 @@ if [[ ! -x "$HERMES_BIN" ]]; then
     exit 127
 fi
 
+# Hermes's own web tools read SEARXNG_URL / FIRECRAWL_API_URL. hermes-worker.service
+# sets them; an interactive `hermes` (the MiOS-Hermes TUI) did not, so its
+# web_search failed with "Web tools are not configured". Fill only unset values,
+# from the layered SSOT ([urls], [network].loopback, [ports]); install.env is not
+# readable by the operator.
+_mios_lib="$(cd "$(dirname "$(readlink -f "$0")")/../lib/mios" 2>/dev/null && pwd || true)"
+if [[ -n "$_mios_lib" && -r "$_mios_lib/mios_toml.py" ]] \
+   && [[ -z "${SEARXNG_URL:-}" || -z "${FIRECRAWL_API_URL:-}" || -z "${MIOS_CRAWL_SERVICE_URL:-}" ]]; then
+    while IFS='=' read -r _k _v; do
+        if [[ -n "$_k" && -n "$_v" && -z "${!_k:-}" ]]; then
+            export "${_k}=${_v}"
+        fi
+    done < <(MIOS_LIB="$_mios_lib" python3 -c '
+import os, sys
+sys.path.insert(0, os.environ["MIOS_LIB"])
+import mios_toml
+x = mios_toml.resolved_export
+lo = x("MIOS_NETWORK_LOOPBACK")
+for k, v in (("SEARXNG_URL", x("MIOS_URLS_SEARXNG")),
+             ("FIRECRAWL_API_URL", "http://%s:%s" % (lo, x("MIOS_PORTS_FIRECRAWL")) if lo else ""),
+             ("MIOS_CRAWL_SERVICE_URL", "http://%s:%s" % (lo, x("MIOS_PORTS_CRAWL4AI")) if lo else "")):
+    if v.startswith("http") and not v.endswith(":"):
+        print("%s=%s" % (k, v))
+' 2>/dev/null || true)
+fi
+
 exec "$HERMES_BIN" "$@"
