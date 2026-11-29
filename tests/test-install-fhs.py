@@ -1082,6 +1082,13 @@ install_uupd_subsystem
             help_result = subprocess.run(["bash", str(binary), "--help"],
                                          capture_output=True, text=True, timeout=60)
             assert help_result.returncode == 0 and "mios-offline-upgrade" in help_result.stdout, help_result
+            # Where the phase writes the uupd configuration, it comes from this tree's
+            # [updates.uupd] (not the installed vendor file) and lands in the stage.
+            if os.path.isdir("/usr/lib/uupd") or os.access("/usr/lib", os.W_OK):
+                config_path = root / "usr/lib/uupd/config.json"
+                config = json.loads(config_path.read_text())
+                assert {"checks", "modules"} <= config.keys(), config
+                assert config_path.stat().st_mode & 0o777 == 0o644
         unit = pathlib.Path(_ROOT, "usr/lib/systemd/system/mios-offline-upgrade.service").read_text()
         assert "ExecStart=/usr/bin/mios-offline-upgrade --reboot-mode auto" in unit
     print("PASS offline updater producer: exact canonical bytes/mode/link/help; six failed/corrupt publication controls reject success")

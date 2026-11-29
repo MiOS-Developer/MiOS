@@ -601,13 +601,21 @@ install_uupd_subsystem() {
         # hardware_checks/updates schema was silently ignored by upstream.
         # The SSOT path is named as one dotted key so the inert-table gate sees
         # [updates] consumed here (check_no_inert_ssot_tables).
-        uupd_config="$(/usr/bin/mios-resolver --root "$uupd_root" --emit=json |
+        # --root names the tree this phase ships from. The sourced environment
+        # exports MIOS_TOML as the installed vendor path ([paths].mios_toml), and
+        # the resolver ranks MIOS_TOML above --root, so it would read that file.
+        uupd_config="$(env -u MIOS_TOML /usr/bin/mios-resolver --root "$uupd_root" --emit=json |
             jq -e --arg ssot_key "updates.uupd" \
                 'getpath(["merged"] + ($ssot_key | split("."))) | select(type == "object")')" || {
             mios_err "Cannot resolve uupd configuration from SSOT"
             return 1
         }
-        printf '%s\n' "$uupd_config" > /usr/lib/uupd/config.json
+        # Through install, as the directory above: an explicit mode, and a write
+        # that fails stops the phase.
+        printf '%s\n' "$uupd_config" | install -m 0644 /dev/stdin /usr/lib/uupd/config.json || {
+            mios_err "Cannot write the uupd configuration"
+            return 1
+        }
     fi
 
     # Install mios-offline-upgrade binary and libexec link
