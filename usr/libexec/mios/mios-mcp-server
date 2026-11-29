@@ -2100,6 +2100,11 @@ def _agent_cli_config():
             val = row.get(key)
             if val:
                 _assert_safe_command_template(val)
+        env = row.get("env", {})
+        if not isinstance(env, dict) or any(
+                not isinstance(k, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", k)
+                or not isinstance(v, str) for k, v in env.items()):
+            raise ValueError(f"[agent_cli].tools {row['name']}: env must map UPPER_CASE names to strings")
     return config
 
 
@@ -2945,6 +2950,12 @@ def main() -> int:
             raise ValueError("SSOT AI endpoint is required")
         os.environ.setdefault("MIOS_AI_ENDPOINT", endpoint)
         os.environ.setdefault("MIOS_AI_GATEWAY_MODEL", exports["MIOS_AI_AGENT_MODEL"])
+        # Per-tool SSOT environment, e.g. turning off a vendor self-updater that can
+        # only fail against the read-only [agent_cli].linux_prefix payload: the image
+        # rebuild (or `sudo mios agents --install`) is the update path. The caller's
+        # own environment still wins.
+        for key, value in row.get("env", {}).items():
+            os.environ.setdefault(key, value)
         inspection = len(sys.argv[3:]) == 1 and sys.argv[3] in {"--version", "-v", "--help", "-h"}
         backend = row.get("runtime_backend", "cloud" if row.get("kind") == "cloud" else "local")
         if not isinstance(backend, str) or backend not in {"local", "cloud"}:

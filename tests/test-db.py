@@ -940,6 +940,30 @@ class TestPgVectorOptimize(unittest.TestCase):
         for r in report["reindex_details"]:
             self.assertEqual(r["status"], "dry_run")
 
+    def test_defaults_match_pgvector_quadlet(self):
+        """The Quadlet creates role/db [pgvector].user/.db and listens on [ports].pgvector: no postgres default."""
+        with patch.dict(os.environ, {}, clear=True):
+            opt = pgvector_optimize.PgVectorOptimizer(mock=True)
+        cfg = pgvector_optimize._SSOT.get("pgvector") or {}
+        self.assertEqual((opt.user, opt.db), (cfg.get("user"), cfg.get("db")))
+        self.assertNotEqual(opt.user, "postgres")
+        self.assertEqual(opt.port, int(pgvector_optimize._PORTS["pgvector"]))
+
+    def test_no_host_psql_client_is_needed(self):
+        """MiOS ships no host psql: every query and statement goes through the shared mios-pg-query transport."""
+        from types import SimpleNamespace
+        opt = pgvector_optimize.PgVectorOptimizer(db="d", host="127.0.0.1", port=1234, user="u")
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(pgvector_optimize.subprocess, "run", return_value=done) as run:
+            opt._run_psql_query("SELECT 1")
+            opt._execute_sql("SELECT 1")
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            argv = call.args[0]
+            self.assertEqual(argv[0], sys.executable)
+            self.assertTrue(argv[-1].endswith("/mios-pg-query"))
+            self.assertFalse(any(os.path.basename(a) in ("psql", "podman") for a in argv))
+
 
 
 class TestPgVectorOptimizerTransport(unittest.TestCase):
