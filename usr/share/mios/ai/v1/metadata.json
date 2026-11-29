@@ -4,7 +4,7 @@
   "total_metadata_entries": 3579,
   "total_hints": 3573,
   "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_related_links": 7327,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7594,10 +7594,11 @@
     },
     {
       "path": "tests/test-chrony-ptp-dropin.sh",
-      "hint": "bash Runs mios-chrony-ptp-dropin against fixture PTP clocks: a Hyper-V or KVM clock gets the PHC refclock drop-in; a bare-metal NIC PHC, an unnamed clock or no /dev/ptp0 gets none, and a drop-in an earlier boot wrote on bare metal is removed.",
+      "hint": "bash Runs mios-chrony-ptp-dropin against fixture PTP clocks: a Hyper-V or KVM clock on any ptpN with a device node gets exactly its PHC refclock drop-in; a bare-metal NIC PHC, an unnamed clock, a clock without a node or no PTP class gets none; reruns are no-ops, a drop-in it owns is retired once the hypervisor clock is gone, a foreign one is left alone, and the baked chrony.conf loads the drop-in through /etc/chrony.d without baking a refclock.",
       "related": [
         "usr/libexec/mios/mios-chrony-ptp-dropin",
-        "usr/lib/systemd/system/mios-chrony-ptp.service"
+        "usr/lib/systemd/system/mios-chrony-ptp.service",
+        "etc/chrony.conf"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -28309,12 +28310,12 @@
     },
     {
       "path": "usr/libexec/mios/mios-chrony-ptp-dropin",
-      "hint": "Generates /etc/chrony.d/10-ptp.conf when /dev/ptp0 is a hypervisor clock (Hyper-V/WSL2 \"hyperv\", KVM \"KVM virtual PTP\"); on bare metal /dev/ptp0 is a free-running NIC PHC, so it writes nothing and removes a drop-in an earlier boot left.",
+      "hint": "Writes /etc/chrony.d/10-ptp.conf with a PHC refclock only when a /sys/class/ptp/ptpN clock is a hypervisor's (Hyper-V/WSL2 \"hyperv\", KVM \"KVM virtual PTP\") and /dev/ptpN exists, naming that device; on bare metal (a free-running NIC PHC) it writes nothing and retires a drop-in it owns, leaving a foreign one alone.",
       "related": [
         "/etc/chrony.d/10-ptp.conf",
         "mios-chrony-ptp.service",
-        "/dev/ptp0",
-        "/sys/class/ptp/ptp0/clock_name",
+        "etc/chrony.conf",
+        "/sys/class/ptp",
         "tests/test-chrony-ptp-dropin.sh"
       ],
       "functions": [],

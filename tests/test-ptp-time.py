@@ -91,6 +91,36 @@ Hardware Receive Filter Modes:
         # 3. NTS support
         self.assertIn("nts", conf)
 
+    def test_chrony_conf_without_a_reported_phc_has_no_refclock(self) -> None:
+        # No interface reports a PHC (ethtool -T): the generator must not invent
+        # /dev/ptp0, which on bare metal can be an undisciplined NIC clock.
+        no_phc = ptp_time_sync.NetworkInterfacePTP(
+            interface="eno2", hw_tx_timestamping=False, hw_rx_timestamping=False,
+            hw_raw_timestamping=False, sw_tx_timestamping=True, sw_rx_timestamping=True,
+            phc_index=None,
+        )
+        self.assertNotIn("refclock", ptp_time_sync.PTPConfigGenerator.generate_chrony_conf())
+        stdout_buf = io.StringIO()
+        with patch.object(ptp_time_sync.PTPCapabilityProbe, "list_candidate_interfaces", return_value=[no_phc]), \
+                patch("sys.stdout", stdout_buf):
+            self.assertEqual(ptp_time_sync.main(["--generate-chrony-conf", "--json"]), 0)
+        data = json.loads(stdout_buf.getvalue())
+        self.assertIsNone(data["phc_device"])
+        self.assertNotIn("refclock PHC", data["chrony_conf"])
+        # A reported PHC still becomes that device's refclock.
+        with_phc = ptp_time_sync.NetworkInterfacePTP(
+            interface="enp1s0f0", hw_tx_timestamping=True, hw_rx_timestamping=True,
+            hw_raw_timestamping=True, sw_tx_timestamping=True, sw_rx_timestamping=True,
+            phc_index=2,
+        )
+        stdout_buf = io.StringIO()
+        with patch.object(ptp_time_sync.PTPCapabilityProbe, "list_candidate_interfaces", return_value=[with_phc]), \
+                patch("sys.stdout", stdout_buf):
+            self.assertEqual(ptp_time_sync.main(["--generate-chrony-conf", "--json"]), 0)
+        data = json.loads(stdout_buf.getvalue())
+        self.assertEqual(data["phc_device"], "/dev/ptp2")
+        self.assertIn("refclock PHC /dev/ptp2 ", data["chrony_conf"])
+
     def test_clock_jitter_and_monotonicity_multithread(self) -> None:
         monitor = ptp_time_sync.PTPStatusMonitor(mock=True)
 
