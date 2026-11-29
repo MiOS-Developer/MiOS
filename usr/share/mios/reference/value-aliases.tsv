@@ -257,3 +257,40 @@ MIOS_BOOT_GRUB_TIMEOUT_S	MIOS_PORTAL_STATUS_CACHE_S	keep-distinct	# the GRUB men
 MIOS_DESKTOP_PORTAL_BUILDER_NICE	MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_SERVICE_NICE	keep-distinct	# two units' CPU priorities: the portal builder and the status publisher are scheduled independently, so either may be re-niced without the other
 MIOS_MCP_FEDERATION_RESTART_BACKOFF_S	MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_SERVICE_RESTARTSEC	keep-distinct	# the federation's in-process first retry delay and systemd's restart delay for the status publisher unit are separate policies; either changes without the other becoming wrong
 MIOS_TERMINAL_MONITOR_DESKTOP_PANEL_COMPACT_ROWS	MIOS_PORTAL_STATUS_AGENT_ROWS	keep-distinct	# a terminal panel's compact row count and the Portal status view's agent row cap are display choices on different surfaces
+# mios-remote-areas-merged: separate facts of [remote.*] and [guacamole] that share a value with another
+# declaration. The real duplicates (Guacamole per-session defaults, the RDP client list, grd_service vs
+# the transport unit, the Windows port key) are collapsed in the consumers, not listed here.
+MIOS_TEMPLATES_ROADMAP_DEST_DIR	MIOS_GUACAMOLE_SESSIONS_WINDOWS_ADMIN_DOMAIN	keep-distinct	# '.' as the roadmap's destination directory vs the local-machine account domain of the Windows admin RDP login
+MIOS_REMOTE_SESSIONS_GNOME_LABEL	MIOS_REMOTE_SESSIONS_GNOME_DESKTOP_NAMES	keep-distinct	# the selector's display label vs the XDG desktop name a GNOME session reports
+MIOS_REMOTE_SESSIONS_GNOME_LABEL	MIOS_GUACAMOLE_SESSIONS_GNOME_LABEL	keep-distinct	# Guacamole's connection label, set per catalogue apart from the selector's
+MIOS_GUACAMOLE_SERVE_ROUTE	MIOS_TAILSCALE_SERVICES_GUACAMOLE_ROUTES	keep-distinct	# two consumers naming the one [tailscale.serve.routes.guacamole] key: Guacamole and the svc:guacamole Service
+MIOS_WINDOWS_XBOX_USERS_ADMIN_NAME_REF	MIOS_GUACAMOLE_SESSIONS_WINDOWS_ADMIN_USERNAME_SOURCE	keep-distinct	# two consumers referencing the one [identity].admin_username key
+MIOS_REMOTE_SESSIONS_ORDER	MIOS_GUACAMOLE_OFFER_BLADE	keep-distinct	# what Guacamole offers on a Blade, which may differ from the selector's session order
+MIOS_REMOTE_SESSIONS_ORDER	MIOS_GUACAMOLE_OFFER_GUEST	keep-distinct	# what Guacamole offers on a guest, which may differ from the selector's session order
+MIOS_GUACAMOLE_RUNTIME_DIR	MIOS_GUACAMOLE_FILE_GROUP	keep-distinct	# a /run directory name vs the unix group that may read the GUACAMOLE_HOME template
+MIOS_REMOTE_TRANSPORTS_SSH_PORT	MIOS_REMOTE_TRANSPORTS_SSH_PROTOCOL	keep-distinct	# a [ports] key name vs the protocol name, which happen to read the same
+MIOS_REMOTE_TRANSPORTS_SSH_PORT	MIOS_GUACAMOLE_SESSIONS_TMUX_OS_PORT_KEY	keep-distinct	# Guacamole's own reference to the [ports].ssh key
+MIOS_REMOTE_TRANSPORTS_SSH_PROTOCOL	MIOS_GUACAMOLE_SESSIONS_TMUX_OS_PROTOCOL	keep-distinct	# Guacamole's connection protocol vs the transport map's, per consumer
+MIOS_FLATPAK_DEFAULT_SCOPE	MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_SCOPE	keep-distinct	# the systemd scope of one transport's serving unit vs the default Flatpak install scope
+MIOS_FLATPAK_DEFAULT_SCOPE	MIOS_REMOTE_TRANSPORTS_RDP_LIVE_SCOPE	keep-distinct	# the systemd scope of one transport's serving unit vs the default Flatpak install scope
+MIOS_FLATPAK_DEFAULT_SCOPE	MIOS_REMOTE_TRANSPORTS_SSH_SCOPE	keep-distinct	# the systemd scope of one transport's serving unit vs the default Flatpak install scope
+MIOS_FLATPAK_DEFAULT_SCOPE	MIOS_REMOTE_TRANSPORTS_TTYD_SCOPE	keep-distinct	# the systemd scope of one transport's serving unit vs the default Flatpak install scope
+MIOS_REMOTE_RDP_MODE	MIOS_REMOTE_VNC_MODE	keep-distinct	# each server's own output mode ([remote.rdp] vs [remote.vnc]), set independently
+MIOS_REMOTE_TRANSPORTS_VNC_PORT	MIOS_REMOTE_TRANSPORTS_VNC_PROTOCOL	keep-distinct	# a [ports] key name vs the protocol name, which happen to read the same
+MIOS_REMOTE_TRANSPORTS_VNC_PORT	MIOS_GUACAMOLE_SESSIONS_MIOS_PORT_KEY	keep-distinct	# Guacamole's own reference to the [ports].vnc key
+MIOS_REMOTE_TRANSPORTS_VNC_PROTOCOL	MIOS_GUACAMOLE_SESSIONS_MIOS_PROTOCOL	keep-distinct	# Guacamole's connection protocol vs the transport map's, per consumer
+MIOS_REMOTE_TRANSPORTS_VNC_PORT	MIOS_REMOTE_VNC_VIRTUAL_WORKSPACE	keep-distinct	# a [ports] key name vs the Hyprland workspace name of the VNC output
+MIOS_REMOTE_RDP_CERT_DAYS	MIOS_REMOTE_VNC_CERT_DAYS	keep-distinct	# each server's own TLS certificate lifetime, set independently
+MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_XDG_CURRENT_DESKTOP	MIOS_REMOTE_SESSIONS_MIOS_DESKTOP_NAMES	keep-distinct	# the desktop names the selector matches sessions by vs the value the compositor exports
+MIOS_DESKTOP_GREETER_DEFAULT_SESSION	MIOS_REMOTE_SESSIONS_MIOS_COMPOSITOR	keep-distinct	# the MiOS session's compositor name vs the greeter's default session id
+MIOS_TAILSCALE_SERVE_ROUTES_RDP_UPSTREAM	MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PORT	keep-distinct	# two consumers referencing the one [ports].rdp key
+MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PORT	MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PROTOCOL	keep-distinct	# a [ports] key name vs the protocol name, which happen to read the same
+MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PROTOCOL	MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_PROTOCOL	keep-distinct	# each transport's own protocol
+MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PROTOCOL	MIOS_GUACAMOLE_SESSIONS_GNOME_PROTOCOL	keep-distinct	# each Guacamole connection's own protocol
+MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PROTOCOL	MIOS_GUACAMOLE_SESSIONS_WINDOWS_PROTOCOL	keep-distinct	# each Guacamole connection's own protocol
+MIOS_REMOTE_TRANSPORTS_RDP_LIVE_PROTOCOL	MIOS_GUACAMOLE_SESSIONS_WINDOWS_ADMIN_PROTOCOL	keep-distinct	# each Guacamole connection's own protocol
+MIOS_REMOTE_GNOME_PORT_KEY	MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_PORT	keep-distinct	# two consumers referencing the one [ports].rdp_gnome key
+MIOS_REMOTE_GNOME_PORT_KEY	MIOS_GUACAMOLE_SESSIONS_GNOME_PORT_KEY	keep-distinct	# two consumers referencing the one [ports].rdp_gnome key
+MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_UPSTREAM	MIOS_REMOTE_TRANSPORTS_TTYD_PORT	keep-distinct	# two consumers referencing the one [ports].ttyd_bash key
+MIOS_REMOTE_RDP_KEYBOARD_LAYOUT	MIOS_REMOTE_VNC_KEYBOARD_LAYOUT	keep-distinct	# each server's own keymap, set independently like [remote.rdp]'s
+MIOS_IDENTITY_USERNAME	MIOS_REMOTE_TRANSPORTS_VNC_SCOPE	keep-distinct	# the operator's account name vs the systemd scope ('user') of the VNC serving unit
