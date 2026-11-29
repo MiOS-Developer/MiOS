@@ -21243,6 +21243,29 @@ Nice = 10
 [user_units."mios-status-agents.service".Install]
 WantedBy = "default.target"
 
+[user_units."mios-portal-sessions.service".Unit]
+comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: /usr/libexec/mios/mios-portal-sessions, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
+Description = "MiOS session inventory for the Portal home"
+ConditionGroup = "mios-ai"
+ConditionPathExists = "/usr/libexec/mios/mios-portal-sessions"
+[user_units."mios-portal-sessions.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-portal-sessions"
+Nice = 10
+TimeoutStartSec = 30
+
+[user_units."mios-portal-sessions.timer".Unit]
+comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: /usr/libexec/mios/mios-portal-sessions, mios.toml [portal.home]"
+Description = "MiOS session inventory refresh for the Portal home"
+ConditionGroup = "mios-ai"
+[user_units."mios-portal-sessions.timer".Timer]
+OnActiveSec = "5s"
+OnUnitActiveSec = "30s"
+AccuracySec = "5s"
+Unit = "mios-portal-sessions.service"
+[user_units."mios-portal-sessions.timer".Install]
+WantedBy = "timers.target"
+
 [user_units."mios-shell.service".Unit]
 Description = "MiOS Quickshell desktop surfaces"
 PartOf = "mios-desktop.target"

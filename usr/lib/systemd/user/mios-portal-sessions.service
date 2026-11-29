@@ -1,0 +1,12 @@
+# AI-hint: Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.
+# AI-related: /usr/libexec/mios/mios-portal-sessions, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]
+[Unit]
+Description=MiOS session inventory for the Portal home
+ConditionGroup=mios-ai
+ConditionPathExists=/usr/libexec/mios/mios-portal-sessions
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-portal-sessions
+Nice=10
+TimeoutStartSec=30
