@@ -1196,7 +1196,7 @@ guest = ["mios", "gnome", "tmux-os"]
 [guacamole.sessions.mios]
 label = "MiOS (Hyprland)"
 protocol = "vnc"
-port_key = "wayvnc"
+port_key = "vnc"
 username_source = "identity.username"
 password_key = "MIOS_GUACAMOLE_VNC_PASSWORD"
 
@@ -1368,7 +1368,7 @@ warning = "disconnects the console session"
         ]);
         let (xml, cat, notes) = rendered(&st, &s, &secrets_all());
         // Self over loopback, the Blade peer, the Windows host's MiOS-DEV guest; mios is
-        // skipped (no [ports].wayvnc here) and so are the Windows sessions (no rdp_windows).
+        // skipped (no [ports].vnc here) and so are the Windows sessions (no rdp_windows).
         assert_eq!(
             ids(&cat),
             [
@@ -1381,9 +1381,7 @@ warning = "disconnects the console session"
             ]
         );
         assert!(
-            notes
-                .iter()
-                .any(|n| n.contains("[ports].wayvnc is not set")),
+            notes.iter().any(|n| n.contains("[ports].vnc is not set")),
             "{notes:?}"
         );
         assert!(
@@ -1440,7 +1438,7 @@ warning = "disconnects the console session"
     fn a_session_whose_port_key_resolves_renders_on_every_kind_that_offers_it() {
         let ssot = SSOT.replace(
             "guacamole_web = 8220",
-            "guacamole_web = 8220\nwayvnc = 8350\nrdp_windows = 3389",
+            "guacamole_web = 8220\nvnc = 8340\nrdp_windows = 3389",
         );
         let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
         let s = status(&[("X570", "windows", "100.64.0.103")]);
@@ -1732,7 +1730,7 @@ warning = "disconnects the console session"
             &mut notes,
         );
         let planned = plan(&st, &hosts, &mut notes);
-        for want in ["gnome@ps5", "tmux-os@ps5"] {
+        for want in ["mios@ps5", "gnome@ps5", "tmux-os@ps5"] {
             assert!(
                 planned.iter().any(|p| p.id == want),
                 "{want} not planned: {notes:?}"
@@ -1743,6 +1741,35 @@ warning = "disconnects the console session"
                 st.offer.values().any(|o| o.contains(&s.key)),
                 "{} is offered nowhere",
                 s.key
+            );
+        }
+    }
+
+    /// Each shipped Linux session dials the port and protocol of the server that serves it
+    /// ([remote.transports.*]): MiOS the wayvnc listener, GNOME the GRD remote login, tmux-os sshd.
+    #[test]
+    fn the_shipped_sessions_dial_their_remote_transports() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        for (session, transport) in [
+            ("mios", "vnc"),
+            ("gnome", "grd-remote-login"),
+            ("tmux-os", "ssh"),
+        ] {
+            let s = &st.sessions[session];
+            let t = |key: &str| {
+                get(&data, &format!("remote.transports.{transport}.{key}")).and_then(Value::as_str)
+            };
+            assert_eq!(
+                Some(s.port_key.as_str()),
+                t("port"),
+                "[guacamole.sessions.{session}].port_key vs [remote.transports.{transport}].port"
+            );
+            assert_eq!(
+                Some(s.protocol.as_str()),
+                t("protocol"),
+                "[guacamole.sessions.{session}].protocol vs [remote.transports.{transport}].protocol"
             );
         }
     }

@@ -8104,7 +8104,7 @@ guest   = ["mios", "gnome", "tmux-os"]
 [guacamole.sessions.mios]
 label           = "MiOS (Hyprland)"
 protocol        = "vnc"
-port_key        = "wayvnc"               # WayVNC on the live MiOS session: the [ports] key the WayVNC work adds
+port_key        = "vnc"                  # wayvnc on the live MiOS session: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
 username_source = "identity.username"
 password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
 
