@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_files_scanned": 4468,
+  "total_metadata_entries": 3580,
+  "total_hints": 3574,
+  "total_functions_indexed": 2374,
+  "total_related_links": 7328,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13796,6 +13796,29 @@
         "tools/native/mios-gen/src/main.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/guacamole.rs",
+      "hint": "`mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/containers/systemd/mios-guacamole.container"
+      ],
+      "functions": [
+        "label",
+        "connection_id",
+        "client_identifier",
+        "client_path",
+        "settings",
+        "hosts",
+        "plan",
+        "render",
+        "run_render",
+        "run_url"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
