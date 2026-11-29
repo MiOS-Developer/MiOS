@@ -375,12 +375,17 @@ impl ControllerMonitor {
     }
 
     /// Probe cadence. Every probe spawns native queries, so an idle pet (its
-    /// pane unfocused or no pad assigned) re-checks only once per staleness
-    /// window; an active pad keeps the fast refresh. Both come from SSOT.
+    /// pane unfocused or no pad assigned) re-checks once per staleness window
+    /// less one poll interval, never faster than the poll interval. The next
+    /// idle probe so starts a full poll interval before the cached evidence
+    /// expires: the idle status never flips to "evidence stale" between two
+    /// probes, and a pad that gains focus gets prompts within that cadence
+    /// rather than a whole window late. An active pad keeps the poll interval.
+    /// Both values come from the [mons] SSOT keys.
     fn cadence(&self) -> Duration {
         let idle = self.cached.as_ref().is_none_or(|s| s.prompts.is_none());
         if idle {
-            self.stale.max(self.interval)
+            self.interval.max(self.stale.saturating_sub(self.interval))
         } else {
             self.interval
         }
@@ -1935,7 +1940,7 @@ mod controller_tests {
     }
 
     #[test]
-    fn idle_pets_probe_at_the_staleness_cadence_and_active_pads_stay_fast() {
+    fn idle_pets_probe_before_their_evidence_goes_stale_and_active_pads_stay_fast() {
         let (request, requests) = mpsc::sync_channel(1);
         let (results, result) = mpsc::sync_channel(1);
         let mut monitor = ControllerMonitor {
@@ -1949,16 +1954,16 @@ mod controller_tests {
             cached: None,
             enabled: true,
         };
-        // Unknown and failed evidence: one probe per staleness window.
-        assert_eq!(monitor.cadence(), Duration::from_secs(2));
+        // Unknown and failed evidence: max(poll, stale - poll), here 2000 - 750.
+        assert_eq!(monitor.cadence(), Duration::from_millis(1250));
         let before = Instant::now();
         monitor.poll();
         assert!(matches!(requests.try_recv(), Ok(MonitorRequest::Poll)));
-        assert!(monitor.next_poll >= before + Duration::from_millis(1900));
+        assert!(monitor.next_poll >= before + Duration::from_millis(1250));
         monitor.poll();
         assert!(
             requests.try_recv().is_err(),
-            "no second probe inside the window"
+            "no second probe inside the idle cadence"
         );
         results
             .send(Sample {
@@ -1970,7 +1975,17 @@ mod controller_tests {
             })
             .unwrap();
         monitor.poll();
-        assert_eq!(monitor.cadence(), Duration::from_secs(2));
+        assert_eq!(monitor.cadence(), Duration::from_millis(1250));
+        // When the next idle probe is due, the cached evidence still has a
+        // full poll interval of freshness left, so the status keeps the real
+        // reason instead of briefly reading "evidence stale".
+        monitor.cached.as_mut().unwrap().started = Instant::now() - monitor.cadence();
+        assert!(
+            monitor.status().contains("not verifiably focused"),
+            "{}",
+            monitor.status()
+        );
+        assert!(monitor.cadence() + monitor.interval <= monitor.stale);
         // An active, focused pad keeps the configured fast refresh.
         results
             .send(Sample {
@@ -1983,10 +1998,26 @@ mod controller_tests {
             .unwrap();
         assert!(monitor.poll().is_some());
         assert_eq!(monitor.cadence(), Duration::from_millis(750));
-        // A staleness window shorter than the poll interval never speeds idle probes up.
-        monitor.stale = Duration::from_millis(100);
+        // The poll interval is the floor: a window of one or two intervals
+        // (or a shorter one the config would reject) never speeds idle probes up.
         monitor.cached = None;
-        assert_eq!(monitor.cadence(), Duration::from_millis(750));
+        for stale_ms in [100, 750, 1500] {
+            monitor.stale = Duration::from_millis(stale_ms);
+            assert_eq!(monitor.cadence(), Duration::from_millis(750), "{stale_ms}");
+        }
+        monitor.stale = Duration::from_secs(10);
+        assert_eq!(monitor.cadence(), Duration::from_millis(9250));
+        // The vendor [mons] values keep idle probes inside the staleness window.
+        let config = crate::config::Config::sample().unwrap();
+        monitor.interval = Duration::from_millis(config.controller_poll_ms);
+        monitor.stale = Duration::from_millis(config.controller_stale_ms);
+        assert_eq!(
+            monitor.cadence(),
+            monitor
+                .interval
+                .max(monitor.stale.saturating_sub(monitor.interval))
+        );
+        assert!(monitor.cadence() < monitor.stale);
     }
 
     #[test]
