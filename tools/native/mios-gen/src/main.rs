@@ -51,7 +51,6 @@ mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
 mod tmux_os;
-mod tmux_windows_build;
 mod wl_device_proxy;
 
 use ai::{ai_manifest, pipe_boundaries};
@@ -2198,14 +2197,14 @@ fn main() -> ExitCode {
                     source_sha256.as_deref(),
                 ),
                 "windows" => match (libevent_archive.as_deref(), cmake_toolchain.as_deref()) {
-                    (Some(libevent_archive), Some(cmake_toolchain)) => tmux_windows_build::run(
+                    (Some(libevent_archive), Some(cmake_toolchain)) => tmux_desktop_build::windows::run(
                         &root,
                         &source_archive,
                         &build_dir,
                         &install_root,
                         source_version.as_deref(),
                         source_sha256.as_deref(),
-                        &tmux_windows_build::Inputs {
+                        &tmux_desktop_build::windows::Inputs {
                             libevent_archive,
                             libevent_version: libevent_version.as_deref(),
                             libevent_sha256: libevent_sha256.as_deref(),

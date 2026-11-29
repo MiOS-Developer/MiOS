@@ -2183,9 +2183,8 @@ exempt = [
   { generator = "tools/native/mios-gen/src/hyprland_build.rs", reason = "builds the patched compositor RPM from the installed SRPM and [desktop.hyprland.compositor].patches; its only output is the RPM in --out (never a tracked file), and every patch is checked against the pristine source before the build" },
   { generator = "tools/native/mios-gen/src/rpm_artifacts.rs", reason = "signs, retains and seals the custom RPMs a bake or fleet transaction built; it writes only those RPMs and their manifest under the --out/retention directories it is given (never a tracked file)" },
   { generator = "tools/native/mios-gen/src/source_stage.rs", reason = "stages the root-overlay source and the exact-release Git seed into the image root during the Containerfile build; its outputs exist only in the built image, never in the tracked tree" },
-  { generator = "tools/native/mios-gen/src/tmux_windows_build.rs", reason = "cross-builds tmux.exe and stages it with its digest receipt under the install root it is given; a build artifact, never a tracked file" },
 ]
-max_exempt = 4
+max_exempt = 3
 
 
 [security.sigstore]
@@ -4020,7 +4019,7 @@ admit = ["podman-MiOS-DEV", "image-bake", "drift-gate"]
 configure_args = ["--prefix=/usr", "--libexecdir=/usr/libexec/mios", "--enable-sixel", "--disable-systemd", "--disable-utempter", "--disable-utf8proc", "--disable-jemalloc"]
 make_jobs = 2
 
-# The native Windows MiOS-Tmux (tmux.exe), cross-built in MiOS-DEV by automation/lib/tmux-windows.sh:
+# The native Windows MiOS-Tmux (tmux.exe), cross-built in MiOS-DEV by automation/lib/tmux-desktop.sh --target windows:
 # the same floating release and patch above, then this Windows layer (--fuzz=0), for
 # [build.native.windows].target with its linker and a static CRT, against a libevent release that
 # floats the same way. Every DLL import must be in [build.native.windows].system_dlls.
@@ -19393,7 +19392,7 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 "legibility.max_shell_lines" = "Re-baselined to 54941 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)"
 "legibility.max_ps_lines" = "Re-baselined to 27878 following approved merges on main"
 "legibility.max_tooling_python_lines" = "Re-baselined to 81188 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)"
-"laws.projection_registry.max_exempt" = "Exempts the four mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest), source_stage.rs (image-root source and Git seed) and tmux_windows_build.rs (tmux.exe and its receipt)"
+"laws.projection_registry.max_exempt" = "Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)"
 
 # Global relay capacity can scale within this explicit bound. The ratchet gate
 # rejects larger values, silent bound increases, and missing policy reasons.
