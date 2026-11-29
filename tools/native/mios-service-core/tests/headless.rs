@@ -28,15 +28,18 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
         plan.services,
         strings(&[
             "MiOS-Wallpaper-Service",
-            "GamingServices",
-            "GamingServicesNet",
             "XboxGipSvc",
-            "XblAuthManager",
             "XblGameSave",
             "XboxNetApiSvc",
             "WSearch",
             "SysMain",
             "DiagTrack",
+            "dmwappushservice",
+            "Spooler",
+            "MapsBroker",
+            "TabletInputService",
+            "RetailDemo",
+            "Fax",
         ]),
         "the wallpaper service is MiOS-Wallpaper-Service, never mios-wallpaperd"
     );
@@ -50,8 +53,58 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
         "SearchHost",
         "ShellHost",
         "TextInputHost",
+        "GameBar",
+        "GameBarFTServer",
+        "GameBarPresenceWriter",
+        "Widgets",
+        "WidgetService",
+        "PhoneExperienceHost",
+        "CrossDeviceResume",
     ] {
         assert!(plan.close_processes.iter().any(|n| n == name), "{name}");
+    }
+    for name in [
+        "XboxPcApp",
+        "OneDrive",
+        "ms-teams",
+        "EpicGamesLauncher",
+        "EADesktop",
+        "Battle.net",
+        "GalaxyClient",
+    ] {
+        assert!(plan.closes(name), "{name} is closed by on");
+    }
+    assert!(
+        !plan.closes("msedge"),
+        "the operator's browser windows are never closed"
+    );
+    for name in [
+        "steam",
+        "steam.exe",
+        "steamwebhelper",
+        "sunshine",
+        "sunshinesvc",
+    ] {
+        assert!(
+            plan.process_protected(name) && !plan.closes(name),
+            "{name}: remote play keeps every Blade reachable over the mesh"
+        );
+    }
+    assert!(
+        plan.protected_services
+            .iter()
+            .any(|n| n == "SunshineService"),
+        "the Sunshine service is never stopped"
+    );
+    for name in ["XblAuthManager", "GamingServices", "GamingServicesNet"] {
+        assert!(
+            !plan.services.iter().any(|n| n == name),
+            "{name} stays up in headless mode"
+        );
+        assert!(
+            plan.protected_services.iter().any(|n| n == name),
+            "{name} is protected"
+        );
     }
     for name in [
         "claude",
@@ -244,6 +297,115 @@ struct FakeWin {
     services: BTreeMap<String, Svc>,
     ars: Option<u32>,
     session_shell: Option<String>,
+    extras: Extras,
+}
+
+/// Everything beyond services the toggle records: one comparable value for exact round trips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Extras {
+    /// (machine, kind, name) -> StartupApproved bytes of an existing Run entry.
+    startup: BTreeMap<(bool, String, String), Option<Vec<u8>>>,
+    dwords: BTreeMap<(String, String), u32>,
+    tasks: BTreeMap<String, Option<bool>>,
+    active: String,
+    schemes: BTreeSet<String>,
+    power: BTreeMap<(String, String, String), u32>,
+    features: BTreeMap<String, String>,
+}
+
+const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+const HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+const SUB_VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
+const VIDEO_IDLE: &str = "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e";
+const SUB_SLEEP: &str = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
+const STANDBY_IDLE: &str = "29f6c1db-86da-48c5-9fdb-f2b67b1f44da";
+const HIBERNATE_IDLE: &str = "9d7815a6-7ee4-497e-8888-515a05f02364";
+const STEAM_ON: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const TEAMS_ON: [u8; 12] = [6, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9];
+const XBL_TASK: &str = r"\Microsoft\XblGameSave\XblGameSaveTask";
+const ONEDRIVE_REPORTING: &str = r"\OneDrive Reporting Task-S-1-5-21-1-1001";
+const ONEDRIVE_STARTUP: &str = r"\OneDrive Startup Task-S-1-5-21-1-1001";
+const ONEDRIVE_UPDATE: &str = r"\OneDrive Standalone Update Task-S-1-5-21-1-1001";
+const DEFRAG: &str = r"\Microsoft\Windows\Defrag\ScheduledDefrag";
+
+fn extras() -> Extras {
+    let run = |machine: bool, kind: &str, name: &str| (machine, kind.to_owned(), name.to_owned());
+    let mut startup = BTreeMap::new();
+    startup.insert(run(false, "Run", "OneDrive"), None);
+    startup.insert(run(false, "Run", "Steam"), Some(STEAM_ON.to_vec()));
+    startup.insert(run(false, "Run", "Notepad"), None);
+    startup.insert(run(true, "Run32", "Teams"), Some(TEAMS_ON.to_vec()));
+    startup.insert(
+        run(true, "Run", "EADesktop"),
+        Some(STARTUP_DISABLED.to_vec()),
+    );
+    let mut dwords = BTreeMap::new();
+    dwords.insert(
+        (
+            r"Software\Microsoft\GameBar".to_owned(),
+            "AutoGameModeEnabled".to_owned(),
+        ),
+        1,
+    );
+    dwords.insert(
+        (
+            r"System\GameConfigStore".to_owned(),
+            "GameDVR_Enabled".to_owned(),
+        ),
+        0,
+    );
+    let mut tasks = BTreeMap::new();
+    tasks.insert(XBL_TASK.to_owned(), Some(true));
+    tasks.insert(ONEDRIVE_REPORTING.to_owned(), Some(true));
+    tasks.insert(ONEDRIVE_STARTUP.to_owned(), Some(false));
+    tasks.insert(ONEDRIVE_UPDATE.to_owned(), None);
+    tasks.insert(DEFRAG.to_owned(), Some(true));
+    let mut power = BTreeMap::new();
+    for scheme in [BALANCED, HIGH] {
+        power.insert(
+            (
+                scheme.to_owned(),
+                SUB_VIDEO.to_owned(),
+                VIDEO_IDLE.to_owned(),
+            ),
+            600,
+        );
+        power.insert(
+            (
+                scheme.to_owned(),
+                SUB_SLEEP.to_owned(),
+                STANDBY_IDLE.to_owned(),
+            ),
+            1800,
+        );
+        power.insert(
+            (
+                scheme.to_owned(),
+                SUB_SLEEP.to_owned(),
+                HIBERNATE_IDLE.to_owned(),
+            ),
+            3600,
+        );
+    }
+    let mut features = BTreeMap::new();
+    for (name, state) in [
+        ("Printing-PrintToPDFServices-Features", "Enabled"),
+        ("Printing-Foundation-Features", "Enabled"),
+        ("WorkFolders-Client", "Disabled"),
+        ("WindowsMediaPlayer", "Enabled"),
+        ("MediaPlayback", "Enabled"),
+    ] {
+        features.insert(name.to_owned(), state.to_owned());
+    }
+    Extras {
+        startup,
+        dwords,
+        tasks,
+        active: BALANCED.into(),
+        schemes: [BALANCED, HIGH].iter().map(|s| (*s).to_owned()).collect(),
+        power,
+        features,
+    }
 }
 
 const LOCAL: &str = r"C:\Users\user\AppData\Local";
@@ -286,6 +448,14 @@ impl FakeWin {
         );
         services.insert("SysMain".into(), svc("Auto", false));
         services.insert("DiagTrack".into(), svc("Disabled", false));
+        services.insert("Spooler".into(), svc("Auto", true));
+        services.insert(
+            "MapsBroker".into(),
+            Svc {
+                delayed: true,
+                ..svc("Auto", false)
+            },
+        );
         services.insert("sshd".into(), svc("Auto", true));
         services.insert("WSLService".into(), svc("Auto", true));
         let mut fake = FakeWin {
@@ -300,6 +470,7 @@ impl FakeWin {
             services,
             ars: Some(1),
             session_shell: None,
+            extras: extras(),
         };
         for (name, session) in [
             ("explorer", 1),
@@ -469,6 +640,130 @@ impl WindowsHost for FakeWin {
         self.session_shell = value.map(str::to_owned);
         Ok(())
     }
+    fn startup_entries(
+        &self,
+        machine: bool,
+        _: &StartupPolicy,
+    ) -> Result<Vec<StartupEntry>, String> {
+        Ok(self
+            .extras
+            .startup
+            .iter()
+            .filter(|((m, _, _), _)| *m == machine)
+            .map(|((_, kind, name), approved)| StartupEntry {
+                kind: kind.clone(),
+                name: name.clone(),
+                approved: approved.clone(),
+            })
+            .collect())
+    }
+    fn startup_approved(
+        &self,
+        machine: bool,
+        _: &StartupPolicy,
+        kind: &str,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .extras
+            .startup
+            .get(&(machine, kind.to_owned(), name.to_owned()))
+            .cloned()
+            .flatten())
+    }
+    fn set_startup_approved(
+        &mut self,
+        machine: bool,
+        _: &StartupPolicy,
+        kind: &str,
+        name: &str,
+        value: Option<&[u8]>,
+    ) -> Result<(), String> {
+        if machine && !self.elevated {
+            return Err("access denied".into());
+        }
+        let entry = self
+            .extras
+            .startup
+            .get_mut(&(machine, kind.to_owned(), name.to_owned()))
+            .ok_or("no such Run entry")?;
+        *entry = value.map(<[u8]>::to_vec);
+        Ok(())
+    }
+    fn user_dword(&self, key: &str, name: &str) -> Result<Option<u32>, String> {
+        Ok(self
+            .extras
+            .dwords
+            .get(&(key.to_owned(), name.to_owned()))
+            .copied())
+    }
+    fn set_user_dword(&mut self, key: &str, name: &str, value: Option<u32>) -> Result<(), String> {
+        let k = (key.to_owned(), name.to_owned());
+        match value {
+            Some(v) => self.extras.dwords.insert(k, v),
+            None => self.extras.dwords.remove(&k),
+        };
+        Ok(())
+    }
+    fn tasks(&self) -> Result<Vec<WinTask>, String> {
+        Ok(self
+            .extras
+            .tasks
+            .iter()
+            .map(|(path, enabled)| WinTask {
+                path: path.clone(),
+                enabled: *enabled,
+            })
+            .collect())
+    }
+    fn set_task_enabled(&mut self, path: &str, enabled: bool) -> Result<(), String> {
+        let t = self.extras.tasks.get_mut(path).ok_or("no such task")?;
+        *t = Some(enabled);
+        Ok(())
+    }
+    fn power_active(&self) -> Result<String, String> {
+        Ok(self.extras.active.clone())
+    }
+    fn power_scheme_exists(&self, scheme: &str) -> bool {
+        self.extras.schemes.contains(scheme)
+    }
+    fn power_ac(&self, scheme: &str, subgroup: &str, setting: &str) -> Result<u32, String> {
+        self.extras
+            .power
+            .get(&(scheme.to_owned(), subgroup.to_owned(), setting.to_owned()))
+            .copied()
+            .ok_or_else(|| "no such setting".into())
+    }
+    fn set_power_ac(
+        &mut self,
+        scheme: &str,
+        subgroup: &str,
+        setting: &str,
+        value: u32,
+    ) -> Result<(), String> {
+        self.extras.power.insert(
+            (scheme.to_owned(), subgroup.to_owned(), setting.to_owned()),
+            value,
+        );
+        Ok(())
+    }
+    fn set_power_active(&mut self, scheme: &str) -> Result<(), String> {
+        self.extras.active = scheme.to_owned();
+        Ok(())
+    }
+    fn feature_state(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.extras.features.get(name).cloned())
+    }
+    fn set_feature(&mut self, name: &str, enable: bool) -> Result<bool, String> {
+        let state = self
+            .extras
+            .features
+            .get_mut(name)
+            .ok_or("unknown feature")?;
+        *state = if enable { "Enabled" } else { "Disabled" }.to_owned();
+        // MediaPlayback finishes at the next reboot, as it does on Windows.
+        Ok(name == "MediaPlayback")
+    }
 }
 
 /// Through the JSON a state file holds, as the real toggle reads it back.
@@ -543,14 +838,25 @@ fn windows_on_then_off_restores_exactly() {
             .and_then(|r| r.outcome.clone())
             .unwrap()
     };
-    assert_eq!(outcome("GamingServices"), "cannot-stop");
-    assert_eq!(outcome("GamingServicesNet"), "cannot-stop");
-    assert_eq!(
-        outcome("XblAuthManager"),
-        "stopped",
-        "stopped once its dependent stopped"
-    );
+    for name in ["GamingServices", "GamingServicesNet", "XblAuthManager"] {
+        assert!(
+            !admin.services.iter().any(|r| r.name == name),
+            "{name} is protected: never recorded or stopped"
+        );
+    }
+    assert!(host.services["XblAuthManager"].running);
+    assert!(host.services["GamingServicesNet"].running);
     assert_eq!(outcome("XblGameSave"), "stopped");
+    assert_eq!(outcome("Spooler"), "stopped");
+    assert_eq!(host.services["Spooler"].mode, "Manual");
+    assert_eq!(
+        host.services["MapsBroker"].mode, "Manual",
+        "delayed Automatic, stopped: still Manual"
+    );
+    assert!(
+        admin.absent.iter().any(|n| n == "Fax"),
+        "a listed service that is not installed is recorded as absent"
+    );
     assert_eq!(outcome("MiOS-Wallpaper-Service"), "stopped");
     assert_eq!(host.services["MiOS-Wallpaper-Service"].mode, "Manual");
     assert_eq!(host.services["WSearch"].mode, "Manual");
@@ -674,8 +980,263 @@ fn the_parts_refuse_the_wrong_context() {
     assert_eq!(host.ars, Some(1));
 }
 
+#[test]
+fn the_extras_resolve_from_the_vendor_ssot() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    assert!(plan.disables_startup("OneDrive"));
+    assert!(
+        plan.disables_startup("MicrosoftEdgeAutoLaunch_0123ABCD"),
+        "a trailing * is a prefix"
+    );
+    assert!(
+        !plan.disables_startup("Steam"),
+        "Remote Play needs Steam at sign-in"
+    );
+    assert!(!plan.disables_startup("Notepad"));
+    assert!(
+        plan.startup.run_keys.contains_key("Run") && plan.startup.run_keys.contains_key("Run32")
+    );
+    assert!(plan.task_listed(XBL_TASK));
+    assert!(
+        plan.task_listed(ONEDRIVE_REPORTING),
+        "the SID suffix is matched as a prefix"
+    );
+    assert!(!plan.task_listed(DEFRAG));
+    assert_eq!(plan.user_values.len(), 6);
+    assert!(plan.user_values.iter().all(|v| v.value == 0));
+    assert_eq!(plan.power.ac.len(), 3);
+    assert_eq!(plan.power.prefer_schemes[1], HIGH);
+    assert!(
+        !plan.features.apply,
+        "the default never touches a feature: a change can need a reboot"
+    );
+    assert_eq!(
+        plan.features.disable.last().map(String::as_str),
+        Some("MediaPlayback")
+    );
+}
+
+#[test]
+fn a_startup_list_matching_steam_is_refused() {
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["startup_disable"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::String("Ste*".into()));
+    let err = WindowsPlan::from_ssot(&doc).unwrap_err();
+    assert!(err.contains("steam") && err.contains("protected"), "{err}");
+}
+
+fn features_opted_in() -> WindowsPlan {
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["features_apply"] = Value::Bool(true);
+    WindowsPlan::from_ssot(&doc).unwrap()
+}
+
+#[test]
+fn the_extras_turn_off_and_back_exactly() {
+    let plan = features_opted_in();
+    let mut host = FakeWin::new(&plan);
+    let before = host.extras.clone();
+
+    let (user, _) = windows_user_on(&plan, &mut host, None, false).unwrap();
+    let (admin, report) = windows_admin_on(&plan, &mut host, None, 1).unwrap();
+    let e = &host.extras;
+    let run = |machine: bool, kind: &str, name: &str| {
+        e.startup[&(machine, kind.to_owned(), name.to_owned())].clone()
+    };
+    assert_eq!(
+        run(false, "Run", "OneDrive"),
+        Some(STARTUP_DISABLED.to_vec())
+    );
+    assert_eq!(
+        run(false, "Run", "Steam"),
+        Some(STEAM_ON.to_vec()),
+        "Steam stays on at sign-in"
+    );
+    assert_eq!(
+        run(false, "Run", "Notepad"),
+        None,
+        "an unlisted entry is untouched"
+    );
+    assert_eq!(run(true, "Run32", "Teams"), Some(STARTUP_DISABLED.to_vec()));
+    assert_eq!(user.startup.len(), 1);
+    assert_eq!(
+        user.startup[0].approved, None,
+        "OneDrive had no StartupApproved value"
+    );
+    assert_eq!(
+        admin.startup.len(),
+        1,
+        "EADesktop was already disabled: not recorded"
+    );
+    assert_eq!(
+        admin.startup[0].approved.as_deref(),
+        Some("060000000909090909090909")
+    );
+    for v in &plan.user_values {
+        assert_eq!(e.dwords[&(v.key.clone(), v.name.clone())], 0, "{}", v.name);
+    }
+    assert_eq!(
+        user.values.len(),
+        5,
+        "GameDVR_Enabled was already 0: not recorded"
+    );
+    assert_eq!(e.tasks[XBL_TASK], Some(false));
+    assert_eq!(e.tasks[ONEDRIVE_REPORTING], Some(false));
+    assert_eq!(
+        e.tasks[ONEDRIVE_UPDATE], None,
+        "an unreadable state is left alone"
+    );
+    assert_eq!(e.tasks[DEFRAG], Some(true), "an unlisted task is untouched");
+    assert_eq!(
+        admin.tasks.len(),
+        2,
+        "the already disabled OneDrive Startup task is not ours"
+    );
+    assert!(report.iter().any(|l| l.contains("state unreadable")));
+    assert_eq!(e.active, HIGH, "High performance is present and preferred");
+    assert_eq!(
+        e.power[&(HIGH.to_owned(), SUB_VIDEO.to_owned(), VIDEO_IDLE.to_owned())],
+        60
+    );
+    assert_eq!(
+        e.power[&(
+            HIGH.to_owned(),
+            SUB_SLEEP.to_owned(),
+            STANDBY_IDLE.to_owned()
+        )],
+        0
+    );
+    assert_eq!(
+        e.power[&(
+            BALANCED.to_owned(),
+            SUB_VIDEO.to_owned(),
+            VIDEO_IDLE.to_owned()
+        )],
+        600
+    );
+    let power = admin.power.clone().unwrap();
+    assert_eq!(
+        (power.active_before.as_str(), power.scheme.as_str()),
+        (BALANCED, HIGH)
+    );
+    assert_eq!(e.features["MediaPlayback"], "Disabled");
+    assert_eq!(e.features["WorkFolders-Client"], "Disabled");
+    assert_eq!(
+        admin.features.len(),
+        4,
+        "WorkFolders was already off; InternetPrinting is not on this build"
+    );
+    assert!(admin
+        .features
+        .iter()
+        .any(|f| f.name == "MediaPlayback" && f.reboot_pending));
+    assert!(report.iter().any(|l| l.contains("not on this build")));
+
+    // A second `on` keeps the first record.
+    let (user2, _) = windows_user_on(&plan, &mut host, Some(through_file(&user)), false).unwrap();
+    let (admin2, _) = windows_admin_on(&plan, &mut host, Some(through_file(&admin)), 1).unwrap();
+    assert_eq!(
+        (&user2.startup, &user2.values),
+        (&user.startup, &user.values)
+    );
+    assert_eq!(admin2.startup, admin.startup);
+    assert_eq!(admin2.tasks, admin.tasks);
+    assert_eq!(
+        admin2.power, admin.power,
+        "not the High performance now active"
+    );
+    assert_eq!(admin2.features, admin.features);
+
+    let report = windows_admin_off(&plan, &mut host, &through_file(&admin2)).unwrap();
+    windows_user_off(&plan, &mut host, Some(&through_file(&user2))).unwrap();
+    assert_eq!(
+        host.extras, before,
+        "every value, task, scheme and feature back as recorded"
+    );
+    assert!(report
+        .iter()
+        .any(|l| l.contains("MediaPlayback") && l.contains("next reboot")));
+}
+
+#[test]
+fn features_stay_untouched_by_default() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeWin::new(&plan);
+    let features = host.extras.features.clone();
+    let (admin, report) = windows_admin_on(&plan, &mut host, None, 1).unwrap();
+    assert!(admin.features.is_empty());
+    assert_eq!(host.extras.features, features);
+    assert!(report.iter().any(|l| l.contains("features_apply = false")));
+    windows_admin_off(&plan, &mut host, &admin).unwrap();
+    assert_eq!(host.extras.features, features);
+}
+
+#[test]
+fn schtasks_and_dism_output_parse() {
+    let csv = "\r\n\"\\Microsoft\\XblGameSave\\XblGameSaveTask\",\"N/A\",\"Ready\"\r\n\
+               \"\\OneDrive Startup Task-S-1\",\"11/29/2026 9:00:00 AM\",\"Disabled\"\r\n\
+               \"\\Lokal\",\"N/A\",\"Bereit\"\r\n\
+               INFO: something\r\n";
+    let tasks = parse_schtasks_csv(csv);
+    assert_eq!(tasks.len(), 3);
+    assert_eq!(tasks[0].path, XBL_TASK);
+    assert_eq!(tasks[0].enabled, Some(true));
+    assert_eq!(tasks[1].enabled, Some(false));
+    assert_eq!(
+        tasks[2].enabled, None,
+        "a localized status is never guessed"
+    );
+    let dism = "Deployment Image Servicing and Management tool\r\n\r\nFeature Name : MediaPlayback\r\nDisplay Name : Media Features\r\nRestart Required : Possible\r\nState : Disable Pending\r\n";
+    assert_eq!(parse_dism_state(dism).as_deref(), Some("Disable Pending"));
+    assert_eq!(parse_dism_state("nothing here"), None);
+    assert!(startup_enabled(None));
+    assert!(startup_enabled(Some(&STEAM_ON)));
+    assert!(startup_enabled(Some(&TEAMS_ON)));
+    assert!(!startup_enabled(Some(&STARTUP_DISABLED)));
+}
+
 /// The prototype's live state files on MiOS-Xbox (Windows PowerShell 5.1 ConvertTo-Json, BOM).
 const LIVE_ADMIN: &str = "\u{feff}{\r\n    \"mode\":  \"headless\",\r\n    \"at\":  \"2026-11-29T03:52:19.9189574Z\",\r\n    \"services\":  [\r\n                     {\r\n                         \"name\":  \"GamingServices\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"XblAuthManager\",\r\n                         \"start_mode\":  \"Manual\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"WSearch\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"SysMain\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"DiagTrack\",\r\n                         \"start_mode\":  \"Disabled\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"MiOS-Wallpaper-Service\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     }\r\n                 ],\r\n    \"auto_restart_shell\":  1\r\n}";
+
+#[test]
+fn a_list_that_closes_steam_is_refused() {
+    let mut doc = vendor();
+    doc["blade"]["headless"]["windows"]["close_apps"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::String("steam".into()));
+    let err = WindowsPlan::from_ssot(&doc).unwrap_err();
+    assert!(err.contains("steam") && err.contains("protected"), "{err}");
+}
+
+#[test]
+fn a_trustedinstaller_protected_service_is_cannot_stop_and_left_alone() {
+    let mut doc = vendor();
+    let w = &mut doc["blade"]["headless"]["windows"];
+    let protected = w["protected_services"].as_array_mut().unwrap();
+    protected.retain(|v| v.as_str() != Some("GamingServices"));
+    w["services"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::String("GamingServices".into()));
+    let plan = WindowsPlan::from_ssot(&doc).unwrap();
+    let mut host = FakeWin::new(&plan);
+    let (admin, _) = windows_admin_on(&plan, &mut host, None, 1).unwrap();
+    let r = admin
+        .services
+        .iter()
+        .find(|r| r.name == "GamingServices")
+        .unwrap();
+    assert_eq!(r.outcome.as_deref(), Some("cannot-stop"));
+    assert!(host.services["GamingServices"].running);
+    assert_eq!(host.services["GamingServices"].mode, "Auto");
+    let admin = through_file(&admin);
+    windows_admin_off(&plan, &mut host, &admin).unwrap();
+    assert!(host.services["GamingServices"].running);
+    assert_eq!(host.services["GamingServices"].mode, "Auto");
+}
 
 const LIVE_USER: &str = r#"{
   "mode": "headless",

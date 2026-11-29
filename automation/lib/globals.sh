@@ -519,21 +519,25 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_HEADLESS_LINUX_USER_CLASS:=user}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_ADMIN_STATE+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_ADMIN_STATE='MiOS\state\headless-admin.json'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_AUTO_RESTART_SHELL:=AutoRestartShell}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_APPS:=XboxPcApp,XboxPcAppCE,Antigravity}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_PROCESSES:=Taskmgr,XboxPcAppFT,XboxPcTray,FileExplorerGitIntegration,FileExplorerSourceControlIntegration,OneDrive.Sync.Service,StartMenuExperienceHost,SearchHost,ShellHost,TextInputHost}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_APPS:=XboxPcApp,XboxPcAppCE,Antigravity,OneDrive,ms-teams,Teams,EpicGamesLauncher,EpicWebHelper,EADesktop,EABackgroundService,Battle.net,upc,GalaxyClient}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_PROCESSES:=Taskmgr,XboxPcAppFT,XboxPcTray,FileExplorerGitIntegration,FileExplorerSourceControlIntegration,OneDrive.Sync.Service,StartMenuExperienceHost,SearchHost,ShellHost,TextInputHost,GameBar,GameBarFTServer,GameBarPresenceWriter,Widgets,WidgetService,PhoneExperienceHost,CrossDeviceResume}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_ELEVATE_ACCOUNT:=admin}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_ELEVATE_PORT_REF:=ports.ssh}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_FEATURES_APPLY:=false}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_FEATURES_DISABLE:=Printing-PrintToPDFServices-Features,Printing-Foundation-InternetPrinting-Client,Printing-Foundation-Features,WorkFolders-Client,WindowsMediaPlayer,MediaPlayback}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_LANDING_COMMAND+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_LANDING_COMMAND='wt.exe,--fullscreen,-w,mios-headless,-p,{profile}'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_LANDING_PROFILE_REF:=theme.terminal.profile_name}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_LAUNCHER+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_LAUNCHER='MiOS\bin\mios-launch.exe'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_PLAN+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_PLAN='MiOS\state\headless-plan.json'
-: "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_PROCESSES:=claude,vmmemWSL,vmmem,vmwp,vmcompute,wsl,wslhost,wslrelay,wslservice,tailscaled,tailscale-ipn,sshd,LogonUI,dwm,winlogon,csrss,lsass,wininit,services,smss,svchost,fontdrvhost,pwsh,powershell,WindowsTerminal,OpenConsole,conhost,mios-launch,mios-tmux,tmux}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_SERVICES:=WSLService,LxssManager,vmcompute,hns,Tailscale,sshd,TermService,Schedule,Winmgmt,RpcSs,EventLog,miosd,MiOS-FhsSync,MiOS-iGPU-Server}"
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_POWER_AC+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_POWER_AC='{ setting = "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e", subgroup = "7516b95f-f776-4464-8c53-06167f40cc99", value = 60 },{ setting = "29f6c1db-86da-48c5-9fdb-f2b67b1f44da", subgroup = "238c9fa8-0aad-41ed-83f4-97be242c8f20", value = 0 },{ setting = "9d7815a6-7ee4-497e-8888-515a05f02364", subgroup = "238c9fa8-0aad-41ed-83f4-97be242c8f20", value = 0 }'
+: "${MIOS_BLADE_HEADLESS_WINDOWS_POWER_PREFER_SCHEMES:=e9a42b02-d5df-448d-aa00-03f14749eb61,8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_PROCESSES:=claude,vmmemWSL,vmmem,vmwp,vmcompute,wsl,wslhost,wslrelay,wslservice,tailscaled,tailscale-ipn,sshd,LogonUI,dwm,winlogon,csrss,lsass,wininit,services,smss,svchost,fontdrvhost,pwsh,powershell,WindowsTerminal,OpenConsole,conhost,mios-launch,mios-tmux,tmux,steam,steamwebhelper,sunshine,sunshinesvc}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_SERVICES:=WSLService,LxssManager,vmcompute,hns,Tailscale,sshd,TermService,Schedule,Winmgmt,RpcSs,EventLog,miosd,MiOS-FhsSync,MiOS-iGPU-Server,XblAuthManager,GamingServices,GamingServicesNet,SunshineService}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_COMMAND+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_COMMAND='explorer.exe,shell:AppsFolder\{target}'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_REFS_XBOXPCAPP:=windows.xbox.xbox.home_app}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_REFS_XBOXPCAPPCE:=windows.xbox.xbox.home_app}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_REFS_XBOXPCAPPFT:=windows.xbox.xbox.home_app}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_SERVICES:=MiOS-Wallpaper-Service,GamingServices,GamingServicesNet,XboxGipSvc,XblAuthManager,XblGameSave,XboxNetApiSvc,WSearch,SysMain,DiagTrack}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_SERVICES:=MiOS-Wallpaper-Service,XboxGipSvc,XblGameSave,XboxNetApiSvc,WSearch,SysMain,DiagTrack,dmwappushservice,Spooler,MapsBroker,TabletInputService,RetailDemo,Fax}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SERVICE_TIMEOUT_MS:=20000}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_SESSION_SHELL_TERMINAL+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_SESSION_SHELL_TERMINAL='Microsoft\WindowsApps\wt.exe'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SESSION_SHELL_VALUE:=Shell}"
@@ -542,7 +546,13 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SHELL_EXIT_TIMEOUT_MS:=8000}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SHELL_PROCESS:=explorer}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SHELL_TRAY_CLASS:=Shell_TrayWnd}"
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_APPROVED_KEY+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_APPROVED_KEY='Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+: "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_DISABLE:=OneDrive,Teams,ms-teams,com.squirrel.Teams.Teams,MicrosoftEdgeAutoLaunch_*,EpicGamesLauncher,EADesktop,Battle.net,GalaxyClient}"
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN='Software\Microsoft\Windows\CurrentVersion\Run'
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN32+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN32='Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_TASK_PREFIXES+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_TASK_PREFIXES='\Microsoft\XblGameSave\XblGameSaveTask,\OneDrive Reporting Task,\OneDrive Startup Task,\OneDrive Standalone Update Task,\OneDrive Per-Machine Standalone Update Task'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_USER_STATE+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_USER_STATE='MiOS\state\headless-user.json'
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_USER_VALUES+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_USER_VALUES='{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "AutoGameModeEnabled", value = 0 },{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "AllowAutoGameMode", value = 0 },{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "UseNexusForGameBarEnabled", value = 0 },{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "ShowStartupPanel", value = 0 },{ key = '"'"'System\GameConfigStore'"'"', name = "GameDVR_Enabled", value = 0 },{ key = '"'"'Software\Microsoft\Windows\CurrentVersion\GameDVR'"'"', name = "AppCaptureEnabled", value = 0 }'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_WINLOGON_KEY+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_WINLOGON_KEY='SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 : "${MIOS_BLADE_HEADLESS_WSL_PLATFORM:=windows}"
 : "${MIOS_BLADE_HEADLESS_WSL_POWERSHELL_REF:=paths.powershell_exe}"

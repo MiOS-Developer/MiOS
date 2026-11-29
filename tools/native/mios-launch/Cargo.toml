@@ -17,4 +17,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry",
     "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    # --headless power: the active scheme and its AC values.
+    "Win32_System_Power",
 ] }
