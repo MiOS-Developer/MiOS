@@ -279,6 +279,10 @@ async def _run():
         _push, allow_write=False,
     )
     ok(any(a.get("url") == non_serp for _, a in _DISPATCHED), "Non-SERP URL dispatched normally")
+    from mios_pipe.routing import toolexec_results as _results
+    ok(all(getattr(T, n) is getattr(_results, n)
+           for n in ("_format_tool_error", "_SERP_URL_RE", "_THIN_JS_BLOCK_RE", "_extract_fetch_text")),
+       "routing/toolexec_results.py holds the result helpers and toolexec re-exports each one")
 
 import unittest
 
