@@ -1,5 +1,5 @@
 // AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).
-// AI-related: usr/share/mios/mios.toml [remote.sessions] [remote.transports] [remote.vnc] [ports].vnc, usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
+// AI-related: usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
 // AI-functions: Vnc, wayvnc_config, wayvnc_argv, HostFacts, sessions_report, Firewall, firewall_apply, run
 //! `mios-gen remote-desktop transports|vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`.
 //!

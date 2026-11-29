@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
-# AI-related: usr/share/mios/mios.toml [remote.sessions] [terminal.remote_login] [ttyd], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-ttyd-launch
+# AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-ttyd-launch
 # Env: MIOSD = the candidate miosd (explicit, otherwise a built or installed one; without any the target checks are reported as not run).
 import json, os, subprocess, sys, tempfile, tomllib
 from pathlib import Path

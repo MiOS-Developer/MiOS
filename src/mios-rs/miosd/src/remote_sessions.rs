@@ -1,5 +1,5 @@
 // AI-hint: Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).
-// AI-related: usr/share/mios/mios.toml [remote.sessions] [tailscale.serve.routes] [ports] [identity], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs
+// AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs
 // AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, run
 
 use std::collections::{BTreeMap, BTreeSet};
