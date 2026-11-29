@@ -127,7 +127,74 @@ in `usr/share/mios/mios.toml`. It starts with the graphical session
 - **Linux Capabilities**: `CAP_SYS_NICE` only, for real-time scheduling of the encoder thread.
 - **State**: `%h/.config/sunshine`, created before start, holds pairing and configuration per user.
 - **Image store**: the image is baked into the OS image (`[build.bake].core`), but a user-scope unit reads its own rootless store, not bootc's root store.
-- **Network Mode**: `Network=host` eliminates container bridge NAT latency and provides seamless Moonlight discovery over ports 47984-48010.
+- **Network Mode**: `Network=host` eliminates container bridge NAT latency; Sunshine binds the stream band of `[ports.categories.stream]` (`Exec=capture=portal port=<[ports].sunshine>`), and the firewall below decides who reaches it.
+
+---
+
+### <a name="80_streaming_across_the_mesh"></a>80.Streaming Across the Mesh: Blades Only, Tailnet Only
+
+> Path Reference: `/usr/share/doc/mios/manual.md#80_streaming_across_the_mesh`
+
+The Blade owns the GPU encoder and the display; a hosted guest (the MiOS-DEV WSL
+guest, a VM, a container) has neither. Every streaming host surface therefore
+requires the `stream-host` capability (`[streaming].capability`):
+
+- **Who grants it**: `[blade.archetypes]` `hybrid`, `compute` and `desktop`. A
+  seat (`endpoint`) grants nothing.
+- **Who holds it**: role-apply writes `/etc/mios/blade.d/stream-host` only where
+  `[blade.hardware_caps]` proves the `gpu-encoder`: bare metal
+  (`systemd-detect-virt` says `none`) with a DRM render node whose PCI vendor is
+  in `[streaming.encoder].vendors` (AMD VCN through VA-API on the B550 dGPU and
+  the PS5 APU, Intel Quick Sync, NVIDIA NVENC). The proof applies to `FEATURES`
+  and `mios blade add-capability` too, so a WSL guest demoted to
+  `[blade].wsl_gpu_fallback` keeps `gpu-serving` and still never holds
+  `stream-host`.
+- **What it gates**: `mios-sunshine` requires `service-plane` and `stream-host`
+  (`[blade.requires]`). It is a user-scope Quadlet, so the drop-in fan-out
+  (`automation/48-mios-dropin-fanout.sh`) writes its capability drop-ins under
+  `/usr/lib/systemd/user/mios-sunshine.service.d/`, where the user manager reads
+  them.
+
+#### Ports
+
+| Key | Port | Protocol | Reaches the tailnet |
+|---|---|---|---|
+| `sunshine_https` | 47984 | TCP | yes |
+| `sunshine` (Sunshine's base `port`) | 47989 | TCP | yes |
+| `sunshine_web` (web UI, pairing PIN) | 47990 | TCP | **no**, `local_only` |
+| `sunshine_video` / `sunshine_control` / `sunshine_audio` | 47998 / 47999 / 48000 | UDP | yes |
+| `sunshine_rtsp` | 48010 | TCP and UDP | yes |
+| `steam_stream_udp` .. `steam_remote_play` | 27031-27036 | UDP | yes, where `[packages.steam].enable` |
+| `steam_remote_play` .. `steam_stream_tcp` | 27036-27037 | TCP | yes, where `[packages.steam].enable` |
+
+`[ports.categories.stream]` is Sunshine's own offset table: its members sit at
+`port - 5`, `port`, `port + 1`, `+9`, `+10`, `+11` and `+21`, so moving the base
+moves the whole band, as Sunshine does. Steam's ports are Valve's and pinned.
+Steam Link on a headset (wireless SteamVR) rides the same Remote Play ports.
+
+#### Firewall
+
+`mios-gen stream-firewall` renders one firewalld service per
+`[streaming.hosts.<name>]` into `/usr/lib/firewalld/services/<name>.xml`
+(`mios-sunshine`, `mios-steam-remote-play`; a `mios-gen sync` step, drift-checked).
+`mios-stream-firewall.service` runs `mios-gen stream-firewall --root / --apply` on
+every host after `mios-role.service`. It removes each service from every zone,
+then, on a host holding `stream-host` (and with the surface's `when` key true),
+re-adds it on the tailnet only: to the zone holding
+`[streaming].tailnet_interface` (`[remote.rdp].tailscale_interface`), or, when
+that interface sits in a catch-all zone (`public`, `drop`, `block`, the default),
+as rich rules limited to `[streaming].tailnet_cidrs`
+(`[remote.rdp].tailscale_cidrs`). The service ports follow the layered SSOT, so a
+host-tier port override reaches firewalld too. Nothing is ever opened on the LAN
+or in `[firewall].open_ports`; the Windows host's Sunshine and its exposure are
+the Windows bootstrap's, not this unit's.
+
+#### Pairing
+
+Pairing stays with the operator. The web UI port is `local_only`: enter the
+Moonlight PIN at `https://localhost:<[ports].sunshine_web>` on the Blade itself
+(or through an SSH tunnel to it). Sunshine keeps the paired clients in the
+user's `%h/.config/sunshine`.
 
 ---
 

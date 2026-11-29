@@ -430,6 +430,8 @@ enable mios-console-theme.service
 enable mios-fhs-sync.service
 # Reconcile [remote.rdp] policy; disabled RDP closes stale openings as well.
 enable mios-rdp-firewall.service
+# Reconcile [streaming.hosts.*]: tailnet-only on a stream-host Blade, closed elsewhere.
+enable mios-stream-firewall.service
 # The SSOT attaches the enforcement plane to multi-user/default; its unit conditions
 # keep unsupported WSL/container substrates inert.
 enable mios-enforcer.service

@@ -527,6 +527,21 @@ ExecStart = "/usr/libexec/mios/mios-rdp firewall"
 [units."mios-rdp-firewall.service".Install]
 WantedBy = "multi-user.target"
 
+# Runs on every host, so a host that lost [streaming].capability (a hosted guest,
+# a Blade without an encoder, a seat) closes what an earlier role left open.
+[units."mios-stream-firewall.service".Unit]
+Description = "MiOS streaming firewall: open [streaming.hosts.*] on the tailnet only, where this host holds [streaming].capability"
+Documentation = "file:///usr/share/mios/mios.toml"
+After = "firewalld.service mios-role.service"
+Wants = "firewalld.service"
+ConditionPathExists = "/usr/bin/firewall-cmd"
+[units."mios-stream-firewall.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/bin/mios-gen stream-firewall --root / --apply"
+[units."mios-stream-firewall.service".Install]
+WantedBy = "multi-user.target"
+
 [units."mios-bootc-switch.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors /var/lib/mios/forge-runner/last-build.txt to trigger mios-bootc-switch.service, automating the bootc kernel/image switch immediately after a Forgejo Runner build completes.\n# AI-related: /usr/libexec/mios/bootc-switch-from-build.sh, mios-bootc-switch, mios-bootc-switch.service, multi-user.target\n# /usr/lib/systemd/system/mios-bootc-switch.path\n# Watches the build-output sentinel that the Forgejo Runner workflow\n# writes after a successful `podman build`. PathChanged fires on\n# either creation or modification, so re-running the workflow with\n# the same image ref still triggers a re-stage (bootc switch is\n# idempotent on identical refs -- this is fine)."
 Description = "'MiOS' watch for Forgejo Runner build output -> bootc switch"
@@ -7706,6 +7721,10 @@ max_devices = 4                     # redirected devices per session, 1..16
 # ----------------------------------------------------------------------------
 [streaming]
 capability = "stream-host"   # the /etc/mios/blade.d marker every streaming host surface requires
+# The tailnet every allowance opens on, named by SSOT path rather than copied:
+# [remote.rdp] declares the tailnet interface and its address ranges once.
+tailnet_interface = "remote.rdp.tailscale_interface"
+tailnet_cidrs     = "remote.rdp.tailscale_cidrs"
 
 # PCI vendor IDs (/sys/class/drm/renderD*/device/vendor) whose render nodes carry
 # a hardware video encoder Sunshine drives: AMD VCN through VA-API (the B550 dGPU,
@@ -7713,6 +7732,29 @@ capability = "stream-host"   # the /etc/mios/blade.d marker every streaming host
 [streaming.encoder]
 vendors = ["0x1002", "0x8086", "0x10de"]
 
+# [streaming.hosts.<name>] -- one streaming host surface and the firewalld service
+# `mios-gen stream-firewall` renders for it (usr/lib/firewalld/services/<name>.xml).
+# mios-stream-firewall.service opens that service on the tailnet only -- in the zone
+# holding the tailnet interface, else through rich rules for the tailnet ranges --
+# on a host holding the [streaming].capability marker, and removes it from every
+# zone on any other host (a seat, a hosted guest, a Blade without an encoder). It
+# is never opened plainly in the public or default zone, nor on the LAN.
+#   tcp / udp   [ports] keys; "lo..hi" is the inclusive range between two keys
+#   local_only  [ports] keys the host binds that stay off the tailnet
+#   when        a dotted SSOT boolean that must also be true
+[streaming.hosts.mios-sunshine]
+short       = "MiOS Sunshine"
+description = "Moonlight clients of the Blade's Sunshine host ([containers.mios-sunshine]) across the tailnet."
+tcp         = ["sunshine_https", "sunshine", "sunshine_rtsp"]
+udp         = ["sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp"]
+local_only  = ["sunshine_web"]   # pairing (the PIN) is the operator's, in Sunshine's own UI on the Blade
+
+[streaming.hosts.mios-steam-remote-play]
+short       = "MiOS Steam Remote Play"
+description = "Steam Remote Play and Steam Link clients, Steam Link VR on a headset included, of the Blade's Steam across the tailnet."
+when        = "packages.steam.enable"
+tcp         = ["steam_remote_play..steam_stream_tcp"]
+udp         = ["steam_stream_udp..steam_remote_play"]
 
 
 [flatpak]
@@ -10643,6 +10685,16 @@ field_live_chat  = 8642    # field live chat
 node             = 8650    # mios-node edge daemon
 whisper            = 8178     # mios-whisper: whisper.cpp streaming STT engine (audio band, index 0). Was a DEAD key: mios-whisper.container carried :-8178 with no SSOT row, so nothing could tune or collision-check it.
 piper              = 8179     # mios-piper: Piper streaming TTS engine (audio band, index 1). Was a DEAD key: mios-piper.container carried :-8179 with no SSOT row.
+sunshine_https     = 47984    # mios-sunshine HTTPS: Moonlight pairing + serverinfo over TLS (Sunshine's port - 5; stream band index 0). Tailnet only ([streaming.hosts.mios-sunshine])
+sunshine           = 47989    # mios-sunshine HTTP: Moonlight discovery + serverinfo. Sunshine's own `port`, from which it derives every port of the stream band
+sunshine_web       = 47990    # mios-sunshine web UI (pairing PIN, applications; port + 1). Stays LOCAL: never opened on the tailnet
+sunshine_video     = 47998    # mios-sunshine video stream, UDP (port + 9)
+sunshine_control   = 47999    # mios-sunshine control stream, UDP (port + 10)
+sunshine_audio     = 48000    # mios-sunshine audio stream, UDP (port + 11)
+sunshine_rtsp      = 48010    # mios-sunshine RTSP session setup, TCP; Moonlight also probes it over UDP (port + 21)
+steam_stream_udp   = 27031    # Steam Remote Play / Steam Link: first port of Valve's UDP stream range (27031 up to steam_remote_play). Valve-pinned
+steam_remote_play  = 27036    # Steam Remote Play discovery (UDP) and control (TCP); the top of the UDP stream range. Valve-pinned
+steam_stream_tcp   = 27037    # Steam Remote Play streaming, TCP. Valve-pinned
 
 # Files pairing a MIOS_PORT_* name with a literal that disagrees with this table.
 # SHRINK-ONLY (gate: check_port_fallbacks), and currently EMPTY -- a new entry
@@ -10755,6 +10807,23 @@ base    = 8178
 stride  = 1
 members = ["whisper", "piper"]
 doc     = "Streaming speech engines in the mios-ai pod: whisper.cpp STT, then Piper TTS. The base is where the pair's shipped Quadlets already bound (their :-N fallbacks predate this row), so registering them moved nothing; retarget the base to move both."
+
+# Sunshine derives every port from one base (its `port`, here [ports].sunshine) at
+# fixed offsets, so the members ARE that offset table: index = port - 47984. Moving
+# the base moves the whole band, which is exactly what Sunshine does. Index 18
+# (48002, port + 13) is Sunshine's unused microphone stream: left empty, never opened.
+[ports.categories.stream]
+base    = 47984
+stride  = 1
+members = [
+  "sunshine_https", "", "", "", "",                          # 47984 .. 47988
+  "sunshine", "sunshine_web", "", "", "", "", "", "", "",   # 47989 .. 47997
+  "sunshine_video", "sunshine_control", "sunshine_audio",   # 47998 .. 48000
+  "", "", "", "", "", "", "", "", "",                       # 48001 .. 48009
+  "sunshine_rtsp",                                          # 48010
+]
+pinned  = { steam_stream_udp = 27031, steam_remote_play = 27036, steam_stream_tcp = 27037 }
+doc     = "Game, desktop and VR streaming from a Blade ([streaming]): the Sunshine band Moonlight clients dial, derived from Sunshine's base port, and Valve's fixed Steam Remote Play / Steam Link ports, pinned like DNS because Steam clients assume them."
 
 
 [units]
@@ -16780,10 +16849,12 @@ Environment = [
   "LANG=C.UTF-8",
   "XDG_CACHE_HOME=%h/.config/sunshine/cache"
 ]
-Exec = "capture=portal"
+# Sunshine takes `key=value` config overrides as arguments: its base port is
+# [ports].sunshine, and the rest of [ports.categories.stream] follows from it.
+Exec = "capture=portal port=${MIOS_PORTS_SUNSHINE}"
 Group = "%G"
 GroupAdd = "keep-groups"
-HealthCmd = "curl -kfsS --max-time 5 https://localhost:47990/api/configLocale >/dev/null"
+HealthCmd = "curl -kfsS --max-time 5 https://localhost:${MIOS_PORTS_SUNSHINE_WEB}/api/configLocale >/dev/null"
 HealthInterval = "30s"
 HealthRetries = 3
 HealthStartPeriod = "20s"
@@ -20850,6 +20921,9 @@ calls = [{ tool = "mios-gen", args = ["light-tiers", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
+[[generation.sync.steps]]
+id = "firewalld.streaming"
+calls = [{ tool = "mios-gen", args = ["stream-firewall", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "quadlets.projection"
 calls = [{ tool = "mios-gen", args = ["pod-quadlets", "--root", "{root}"] }]
