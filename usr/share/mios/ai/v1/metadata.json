@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4396,
-  "total_metadata_entries": 3522,
-  "total_hints": 3516,
+  "total_files_scanned": 4399,
+  "total_metadata_entries": 3524,
+  "total_hints": 3517,
   "total_functions_indexed": 2302,
-  "total_related_links": 7194,
+  "total_related_links": 7197,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1157,6 +1157,19 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "Uninstall-MiOS.ps1",
+      "hint": null,
+      "related": [
+        "mios-bootstrap",
+        "mios-agents",
+        "mios-dev"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -4219,6 +4232,15 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "mios-build-local.ps1",
+      "hint": "Legacy PowerShell redirector that routes local build commands to build-mios.ps1 to maintain backward compatibility for existing MiOS build scripts and one-liners.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/root.md",
       "comment_style": "hash",
       "has_shebang": false
     },
