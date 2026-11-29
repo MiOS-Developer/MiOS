@@ -2,6 +2,9 @@
 // AI-related: usr/share/mios/windows/mios-native-client-setup.ps1, usr/share/mios/mios.toml, usr/share/mios/windows/mios-pc-control.ps1
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod headless;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Bounds {
     x: i32,
@@ -388,6 +391,33 @@ mod desktop {
         )
     }
 
+    /// The merged runtime SSOT, resolved in Rust inside the guest. Bootstrap shells do not
+    /// render runtime policy.
+    fn project(binding: &Value) -> Result<Value, String> {
+        let projection = hidden(Command::new("wsl.exe").args([
+            "-d",
+            text(binding, "distro")?,
+            "-u",
+            text(binding, "linuxUser")?,
+            "--",
+            "/usr/bin/mios-resolver",
+            "--emit=json",
+        ]))
+        .output()
+        .map_err(|e| e.to_string())?;
+        if !projection.status.success() {
+            return Err("Runtime SSOT projection failed; launch stopped".into());
+        }
+        // Packaged clients may see a virtualized stale LocalAppData file.
+        // Use this invocation's resolved SSOT rather than re-reading a cache.
+        let mut resolved: Value = serde_json::from_slice(&projection.stdout)
+            .map_err(|e| format!("Runtime SSOT projection returned invalid JSON: {e}"))?;
+        resolved
+            .get_mut("merged")
+            .map(Value::take)
+            .ok_or_else(|| "Native resolver omitted merged SSOT".into())
+    }
+
     fn guest_terminal(config: &Value, binding: &Value) -> Result<(), String> {
         let policy = mios_service_core::launcher::terminal_config(config, "", false)?;
         let status = Command::new("wsl.exe")
@@ -434,31 +464,20 @@ mod desktop {
         }) {
             return helper(action, &args[1..]);
         }
+        if args.first().is_some_and(|a| a == "--headless") {
+            // The elevated part may run as another account that cannot reach the guest, so the
+            // SSOT is resolved only when a verb needs it.
+            let resolve = || -> Result<(Value, String), String> {
+                let binding = json(native_bin()?.join("native-binding.json"))?;
+                Ok((project(&binding)?, text(&binding, "engine")?.to_owned()))
+            };
+            return crate::headless::run(&args[1..], &resolve, terminal().ok());
+        }
         let bin = native_bin()?;
         let binding = json(bin.join("native-binding.json"))?;
         let engine = text(&binding, "engine")?;
-        // Resolve policy in Rust. Bootstrap shells do not render runtime policy.
-        let projection = hidden(Command::new("wsl.exe").args([
-            "-d",
-            text(&binding, "distro")?,
-            "-u",
-            text(&binding, "linuxUser")?,
-            "--",
-            "/usr/bin/mios-resolver",
-            "--emit=json",
-        ]))
-        .output()
-        .map_err(|e| e.to_string())?;
-        if !projection.status.success() {
-            return Err("Runtime SSOT projection failed; launch stopped".into());
-        }
-        // Packaged clients may see a virtualized stale LocalAppData file.
-        // Use this invocation's resolved SSOT rather than re-reading a cache.
-        let resolved: Value = serde_json::from_slice(&projection.stdout)
-            .map_err(|e| format!("Runtime SSOT projection returned invalid JSON: {e}"))?;
-        let config = resolved
-            .get("merged")
-            .ok_or("Native resolver omitted merged SSOT")?;
+        let resolved = project(&binding)?;
+        let config = &resolved;
         if args
             .first()
             .is_some_and(|a| matches!(a.as_str(), "--host-terminal" | "--stage-host-terminal"))
@@ -877,6 +896,8 @@ fn main() {
                         | "--stage-host-terminal"
                         | "--dispatch"
                         | "--tmux"
+                        // A locked or remote session cannot answer a message box.
+                        | "--headless"
                 )
             })
         {
