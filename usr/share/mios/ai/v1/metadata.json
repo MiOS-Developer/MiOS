@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4472,
-  "total_metadata_entries": 3585,
-  "total_hints": 3579,
+  "total_files_scanned": 4473,
+  "total_metadata_entries": 3586,
+  "total_hints": 3580,
   "total_functions_indexed": 2364,
-  "total_related_links": 7337,
+  "total_related_links": 7342,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9708,6 +9708,21 @@
       "related": [
         "usr/libexec/mios/mios-rdp",
         "usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
+        "tests/test-mios-rdp-gnome.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-services-firewall.py",
+      "hint": "Tests for the tailnet-only service ports and serve defaults (operator decisions): `mios-rdp services-firewall` opens every [firewall].open_ports key as firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows portproxy address on a WSL NAT guest), scrubs every plain opening of those ports from every zone, keeps only AdGuard DNS plain, opens no LAN exception; the unit and SSOT document the console break-glass; the Windows rules are tightened by stable rule Name, never Tailscale-In. Fake firewall-cmd/mios-toml-get only.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [firewall] [firewall.windows]",
+        "usr/lib/systemd/system/mios-firewall-ports.service",
+        "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
         "tests/test-mios-rdp-gnome.py"
       ],
       "functions": [],
@@ -23868,10 +23883,10 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-firewall-ports.service",
-      "hint": "Ensures critical MiOS service ports (resolved from the `[ports]` SSOT: open_webui, hermes, searxng, cockpit and peers, plus DNS 53) are opened in firewalld at boot to prevent connectivity loss for Open WebUI, Hermes, Cockpit, and...",
+      "hint": "Opens the MiOS service ports ([firewall].open_ports, resolved from [ports]) on the TAILNET ONLY at every boot: firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows host's portproxy address on a WSL NAT guest), and scrubs every plain opening of them. AdGuard DNS stays open for the Blade's own LAN clients.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
+      "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
       "comment_style": "hash",
       "has_shebang": false
     },

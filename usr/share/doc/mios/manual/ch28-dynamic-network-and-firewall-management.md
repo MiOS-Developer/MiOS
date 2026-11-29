@@ -19,6 +19,13 @@ Firewall rules isolate host services and control outbound networks.
 - **Gating**: `mios-gen egress-firewall` projects the outbound rules from SSOT; its [native implementation](../../../../../tools/native/mios-gen/src/main.rs) supports off, audit and enforce modes.
 - **Logs**: Blocked network events are logged in system journals.
 
+## Service ports are tailnet only
+- **What opens**: every `[firewall].open_ports` key (SSH, Cockpit, Open WebUI, Guacamole and the rest) opens as the firewalld service `mios-services`, from the tailnet alone: the zone that holds `tailscale0`, or rich rules for `[remote.rdp].tailscale_cidrs`.
+- **WSL guest**: MiOS-DEV also admits the Windows host's portproxy address; the Windows side scopes that proxy to the tailnet (`[firewall.windows].tailnet_only`).
+- **Scrubbed**: a plain opening of any of those ports, in any zone, is removed at every boot (`mios-firewall-ports.service`).
+- **DNS**: `[ports].adguard_dns` stays open on the default zone, because the Blade resolves for its own LAN clients.
+- **Break-glass**: while Tailscale is down, reach a Blade through its console (NanoKVM or a local keyboard and display). No LAN exception is opened for SSH.
+
 #### System References
 
 - Relevant configurations: `mios.toml`

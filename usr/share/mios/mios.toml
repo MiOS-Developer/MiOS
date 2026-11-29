@@ -58,7 +58,11 @@ workspace_orchestrator = { upstream = "coder", upstream_license = "AGPL-3.0-only
 
 
 # ----------------------------------------------------------------------------
-# [firewall] -- Firewall open ports SSOT selector for public zone.
+# [firewall] -- the guest/Blade firewalld service ports, TAILNET ONLY.
+# mios-firewall-ports.service (mios-rdp services-firewall) opens them as service
+# mios-services on the tailnet zone or tailnet rich rules, plus the Windows
+# host's portproxy address on a WSL NAT guest, and scrubs every plain opening.
+# Break-glass while Tailscale is down: the Blade console (NanoKVM or local).
 # ----------------------------------------------------------------------------
 [firewall]
 open_ports = [
@@ -85,6 +89,9 @@ open_ports = [
   "piper",
   "otelcol_otlp",
   "otelcol_ui",
+  "guacamole_web",
+  "k3s_api",
+  "ceph_dashboard",
 ]
 
 # [firewall.windows] -- the Windows-host exposure of MiOS-DEV (Get-MiOS.ps1:
@@ -94,11 +101,17 @@ open_ports = [
 # omitted (loopback-only listener). Every rule is scoped to remote_addresses;
 # an empty or unscoped list (Any, 0.0.0.0/0, ::/0) opens nothing.
 [firewall.windows]
-expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "code_server", "guacamole_web", "rdp", "rdp_gnome"]
+expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "code_server", "guacamole_web", "rdp", "rdp_gnome", "ssh_wsl"]
 profiles         = ["Private", "Domain"]
 remote_addresses = ["LocalSubnet", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # local subnet + the tailnet (IPv4 CGNAT and IPv6 ULA)
-tailnet_only      = ["rdp", "rdp_gnome"]   # expose keys only the tailnet reaches: remote_addresses minus LocalSubnet, on tailnet_interface
+tailnet_only      = ["rdp", "rdp_gnome", "ssh_wsl"]   # expose keys only the tailnet reaches: remote_addresses minus LocalSubnet, on tailnet_interface
 tailnet_interface = "Tailscale"            # the Windows adapter alias of the tailnet (InterfaceAlias of the tailnet_only rules)
+# Windows rules MiOS tightens but does not own, by stable Name: Phase 4 narrows scope_rules to the tailnet
+# ranges on tailnet_interface and switches disable_rules off (never deletes), keeping prior state in
+# rollback_file. Tailscale-In is tailscaled's own rule (recreated by it): never touched.
+scope_rules       = ["RemoteDesktop-UserMode-In-TCP", "RemoteDesktop-UserMode-In-UDP"]
+disable_rules     = ["RemoteDesktop-Shadow-In-TCP", "MiOS-WSL-SSH"]
+rollback_file     = "C:\\ProgramData\\MiOS\\state\\firewall-rollback.json"
 
 
 
@@ -10632,6 +10645,7 @@ pkgs = [
 
 [ports]
 stack_id           = 0        # Multiplier offset: ports dynamically shift by +(stack_id * 10000)
+ssh_wsl            = 22       # MiOS-DEV's sshd on the protocol port: a Windows host forwards it ([firewall.windows]) because its own OpenSSH holds [ports].ssh
 ssh                = 8100     # host admin sshd. "mios-dev ssh should be port 2222" -- hardened off :22, off the prior :49955. firewall opens this; sshd_config Port drop-in lives at /etc/ssh/sshd_config.d/09-mios-ssh-port.conf and must match. Forgejo git-ssh moved to forge_ssh=49922 to vacate 2222.
 forge_http         = 8400     # Forgejo HTTP web UI
 forge_ssh          = 8410    # Forgejo git+ssh (vacated 2222 for host admin sshd). Non-22 to coexist with sshd; non-2222 to leave that as the canonical operator-SSH port.
@@ -10722,8 +10736,8 @@ doc     = "Network edge / resolver. DNS is protocol-pinned at 53 and never float
 base    = 8100
 stride  = 10
 members = ["ssh", "cockpit", "cockpit_link", "ssh_ca"]
-pinned  = { cockpit_internal = 9090 }
-doc     = "Host administration surfaces (operator SSH, Cockpit console + discovery shim, the user SSH CA signer)."
+pinned  = { cockpit_internal = 9090, ssh_wsl = 22 }
+doc     = "Host administration surfaces (operator SSH, Cockpit console + discovery shim, the user SSH CA signer). A WSL guest's sshd forward is protocol-pinned at 22."
 
 [ports.categories.webui]
 base    = 8200
@@ -10879,7 +10893,7 @@ non_addressable = [
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
-  "sunshine", "windows_rdp",
+  "sunshine", "windows_rdp", "ssh_wsl",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
 ]
 
@@ -20053,6 +20067,7 @@ unit = [
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
     "tests/test-mios-rdp-windows.py",
+    "tests/test-mios-services-firewall.py",
     "tests/test-mios-xbox-conform.py",
     "tests/test-mios-xbox-features-fragment.py",
     "tests/test-mios-xbox-no-pin.sh",
@@ -23398,9 +23413,10 @@ TimeoutStartSec = '180'
 WantedBy = 'multi-user.target'
 
 [units."mios-firewall-ports.service".Unit]
-comment = "# AI-hint: Ensures critical MiOS service ports (resolved from the `[ports]` SSOT: open_webui, hermes, searxng, cockpit and peers, plus DNS 53) are opened in firewalld at boot to prevent connectivity loss for Open WebUI, Hermes, Cockpit, and...\n# AI-doc: usr/share/doc/mios/manual/system.md"
-comment_1 = "# Ensure MiOS service ports are open in firewalld at every boot.\n#\n# Why this exists: automation/44-firewall-ports.sh writes the firewalld\n# zone XML at OCI build time via firewall-offline-cmd. On stale OCI\n# images (pre-2026-05) OR when the install-time script didn't run / the\n# XML didn't persist, firewalld comes up with no ports open and ALL\n# Windows->WSL bridging silently times out (operator-confirmed\n# regression 2026-05-15: Open WebUI/Hermes/Cockpit/SearXNG inaccessible\n# post-reinstall; firewall-cmd --list-ports returned empty; adding the\n# ports manually instantly restored all 4 services).\n#\n# This unit runs at every boot and is idempotent: --add-port on a port\n# that's already open is a no-op. No-ops cleanly when firewalld is\n# absent (ConditionPathExists) or inactive."
-Description = "'MiOS': ensure firewalld has the MiOS service ports open"
+comment = "# AI-hint: Opens the MiOS service ports ([firewall].open_ports, resolved from [ports]) on the TAILNET ONLY at every boot: firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows host's portproxy address on a WSL NAT guest), and scrubs every plain opening of them. AdGuard DNS stays open for the Blade's own LAN clients.\n# AI-doc: usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md"
+comment_1 = "# Break-glass while Tailscale is down: the Blade console (NanoKVM or local).\n# No LAN exception is opened for SSH or anything else in [firewall].open_ports."
+Description = "'MiOS': open the MiOS service ports in firewalld, tailnet only"
+Documentation = "file:///usr/libexec/mios/mios-rdp"
 After = 'firewalld.service network-online.target'
 Wants = 'firewalld.service network-online.target'
 Before = 'mios-agent-pipe.service mios-open-webui.service mios-searxng.service'
@@ -23409,8 +23425,7 @@ ConditionPathExists = '/usr/bin/firewall-cmd'
 [units."mios-firewall-ports.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-comment_1 = "# The list is SSOT [firewall].open_ports (keys of [ports]), read from its\n# install.env projection MIOS_FIREWALL_OPEN_PORTS; each key resolves through\n# MIOS_PORTS_<KEY>. An empty or unreadable selector opens nothing rather than\n# a guessed set. AdGuard DNS ([ports].adguard_dns) needs both tcp and udp."
-ExecStart = "/bin/bash -c '\\\n    set +e; \\\n    if [ -f /etc/mios/install.env ]; then source /etc/mios/install.env; fi; \\\n    if [ -z \"$${MIOS_FIREWALL_OPEN_PORTS}\" ]; then \\\n        echo \"mios-firewall-ports: [firewall].open_ports is empty or install.env is unreadable -- opening nothing\"; \\\n        exit 0; \\\n    fi; \\\n    for key in $${MIOS_FIREWALL_OPEN_PORTS//,/ }; do \\\n        var=\"MIOS_PORTS_$${key^^}\"; p=\"$${!var}\"; \\\n        case \"$$p\" in \"\"|*[!0-9]*) echo \"mios-firewall-ports: [ports].$$key has no numeric value -- skipped\"; continue ;; esac; \\\n        /usr/bin/firewall-cmd --permanent --add-port=$${p}/tcp >/dev/null 2>&1; \\\n    done; \\\n    dns=\"$${MIOS_PORTS_ADGUARD_DNS}\"; \\\n    case \"$$dns\" in \"\"|*[!0-9]*) ;; *) /usr/bin/firewall-cmd --permanent --add-port=$${dns}/tcp --add-port=$${dns}/udp >/dev/null 2>&1 ;; esac; \\\n    /usr/bin/firewall-cmd --reload >/dev/null 2>&1; \\\n    echo \"MiOS firewalld ports: $$(/usr/bin/firewall-cmd --list-ports 2>/dev/null)\"; \\\n    exit 0'"
+ExecStart = "/usr/libexec/mios/mios-rdp services-firewall"
 comment_2 = "\n# Hardening: only the firewall-cmd binary needs system privileges; lock\n# everything else down."
 NoNewPrivileges = 'yes'
 ProtectSystem = 'strict'

@@ -1,0 +1,162 @@
+#!/usr/bin/python3 -I
+# AI-hint: Tests for the tailnet-only service ports and serve defaults (operator decisions): `mios-rdp services-firewall` opens every [firewall].open_ports key as firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows portproxy address on a WSL NAT guest), scrubs every plain opening of those ports from every zone, keeps only AdGuard DNS plain, opens no LAN exception; the unit and SSOT document the console break-glass; the Windows rules are tightened by stable rule Name, never Tailscale-In. Fake firewall-cmd/mios-toml-get only.
+# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml [firewall] [firewall.windows], usr/lib/systemd/system/mios-firewall-ports.service, usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md, tests/test-mios-rdp-gnome.py
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+
+sys.dont_write_bytecode = True
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.environ.get("MIOS_RDP_TEST_ROOT") or os.path.normpath(os.path.join(_HERE, ".."))
+_RDP = os.environ.get("MIOS_RDP") or os.path.join(_ROOT, "usr", "libexec", "mios", "mios-rdp")
+
+
+def _load(path: str, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+_GNOME = _load(os.path.join(_HERE, "test-mios-rdp-gnome.py"), "mios_rdp_gnome_suite_services")
+with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as _f:
+    SSOT = tomllib.load(_f)
+OPEN = [k for k in SSOT["firewall"]["open_ports"]]
+PORTS = {k: SSOT["ports"][k] for k in OPEN}
+DNS = SSOT["ports"]["adguard_dns"]
+
+FAKE_TOML = r"""#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:2] == ["--section"]:
+    print(json.dumps(json.loads(os.environ.get("FAKE_SECTIONS", "{}")).get(sys.argv[2], {})))
+else:
+    keys = json.loads(os.environ.get("FAKE_KEYS", "{}"))
+    print(keys.get(sys.argv[1] + "." + sys.argv[2], sys.argv[-1] if len(sys.argv) > 3 else ""))
+"""
+
+
+class TestServicesFirewall(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mios-services-fw-test-")
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        _GNOME._bin(self.bin, "firewall-cmd", _GNOME.FAKE_FW)
+        _GNOME._bin(self.bin, "mios-toml-get", FAKE_TOML)
+        _GNOME._bin(self.bin, "ip", _GNOME.FAKE_IP)
+        self.virt("none")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def virt(self, kind, mode="nat"):
+        _GNOME._bin(self.bin, "systemd-detect-virt", f"#!/bin/sh\necho {kind}\n[ {kind} != none ]\n")
+        _GNOME._bin(self.bin, "wslinfo", f"#!/bin/sh\necho {mode}\n")
+
+    def run_fw(self, zones, iface=None, rdp=None):
+        state = {"default": "public", "iface": {"tailscale0": "FedoraServer"} if iface is None else iface,
+                 "services": {}, "zones": zones, "log": []}
+        sp = os.path.join(self.tmp, "fw.json")
+        with open(sp, "w") as f:
+            json.dump(state, f)
+        keys = {f"ports.{k}": str(v) for k, v in PORTS.items()}
+        keys["ports.adguard_dns"] = str(DNS)
+        sections = {"firewall": {"open_ports": OPEN}, "remote.rdp": dict({"enabled": True}, **(rdp or {}))}
+        env = {"PATH": self.bin + ":/usr/bin:/bin", "MIOS_TOML_GET": os.path.join(self.bin, "mios-toml-get"),
+               "FAKE_KEYS": json.dumps(keys), "FAKE_SECTIONS": json.dumps(sections), "FAKE_FW_STATE": sp,
+               "HOME": self.tmp, "LANG": "C"}
+        r = subprocess.run(["bash", _RDP, "services-firewall"], capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(sp) as f:
+            return json.load(f), r.stderr
+
+    @staticmethod
+    def _z(ports=(), services=(), rich=()):
+        return {"ports": list(ports), "services": list(services), "rich": list(rich)}
+
+    def test_every_open_port_is_tailnet_only_and_plain_openings_are_scrubbed(self):
+        plain = ["%d/tcp" % PORTS[k] for k in ("ssh", "cockpit", "open_webui", "guacamole_web")] + ["22/tcp"]
+        st, err = self.run_fw({"public": self._z(ports=plain), "FedoraServer": self._z(), "trusted": self._z()})
+        self.assertEqual(sorted(st["services"]["mios-services"]), sorted({"%d/tcp" % p for p in PORTS.values()}))
+        self.assertIn("mios-services", st["zones"]["FedoraServer"]["services"])
+        self.assertNotIn("mios-services", st["zones"]["public"]["services"])
+        for z in st["zones"].values():
+            for p in PORTS.values():
+                self.assertNotIn("%d/tcp" % p, z["ports"], "a plain service port survived")
+        self.assertIn("22/tcp", st["zones"]["public"]["ports"])  # not ours: left alone
+        self.assertIn("removed plain %d/tcp from zone public" % PORTS["ssh"], err)
+
+    def test_dns_alone_stays_plain_for_the_blades_lan_clients(self):
+        st, _ = self.run_fw({"public": self._z(), "FedoraServer": self._z()})
+        log = [a for a in st["log"] if any(x.startswith("--add-port=") for x in a) and not any(x.startswith("--zone=") or x.startswith("--service=") for x in a)]
+        self.assertEqual(sorted(x for a in log for x in a if x.startswith("--add-port=")),
+                         sorted(["--add-port=%d/tcp" % DNS, "--add-port=%d/udp" % DNS]))
+
+    def test_unzoned_tailnet_uses_cidr_rich_rules_never_a_lan_source(self):
+        st, _ = self.run_fw({"public": self._z()}, iface={}, rdp={"allow_lan": True, "lan_cidrs": ["192.168.0.0/16"]})
+        rich = st["zones"]["public"]["rich"]
+        self.assertIn('rule family="ipv4" source address="100.64.0.0/10" service name="mios-services" accept', rich)
+        self.assertIn('rule family="ipv6" source address="fd7a:115c:a1e0::/48" service name="mios-services" accept', rich)
+        self.assertFalse([r for r in rich if "192.168." in r], "allow_lan widened the service ports")
+
+    def test_wsl_nat_guest_admits_the_windows_portproxy_address(self):
+        self.virt("wsl", "nat")
+        st, err = self.run_fw({"public": self._z()}, iface={})
+        self.assertIn('rule family="ipv4" source address="172.25.112.1/32" service name="mios-services" accept',
+                      st["zones"]["public"]["rich"])
+
+    def test_tailnet_off_opens_nothing(self):
+        st, err = self.run_fw({"public": self._z(), "FedoraServer": self._z()}, rdp={"allow_tailscale": False})
+        for z in st["zones"].values():
+            self.assertNotIn("mios-services", z["services"])
+            self.assertFalse([r for r in z["rich"] if "mios-services" in r])
+        self.assertIn("closed everywhere", err)
+
+
+class TestTailnetOnlySurfaces(unittest.TestCase):
+    @staticmethod
+    def _read(*parts):
+        with open(os.path.join(_ROOT, *parts)) as f:
+            return f.read()
+
+    def test_unit_runs_the_tailnet_opening_and_documents_break_glass(self):
+        unit = self._read("usr", "lib", "systemd", "system", "mios-firewall-ports.service")
+        self.assertIn("ExecStart=/usr/libexec/mios/mios-rdp services-firewall", unit)
+        self.assertNotIn("--add-port=$", unit)  # the old plain opening loop is gone
+        self.assertIn("NanoKVM", unit)
+        manual = self._read("usr", "share", "doc", "mios", "manual", "ch28-dynamic-network-and-firewall-management.md")
+        self.assertIn("Break-glass", manual)
+        self.assertIn("mios-services", manual)
+        toml = self._read("usr", "share", "mios", "mios.toml")
+        head = toml[toml.index("# [firewall] -- "):toml.index("\n[firewall]\n")]
+        self.assertIn("TAILNET ONLY", head)
+        self.assertIn("NanoKVM", head)
+
+    def test_the_lan_ssh_switch_opens_nothing(self):
+        # [network].allow_ssh has no firewall consumer, so it cannot become a LAN SSH exception.
+        rdp = self._read("usr", "libexec", "mios", "mios-rdp")
+        self.assertNotIn("allow_ssh", rdp)
+        self.assertNotIn("ALLOW_SSH", self._read("usr", "lib", "systemd", "system", "mios-firewall-ports.service"))
+
+    def test_windows_tightening_is_by_rule_name_and_never_tailscale_in(self):
+        fw = SSOT["firewall"]["windows"]
+        self.assertEqual(fw["scope_rules"], ["RemoteDesktop-UserMode-In-TCP", "RemoteDesktop-UserMode-In-UDP"])
+        self.assertEqual(fw["disable_rules"], ["RemoteDesktop-Shadow-In-TCP", "MiOS-WSL-SSH"])
+        self.assertTrue(fw["rollback_file"].lower().startswith("c:\\programdata\\mios\\"))
+        for names in (fw["scope_rules"], fw["disable_rules"]):
+            self.assertNotIn("Tailscale-In", names)
+        self.assertEqual(SSOT["ports"]["ssh_wsl"], 22)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

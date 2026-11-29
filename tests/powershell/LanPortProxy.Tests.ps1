@@ -150,8 +150,9 @@ if ($SeedJson) {
     if ($seed.Rules) {
         foreach ($r in $seed.Rules) {
             $global:FwRules[[string]$r.DisplayName] = [ordered]@{
+                Name          = if ($r.Name) { [string]$r.Name } else { [string]$r.DisplayName }
                 DisplayName   = [string]$r.DisplayName
-                Enabled       = 'True'
+                Enabled       = if ($r.Enabled) { [string]$r.Enabled } else { 'True' }
                 Action        = 'Allow'
                 Direction     = 'Inbound'
                 Protocol      = 'TCP'
@@ -208,12 +209,15 @@ function global:Start-Process {
 }
 
 function global:Get-NetFirewallRule {
-    param([string]$DisplayName, $ErrorAction)
+    param([string]$DisplayName, [string]$Name, $ErrorAction)
     $matched = @()
     foreach ($k in @($global:FwRules.Keys)) {
-        if (-not $DisplayName -or $k -like $DisplayName) {
-            $r = $global:FwRules[$k]
+        $r = $global:FwRules[$k]
+        $ruleName = if ($r.Contains('Name') -and $r.Name) { [string]$r.Name } else { $k }
+        if ($Name -and $ruleName -ne $Name) { continue }
+        if ($Name -or -not $DisplayName -or $k -like $DisplayName) {
             $matched += [pscustomobject]@{
+                Name          = $ruleName
                 DisplayName   = $r.DisplayName
                 Enabled       = $r.Enabled
                 Action        = $r.Action
@@ -225,13 +229,17 @@ function global:Get-NetFirewallRule {
             }
         }
     }
-    if ($matched.Count -eq 0) { return $null }
+    if ($matched.Count -eq 0) {
+        if ($Name -and $ErrorAction -eq 'Stop') { throw "No MSFT_NetFirewallRule objects found with property 'Name' equal to '$Name'." }
+        return $null
+    }
     return $matched
 }
 
 function global:New-NetFirewallRule {
     param([string]$DisplayName, [string]$Description, [string]$Direction, [string]$Action, [string]$Protocol, [int]$LocalPort, [string]$Profile, [string[]]$RemoteAddress, [string[]]$InterfaceAlias, $ErrorAction)
     $global:FwRules[$DisplayName] = [ordered]@{
+        Name           = $DisplayName
         DisplayName    = $DisplayName
         Enabled        = 'True'
         Action         = $Action
@@ -246,12 +254,13 @@ function global:New-NetFirewallRule {
 }
 
 function global:Set-NetFirewallRule {
-    param([string]$DisplayName, $Enabled, [string]$Action, [string]$Direction, [string]$Profile, [string[]]$RemoteAddress, [string[]]$InterfaceAlias, $ErrorAction)
-    if ($global:FwRules.Contains($DisplayName)) {
+    param([string]$DisplayName, [string]$Name, $Enabled, [string]$Action, [string]$Direction, [string]$Profile, [string[]]$RemoteAddress, [string[]]$InterfaceAlias, $ErrorAction)
+    if ($Name) { $DisplayName = @($global:FwRules.Keys | Where-Object { [string]$global:FwRules[$_].Name -eq $Name })[0] }
+    if ($DisplayName -and $global:FwRules.Contains($DisplayName)) {
         $r = $global:FwRules[$DisplayName]
-        $r.Enabled = [string]$Enabled
-        $r.Action = $Action
-        $r.Direction = $Direction
+        if ($null -ne $Enabled) { $r.Enabled = [string]$Enabled }
+        if ($Action) { $r.Action = $Action }
+        if ($Direction) { $r.Direction = $Direction }
         if ($Profile) { $r.Profile = $Profile }
         if ($RemoteAddress) { $r.RemoteAddress = @($RemoteAddress | ForEach-Object { [string]$_ }) }
         if ($InterfaceAlias) { $r.InterfaceAlias = [string]$InterfaceAlias[0] }
@@ -265,6 +274,11 @@ function global:Get-NetFirewallInterfaceFilter {
             [pscustomobject]@{ InterfaceAlias = [string]$global:FwRules[[string]$InputObject.DisplayName].InterfaceAlias }
         }
     }
+}
+
+function global:Disable-NetFirewallRule {
+    param([string]$Name, $ErrorAction)
+    foreach ($k in @($global:FwRules.Keys)) { if ([string]$global:FwRules[$k].Name -eq $Name) { $global:FwRules[$k].Enabled = 'False' } }
 }
 
 function global:Remove-NetFirewallRule {
@@ -688,6 +702,62 @@ remote_addresses = ["LocalSubnet"]
         @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - rdp*' }).Count | Should -Be 0
         @($got.proxies | Where-Object { [int]$_.ListenPort -eq $rdpPort }).Count | Should -Be 0
         @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - forge_http*' }).Count | Should -Be 1
+    }
+
+    It 'narrows the Windows RDP rules to the tailnet and switches Shadow and the old WSL SSH rule off, recording their prior state' {
+        $rollback = Join-Path $TestDrive 'firewall-rollback.json'
+        $vendor = [IO.File]::ReadAllText($script:CanonicalVendorToml) -replace '(?m)^rollback_file\s*=.*$', ('rollback_file     = "' + $rollback.Replace('\', '\\') + '"')
+        $t = New-FakeRepoTree -Name 'tighten' -VendorTomlOverride $vendor
+        $any = @('LocalSubnet', '100.64.0.0/255.192.0.0')
+        $seed = @{ Rules = @(
+            @{ Name = 'RemoteDesktop-UserMode-In-TCP'; DisplayName = 'Remote Desktop - User Mode (TCP-In)'; LocalPort = 3389; Profile = 'Any'; RemoteAddress = $any },
+            @{ Name = 'RemoteDesktop-UserMode-In-UDP'; DisplayName = 'Remote Desktop - User Mode (UDP-In)'; LocalPort = 3389; Profile = 'Any'; RemoteAddress = $any },
+            @{ Name = 'RemoteDesktop-Shadow-In-TCP'; DisplayName = 'Remote Desktop - Shadow (TCP-In)'; LocalPort = 0; Profile = 'Any'; RemoteAddress = @('Any') },
+            @{ Name = 'MiOS-WSL-SSH'; DisplayName = 'MiOS WSL SSH (podman-MiOS-DEV)'; LocalPort = 22; Profile = 'Any'; RemoteAddress = $any },
+            @{ Name = '{1B4B86A7-C891-47F3-8ACB-D0B54288E614}'; DisplayName = 'Tailscale-In'; LocalPort = 0; Profile = 'Domain, Private'; RemoteAddress = @('Any') }
+        ) }
+        $got = Invoke-StubbedSetup -TreeObj $t -Mode 'phase4' -Seed $seed
+        $got.err | Should -Be ''
+        $by = @{}; foreach ($r in $got.rules) { $by[[string]$r.Name] = $r }
+        $tailnet = @($got.plan.TailnetScope)
+        $tailnet | Should -Not -Contain 'LocalSubnet'
+        @($tailnet | Where-Object { $_ -like '*:*' }).Count | Should -BeGreaterThan 0   # IPv6 tailnet range too
+        foreach ($n in 'RemoteDesktop-UserMode-In-TCP', 'RemoteDesktop-UserMode-In-UDP') {
+            @($by[$n].RemoteAddress) | Should -Be $tailnet
+            $by[$n].InterfaceAlias | Should -Be $got.plan.TailnetInterface
+            $by[$n].Enabled | Should -Be 'True'
+        }
+        foreach ($n in 'RemoteDesktop-Shadow-In-TCP', 'MiOS-WSL-SSH') { $by[$n].Enabled | Should -Be 'False' }   # switched off, never deleted
+        $ts = $by['{1B4B86A7-C891-47F3-8ACB-D0B54288E614}']
+        ($ts.Enabled, @($ts.RemoteAddress)) | Should -Be @('True', 'Any')   # tailscaled's own rule is never touched
+        $book = [IO.File]::ReadAllText($rollback) | ConvertFrom-Json
+        $book.'MiOS-WSL-SSH'.Enabled | Should -Be 'True'
+        $book.'MiOS-WSL-SSH'.Change | Should -Be 'disable'
+        @($book.'RemoteDesktop-UserMode-In-TCP'.RemoteAddress) | Should -Be $any
+        @($book.PSObject.Properties.Name) | Should -Not -Contain '{1B4B86A7-C891-47F3-8ACB-D0B54288E614}'
+        # The WSL guest's sshd forward is now a MiOS rule from the tailnet alone, on the tailnet adapter.
+        $ssh = @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - ssh_wsl (*' })
+        $ssh.Count | Should -Be 1
+        @($ssh[0].RemoteAddress) | Should -Not -Contain 'LocalSubnet'
+    }
+
+    It 'measures the tightened Windows rules as drift until they match, then leaves them and their rollback record alone' {
+        $rollback = Join-Path $TestDrive 'firewall-rollback-2.json'
+        $vendor = [IO.File]::ReadAllText($script:CanonicalVendorToml) -replace '(?m)^rollback_file\s*=.*$', ('rollback_file     = "' + $rollback.Replace('\', '\\') + '"')
+        $t = New-FakeRepoTree -Name 'tighten-again' -VendorTomlOverride $vendor
+        $seed = @{ Rules = @(@{ Name = 'MiOS-WSL-SSH'; DisplayName = 'MiOS WSL SSH (podman-MiOS-DEV)'; LocalPort = 22; Profile = 'Any'; RemoteAddress = @('LocalSubnet') }) }
+        # Phase 4 (elevated) tightens; then the operator's own run measures drift and asks for no UAC.
+        $got = Invoke-StubbedSetup -TreeObj $t -Mode 'phase4-then-setup' -Admin $false -Seed $seed
+        $got.err | Should -Be ''
+        @($got.hosts | Where-Object { $_ -like '*exposure drift:*' }).Count | Should -Be 0
+        @($got.startProcess).Count | Should -Be 0
+        @($got.rules | Where-Object { $_.Name -eq 'MiOS-WSL-SSH' })[0].Enabled | Should -Be 'False'
+        $book = [IO.File]::ReadAllText($rollback) | ConvertFrom-Json
+        $book.'MiOS-WSL-SSH'.Enabled | Should -Be 'True'   # the prior state, not the tightened one
+        # Negative control: the same host with the old rule switched back on is drift again.
+        $seed2 = @{ Rules = @(@{ Name = 'MiOS-WSL-SSH'; DisplayName = 'MiOS WSL SSH (podman-MiOS-DEV)'; LocalPort = 22; Profile = 'Any'; RemoteAddress = @('LocalSubnet') }) }
+        $operator = Invoke-StubbedSetup -TreeObj $t -Mode 'setup' -Admin $false -Seed $seed2
+        @($operator.hosts | Where-Object { $_ -like "*exposure drift: disable Windows rule 'MiOS-WSL-SSH'*" }).Count | Should -Be 1
     }
 
     It 'ignores MIOS_PORT_* and MIOS_PORTS_* process environment overrides in favor of SSOT' {

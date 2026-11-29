@@ -36,6 +36,9 @@ firewall.windows.profiles  MIOS_FIREWALL_WINDOWS_PROFILES
 firewall.windows.remote_addresses  MIOS_FIREWALL_WINDOWS_REMOTE_ADDRESSES
 firewall.windows.tailnet_only  MIOS_FIREWALL_WINDOWS_TAILNET_ONLY
 firewall.windows.tailnet_interface  MIOS_FIREWALL_WINDOWS_TAILNET_INTERFACE
+firewall.windows.scope_rules  MIOS_FIREWALL_WINDOWS_SCOPE_RULES
+firewall.windows.disable_rules  MIOS_FIREWALL_WINDOWS_DISABLE_RULES
+firewall.windows.rollback_file  MIOS_FIREWALL_WINDOWS_ROLLBACK_FILE
 ssot_consumers.doc  MIOS_SSOT_CONSUMERS_DOC
 ssot_consumers.max_unresolved  MIOS_SSOT_CONSUMERS_MAX_UNRESOLVED
 ssot_consumers.unresolved  MIOS_SSOT_CONSUMERS_UNRESOLVED
@@ -4486,6 +4489,7 @@ packages.glibc-hwcaps-v3.pkgs  MIOS_PACKAGES_GLIBC_HWCAPS_V3_PKGS
 packages.glibc-hwcaps-v4.enable  MIOS_PACKAGES_GLIBC_HWCAPS_V4_ENABLE
 packages.glibc-hwcaps-v4.pkgs  MIOS_PACKAGES_GLIBC_HWCAPS_V4_PKGS
 ports.stack_id  MIOS_PORTS_STACK_ID
+ports.ssh_wsl  MIOS_PORTS_SSH_WSL
 ports.ssh  MIOS_PORTS_SSH
 ports.forge_http  MIOS_PORTS_FORGE_HTTP
 ports.forge_ssh  MIOS_PORTS_FORGE_SSH
@@ -4562,6 +4566,7 @@ ports.categories.admin.base  MIOS_PORTS_CATEGORIES_ADMIN_BASE
 ports.categories.admin.stride  MIOS_PORTS_CATEGORIES_ADMIN_STRIDE
 ports.categories.admin.members  MIOS_PORTS_CATEGORIES_ADMIN_MEMBERS
 ports.categories.admin.pinned.cockpit_internal  MIOS_PORTS_CATEGORIES_ADMIN_PINNED_COCKPIT_INTERNAL
+ports.categories.admin.pinned.ssh_wsl  MIOS_PORTS_CATEGORIES_ADMIN_PINNED_SSH_WSL
 ports.categories.admin.doc  MIOS_PORTS_CATEGORIES_ADMIN_DOC
 ports.categories.webui.base  MIOS_PORTS_CATEGORIES_WEBUI_BASE
 ports.categories.webui.stride  MIOS_PORTS_CATEGORIES_WEBUI_STRIDE
@@ -6007,13 +6012,13 @@ units.mios-finetune-serve.service.Install.WantedBy  MIOS_UNITS_MIOS_FINETUNE_SER
 units.mios-firewall-ports.service.Unit.comment  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_COMMENT
 units.mios-firewall-ports.service.Unit.comment_1  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_COMMENT_1
 units.mios-firewall-ports.service.Unit.Description  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_DESCRIPTION
+units.mios-firewall-ports.service.Unit.Documentation  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_DOCUMENTATION
 units.mios-firewall-ports.service.Unit.After  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_AFTER
 units.mios-firewall-ports.service.Unit.Wants  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_WANTS
 units.mios-firewall-ports.service.Unit.Before  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_BEFORE
 units.mios-firewall-ports.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_UNIT_CONDITIONPATHEXISTS
 units.mios-firewall-ports.service.Service.Type  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_SERVICE_TYPE
 units.mios-firewall-ports.service.Service.RemainAfterExit  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_SERVICE_REMAINAFTEREXIT
-units.mios-firewall-ports.service.Service.comment_1  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_SERVICE_COMMENT_1
 units.mios-firewall-ports.service.Service.ExecStart  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_SERVICE_EXECSTART
 units.mios-firewall-ports.service.Service.comment_2  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_SERVICE_COMMENT_2
 units.mios-firewall-ports.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_FIREWALL_PORTS_SERVICE_SERVICE_NONEWPRIVILEGES
