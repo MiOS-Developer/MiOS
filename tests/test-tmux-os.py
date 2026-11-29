@@ -577,6 +577,9 @@ enabled = false
         self.assertIn("MiOS pane", h.shot(), "a quick right-click (or touch long-press) leaves the menu open")
         self.assertIn("Go to top", h.shot(delay=0.1), "copy mode adds its own items")
         h.keys("view", "Escape")
+        # tmux 3.8 menus belong to the window, so an open menu takes every attached client's keys. 3.8 also holds a
+        # lone Escape up to 500 ms while the terminal has not answered its colour queries (OSC 10/11).
+        self.assertTrue(wait(lambda: "MiOS pane" not in h.shot(delay=0.1)), "Escape closes the pane menu")
         h.I("send-keys", "-t", "main", "-X", "cancel", check=False)
         # Linux console client: single borders, named colours, ASCII status; both status lines non-empty.
         vt = h.view("vt", term="linux", w=80, h=20)
@@ -584,7 +587,9 @@ enabled = false
         vshot = h.shot("vt")
         self.assertIn("┌", vshot)
         self.assertNotIn("╭", vshot)
+        self.assertIn("Detach", vshot, "the console client's own key opens its root menu")
         h.keys("vt", "Escape")
+        self.assertTrue(wait(lambda: "┌" not in h.shot("vt", delay=0.1)), "Escape closes the console menu")
         self.assertTrue(h.I("display", "-p", "-c", vt, "#{T:status-left}").strip())
         self.assertTrue(h.I("display", "-p", "-c", c, "#{T:status-left}").strip())
         self.assertNotIn("#[fg=#", h.I("display", "-p", "-c", vt, "#{T:status-left}"))
