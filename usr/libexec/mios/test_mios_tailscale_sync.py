@@ -160,6 +160,13 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
             f"l = importlib.machinery.SourceFileLoader('s', {script!r})\n"
             "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('s', l))\n"
             "l.exec_module(m)\n"
+            # mios-tailscale-sync.service runs the sync as root, a system caller: operator_view
+            # takes only [security.operator_tier]'s values / lines / toggles from the operator
+            # tier. Pin that path so a run does not depend on the test runner's uid -- a uid at
+            # or above UID_MIN is a human caller, whose own tier merges in full. Revisions that
+            # predate the shared resolver have no mios_toml to pin.
+            "if hasattr(m, 'mios_toml'):\n"
+            "    m.mios_toml._uid_min = lambda *_a, **_k: 1 << 31\n"
             # Only the pre-fix script reads these; the fix resolves the env layers.
             f"m.VENDOR_TOML = {vendor!r}\n"
             f"m.HOST_TOML = {os.path.join(tmp, 'absent.toml')!r}\n"
