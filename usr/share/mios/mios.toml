@@ -2098,6 +2098,17 @@ grandfathered_cs = [
   "usr/share/mios/windows/MiosServiceTool.cs",
 ]
 
+# Law 14 language-per-domain targets beyond the global map (Rust native; Python AI;
+# Bun/TS Portal; bash glue). A domain names the source extensions of its allowed
+# language and the repo-relative globs it covers; `*` matches any run of characters
+# including `/`. check_target_languages (bash + miosd twins) accepts a file of a
+# domain extension only when its path matches one of that domain's globs.
+[laws.target_languages.domains.compositor_plugins]
+language = "C++"
+extensions = [".cpp", ".cc", ".cxx"]
+globs = ["usr/share/mios/hyprland/plugins/*"]
+reason = "Operator decision: C++ is a target language for compositor plugins only. Hyprland loads plugins through its C++ plugin ABI, so a compositor plugin cannot be written in another language."
+
 [laws.projection_registry]
 surfaces = [
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },

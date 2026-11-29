@@ -85,6 +85,10 @@ Adopt a **language-per-domain contract** with bash demoted to thin glue, plus a
    - **Bun/TypeScript** confined to the web Portal/configurator (never for
      privileged `/usr` system tools — `bun build --compile` drags a ~90 MB runtime
      and the npm supply-chain surface).
+   - **C++** confined to compositor plugins (operator decision): Hyprland loads
+     plugins through its C++ plugin ABI. The domain's globs live in
+     `mios.toml [laws.target_languages.domains]`, read by
+     `check_target_languages`; C++ anywhere else stays a Law 14 violation.
    - **TOML** SSOT · **YAML** pipelines/quadlets (generated-only) · **Markdown**
      docs (template-compiled). **Batch eliminated (100%); C# `mios-launch.cs`
      folded into the Rust installer core.**
