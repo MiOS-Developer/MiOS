@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4529,
-  "total_metadata_entries": 3634,
-  "total_hints": 3628,
-  "total_functions_indexed": 2600,
-  "total_related_links": 7592,
+  "total_files_scanned": 4533,
+  "total_metadata_entries": 3638,
+  "total_hints": 3632,
+  "total_functions_indexed": 2632,
+  "total_related_links": 7614,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6920,6 +6920,20 @@
       "path": "tests/powershell/WindowsRemoteAccess.Tests.ps1",
       "hint": "Pester tests for Get-MiOS.ps1's Windows remote access step ([windows.remote], [remote.sunshine]): RDP admits only existing LOCAL MiOS accounts (missing or Microsoft-linked ones are reported, never created or changed, no password is ever set), built-in accounts are refused, NLA is kept on, Sunshine installs at the system-SSOT pin and is opened from the tailnet alone on the tailnet adapter (its pairing web UI never), and the operator layer cannot move a pin or a port. Every Windows cmdlet is a recording stub.",
       "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/WslKernel.Tests.ps1",
+      "hint": "Pester unit tests for build-mios.ps1 Set-MiosWslKernel -- mios.toml [wsl2.kernel] mode \"kernel\" on the Windows host: the MiOS WSL kernel MiOS-DEV installed is copied under %LOCALAPPDATA%\\<windows_dir>\\<release>\\ and checked against its manifest sha256, .wslconfig kernel= / kernelModules= point at it with the prior values recorded once, -Revert (or any other mode) restores them, every other .wslconfig line is kept, a bad copy changes nothing, and mode \"modules\" is a no-op. Runs against TestDrive only: no .wslconfig, WSL or LOCALAPPDATA of the host is read or written.",
+      "related": [
+        "build-mios.ps1",
+        "usr/share/mios/mios.toml [wsl2.kernel]",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "usr/share/doc/mios/wsl-kms.md"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
@@ -14658,6 +14672,43 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/wsl_kernel.rs",
+      "hint": "`mios-gen wsl-kernel plan|build|install|load|loadable|ready|status|remove` -- the virtual KMS device (vkms) a WSL guest (MiOS-DEV) needs for the MiOS (Hyprland) desktop ([wsl2].kms, [wsl2.kernel]). build fetches the Microsoft WSL2-Linux-Kernel tag (mode \"modules\": the running kernel's own tag, /proc/config.gz and toolchain, refusing any built-in change and checking modversions against the stock modules; mode \"kernel\": the LATEST tag with Microsoft/config-wsl, a bzImage and a modules VHD) and builds it in a no-network builder container under the build lock; install stages it root-owned under store_dir; load (mios-wsl-kms.service) insmods it and names the card with a runtime udev alias; ready gates the operator's headless desktop unit; status / remove report and revert.",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [units.\"mios-wsl-kms.service\"] [user_units.\"mios-wsl-desktop.service\"]",
+        "tools/native/mios-service-core/src/wsl_kms.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "build-mios.ps1 (Set-MiosWslKernel)",
+        "usr/share/doc/mios/wsl-kms.md"
+      ],
+      "functions": [
+        "run",
+        "plan",
+        "build",
+        "install",
+        "load",
+        "loadable",
+        "ready",
+        "remove",
+        "elf_section",
+        "modinfo",
+        "versions",
+        "symvers",
+        "parse_config",
+        "merge_config",
+        "config_delta",
+        "module_refusals",
+        "closure",
+        "abi_check",
+        "containerfile",
+        "udev_rule",
+        "BuildLock"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/tests/btop_theme.rs",
       "hint": "Two-sided integration test suite for mios-gen render-btop-theme (ADR-0021, Law 14).",
       "related": [
@@ -16134,6 +16185,7 @@
         "listening_ports",
         "Live::probe",
         "Live::durable",
+        "windows_gate_off",
         "report",
         "Report::transport",
         "stream_launch",
@@ -16172,6 +16224,31 @@
         "usr/share/mios/quickshell/Sidebar.qml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/wsl_kms.rs",
+      "hint": "[wsl2].kms + [wsl2.kernel] shared by `mios-gen wsl-kernel` and the remote-session availability report: the validated SSOT table, the build manifest a staged vkms build carries, and -- probed read-only on the WSL guest itself -- whether it has the virtual KMS device (vkms) the MiOS (Hyprland) desktop needs, and if not, the one step that is missing (no build for this kernel, built but not installed, installed but not loaded, a load the kernel refused, no device alias).",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel]",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/share/doc/mios/wsl-kms.md"
+      ],
+      "functions": [
+        "Config::from_ssot",
+        "Fragment::parse",
+        "Manifest",
+        "Status",
+        "status",
+        "missing",
+        "release",
+        "version_of",
+        "tag_for",
+        "vkms_card"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -41219,6 +41296,25 @@
       "path": "usr/share/doc/mios/upstream/ucore-hci.md",
       "hint": "Documents the ucore-hci upstream base image lineage and specifications \u2014 the FCOS/uCore/HCI/NVIDIA foundation MiOS builds FROM. Explains what the base image provides (immutable ostree+composefs, podman, KVM/QEMU/VFIO, MOK-signed NVIDIA akmods), which tags MiOS tracks, and how this base enables the whole-system MiOS stack (bootc lifecycle, GPU-fed inference lanes, agent plane). Use to understand the bottom of the image lineage and why this base was chosen.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/wsl-kms.md",
+      "hint": "Operator guide for the MiOS (Hyprland) desktop on a WSL guest (MiOS-DEV): why the stock WSL kernel cannot run Hyprland, the vkms virtual KMS device MiOS builds for it ([wsl2].kms, [wsl2.kernel]: mode \"modules\" for the running Microsoft kernel, mode \"kernel\" for a whole MiOS WSL kernel from the latest tag), the build/install/load/remove verbs, the units that load it and start the headless desktop, how the remote-session rows and the Windows vnc forward follow it, and how to revert.",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [firewall.windows]",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "tools/native/mios-service-core/src/wsl_kms.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/lib/systemd/system/mios-wsl-kms.service",
+        "usr/lib/systemd/user/mios-wsl-desktop.service",
+        "build-mios.ps1 (Set-MiosWslKernel",
+        "Get-MiosLanExposurePlan)",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",

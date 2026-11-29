@@ -1,0 +1,22 @@
+# AI-hint: Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.
+# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, usr/lib/systemd/user/mios-wsl-desktop.service
+[Unit]
+Description=MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel])
+Documentation=file:///usr/share/doc/mios/wsl-kms.md
+ConditionVirtualization=wsl
+DefaultDependencies=no
+After=systemd-udevd.service
+After=systemd-tmpfiles-setup.service
+After=local-fs.target
+Wants=systemd-udevd.service
+Before=systemd-user-sessions.service
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/mios-gen wsl-kernel loadable
+ExecStart=/usr/bin/mios-gen wsl-kernel load
+
+[Install]
+WantedBy=multi-user.target
