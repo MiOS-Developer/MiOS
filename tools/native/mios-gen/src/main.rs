@@ -43,6 +43,7 @@ mod pod_quadlets;
 mod remote_desktop;
 mod render;
 mod session_scale;
+mod stream_hosts;
 mod sync;
 mod terminal;
 mod tmux_desktop;
@@ -926,6 +927,32 @@ enum Commands {
         /// Origin to prefix, e.g. https://guacamole.<tailnet>.ts.net
         #[arg(long)]
         base: Option<String>,
+    },
+    /// [streaming.hosts.*] firewalld services: render usr/lib/firewalld/services/<name>.xml from
+    /// [ports], or with --apply open each on the tailnet only where this host holds
+    /// [streaming].capability and remove it from every zone elsewhere.
+    #[command(name = "stream-firewall")]
+    StreamFirewall {
+        /// Repository root to render into, or with --apply the live root (default $MIOS_ROOT or /)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Fail when a committed service file is stale or orphaned instead of writing it.
+        #[arg(long, conflicts_with = "apply")]
+        check: bool,
+        /// Reconcile the live firewalld with the layered SSOT under --root.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Launch hints (moonlight://, steam://) of the [streaming.hosts.*] surfaces as an
+    /// OpenAI-format list: this host's, saying whether each is open here, or --host's.
+    #[command(name = "stream-hints")]
+    StreamHints {
+        /// Root whose layered SSOT and capability markers are read (default $MIOS_ROOT or /)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Fill the templates for this tailnet host instead of describing this one
+        #[arg(long)]
+        host: Option<String>,
     },
     #[command(name = "render-tuned")]
     RenderTuned {
@@ -2869,6 +2896,65 @@ fn main() -> ExitCode {
                     .map(|url| println!("{url}"))
                     .map_err(|message| (message, 1)),
             )
+        }
+        Commands::StreamFirewall { root, check, apply } => {
+            if apply {
+                let root = root
+                    .or_else(|| {
+                        env::var_os("MIOS_ROOT")
+                            .filter(|v| !v.is_empty())
+                            .map(PathBuf::from)
+                    })
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                return match stream_hosts::run_apply(&root) {
+                    Ok(report) => {
+                        for line in report {
+                            println!("[stream-firewall] {line}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(message) => {
+                        eprintln!("[stream-firewall] {message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            let r = resolve_root(root);
+            (
+                "stream-firewall",
+                stream_hosts::SERVICES_DIR,
+                stream_hosts::run_render(&r, check)
+                    .map(|changed| {
+                        println!(
+                            "[stream-firewall] {}",
+                            if changed {
+                                "wrote the streaming firewalld services"
+                            } else {
+                                "streaming firewalld services are current"
+                            }
+                        )
+                    })
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::StreamHints { root, host } => {
+            let root = root
+                .or_else(|| {
+                    env::var_os("MIOS_ROOT")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| PathBuf::from("/"));
+            return match stream_hosts::run_hints(&root, host.as_deref()) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("[stream-hints] {message}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Commands::RenderTuned { root, check } => {
             let r = resolve_root(root);

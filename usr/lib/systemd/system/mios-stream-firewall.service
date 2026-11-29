@@ -1,0 +1,16 @@
+# AI-hint: Reconciles the [streaming.hosts.*] firewalld services (Sunshine, Steam Remote Play) at every boot: tailnet-only where this host holds [streaming].capability, removed from every zone elsewhere -- `mios-gen stream-firewall --apply`.
+# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/stream_hosts.rs, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml
+[Unit]
+Description=MiOS streaming firewall: open [streaming.hosts.*] on the tailnet only, where this host holds [streaming].capability
+Documentation=file:///usr/share/mios/mios.toml
+After=firewalld.service mios-role.service
+Wants=firewalld.service
+ConditionPathExists=/usr/bin/firewall-cmd
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mios-gen stream-firewall --root / --apply
+
+[Install]
+WantedBy=multi-user.target

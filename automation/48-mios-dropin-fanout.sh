@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
 # AI-hint: systemd capability drop-in fan-out script (WS-BLADE).
-# AI-related: usr/share/mios/dropins/, usr/share/mios/mios.toml, /usr/lib/systemd/system/
+# AI-related: usr/share/mios/dropins/, usr/share/mios/mios.toml, /usr/lib/systemd/system/, /usr/lib/systemd/user/
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
@@ -23,6 +23,7 @@ root = sys.argv[1]
 toml_path = os.path.join(root, "usr/share/mios/mios.toml")
 dropins_dir = os.path.join(root, "usr/share/mios/dropins")
 systemd_dir = os.path.join(root, "usr/lib/systemd/system")
+user_dir = os.path.join(root, "usr/lib/systemd/user")
 
 if not os.path.isfile(toml_path):
     print(f"WARN: mios.toml not found at {toml_path}, skipping fanout.")
@@ -33,6 +34,10 @@ with open(toml_path, "rb") as f:
 
 blade = d.get("blade") or {}
 requires = blade.get("requires") or {}
+# [quadlets.scope].user Quadlets run under each login user's systemd: their
+# drop-ins belong in the user unit directory, where a system-directory copy is
+# never read (mios-sunshine ran ungated on every host that way).
+user_scope = set(((d.get("quadlets") or {}).get("scope") or {}).get("user") or [])
 
 def is_service_enabled(d, service_name):
     svc = service_name
@@ -67,6 +72,7 @@ for service, caps in requires.items():
         caps = [caps]
 
     svc_name = service if service.endswith((".service", ".socket", ".timer", ".path", ".target")) else f"{service}.service"
+    unit_dir = user_dir if service in user_scope else systemd_dir
 
     for cap in caps:
         cap = str(cap).strip()
@@ -78,7 +84,7 @@ for service, caps in requires.items():
             print(f"ERROR: capability drop-in not found at {src} for service {svc_name}")
             sys.exit(1)
 
-        dst_dir = os.path.join(systemd_dir, f"{svc_name}.d")
+        dst_dir = os.path.join(unit_dir, f"{svc_name}.d")
         os.makedirs(dst_dir, exist_ok=True)
         dst = os.path.join(dst_dir, f"50-blade-{cap}.conf")
         shutil.copy2(src, dst)

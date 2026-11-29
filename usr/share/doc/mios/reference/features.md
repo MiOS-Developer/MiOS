@@ -11,6 +11,7 @@ This document is derived directly from the [blade.archetypes] SSOT in mios.toml.
 | `controller` | `controller`, `ha-node`, `hybrid`, `k3s-master` |
 | `gpu-serving` | `compute`, `hybrid` |
 | `service-plane` | `compute`, `controller`, `desktop`, `ha-node`, `headless`, `hybrid`, `k3s-master` |
+| `stream-host` | `compute`, `desktop`, `hybrid` |
 
-<!-- derived from [blade.archetypes] SSOT (4 feature(s)) -->
+<!-- derived from [blade.archetypes] SSOT (5 feature(s)) -->
 <!-- /MIOS-GEN:features -->

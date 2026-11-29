@@ -81,7 +81,10 @@ if [[ -x /usr/libexec/mios/mios-vscode-custom-css ]]; then
     /usr/libexec/mios/mios-vscode-custom-css install --all >/dev/null 2>&1 || true
 fi
 
-VIRT=$(systemd-detect-virt 2>/dev/null || echo "None")
+# systemd-detect-virt prints "none" AND exits non-zero on bare metal, so an
+# `|| echo` inside the substitution appended a second line to that verdict.
+VIRT=$(systemd-detect-virt 2>/dev/null) || true
+[[ -n "$VIRT" ]] || VIRT="None"
 
 if [[ "$VIRT" == "container" ]]; then
     log "Container environment detected - bypassing Role Engine for stability"
@@ -120,6 +123,10 @@ ROLE="$(_canon_role "$RAW_ROLE")"
 [[ "$ROLE" == "$RAW_ROLE" ]] || log "Role alias '$RAW_ROLE' resolves to archetype '$ROLE'"
 
 CAPS="$(_caps_for "$ROLE")"
+# [blade.hardware_caps]: a capability whose hardware this box cannot prove is
+# withheld, so a hosted guest never holds a hardware-facing role.
+# shellcheck disable=SC2086
+CAPS="$(_proven_caps $CAPS)"
 if [[ -n "${SSOT_ARCHETYPES:-}" && " $SSOT_ARCHETYPES " != *" $ROLE "* ]]; then
     warn "'$ROLE' (from $ROLE_SOURCE) is not a declared archetype; known: ${SSOT_ARCHETYPES}"
     warn "no capability markers will be written -- this blade will start nothing"
@@ -145,6 +152,7 @@ for f in "${FEAT_ARR[@]:-}"; do
         warn "ignoring unknown capability '$f' -- no archetype grants it (legal: ${SSOT_CAPS_LEGAL})"
         continue
     fi
+    [[ -n "$(_proven_caps "$f")" ]] || continue
     touch "$BLADE_D/$f"
     log "Materialized additional capability marker: $f"
 done
