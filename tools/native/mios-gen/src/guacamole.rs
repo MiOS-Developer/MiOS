@@ -1,6 +1,6 @@
 // AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
-// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md
-// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, plan, render, run_render, run_url
+// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs
+// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, plan, gate, render, run_render, run_url
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,8 +12,6 @@ use toml::Value;
 pub const TARGET: &str = "/run/<guacamole.runtime_dir>/user-mapping.xml";
 pub const MAPPING_FILE: &str = "user-mapping.xml";
 pub const CATALOG_FILE: &str = "connections.json";
-/// The type field of a Guacamole client identifier: a connection, not a group.
-const CONNECTION_TYPE: &str = "c";
 const PROTOCOLS: [&str; 3] = ["rdp", "vnc", "ssh"];
 /// guacd parameters a session table may not set: the renderer owns the target and
 /// every credential comes from secrets.env, never from an SSOT value.
@@ -63,43 +61,11 @@ fn scalar(v: &Value) -> Option<String> {
     }
 }
 
-/// A host label: lowercase ASCII letters, digits and single dashes.
-pub fn label(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.trim().chars() {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
-/// The stable connection id: "<session>@<host>".
-pub fn connection_id(session: &str, host: &str) -> String {
-    format!("{session}@{host}")
-}
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn b64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
+// Host labels, connection ids and client URLs are shared with the session selector, which
+// deep-links to the same `<session>@<host>` connections (mios_service_core::remote_avail).
+#[cfg(test)]
+use mios_service_core::remote_avail::{b64_encode, client_identifier};
+pub use mios_service_core::remote_avail::{client_path, connection_id, host_label as label};
 
 /// Standard or URL-safe base64, whitespace ignored; None on any other byte.
 fn b64_decode(input: &str) -> Option<Vec<u8>> {
@@ -126,25 +92,6 @@ fn b64_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-/// Guacamole's client identifier of connection `id` in data source `data_source`:
-/// base64("<id>" NUL "c" NUL "<data_source>"), as guacamole-client's ClientIdentifier
-/// builds it, with '+', '/' and '=' percent-encoded as its own links carry it.
-pub fn client_identifier(id: &str, data_source: &str) -> String {
-    b64_encode(format!("{id}\0{CONNECTION_TYPE}\0{data_source}").as_bytes())
-        .replace('+', "%2B")
-        .replace('/', "%2F")
-        .replace('=', "%3D")
-}
-
-/// "<url_path>/#/client/<cid>": the client URL below the web app's origin.
-pub fn client_path(url_path: &str, id: &str, data_source: &str) -> String {
-    format!(
-        "{}/#/client/{}",
-        url_path.trim_end_matches('/'),
-        client_identifier(id, data_source)
-    )
 }
 
 fn xml_escape(s: &str) -> String {
@@ -643,6 +590,91 @@ pub fn plan(st: &Settings, hosts: &[Host], notes: &mut Vec<String>) -> Vec<Plann
     out
 }
 
+/// A planned connection the target cannot serve, and why (connections.json `unavailable`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skipped {
+    pub id: String,
+    pub host: String,
+    pub session: String,
+    pub label: String,
+    pub reason: String,
+}
+
+/// The shared availability report ([remote.sessions] type map) a host of this kind is judged by:
+/// this host is probed (`root`'s durable facts: units, binaries, secrets.env), a guest is a WSL
+/// guest and a Blade bare metal by assumption, and a Windows host has no MiOS session map.
+/// Transient facts (a desktop not running now) are left to the selector: the render outlives them.
+fn kind_report(
+    data: &Value,
+    root: &Path,
+    st: &Settings,
+    host: &Host,
+) -> Option<mios_service_core::remote_avail::Report> {
+    use mios_service_core::remote_avail::{report, HostFacts, Live};
+    if host.address == st.loopback {
+        let facts = HostFacts::probe(&root.join("sys"), &root.join("proc"));
+        return report(data, Some(root), &facts, &Live::durable(data, root), None).ok();
+    }
+    let virt = match host.kind.as_str() {
+        "guest" => "wsl",
+        "blade" => "none",
+        _ => return None,
+    };
+    report(
+        data,
+        None,
+        &HostFacts::assumed(virt)?,
+        &Live::default(),
+        None,
+    )
+    .ok()
+}
+
+/// SKIP_IF_UNAVAILABLE for connections: a planned connection whose session the target cannot
+/// serve (no compositor, no forward from the Windows host, a server not installed, its sign-in
+/// unset) is not rendered and is listed with its reason instead; an available one dials the
+/// port the target is reached on (a guest's sshd on the forwarded [ports].ssh_wsl).
+pub fn gate(
+    data: &Value,
+    root: &Path,
+    st: &Settings,
+    planned: Vec<Planned>,
+    notes: &mut Vec<String>,
+) -> (Vec<Planned>, Vec<Skipped>) {
+    let mut reports: BTreeMap<String, Option<mios_service_core::remote_avail::Report>> =
+        BTreeMap::new();
+    let (mut keep, mut skipped) = (Vec::new(), Vec::new());
+    for mut p in planned {
+        let report = reports
+            .entry(p.host.name.clone())
+            .or_insert_with(|| kind_report(data, root, st, &p.host));
+        let Some(t) = report
+            .as_ref()
+            .and_then(|r| r.transport(&p.session.key, &p.session.port_key))
+        else {
+            keep.push(p);
+            continue;
+        };
+        match &t.reason {
+            None => {
+                p.port = t.port;
+                keep.push(p);
+            }
+            Some(reason) => {
+                notes.push(format!("{}: skipped -- {reason}", p.id));
+                skipped.push(Skipped {
+                    id: p.id.clone(),
+                    host: p.host.name.clone(),
+                    session: p.session.key.clone(),
+                    label: p.session.label.clone(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+    }
+    (keep, skipped)
+}
+
 fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
@@ -1060,23 +1092,35 @@ pub fn run_render(root: &Path, opts: &Options) -> Result<String, String> {
     let mut notes = Vec::new();
     let status = load_status(opts.tailscale_status.as_deref(), &mut notes);
     let hosts = hosts(&st, status.as_ref(), &os_hostname(root), &mut notes);
-    let planned = if st.connections {
-        plan(&st, &hosts, &mut notes)
+    let (planned, skipped) = if st.connections {
+        let planned = plan(&st, &hosts, &mut notes);
+        gate(&data, root, &st, planned, &mut notes)
     } else {
         notes.push("[guacamole].connections = false -- no connections rendered".to_string());
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let secrets_path = opts.secrets.clone().unwrap_or_else(|| {
         root.join(st.etc_dir.trim_start_matches('/'))
             .join("secrets.env")
     });
     let secrets = read_secrets(&secrets_path, &mut notes);
-    let (xml, catalog) = render(
+    let (xml, mut catalog) = render(
         &st,
         &planned,
         &secrets,
         origin(&st, status.as_ref()).as_deref(),
         &mut notes,
+    );
+    // What was not rendered, and why: the selector shows these rows as unavailable.
+    catalog["unavailable"] = Json::Array(
+        skipped
+            .iter()
+            .map(|s| {
+                json!({"id": s.id, "object": "guacamole.connection", "host": s.host,
+                       "session": s.session, "label": s.label, "available": false,
+                       "reason": s.reason})
+            })
+            .collect(),
     );
     let count = catalog["data"].as_array().map_or(0, Vec::len);
     let mut report: Vec<String> = notes
@@ -1762,6 +1806,61 @@ warning = "disconnects the console session"
                 s.key
             );
         }
+    }
+
+    /// The shipped SSOT renders only what each target can serve and marks the rest: a WSL
+    /// guest cannot run Hyprland and is reached on its Windows host's forwards, and this host
+    /// (a bare root here: no unit, no DRM device) names what it lacks.
+    #[test]
+    fn the_shipped_ssot_gates_connections_by_what_each_target_serves() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        let mut notes = Vec::new();
+        let hosts = hosts(
+            &st,
+            Some(&status(&[
+                ("PS5", "linux", "100.64.0.102"),
+                ("X570", "windows", "100.64.0.103"),
+            ])),
+            "",
+            &mut notes,
+        );
+        let planned = plan(&st, &hosts, &mut notes);
+        let bare = tempfile::tempdir().unwrap();
+        let (kept, skipped) = gate(&data, bare.path(), &st, planned, &mut notes);
+        let reason = |id: &str| {
+            skipped
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.reason.clone())
+                .unwrap_or_default()
+        };
+        let kept_ids: Vec<&str> = kept.iter().map(|p| p.id.as_str()).collect();
+        assert!(reason("mios@x570-dev").contains("WSL guest"), "{skipped:?}");
+        assert!(reason("mios@x570-dev").contains("miosd desktop"));
+        for id in [
+            "gnome@x570-dev",
+            "tmux-os@x570-dev",
+            "mios@ps5",
+            "windows@x570",
+        ] {
+            assert!(kept_ids.contains(&id), "{id} not kept: {skipped:?}");
+        }
+        let ssh_wsl = get(&data, "ports.ssh_wsl").and_then(Value::as_integer);
+        let guest_ssh = kept.iter().find(|p| p.id == "tmux-os@x570-dev").unwrap();
+        assert_eq!(
+            Some(i64::from(guest_ssh.port)),
+            ssh_wsl,
+            "the guest's sshd is its Windows host's forward, never [ports].ssh"
+        );
+        // This (bare) host: no DRM device, no units -- each named, none rendered.
+        assert!(reason("mios@b550").contains("KMS"), "{skipped:?}");
+        assert!(reason("gnome@b550").contains("render node"), "{skipped:?}");
+        assert!(reason("tmux-os@b550").contains("sshd.service is not installed"));
+        assert!(notes
+            .iter()
+            .any(|n| n.starts_with("mios@x570-dev: skipped -- ")));
     }
 
     /// Each shipped Linux session dials the port and protocol of the server that serves it

@@ -55,6 +55,26 @@ hardware: a hosted guest has no GPU encoder or display, so its desktops are
 software VNC/RDP; the Blade's own
 hardware-encoded streams are Sunshine's, not Guacamole's.
 
+A connection whose target cannot serve its session is not rendered either,
+in the spirit of `SKIP_IF_UNAVAILABLE`: Guacamole never shows a connection that
+cannot connect. The render asks the same availability report the session
+selector uses (`mios-gen remote-desktop transports`,
+`tools/native/mios-service-core/src/remote_avail.rs`), on the durable facts of
+each target:
+
+- **this host** is probed: its DRM devices, installed units and server
+  programs, and the secrets.env keys a server signs in with;
+- **a guest** is a WSL guest: it cannot run Hyprland (`mios@<host>-dev` is
+  skipped, with how MiOS-DEV serves the MiOS session instead), and it is reached
+  only on the ports its Windows host forwards (`[firewall.windows].expose`), so
+  `tmux-os@<host>-dev` dials `[ports].ssh_wsl`, not `[ports].ssh`;
+- **a Blade** peer is bare metal by assumption; a Windows host is not judged.
+
+What is live only now (a desktop not running at render time) is left to the
+selector, which checks it when you choose. Each skipped connection is a render
+note (`<id>: skipped -- <reason>`) and an entry of `connections.json`'s
+`unavailable` list with its `reason`.
+
 ## Credentials
 
 Every credential is a key in `/etc/mios/secrets.env` (root, mode 0600), read
@@ -107,7 +127,8 @@ The render also writes `/run/mios-guacamole/connections.json` (mode 0644, no
 secrets). It is an OpenAI-style list, with one `guacamole.connection` object
 per connection: `id`, `host`, `kind`, `session`, `label`, `protocol`, `path`,
 `url`, `credentials` (`server` when guacd holds every credential, `prompt`
-when Guacamole will ask) and `warning`.
+when Guacamole will ask) and `warning`. Its `unavailable` list names each
+connection that was not rendered, with `available: false` and the `reason`.
 
 ## Checking a render
 

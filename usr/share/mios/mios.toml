@@ -8283,6 +8283,9 @@ max_devices = 4                     # redirected devices per session, 1..16
 # A credential key left unset renders the connection without it and Guacamole asks for it;
 # an SSH session without its key is skipped (sshd takes public keys only). No login has
 # no file login: Guacamole still starts. Credentials never reach the repo, a log or the browser.
+# A connection its target cannot serve ([remote.sessions] availability: no compositor, a port
+# the Windows host does not forward, a server not installed or not signed in) is skipped as
+# well and listed under connections.json `unavailable` with its reason.
 # Connection id "<session>@<host>" (host = lowercase [a-z0-9-] label) is stable for as long
 # as the host's label and the session key are. Client URL:
 #   <origin><url_path>/#/client/<cid>   cid = base64("<id>" NUL "c" NUL "<data_source>"),
