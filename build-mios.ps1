@@ -4908,6 +4908,20 @@ function Get-MiosLanExposurePlan {
             $plan.Scopes[$svc] = $tailnetScope; $plan.Interfaces[$svc] = $tailnetIf
         } else { $plan.Scopes[$svc] = @($plan.RemoteAddresses); $plan.Interfaces[$svc] = '' }
     }
+    # Windows rules MiOS tightens but does not own ([firewall.windows] scope_rules / disable_rules, system SSOT only),
+    # by stable rule Name. Their prior state goes to rollback_file, which must sit under %ProgramData%\MiOS.
+    $plan | Add-Member -NotePropertyName TailnetScope -NotePropertyValue @($tailnetScope)
+    $plan | Add-Member -NotePropertyName TailnetInterface -NotePropertyValue $tailnetIf
+    $ruleNames = { param([string]$Key) @(@(Get-MiosVendorTomlValue -Section 'firewall.windows' -Key $Key -Default @()) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) }
+    $plan | Add-Member -NotePropertyName ScopeRules -NotePropertyValue @(& $ruleNames 'scope_rules')
+    $plan | Add-Member -NotePropertyName DisableRules -NotePropertyValue @(& $ruleNames 'disable_rules')
+    $rollback = ([string](Get-MiosVendorTomlValue -Section 'firewall.windows' -Key 'rollback_file' -Default '')).Trim()
+    $rbRoot = if ($env:ProgramData) { (Join-Path $env:ProgramData 'MiOS') + '\' } else { '' }
+    if ($rollback -and ($rollback -notmatch '\.json$' -or ($rbRoot -and -not $rollback.StartsWith($rbRoot, [StringComparison]::OrdinalIgnoreCase)))) {
+        $plan.Refused += "[firewall.windows].rollback_file '$rollback' is not a .json under $rbRoot; no Windows rule is tightened"
+        $rollback = ''
+    }
+    $plan | Add-Member -NotePropertyName RollbackFile -NotePropertyValue $rollback
     return $plan
 }
 
@@ -4942,6 +4956,53 @@ function Set-MiosLanFirewallRules {
         if (-not $wanted.Contains([string]$old.DisplayName)) {
             Remove-NetFirewallRule -DisplayName ([string]$old.DisplayName) -ErrorAction SilentlyContinue
             Write-Log "firewall: removed '$($old.DisplayName)' (not in mios.toml [firewall.windows].expose)"
+        }
+    }
+
+    # Tighten the Windows rules MiOS does not own: scope_rules to the tailnet ranges on the tailnet adapter, disable_rules
+    # switched off (never deleted). The first prior state of each is kept in rollback_file; Tailscale-In (tailscaled's
+    # own, recreated by it) is never touched. Without a rollback file nothing is tightened.
+    $ruleIfT = {
+        param($Rule)
+        if (-not (Get-Command Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)) { return '' }
+        $a = [string](@($Rule | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue)[0].InterfaceAlias)
+        if ($a -eq 'Any') { '' } else { $a }
+    }
+    $record = {
+        param($Rule, [string]$Change)
+        $book = [ordered]@{}
+        if (Test-Path -LiteralPath $plan.RollbackFile) {
+            try { $o = [IO.File]::ReadAllText($plan.RollbackFile) | ConvertFrom-Json; foreach ($pr in $o.PSObject.Properties) { $book[$pr.Name] = $pr.Value } } catch { }
+        }
+        if ($book.Contains([string]$Rule.Name)) { return }
+        $af = @($Rule | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue)[0]
+        $book[[string]$Rule.Name] = [ordered]@{
+            DisplayName = [string]$Rule.DisplayName; Change = $Change; Enabled = [string]$Rule.Enabled
+            RemoteAddress = @(@($af.RemoteAddress) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ }); InterfaceAlias = (& $ruleIfT $Rule)
+        }
+        $dir = Split-Path -Parent $plan.RollbackFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        [IO.File]::WriteAllText($plan.RollbackFile, ($book | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+    }
+    if ($plan.RollbackFile) {
+        foreach ($n in @($plan.ScopeRules)) {
+            $r = $null; try { $r = @(Get-NetFirewallRule -Name $n -ErrorAction Stop)[0] } catch { $r = $null }
+            if (-not $r -or [string]$r.DisplayName -eq 'Tailscale-In') { continue }
+            if (-not $plan.TailnetScope.Count -or -not $plan.TailnetInterface) { Log-Warn "firewall: no tailnet scope to narrow '$n' to; left as it is"; continue }
+            try {
+                & $record $r 'scope'
+                Set-NetFirewallRule -Name $n -RemoteAddress $plan.TailnetScope -InterfaceAlias $plan.TailnetInterface -ErrorAction Stop
+                Write-Log "firewall: narrowed '$($r.DisplayName)' to $($plan.TailnetScope -join ',') on $($plan.TailnetInterface)"
+            } catch { Log-Warn ("firewall: could not narrow '$n': " + $_.Exception.Message) }
+        }
+        foreach ($n in @($plan.DisableRules)) {
+            $r = $null; try { $r = @(Get-NetFirewallRule -Name $n -ErrorAction Stop)[0] } catch { $r = $null }
+            if (-not $r -or [string]$r.DisplayName -eq 'Tailscale-In' -or [string]$r.Enabled -ne 'True') { continue }
+            try {
+                & $record $r 'disable'
+                Disable-NetFirewallRule -Name $n -ErrorAction Stop
+                Write-Log "firewall: disabled '$($r.DisplayName)' (prior state in $($plan.RollbackFile))"
+            } catch { Log-Warn ("firewall: could not disable '$n': " + $_.Exception.Message) }
         }
     }
     if (-not $scoped) { return }
@@ -5222,6 +5283,20 @@ function Get-MiosLanExposureDrift {
             (& $canon $af.RemoteAddress) -ne $wantScope -or $haveIf -ne $wantIf) { $drift.Add("refresh Defender rule '$name'") }
     }
     foreach ($name in @($wanted.Keys)) { if (-not $present.ContainsKey($name)) { $drift.Add("create Defender rule '$name'") } }
+    # The Windows rules MiOS tightens (Set-MiosLanFirewallRules): narrowed to the tailnet, or switched off.
+    if ($plan.RollbackFile) {
+        $tailScope = & $canon $plan.TailnetScope
+        foreach ($n in @($plan.ScopeRules)) {
+            $r = $null; try { $r = @(Get-NetFirewallRule -Name $n -ErrorAction Stop)[0] } catch { $r = $null }
+            if (-not $r -or [string]$r.DisplayName -eq 'Tailscale-In' -or -not $plan.TailnetScope.Count -or -not $plan.TailnetInterface) { continue }
+            $af = @($r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue)[0]
+            if ((& $canon $af.RemoteAddress) -ne $tailScope -or (& $ruleIf $r) -ne $plan.TailnetInterface) { $drift.Add("narrow Windows rule '$n' to the tailnet") }
+        }
+        foreach ($n in @($plan.DisableRules)) {
+            $r = $null; try { $r = @(Get-NetFirewallRule -Name $n -ErrorAction Stop)[0] } catch { $r = $null }
+            if ($r -and [string]$r.DisplayName -ne 'Tailscale-In' -and [string]$r.Enabled -eq 'True') { $drift.Add("disable Windows rule '$n'") }
+        }
+    }
     # The port proxy follows Set-MiosLanPortProxy: nothing under mirrored networking, and nothing to measure without a
     # VM address (it skips forwarding then too).
     if ((Resolve-MiosWslNetworkingMode) -ne 'mirrored' -and $WslAddress) {

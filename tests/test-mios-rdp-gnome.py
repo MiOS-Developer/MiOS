@@ -409,7 +409,7 @@ class TestGnomeSurfaces(unittest.TestCase):
     def test_tailnet_route_is_tcp_and_off_by_default(self):
         route = self.ssot["tailscale"]["serve"]["routes"]["rdp_gnome"]
         self.assertEqual((route["proto"], route["upstream"], route["enabled"]), ("tcp", "rdp_gnome", False))
-        self.assertIn("rdp_gnome", self.ssot["tailscale"]["services"]["rdp"]["routes"])
+        self.assertEqual(self.ssot["tailscale"]["services"]["rdp-gnome"]["routes"], ["rdp_gnome"])  # svc:rdp-gnome
 
     def test_units_gate_on_the_credentials(self):
         unit = self._read("usr", "lib", "systemd", "system", "mios-rdp-gnome.service")

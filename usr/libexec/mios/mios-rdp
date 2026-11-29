@@ -324,8 +324,8 @@ _wsl_host_source() {
     printf '%s/32\n' "$gw"
 }
 
-_fw_open() { # service: the tailnet zone (or tailscale_cidrs), the WSL host, and opt-in the LAN; appends to opened
-    local svc="$1" def tz cidr dev lz src zones
+_fw_open() { # service [nolan]: the tailnet zone (or tailscale_cidrs), the WSL host, and opt-in the LAN; appends to opened
+    local svc="$1" nolan="${2:-}" def tz cidr dev lz src zones
     def="$(firewall-cmd --get-default-zone)"
     if [[ "$RDP_ALLOW_TAILSCALE" == true ]]; then
         tz="$(firewall-cmd --permanent --get-zone-of-interface="$RDP_TAILSCALE_INTERFACE" 2>/dev/null || true)"
@@ -348,7 +348,7 @@ _fw_open() { # service: the tailnet zone (or tailscale_cidrs), the WSL host, and
         _fw --permanent --zone="$lz" --add-rich-rule="$(_rich "$lz" x "$src" "$svc")"
         opened+=("zone ${lz} from the WSL host ${src}")
     fi
-    if [[ "$RDP_ALLOW_LAN" == true && -n "${RDP_LAN_CIDRS// }" ]]; then
+    if [[ -z "$nolan" && "$RDP_ALLOW_LAN" == true && -n "${RDP_LAN_CIDRS// }" ]]; then
         zones=("$def")
         while read -r dev; do
             lz="$(firewall-cmd --get-zone-of-interface="$dev" 2>/dev/null || true)"
@@ -845,6 +845,74 @@ else:
 '
 }
 
+# ---- [firewall].open_ports, TAILNET ONLY: firewalld service mios-services on the tailnet zone (or tailnet
+# rich rules) plus, on a WSL NAT guest, the Windows portproxy address; plain openings are scrubbed. Break-glass
+# without Tailscale: the Blade console (NanoKVM or local). DNS ([ports].adguard_dns) stays plain: LAN clients' resolver.
+SERVICES_SVC=mios-services
+
+cmd_services_firewall() {
+    load_cfg
+    command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
+    firewall-cmd --state >/dev/null 2>&1 || { log "firewalld not running"; exit 0; }
+    local json key var port specs=() z r p opened=() dns svcs=() s pats=() svc_opened=0
+    json="$("$TOML_GET" --section firewall 2>/dev/null || echo '{}')"
+    for key in $(printf '%s' "$json" | python3 -I -c 'import json,sys
+d = json.loads(sys.stdin.read() or "{}")
+print(" ".join(k for k in d.get("open_ports", []) if isinstance(k, str) and k.replace("_", "").isalnum()))'); do
+        var="MIOS_PORTS_${key^^}"
+        port="${!var:-$("$TOML_GET" ports "$key" "" 2>/dev/null || true)}"
+        [[ "$port" =~ ^[0-9]+$ ]] || { log "[ports].${key} has no numeric value -- skipped"; continue; }
+        specs+=("${port}/tcp")
+    done
+    ((${#specs[@]})) || { log "[firewall].open_ports is empty or unreadable -- opening nothing"; exit 0; }
+    # [firewall].tailnet_services: whole firewalld services (ssh, the shares, the HCI lanes) opened the same way.
+    mapfile -t svcs < <(printf '%s' "$json" | python3 -I -c 'import json, re, sys
+d = json.loads(sys.stdin.read() or "{}")
+for s in d.get("tailnet_services", []):
+    if isinstance(s, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", s) and not s.startswith("mios-"):
+        print(s)')
+    pats=(-e "service name=\"${SERVICES_SVC}\"")
+    for s in "${svcs[@]}"; do pats+=(-e "service name=\"${s}\""); done
+    # A WSL NAT guest's sshd is forwarded by its Windows host on [ports].ssh_wsl ([firewall.windows]): the portproxy
+    # address and the tailnet reach it, nothing else.
+    if _wsl_host_source >/dev/null; then
+        port="${MIOS_PORTS_SSH_WSL:-$("$TOML_GET" ports ssh_wsl "" 2>/dev/null || true)}"
+        [[ "$port" =~ ^[0-9]+$ ]] && specs+=("${port}/tcp")
+    fi
+    _fw_define "$SERVICES_SVC" "MiOS services" "MiOS service ports from [firewall].open_ports, tailnet only" "${specs[@]}"
+    for z in $(firewall-cmd --permanent --get-zones); do
+        _fw --permanent --zone="$z" --remove-service="$SERVICES_SVC" || true
+        for p in "${specs[@]}"; do
+            if firewall-cmd --permanent --zone="$z" --query-port="$p" >/dev/null 2>&1; then
+                _fw --permanent --zone="$z" --remove-port="$p" && log "removed plain ${p} from zone ${z} (tailnet only)"
+            fi
+        done
+        for s in "${svcs[@]}"; do
+            _fw --permanent --zone="$z" --remove-service="$s" || true
+        done
+        while IFS= read -r r; do
+            [[ -n "$r" ]] && _fw --permanent --zone="$z" --remove-rich-rule="$r"
+        done < <(firewall-cmd --permanent --zone="$z" --list-rich-rules 2>/dev/null | grep -F "${pats[@]}" || true)
+    done
+    _fw_open "$SERVICES_SVC" nolan
+    for s in "${svcs[@]}"; do
+        firewall-cmd --permanent --get-services | tr ' ' '\n' | grep -qx "$s" || { log "firewalld has no service '${s}' -- skipped"; continue; }
+        _fw_open "$s" nolan
+        svc_opened=$((svc_opened + 1))
+    done
+    dns="${MIOS_PORTS_ADGUARD_DNS:-$("$TOML_GET" ports adguard_dns "" 2>/dev/null || true)}"
+    if [[ "$dns" =~ ^[0-9]+$ ]]; then
+        _fw --permanent --add-port="${dns}/tcp" || true
+        _fw --permanent --add-port="${dns}/udp" || true
+    fi
+    _fw --reload
+    if ((${#opened[@]})); then
+        log "MiOS services (${#specs[@]} ports, ${svc_opened} firewalld services) open on: $(printf '%s\n' "${opened[@]}" | sort -u | paste -sd ';'); DNS ${dns:-none} on the default zone"
+    else
+        log "MiOS services closed everywhere ([remote.rdp].allow_tailscale=${RDP_ALLOW_TAILSCALE}); DNS ${dns:-none} on the default zone"
+    fi
+}
+
 # Root: runtime switch between the servers (a trial: reboot returns to [remote.rdp].server).
 # Refuses while a client is attached. --persist does not edit the SSOT; it prints the edit to make.
 cmd_switch() {
@@ -996,6 +1064,7 @@ case "${1:-}" in
     render)   cmd_render ;;
     cert)     load_cfg; ensure_cert ;;
     firewall) cmd_firewall ;;
+    services-firewall) cmd_services_firewall ;;
     vnc)      cmd_vnc ;;
     bridge-config)  # bridge-config DIR: write DIR/bridge.json only (tests / inspection; no session needed)
               load_cfg; VNC_DIR="${2:?usage: mios-rdp bridge-config DIR}"; VNC_SOCK="$VNC_DIR/wayvnc.sock"
@@ -1011,5 +1080,5 @@ case "${1:-}" in
     status)   cmd_status ;;
     backend)  load_cfg; backend ;;
     rdp-file) cmd_rdp_file ;;
-    *) echo "usage: mios-rdp {render|cert|firewall|vnc|native|gnome|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
+    *) echo "usage: mios-rdp {render|cert|firewall|services-firewall|vnc|native|gnome|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
 esac

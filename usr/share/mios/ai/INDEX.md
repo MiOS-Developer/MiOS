@@ -354,8 +354,8 @@ Cockpit on the host listens via `cockpit.socket` whose default
 `ListenStream=9090` already binds the wildcard address.
 
 Firewalld is the actual gate. Default zone is `drop`; the ports below
-are opened by `automation/25-firewall-ports.sh` (build-time) and
-`automation/33-firewall.sh` (runtime mios-firewall-init). Port values are
+are opened tailnet only by `miosd firewall-ports` (step 44, build-time) and
+`mios-firewall-ports.service` (every boot). Port values are
 SSOT in `[ports]` of `mios.toml`:
 
 | Port  | Proto | Service | Notes |

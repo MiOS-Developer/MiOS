@@ -87,8 +87,8 @@ def _fingerprint(path: str):
 
 class TestBakeStepExit(unittest.TestCase):
     """automation/45-firewall.sh, run whole in a disposable bwrap sandbox: the
-    live root read-only, /usr/libexec (where it writes mios-firewall-init and
-    finds the isolate) and /etc/mios private tmpfs, no network, and
+    live root read-only, /usr/libexec (where it finds the isolate, and where it
+    no longer writes the dead mios-firewall-init) and /etc/mios private tmpfs, no network, and
     firewall-cmd/systemctl/nft recording stubs first on PATH. The isolate is
     the shipped one over a fixture SSOT; the result is the script's own exit."""
 
@@ -145,7 +145,8 @@ class TestBakeStepExit(unittest.TestCase):
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
         calls = os.path.join(fx, "calls")
         self.assertFalse(os.path.exists(calls), open(calls).read() if os.path.exists(calls) else "")
-        self.assertIn("FIXTURE-INIT-WRITTEN", r.stdout, r.stdout + r.stderr)
+        # The plain-port init script nothing ever ran is gone: the step writes no firewall script at all.
+        self.assertNotIn("FIXTURE-INIT-WRITTEN", r.stdout, r.stdout + r.stderr)
         return r
 
     @staticmethod

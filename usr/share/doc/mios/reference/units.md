@@ -75,7 +75,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-enforcer.container` | `usr/share/containers/systemd` | MiOS' Tetragon eBPF Kernel Enforcement Plane (Standalone Out-of-Process Quarantine) |
 | `mios-fhs-sync.service` | `usr/lib/systemd/system` | MiOS' FHS root overlay & host-guest topology runtime sync daemon |
 | `mios-finetune-serve.service` | `usr/lib/systemd/system` | MiOS' fine-tune serve (base+adapter refiner backend) |
-| `mios-firewall-ports.service` | `usr/lib/systemd/system` | MiOS': ensure firewalld has the MiOS service ports open |
+| `mios-firewall-ports.service` | `usr/lib/systemd/system` | MiOS': open the MiOS service ports in firewalld, tailnet only |
 | `mios-firewall.service` | `usr/lib/systemd/system` | MiOS': Declarative nftables container micro-segmentation firewall |
 | `mios-firstboot.target` | `usr/lib/systemd/system` | MiOS' first-boot provisioning |
 | `mios-flatpak-init.service` | `usr/lib/systemd/system` | MiOS' flatpak override policy (system-wide XDG grants) |

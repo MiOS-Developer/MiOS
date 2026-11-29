@@ -1,21 +1,10 @@
-# AI-hint: Ensures critical MiOS service ports (resolved from the `[ports]` SSOT: open_webui, hermes, searxng, cockpit and peers, plus DNS 53) are opened in firewalld at boot to prevent connectivity loss for Open WebUI, Hermes, Cockpit, and...
-# AI-doc: usr/share/doc/mios/manual/system.md
+# AI-hint: Opens the MiOS service ports ([firewall].open_ports, resolved from [ports]) on the TAILNET ONLY at every boot: firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows host's portproxy address on a WSL NAT guest), and scrubs every plain opening of them. AdGuard DNS stays open for the Blade's own LAN clients.
+# AI-doc: usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md
 [Unit]
-# Ensure MiOS service ports are open in firewalld at every boot.
-#
-# Why this exists: automation/44-firewall-ports.sh writes the firewalld
-# zone XML at OCI build time via firewall-offline-cmd. On stale OCI
-# images (pre-2026-05) OR when the install-time script didn't run / the
-# XML didn't persist, firewalld comes up with no ports open and ALL
-# Windows->WSL bridging silently times out (operator-confirmed
-# regression 2026-05-15: Open WebUI/Hermes/Cockpit/SearXNG inaccessible
-# post-reinstall; firewall-cmd --list-ports returned empty; adding the
-# ports manually instantly restored all 4 services).
-#
-# This unit runs at every boot and is idempotent: --add-port on a port
-# that's already open is a no-op. No-ops cleanly when firewalld is
-# absent (ConditionPathExists) or inactive.
-Description='MiOS': ensure firewalld has the MiOS service ports open
+# Break-glass while Tailscale is down: the Blade console (NanoKVM or local).
+# No LAN exception is opened for SSH or anything else in [firewall].open_ports.
+Description='MiOS': open the MiOS service ports in firewalld, tailnet only
+Documentation=file:///usr/libexec/mios/mios-rdp
 After=firewalld.service network-online.target
 Wants=firewalld.service network-online.target
 Before=mios-agent-pipe.service mios-open-webui.service mios-searxng.service
@@ -24,27 +13,7 @@ ConditionPathExists=/usr/bin/firewall-cmd
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# The list is SSOT [firewall].open_ports (keys of [ports]), read from its
-# install.env projection MIOS_FIREWALL_OPEN_PORTS; each key resolves through
-# MIOS_PORTS_<KEY>. An empty or unreadable selector opens nothing rather than
-# a guessed set. AdGuard DNS ([ports].adguard_dns) needs both tcp and udp.
-ExecStart=/bin/bash -c '\
-    set +e; \
-    if [ -f /etc/mios/install.env ]; then source /etc/mios/install.env; fi; \
-    if [ -z "$${MIOS_FIREWALL_OPEN_PORTS}" ]; then \
-        echo "mios-firewall-ports: [firewall].open_ports is empty or install.env is unreadable -- opening nothing"; \
-        exit 0; \
-    fi; \
-    for key in $${MIOS_FIREWALL_OPEN_PORTS//,/ }; do \
-        var="MIOS_PORTS_$${key^^}"; p="$${!var}"; \
-        case "$$p" in ""|*[!0-9]*) echo "mios-firewall-ports: [ports].$$key has no numeric value -- skipped"; continue ;; esac; \
-        /usr/bin/firewall-cmd --permanent --add-port=$${p}/tcp >/dev/null 2>&1; \
-    done; \
-    dns="$${MIOS_PORTS_ADGUARD_DNS}"; \
-    case "$$dns" in ""|*[!0-9]*) ;; *) /usr/bin/firewall-cmd --permanent --add-port=$${dns}/tcp --add-port=$${dns}/udp >/dev/null 2>&1 ;; esac; \
-    /usr/bin/firewall-cmd --reload >/dev/null 2>&1; \
-    echo "MiOS firewalld ports: $$(/usr/bin/firewall-cmd --list-ports 2>/dev/null)"; \
-    exit 0'
+ExecStart=/usr/libexec/mios/mios-rdp services-firewall
 
 # Hardening: only the firewall-cmd binary needs system privileges; lock
 # everything else down.
