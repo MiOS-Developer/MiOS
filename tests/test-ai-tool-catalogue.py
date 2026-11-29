@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -49,32 +50,36 @@ def _hermes_scan():
     """Hermes's own scan_for_threats when importable, else None."""
     sources = [Path("/usr/lib/mios/agents/hermes-agent/tools/threat_patterns.py")]
     tmp = tempfile.mkdtemp(prefix="mios-hermes-scan-")
-    tarball = ROOT / "usr/share/mios/vendored/wheels/hermes_agent.tar.gz"
-    if tarball.is_file():
-        try:
-            with tarfile.open(tarball) as tar:
-                for member in tar.getmembers():
-                    if member.isfile() and member.name.endswith("tools/threat_patterns.py"):
-                        data = tar.extractfile(member).read()
-                        out = Path(tmp) / "threat_patterns.py"
-                        out.write_bytes(data)
-                        sources.append(out)
-                        break
-        except (tarfile.TarError, OSError, EOFError):   # a truncated / pointer tarball
-            pass
-    for path in sources:
-        if not path.is_file():
-            continue
-        try:
-            spec = importlib.util.spec_from_file_location("hermes_threat_patterns", path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            scan = getattr(mod, "scan_for_threats", None)
-            if callable(scan):
-                return scan
-        except Exception:  # noqa: BLE001 -- the module may need the rest of Hermes
-            continue
-    return None
+    try:
+        tarball = ROOT / "usr/share/mios/vendored/wheels/hermes_agent.tar.gz"
+        if tarball.is_file():
+            try:
+                with tarfile.open(tarball) as tar:
+                    for member in tar.getmembers():
+                        if member.isfile() and member.name.endswith("tools/threat_patterns.py"):
+                            data = tar.extractfile(member).read()
+                            out = Path(tmp) / "threat_patterns.py"
+                            out.write_bytes(data)
+                            sources.append(out)
+                            break
+            except (tarfile.TarError, OSError, EOFError):   # a truncated / pointer tarball
+                pass
+        for path in sources:
+            if not path.is_file():
+                continue
+            try:
+                spec = importlib.util.spec_from_file_location("hermes_threat_patterns", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                scan = getattr(mod, "scan_for_threats", None)
+                if callable(scan):
+                    return scan
+            except Exception:  # noqa: BLE001 -- the module may need the rest of Hermes
+                continue
+        return None
+    finally:
+        # exec_module has run by now: the loaded scanner no longer needs its extracted file.
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _rendered_grounding() -> str:
