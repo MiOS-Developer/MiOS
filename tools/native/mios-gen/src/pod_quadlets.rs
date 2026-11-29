@@ -284,6 +284,13 @@ pub fn resolve_one(
     // such as ${MIOS_PORTS_NODE:-8650} otherwise reaches Podman literally.
     // Resolve ports from the layered SSOT, never a stale template fallback or
     // ambient login-shell export. The singular prefix is a legacy alias.
+    // A port named in [generator].placeholders stays a reference in the tracked file instead
+    // (mios-sunshine.container); automation/34-render-quadlets.sh bakes it into the image.
+    if (name.starts_with("MIOS_PORTS_") || name.starts_with("MIOS_PORT_"))
+        && placeholders.contains(name)
+    {
+        return Ok(format!("${{{inner}}}"));
+    }
     if name.starts_with("MIOS_PORTS_") || name.starts_with("MIOS_PORT_") {
         let canonical = name
             .strip_prefix("MIOS_PORT_")
@@ -1564,6 +1571,24 @@ pub fn run_pod_quadlets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_named_in_generator_placeholders_stays_a_reference() {
+        let exports = BTreeMap::from([
+            ("MIOS_PORTS_TEST".to_string(), "19001".to_string()),
+            ("MIOS_PORTS_KEEP".to_string(), "19002".to_string()),
+        ]);
+        let keep = BTreeSet::from(["MIOS_PORTS_KEEP".to_string()]);
+        let sidecars = BTreeMap::new();
+        assert_eq!(
+            resolve_one("MIOS_PORTS_KEEP", &keep, &exports, &sidecars).unwrap(),
+            "${MIOS_PORTS_KEEP}"
+        );
+        assert_eq!(
+            resolve_one("MIOS_PORTS_TEST", &keep, &exports, &sidecars).unwrap(),
+            "19001"
+        );
+    }
 
     #[test]
     fn host_group_add_projects_the_canonical_gid_and_preserves_other_groups() {

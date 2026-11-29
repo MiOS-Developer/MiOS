@@ -21,10 +21,10 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 Environment=HOME=%h
 Environment=LANG=C.UTF-8
 Environment=XDG_CACHE_HOME=%h/.config/sunshine/cache
-Exec=capture=portal port=47989
+Exec=capture=portal port=${MIOS_PORTS_SUNSHINE}
 Group=%G
 GroupAdd=keep-groups
-HealthCmd=curl -kfsS --max-time 5 https://localhost:47990/api/configLocale >/dev/null
+HealthCmd=curl -kfsS --max-time 5 https://localhost:${MIOS_PORTS_SUNSHINE_WEB}/api/configLocale >/dev/null
 HealthInterval=30s
 HealthRetries=3
 HealthStartPeriod=20s
