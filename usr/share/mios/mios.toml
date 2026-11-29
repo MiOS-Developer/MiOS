@@ -211,6 +211,9 @@ ProtectHome = "read-only"
 PrivateTmp = "yes"
 NoNewPrivileges = "yes"
 
+[units."mios-ras-check.service".Install]
+WantedBy = "multi-user.target"
+
 [units."mios-ras-check.timer".Unit]
 comment = "# AI-hint: Re-runs mios-ras-check hourly so corrected machine-check errors surface while the boot that logged them is still up.\n# AI-related: mios-ras-check.service, timers.target"
 Description = "'MiOS' hardware error check schedule"
@@ -235,6 +238,9 @@ ExecStart = "/usr/libexec/mios/mios-tailscale-sync"
 # [tailscale.exit_node_health].state lives here between timer runs.
 RuntimeDirectory = "mios-tailscale-sync"
 RuntimeDirectoryPreserve = "yes"
+
+[units."mios-tailscale-sync.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-tailscale-sync.timer".Unit]
 comment = "# AI-hint: Re-runs mios-tailscale-sync so the exit node follows [tailscale].exit_nodes as peers come and go.\n# AI-related: mios-tailscale-sync.service, timers.target"
@@ -531,6 +537,7 @@ ExecStartPre = "/usr/libexec/mios/mios-rdp render"
 ExecStart = ["", "/usr/bin/xrdp-sesman --nodaemon --config /run/mios/rdp/sesman.ini"]
 
 [units."mios-rdp-firewall.service".Unit]
+comment = "# AI-hint: Oneshot running `mios-rdp firewall`: opens [ports].rdp and [ports].rdp_gnome on the tailnet firewalld zone only, per [remote.rdp] and [remote.gnome], so RDP is never reachable from the LAN or WAN zones.\n# AI-related: /usr/libexec/mios/mios-rdp, firewalld.service, xrdp.service"
 Description = "MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome])"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 After = "firewalld.service"
@@ -7197,6 +7204,9 @@ RuntimeDirectoryPreserve = "yes"
 RemainAfterExit = "no"
 ExecStart = "/usr/bin/mios-gen light-backend --apply --reload"
 
+[units."mios-light-backend.service".Install]
+WantedBy = "mios-llm-light.service"
+
 [units."mios-heavy-engine.service".Unit]
 comment = "# AI-hint: Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/containers/systemd/mios-llm-heavy.container"
 Description = "'MiOS' heavy engine image projection"
@@ -7208,6 +7218,9 @@ Before = "mios-llm-heavy.service"
 Type = "oneshot"
 RemainAfterExit = "no"
 ExecStart = "/usr/bin/mios-gen model-tier --root / --lane heavy --image-dropin --apply --reload"
+
+[units."mios-heavy-engine.service".Install]
+WantedBy = "mios-llm-heavy.service"
 
 [llamacpp]
 enable     = true   # additive + gated; flip on after GGUFs baked + verified live
@@ -18930,6 +18943,13 @@ dest_dir = "usr/lib/systemd/system"
 name_prefix = "mios-"
 name_suffix = ".service"
 emit = "file"
+
+# Units an operator ruling forbids enabling ship without [Install]. Each entry
+# waives only the [Install] marker for that one unit, its reason must open with
+# "Ruling <id>:", and the unit must cite the same ruling. A stale entry (the
+# unit gained [Install]) fails conformance.
+[templates.systemd-unit.install_exemptions]
+"mios-attest.service" = "Ruling Q7: mios-attest-server stays disabled, conditioned off, until Keylime replaces it, so the unit carries no Install section and no WantedBy"
 
 [templates.quadlet]
 match = "^usr/share/containers/systemd/[\\w-]+\\.(?:container|pod|network|volume|image)$"

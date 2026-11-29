@@ -17,6 +17,54 @@ struct CompiledTemplate {
     required_header: bool,
     required_markers: Vec<String>,
     required_ordered: Vec<String>,
+    /// Repo-relative unit path -> the ruling that forbids its `[Install]` section.
+    install_exemptions: HashMap<String, String>,
+}
+
+/// The one marker an install exemption may waive.
+const INSTALL_MARKER: &str = "[Install]";
+
+/// `[templates.<t>.install_exemptions]`: unit file name -> reason. A unit may
+/// omit `[Install]` only where an operator ruling forbids enabling it, so the
+/// reason must open with `Ruling <id>` and the unit itself must cite that ruling.
+/// Nothing else is waived: the header and every other marker are still checked.
+fn parse_install_exemptions(
+    tname: &str,
+    tcfg: &serde_json::Value,
+    pattern: &Regex,
+) -> Result<HashMap<String, String>, String> {
+    let mut out = HashMap::new();
+    let Some(rows) = tcfg.get("install_exemptions") else {
+        return Ok(out);
+    };
+    let rows = rows.as_object().ok_or(format!(
+        "[templates.{tname}].install_exemptions must be a table of unit = reason"
+    ))?;
+    let dest = tcfg.get("dest_dir").and_then(|v| v.as_str()).unwrap_or("");
+    if dest.is_empty() && !rows.is_empty() {
+        return Err(format!(
+            "[templates.{tname}].install_exemptions needs the template's dest_dir to locate units"
+        ));
+    }
+    for (unit, reason) in rows {
+        let reason = reason.as_str().unwrap_or("").trim();
+        let ruling = reason
+            .strip_prefix("Ruling ")
+            .and_then(|r| r.split(|c: char| c == ':' || c.is_whitespace()).next())
+            .filter(|id| !id.is_empty())
+            .ok_or(format!(
+                "[templates.{tname}].install_exemptions '{unit}' must give its reason as \
+                 \"Ruling <id>: ...\" -- an exemption without a ruling is a silent skip"
+            ))?;
+        let rel = format!("{}/{unit}", dest.trim_end_matches('/'));
+        if !pattern.is_match(&rel) {
+            return Err(format!(
+                "[templates.{tname}].install_exemptions '{unit}' resolves to {rel}, which the template does not govern"
+            ));
+        }
+        out.insert(rel, ruling.to_string());
+    }
+    Ok(out)
 }
 
 fn load_grandfathered(root: &Path) -> HashSet<String> {
@@ -213,12 +261,14 @@ fn run_conformance(
                 }
             }
         }
+        let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
             name: tname.clone(),
             pattern: re,
             required_header,
             required_markers,
             required_ordered,
+            install_exemptions,
         });
     }
 
@@ -304,8 +354,35 @@ fn run_conformance(
                     ));
                     break;
                 }
+                let exempt_install = match ct.install_exemptions.get(&rel_path) {
+                    None => false,
+                    Some(ruling) => {
+                        if content.contains(INSTALL_MARKER) {
+                            unconforming.push((
+                                rel_path.clone(),
+                                format!(
+                                    "Stale install exemption: the unit has {INSTALL_MARKER:?}; drop it from [templates.{}].install_exemptions",
+                                    ct.name
+                                ),
+                            ));
+                            break;
+                        }
+                        if !content.contains(&format!("Ruling {ruling}")) {
+                            unconforming.push((
+                                rel_path.clone(),
+                                format!(
+                                    "Install exemption cites Ruling {ruling}, but the unit does not (required by {})",
+                                    ct.name
+                                ),
+                            ));
+                            break;
+                        }
+                        true
+                    }
+                };
+                let waived = |m: &String| exempt_install && m == INSTALL_MARKER;
                 let mut marker_failed = false;
-                for marker in &ct.required_markers {
+                for marker in ct.required_markers.iter().filter(|m| !waived(m)) {
                     if !content.contains(marker) {
                         unconforming.push((
                             rel_path.clone(),
@@ -322,7 +399,7 @@ fn run_conformance(
                     break;
                 }
                 let mut last_pos = 0;
-                for marker in &ct.required_ordered {
+                for marker in ct.required_ordered.iter().filter(|m| !waived(m)) {
                     if let Some(pos) = content[last_pos..].find(marker) {
                         last_pos += pos + marker.len();
                     } else {
@@ -1239,6 +1316,97 @@ mod tests {
         .unwrap();
         let err = run_conformance(&dir, None).unwrap_err();
         assert!(err.contains("checked=0"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn unit_tree(tag: &str, exemptions: &str, units: &[(&str, &str)]) -> PathBuf {
+        let dir = test_dir(tag);
+        fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
+        fs::create_dir_all(dir.join("usr/lib/systemd/system")).unwrap();
+        fs::write(
+            dir.join("usr/share/mios/mios.toml"),
+            format!(
+                "[templates.systemd-unit]\nmatch = '^usr/lib/systemd/system/[\\w-]+\\.service$'\n\
+                 dest_dir = 'usr/lib/systemd/system'\n\
+                 required_markers = ['[Unit]', '[Service]', '[Install]']\n\
+                 required_ordered = ['[Unit]', '[Service]', '[Install]']\n{exemptions}"
+            ),
+        )
+        .unwrap();
+        for (name, body) in units {
+            fs::write(dir.join("usr/lib/systemd/system").join(name), body).unwrap();
+        }
+        dir
+    }
+
+    const EXEMPT_Q7: &str =
+        "[templates.systemd-unit.install_exemptions]\n'a.service' = 'Ruling Q7: disabled until replaced'\n";
+    const NO_INSTALL: &str =
+        "# AI-hint: x\n[Unit]\n# Ruling Q7: off\n[Service]\nExecStart=/bin/true\n";
+    const WITH_INSTALL: &str = "# AI-hint: x\n[Unit]\n[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n";
+
+    #[test]
+    fn install_exemption_waives_only_the_named_unit() {
+        let dir = unit_tree(
+            "exempt",
+            EXEMPT_Q7,
+            &[("a.service", NO_INSTALL), ("b.service", WITH_INSTALL)],
+        );
+        assert_eq!(run_conformance(&dir, None).unwrap().1, 0);
+        // a different unit without [Install] still fails
+        fs::write(dir.join("usr/lib/systemd/system/b.service"), NO_INSTALL).unwrap();
+        assert_eq!(
+            run_conformance(&dir, None).unwrap_err(),
+            "1 unconforming files exceeds ceiling 0"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn install_exemption_still_checks_header_and_other_markers() {
+        let body = "[Unit]\n# Ruling Q7\n[Service]\n";
+        let dir = unit_tree("exempt_hdr", EXEMPT_Q7, &[("a.service", body)]);
+        assert!(
+            run_conformance(&dir, None).is_err(),
+            "missing AI-hint is not waived"
+        );
+        fs::write(
+            dir.join("usr/lib/systemd/system/a.service"),
+            "# AI-hint: x\n[Unit]\n# Ruling Q7\n",
+        )
+        .unwrap();
+        assert!(
+            run_conformance(&dir, None).is_err(),
+            "missing [Service] is not waived"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn install_exemption_must_be_live_and_cited() {
+        // the unit regained [Install]: the exemption is stale
+        let dir = unit_tree("exempt_stale", EXEMPT_Q7, &[("a.service", WITH_INSTALL)]);
+        assert!(run_conformance(&dir, None).is_err());
+        // the unit does not cite the ruling
+        fs::write(
+            dir.join("usr/lib/systemd/system/a.service"),
+            "# AI-hint: x\n[Unit]\n[Service]\n",
+        )
+        .unwrap();
+        assert!(run_conformance(&dir, None).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn install_exemption_needs_a_ruling() {
+        let dir = unit_tree(
+            "exempt_noruling",
+            "[templates.systemd-unit.install_exemptions]\n'a.service' = 'not needed'\n",
+            &[("a.service", NO_INSTALL)],
+        );
+        assert!(run_conformance(&dir, None)
+            .unwrap_err()
+            .contains("silent skip"));
         let _ = fs::remove_dir_all(dir);
     }
 
