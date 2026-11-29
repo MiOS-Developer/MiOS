@@ -1,6 +1,7 @@
 // AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
-// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs
-// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, plan, gate, render, run_render, run_url
+// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs
+// AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, hosts_seen, plan, gate, render, origin, origin_seen, run_render, run_url
+use mios_service_core::tailnet::{self, Source, View};
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -481,14 +482,55 @@ fn tailnet_address(peer: &Json) -> Option<String> {
 /// [[guacamole.hosts]], then tailnet peers (`status` = `tailscale status --json`) of
 /// tailnet OS linux (kind blade) or windows (kind windows, plus its MiOS-DEV guest).
 /// Shared nodes and hosted exit nodes (a Location) are no MiOS hosts and are left out.
+#[cfg(test)]
 pub fn hosts(
     st: &Settings,
     status: Option<&Json>,
     os_hostname: &str,
     notes: &mut Vec<String>,
 ) -> Vec<Host> {
+    hosts_seen(st, status, false, os_hostname, notes)
+}
+
+/// [`hosts`] from a tailnet view. `guest` = the status is a WSL guest's Windows host's (its Self
+/// is that host, never this one): the Windows host is then listed with its own sessions at its
+/// tailnet address, and this guest is labelled as every other host labels it --
+/// "<windows host><guest_suffix>" -- taking the guest offer, so no second guest is derived.
+pub fn hosts_seen(
+    st: &Settings,
+    status: Option<&Json>,
+    guest: bool,
+    os_hostname: &str,
+    notes: &mut Vec<String>,
+) -> Vec<Host> {
     let offer = |kind: &str| st.offer.get(kind).cloned().unwrap_or_default();
     let mut by_name: BTreeMap<String, Host> = BTreeMap::new();
+    let windows_host = if guest {
+        label(status_text(status, &["Self", "HostName"]))
+    } else {
+        String::new()
+    };
+    if st.discover && !windows_host.is_empty() && glob_match(&st.host_glob, &windows_host) {
+        match status
+            .and_then(|s| s.get("Self"))
+            .and_then(tailnet_address)
+        {
+            Some(address) => {
+                by_name.insert(
+                    windows_host.clone(),
+                    Host {
+                        name: windows_host.clone(),
+                        address,
+                        kind: "windows".to_string(),
+                        sessions: offer("windows"),
+                    },
+                );
+            }
+            None => notes.push(format!(
+                "this guest's Windows host {windows_host}: no address -- skipped"
+            )),
+        }
+    }
     if st.discover {
         if let Some(peers) = status.and_then(|s| s.get("Peer")).and_then(Json::as_object) {
             for peer in peers.values() {
@@ -499,6 +541,14 @@ pub fn hosts(
                 }
                 let name = label(peer.get("HostName").and_then(Json::as_str).unwrap_or(""));
                 if name.is_empty() || !glob_match(&st.host_glob, &name) {
+                    continue;
+                }
+                // The Windows host is this view's Self: a peer reusing its HostName (a stale
+                // node of the same machine) never replaces it.
+                if !windows_host.is_empty() && name == windows_host {
+                    notes.push(format!(
+                        "tailnet peer {name}: has this guest's Windows host's name -- skipped"
+                    ));
                     continue;
                 }
                 let kind = match peer.get("OS").and_then(Json::as_str).unwrap_or("") {
@@ -537,13 +587,22 @@ pub fn hosts(
     for h in &st.hosts {
         by_name.insert(h.name.clone(), h.clone());
     }
-    let me = [
-        st.self_name.clone(),
-        label(status_text(status, &["Self", "HostName"])),
-        label(os_hostname),
-    ]
-    .into_iter()
-    .find(|n| !n.is_empty());
+    // A guest's own label is the one every other host derives for it from its Windows host.
+    let derived = if guest {
+        (!windows_host.is_empty() && !st.guest_suffix.is_empty())
+            .then(|| label(&format!("{windows_host}{}", st.guest_suffix)))
+            .unwrap_or_default()
+    } else {
+        label(status_text(status, &["Self", "HostName"]))
+    };
+    let me = [st.self_name.clone(), derived, label(os_hostname)]
+        .into_iter()
+        .find(|n| !n.is_empty());
+    let kind = if guest && st.offer.contains_key("guest") {
+        "guest".to_string()
+    } else {
+        st.self_kind.clone()
+    };
     match me {
         Some(name) => {
             let sessions = st
@@ -551,13 +610,13 @@ pub fn hosts(
                 .iter()
                 .find(|h| h.name == name)
                 .map(|h| h.sessions.clone())
-                .unwrap_or_else(|| offer(&st.self_kind));
+                .unwrap_or_else(|| offer(&kind));
             by_name.insert(
                 name.clone(),
                 Host {
                     name,
                     address: st.loopback.clone(),
-                    kind: st.self_kind.clone(),
+                    kind,
                     sessions,
                 },
             );
@@ -939,12 +998,22 @@ fn read_secrets(path: &Path, notes: &mut Vec<String>) -> BTreeMap<String, String
 
 /// The catalog's URL origin: the Tailscale Service carrying serve_route, else this
 /// node's route; None while neither is published or the tailnet name is unknown.
+#[cfg(test)]
 pub fn origin(st: &Settings, status: Option<&Json>) -> Option<String> {
+    origin_seen(st, status, false)
+}
+
+/// [`origin`] from a tailnet view; `guest` = a WSL guest's Windows host's status, whose Self
+/// is that host: no `tailscale serve` route of this guest's runs there, so only a Service names one.
+pub fn origin_seen(st: &Settings, status: Option<&Json>, guest: bool) -> Option<String> {
     let suffix = status_text(status, &["MagicDNSSuffix"]).trim_matches('.');
     if let Some(svc) = &st.service {
         if !suffix.is_empty() {
             return Some(format!("https://{svc}.{suffix}"));
         }
+    }
+    if guest {
+        return None;
     }
     let dns = status_text(status, &["Self", "DNSName"]).trim_end_matches('.');
     match (st.node_route, dns.is_empty(), st.web_port) {
@@ -975,44 +1044,43 @@ fn os_hostname(root: &Path) -> String {
     name.lines().next().unwrap_or("").trim().to_string()
 }
 
-fn load_status(path: Option<&Path>, notes: &mut Vec<String>) -> Option<Json> {
-    let raw = match path {
+/// This host's tailnet view ([tailscale.status]): its own tailscaled, or -- a WSL guest --
+/// its Windows host's tailscale through interop. `path` is a recorded status
+/// (`--tailscale-status`), read as this host's source prints it. Why there is none is a note.
+fn load_view(data: &Value, wsl: bool, path: Option<&Path>, notes: &mut Vec<String>) -> View {
+    let settings = match tailnet::Settings::from_doc(data, wsl) {
+        Ok(s) => s,
+        Err(e) => {
+            notes.push(format!("{e} -- no tailnet peers"));
+            return View::default();
+        }
+    };
+    let none = || View {
+        source: settings.source,
+        ..View::default()
+    };
+    let view = match path {
         Some(p) => match fs::read_to_string(p) {
-            Ok(t) => t,
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(status) => View::from_status(settings.source, status),
+                Err(e) => {
+                    notes.push(format!(
+                        "tailscale status is not JSON ({e}) -- no tailnet peers"
+                    ));
+                    return none();
+                }
+            },
             Err(e) => {
                 notes.push(format!("{}: {e} -- no tailnet peers", p.display()));
-                return None;
+                return none();
             }
         },
-        None => match std::process::Command::new("tailscale")
-            .args(["status", "--json"])
-            .output()
-        {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-            Ok(o) => {
-                notes.push(format!(
-                    "tailscale status --json failed ({}) -- no tailnet peers",
-                    o.status
-                ));
-                return None;
-            }
-            Err(e) => {
-                notes.push(format!(
-                    "tailscale CLI unavailable ({e}) -- no tailnet peers"
-                ));
-                return None;
-            }
-        },
+        None => View::discover(&settings),
     };
-    match serde_json::from_str(&raw) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            notes.push(format!(
-                "tailscale status is not JSON ({e}) -- no tailnet peers"
-            ));
-            None
-        }
+    if let Some(reason) = &view.reason {
+        notes.push(format!("{reason} -- no tailnet peers"));
     }
+    view
 }
 
 /// Write `body` to dir/name through a same-directory rename, so Guacamole (which re-reads
@@ -1112,8 +1180,11 @@ pub fn run_render(root: &Path, opts: &Options) -> Result<String, String> {
     let data = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
     let st = settings(&data)?;
     let mut notes = Vec::new();
-    let status = load_status(opts.tailscale_status.as_deref(), &mut notes);
-    let hosts = hosts(&st, status.as_ref(), &os_hostname(root), &mut notes);
+    let wsl = mios_service_core::remote_avail::HostFacts::probe(&root.join("sys"), &root.join("proc")).wsl;
+    let view = load_view(&data, wsl, opts.tailscale_status.as_deref(), &mut notes);
+    let guest = view.source == Source::WindowsHost;
+    let status = view.status;
+    let hosts = hosts_seen(&st, status.as_ref(), guest, &os_hostname(root), &mut notes);
     let (planned, skipped) = if st.connections {
         let planned = plan(&st, &hosts, &mut notes);
         gate(&data, root, &st, planned, &mut notes)
@@ -1130,7 +1201,7 @@ pub fn run_render(root: &Path, opts: &Options) -> Result<String, String> {
         &st,
         &planned,
         &secrets,
-        origin(&st, status.as_ref()).as_deref(),
+        origin_seen(&st, status.as_ref(), guest).as_deref(),
         &mut notes,
     );
     // What was not rendered, and why: the selector shows these rows as unavailable.
@@ -1954,6 +2025,118 @@ warning = "disconnects the console session"
         assert!(notes
             .iter()
             .any(|n| n.starts_with("mios@x570-dev: skipped -- ")));
+    }
+
+    /// A recorded `tailscale.exe status --json` of a WSL guest's Windows host (fake names and
+    /// addresses): Self is the Windows host X570, PS5 a peer.
+    fn windows_host_status() -> Json {
+        let mut s = status(&[("PS5", "linux", "100.64.0.102")]);
+        s["Self"] = json!({"HostName": "X570", "DNSName": "x570.tail0000.ts.net.", "OS": "windows",
+                           "TailscaleIPs": ["100.64.0.103", "fd7a::7"]});
+        s
+    }
+
+    /// MiOS-DEV seen through its Windows host: it labels itself as every other host derives it
+    /// ("<windows host><guest_suffix>"), takes the guest offer over loopback, and lists its
+    /// Windows host's own sessions at that host's tailnet address -- no host tier needed.
+    #[test]
+    fn a_wsl_guest_seen_through_its_windows_host_labels_itself_as_the_mesh_does() {
+        let st = st();
+        let s = windows_host_status();
+        let mut notes = Vec::new();
+        let hosts = hosts_seen(&st, Some(&s), true, "dev-guest", &mut notes);
+        let names: Vec<_> = hosts
+            .iter()
+            .map(|h| (h.name.as_str(), h.address.as_str(), h.kind.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("ps5", "100.64.0.102", "blade"),
+                ("x570", "100.64.0.103", "windows"),
+                ("x570-dev", "127.0.0.1", "guest")
+            ]
+        );
+        assert_eq!(hosts[2].sessions, st.offer["guest"]);
+        // A stale peer reusing the Windows host's HostName never replaces it.
+        let mut stale = s.clone();
+        stale["Peer"]["nodekey:stale"] =
+            json!({"HostName": "X570", "OS": "linux", "Online": false, "TailscaleIPs": ["100.64.0.70"]});
+        let mut notes = Vec::new();
+        let seen = hosts_seen(&st, Some(&stale), true, "dev-guest", &mut notes);
+        let x570 = seen.iter().find(|h| h.name == "x570").unwrap();
+        assert_eq!((x570.kind.as_str(), x570.address.as_str()), ("windows", "100.64.0.103"));
+        assert!(notes.iter().any(|n| n.contains("has this guest's Windows host's name")));
+        // A Blade's render of the same mesh derives the same guest id, at the Windows address.
+        let blade = status(&[("PS5", "linux", "100.64.0.102"), ("X570", "windows", "100.64.0.103")]);
+        assert!(hosts_seen(&st, Some(&blade), false, "", &mut notes)
+            .iter()
+            .any(|h| h.name == "x570-dev" && h.kind == "guest" && h.address == "100.64.0.103"));
+        // The catalog's origin: the Tailscale Service, never the Windows host's node route.
+        assert_eq!(
+            origin_seen(&st, Some(&s), true).as_deref(),
+            Some("https://guacamole.tail0000.ts.net")
+        );
+        let node_route = Settings {
+            service: None,
+            node_route: true,
+            web_port: Some(8220),
+            ..st.clone()
+        };
+        assert_eq!(origin_seen(&node_route, Some(&s), true), None);
+        assert_eq!(
+            origin(&node_route, Some(&s)).as_deref(),
+            Some("https://x570.tail0000.ts.net:8220"),
+            "read as this node's own status, Self is this node"
+        );
+        // An explicit host-tier self_name still wins; no guest suffix leaves the OS hostname.
+        let named = Settings {
+            self_name: "x570-dev2".into(),
+            ..st.clone()
+        };
+        assert!(hosts_seen(&named, Some(&s), true, "dev-guest", &mut notes)
+            .iter()
+            .any(|h| h.name == "x570-dev2" && h.kind == "guest"));
+        let unsuffixed = Settings {
+            guest_suffix: String::new(),
+            ..st.clone()
+        };
+        assert!(hosts_seen(&unsuffixed, Some(&s), true, "dev-guest", &mut notes)
+            .iter()
+            .any(|h| h.name == "dev-guest" && h.address == "127.0.0.1"));
+    }
+
+    /// render-guacamole on a WSL guest root ([tailscale.status] on, the kernel says WSL) reads
+    /// a recorded Windows-host status as such and renders the guest's own connections under the
+    /// mesh's id for it.
+    #[cfg(unix)]
+    #[test]
+    fn the_render_on_a_wsl_guest_reads_its_windows_hosts_view() {
+        let ssot = format!(
+            "{SSOT}\n[tailscale.status]\ntimeout_ms = 1000\nwsl_source = \"windows-host\"\nwindows_cli = \"/mnt/c/fixture/tailscale.exe\"\n"
+        );
+        let d = root_with(&ssot);
+        fs::create_dir_all(d.path().join("proc")).unwrap();
+        fs::write(
+            d.path().join("proc/version"),
+            "Linux version 6.6.0-fixture-microsoft-standard-WSL2\n",
+        )
+        .unwrap();
+        fs::write(d.path().join("status.json"), windows_host_status().to_string()).unwrap();
+        let opts = Options {
+            tailscale_status: Some(d.path().join("status.json")),
+            dry_run: true,
+            ..Default::default()
+        };
+        let dry = run_render(d.path(), &opts).unwrap();
+        for id in ["tmux-os@x570-dev", "gnome@x570-dev", "tmux-os@ps5"] {
+            assert!(dry.contains(&format!("\"id\": \"{id}\"")), "{id}: {dry}");
+        }
+        assert!(!dry.contains("\"id\": \"tmux-os@b550\""), "the guest never claims its etc/hostname label when the mesh derives one");
+        // The same root without the WSL kernel reads the status as its own (Self = this host).
+        fs::remove_file(d.path().join("proc/version")).unwrap();
+        let own = run_render(d.path(), &opts).unwrap();
+        assert!(own.contains("\"id\": \"tmux-os@x570\""), "{own}");
     }
 
     /// Each shipped Linux session dials the port and protocol of the server that serves it

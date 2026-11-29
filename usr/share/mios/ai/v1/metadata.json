@@ -3,8 +3,8 @@
   "total_files_scanned": 4530,
   "total_metadata_entries": 3635,
   "total_hints": 3629,
-  "total_functions_indexed": 2613,
-  "total_related_links": 7598,
+  "total_functions_indexed": 2616,
+  "total_related_links": 7601,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -14187,7 +14187,8 @@
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
         "usr/share/doc/mios/guides/guacamole-connections.md",
-        "tools/native/mios-service-core/src/remote_avail.rs"
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-service-core/src/tailnet.rs"
       ],
       "functions": [
         "label",
@@ -14196,9 +14197,12 @@
         "client_path",
         "settings",
         "hosts",
+        "hosts_seen",
         "plan",
         "gate",
         "render",
+        "origin",
+        "origin_seen",
         "run_render",
         "run_url"
       ],
@@ -14396,9 +14400,10 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
         "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
         "usr/lib/systemd/user/mios-vnc.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
@@ -37550,7 +37555,8 @@
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
-        "tools/native/mios-gen/src/guacamole.rs"
+        "tools/native/mios-gen/src/guacamole.rs",
+        "tools/native/mios-service-core/src/tailnet.rs"
       ],
       "functions": [],
       "doc": null,
