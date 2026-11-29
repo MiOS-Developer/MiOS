@@ -18090,21 +18090,30 @@ plan        = 'MiOS\state\headless-plan.json'     # under %LOCALAPPDATA%: this t
 close_processes = [
   "Taskmgr", "XboxPcAppFT", "XboxPcTray", "FileExplorerGitIntegration",
   "FileExplorerSourceControlIntegration", "OneDrive.Sync.Service", "StartMenuExperienceHost",
-  "SearchHost", "ShellHost", "TextInputHost",
+  "SearchHost", "ShellHost", "TextInputHost", "GameBar", "GameBarFTServer",
+  "GameBarPresenceWriter", "Widgets", "WidgetService", "PhoneExperienceHost", "CrossDeviceResume",
 ]
 # User part: apps `on` closes. `off` reopens the ones relaunch_refs names (the Xbox gaming home);
-# the rest are listed for the operator to reopen by hand.
-close_apps = ["XboxPcApp", "XboxPcAppCE", "Antigravity"]
+# the rest are listed for the operator to reopen by hand. Edge (msedge) is not listed: closing it
+# would close the operator's browser windows, not only its background processes.
+close_apps = [
+  "XboxPcApp", "XboxPcAppCE", "Antigravity", "OneDrive", "ms-teams", "Teams", "steam",
+  "steamwebhelper", "EpicGamesLauncher", "EpicWebHelper", "EADesktop", "EABackgroundService",
+  "Battle.net", "upc", "GalaxyClient",
+]
 # Elevated part: stopped (a service whose dependents still run is retried after them), and set
 # Manual when Automatic; `off` puts back each recorded start mode and running state. A
-# TrustedInstaller-protected service (GamingServices, GamingServicesNet) refuses even an elevated
-# administrator: it is recorded as cannot-stop and left as it is.
+# TrustedInstaller-protected service refuses even an elevated administrator: it is recorded as
+# cannot-stop and left as it is. One already Disabled stays Disabled. Names are exact: per-user
+# services (WpnUserService_*, BcastDVRUserService_*) carry a per-logon suffix and are not listed.
 services = [
-  "MiOS-Wallpaper-Service", "GamingServices", "GamingServicesNet", "XboxGipSvc", "XblAuthManager",
-  "XblGameSave", "XboxNetApiSvc", "WSearch", "SysMain", "DiagTrack",
+  "MiOS-Wallpaper-Service", "XboxGipSvc", "XblGameSave", "XboxNetApiSvc", "WSearch", "SysMain",
+  "DiagTrack", "dmwappushservice", "Spooler", "MapsBroker", "TabletInputService", "RetailDemo",
+  "Fax",
 ]
 # Never touched, whatever another list says: agents and their consoles, WSL and the MiOS-DEV VM
-# (the AI lanes), the mesh, SSH, the logon and compositor, and the MiOS host terminal.
+# (the AI lanes), the mesh, SSH, the logon and compositor, and the MiOS host terminal. The Xbox
+# sign-in and Gaming Services stay up in headless mode too (operator choice, 2026-11-29).
 protected_processes = [
   "claude", "vmmemWSL", "vmmem", "vmwp", "vmcompute", "wsl", "wslhost", "wslrelay", "wslservice",
   "tailscaled", "tailscale-ipn", "sshd", "LogonUI", "dwm", "winlogon", "csrss", "lsass", "wininit",
@@ -18113,7 +18122,8 @@ protected_processes = [
 ]
 protected_services = [
   "WSLService", "LxssManager", "vmcompute", "hns", "Tailscale", "sshd", "TermService", "Schedule",
-  "Winmgmt", "RpcSs", "EventLog", "miosd", "MiOS-FhsSync", "MiOS-iGPU-Server",
+  "Winmgmt", "RpcSs", "EventLog", "miosd", "MiOS-FhsSync", "MiOS-iGPU-Server", "XblAuthManager",
+  "GamingServices", "GamingServicesNet",
 ]
 # What `off` reopens: closed process -> the SSOT key of its launch target, opened through
 # relaunch_command. The Xbox app's processes reopen the Xbox gaming home ("" = none).

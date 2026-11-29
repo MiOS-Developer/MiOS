@@ -519,8 +519,8 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_HEADLESS_LINUX_USER_CLASS:=user}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_ADMIN_STATE+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_ADMIN_STATE='MiOS\state\headless-admin.json'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_AUTO_RESTART_SHELL:=AutoRestartShell}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_APPS:=XboxPcApp,XboxPcAppCE,Antigravity}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_PROCESSES:=Taskmgr,XboxPcAppFT,XboxPcTray,FileExplorerGitIntegration,FileExplorerSourceControlIntegration,OneDrive.Sync.Service,StartMenuExperienceHost,SearchHost,ShellHost,TextInputHost}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_APPS:=XboxPcApp,XboxPcAppCE,Antigravity,OneDrive,ms-teams,Teams,steam,steamwebhelper,EpicGamesLauncher,EpicWebHelper,EADesktop,EABackgroundService,Battle.net,upc,GalaxyClient}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_CLOSE_PROCESSES:=Taskmgr,XboxPcAppFT,XboxPcTray,FileExplorerGitIntegration,FileExplorerSourceControlIntegration,OneDrive.Sync.Service,StartMenuExperienceHost,SearchHost,ShellHost,TextInputHost,GameBar,GameBarFTServer,GameBarPresenceWriter,Widgets,WidgetService,PhoneExperienceHost,CrossDeviceResume}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_ELEVATE_ACCOUNT:=admin}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_ELEVATE_PORT_REF:=ports.ssh}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_LANDING_COMMAND+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_LANDING_COMMAND='wt.exe,--fullscreen,-w,mios-headless,-p,{profile}'
@@ -528,12 +528,12 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_LAUNCHER+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_LAUNCHER='MiOS\bin\mios-launch.exe'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_PLAN+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_PLAN='MiOS\state\headless-plan.json'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_PROCESSES:=claude,vmmemWSL,vmmem,vmwp,vmcompute,wsl,wslhost,wslrelay,wslservice,tailscaled,tailscale-ipn,sshd,LogonUI,dwm,winlogon,csrss,lsass,wininit,services,smss,svchost,fontdrvhost,pwsh,powershell,WindowsTerminal,OpenConsole,conhost,mios-launch,mios-tmux,tmux}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_SERVICES:=WSLService,LxssManager,vmcompute,hns,Tailscale,sshd,TermService,Schedule,Winmgmt,RpcSs,EventLog,miosd,MiOS-FhsSync,MiOS-iGPU-Server}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_PROTECTED_SERVICES:=WSLService,LxssManager,vmcompute,hns,Tailscale,sshd,TermService,Schedule,Winmgmt,RpcSs,EventLog,miosd,MiOS-FhsSync,MiOS-iGPU-Server,XblAuthManager,GamingServices,GamingServicesNet}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_COMMAND+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_COMMAND='explorer.exe,shell:AppsFolder\{target}'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_REFS_XBOXPCAPP:=windows.xbox.xbox.home_app}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_REFS_XBOXPCAPPCE:=windows.xbox.xbox.home_app}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_RELAUNCH_REFS_XBOXPCAPPFT:=windows.xbox.xbox.home_app}"
-: "${MIOS_BLADE_HEADLESS_WINDOWS_SERVICES:=MiOS-Wallpaper-Service,GamingServices,GamingServicesNet,XboxGipSvc,XblAuthManager,XblGameSave,XboxNetApiSvc,WSearch,SysMain,DiagTrack}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_SERVICES:=MiOS-Wallpaper-Service,XboxGipSvc,XblGameSave,XboxNetApiSvc,WSearch,SysMain,DiagTrack,dmwappushservice,Spooler,MapsBroker,TabletInputService,RetailDemo,Fax}"
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SERVICE_TIMEOUT_MS:=20000}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_SESSION_SHELL_TERMINAL+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_SESSION_SHELL_TERMINAL='Microsoft\WindowsApps\wt.exe'
 : "${MIOS_BLADE_HEADLESS_WINDOWS_SESSION_SHELL_VALUE:=Shell}"

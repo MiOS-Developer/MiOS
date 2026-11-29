@@ -28,15 +28,18 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
         plan.services,
         strings(&[
             "MiOS-Wallpaper-Service",
-            "GamingServices",
-            "GamingServicesNet",
             "XboxGipSvc",
-            "XblAuthManager",
             "XblGameSave",
             "XboxNetApiSvc",
             "WSearch",
             "SysMain",
             "DiagTrack",
+            "dmwappushservice",
+            "Spooler",
+            "MapsBroker",
+            "TabletInputService",
+            "RetailDemo",
+            "Fax",
         ]),
         "the wallpaper service is MiOS-Wallpaper-Service, never mios-wallpaperd"
     );
@@ -50,8 +53,41 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
         "SearchHost",
         "ShellHost",
         "TextInputHost",
+        "GameBar",
+        "GameBarFTServer",
+        "GameBarPresenceWriter",
+        "Widgets",
+        "WidgetService",
+        "PhoneExperienceHost",
+        "CrossDeviceResume",
     ] {
         assert!(plan.close_processes.iter().any(|n| n == name), "{name}");
+    }
+    for name in [
+        "XboxPcApp",
+        "OneDrive",
+        "ms-teams",
+        "steam",
+        "EpicGamesLauncher",
+        "EADesktop",
+        "Battle.net",
+        "GalaxyClient",
+    ] {
+        assert!(plan.closes(name), "{name} is closed by on");
+    }
+    assert!(
+        !plan.closes("msedge"),
+        "the operator's browser windows are never closed"
+    );
+    for name in ["XblAuthManager", "GamingServices", "GamingServicesNet"] {
+        assert!(
+            !plan.services.iter().any(|n| n == name),
+            "{name} stays up in headless mode"
+        );
+        assert!(
+            plan.protected_services.iter().any(|n| n == name),
+            "{name} is protected"
+        );
     }
     for name in [
         "claude",
@@ -286,6 +322,14 @@ impl FakeWin {
         );
         services.insert("SysMain".into(), svc("Auto", false));
         services.insert("DiagTrack".into(), svc("Disabled", false));
+        services.insert("Spooler".into(), svc("Auto", true));
+        services.insert(
+            "MapsBroker".into(),
+            Svc {
+                delayed: true,
+                ..svc("Auto", false)
+            },
+        );
         services.insert("sshd".into(), svc("Auto", true));
         services.insert("WSLService".into(), svc("Auto", true));
         let mut fake = FakeWin {
@@ -543,14 +587,25 @@ fn windows_on_then_off_restores_exactly() {
             .and_then(|r| r.outcome.clone())
             .unwrap()
     };
-    assert_eq!(outcome("GamingServices"), "cannot-stop");
-    assert_eq!(outcome("GamingServicesNet"), "cannot-stop");
-    assert_eq!(
-        outcome("XblAuthManager"),
-        "stopped",
-        "stopped once its dependent stopped"
-    );
+    for name in ["GamingServices", "GamingServicesNet", "XblAuthManager"] {
+        assert!(
+            !admin.services.iter().any(|r| r.name == name),
+            "{name} is protected: never recorded or stopped"
+        );
+    }
+    assert!(host.services["XblAuthManager"].running);
+    assert!(host.services["GamingServicesNet"].running);
     assert_eq!(outcome("XblGameSave"), "stopped");
+    assert_eq!(outcome("Spooler"), "stopped");
+    assert_eq!(host.services["Spooler"].mode, "Manual");
+    assert_eq!(
+        host.services["MapsBroker"].mode, "Manual",
+        "delayed Automatic, stopped: still Manual"
+    );
+    assert!(
+        admin.absent.iter().any(|n| n == "Fax"),
+        "a listed service that is not installed is recorded as absent"
+    );
     assert_eq!(outcome("MiOS-Wallpaper-Service"), "stopped");
     assert_eq!(host.services["MiOS-Wallpaper-Service"].mode, "Manual");
     assert_eq!(host.services["WSearch"].mode, "Manual");
@@ -676,6 +731,33 @@ fn the_parts_refuse_the_wrong_context() {
 
 /// The prototype's live state files on MiOS-Xbox (Windows PowerShell 5.1 ConvertTo-Json, BOM).
 const LIVE_ADMIN: &str = "\u{feff}{\r\n    \"mode\":  \"headless\",\r\n    \"at\":  \"2026-11-29T03:52:19.9189574Z\",\r\n    \"services\":  [\r\n                     {\r\n                         \"name\":  \"GamingServices\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"XblAuthManager\",\r\n                         \"start_mode\":  \"Manual\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"WSearch\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"SysMain\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"DiagTrack\",\r\n                         \"start_mode\":  \"Disabled\",\r\n                         \"state\":  \"Stopped\"\r\n                     },\r\n                     {\r\n                         \"name\":  \"MiOS-Wallpaper-Service\",\r\n                         \"start_mode\":  \"Auto\",\r\n                         \"state\":  \"Running\"\r\n                     }\r\n                 ],\r\n    \"auto_restart_shell\":  1\r\n}";
+
+#[test]
+fn a_trustedinstaller_protected_service_is_cannot_stop_and_left_alone() {
+    let mut doc = vendor();
+    let w = &mut doc["blade"]["headless"]["windows"];
+    let protected = w["protected_services"].as_array_mut().unwrap();
+    protected.retain(|v| v.as_str() != Some("GamingServices"));
+    w["services"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::String("GamingServices".into()));
+    let plan = WindowsPlan::from_ssot(&doc).unwrap();
+    let mut host = FakeWin::new(&plan);
+    let (admin, _) = windows_admin_on(&plan, &mut host, None, 1).unwrap();
+    let r = admin
+        .services
+        .iter()
+        .find(|r| r.name == "GamingServices")
+        .unwrap();
+    assert_eq!(r.outcome.as_deref(), Some("cannot-stop"));
+    assert!(host.services["GamingServices"].running);
+    assert_eq!(host.services["GamingServices"].mode, "Auto");
+    let admin = through_file(&admin);
+    windows_admin_off(&plan, &mut host, &admin).unwrap();
+    assert!(host.services["GamingServices"].running);
+    assert_eq!(host.services["GamingServices"].mode, "Auto");
+}
 
 const LIVE_USER: &str = r#"{
   "mode": "headless",
