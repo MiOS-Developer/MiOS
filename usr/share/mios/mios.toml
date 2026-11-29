@@ -2309,7 +2309,8 @@ auth_pass          = ""
 ssl_cert           = ""
 ssl_key            = ""
 # Per-instance shell overrides. Empty = use the per-service default
-# (mios-ttyd-bash -> /bin/bash; mios-ttyd-powershell ->
+# (mios-ttyd-bash -> the remote logon when [terminal.remote_login].web_entry,
+# else /bin/bash; mios-ttyd-powershell ->
 # /usr/libexec/mios/mios-powershell --shell which resolves pwsh.exe).
 bash_shell         = ""
 powershell_shell   = ""
@@ -12654,6 +12655,11 @@ probe_program = "/usr/libexec/mios/mios-computer-use"
 # Privileged readers use only root-owned vendor/host layers; no user overrides.
 [terminal.remote_login]
 enabled = true
+# The web terminal (ttyd bash: the Portal terminal and [tailscale.serve.routes.ttyd_bash])
+# opens this same logon: `miosd remote-login web` hops over this node's own sshd on its
+# tailnet address with the account's mesh SSH identity (as for [terminal.sessions] peers),
+# so tuigreet over real PAM stays the single sign-on. An explicit [ttyd].bash_shell wins.
+web_entry = true
 minimum_uid = 1000
 maximum_uid = 60000
 state_directory = "/run/mios-remote-login"

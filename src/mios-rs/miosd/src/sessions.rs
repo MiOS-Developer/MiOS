@@ -1,5 +1,5 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe.
-// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs
+// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs
 //! Global tmux session selector (`miosd sessions`): the default entry of every interactive
 //! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
 //! nodes ([terminal.sessions]), starts new bare Tmux-OS sessions, opens the MiOS AI workspace
@@ -916,6 +916,8 @@ fn local_node(c: &Config) -> Node {
 #[derive(Clone, Default)]
 struct SelfView {
     dns_name: String,
+    host_name: String,
+    address: String,
     tags: Vec<String>,
 }
 
@@ -941,6 +943,11 @@ fn self_view(status_stdout: &[u8]) -> SelfView {
             .unwrap_or_default()
             .trim_end_matches('.')
             .to_owned(),
+        host_name: me["HostName"].as_str().unwrap_or_default().to_owned(),
+        address: string_list(me, "TailscaleIPs")
+            .into_iter()
+            .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+            .unwrap_or_default(),
         tags: string_list(me, "Tags"),
     }
 }
@@ -3045,6 +3052,53 @@ fn remote_handoff(
     format!("exec failed: {error}")
 }
 
+/// The web terminal's logon ([terminal.remote_login].web_entry; the ttyd bash terminal and the
+/// Portal terminal run it). ttyd's own login authenticated only the browser transport, so this
+/// hops over this node's own sshd on its tailnet address with the account's mesh SSH identity
+/// (as for [terminal.sessions] peers, never a password): there the unchanged SSH-origin remote
+/// login runs tuigreet over real PAM, the single sign-on, and its session command opens this
+/// selector. Policy is read only from the trusted vendor and host tiers.
+pub fn web_entry(root: &Path) -> Result<(), String> {
+    let trusted = mios_resolver::resolve_projection(Path::new("/"))
+        .map_err(|error| format!("trusted web terminal policy: {error}"))?;
+    let enabled = trusted
+        .get("terminal")
+        .and_then(|t| t.get("remote_login"))
+        .and_then(|r| r.get("web_entry"))
+        .and_then(Value::as_bool);
+    if enabled != Some(true) {
+        return Err("the web terminal logon is off ([terminal.remote_login].web_entry)".into());
+    }
+    if unsafe { libc::isatty(0) } != 1 || unsafe { libc::isatty(1) } != 1 {
+        return Err("the web terminal logon needs an interactive terminal".into());
+    }
+    let c = config(root)?;
+    let status = run_bounded(
+        Command::new("tailscale").args(["status", "--json"]),
+        Instant::now() + TAILSCALE_DEADLINE,
+    )?;
+    let me = self_view(&status.stdout);
+    if me.address.is_empty() {
+        return Err("this node has no tailnet address; the web terminal logon reaches the remote login through this node's sshd on the tailnet".into());
+    }
+    let name = peer_name(&me.dns_name, &me.host_name);
+    let code = Command::new("ssh")
+        .arg("-tt")
+        .args(ssh_args(&c, &me.address, &name))
+        .arg(TERMINAL)
+        .status()
+        .map_err(|error| format!("ssh: {error}"))?
+        .code();
+    // 255 is ssh's own failure; any other status is how the signed-in session ended.
+    if code == Some(255) {
+        return Err(format!(
+            "ssh to this node ({}) was refused: the web terminal logon needs this account's mesh SSH identity and a trusted host key, as for [terminal.sessions] peers",
+            me.address
+        ));
+    }
+    Ok(())
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Selection {
     choice: Choice,
@@ -4669,6 +4723,7 @@ mod tests {
             "Tags": ["tag:mios-blade"]
         }});
         let view = self_view(status.to_string().as_bytes());
+        assert_eq!(view.address, "100.64.0.102");
         assert_eq!(view.dns_name, "mios-b550.tailnet.ts.net");
         let mut node = local(&[]);
         apply_self(&c, &mut node, &view);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]): every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
-# AI-related: usr/share/mios/mios.toml [remote.sessions] [terminal.remote_login], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
+# AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
+# AI-related: usr/share/mios/mios.toml [remote.sessions] [terminal.remote_login] [ttyd], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-ttyd-launch
 # Env: MIOSD = the candidate miosd (explicit, otherwise a built or installed one; without any the target checks are reported as not run).
 import json, os, subprocess, sys, tempfile, tomllib
 from pathlib import Path
@@ -99,6 +99,11 @@ leaks = [(eid, k, r) for eid, e in entries.items() for k in e.get('transports', 
          if k in DISPLAY_KINDS and r in transports[k]['roles'] and not roles[r].get('owns_display')]
 check('no entry offers a display stream on a role without hardware', not leaks, leaks)
 
+check('[terminal.remote_login].web_entry opens the remote logon from the web terminal',
+      at('terminal.remote_login.web_entry') is True and at('ttyd.bash_shell') == '')
+launch = (ROOT / 'usr/libexec/mios/mios-ttyd-launch').read_text()
+check('ttyd bash launcher runs `remote-login web` by default', 'remote-login web --root /' in launch
+      and 'MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY' in launch)
 check('the remote logon session command is the global session selector',
       at('terminal.remote_login.session_command')[1:2] == ['sessions'])
 
