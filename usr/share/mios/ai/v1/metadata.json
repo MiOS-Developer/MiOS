@@ -4,7 +4,7 @@
   "total_metadata_entries": 3618,
   "total_hints": 3612,
   "total_functions_indexed": 2523,
-  "total_related_links": 7509,
+  "total_related_links": 7515,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9712,7 +9712,8 @@
       "hint": "Verifies that every open MiOS monitor dashboard shares one git/observer probe per interval instead of each spawning its own (CPU and battery regression guard).",
       "related": [
         "/usr/libexec/mios/mios-mon.py",
-        "usr/share/mios/mios.toml [terminal.monitor].git_poll_s agent_poll_s"
+        "usr/share/mios/mios.toml",
+        "mios.toml [terminal.monitor].git_poll_s agent_poll_s"
       ],
       "functions": [],
       "doc": null,
@@ -9771,7 +9772,8 @@
       "hint": "Tests for GNOME remote login over RDP ([remote.gnome], usr/libexec/mios/mios-rdp gnome | enabled gnome | firewall): the firewall opens [ports].rdp_gnome only on the tailnet zone, adds the Windows host's portproxy address on a WSL NAT guest (never in mirrored mode or when allow_wsl_host is off) and scrubs stale openings; the gate fails open with a message naming the secrets.env keys when credentials are unset, refuses a group/world-readable secrets file and non-root callers; provisioning hands the password to grdctl on stdin only (never argv or logs), generates the host TLS cert at runtime, pins the SSOT port and starts GDM + the daemon. Fake firewall-cmd/grdctl/systemctl/id/ip only: no real firewalld, GDM or GRD.",
       "related": [
         "usr/libexec/mios/mios-rdp",
-        "usr/share/mios/mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome",
+        "usr/share/mios/mios.toml",
+        "mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome",
         "usr/lib/systemd/system/mios-rdp-gnome.service",
         "usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
         "tests/test-mios-rdp-bridge.py"
@@ -9801,7 +9803,8 @@
       "hint": "Tests for the Windows-host path of usr/libexec/mios/mios-rdp: `windows-sessions` orders the choices for a Windows host (stream the live console first, RDP as the console user to reconnect, any other local MiOS account only explicitly and with [windows.remote].other_user_warning), always in local .\\name form, never a Microsoft account; and the .rdp file it writes. Fake query output and mios-toml-get only.",
       "related": [
         "usr/libexec/mios/mios-rdp",
-        "usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
+        "usr/share/mios/mios.toml",
+        "mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
         "tests/test-mios-rdp-gnome.py"
       ],
       "functions": [],
@@ -9813,7 +9816,8 @@
       "path": "tests/test-mios-serve-defaults.py",
       "hint": "Tests for the vendor serve defaults (operator decision \"Enable serve\"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV through its tailnet-only portproxy, never `tailscale serve`.",
       "related": [
-        "usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [firewall.windows]",
+        "usr/share/mios/mios.toml",
+        "mios.toml [tailscale.serve] [tailscale.services] [firewall.windows]",
         "usr/libexec/mios/mios-tailscale-sync",
         "Get-MiOS.ps1",
         "build-mios.ps1"
@@ -9828,7 +9832,8 @@
       "hint": "Tests for the tailnet-only service ports and serve defaults (operator decisions): `mios-rdp services-firewall` opens every [firewall].open_ports key as firewalld service mios-services on the tailnet zone or tailnet rich rules (plus the Windows portproxy address on a WSL NAT guest), scrubs every plain opening of those ports from every zone, keeps only AdGuard DNS plain, opens no LAN exception; the unit and SSOT document the console break-glass; the Windows rules are tightened by stable rule Name, never Tailscale-In. Fake firewall-cmd/mios-toml-get only.",
       "related": [
         "usr/libexec/mios/mios-rdp",
-        "usr/share/mios/mios.toml [firewall] [firewall.windows]",
+        "usr/share/mios/mios.toml",
+        "mios.toml [firewall] [firewall.windows]",
         "usr/lib/systemd/system/mios-firewall-ports.service",
         "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
         "tests/test-mios-rdp-gnome.py"
@@ -11562,7 +11567,8 @@
         "tools/test_sync-dotfiles.py",
         "tests/golden/sync-dotfiles/scenarios.json",
         "tests/golden/README.md",
-        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]"
+        "usr/share/mios/mios.toml",
+        "mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]"
       ],
       "functions": [
         "load_fixtures",
@@ -13962,7 +13968,8 @@
         "tests/test-sync-dotfiles-native.py",
         "tests/golden/sync-dotfiles/scenarios.json",
         ".devcontainer/boot-mios-systems.sh",
-        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
+        "usr/share/mios/mios.toml",
+        "mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
         "automation/98-drift-checks.sh (check_dotfiles_projection)",
         "tools/native/mios-gen/src/pyfmt.rs",
         "tests/golden/README.md (sync-dotfiles)"
@@ -19910,9 +19917,10 @@
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/share/mios/portal/home.js",
-        "/usr/bin/miosd (sessions --publish)",
+        "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-        "/usr/share/mios/mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
+        "/usr/share/mios/mios.toml",
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
       ],
       "functions": [
         "home_config",
@@ -26336,8 +26344,7 @@
       "path": "usr/lib/systemd/user/mios-portal-sessions.service",
       "hint": "Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.",
       "related": [
-        "/usr/bin/miosd",
-        "src/mios-rs/miosd/src/sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs (/usr/bin/miosd)",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "mios.toml [portal.home] [portal.status] [terminal.sessions]"
       ],
@@ -26350,7 +26357,7 @@
       "path": "usr/lib/systemd/user/mios-portal-sessions.timer",
       "hint": "Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.",
       "related": [
-        "/usr/bin/miosd (sessions --publish)",
+        "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "mios.toml [portal.home]"
       ],
       "functions": [],
@@ -27743,8 +27750,7 @@
       "path": "usr/libexec/mios/git-root-init.sh",
       "hint": "Activate the verified local image Git seed without checkout/reset, then add a nonconflicting Forge remote while preserving all existing history and working files.",
       "related": [
-        "usr/share/mios/source/revision.json",
-        "usr/share/mios/source/git-seed",
+        "tools/native/mios-gen/src/source_stage.rs (stages usr/share/mios/source/revision.json and git-seed)",
         "forge-firstboot.sh"
       ],
       "functions": [],
