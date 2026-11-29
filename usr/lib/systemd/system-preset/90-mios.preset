@@ -434,6 +434,8 @@ enable mios-rdp-firewall.service
 enable mios-rdp-gnome.service
 # Reconcile [remote.vnc] the same way: [ports].vnc on the tailnet zone only, or closed everywhere.
 enable mios-vnc-firewall.service
+# [wsl2.kernel]: load the vkms build for the running WSL kernel (ConditionVirtualization=wsl; skipped while none is installed).
+enable mios-wsl-kms.service
 # Reconcile [streaming.hosts.*]: tailnet-only on a stream-host Blade, closed elsewhere.
 enable mios-stream-firewall.service
 # The SSOT attaches the enforcement plane to multi-user/default; its unit conditions

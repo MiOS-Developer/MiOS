@@ -578,6 +578,27 @@ ExecStart = "/usr/bin/mios-gen remote-desktop firewall"
 [units."mios-vnc-firewall.service".Install]
 WantedBy = "multi-user.target"
 
+# [wsl2.kernel]: the MiOS desktop's KMS device on a WSL guest. Loads the installed vkms build for the
+# running kernel (sha256-checked, root-owned) and names the card with the runtime udev alias, before
+# any user manager starts (so the operator's mios-wsl-desktop.service finds it). Skipped, with the
+# missing step logged, while nothing is installed for this kernel or [wsl2].kms = "none".
+[units."mios-wsl-kms.service".Unit]
+comment = "# AI-hint: Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, usr/lib/systemd/user/mios-wsl-desktop.service"
+Description = "MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel])"
+Documentation = "file:///usr/share/doc/mios/wsl-kms.md"
+ConditionVirtualization = "wsl"
+DefaultDependencies = "no"
+After = ["systemd-udevd.service", "systemd-tmpfiles-setup.service", "local-fs.target"]
+Wants = "systemd-udevd.service"
+Before = ["systemd-user-sessions.service", "multi-user.target"]
+[units."mios-wsl-kms.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecCondition = "/usr/bin/mios-gen wsl-kernel loadable"
+ExecStart = "/usr/bin/mios-gen wsl-kernel load"
+[units."mios-wsl-kms.service".Install]
+WantedBy = "multi-user.target"
+
 # Runs on every host, so a host that lost [streaming].capability (a hosted guest,
 # a Blade without an encoder, a seat) closes what an earlier role left open.
 [units."mios-stream-firewall.service".Unit]
@@ -22363,6 +22384,32 @@ RestartSec = 5
 Nice = 5
 [user_units."mios-vnc.service".Install]
 WantedBy = "mios-desktop.target"
+
+# [wsl2.kernel]: the MiOS desktop (Hyprland, the MiOS extensions, Quickshell, GTK/Qt apps) headless on
+# a WSL guest's vkms card, the same `mios-gen hyprland-session` a Blade's greeter starts. A WSL guest has
+# no console seat: libseat's noop backend opens the card directly (the operator is in its video group),
+# and the WSLg display variables are dropped so aquamarine takes the DRM backend, not WSLg's Wayland.
+# Its startup hook starts mios-desktop.target, which brings mios-vnc.service (the VNC transport) and
+# the RDP capture. ExecCondition skips it, naming the missing step, until the vkms card and its alias
+# exist and the user is [remote.vnc].operator_uid.
+[user_units."mios-wsl-desktop.service".Unit]
+comment = "# AI-hint: Starts the MiOS (Hyprland) desktop headless on a WSL guest's virtual KMS device (vkms, [wsl2.kernel]) for the desktop operator, so MiOS-DEV serves the MiOS session over VNC, RDP and Guacamole like a Blade. WSL guests only.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, tools/native/mios-gen/src/render.rs (hyprland-session), usr/lib/systemd/system/mios-wsl-kms.service, usr/lib/systemd/user/mios-vnc.service"
+Description = "MiOS desktop (Hyprland + Quickshell) headless on the WSL guest's vkms device ([wsl2.kernel])"
+Documentation = "file:///usr/share/doc/mios/wsl-kms.md"
+ConditionVirtualization = "wsl"
+After = "default.target"
+StartLimitIntervalSec = 300
+StartLimitBurst = 5
+[user_units."mios-wsl-desktop.service".Service]
+Type = "simple"
+ExecCondition = "/usr/bin/mios-gen wsl-kernel ready"
+ExecStart = "/usr/bin/mios-gen hyprland-session"
+Environment = "LIBSEAT_BACKEND=noop"
+UnsetEnvironment = "WAYLAND_DISPLAY DISPLAY"
+Restart = "on-failure"
+RestartSec = 10
+[user_units."mios-wsl-desktop.service".Install]
+WantedBy = "default.target"
 
 [units."mios-rdp-priv.socket".Unit]
 comment = "# AI-hint: Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail."
