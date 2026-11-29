@@ -2,7 +2,7 @@
 # AI-related: Containerfile, src/mios-rs/miosd/src/main.rs, usr/share/mios/mios.toml [security.fapolicyd_trust]
 # Object predicates follow the colon. File trust covers source-built programs
 # as well as RPM payloads; a trusted caller alone does not trust its target.
-allow perm=any uid=0 : all`)
+# The previous root rule (`allow perm=any uid=0 : all`)
 # unconditionally bypassed the policy for every root process, which on a
 # bootc host with `/usr` mounted read-only via composefs is functionally
 # equivalent to "deny-by-default for non-root only". Constraining root to
