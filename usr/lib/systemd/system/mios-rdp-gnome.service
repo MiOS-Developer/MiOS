@@ -1,0 +1,20 @@
+# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.
+[Unit]
+Description=MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM)
+Documentation=file:///usr/libexec/mios/mios-rdp
+After=network-online.target
+After=dbus.service
+After=mios-rdp-firewall.service
+Wants=network-online.target
+ConditionPathExists=/usr/libexec/gnome-remote-desktop-daemon
+ConditionPathExists=/usr/bin/grdctl
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/libexec/mios/mios-rdp enabled gnome
+ExecStart=/usr/libexec/mios/mios-rdp gnome
+
+[Install]
+WantedBy=multi-user.target

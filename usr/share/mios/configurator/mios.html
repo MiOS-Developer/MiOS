@@ -2397,6 +2397,12 @@
 
             <label for="f-rdp-lancidr">lan_cidrs (CSV)</label>
             <input type="text" id="f-rdp-lancidr" data-key="remote.rdp.lan_cidrs" data-array="csv" placeholder="192.168.0.0/16,10.0.0.0/8,172.16.0.0/12">
+
+            <label for="f-rdp-wslhost">allow_wsl_host (WSL NAT guest: accept RDP from the Windows host's portproxy)</label>
+            <input type="text" id="f-rdp-wslhost" data-key="remote.rdp.allow_wsl_host" data-type="bool" placeholder="true">
+
+            <label for="f-gnome-enabled">GNOME remote login over RDP ([remote.gnome]; credentials only in /etc/mios/secrets.env)</label>
+            <input type="text" id="f-gnome-enabled" data-key="remote.gnome.enabled" data-type="bool" placeholder="true">
           </fieldset>
 
           <fieldset>
@@ -3040,8 +3046,10 @@
         <input type="text" id="f-port-guacamole" data-key="ports.guacamole_web" data-type="int" placeholder="8080">
         <label for="f-port-ceph">ceph_dashboard</label>
         <input type="text" id="f-port-ceph" data-key="ports.ceph_dashboard" data-type="int" placeholder="8443">
-        <label for="f-port-rdp">rdp (GNOME Remote Desktop / xRDP)</label>
-        <input type="text" id="f-port-rdp" data-key="ports.rdp" data-type="int" placeholder="3389">
+        <label for="f-port-rdp">rdp (the MiOS desktop: xrdp / native server)</label>
+        <input type="text" id="f-port-rdp" data-key="ports.rdp" data-type="int" placeholder="8300">
+        <label for="f-port-rdp-gnome">rdp_gnome (GNOME remote login: GNOME Remote Desktop + GDM)</label>
+        <input type="text" id="f-port-rdp-gnome" data-key="ports.rdp_gnome" data-type="int" placeholder="8340">
         <label for="f-port-pgvector">pgvector (unified agent datastore)</label>
         <input type="text" id="f-port-pgvector" data-key="ports.pgvector" data-type="int" placeholder="5432">
         <label for="f-port-agent-pipe">agent_pipe (standalone router + refine + critic; fronts hermes)</label>

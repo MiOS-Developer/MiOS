@@ -158,6 +158,7 @@ if ($SeedJson) {
                 LocalPort     = [int]$r.LocalPort
                 Profile       = [string]$r.Profile
                 RemoteAddress = @($r.RemoteAddress | ForEach-Object { [string]$_ })
+                InterfaceAlias = if ($r.InterfaceAlias) { [string]$r.InterfaceAlias } else { 'Any' }
             }
         }
     }
@@ -229,22 +230,23 @@ function global:Get-NetFirewallRule {
 }
 
 function global:New-NetFirewallRule {
-    param([string]$DisplayName, [string]$Description, [string]$Direction, [string]$Action, [string]$Protocol, [int]$LocalPort, [string]$Profile, [string[]]$RemoteAddress, $ErrorAction)
+    param([string]$DisplayName, [string]$Description, [string]$Direction, [string]$Action, [string]$Protocol, [int]$LocalPort, [string]$Profile, [string[]]$RemoteAddress, [string[]]$InterfaceAlias, $ErrorAction)
     $global:FwRules[$DisplayName] = [ordered]@{
-        DisplayName   = $DisplayName
-        Enabled       = 'True'
-        Action        = $Action
-        Direction     = $Direction
-        Protocol      = $Protocol
-        LocalPort     = $LocalPort
-        Profile       = $Profile
-        RemoteAddress = @($RemoteAddress | ForEach-Object { [string]$_ })
+        DisplayName    = $DisplayName
+        Enabled        = 'True'
+        Action         = $Action
+        Direction      = $Direction
+        Protocol       = $Protocol
+        LocalPort      = $LocalPort
+        Profile        = $Profile
+        RemoteAddress  = @($RemoteAddress | ForEach-Object { [string]$_ })
+        InterfaceAlias = if ($InterfaceAlias) { [string]$InterfaceAlias[0] } else { 'Any' }
     }
     return [pscustomobject]$global:FwRules[$DisplayName]
 }
 
 function global:Set-NetFirewallRule {
-    param([string]$DisplayName, $Enabled, [string]$Action, [string]$Direction, [string]$Profile, [string[]]$RemoteAddress, $ErrorAction)
+    param([string]$DisplayName, $Enabled, [string]$Action, [string]$Direction, [string]$Profile, [string[]]$RemoteAddress, [string[]]$InterfaceAlias, $ErrorAction)
     if ($global:FwRules.Contains($DisplayName)) {
         $r = $global:FwRules[$DisplayName]
         $r.Enabled = [string]$Enabled
@@ -252,6 +254,16 @@ function global:Set-NetFirewallRule {
         $r.Direction = $Direction
         if ($Profile) { $r.Profile = $Profile }
         if ($RemoteAddress) { $r.RemoteAddress = @($RemoteAddress | ForEach-Object { [string]$_ }) }
+        if ($InterfaceAlias) { $r.InterfaceAlias = [string]$InterfaceAlias[0] }
+    }
+}
+
+function global:Get-NetFirewallInterfaceFilter {
+    param([Parameter(ValueFromPipeline = $true)]$InputObject)
+    process {
+        if ($InputObject -and $global:FwRules.Contains([string]$InputObject.DisplayName)) {
+            [pscustomobject]@{ InterfaceAlias = [string]$global:FwRules[[string]$InputObject.DisplayName].InterfaceAlias }
+        }
     }
 }
 
@@ -506,14 +518,18 @@ if ($workerBuilder.Count -eq 1) {
         $actualRuleNames = @($Got.rules | ForEach-Object { $_.DisplayName })
         ($actualRuleNames | Sort-Object) | Should -Be ($expectedRuleNames | Sort-Object)
 
-        # RemoteAddress and Profile come from SSOT
+        # RemoteAddress, Profile and the interface come from SSOT: [firewall.windows].remote_addresses, narrowed to the
+        # tailnet on tailnet_interface for each tailnet_only key
         $expectedProfiles = ($ExpectedPlan.Profiles -join ',')
-        $expectedRemotes = @($ExpectedPlan.RemoteAddresses)
         foreach ($r in $Got.rules) {
+            $svc = [regex]::Match([string]$r.DisplayName, '^MiOS - (.+) \(\d+/tcp\)$').Groups[1].Value
             $r.Profile | Should -Be $expectedProfiles
-            @($r.RemoteAddress) | Should -Be $expectedRemotes
+            @($r.RemoteAddress) | Should -Be @($ExpectedPlan.Scopes.$svc)
             @($r.RemoteAddress) | Should -Not -Contain 'Any'
             @($r.RemoteAddress) | Should -Not -Contain '0.0.0.0/0'
+            $wantIf = if ($ExpectedPlan.Interfaces.$svc) { [string]$ExpectedPlan.Interfaces.$svc } else { 'Any' }
+            [string]$r.InterfaceAlias | Should -Be $wantIf
+            if ($wantIf -ne 'Any') { @($r.RemoteAddress) | Should -Not -Contain 'LocalSubnet' }
         }
 
         # Forwards go to VM eth0 IP, not 127.0.0.1, for exact plan ports
@@ -644,6 +660,34 @@ forge_http = 19999
         @($got.rules[0].RemoteAddress) | Should -Be @('LocalSubnet')
         $got.proxies.Count | Should -Be 1
         $got.proxies[0].ListenPort | Should -Be ([int]$script:ExpectedPlan.Ports.forge_http)
+    }
+
+    It 'opens tailnet_only keys (the RDP ports) from the tailnet alone, on the tailnet adapter' {
+        $tailnetOnly = @($script:ExpectedPlan.Interfaces.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { $_.Name })
+        $tailnetOnly | Should -Contain 'rdp'
+        $tailnetOnly | Should -Contain 'rdp_gnome'
+        foreach ($svc in $tailnetOnly) {
+            @($script:ExpectedPlan.Scopes.$svc) | Should -Not -Contain 'LocalSubnet'
+            @($script:ExpectedPlan.Scopes.$svc).Count | Should -BeGreaterThan 0
+            $script:ExpectedPlan.Ports.$svc | Should -BeGreaterThan 0
+        }
+        # Every other exposed key keeps the full remote_addresses scope on any interface (negative control).
+        @($script:ExpectedPlan.Scopes.forge_http) | Should -Contain 'LocalSubnet'
+        [string]$script:ExpectedPlan.Interfaces.forge_http | Should -Be ''
+    }
+
+    It 'neither forwards nor opens a tailnet_only key when no tailnet scope is left' {
+        $operatorToml = @"
+[firewall.windows]
+remote_addresses = ["LocalSubnet"]
+"@
+        $t = New-FakeRepoTree -Name 'tailnet-unscoped' -UserToml $operatorToml
+        $got = Invoke-StubbedSetup -TreeObj $t -Mode 'setup'
+        $got.err | Should -Be ''
+        $rdpPort = [int]$script:ExpectedPlan.Ports.rdp
+        @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - rdp*' }).Count | Should -Be 0
+        @($got.proxies | Where-Object { [int]$_.ListenPort -eq $rdpPort }).Count | Should -Be 0
+        @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - forge_http*' }).Count | Should -Be 1
     }
 
     It 'ignores MIOS_PORT_* and MIOS_PORTS_* process environment overrides in favor of SSOT' {

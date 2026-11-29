@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
+  "total_files_scanned": 4472,
+  "total_metadata_entries": 3585,
+  "total_hints": 3579,
   "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_related_links": 7337,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1670,11 +1670,12 @@
     },
     {
       "path": "automation/58-gnome-remote-desktop.sh",
-      "hint": "Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS) plus mios-rdp-firewall.service (RDP port on the tailnet zone only); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before.",
+      "hint": "Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before. mios-rdp-firewall.service (both RDP ports on the tailnet zone only, closing what is disabled) and mios-rdp-gnome.service (GNOME remote login, [remote.gnome], gated at runtime on its credentials) are enabled either way.",
       "related": [
         "xrdp.service",
         "xrdp-sesman.service",
         "mios-rdp-firewall.service",
+        "mios-rdp-gnome.service",
         "/usr/lib/systemd/user/mios-rdp-vnc.service",
         "/usr/libexec/mios/mios-rdp",
         "/usr/share/mios/mios.toml"
@@ -6835,6 +6836,15 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/WindowsRemoteAccess.Tests.ps1",
+      "hint": "Pester tests for Get-MiOS.ps1's Windows remote access step ([windows.remote], [remote.sunshine]): RDP admits only existing LOCAL MiOS accounts (missing or Microsoft-linked ones are reported, never created or changed, no password is ever set), built-in accounts are refused, NLA is kept on, Sunshine installs at the system-SSOT pin and is opened from the tailnet alone on the tailnet adapter (its pairing web UI never), and the operator layer cannot move a pin or a port. Every Windows cmdlet is a recording stub.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/challenger_m2_adversarial.ps1",
       "hint": "Milestone 2 Challenger 2 Empirical Adversarial Stress Test Suite",
       "related": [],
@@ -9663,6 +9673,21 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mios-rdp-gnome.py",
+      "hint": "Tests for GNOME remote login over RDP ([remote.gnome], usr/libexec/mios/mios-rdp gnome | enabled gnome | firewall): the firewall opens [ports].rdp_gnome only on the tailnet zone, adds the Windows host's portproxy address on a WSL NAT guest (never in mirrored mode or when allow_wsl_host is off) and scrubs stale openings; the gate fails open with a message naming the secrets.env keys when credentials are unset, refuses a group/world-readable secrets file and non-root callers; provisioning hands the password to grdctl on stdin only (never argv or logs), generates the host TLS cert at runtime, pins the SSOT port and starts GDM + the daemon. Fake firewall-cmd/grdctl/systemctl/id/ip only: no real firewalld, GDM or GRD.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome",
+        "usr/lib/systemd/system/mios-rdp-gnome.service",
+        "usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
+        "tests/test-mios-rdp-bridge.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-mios-rdp-native.py",
       "hint": "Tests for the native RDP server path (rdp-native-design.md 13): the display service of usr/libexec/mios/mios-rdp-rfb-bridge (--display-service JSON-lines protocol against a stateful fake Hyprland: attach creates the headless output with the [desktop.scaling] scale, layout follows DISP resizes/rotations, device_rule maps uinput devices to the remote output only, pace/refresh never touch HDMI-A-1, detach hands the cursor back and lingers/removes the output; negatives: bad device names, layout before attach, mirror refuses resizes), mios-rdp's backend selection (enabled xrdp|native truth table: [remote.rdp].server, missing native binary, crash-loop fallback marker, runtime override; legacy `enabled` unchanged) and native.json (priv TLS/auth, [::]:[ports].rdp, stats path, sub-tables), the SSOT == code defaults rule for [remote.rdp.native|redirect|naming] (mios-rdp-server --print-defaults), and opt-in live end-to-end checks with a private server on 127.0.0.1:18301 + FreeRDP in Xvfb + HEADLESS-MIOS-SCALETEST (MIOS_RDP_NATIVE_LIVE=1; harness in tests/fixtures/mios-rdp/): G1 AVC420 negotiated and acked / no-EGFX client gets bitmaps and no H.264, G6 colour bars dE2000, A1/A3/A4/A6 auth and TLS, D1 resize. MIOS_RDP_BRIDGE / MIOS_RDP / MIOS_RDP_SERVER_BIN point the suite at other copies.",
       "related": [
@@ -9671,6 +9696,19 @@
         "src/mios-rdp-server/",
         "usr/share/mios/mios.toml [remote.rdp]",
         "tests/fixtures/mios-rdp/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-rdp-windows.py",
+      "hint": "Tests for the Windows-host path of usr/libexec/mios/mios-rdp: `windows-sessions` orders the choices for a Windows host (stream the live console first, RDP as the console user to reconnect, any other local MiOS account only explicitly and with [windows.remote].other_user_warning), always in local .\\name form, never a Microsoft account; and the .rdp file it writes. Fake query output and mios-toml-get only.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [windows.remote] [remote.sunshine] [ports].sunshine [ports].windows_rdp",
+        "tests/test-mios-rdp-gnome.py"
       ],
       "functions": [],
       "doc": null,
@@ -23061,6 +23099,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
+      "hint": "The GNOME Remote Desktop system daemon serves only once mios-rdp-gnome.service provisioned it ([remote.gnome]); the condition runs as root because it reads /etc/mios/secrets.env.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/greenboot-healthcheck.service.d/10-network-online.conf",
       "hint": "Configuration profile for 10-network-online.conf in the MiOS operating system.",
       "related": [
@@ -24606,6 +24653,24 @@
         "mios-ras-check.service",
         "timers.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-gnome.service",
+      "hint": "Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-priv.socket",
+      "hint": "Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -30600,9 +30665,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-rdp",
-      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp only on the tailnet zone; `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
+      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: GNOME Remote Desktop system daemon + GDM, credentials only from secrets.env); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
       "related": [
-        "/usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [ports].rdp [packages.remote-desktop]",
+        "/usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop]",
+        "/usr/lib/systemd/system/mios-rdp-gnome.service",
+        "/usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
         "/usr/lib/systemd/system/xrdp.service.d/10-mios.conf",
         "/usr/lib/systemd/system/xrdp-sesman.service.d/10-mios.conf",
         "/usr/lib/systemd/system/mios-rdp-firewall.service",

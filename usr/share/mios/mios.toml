@@ -94,9 +94,11 @@ open_ports = [
 # omitted (loopback-only listener). Every rule is scoped to remote_addresses;
 # an empty or unscoped list (Any, 0.0.0.0/0, ::/0) opens nothing.
 [firewall.windows]
-expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "code_server", "guacamole_web"]
+expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "code_server", "guacamole_web", "rdp", "rdp_gnome"]
 profiles         = ["Private", "Domain"]
 remote_addresses = ["LocalSubnet", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # local subnet + the tailnet (IPv4 CGNAT and IPv6 ULA)
+tailnet_only      = ["rdp", "rdp_gnome"]   # expose keys only the tailnet reaches: remote_addresses minus LocalSubnet, on tailnet_interface
+tailnet_interface = "Tailscale"            # the Windows adapter alias of the tailnet (InterfaceAlias of the tailnet_only rules)
 
 
 
@@ -511,7 +513,7 @@ ExecStartPre = "/usr/libexec/mios/mios-rdp render"
 ExecStart = ["", "/usr/bin/xrdp-sesman --nodaemon --config /run/mios/rdp/sesman.ini"]
 
 [units."mios-rdp-firewall.service".Unit]
-Description = "MiOS RDP firewall: open [ports].rdp on the tailnet zone only ([remote.rdp])"
+Description = "MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome])"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 After = "firewalld.service"
 Wants = "firewalld.service"
@@ -522,6 +524,28 @@ RemainAfterExit = "yes"
 ExecStart = "/usr/libexec/mios/mios-rdp firewall"
 [units."mios-rdp-firewall.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-rdp-gnome.service".Unit]
+comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset."
+Description = "MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM)"
+Documentation = "file:///usr/libexec/mios/mios-rdp"
+After = ["network-online.target", "dbus.service", "mios-rdp-firewall.service"]
+Wants = "network-online.target"
+ConditionPathExists = ["/usr/libexec/gnome-remote-desktop-daemon", "/usr/bin/grdctl"]
+ConditionVirtualization = "!container"
+[units."mios-rdp-gnome.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecCondition = "/usr/libexec/mios/mios-rdp enabled gnome"
+ExecStart = "/usr/libexec/mios/mios-rdp gnome"
+[units."mios-rdp-gnome.service".Install]
+WantedBy = "multi-user.target"
+
+[units."gnome-remote-desktop.service.d/20-mios.conf".Unit]
+comment = "# AI-hint: The GNOME Remote Desktop system daemon serves only once mios-rdp-gnome.service provisioned it ([remote.gnome]); the condition runs as root because it reads /etc/mios/secrets.env."
+After = "mios-rdp-gnome.service"
+[units."gnome-remote-desktop.service.d/20-mios.conf".Service]
+ExecCondition = "+/usr/libexec/mios/mios-rdp enabled gnome"
 
 [units."mios-bootc-switch.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors /var/lib/mios/forge-runner/last-build.txt to trigger mios-bootc-switch.service, automating the bootc kernel/image switch immediately after a Forgejo Runner build completes.\n# AI-related: /usr/libexec/mios/bootc-switch-from-build.sh, mios-bootc-switch, mios-bootc-switch.service, multi-user.target\n# /usr/lib/systemd/system/mios-bootc-switch.path\n# Watches the build-output sentinel that the Forgejo Runner workflow\n# writes after a successful `podman build`. PathChanged fires on\n# either creation or modification, so re-running the workflow with\n# the same image ref still triggers a re-stage (bootc switch is\n# idempotent on identical refs -- this is fine)."
@@ -7554,6 +7578,7 @@ tailscale_interface = "tailscale0"
 tailscale_cidrs     = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
 allow_lan           = false         # opt-in: also accept RDP from lan_cidrs (source-restricted rich rule)
 lan_cidrs           = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
+allow_wsl_host      = true          # WSL NAT guest only: accept [ports].rdp and [ports].rdp_gnome from the Windows host's WSL gateway address (its portproxy), which [firewall.windows].tailnet_only scopes to the tailnet
 security_layer      = "tls"         # xrdp security_layer: "tls" refuses legacy RDP-standard encryption
 tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
@@ -7686,6 +7711,50 @@ pen_device          = "MiOS Remote Pen"     # Hyprland device name mios-remote-p
 microphone_source_prefix = "mios-remote-microphone" # unique native source per connected microphone
 speaker_sink_prefix = "mios-remote-speaker" # unique native sink per connected RDP audio client
 camera_source_prefix = "mios-remote-camera" # unique Video/Source node per selected remote camera
+
+# [remote.gnome] -- RDP remote login into a NEW headless GNOME session: the GNOME Remote
+# Desktop system daemon hands each NLA-authenticated client to a GDM remote display.
+# Needs no seat or GPU encoder, so a guest (MiOS-DEV) serves it. Consumer: mios-rdp
+# (gnome | enabled gnome | firewall); [ports].rdp_gnome opens on the tailnet only.
+[remote.gnome]
+enabled          = true
+state_dir        = "/var/lib/gnome-remote-desktop/mios-tls"   # host-generated TLS cert + key (never baked), owned by grd_user
+cert_days        = 3650
+credentials_file = "/etc/mios/secrets.env"   # Law 11: the RDP (NLA) login lives only here, set by the operator
+username_key     = "MIOS_RDP_GNOME_USER"     # unset -> GNOME remote login stays off, with a message
+password_key     = "MIOS_RDP_GNOME_PASSWORD"
+grd_user         = "gnome-remote-desktop"
+grd_service      = "gnome-remote-desktop.service"
+display_manager  = "gdm.service"             # started (not enabled) once the daemon is provisioned
+port_key         = "rdp_gnome"               # beside [remote.rdp]'s live MiOS desktop on [ports].rdp
+wsl_port_key     = ""                        # "rdp" = on a WSL guest GNOME takes [ports].rdp (the forwarded port) and xrdp/native stand down; "" = [ports].rdp stays the MiOS desktop's (mios-rdp-server)
+
+# [remote.sunshine] -- Sunshine (the Moonlight host) streams the LIVE console, so it disconnects nobody.
+# Its ports are fixed offsets from [ports].sunshine (Sunshine's own `port`); the pairing web UI stays
+# local. A Windows host's rules come from here (Get-MiOS.ps1, tailnet only).
+[remote.sunshine]
+tcp_offsets = [-5, 0, 21]           # HTTPS, HTTP, RTSP
+udp_offsets = [9, 10, 11, 13, 21]   # video, control, audio, microphone, RTSP
+web_offset  = 1                     # the web UI: never opened; the operator pairs on the console
+
+[remote.sunshine.windows]
+install     = true
+winget_id   = "LizardByte.Sunshine"
+version     = "2026.914.233613"     # system SSOT only: the elevated step never takes a pin from the operator layer
+exe         = "C:\\Program Files\\Sunshine\\sunshine.exe"
+rule_prefix = "MiOS Stream - "      # not "MiOS - ": build-mios.ps1 owns those and removes what it did not open
+
+# [windows.remote] -- RDP into a Windows host signs in as the local MiOS accounts ([identity] keys
+# below) in account_form, never a Microsoft account. MiOS never creates an account or sets a password.
+# Get-MiOS.ps1 adds an existing one to Remote Desktop Users and keeps NLA on; mios-rdp windows-sessions
+# offers the stream first, RDP as the console user next, another account only with other_user_warning.
+[windows.remote]
+accounts           = ["username", "admin_username"]
+account_form       = ".\\{user}"                                 # "{host}\\{user}" names the computer instead
+rdp_users_sid      = "S-1-5-32-555"                              # BUILTIN\Remote Desktop Users, locale-independent
+require_nla        = true
+console_probe      = "/mnt/c/Windows/System32/query.exe"         # `query user` (WTS) through WSL interop, no elevation
+other_user_warning = "this disconnects the active console session of {console_user}"
 
 # ----------------------------------------------------------------------------
 # [remote.device_forwarding] -- one policy and one capability report for every
@@ -10599,7 +10668,10 @@ k3s_api            = 8450     # K3s Kubernetes API
 guacamole_web      = 8220     # mios-guacamole browser desktop
 ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
-rdp                = 8300     # GNOME Remote Desktop / xRDP
+rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
+rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
+windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
+sunshine           = 47989    # Sunshine's base (its `port`, HTTP): Moonlight streams the live console from it; the other ports are [remote.sunshine] offsets
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
@@ -10673,8 +10745,15 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal"]
-doc     = "Remote desktop and browser-pty session surfaces."
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome"]
+pinned  = { windows_rdp = 3389 }
+doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, then GNOME remote login (rdp_gnome). A Windows host's own RDP listener is protocol-pinned at 3389."
+
+[ports.categories.streaming]
+base    = 47989
+stride  = 1
+members = ["sunshine"]
+doc     = "Live-desktop streaming. Sunshine derives every other port from this base ([remote.sunshine] offsets), and Moonlight clients assume that layout, so only the base is allocated."
 
 [ports.categories.forge]
 base    = 8400
@@ -10810,7 +10889,8 @@ non_addressable = [
   "firecrawl",
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
-  "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "redis", "registry", "registry_internal",
+  "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
+  "sunshine", "windows_rdp",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
 ]
 
@@ -11942,6 +12022,11 @@ enabled = false
 proto = "tcp"
 upstream = "rdp"
 
+[tailscale.serve.routes.rdp_gnome]
+enabled = false
+proto = "tcp"
+upstream = "rdp_gnome"
+
 # Tailscale Services: [tailscale.services.<label>] is the tailnet-wide named service
 # svc:<label> -- its own TailVIP and MagicDNS name <label>.<tailnet>.ts.net, the <label>
 # being the table key (a lowercase DNS label). `routes` names the [tailscale.serve.routes.*]
@@ -12073,7 +12158,7 @@ data    = "per-host"
 
 [tailscale.services.rdp]
 enabled = false
-routes  = ["rdp"]
+routes  = ["rdp", "rdp_gnome"]
 data    = "per-host"
 
 [tailscale.services.searxng]
@@ -19977,6 +20062,8 @@ unit = [
     "tests/test-mios-gpu-driver.py",
     "tests/test-mios-portal-build.sh",
     "tests/test-mios-rdp-bridge.py",
+    "tests/test-mios-rdp-gnome.py",
+    "tests/test-mios-rdp-windows.py",
     "tests/test-mios-xbox-conform.py",
     "tests/test-mios-xbox-features-fragment.py",
     "tests/test-mios-xbox-no-pin.sh",
@@ -21218,8 +21305,10 @@ Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-rdp native-failed \"mios-rdp-native.service failed\""
 
 [units."mios-rdp-priv.socket".Unit]
+comment = "# AI-hint: Listens only where the native RDP server is installed: on an image without it (MiOS-DEV) a client of the socket spawned a helper that could only fail."
 Description = "MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback)"
 Documentation = "file:///usr/libexec/mios/rdp-native"
+ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
 [units."mios-rdp-priv.socket".Socket]
 ListenSequentialPacket = "/run/mios-rdp-priv.sock"
 SocketMode = "0666"
@@ -21231,6 +21320,7 @@ WantedBy = "sockets.target"
 [units."mios-rdp-priv@.service".Unit]
 Description = "MiOS RDP root helper (one request from the native RDP server)"
 Documentation = "file:///usr/libexec/mios/rdp-native"
+ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
 [units."mios-rdp-priv@.service".Service]
 comment = """# CAP_SYS_PTRACE: TLS-KEY authorizes the caller by readlink(/proc/<pid>/exe) of the operator-owned
 # mios-rdp-server; root may read another uid's exe link only with it (without it: "exe None", DENY,
@@ -21244,7 +21334,7 @@ TimeoutStartSec = 20
 PrivateNetwork = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
-ReadWritePaths = "/run/faillock /run/mios /var/lib/mios-rdp"
+ReadWritePaths = "-/run/faillock /run/mios -/var/lib/mios-rdp"
 ProtectHome = "read-only"
 ProtectKernelTunables = "yes"
 ProtectKernelModules = "yes"
@@ -21261,6 +21351,7 @@ CapabilityBoundingSet = "CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_AUDIT_WRITE CA
 [units."mios-rdp-usb.socket".Unit]
 Description = "MiOS RDP USB helper socket (attach a redirected device to an already-loaded vhci_hcd port)"
 Documentation = "file:///usr/share/doc/mios/remote-usb.md"
+ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
 [units."mios-rdp-usb.socket".Socket]
 ListenSequentialPacket = "/run/mios-rdp-usb.sock"
 SocketMode = "0666"

@@ -45,6 +45,8 @@ is the obvious case, since it cannot float.
 | desktop | ttyd_bash | 8310 |
 | desktop | ttyd_powershell | 8320 |
 | desktop | open_terminal | 8330 |
+| desktop | rdp_gnome | 8340 |
+| desktop | windows_rdp (pinned) | 3389 |
 | devtools | code_server | 8900 |
 | devtools | devpod_agent | 8910 |
 | edge | adguard_ui | 8050 |
@@ -72,6 +74,7 @@ is the obvious case, since it cannot float.
 | sidecar | pxe_hub_api | 8585 |
 | sidecar | chrome_cdp (pinned) | 9222 |
 | sidecar | chrome_cdp_worker (pinned) | 9223 |
+| streaming | sunshine | 47989 |
 | webtools | searxng | 8800 |
 | webtools | crawl4ai | 8810 |
 | webtools | firecrawl | 8820 |
