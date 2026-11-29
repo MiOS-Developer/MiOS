@@ -1388,7 +1388,7 @@ argv = [{stub!r}, "desktop-panel"]
         self.assertRegex(first["session"], r"^\$[0-9]+$")
         self.assertRegex(first["window"], r"^@[0-9]+$")
         self.assertRegex(first["canvas"], r"^%[0-9]+$")
-        runtime_receipt = h.dir / "mios-desktop-1000" / h.inner / "reservation.json"
+        runtime_receipt = h.dir / f"mios-desktop-{os.getuid()}" / h.inner / "reservation.json"
         details = __import__("json").loads(runtime_receipt.read_text())
         self.assertIsNone(details["login"], "this is maintenance acceptance, not a fabricated login")
         roles = {"canvas": {"pane": details["canvas"], "pid": details["canvas_pid"], "start": details["canvas_start"]}}
