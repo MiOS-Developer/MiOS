@@ -123,6 +123,19 @@ check('ttyd bash launcher runs `remote-login web` by default', 'remote-login web
 check('the remote logon session command is the global session selector',
       at('terminal.remote_login.session_command')[1:2] == ['sessions'])
 
+# The selector's other server references are the serving areas' own keys as well.
+check('rdp transport dials the port both RDP servers listen on ([remote.transports.rdp-live|grd-remote-login])',
+      all(rt.get(n, {}).get('port') == transports['rdp']['port'] for n in ('rdp-live', 'grd-remote-login')))
+check('terminal transport is sshd, its web terminal ttyd ([remote.transports.ssh|ttyd])',
+      transports['terminal']['port'] == rt.get('ssh', {}).get('port')
+      and at(f"tailscale.serve.routes.{transports['terminal']['route']}.upstream") == rt.get('ttyd', {}).get('port'))
+guac = at('guacamole') or {}
+check("guacamole-browser transport is Guacamole's own serve route and web path ([guacamole])",
+      transports['guacamole-browser']['route'] == guac.get('serve_route')
+      and transports['guacamole-browser']['path'].rstrip('/') == guac.get('url_path'))
+check('every desktop session type of [remote.sessions].order is one Guacamole streams',
+      set(at('remote.sessions.order') or []) <= set(at('guacamole.sessions') or {}))
+
 
 def candidate():
     explicit = os.environ.get('MIOSD')
