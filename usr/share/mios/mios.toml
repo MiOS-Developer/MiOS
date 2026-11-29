@@ -7880,7 +7880,7 @@ credentials_file = "/etc/mios/secrets.env"   # Law 11: the RDP (NLA) login lives
 username_key     = "MIOS_RDP_GNOME_USER"     # unset -> GNOME remote login stays off, with a message
 password_key     = "MIOS_RDP_GNOME_PASSWORD"
 grd_user         = "gnome-remote-desktop"
-grd_service      = "gnome-remote-desktop.service"
+# The daemon's unit is the GNOME remote login transport's ([remote.transports.grd-remote-login].unit): one copy.
 display_manager  = "gdm.service"             # started (not enabled) once the daemon is provisioned
 port_key         = "rdp_gnome"               # beside [remote.rdp]'s live MiOS desktop on [ports].rdp
 wsl_port_key     = ""                        # "rdp" = on a WSL guest GNOME takes [ports].rdp (the forwarded port) and xrdp/native stand down; "" = [ports].rdp stays the MiOS desktop's (mios-rdp-server)

@@ -302,6 +302,22 @@ class TestGnomeProvision(_GnomeEnv):
         starts = [c["argv"] for c in self.calls("systemctl")]
         self.assertIn(["start", "--no-block", "gdm.service", "gnome-remote-desktop.service"], starts)
 
+    def test_positive_the_daemon_unit_is_the_transports_own(self):
+        # [remote.transports.grd-remote-login].unit names the GRD unit once; mios-rdp starts that one.
+        self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
+        sections = dict(self.sections(), **{"remote.transports.grd-remote-login": {"unit": "grd-test.service"}})
+        r = self.run_rdp("gnome", sections=sections)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        starts = [c["argv"] for c in self.calls("systemctl")]
+        self.assertIn(["start", "--no-block", "gdm.service", "grd-test.service"], starts)
+        # A unit name that is no plain .service falls back to the daemon's own.
+        open(self.log, "w").close()
+        sections["remote.transports.grd-remote-login"] = {"unit": "x; rm -rf /"}
+        r = self.run_rdp("gnome", sections=sections)
+        self.assertIn("invalid [remote.gnome].grd_service", r.stderr)
+        starts = [c["argv"] for c in self.calls("systemctl")]
+        self.assertIn(["start", "--no-block", "gdm.service", "gnome-remote-desktop.service"], starts)
+
     def test_positive_existing_cert_is_kept(self):
         self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
         self.assertEqual(self.run_rdp("gnome").returncode, 0)
