@@ -4586,6 +4586,7 @@ units.mios-ras-check.service.Service.ProtectSystem  MIOS_UNITS_MIOS_RAS_CHECK_SE
 units.mios-ras-check.service.Service.ProtectHome  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_SERVICE_PROTECTHOME
 units.mios-ras-check.service.Service.PrivateTmp  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_SERVICE_PRIVATETMP
 units.mios-ras-check.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_SERVICE_NONEWPRIVILEGES
+units.mios-ras-check.service.Install.WantedBy  MIOS_UNITS_MIOS_RAS_CHECK_SERVICE_INSTALL_WANTEDBY
 units.mios-ras-check.timer.Unit.comment  MIOS_UNITS_MIOS_RAS_CHECK_TIMER_UNIT_COMMENT
 units.mios-ras-check.timer.Unit.Description  MIOS_UNITS_MIOS_RAS_CHECK_TIMER_UNIT_DESCRIPTION
 units.mios-ras-check.timer.Timer.OnBootSec  MIOS_UNITS_MIOS_RAS_CHECK_TIMER_TIMER_ONBOOTSEC
@@ -4600,6 +4601,7 @@ units.mios-tailscale-sync.service.Service.Type  MIOS_UNITS_MIOS_TAILSCALE_SYNC_S
 units.mios-tailscale-sync.service.Service.ExecStart  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_EXECSTART
 units.mios-tailscale-sync.service.Service.RuntimeDirectory  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_RUNTIMEDIRECTORY
 units.mios-tailscale-sync.service.Service.RuntimeDirectoryPreserve  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_RUNTIMEDIRECTORYPRESERVE
+units.mios-tailscale-sync.service.Install.WantedBy  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_INSTALL_WANTEDBY
 units.mios-tailscale-sync.timer.Unit.comment  MIOS_UNITS_MIOS_TAILSCALE_SYNC_TIMER_UNIT_COMMENT
 units.mios-tailscale-sync.timer.Unit.Description  MIOS_UNITS_MIOS_TAILSCALE_SYNC_TIMER_UNIT_DESCRIPTION
 units.mios-tailscale-sync.timer.Timer.OnBootSec  MIOS_UNITS_MIOS_TAILSCALE_SYNC_TIMER_TIMER_ONBOOTSEC
@@ -4899,6 +4901,7 @@ units.xrdp.service.d/10-mios.conf.Service.ExecStart  MIOS_UNITS_XRDP_SERVICE_D_1
 units.xrdp-sesman.service.d/10-mios.conf.Service.ExecCondition  MIOS_UNITS_XRDP_SESMAN_SERVICE_D_10_MIOS_CONF_SERVICE_EXECCONDITION
 units.xrdp-sesman.service.d/10-mios.conf.Service.ExecStartPre  MIOS_UNITS_XRDP_SESMAN_SERVICE_D_10_MIOS_CONF_SERVICE_EXECSTARTPRE
 units.xrdp-sesman.service.d/10-mios.conf.Service.ExecStart  MIOS_UNITS_XRDP_SESMAN_SERVICE_D_10_MIOS_CONF_SERVICE_EXECSTART
+units.mios-rdp-firewall.service.Unit.comment  MIOS_UNITS_MIOS_RDP_FIREWALL_SERVICE_UNIT_COMMENT
 units.mios-rdp-firewall.service.Unit.Description  MIOS_UNITS_MIOS_RDP_FIREWALL_SERVICE_UNIT_DESCRIPTION
 units.mios-rdp-firewall.service.Unit.Documentation  MIOS_UNITS_MIOS_RDP_FIREWALL_SERVICE_UNIT_DOCUMENTATION
 units.mios-rdp-firewall.service.Unit.After  MIOS_UNITS_MIOS_RDP_FIREWALL_SERVICE_UNIT_AFTER
@@ -5567,6 +5570,7 @@ units.mios-light-backend.service.Service.RuntimeDirectory  MIOS_UNITS_MIOS_LIGHT
 units.mios-light-backend.service.Service.RuntimeDirectoryPreserve  MIOS_UNITS_MIOS_LIGHT_BACKEND_SERVICE_SERVICE_RUNTIMEDIRECTORYPRESERVE
 units.mios-light-backend.service.Service.RemainAfterExit  MIOS_UNITS_MIOS_LIGHT_BACKEND_SERVICE_SERVICE_REMAINAFTEREXIT
 units.mios-light-backend.service.Service.ExecStart  MIOS_UNITS_MIOS_LIGHT_BACKEND_SERVICE_SERVICE_EXECSTART
+units.mios-light-backend.service.Install.WantedBy  MIOS_UNITS_MIOS_LIGHT_BACKEND_SERVICE_INSTALL_WANTEDBY
 units.mios-heavy-engine.service.Unit.comment  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_UNIT_COMMENT
 units.mios-heavy-engine.service.Unit.Description  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_UNIT_DESCRIPTION
 units.mios-heavy-engine.service.Unit.After  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_UNIT_AFTER
@@ -5575,6 +5579,7 @@ units.mios-heavy-engine.service.Unit.Before  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVIC
 units.mios-heavy-engine.service.Service.Type  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_SERVICE_TYPE
 units.mios-heavy-engine.service.Service.RemainAfterExit  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_SERVICE_REMAINAFTEREXIT
 units.mios-heavy-engine.service.Service.ExecStart  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_SERVICE_EXECSTART
+units.mios-heavy-engine.service.Install.WantedBy  MIOS_UNITS_MIOS_HEAVY_ENGINE_SERVICE_INSTALL_WANTEDBY
 units.mios-console-theme.service.Unit.comment  MIOS_UNITS_MIOS_CONSOLE_THEME_SERVICE_UNIT_COMMENT
 units.mios-console-theme.service.Unit.Description  MIOS_UNITS_MIOS_CONSOLE_THEME_SERVICE_UNIT_DESCRIPTION
 units.mios-console-theme.service.Unit.After  MIOS_UNITS_MIOS_CONSOLE_THEME_SERVICE_UNIT_AFTER

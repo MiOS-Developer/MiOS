@@ -14,6 +14,13 @@ Restart=always
 RestartSec=5s
 KillMode=process
 LimitNOFILE=65536
+# fhs-sync --root / writes only /run/mios/fhs-sync.json, missing top-level
+# FHS directories and the root .gitignore; full keeps / and /run writable
+# while /usr, /boot and /etc stay read-only, and it never writes /home or /tmp.
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
 StandardOutput=journal
 StandardError=journal
 

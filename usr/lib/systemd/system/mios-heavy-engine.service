@@ -10,3 +10,6 @@ Before=mios-llm-heavy.service
 Type=oneshot
 RemainAfterExit=no
 ExecStart=/usr/bin/mios-gen model-tier --root / --lane heavy --image-dropin --apply --reload
+
+[Install]
+WantedBy=mios-llm-heavy.service

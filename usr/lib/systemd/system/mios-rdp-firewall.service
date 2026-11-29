@@ -1,3 +1,5 @@
+# AI-hint: Oneshot running `mios-rdp firewall`: opens [ports].rdp on the tailnet firewalld zone only, per [remote.rdp], so RDP is never reachable from the LAN or WAN zones.
+# AI-related: /usr/libexec/mios/mios-rdp, firewalld.service, xrdp.service
 [Unit]
 Description=MiOS RDP firewall: open [ports].rdp on the tailnet zone only ([remote.rdp])
 Documentation=file:///usr/libexec/mios/mios-rdp

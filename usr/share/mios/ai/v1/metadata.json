@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 4396,
-  "total_metadata_entries": 3522,
-  "total_hints": 3516,
+  "total_metadata_entries": 3523,
+  "total_hints": 3517,
   "total_functions_indexed": 2302,
-  "total_related_links": 7194,
+  "total_related_links": 7197,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -24090,6 +24090,19 @@
       "related": [
         "mios-ras-check.service",
         "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-firewall.service",
+      "hint": "Oneshot running `mios-rdp firewall`: opens [ports].rdp on the tailnet firewalld zone only, per [remote.rdp], so RDP is never reachable from the LAN or WAN zones.",
+      "related": [
+        "/usr/libexec/mios/mios-rdp",
+        "firewalld.service",
+        "xrdp.service"
       ],
       "functions": [],
       "doc": null,
