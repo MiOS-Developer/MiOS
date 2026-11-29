@@ -1689,6 +1689,12 @@ class TestSessionInstance(unittest.TestCase):
             env["WAYLAND_DISPLAY"] = "wayland-1"
         p = subprocess.Popen(["sleep", "60"], env=env)
         self.procs.append(p)
+        # nested_compositor / _live_instance read /proc/<pid>/environ. Until the child has exec'd,
+        # that is still this test runner's environment, so wait for the exec (cmdline is then sleep's).
+        deadline = time.monotonic() + 5
+        while not self._exec_done(p.pid):
+            self.assertLess(time.monotonic(), deadline, f"sleep (pid {p.pid}) never exec'd")
+            time.sleep(0.001)
         d = os.path.join(self.rt, "hypr", sig)
         os.makedirs(d)
         lock = os.path.join(d, "hyprland.lock")
@@ -1699,6 +1705,14 @@ class TestSessionInstance(unittest.TestCase):
         sk.bind(os.path.join(self.rt, wl))
         self.addCleanup(sk.close)
         return p.pid
+
+    @staticmethod
+    def _exec_done(pid):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return f.read().split(b"\0", 1)[0] == b"sleep"
+        except OSError:
+            return False
 
     def live_instance(self):
         fn = subprocess.run(["sed", "-n", "/^_live_instance()/,/^}/p", _RDP], capture_output=True, text=True).stdout
