@@ -12646,7 +12646,7 @@ drive_mounts = ["/mnt/c", "/mnt/m"]
 # Startup margin is separate from the unchanged running protection floor.
 # Host setup must supply its existing Windows memory probe paths in an overlay.
 # Entry point: `mios-gpu-passthrough --heavy-guard check` before mios-llm-heavy starts and
-# `... --heavy-guard watch` while it runs (ai/heavy-resource-guard.sh).
+# `... --heavy-guard watch` while it runs (ai/heavy-resource-guard).
 enabled = true
 windows_start_min_mib = 4096
 windows_run_min_mib = 2048
@@ -21072,6 +21072,7 @@ scope = [
   "config/bootstrap/*.sh", "config/bootstrap/*.ps1",
   "usr/libexec/mios/deploy/*.py",
   "usr/share/mios/windows/mios-native-client-setup.ps1",
+  "usr/share/mios/windows/mios-native-cmd.ps1",
   "usr/share/mios/windows/mios-ai-node.ps1",
   "tools/install.sh",
 ]
@@ -21169,8 +21170,10 @@ scope = ["automation/**/*.sh"]
 [rust.categories.tests]
 description = "Test suites port only with the surface they guard; tools/test_*.py are the python gates' own unit tests"
 replaces = []
-crates = []
-scope = ["tests/**", "tools/test_*.py"]
+# mios-wl-fixtures: test-only Wayland clients for the live window tests (never installed).
+crates = ["mios-wl-fixtures"]
+scope = ["tests/**", "tools/test_*.py",
+  "usr/libexec/mios/test_mios_daemon_heavy_gate.py", "usr/libexec/mios/test_mios_owui_websearch.py"]
 
 # The SSOT walk every MIOS_* export projection applies: mios-resolver (and so
 # userenv.sh and globals.{sh,ps1}) and mios_toml.py read these lists from the

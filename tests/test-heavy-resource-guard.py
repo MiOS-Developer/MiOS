@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Offline admission and runtime guard tests using the installed native resolver; all probes, sleeps and service actions are mocked.
-# AI-related: usr/libexec/mios/ai/heavy-resource-guard.sh, usr/libexec/mios/mios-gpu-passthrough, usr/share/mios/mios.toml
+# AI-related: usr/libexec/mios/ai/heavy-resource-guard, usr/libexec/mios/mios-gpu-passthrough, usr/share/mios/mios.toml
 # AI-functions: HeavyResourceGuardTests, HeavyGuardEntryPointTests
 
 import json
@@ -13,7 +13,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-GUARD = Path(os.environ.get("MIOS_TEST_HEAVY_GUARD", ROOT / "usr/libexec/mios/ai/heavy-resource-guard.sh"))
+GUARD = Path(os.environ.get("MIOS_TEST_HEAVY_GUARD", ROOT / "usr/libexec/mios/ai/heavy-resource-guard"))
 GPU_PASSTHROUGH = ROOT / "usr/libexec/mios/mios-gpu-passthrough"
 SECTION = "wsl2.dev_vm.heavy_resource_guard"
 DEFAULTS = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["wsl2"]["dev_vm"]["heavy_resource_guard"]

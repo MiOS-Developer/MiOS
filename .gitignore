@@ -1334,7 +1334,7 @@ usr/share/mios/virtio/*.iso
 !/.devloop/handoff/mios-open-terminal-image.json
 
 # Existing host heavy guard promoted to layered SSOT, with offline tests.
-!/usr/libexec/mios/ai/heavy-resource-guard.sh
+!/usr/libexec/mios/ai/heavy-resource-guard
 !/tests/test-heavy-resource-guard.py
 
 # Direct process inspection regression coverage.
