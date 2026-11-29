@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_files_scanned": 4470,
+  "total_metadata_entries": 3582,
+  "total_hints": 3576,
+  "total_functions_indexed": 2369,
+  "total_related_links": 7335,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11950,6 +11950,7 @@
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp"
       ],
       "functions": [
+        "plugin_kind",
         "run_pass",
         "main"
       ],
@@ -16301,6 +16302,51 @@
       "hint": "Main entry point for mios-wallpaperd wallpaper daemon on Windows.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-wl-fixtures/Cargo.toml",
+      "hint": "Cargo manifest for mios-wl-fixtures -- Wayland test clients for MiOS live tests: mios-subsurface-churn, a",
+      "related": [
+        "tools/native/Cargo.toml",
+        "tools/native/mios-wl-fixtures/src/lib.rs",
+        "tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs",
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
+        "tests/test-window-fps-live.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs",
+      "hint": "mios-subsurface-churn: an xdg toplevel (app_id mios-subsurface-churn) that repaints at <fps> and, every",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp"
+      ],
+      "functions": [
+        "main",
+        "run",
+        "buffer"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-wl-fixtures/src/lib.rs",
+      "hint": "mios-wl-fixtures library: the pure argument contract of the Wayland test clients (examples/), host-tested.",
+      "related": [
+        "tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs",
+        "tests/test-window-fps-live.py"
+      ],
+      "functions": [
+        "parse_args"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
