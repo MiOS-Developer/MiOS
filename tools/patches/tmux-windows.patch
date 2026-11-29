@@ -4086,7 +4086,7 @@ index ab7c5133..8f709c37 100644
  	    "recvfd proc exec tty ps", NULL) != 0)
  		err(1, "pledge");
 diff --git a/tmux.h b/tmux.h
-index 9336d7a0..9b827d6f 100644
+index 89184add..fb3de294 100644
 --- a/tmux.h
 +++ b/tmux.h
 @@ -19,13 +19,16 @@
@@ -4149,7 +4149,7 @@ index 9336d7a0..9b827d6f 100644
  	struct grid_cell cached_gc;
  	struct grid_cell cached_active_gc;
  	u_int		 cached_dim;
-@@ -2261,6 +2279,11 @@ struct client {
+@@ -2264,6 +2282,11 @@ struct client {
  	u_int			 term_ncaps;
  
  	char			*ttyname;
@@ -4161,7 +4161,7 @@ index 9336d7a0..9b827d6f 100644
  	struct tty		 tty;
  
  	size_t			 written;
-@@ -2638,6 +2661,7 @@ void	proc_toggle_log(struct tmuxproc *);
+@@ -2641,6 +2664,7 @@ void	proc_toggle_log(struct tmuxproc *);
  pid_t	proc_fork_and_daemon(int *);
  uid_t	proc_get_peer_uid(struct tmuxpeer *);
  gid_t	proc_get_peer_gid(struct tmuxpeer *);
@@ -4169,7 +4169,7 @@ index 9336d7a0..9b827d6f 100644
  
  /* cfg.c */
  extern int cfg_finished;
-@@ -3337,6 +3361,10 @@ void	 server_update_socket(void);
+@@ -3340,6 +3364,10 @@ void	 server_update_socket(void);
  void	 server_add_accept(int);
  void printflike(1, 2) server_add_message(const char *, ...);
  int	 server_create_socket(uint64_t, char **);

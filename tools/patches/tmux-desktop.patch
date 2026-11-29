@@ -708,7 +708,7 @@ index 4cade4e..33cf203 100644
  	input_key_write(__func__, wp->event, buf, len);
  }
 diff --git a/layout.c b/layout.c
-index 74c3c29..8758ee3 100644
+index 74c3c29..e24dfda 100644
 --- a/layout.c
 +++ b/layout.c
 @@ -484,6 +484,46 @@ layout_fix_panes(struct window *w, struct window_pane *skip)
@@ -758,6 +758,92 @@ index 74c3c29..8758ee3 100644
  /* Count the number of available cells in a layout. */
  u_int
  layout_count_cells(struct layout_cell *lc, int with_floating)
+@@ -768,12 +808,23 @@ layout_free(struct window *w, int only_nodes)
+ 	layout_free_cell(w->layout_root, only_nodes);
+ }
+ 
+-/* Move and resize floating panes so they stay inside the window. */
++static int
++layout_geometry_equal(const struct layout_geometry *a, const struct layout_geometry *b)
++{
++	return (a->sx == b->sx && a->sy == b->sy && a->xoff == b->xoff &&
++	    a->yoff == b->yoff);
++}
++
++/*
++ * Move and resize floating panes so they stay inside the window, and return a
++ * clamped float to its own geometry once the window has room for it again.
++ */
+ static void
+ layout_clamp_floating_panes(struct window *w, u_int sx, u_int sy)
+ {
+ 	struct window_pane	*wp;
+ 	struct layout_cell	*lc;
++	struct layout_geometry	 base, n;
+ 	u_int			 pad, avail, csx, csy;
+ 
+ 	TAILQ_FOREACH(wp, &w->z_index, zentry) {
+@@ -785,29 +836,48 @@ layout_clamp_floating_panes(struct window *w, u_int sx, u_int sy)
+ 		else
+ 			pad = 1;
+ 
+-		csx = lc->g.sx;
++		/*
++		 * Start from the geometry an earlier shrink clamped away while
++		 * the float still sits exactly where that clamp left it.
++		 */
++		if (lc->clamped && layout_geometry_equal(&lc->g, &lc->ct))
++			base = lc->cg;
++		else
++			base = lc->g;
++		lc->clamped = 0;
++		n = base;
++
++		csx = n.sx;
+ 		avail = (sx > 2 * pad) ? sx - 2 * pad : 0;
+ 		if (csx > avail)
+ 			csx = (avail > PANE_MINIMUM) ? avail : PANE_MINIMUM;
+-		csy = lc->g.sy;
++		csy = n.sy;
+ 		avail = (sy > 2 * pad) ? sy - 2 * pad : 0;
+ 		if (csy > avail)
+ 			csy = (avail > PANE_MINIMUM) ? avail : PANE_MINIMUM;
+-		if (csx != lc->g.sx || csy != lc->g.sy)
+-			layout_set_size(lc, csx, csy, lc->g.xoff, lc->g.yoff);
++		n.sx = csx;
++		n.sy = csy;
+ 
+-		if (lc->g.xoff + lc->g.sx + pad > sx) {
+-			if (lc->g.sx + 2 * pad >= sx)
+-				lc->g.xoff = pad;
++		if (n.xoff + n.sx + pad > sx) {
++			if (n.sx + 2 * pad >= sx)
++				n.xoff = pad;
+ 			else
+-				lc->g.xoff = sx - lc->g.sx - pad;
++				n.xoff = sx - n.sx - pad;
+ 		}
+-		if (lc->g.yoff + lc->g.sy + pad > sy) {
+-			if (lc->g.sy + 2 * pad >= sy)
+-				lc->g.yoff = pad;
++		if (n.yoff + n.sy + pad > sy) {
++			if (n.sy + 2 * pad >= sy)
++				n.yoff = pad;
+ 			else
+-				lc->g.yoff = sy - lc->g.sy - pad;
++				n.yoff = sy - n.sy - pad;
++		}
++
++		if (!layout_geometry_equal(&n, &base)) {
++			lc->cg = base;
++			lc->ct = n;
++			lc->clamped = 1;
+ 		}
++		if (!layout_geometry_equal(&n, &lc->g))
++			layout_set_size(lc, n.sx, n.sy, n.xoff, n.yoff);
+ 	}
+ }
+ 
 diff --git a/menu.c b/menu.c
 index 2816056..9f23502 100644
 --- a/menu.c
@@ -1474,10 +1560,20 @@ index b307484..f123622 100644
  The following keys are available in menus:
  .Bl -column "Key" "Function" -offset indent
 diff --git a/tmux.h b/tmux.h
-index b53dae8..9336d7a 100644
+index b53dae8..89184ad 100644
 --- a/tmux.h
 +++ b/tmux.h
-@@ -1709,12 +1709,14 @@ struct mouse_event {
+@@ -1586,6 +1586,9 @@ struct layout_cell {
+ 
+ 	struct layout_geometry	 g;
+ 	struct layout_geometry	 fg; /* saved floating pane */
++	struct layout_geometry	 cg; /* geometry a window shrink clamped away */
++	struct layout_geometry	 ct; /* geometry that clamp produced */
++	int			 clamped;
+ 
+ 	struct window_pane	*wp;
+ 	struct layout_cells	 cells;
+@@ -1709,12 +1712,14 @@ struct mouse_event {
  
  	u_int		sgr_type;
  	u_int		sgr_b;
@@ -1492,7 +1588,7 @@ index b53dae8..9336d7a 100644
  	key_code		 key;
  	struct mouse_event	 m;
  
-@@ -2207,6 +2209,12 @@ typedef int (*overlay_key_cb)(struct client *, void *, struct key_event *);
+@@ -2207,6 +2212,12 @@ typedef int (*overlay_key_cb)(struct client *, void *, struct key_event *);
  typedef void (*overlay_free_cb)(struct client *, void *);
  typedef void (*overlay_resize_cb)(struct client *, void *);
  
@@ -1505,7 +1601,7 @@ index b53dae8..9336d7a 100644
  /* Client connection. */
  struct client {
  	const char		*name;
-@@ -2223,6 +2231,16 @@ struct client {
+@@ -2223,6 +2234,16 @@ struct client {
  	struct event		 event;
  	int			 retval;
  
@@ -1522,7 +1618,7 @@ index b53dae8..9336d7a 100644
  	struct timeval		 creation_time;
  	struct timeval		 activity_time;
  	struct timeval	 	 last_activity_time;
-@@ -3336,6 +3354,11 @@ int	 server_client_check_nested(struct client *);
+@@ -3336,6 +3357,11 @@ int	 server_client_check_nested(struct client *);
  int	 server_client_handle_key(struct client *, struct key_event *);
  int	 server_client_handle_key_after(struct client *, struct key_event *,
  	     struct cmdq_item *, struct cmdq_item **);
@@ -1534,7 +1630,7 @@ index b53dae8..9336d7a 100644
  struct client *server_client_create(int);
  int	 server_client_open(struct client *, char **);
  void	 server_client_unref(struct client *);
-@@ -3878,6 +3901,8 @@ int		 layout_add_horizontal_border(struct layout_cell *,
+@@ -3878,6 +3904,8 @@ int		 layout_add_horizontal_border(struct layout_cell *,
  		     struct layout_cell *, int);
  void		 layout_fix_offsets(struct window *);
  void		 layout_fix_panes(struct window *, struct window_pane *);
@@ -1543,7 +1639,7 @@ index b53dae8..9336d7a 100644
  void		 layout_resize_adjust(struct window *, struct layout_cell *,
  		     enum layout_type, int);
  void		 layout_resize_set_size(struct window *, struct layout_cell *,
-@@ -4017,6 +4042,7 @@ void		 window_copy_scroll(struct window_pane *, int, u_int, u_int, int);
+@@ -4017,6 +4045,7 @@ void		 window_copy_scroll(struct window_pane *, int, u_int, u_int, int);
  void		 window_copy_pageup(struct window_pane *, int);
  void		 window_copy_pagedown(struct window_pane *, int, int);
  void		 window_copy_start_drag(struct client *, struct mouse_event *);
@@ -1551,7 +1647,7 @@ index b53dae8..9336d7a 100644
  char		*window_copy_get_word(struct window_pane *, u_int, u_int);
  char		*window_copy_get_line(struct window_pane *, u_int);
  int		 window_copy_get_current_offset(struct window_pane *, u_int *,
-@@ -4172,6 +4198,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
+@@ -4172,6 +4201,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
  #define MENU_NOMOUSE 0x1
  #define MENU_TAB 0x2
  #define MENU_STAYOPEN 0x4
