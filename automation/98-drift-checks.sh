@@ -3081,38 +3081,77 @@ check_chrony_ptp_dropin() {
         return
     fi
 
-    local tmp_dir tmp_ptp tmp_chrony_d
+    # The image cannot know the runtime platform, so the baked chrony.conf must
+    # carry no refclock and must load the runtime drop-in directory.
+    if [[ -f "$canon_conf" ]]; then
+        if grep -Eq '^[[:space:]]*refclock' "$canon_conf"; then
+            _violation "etc/chrony.conf bakes a refclock; the PHC decision belongs to mios-chrony-ptp-dropin at runtime"
+            return
+        fi
+        if ! grep -qx 'confdir /etc/chrony.d' "$canon_conf"; then
+            _violation "etc/chrony.conf does not load /etc/chrony.d, so the runtime PTP drop-in would be ignored"
+            return
+        fi
+    fi
+
+    local tmp_dir refclock_tail="poll 3 dpoll -2 offset 0 minsamples 4 prefer trust"
     tmp_dir="$(mktemp -d)"
-    tmp_ptp="${tmp_dir}/dev_ptp0"
-    tmp_chrony_d="${tmp_dir}/chrony.d"
-    touch "$tmp_ptp"
     # A Hyper-V guest clock (WSL2) is the case the PHC refclock exists for; a
     # bare-metal NIC PHC must get none (tests/test-chrony-ptp-dropin.sh).
-    mkdir -p "${tmp_dir}/sys_hv" "${tmp_dir}/sys_nic"
-    printf 'hyperv\n' > "${tmp_dir}/sys_hv/clock_name"
-    printf 'igc\n' > "${tmp_dir}/sys_nic/clock_name"
-
-    PTP_DEV="$tmp_ptp" PTP_SYSFS="${tmp_dir}/sys_nic" CHRONY_D="${tmp_dir}/chrony.nic" bash "$dropin_script" >/dev/null 2>&1 || true
-    if [[ -f "${tmp_dir}/chrony.nic/10-ptp.conf" ]]; then
-        rm -rf "$tmp_dir"
-        _violation "mios-chrony-ptp-dropin made a bare-metal NIC PHC the preferred, trusted refclock"
-        return
-    fi
+    # Fixture host A: bare metal, ptp0 is a NIC PHC -> no refclock.
+    mkdir -p "$tmp_dir/a/sys/ptp0" "$tmp_dir/a/dev"
+    printf 'igc\n' > "$tmp_dir/a/sys/ptp0/clock_name"
+    touch "$tmp_dir/a/dev/ptp0"
+    # Fixture host B: NIC PHC on ptp0, Hyper-V clock on ptp1 -> refclock on ptp1.
+    mkdir -p "$tmp_dir/b/sys/ptp0" "$tmp_dir/b/sys/ptp1" "$tmp_dir/b/dev"
+    printf 'atlantic ptp\n' > "$tmp_dir/b/sys/ptp0/clock_name"
+    printf 'hyperv\n' > "$tmp_dir/b/sys/ptp1/clock_name"
+    touch "$tmp_dir/b/dev/ptp0" "$tmp_dir/b/dev/ptp1"
 
     local old_conf_hash="" new_conf_hash=""
     if [[ -f "$canon_conf" ]]; then
         old_conf_hash="$(sha256sum "$canon_conf" | awk '{print $1}')"
     fi
 
-    PTP_DEV="$tmp_ptp" PTP_SYSFS="${tmp_dir}/sys_hv" CHRONY_D="$tmp_chrony_d" bash "$dropin_script" >/dev/null 2>&1 || true
+    _ptp_dropin_run() {
+        PTP_SYSFS_DIR="$tmp_dir/$1/sys" PTP_DEV_DIR="$tmp_dir/$1/dev" CHRONY_D="$tmp_dir/$1/chrony.d" \
+            bash "$dropin_script" >/dev/null 2>&1 || true
+    }
 
-    if [[ ! -f "${tmp_chrony_d}/10-ptp.conf" ]]; then
+    _ptp_dropin_run a
+    if [[ -e "$tmp_dir/a/chrony.d/10-ptp.conf" ]]; then
         rm -rf "$tmp_dir"
-        _violation "mios-chrony-ptp-dropin failed to generate 10-ptp.conf for a Hyper-V /dev/ptp0"
+        _violation "mios-chrony-ptp-dropin made a bare-metal NIC PHC the preferred, trusted refclock"
         return
     fi
 
-    PTP_DEV="$tmp_ptp" PTP_SYSFS="${tmp_dir}/sys_hv" CHRONY_D="$tmp_chrony_d" bash "$dropin_script" >/dev/null 2>&1 || true
+    _ptp_dropin_run b
+    local want="refclock PHC $tmp_dir/b/dev/ptp1 $refclock_tail"
+    if [[ ! -f "$tmp_dir/b/chrony.d/10-ptp.conf" ]] \
+        || [[ "$(grep -c '^refclock' "$tmp_dir/b/chrony.d/10-ptp.conf")" != "1" ]] \
+        || ! grep -qxF "$want" "$tmp_dir/b/chrony.d/10-ptp.conf"; then
+        rm -rf "$tmp_dir"
+        _violation "mios-chrony-ptp-dropin did not write exactly one refclock for the Hyper-V clock on ptp1"
+        return
+    fi
+
+    local first_hash
+    first_hash="$(sha256sum "$tmp_dir/b/chrony.d/10-ptp.conf" | awk '{print $1}')"
+    _ptp_dropin_run b
+    if [[ "$(sha256sum "$tmp_dir/b/chrony.d/10-ptp.conf" | awk '{print $1}')" != "$first_hash" ]]; then
+        rm -rf "$tmp_dir"
+        _violation "mios-chrony-ptp-dropin is not idempotent"
+        return
+    fi
+
+    # The Hyper-V clock goes away (host moved to bare metal): the owned drop-in is retired.
+    rm -rf "$tmp_dir/b/sys/ptp1"
+    _ptp_dropin_run b
+    if [[ -e "$tmp_dir/b/chrony.d/10-ptp.conf" ]]; then
+        rm -rf "$tmp_dir"
+        _violation "mios-chrony-ptp-dropin left a stale 10-ptp.conf after the Hyper-V clock disappeared"
+        return
+    fi
 
     if [[ -f "$canon_conf" ]]; then
         new_conf_hash="$(sha256sum "$canon_conf" | awk '{print $1}')"
@@ -3124,7 +3163,7 @@ check_chrony_ptp_dropin() {
     fi
 
     rm -rf "$tmp_dir"
-    echo "[98-drift-checks]   Chrony PTP drop-in generator is idempotent and leaves canonical chrony.conf unchanged"
+    echo "[98-drift-checks]   Chrony PTP drop-in: refclock only for a hypervisor clock, idempotent, stale drop-in retired, canonical chrony.conf unchanged"
 }
 
 check_renderer_gate_coverage() {
