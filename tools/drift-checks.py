@@ -477,6 +477,18 @@ def check_no_duplicate_value_key() -> int:
     # real duplicate.
     EXEMPT_VALUES = {"", "true", "false", "0", "1", "80", "443", "8080", "53", "22"}
 
+    def _is_trivial(val):
+        """A value with no letter or digit carries no fact to duplicate.
+
+        "/", "-", "*" and "?" are a root path, a separator, a glob and an
+        unknown marker; two keys agreeing on one is notation, not a second
+        copy of a setting, and collapsing them would couple unrelated tables.
+        Only punctuation/whitespace qualifies: a single letter ("C", "v") or a
+        short number ("2", "60") can be a real duplicated fact -- one port
+        copied twice -- so length alone exempts nothing.
+        """
+        return val in EXEMPT_VALUES or not any(ch.isalnum() for ch in val)
+
     DEFAULT_HEADER = [
         "# value-dup-baseline.tsv -- ratcheted exemption ledger for",
         "# automation/98-drift-checks.sh::check_no_duplicate_value_key (WS-GUP task_2063).",
@@ -591,7 +603,7 @@ def check_no_duplicate_value_key() -> int:
 
     live, coincidental = {}, 0
     for val, keys in by_value.items():
-        if val in EXEMPT_VALUES:
+        if _is_trivial(val):
             continue
         decls = {}
         for k in keys:
