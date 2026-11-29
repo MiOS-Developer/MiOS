@@ -30159,7 +30159,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-sandbox-exec",
-      "hint": "Executes agent-generated code within a bubblewrap-based userspace sandbox, enforcing filesystem isolation, resource limits (cgroups), network restrictions and (T-230) a SECCOMP syscall filter based on specified security levels. Before T-230 the confined process reported `Seccomp: 0`: the filesystem and the network were jailed while mount, ptrace, keyctl and bpf were still reachable from inside. At level=enforce the filter is now mandatory -- if it cannot be built the run is REFUSED, the same stance this script already took for a missing bwrap, because confining a verb with no filter reads as protection while being none. Manual ch62.",
+      "hint": "Executes agent-generated code within a bubblewrap-based userspace sandbox, enforcing filesystem isolation, resource limits (cgroups), network restrictions and (task_210) a SECCOMP syscall filter based on specified security levels. Before task_210 the confined process reported `Seccomp: 0`: the filesystem and the network were jailed while mount, ptrace, keyctl and bpf were still reachable from inside. At level=enforce the filter is now mandatory -- if it cannot be built the run is REFUSED, the same stance this script already took for a missing bwrap, because confining a verb with no filter reads as protection while being none. Manual ch62.",
       "related": [
         "/usr/libexec/mios/mios-sandbox-exec",
         "/usr/libexec/mios/mios-seccomp-filter",
@@ -34308,7 +34308,7 @@
     },
     {
       "path": "usr/share/containers/systemd/users/mios-microvm-krun@.container",
-      "hint": "Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (T-169 / ISOL-01).",
+      "hint": "Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (task_170 / ISOL-01).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/concepts/container-os-runtime.md",
