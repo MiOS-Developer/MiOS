@@ -6660,6 +6660,21 @@ name = "MiOS Native Systems"
 description = "Native MiOS terminal, web tools, applications and system operations."
 url = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
 
+[owui.preload_context]
+# /usr/share/mios/open-webui/patches/preload-context.patch is release-bound: it was
+# reviewed against this exact upstream image, and applied to its `middleware` it must
+# reproduce `patched_sha256` (usr/share/doc/mios/owui-preload-context.md).
+# tests/test-owui-preload-context.py reads both modules out of this image when local
+# container storage holds it (it never pulls) and runs the preload contract against the
+# patched module and, as the negative control, the original.
+image = "ghcr.io/open-webui/open-webui@sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255"
+patch = "/usr/share/mios/open-webui/patches/preload-context.patch"
+middleware = "/app/backend/open_webui/utils/middleware.py"
+middleware_sha256 = "a830ddb27f42a96bcf5db08107e55897ea63545acd70eacccf1c34dfec9362cf"
+patched_sha256 = "a51ee23bc54960640753c6f605cb3853ef53faa2388b1cfe320a5a09a2bf12e7"
+misc = "/app/backend/open_webui/utils/misc.py"
+misc_sha256 = "4712f392e7f4c340bc4d7bf6e355dd28e3c5cb552cf152791479c6ea347754a9"
+
 [owui.system_prompt]
 user_section_path = "~/.config/mios/system-prompt-user.md"
 
@@ -20084,6 +20099,7 @@ unit = [
     "tests/test-owui-tool-visibility.py",
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
+    "tests/test-owui-preload-context.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -20127,6 +20143,7 @@ tier = "unit"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/tmux/client-focus.py" = "tests/test-tmux-os.py"
+"tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
 
 [ci.tool_skips]
 "tests/test-composefs-seal.sh" = "mkcomposefs + composefs-info: no Ubuntu 24.04 package (noble, noble-updates, noble-backports universe)"

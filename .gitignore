@@ -1301,7 +1301,8 @@ usr/share/mios/virtio/*.iso
 
 # Pinned, source-only Open WebUI automatic-context compatibility patch.
 !/usr/share/mios/open-webui/patches/preload-context.patch
-!/usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py
+!/tests/fixtures/owui/preload-context-contract.py
+!/tests/test-owui-preload-context.py
 !/usr/share/doc/mios/owui-preload-context.md
 !/.devloop/handoff/mios-owui-preload-context.json
 !/.devloop/handoff/owui-preload-host/59-owui-preload-context.toml

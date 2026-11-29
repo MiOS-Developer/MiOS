@@ -1,5 +1,5 @@
 <!-- AI-hint: Source-only fix for automatic knowledge/memory preloads appearing after the current user request. -->
-<!-- AI-related: usr/share/mios/open-webui/patches/preload-context.patch, usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py, .devloop/handoff/mios-owui-preload-context.json -->
+<!-- AI-related: usr/share/mios/open-webui/patches/preload-context.patch, tests/test-owui-preload-context.py, tests/fixtures/owui/preload-context-contract.py, .devloop/handoff/mios-owui-preload-context.json -->
 
 # Automatic context placement
 
@@ -64,19 +64,25 @@ calls; and failed results. All 12 pass on the candidate. The original middleware
 fails four assertions and three missing-context checks. Peak child RSS was
 40,828 KiB under a 256 MiB address-space limit, with a 15-second deadline per run.
 
-Use copies of the exact versions recorded in the handoff receipt:
+`tests/test-owui-preload-context.py` (unit tier) runs this proof. It reads the
+original middleware and misc modules out of the image `[owui.preload_context]`
+pins, through a `podman run` that never pulls and has no network, requires both
+to match the recorded hashes, applies the patch exactly (`git apply`, no fuzz)
+and requires the recorded candidate hash. The contract,
+`tests/fixtures/owui/preload-context-contract.py`, must then pass on the
+candidate and fail on the original (the required negative control), against
+this tree's `routing/vision_context.py`. Mismatched upstream source is rejected
+instead of patched approximately. Where no podman is usable or local storage
+does not hold the pinned image, the suite skips as not runnable on that host.
+
+The contract also runs by hand against explicit copies:
 
 ```sh
-python3 usr/lib/mios/agent-pipe/test_mios_owui-preload-context.py \
+python3 tests/fixtures/owui/preload-context-contract.py \
   --middleware /private-stage/middleware.after.py \
   --misc /private-stage/misc.py \
-  --gateway /private-stage/vision_context.py
+  --gateway usr/lib/mios/agent-pipe/mios_pipe/routing/vision_context.py
 ```
-
-Repeat against `middleware.before.py` as the required negative control.
-The complete candidate module parses, and applying the patch to the pinned
-original must produce the recorded candidate hash. Reject mismatched upstream
-source instead of applying an approximate patch.
 
 ## Delivery boundary
 
