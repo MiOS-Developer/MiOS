@@ -161,6 +161,9 @@ class Projections(unittest.TestCase):
         shipped = unit_ini((ROOT / path).read_text())
         for sec, keys in decl.items():
             for k, v in keys.items():
+                if k == 'comment':   # mios-unit-gen renders it as the file's header lines, not an ini key
+                    self.assertTrue((ROOT / path).read_text().startswith(v.rstrip('\n') + '\n'), f'{unit} header')
+                    continue
                 want = v if isinstance(v, list) else [str(v)]
                 self.assertEqual(shipped.get(sec, {}).get(k), [str(x) for x in want], f'{unit} [{sec}] {k}')
 

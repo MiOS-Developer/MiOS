@@ -149,9 +149,14 @@ class SunshineQuadlet(unittest.TestCase):
         self.assertIn("https://localhost:${MIOS_PORTS_SUNSHINE_WEB}/", c["HealthCmd"])
         for literal in ("47989", "47990"):
             self.assertNotIn(literal, c["Exec"] + c["HealthCmd"])
+        # The tracked Quadlet keeps both [ports] references ([generator].placeholders); stage 34
+        # (automation/34-render-quadlets.sh) bakes them into the image.
+        self.assertTrue({"MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"} <= set(d["generator"]["placeholders"]))
         quadlet = (ROOT / "usr/share/containers/systemd/users/mios-sunshine.container").read_text()
-        self.assertIn("\nExec=capture=portal port=%d\n" % d["ports"]["sunshine"], quadlet)
-        self.assertIn("https://localhost:%d/api/configLocale" % d["ports"]["sunshine_web"], quadlet)
+        self.assertIn("\nExec=capture=portal port=${MIOS_PORTS_SUNSHINE}\n", quadlet)
+        self.assertIn("https://localhost:${MIOS_PORTS_SUNSHINE_WEB}/api/configLocale", quadlet)
+        for literal in ("%d" % d["ports"]["sunshine"], "%d" % d["ports"]["sunshine_web"]):
+            self.assertNotIn(literal, quadlet)
 
 
 if __name__ == "__main__":
