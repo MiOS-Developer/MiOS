@@ -2774,7 +2774,7 @@ fn portal_selection(c: &Config) -> Result<Selection, String> {
                 "-s",
                 "selector",
                 "-e",
-                "MIOS_SESSION_BARE=1",
+                "TMUXOS_SESSION_BARE=1",
                 "--",
             ])
             .arg(executable)

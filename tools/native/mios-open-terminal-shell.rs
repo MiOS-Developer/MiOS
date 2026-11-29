@@ -82,7 +82,7 @@ mod tests {
             [open_terminal.shell]
             native_tui = "terminal-shell"
             interactive = true
-            environment = ["MIOS_SESSION_BARE=1", "MIOS_TMUX_HELPER=1"]
+            environment = ["TMUXOS_SESSION_BARE=1", "TMUXOS_HELPER=1"]
             [terminal.tui_launcher]
             sections = ["shell"]
             [[terminal.tuis]]
@@ -109,7 +109,7 @@ mod tests {
                 "-i"
             ]
         );
-        assert_eq!(environment[1], ("MIOS_TMUX_HELPER".into(), "1".into()));
+        assert_eq!(environment[1], ("TMUXOS_HELPER".into(), "1".into()));
     }
 
     #[test]

@@ -10,7 +10,7 @@ StartLimitIntervalSec=300
 CPUAccounting=yes
 CPUQuota=100%
 Environment=SHELL=/usr/libexec/mios/mios-open-terminal-shell
-Environment=MIOS_SESSION_BARE=1
+Environment=TMUXOS_SESSION_BARE=1
 Environment=PATH=/usr/libexec/mios:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin
 Environment=PYTHONUNBUFFERED=1
 Environment=OPEN_TERMINAL_API_KEY_FILE=%d/api-key

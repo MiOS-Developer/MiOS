@@ -22,7 +22,7 @@ StateDirectory=mios/open-terminal
 StateDirectoryMode=0700
 Environment=MIOS_PORTS_OPEN_TERMINAL=${MIOS_PORTS_OPEN_TERMINAL}
 Environment=SHELL=/usr/libexec/mios/mios-open-terminal-shell
-Environment=MIOS_SESSION_BARE=1
+Environment=TMUXOS_SESSION_BARE=1
 Environment=PATH=/usr/libexec/mios:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin
 Environment=PYTHONUNBUFFERED=1
 Environment=OPEN_TERMINAL_API_KEY_FILE=%d/api-key
