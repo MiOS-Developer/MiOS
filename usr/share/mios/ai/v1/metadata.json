@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4505,
-  "total_metadata_entries": 3615,
-  "total_hints": 3609,
-  "total_functions_indexed": 2498,
-  "total_related_links": 7492,
+  "total_files_scanned": 4508,
+  "total_metadata_entries": 3618,
+  "total_hints": 3612,
+  "total_functions_indexed": 2523,
+  "total_related_links": 7509,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6004,6 +6004,30 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/headless.rs",
+      "hint": "miosd headless: the Linux Blade half of the headless-Blade toggle (systemctl and loginctl under the shared core in mios-service-core), the boot target role-apply asks for (`miosd boot-target`), and the forward to the Windows host's mios-launch --headless from a WSL guest. The global session selector's Options entry runs `miosd headless toggle`.",
+      "related": [
+        "tools/native/mios-service-core/src/headless.rs",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/role-apply",
+        "tools/native/mios-launch/src/headless.rs",
+        "src/mios-rs/miosd/src/sessions.rs"
+      ],
+      "functions": [
+        "run",
+        "boot_target",
+        "SystemdHost",
+        "properties",
+        "session_ids",
+        "platform_for",
+        "carries_capability",
+        "confirm"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/launcher.rs",
       "hint": "miosd launcher: the tmux-os launcher for everything -- one organised, centred popup (grouped sections with headers, an aligned key column, two columns where wide enough) over running instances, AI and agents, every installed TUI and the pane/window/session menu rows; keyboard, mouse (right-click = options) and controller vocabulary; instance management (go to, pop out to its own desktop window, float/tile, move to window/session, rename, close); opened by the prefix keys, the controller's tmux:menu and the desktop CTRL+SUPER chord.",
       "related": [
@@ -8581,11 +8605,13 @@
       "path": "tests/test-heavy-resource-guard.py",
       "hint": "Offline admission and runtime guard tests using the installed native resolver; all probes, sleeps and service actions are mocked.",
       "related": [
-        "usr/libexec/mios/mios-heavy-resource-gate",
+        "usr/libexec/mios/ai/heavy-resource-guard.sh",
+        "usr/libexec/mios/mios-gpu-passthrough",
         "usr/share/mios/mios.toml"
       ],
       "functions": [
-        "HeavyResourceGuardTests"
+        "HeavyResourceGuardTests",
+        "HeavyGuardEntryPointTests"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -15047,6 +15073,24 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-launch/src/headless.rs",
+      "hint": "mios-launch --headless: the Windows Blade half of the headless-Blade toggle. A Win32 host (Toolhelp processes, the service control manager, the Winlogon AutoRestartShell value, the shell's tray window) under the shared core in mios-service-core, and the on/off/toggle/status/plan/help verbs of the user part (the operator's desktop session) and the elevated part (--admin, over Windows OpenSSH as an administrator).",
+      "related": [
+        "tools/native/mios-service-core/src/headless.rs",
+        "tools/native/mios-launch/src/main.rs",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/headless.rs"
+      ],
+      "functions": [
+        "run",
+        "Win32Host",
+        "usage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-launch/src/main.rs",
       "hint": "Native Windows terminal launcher: render layered MiOS SSOT before launching and center the visible frame on the current monitor work area.",
       "related": [
@@ -15826,6 +15870,36 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-service-core/src/headless.rs",
+      "hint": "Headless-Blade toggle core shared by mios-launch (Windows Blades) and miosd (Linux Blades): resolve [blade.headless] per platform from the merged SSOT, plan `on` against a live snapshot without ever touching a protected name, record exactly what changed (reading the prototype's state files too), and restore it on `off`. Hosts plug in through the WindowsHost and LinuxHost traits, so every rule is tested without touching a machine.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-launch/src/main.rs",
+        "src/mios-rs/miosd/src/headless.rs",
+        "usr/libexec/mios/role-apply",
+        "tools/native/mios-service-core/tests/headless.rs"
+      ],
+      "functions": [
+        "lookup",
+        "utc_stamp",
+        "archived_path",
+        "parse_state",
+        "WindowsPlan::from_ssot",
+        "LinuxPlan::from_ssot",
+        "windows_user_on",
+        "windows_user_off",
+        "windows_admin_on",
+        "windows_admin_off",
+        "windows_admin_hint",
+        "linux_on",
+        "linux_off",
+        "linux_boot_target"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-service-core/src/launcher.rs",
       "hint": "Shared native terminal policy and monitor layouts for Windows and Linux consumers.",
       "related": [
@@ -15876,6 +15950,24 @@
         "usr/share/mios/quickshell/Sidebar.qml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/tests/headless.rs",
+      "hint": "Tests for the headless-Blade toggle core: [blade.headless] list resolution from the vendor SSOT, protected-name refusal, exact on -> off round trips for Windows and Linux Blades on in-memory hosts, the prototype's live state files, and the boot-target hand-off to role-apply.",
+      "related": [
+        "/usr/share/mios/templates/rust",
+        "tools/native/mios-service-core/src/headless.rs",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/role-apply"
+      ],
+      "functions": [
+        "vendor",
+        "FakeWin",
+        "FakeLinux"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -19818,7 +19910,7 @@
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/share/mios/portal/home.js",
-        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/bin/miosd (sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
       ],
@@ -26242,9 +26334,10 @@
     },
     {
       "path": "usr/lib/systemd/user/mios-portal-sessions.service",
-      "hint": "Publishes the operator's global session inventory (miosd sessions --list: tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.",
+      "hint": "Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.",
       "related": [
-        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/bin/miosd",
+        "src/mios-rs/miosd/src/sessions.rs",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "mios.toml [portal.home] [portal.status] [terminal.sessions]"
       ],
@@ -26257,7 +26350,7 @@
       "path": "usr/lib/systemd/user/mios-portal-sessions.timer",
       "hint": "Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.",
       "related": [
-        "/usr/libexec/mios/mios-portal-sessions",
+        "/usr/bin/miosd (sessions --publish)",
         "mios.toml [portal.home]"
       ],
       "functions": [],
@@ -26819,6 +26912,24 @@
         "usr/lib/mios/agent-pipe/server.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/ai/heavy-resource-guard.sh",
+      "hint": "Existing WSL heavy guard, reading admission and running limits through the native layered SSOT resolver. Sourced, not run: `mios-gpu-passthrough --heavy-guard check|watch` is its entry point.",
+      "related": [
+        "usr/libexec/mios/mios-gpu-passthrough",
+        "usr/share/mios/mios.toml [wsl2.dev_vm.heavy_resource_guard]",
+        "tests/test-heavy-resource-guard.py"
+      ],
+      "functions": [
+        "load_config",
+        "check_start",
+        "watch_running",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -29913,7 +30024,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-gpu-passthrough",
-      "hint": "Syncs Quadlet configs with live CDI specs in /run/cdi/, mapping the GPU vendors declared in mios.toml [gpu.cdi] onto the background AI service Quadlets (mios-llm-light, the vLLM/SGLang heavy lane) per detected hardware; no vendor literal.",
+      "hint": "Syncs Quadlet configs with live CDI specs in /run/cdi/, mapping the GPU vendors declared in mios.toml [gpu.cdi] onto the background AI service Quadlets (mios-llm-light, the vLLM/SGLang heavy lane) per detected hardware; no vendor literal. --heavy-guard check|watch is the WSL dev VM's heavy-lane resource guard (ai/heavy-resource-guard.sh).",
       "related": [
         "/usr/libexec/mios/mios-gpu-passthrough",
         "/usr/libexec/mios/mios-toml-get",
@@ -30061,23 +30172,6 @@
         "mios-headscale"
       ],
       "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-heavy-resource-gate",
-      "hint": "Existing WSL heavy guard, reading admission and running limits through the native layered SSOT resolver.",
-      "related": [
-        "usr/share/mios/mios.toml [wsl2.dev_vm.heavy_resource_guard]",
-        "tests/test-heavy-resource-guard.py"
-      ],
-      "functions": [
-        "load_config",
-        "check_start",
-        "watch_running",
-        "main"
-      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -31122,25 +31216,6 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-portal-sessions",
-      "hint": "Publishes the caller's global session inventory -- `miosd sessions --list`: tmux-os sessions on this node and every tailnet MiOS node, desktop systems and nested sessions -- to <[portal.status].snapshot_dir>/sessions-<uid>.json (atomic, 0644) for the Portal home, which runs as an unprivileged service user and can reach neither the caller's tmux sockets nor its mesh SSH identity. Run by the mios-portal-sessions.timer user unit.",
-      "related": [
-        "/usr/share/mios/templates/bash-tool",
-        "/usr/share/mios/mios.toml [portal.status] [portal.home] [terminal.sessions]",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-        "/usr/lib/systemd/user/mios-portal-sessions.service"
-      ],
-      "functions": [
-        "main",
-        "parse_args",
-        "log_info",
-        "log_error"
-      ],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
