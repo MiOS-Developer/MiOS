@@ -703,10 +703,8 @@ def _portal_theme_css() -> str:
     decl = ";".join(f"{k}:{v}" for k, v in roles.items() if isinstance(v, str) and v.startswith("#"))
     return (f"<style>:root{{{decl}}}</style>" if decl else "") + portal_edge.style_block(safe=True)
 
-# The static PWA assets live in portal_assets (imported here, where they were
-# defined, so the icon reads keep their place in the import sequence).
-# Re-exported: the routes below, server.py and the tests read them as
-# mios_portal.<name>.
+# The static PWA assets live in portal_assets, imported where they were defined (icon read order kept);
+# re-exported for the routes below, server.py and the tests (mios_portal.<name>).
 from mios_pipe.routing.portal_assets import (  # noqa: E402,F401 -- re-exported
     _PORTAL_STYLE, _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
     _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
@@ -903,9 +901,7 @@ async def portal_page_logic(request: Request):
     if not _portal_authed(request):
         return RedirectResponse("/login", status_code=303)
     _port_owui = _portal_port("MIOS_PORTS_OPEN_WEBUI", "open_webui", 8200)
-    # [ports].searxng as install.env carries it (layers, category derivation,
-    # stack_id offset, a non-empty MIOS_PORTS_SEARXNG input); no literal stands
-    # in for a missing setting.
+    # [ports].searxng as install.env carries it (layers, stack_id offset, a non-empty input); never a literal.
     _lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
     if _lib not in sys.path:
         sys.path.insert(0, _lib)
@@ -1259,12 +1255,14 @@ async def get_portal_config_status(request: Request):
 async def portal_configure_page(request: Request):
     """MiOS Settings — the configurator as a unified portal sub-page.
     Serves the unified Portal shell HTML so it boots as settings view client-side."""
-    return await portal_page_logic(request)
+    from mios_pipe.routing.portal_home import home_or_classic  # [portal.home] shell, else portal_page_logic
+    return await home_or_classic(request)
 
 @portal_router.get("/", response_class=HTMLResponse)
 async def portal_page(request: Request):
-    """Portal dashboard page. Calls portal_page_logic (same module)."""
-    return await portal_page_logic(request)
+    """Portal home ([portal.home], portal_home.py); else the classic dashboard (portal_page_logic, /portal/classic)."""
+    from mios_pipe.routing.portal_home import home_or_classic
+    return await home_or_classic(request)
 
 @portal_router.get("/v1", response_class=HTMLResponse)
 async def portal_v1_chat_page(request: Request):

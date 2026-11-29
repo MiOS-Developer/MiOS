@@ -1,0 +1,139 @@
+// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.
+// AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
+// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery
+
+import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, Target, WindowsOption } from "./facts.ts";
+
+const APP_LABELS: ReadonlyArray<[string, string]> = [
+  ["rdp:", "Remote Desktop app"],
+  ["moonlight:", "Moonlight"],
+  ["steam:", "Steam"],
+  ["ssh:", "SSH app"],
+  ["vnc:", "VNC app"],
+];
+
+/** The button label for an app URI, by scheme. */
+export function appLabel(uri: string): string {
+  const lower = String(uri || "").toLowerCase();
+  for (const [scheme, label] of APP_LABELS) if (lower.startsWith(scheme)) return label;
+  return "Default app";
+}
+
+/** A safe download name for a generated .rdp file. */
+export function rdpFilename(host: string, id: string): string {
+  const stem = (String(host || "host") + "-" + String(id || "session")).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return (stem || "session") + ".rdp";
+}
+
+/** Only launch schemes a session can use; anything else (javascript:, data:, file:) is dropped. */
+function safeUri(uri: string | null | undefined): string {
+  const u = String(uri || "");
+  return /^(rdp|moonlight|steam|ssh|vnc):\/\//i.test(u) || /^https:\/\//i.test(u) ? u : "";
+}
+
+function targetActions(host: string, t: Target): DesktopAction[] {
+  const out: DesktopAction[] = [];
+  const app = safeUri(t.app);
+  if (app) out.push({ kind: "app", label: appLabel(app), href: app, file: "", filename: "" });
+  if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
+  const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
+  if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
+  return out;
+}
+
+function windowsActions(host: string, o: WindowsOption): DesktopAction[] {
+  const out: DesktopAction[] = [];
+  if (o.transport === "moonlight" && o.address) {
+    const uri = safeUri("moonlight://" + o.address);
+    if (uri) out.push({ kind: "app", label: appLabel(uri), href: uri, file: "", filename: "" });
+  }
+  if (o.transport === "rdp") {
+    const uri = safeUri(o.uri);
+    if (uri) out.push({ kind: "app", label: appLabel(uri), href: uri, file: "", filename: "" });
+    const file = o.rdp_file;
+    if (file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file, filename: rdpFilename(host, o.id) });
+  }
+  return out;
+}
+
+/** Where graphical sessions may open, from the catalogue's options entry; the first is the default. */
+export function deliveryChoices(facts: DesktopFacts): string[] {
+  const entries = facts.catalogue ? facts.catalogue.entries : [];
+  const opts = entries.find((e) => e.type === "options");
+  const allowed = ["both", "app", "browser"];
+  const got = (opts && opts.delivery ? opts.delivery : allowed).filter((d) => allowed.includes(d));
+  return got.length ? got : allowed;
+}
+
+/**
+ * The host's desktop options. Catalogue targets keep catalogue order (entry, then transport); without any,
+ * the Windows probe's options keep theirs (stream, console reconnect, other accounts). Either way an option
+ * that carries a warning (it disconnects a signed-in user) is moved after every option that does not, and
+ * terminal entries are left to the Terminals section.
+ */
+export function desktopOptions(facts: DesktopFacts): DesktopView {
+  const host = facts.host;
+  const entries = facts.catalogue ? facts.catalogue.entries : [];
+  const transports = facts.catalogue ? facts.catalogue.transports : [];
+  const entryOf = (id: string) => entries.find((e) => e.id === id);
+  const transportLabel = (id: string | null) => {
+    const t = transports.find((x) => x.id === id);
+    return t ? t.label : String(id || "");
+  };
+  const options: DesktopOption[] = [];
+  const graphical = facts.targets.filter((t) => {
+    const e = entryOf(t.entry);
+    return t.transport && (!e || e.type === "graphical");
+  });
+  if (graphical.length) {
+    const order = (t: Target) => {
+      const i = entries.findIndex((e) => e.id === t.entry);
+      const e = entries[i];
+      const j = e ? e.transports.indexOf(String(t.transport)) : -1;
+      return (i < 0 ? 1e6 : i * 100) + (j < 0 ? 99 : j);
+    };
+    graphical.slice().sort((a, b) => order(a) - order(b)).forEach((t, n) => {
+      const e = entryOf(t.entry);
+      options.push({
+        id: t.entry + ":" + t.transport,
+        label: transportLabel(t.transport),
+        group: (e && e.label) || t.label || t.entry,
+        transport: String(t.transport),
+        note: String(t.note || ""),
+        warning: String(t.warning || ""),
+        isDefault: n === 0,
+        actions: targetActions(host, t),
+      });
+    });
+  } else if (facts.windows) {
+    for (const o of facts.windows.options) {
+      options.push({
+        id: o.id,
+        label: o.label,
+        group: "Windows desktop",
+        transport: o.transport,
+        note: o.reconnects ? "Reconnects the live console session." : "",
+        warning: String(o.warning || ""),
+        isDefault: Boolean(o.default),
+        actions: windowsActions(host, o),
+      });
+    }
+  }
+  const calm = options.filter((o) => !o.warning);
+  const warned = options.filter((o) => o.warning);
+  return {
+    host,
+    state: facts.state,
+    detail: facts.detail,
+    delivery: deliveryChoices(facts),
+    options: calm.concat(warned).filter((o) => o.actions.length > 0),
+  };
+}
+
+/** Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. */
+export function filterDelivery(view: DesktopView, delivery: string): DesktopOption[] {
+  const keep = (a: DesktopAction) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
+  return view.options
+    .map((o) => ({ ...o, actions: o.actions.filter(keep) }))
+    .filter((o) => o.actions.length > 0);
+}

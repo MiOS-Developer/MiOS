@@ -1,0 +1,316 @@
+// AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.
+// AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
+// AI-functions: titleCase, unitTone, unitRow, hostRows, appGroups, laneRows, unitRows, terminalView, chatHref, stubView, buildView
+
+import type { AppGroup, AppTile, Facts, HostRow, LaneRow, LocalTerminal, NavItem, TerminalNode, Tone, UnitRow, View } from "./facts.ts";
+import { appLinks, bareDns, parseUrlTemplate, portalRoot, sshHref, webTerminal } from "./links.ts";
+import type { LinkContext } from "./links.ts";
+
+/** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
+export function titleCase(key: string): string {
+  return String(key || "").split(/[_\-\s]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+export function unitTone(active: string): Tone {
+  if (active === "active") return "ok";
+  if (active === "failed") return "bad";
+  if (active === "activating" || active === "deactivating" || active === "reloading") return "warn";
+  return "muted";
+}
+
+export function unitRow(f: Facts, key: string): UnitRow | null {
+  const unit = f.ssot.units[key];
+  if (!unit || unit.includes("${")) return null;
+  const st = f.probes.units[unit];
+  const active = st ? st.active : "unknown";
+  return { key, unit, load: st ? st.load : "unknown", active, sub: st ? st.sub : "", file: st ? st.file : "", tone: unitTone(active) };
+}
+
+function lc(s: string): string {
+  return String(s || "").toLowerCase();
+}
+
+function linkContext(f: Facts): LinkContext {
+  const tn = f.probes.tailnet;
+  return {
+    ssot: f.ssot,
+    selfDns: bareDns(tn && tn.self ? tn.self.dns_name : ""),
+    suffix: bareDns(tn ? tn.suffix : ""),
+    requestHost: f.request.host,
+    requestScheme: f.request.scheme,
+    proxyPorts: f.proxy_ports || [],
+  };
+}
+
+const WINDOWS_BACKENDS = ["windows-interop", "native-windows"];
+
+/**
+ * The mesh: this node, every tailnet peer that is a MiOS node ([terminal.sessions].node_os, a
+ * [tailscale.services].host_tags tag) or a Windows host, every configured [[terminal.sessions.peers]] row
+ * and every node the global selector found. This node first, then online hosts, then by name.
+ */
+export function hostRows(f: Facts): HostRow[] {
+  const { ssot } = f;
+  const tn = f.probes.tailnet;
+  const rows = new Map<string, HostRow>();
+  const keyOf = (name: string, dns: string) => lc(name) || lc(bareDns(dns).split(".")[0]);
+  const find = (name: string) => {
+    const k = lc(name);
+    for (const r of rows.values()) if (lc(r.name) === k || lc(r.dns.split(".")[0]) === k || lc(r.label) === k) return r;
+    return undefined;
+  };
+  const add = (r: HostRow) => {
+    const prev = find(r.name);
+    if (prev) {
+      prev.online = prev.online || r.online;
+      prev.configured = prev.configured || r.configured;
+      if (!prev.dns && r.dns) prev.dns = r.dns;
+      if (!prev.address && r.address) prev.address = r.address;
+      if (r.configured && r.label) prev.label = r.label;
+      if (r.kind === "windows") prev.kind = "windows";
+      return;
+    }
+    rows.set(keyOf(r.name, r.dns) || String(rows.size), r);
+  };
+  const blank = (name: string): HostRow => ({
+    name, label: name, dns: "", address: "", os: "", kind: "mios", tags: [], online: false,
+    self: false, configured: false, portal: "", terminal: "", ssh: "",
+  });
+  const selfName = (tn && tn.self && tn.self.name) || f.probes.host.host || f.request.host || "this host";
+  const me = blank(selfName);
+  me.self = true;
+  me.online = true;
+  if (tn && tn.self) {
+    me.dns = bareDns(tn.self.dns_name);
+    me.address = tn.self.address;
+    me.os = tn.self.os;
+    me.tags = tn.self.tags || [];
+  }
+  add(me);
+  for (const p of tn ? tn.peers : []) {
+    const windows = lc(p.os) === "windows";
+    const mios = ssot.node_os.map(lc).includes(lc(p.os)) || (p.tags || []).some((t) => ssot.host_tags.includes(t));
+    if (!windows && !mios) continue;
+    const r = blank(p.name);
+    r.dns = bareDns(p.dns_name);
+    r.address = p.address;
+    r.os = p.os;
+    r.kind = windows ? "windows" : "mios";
+    r.tags = p.tags || [];
+    r.online = p.online;
+    add(r);
+  }
+  for (const p of ssot.peers) {
+    const r = blank(p.node);
+    r.label = p.label || p.node;
+    r.address = p.address;
+    r.kind = WINDOWS_BACKENDS.includes(p.backend) ? "windows" : "mios";
+    r.configured = true;
+    add(r);
+  }
+  for (const n of f.probes.sessions.nodes || []) {
+    if (n.local) continue;
+    const r = blank(n.name);
+    r.address = n.address;
+    r.online = n.online;
+    add(r);
+  }
+  const out = Array.from(rows.values()).filter((r) => r.self || r.online || ssot.home.hosts_show_offline);
+  for (const r of out) {
+    if (r.kind === "windows") continue;
+    r.portal = portalRoot(ssot, r.dns, r.address, r.self);
+    r.terminal = webTerminal(ssot, r.dns, r.portal, r.self);
+    r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""));
+  }
+  return out.sort((a, b) => Number(b.self) - Number(a.self) || Number(b.online) - Number(a.online) || lc(a.label).localeCompare(lc(b.label)));
+}
+
+interface AppSeed {
+  portKey: string;
+  routeId: string;
+  urlKey: string;
+  scheme: string;
+  path: string;
+}
+
+/**
+ * Every web app and hosted UI the SSOT declares: each https [tailscale.serve.routes.*] row and each [urls]
+ * entry that templates a [ports] key, merged on that key, minus [portal.home].hide_apps, grouped by the
+ * [ports.categories] table that lists the key (in SSOT order).
+ */
+export function appGroups(f: Facts): AppGroup[] {
+  const { ssot } = f;
+  const hide = ssot.home.hide_apps;
+  const seeds = new Map<string, AppSeed>();
+  for (const [routeId, route] of Object.entries(ssot.serve.routes)) {
+    if (route.proto !== "https" || hide.includes(routeId) || hide.includes(route.upstream)) continue;
+    if (typeof ssot.ports[route.upstream] !== "number") continue;
+    seeds.set(route.upstream, { portKey: route.upstream, routeId, urlKey: "", scheme: "http", path: "/" });
+  }
+  for (const [urlKey, value] of Object.entries(ssot.urls)) {
+    const t = parseUrlTemplate(value);
+    if (!t || hide.includes(urlKey) || hide.includes(t.portKey) || typeof ssot.ports[t.portKey] !== "number") continue;
+    const prev = seeds.get(t.portKey);
+    if (prev) {
+      prev.urlKey = urlKey;
+      prev.scheme = t.scheme;
+      prev.path = t.path;
+    } else {
+      seeds.set(t.portKey, { portKey: t.portKey, routeId: "", urlKey, scheme: t.scheme, path: t.path });
+    }
+  }
+  const ctx = linkContext(f);
+  const categoryOf = (key: string) => {
+    for (const [name, cat] of Object.entries(ssot.port_categories)) if ((cat.members || []).includes(key)) return name;
+    return "other";
+  };
+  const tiles: AppTile[] = [];
+  for (const s of seeds.values()) {
+    const path = ssot.home.app_paths[s.portKey] || s.path || "/";
+    const links = appLinks(ctx, { portKey: s.portKey, routeId: s.routeId, scheme: s.scheme, path });
+    if (!links.length) continue;
+    const probe = f.probes.apps[s.portKey];
+    const unit = unitRow(f, s.portKey) || (s.routeId ? unitRow(f, s.routeId) : null) || (s.urlKey ? unitRow(f, s.urlKey) : null);
+    const labels = ssot.home.labels;
+    tiles.push({
+      id: s.portKey,
+      label: labels[s.portKey] || labels[s.routeId] || labels[s.urlKey] || titleCase(s.routeId || s.urlKey || s.portKey),
+      category: categoryOf(s.portKey),
+      port: ssot.ports[s.portKey],
+      primary: links[0],
+      alternates: links.slice(1),
+      requireAuth: Boolean(s.routeId && ssot.serve.routes[s.routeId] && ssot.serve.routes[s.routeId].require_auth),
+      tone: probe ? (probe.ok ? "ok" : "bad") : "muted",
+      ms: probe ? probe.ms : null,
+      unit,
+    });
+  }
+  const order = Object.keys(ssot.port_categories).concat(["other"]);
+  const groups: AppGroup[] = [];
+  for (const name of order) {
+    const mine = tiles.filter((t) => t.category === name).sort((a, b) => lc(a.label).localeCompare(lc(b.label)));
+    if (!mine.length) continue;
+    const cat = ssot.port_categories[name];
+    groups.push({ category: name, label: ssot.home.category_labels[name] || titleCase(name), doc: cat ? cat.doc : "", tiles: mine });
+  }
+  return groups;
+}
+
+/** The AI lanes [portal.home].lanes names ([ports] keys), probed on their OpenAI /v1. */
+export function laneRows(f: Facts): LaneRow[] {
+  const { ssot } = f;
+  return ssot.home.lanes.filter((k) => typeof ssot.ports[k] === "number").map((key) => {
+    const probe = f.probes.lanes[key];
+    const unit = unitRow(f, key);
+    let tone: Tone = "muted";
+    if (probe) tone = probe.ok ? "ok" : unit && unit.active !== "active" && unit.active !== "failed" ? "muted" : "bad";
+    return {
+      key,
+      label: ssot.home.labels[key] || titleCase(key),
+      port: ssot.ports[key],
+      tone,
+      ms: probe ? probe.ms : null,
+      models: probe && probe.models ? probe.models : [],
+      unit,
+    };
+  });
+}
+
+/** Every [units] service with its systemd state (template rows such as user@${MIOS_UID} are skipped). */
+export function unitRows(f: Facts): UnitRow[] {
+  return Object.keys(f.ssot.units).map((k) => unitRow(f, k)).filter((r): r is UnitRow => r !== null);
+}
+
+/** tmux-os sessions on every node the global selector reached, with each node's web terminal and ssh link. */
+export function terminalView(f: Facts, hosts: HostRow[]): View["terminals"] {
+  const snap = f.probes.sessions;
+  const byName = (name: string) => hosts.find((h) => lc(h.name) === lc(name) || lc(h.dns.split(".")[0]) === lc(name) || lc(h.label) === lc(name));
+  const nodes: TerminalNode[] = (snap.nodes || []).map((n) => {
+    const h = n.local ? hosts.find((x) => x.self) : byName(n.name);
+    return {
+      name: n.name,
+      online: n.online,
+      local: n.local,
+      error: n.error || "",
+      sessions: n.sessions || [],
+      web: h ? h.terminal : "",
+      ssh: h ? h.ssh : "",
+      portal: h ? h.portal : "",
+    };
+  });
+  const local: LocalTerminal[] = [];
+  for (const key of ["ttyd_bash", "ttyd_powershell"]) {
+    const port = f.ssot.ports[key];
+    if (typeof port !== "number") continue;
+    const unit = unitRow(f, key);
+    if (unit && (unit.load === "not-found" || unit.load === "masked")) continue;
+    local.push({ key, label: f.ssot.home.labels[key] || titleCase(key), port, embed: "/portal/terminal/" + port, tone: unit ? unit.tone : "muted" });
+  }
+  return { state: snap.state, detail: snap.detail, age_s: snap.age_s, nodes, local };
+}
+
+/** The chat pane's Open WebUI: an https or same-origin link, so an https Portal can frame it. */
+export function chatHref(groups: AppGroup[], scheme: string): string {
+  for (const g of groups) {
+    for (const t of g.tiles) {
+      if (t.id !== "open_webui") continue;
+      const all = [t.primary].concat(t.alternates);
+      const framable = all.find((l) => l.via === "serve") || all.find((l) => l.via === "proxy");
+      if (framable) return framable.href;
+      return scheme === "https" && !t.primary.href.startsWith("https:") ? "" : t.primary.href;
+    }
+  }
+  return "";
+}
+
+/** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
+export interface Boot {
+  title: string;
+  user: string;
+  host: string;
+  nav: NavItem[];
+  phone_max_px: number;
+  refresh_s: number;
+}
+
+/** The empty view the shell renders at once from #mh-boot, so the navigation answers before any probe. */
+export function stubView(boot: Boot): View {
+  const self: HostRow = {
+    name: boot.host, label: boot.host, dns: "", address: "", os: "", kind: "mios", tags: [], online: true,
+    self: true, configured: false, portal: "/", terminal: "", ssh: "",
+  };
+  return {
+    title: boot.title || "MiOS", user: boot.user, self, hosts: [self], nav: boot.nav || [],
+    refresh_s: boot.refresh_s, phone_max_px: boot.phone_max_px, host: {}, lanes: [], groups: [], units: [],
+    terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
+    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
+  };
+}
+
+export function buildView(f: Facts): View {
+  const hosts = hostRows(f);
+  const self = hosts.find((h) => h.self) || hosts[0];
+  const groups = appGroups(f);
+  const home = f.ssot.home;
+  return {
+    title: home.title || "MiOS",
+    user: f.user,
+    self,
+    hosts,
+    nav: home.nav,
+    refresh_s: home.refresh_s,
+    phone_max_px: home.phone_max_px,
+    host: f.probes.host,
+    lanes: laneRows(f),
+    groups,
+    units: unitRows(f),
+    terminals: terminalView(f, hosts),
+    desktops: {
+      remote_sessions: f.ssot.remote_sessions,
+      systems: f.probes.sessions.systems || [],
+      nested: f.probes.sessions.nested || [],
+      hosts,
+    },
+    chat: chatHref(groups, f.request.scheme),
+  };
+}
