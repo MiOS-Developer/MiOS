@@ -8903,6 +8903,13 @@ chmod 0640 /etc/mios/install.env
 
     if ($written) { Log-Ok "/etc/mios/install.env updated and secrets.env secured" } `
     else { Log-Warn "install.env write failed (non-fatal -- firstboot will use default identity; set MIOS_* vars manually)" }
+    # The Windows host's Sunshine ([remote.sunshine.windows]) gets MiOS's API login now, from MiOS-DEV's root
+    # through interop: a login generated into MiOS-DEV's secrets.env (0600, never printed) claims a Sunshine
+    # that has none, so Moonlight pairs with `miosd stream pair` and never through Sunshine's web UI. A
+    # Sunshine someone else gave a login is left alone. mios-sunshine-login.timer retries what fails here.
+    $_sunLogin = @(& wsl.exe -d $BuilderDistro --user root --exec /usr/bin/miosd stream login --windows 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -eq 0) { foreach ($_l in $_sunLogin) { if ($_l.Trim()) { Log-Ok "Sunshine: $($_l.Trim())" } } }
+    else { Log-Warn "Sunshine login not claimed yet ($(@($_sunLogin)[-1])); mios-sunshine-login.timer in MiOS-DEV retries it" }
     End-Phase 7
 
     # -- App registration + Start Menu -----------------------------------------
