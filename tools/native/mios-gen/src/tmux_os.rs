@@ -288,7 +288,7 @@ fn menu_page_argv(
                     items.push(item(t, keys.next().unwrap_or_default()));
                 }
             }
-        } else {
+        } else if (actions.len() + 1 + groups.len()) as u32 + 2 <= rows {
             items.push(sep());
             for (s, g) in &groups {
                 items.push([
@@ -296,6 +296,40 @@ fn menu_page_argv(
                     keys.next().unwrap_or_default(),
                     helper(&format!("--menu apps --section {s} --client #{{q:client_name}} --console {cflag} --rows #{{client_height}}")),
                 ]);
+            }
+        } else {
+            // The section index does not fit this client: page it the way a section pages its
+            // apps (rows - 6 entries a page, Previous/Next). The action rows need the whole
+            // index height, so a paged index carries the sections alone.
+            items.clear();
+            let capacity = rows.saturating_sub(6).max(1) as usize;
+            let pages = groups.len().max(1).div_ceil(capacity);
+            let page = page.min(pages - 1);
+            if pages > 1 {
+                title = format!("{title} {}/{}", page + 1, pages);
+            }
+            for (s, g) in groups.iter().skip(page * capacity).take(capacity) {
+                items.push([
+                    format!("{} ({}) >", capitalised(s), g.len()),
+                    keys.next().unwrap_or_default(),
+                    helper(&format!("--menu apps --section {s} --client #{{q:client_name}} --console {cflag} --rows #{{client_height}}")),
+                ]);
+            }
+            if rows > 6 {
+                items.push(sep());
+            }
+            let open_page = |page: usize| {
+                helper(&format!("--menu apps --page {page} --client #{{q:client_name}} --console {cflag} --rows #{{client_height}}"))
+            };
+            if page > 0 {
+                items.push([
+                    "< Previous page".into(),
+                    "PPage".into(),
+                    open_page(page - 1),
+                ]);
+            }
+            if page + 1 < pages {
+                items.push(["Next page >".into(), "NPage".into(), open_page(page + 1)]);
             }
         }
         if tuis.is_empty() && actions.is_empty() {
@@ -1231,21 +1265,52 @@ mod tests {
             !compact.iter().any(|a| a == "btop"),
             "a tall viewport still uses compact sections"
         );
-        // The smallest client that still gets the section index, and one row fewer gets nothing.
-        // Derived from the shipped catalogue: a new [terminal.tui_launcher] section moves this
-        // boundary by a row instead of silently turning a fixed height into "nothing".
-        let fits = |rows: u32| menu_argv(&d, false, rows, None, all).unwrap().is_some();
-        let small = (6..240).find(|&rows| fits(rows)).unwrap();
-        assert!(!fits(small - 1));
-        let paged = menu_argv(&d, false, small, None, all).unwrap().unwrap();
+        // 17 rows and up: the whole section index with the action rows, the same at every height.
+        let index = menu_argv(&d, false, 17, None, all).unwrap().unwrap();
+        assert_eq!(menu_argv(&d, false, 24, None, all).unwrap().unwrap(), index);
         assert!(
-            !paged.iter().any(|a| a == "btop") && paged.iter().any(|a| a.starts_with("System (")),
-            "{paged:?}"
+            !index
+                .iter()
+                .any(|a| a == "Next page >" || a == "< Previous page"),
+            "{index:?}"
         );
-        assert!(paged
-            .iter()
-            .any(|a| a.contains("--menu apps --section system")));
-        let page = menu_argv(&d, false, small, Some("system"), all)
+        assert!(index.iter().any(|a| a.starts_with("System (")));
+        // The sections a menu offers, by the --section its entries open.
+        let sections = |argv: &[String]| -> Vec<String> {
+            argv.iter()
+                .filter_map(|a| a.split("--menu apps --section ").nth(1))
+                .filter_map(|rest| rest.split(' ').next())
+                .map(str::to_string)
+                .collect()
+        };
+        let every = sections(&index);
+        assert!(every.contains(&"system".to_string()), "{index:?}");
+        // Below that the index pages: every section is reachable exactly once across the pages.
+        let walk = |rows: u32| -> Vec<String> {
+            let mut seen = Vec::new();
+            for page in 0..every.len() + 1 {
+                let argv = menu_page_argv(&d, false, rows, u16::MAX, None, page, all)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("a {rows}-row client gets index page {page}"));
+                seen.extend(sections(&argv));
+                if !argv.iter().any(|a| a == "Next page >") {
+                    break;
+                }
+            }
+            seen
+        };
+        assert!(menu_argv(&d, false, 16, None, all).unwrap().is_some());
+        assert_eq!(walk(16), every, "a 16-row client pages the index");
+        let small = (6..17)
+            .find(|&rows| menu_argv(&d, false, rows, None, all).unwrap().is_some())
+            .unwrap();
+        assert!(small < 16, "{small}");
+        assert_eq!(
+            walk(small),
+            every,
+            "the smallest paged index reaches each section once"
+        );
+        let page = menu_argv(&d, false, 16, Some("system"), all)
             .unwrap()
             .unwrap();
         assert!(page.iter().any(|a| a == "btop") && page.iter().any(|a| a == "< Back"));
