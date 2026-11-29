@@ -414,15 +414,39 @@ class TestMilestoneM5SandboxLicensing(unittest.TestCase):
 
         ok, msg = self.validator.validate_quadlet_rootless(sunshine_content)
         self.assertTrue(ok, f"Sunshine Quadlet rootless validation failed: {msg}")
-        self.assertIn("AddDevice=nvidia.com/gpu=all", sunshine_content)
+        # Sunshine encodes through the vendor-neutral render node. A vendor CDI device in
+        # this user Quadlet fails podman on every host without that vendor's spec, so the
+        # multi-vendor image (81f38fbf8) names none.
+        self.assertIn("AddDevice=/dev/dri", sunshine_content)
+        self.assertIsNone(re.search(r"AddDevice\s*=\s*[\w.-]+/gpu=", sunshine_content),
+                          "the user streaming Quadlet must not require one GPU vendor's CDI spec")
         self.assertNotIn("--privileged", sunshine_content.lower())
+
+        # CDI remains the GPU path of the compute lanes: the worker binds the SSOT
+        # [gpu.cdi.nvidia].device under its own service account, never privileged.
+        toml_path = find_file(["usr/share/mios/mios.toml"])
+        self.assertIsNotNone(toml_path, "usr/share/mios/mios.toml must exist")
+        with open(toml_path, "rb") as f:
+            cdi_device = tomllib.load(f)["gpu"]["cdi"]["nvidia"]["device"]
+        worker_path = find_file(["usr/share/containers/systemd/mios-llm-worker@.container"])
+        self.assertIsNotNone(worker_path, "mios-llm-worker@.container must exist")
+        with open(worker_path, "r", encoding="utf-8") as f:
+            worker_content = f.read()
+        self.assertIn(f"AddDevice={cdi_device}", worker_content)
+        self.assertRegex(worker_content, r"(?m)^User=(?!0$|root$)\S+$")
+        self.assertIsNone(re.search(r"Privileged\s*=\s*true|--privileged", worker_content, re.IGNORECASE))
 
         coderun_path = find_file(["usr/share/containers/systemd/users/mios-coderun-sandbox@.container"])
         self.assertIsNotNone(coderun_path, "mios-coderun-sandbox@.container must exist")
         with open(coderun_path, "r", encoding="utf-8") as f:
             coderun_content = f.read()
 
-        self.assertIn("UserNS=keep-id", coderun_content)
+        # 5d13e7009: the sandbox runs User=root in rootless Podman's default user
+        # namespace, which maps container root to the invoking host user. keep-id
+        # would map that user to its own nonzero UID and leave container root on a
+        # subordinate ID, so no UserNS= override belongs here.
+        self.assertRegex(coderun_content, r"(?m)^User=root$")
+        self.assertNotRegex(coderun_content, r"(?m)^UserNS=")
         self.assertIn("DropCapability=ALL", coderun_content)
         self.assertIn("ReadOnly=true", coderun_content)
         self.assertNotIn("Privileged=true", coderun_content)
