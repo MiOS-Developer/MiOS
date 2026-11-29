@@ -719,8 +719,11 @@ pub mod windows {
         let plan = super::source_plan(source, resolved_version, resolved_sha256)?;
         let le = libevent_plan(windows, inputs.libevent_version, inputs.libevent_sha256)?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
-        let (desktop_rel, desktop_patch) =
-            super::repo_file(&root, super::field(source, "patch")?, "desktop source patch")?;
+        let (desktop_rel, desktop_patch) = super::repo_file(
+            &root,
+            super::field(source, "patch")?,
+            "desktop source patch",
+        )?;
         let (windows_rel, windows_patch) =
             super::repo_file(&root, super::field(windows, "patch")?, "windows patch")?;
         let target = super::field(native, "target")?;
@@ -736,7 +739,8 @@ pub mod windows {
         let binary_rel = binary
             .strip_prefix("/")
             .map_err(|_| "windows binary must be absolute")?;
-        if !super::normal_relative(binary_rel) || binary_rel.extension().is_none_or(|e| e != "exe") {
+        if !super::normal_relative(binary_rel) || binary_rel.extension().is_none_or(|e| e != "exe")
+        {
             return Err("windows binary must be an .exe inside the install root".into());
         }
         let toolchain = inputs.cmake_toolchain;

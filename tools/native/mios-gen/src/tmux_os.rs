@@ -814,24 +814,24 @@ fn float(merged: &Value, a: &Args) -> Result<String, String> {
                     .filter(|n| (1..=100).contains(n))
                     .ok_or_else(|| format!("[keybindings.tmux.float].{k} must be a percentage"))
             };
-            let (w, h, x, y) =
-                if let Some(content) = native_float_geometry(merged, &client, &pane)? {
-                    let server = info(&client, &pane, "#{version}\t#{pane-border-lines}")?;
-                    let (w, h, x, y) = float_box(
-                        content,
-                        server.first().map_or("", String::as_str),
-                        server.get(1).map_or("", String::as_str),
-                    );
-                    (w.to_string(), h.to_string(), x.to_string(), y.to_string())
-                } else {
-                    let (w, h) = (pct("pane_width")?, pct("pane_height")?);
-                    (
-                        format!("{w}%"),
-                        format!("{h}%"),
-                        format!("{}%", (100 - w) / 2),
-                        format!("{}%", (100 - h) / 2),
-                    )
-                };
+            let (w, h, x, y) = if let Some(content) = native_float_geometry(merged, &client, &pane)?
+            {
+                let server = info(&client, &pane, "#{version}\t#{pane-border-lines}")?;
+                let (w, h, x, y) = float_box(
+                    content,
+                    server.first().map_or("", String::as_str),
+                    server.get(1).map_or("", String::as_str),
+                );
+                (w.to_string(), h.to_string(), x.to_string(), y.to_string())
+            } else {
+                let (w, h) = (pct("pane_width")?, pct("pane_height")?);
+                (
+                    format!("{w}%"),
+                    format!("{h}%"),
+                    format!("{}%", (100 - w) / 2),
+                    format!("{}%", (100 - h) / 2),
+                )
+            };
             Err(exec_tmux(&[
                 "new-pane".into(),
                 "-t".into(),
@@ -1124,24 +1124,24 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
                     .filter(|n| (1..=100).contains(n))
                     .ok_or_else(|| format!("[keybindings.tmux.float].{k} must be a percentage"))
             };
-            let (w, h, x, y) =
-                if let Some(content) = native_float_geometry(merged, &client, &pane)? {
-                    let server = info(&client, &pane, "#{version}\t#{pane-border-lines}")?;
-                    let (w, h, x, y) = float_box(
-                        content,
-                        server.first().map_or("", String::as_str),
-                        server.get(1).map_or("", String::as_str),
-                    );
-                    (w.to_string(), h.to_string(), x.to_string(), y.to_string())
-                } else {
-                    let (w, h) = (pct("pane_width")?, pct("pane_height")?);
-                    (
-                        format!("{w}%"),
-                        format!("{h}%"),
-                        format!("{}%", (100 - w) / 2),
-                        format!("{}%", (100 - h) / 2),
-                    )
-                };
+            let (w, h, x, y) = if let Some(content) = native_float_geometry(merged, &client, &pane)?
+            {
+                let server = info(&client, &pane, "#{version}\t#{pane-border-lines}")?;
+                let (w, h, x, y) = float_box(
+                    content,
+                    server.first().map_or("", String::as_str),
+                    server.get(1).map_or("", String::as_str),
+                );
+                (w.to_string(), h.to_string(), x.to_string(), y.to_string())
+            } else {
+                let (w, h) = (pct("pane_width")?, pct("pane_height")?);
+                (
+                    format!("{w}%"),
+                    format!("{h}%"),
+                    format!("{}%", (100 - w) / 2),
+                    format!("{}%", (100 - h) / 2),
+                )
+            };
             vec![
                 "new-pane".into(),
                 "-t".into(),
