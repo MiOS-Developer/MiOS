@@ -836,6 +836,13 @@ impl Catalogue {
         out
     }
 
+    /// Whether a host with these roles offers a Moonlight stream (the row a PIN pairs).
+    pub fn pairs_moonlight(&self, roles: &[String]) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| self.offered(entry, Some(Kind::Sunshine), roles))
+    }
+
     /// Delivery choices of the options entry, its first the default.
     pub fn delivery_choices(&self) -> Vec<Delivery> {
         self.entries
@@ -2555,6 +2562,8 @@ delivery = ["both", "app", "browser"]
         let d = doc(&text);
         let c = Catalogue::from_doc(&d).unwrap().unwrap();
         assert_eq!(c.windows_accounts(), ["user", "admin"]);
+        assert!(c.pairs_moonlight(&["windows".to_owned()]));
+        assert!(!c.pairs_moonlight(&["dev".to_owned()]));
         let judge = WindowsJudge::from_doc(&d).unwrap().unwrap();
         let all = |answer: Reach| -> BTreeMap<String, Reach> {
             judge

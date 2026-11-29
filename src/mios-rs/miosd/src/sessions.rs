@@ -1,5 +1,5 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: Windows hosts judged on their local-account facts and a TCP probe); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
-// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs
+// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
 //! Global tmux session selector (`miosd sessions`): the default entry of every interactive
 //! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
 //! nodes ([terminal.sessions]), starts new bare Tmux-OS sessions, opens the MiOS AI workspace
@@ -92,6 +92,8 @@ struct Config {
     /// This node has a tailnet address of its own (set when the tailnet view arrives): a port
     /// silent to it is silent to tailnet clients too.
     from_tailnet: bool,
+    /// [remote.sunshine.windows].host_probe: on a WSL guest, its Windows host's computer name.
+    windows_host_probe: String,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -270,6 +272,8 @@ enum Choice {
     },
     /// Cycle where graphical selections open ([remote.sessions] options entry).
     RemoteOptions,
+    /// Options: pair a Moonlight client with a host's Sunshine by the PIN Moonlight shows.
+    PairStream,
 }
 
 /// Glyphs that the Linux console font cannot draw get ASCII stand-ins there.
@@ -453,6 +457,15 @@ fn config(root: &Path) -> Result<Config, String> {
             .unwrap_or_default(),
         windows_judge,
         from_tailnet: false,
+        windows_host_probe: v
+            .get("remote")
+            .and_then(|r| r.get("sunshine"))
+            .and_then(|s| s.get("windows"))
+            .and_then(|w| w.get("host_probe"))
+            .and_then(Value::as_str)
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or_default()
+            .to_owned(),
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
             as u64,
@@ -1863,16 +1876,30 @@ fn remote_rows(
         }
     }
     if let Some(entry) = options {
+        let label = menu_text(catalogue.entry_label(&entry), c.console);
         out.push((
             Some(Choice::RemoteOptions),
             Line::from(format!(
-                "{}{}open graphical sessions in: {}",
-                menu_text(catalogue.entry_label(&entry), c.console),
+                "{label}{}open graphical sessions in: {}",
                 g.sep,
                 delivery.label()
             )),
             bold,
         ));
+        // Pairing is one step here, never Sunshine's web UI: offered where a host streams.
+        if hosts
+            .iter()
+            .any(|host| catalogue.pairs_moonlight(&host.roles))
+        {
+            out.push((
+                Some(Choice::PairStream),
+                Line::from(format!(
+                    "{label}{}Pair a Moonlight client (enter the PIN Moonlight shows)",
+                    g.sep
+                )),
+                bold,
+            ));
+        }
     }
     out
 }
@@ -3063,6 +3090,7 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             entry,
             transport,
         } => return remote_handoff(c, nodes, node, &entry, transport),
+        Choice::PairStream => return pair_handoff(c, nodes),
         Choice::Attach { node, session } if nodes[node].local => {
             Command::new(TERMINAL).args(["--session", &session]).exec()
         }
@@ -3299,11 +3327,29 @@ fn remote_handoff(
         if let Some(note) = &target.note {
             let _ = writeln!(out, "  {note}");
         }
+        // Moonlight asks to pair a host it has not paired yet: its PIN is entered here, and the
+        // host's Sunshine takes it through its local API (never its web UI).
+        if kind == Some(Kind::Sunshine) {
+            let _ = write!(
+                out,
+                "\n  If Moonlight shows a pairing PIN, enter it here (Enter skips): "
+            );
+            let _ = out.flush();
+            let pin = read_answer();
+            if !pin.is_empty() {
+                pair_and_report(c, chosen, &pin, &mut out);
+            }
+        }
     } else {
         let _ = writeln!(out, "Cancelled; nothing was opened.");
     }
-    let _ = write!(out, "
-Enter: back to the session selector ");
+    back_to_selector(c, &mut out)
+}
+
+/// "Enter: back to the session selector", then the selector again.
+fn back_to_selector(c: &Config, out: &mut std::io::Stdout) -> String {
+    use std::io::Write;
+    let _ = write!(out, "\nEnter: back to the session selector ");
     let _ = out.flush();
     let _ = read_answer();
     let error = match std::env::current_exe() {
@@ -3314,6 +3360,236 @@ Enter: back to the session selector ");
         Err(error) => error,
     };
     format!("exec failed: {error}")
+}
+
+/// This WSL guest's Windows host: its computer name through interop ([remote.sunshine.windows]
+/// host_probe), bounded; None off a WSL guest or when it cannot say.
+fn this_windows_host(c: &Config) -> Option<String> {
+    if c.virtualization != "wsl" || c.windows_host_probe.is_empty() {
+        return None;
+    }
+    let out = run_bounded(
+        &mut Command::new(&c.windows_host_probe),
+        Instant::now() + LOCAL_DEADLINE,
+    )
+    .ok()
+    .filter(|out| out.status.success())?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The `miosd stream pair` that pairs on `node`: run here (this host's Sunshine, or this WSL
+/// guest's Windows host's through interop), or over the mesh SSH path on the host whose
+/// Sunshine it is (a Windows host's through its windows-interop guest). Its own output reports.
+fn pair_command(
+    c: &Config,
+    node: &Node,
+    pin: &str,
+    name: Option<&str>,
+    pairing_id: Option<&str>,
+) -> Result<Command, String> {
+    crate::stream_pair::check_request(pin, name, pairing_id)?;
+    let backend = peer_config(c, &node.name, &node.address).map(|peer| peer.backend.clone());
+    let windows = matches!(
+        backend,
+        Some(PeerBackend::WindowsInterop | PeerBackend::NativeWindows)
+    );
+    let mut tail: Vec<String> = vec!["stream".into(), "pair".into(), "--pin".into(), pin.into()];
+    if windows {
+        tail.push("--windows".into());
+    }
+    if let Some(name) = name {
+        tail.extend(["--name".into(), name.into()]);
+    }
+    if let Some(id) = pairing_id {
+        tail.extend(["--pairing-id".into(), id.into()]);
+    }
+    let own_windows_host = windows
+        && this_windows_host(c).is_some_and(|computer| {
+            [
+                node.host_name.as_str(),
+                node.dns_name.split('.').next().unwrap_or_default(),
+                node.name.as_str(),
+            ]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&computer))
+        });
+    if node.local || own_windows_host {
+        let exe = std::env::current_exe().map_err(|e| format!("miosd: {e}"))?;
+        let mut command = Command::new(exe);
+        // `--root` belongs to the verb (stream pair), not to miosd itself.
+        command
+            .args(&tail[..2])
+            .arg("--root")
+            .arg(&c.root)
+            .args(&tail[2..]);
+        return Ok(command);
+    }
+    match backend {
+        Some(PeerBackend::NativeWindows) => Err(format!(
+            "{} is reached through its native Windows endpoint, which holds no Sunshine login: pair it from its WSL guest (a windows-interop peer), or on that guest: miosd stream pair --windows --pin <PIN>",
+            node.name
+        )),
+        _ => {
+            let program = peer_config(c, &node.name, &node.address)
+                .and_then(|peer| peer.inventory_program.as_deref())
+                .unwrap_or(&c.inventory_program);
+            let remote: Vec<String> = std::iter::once(shell_quote(program))
+                .chain(tail.iter().map(|arg| shell_quote(arg)))
+                .collect();
+            let mut command = Command::new("ssh");
+            command
+                .args(ssh_args(c, &node.address, &node.name))
+                .arg(remote.join(" "));
+            Ok(command)
+        }
+    }
+}
+
+/// Pair on `node` now, the result printed by the pairing itself; a failure to start it here.
+fn pair_and_report(c: &Config, node: &Node, pin: &str, out: &mut std::io::Stdout) {
+    use std::io::Write;
+    match pair_command(c, node, pin, None, None).and_then(|mut command| {
+        command
+            .status()
+            .map_err(|error| format!("{}: {error}", command.get_program().to_string_lossy()))
+    }) {
+        Ok(status) if status.success() => {}
+        Ok(_) => {
+            let _ = writeln!(
+                out,
+                "  Not paired: start pairing in Moonlight again and enter the new PIN."
+            );
+        }
+        Err(error) => {
+            let _ = writeln!(out, "  Not paired: {}", menu_text(&error, c.console));
+        }
+    }
+}
+
+/// Options > Pair a Moonlight client: the host whose Sunshine pairs (asked when several stream),
+/// then the PIN Moonlight shows once pairing starts there (add the host, select it).
+fn pair_handoff(c: &Config, nodes: &[Node]) -> String {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let Some(catalogue) = &c.remote else {
+        return "Remote sessions are not configured".into();
+    };
+    let hosts: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| catalogue.pairs_moonlight(&node.roles))
+        .collect();
+    let _ = writeln!(out, "\nPair a Moonlight client");
+    let chosen = match hosts.as_slice() {
+        [] => {
+            let _ = writeln!(out, "  No host here streams to Moonlight.");
+            None
+        }
+        [one] => Some(*one),
+        many => {
+            for (index, node) in many.iter().enumerate() {
+                let _ = writeln!(out, "  {}. {}", index + 1, menu_text(&node.name, c.console));
+            }
+            let _ = write!(out, "  Which host's Sunshine [1-{}]: ", many.len());
+            let _ = out.flush();
+            read_answer()
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| many.get(n.wrapping_sub(1)))
+                .copied()
+        }
+    };
+    match chosen {
+        Some(node) => {
+            let _ = write!(
+                out,
+                "  In Moonlight, add {} and select it to start pairing; then enter the PIN it shows (Enter cancels): ",
+                menu_text(
+                    if node.dns_name.is_empty() { &node.name } else { &node.dns_name },
+                    c.console
+                )
+            );
+            let _ = out.flush();
+            let pin = read_answer();
+            if pin.is_empty() {
+                let _ = writeln!(out, "  Cancelled; nothing was paired.");
+            } else {
+                pair_and_report(c, node, &pin, &mut out);
+            }
+        }
+        None if !hosts.is_empty() => {
+            let _ = writeln!(out, "  Cancelled; nothing was paired.");
+        }
+        None => {}
+    }
+    back_to_selector(c, &mut out)
+}
+
+/// `miosd stream pair --host <h>`: find `host` among this node and its mesh hosts (the tailnet
+/// and [[terminal.sessions.peers]], no inventory query) and pair there.
+pub fn pair_on_host(args: &crate::stream_pair::PairArgs, host: &str) -> Result<String, String> {
+    crate::stream_pair::check_request(&args.pin, args.name.as_deref(), args.pairing_id.as_deref())?;
+    let c = config(&args.root)?;
+    let me = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case(&me) {
+        let here = crate::stream_pair::PairArgs {
+            host: None,
+            ..args.clone()
+        };
+        return crate::stream_pair::pair_here(&here);
+    }
+    let status = run_bounded(
+        Command::new("tailscale").args(["status", "--json"]),
+        Instant::now() + TAILSCALE_DEADLINE,
+    );
+    let stdout = status.map(|o| o.stdout).unwrap_or_default();
+    let view = self_view(&stdout);
+    if host.eq_ignore_ascii_case(&view.dns_name)
+        || host.eq_ignore_ascii_case(&view.host_name)
+        || (!view.address.is_empty() && host == view.address)
+    {
+        let here = crate::stream_pair::PairArgs {
+            host: None,
+            ..args.clone()
+        };
+        return crate::stream_pair::pair_here(&here);
+    }
+    let wanted = host.trim_end_matches('.');
+    let node = collect_tailscale_candidates(&c, &stdout)
+        .into_iter()
+        .map(|(node, _)| node)
+        .find(|node| {
+            [
+                node.name.as_str(),
+                node.host_name.as_str(),
+                node.dns_name.as_str(),
+                node.dns_name.split('.').next().unwrap_or_default(),
+                node.address.as_str(),
+            ]
+            .iter()
+            .any(|n| !n.is_empty() && n.eq_ignore_ascii_case(wanted))
+        })
+        .ok_or_else(|| {
+            format!("no mesh host {host} here (tailnet peers and [[terminal.sessions.peers]])")
+        })?;
+    let mut command = pair_command(
+        &c,
+        &node,
+        &args.pin,
+        args.name.as_deref(),
+        args.pairing_id.as_deref(),
+    )?;
+    let status = command
+        .status()
+        .map_err(|error| format!("{}: {error}", command.get_program().to_string_lossy()))?;
+    if status.success() {
+        Ok(String::new())
+    } else {
+        Err(crate::stream_pair::REPORTED.into())
+    }
 }
 
 /// The web terminal's logon ([terminal.remote_login].web_entry; the ttyd bash terminal and the
@@ -4272,6 +4548,7 @@ mod tests {
             windows_judge: None,
             windows_accounts: Vec::new(),
             from_tailnet: false,
+            windows_host_probe: String::new(),
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -5518,6 +5795,65 @@ mod tests {
         );
         assert!(rows.iter().any(|row| matches!(&row.0,
             Some(Choice::Remote { node: 1, entry, transport: Some(Kind::Sunshine) }) if entry == "windows")));
+        // Options offers pairing once, because a host here streams to Moonlight.
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.0 == Some(Choice::PairStream))
+                .count(),
+            1
+        );
+        // Only hosts without a stream: no pairing row.
+        let dev = [with_host(local(&[]), &["dev"], "mios-dev.tailnet.ts.net")];
+        assert!(!remote_rows(&c, &dev, Delivery::Both, &ASCII)
+            .iter()
+            .any(|row| row.0 == Some(Choice::PairStream)));
     }
 
+    #[test]
+    fn pairing_runs_here_or_over_the_mesh_ssh_path_and_never_takes_a_bad_pin() {
+        let mut c = windows_cfg();
+        c.peers = vec![
+            PeerConfig {
+                node: "mios-1".into(),
+                backend: PeerBackend::WindowsInterop,
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: "mios-2".into(),
+                backend: PeerBackend::NativeWindows,
+                ..PeerConfig::default()
+            },
+        ];
+        let args = |command: &Command| -> Vec<String> {
+            command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let here = pair_command(&c, &local(&[]), "4321", Some("iPhone"), None).unwrap();
+        assert_eq!(
+            args(&here),
+            ["stream", "pair", "--root", "/", "--pin", "4321", "--name", "iPhone"]
+        );
+        let blade = pair_command(&c, &peer("mios-b550"), "4321", None, None).unwrap();
+        assert_eq!(blade.get_program(), "ssh");
+        let blade = args(&blade);
+        assert_eq!(
+            blade.last().unwrap(),
+            "'/usr/bin/miosd' 'stream' 'pair' '--pin' '4321'"
+        );
+        assert!(blade.contains(&"BatchMode=yes".to_owned()));
+        // A Windows host pairs through its WSL guest (the windows-interop peer), via interop there.
+        let windows = pair_command(&c, &peer("mios-1"), "4321", None, None).unwrap();
+        assert_eq!(
+            args(&windows).last().unwrap(),
+            "'/usr/bin/miosd' 'stream' 'pair' '--pin' '4321' '--windows'"
+        );
+        assert!(pair_command(&c, &peer("mios-2"), "4321", None, None)
+            .unwrap_err()
+            .contains("WSL guest"));
+        // A PIN that is not Moonlight's 4 digits, or a hostile name, never reaches a command.
+        assert!(pair_command(&c, &peer("mios-b550"), "4321; reboot", None, None).is_err());
+        assert!(pair_command(&c, &peer("mios-b550"), "4321", Some("a\nb"), None).is_err());
+    }
 }

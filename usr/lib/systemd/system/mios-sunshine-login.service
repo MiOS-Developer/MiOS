@@ -1,0 +1,13 @@
+# AI-hint: Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.
+# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/stream_pair.rs, mios-sunshine-login.timer, usr/share/containers/systemd/users/mios-sunshine.container
+[Unit]
+Description=MiOS Sunshine login: claim an unclaimed Sunshine API with the login MiOS generates ([remote.sunshine])
+Documentation=file:///usr/share/doc/mios/manual/ch80-hardware-video-encoding.md
+After=network-online.target mios-role.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/miosd stream login --auto --root /
+
+[Install]
+Also=mios-sunshine-login.timer

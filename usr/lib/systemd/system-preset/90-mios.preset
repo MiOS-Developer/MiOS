@@ -436,6 +436,10 @@ enable mios-rdp-gnome.service
 enable mios-vnc-firewall.service
 # Reconcile [streaming.hosts.*]: tailnet-only on a stream-host Blade, closed elsewhere.
 enable mios-stream-firewall.service
+# Claim an unclaimed Sunshine's API login ([remote.sunshine]); inert where no Sunshine is reached.
+# The timer starts the service; enabling the service only carries the timer (Also=).
+enable mios-sunshine-login.timer
+enable mios-sunshine-login.service
 # The SSOT attaches the enforcement plane to multi-user/default; its unit conditions
 # keep unsupported WSL/container substrates inert.
 enable mios-enforcer.service

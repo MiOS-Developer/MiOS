@@ -594,6 +594,32 @@ ExecStart = "/usr/bin/mios-gen stream-firewall --root / --apply"
 [units."mios-stream-firewall.service".Install]
 WantedBy = "multi-user.target"
 
+# Sunshine's API login ([remote.sunshine]): a Sunshine that has none yet is claimed with a login MiOS
+# generates into secrets.env (root only), so pairing never needs Sunshine's web UI. --auto picks the
+# Sunshine this host reaches: its own where it holds [streaming].capability, else -- on a WSL guest --
+# its Windows host's through interop; elsewhere it does nothing. The user-scope Sunshine starts with
+# the operator's session, so the timer retries until it answers; a login set by someone else is
+# reported and never overwritten.
+[units."mios-sunshine-login.service".Unit]
+comment = "# AI-hint: Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/stream_pair.rs, mios-sunshine-login.timer, usr/share/containers/systemd/users/mios-sunshine.container"
+Description = "MiOS Sunshine login: claim an unclaimed Sunshine API with the login MiOS generates ([remote.sunshine])"
+Documentation = "file:///usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+After = "network-online.target mios-role.service"
+[units."mios-sunshine-login.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/bin/miosd stream login --auto --root /"
+[units."mios-sunshine-login.service".Install]
+Also = "mios-sunshine-login.timer"
+
+[units."mios-sunshine-login.timer".Unit]
+comment = "# AI-hint: Re-runs mios-sunshine-login.service until the user-scope Sunshine (or the Windows host's) answers and holds MiOS's API login.\n# AI-related: usr/share/mios/mios.toml, mios-sunshine-login.service, src/mios-rs/miosd/src/stream_pair.rs"
+Description = "MiOS Sunshine login: retry the claim while Sunshine is not answering"
+[units."mios-sunshine-login.timer".Timer]
+OnBootSec = "2min"
+OnUnitActiveSec = "10min"
+[units."mios-sunshine-login.timer".Install]
+WantedBy = "timers.target"
+
 [units."mios-bootc-switch.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors /var/lib/mios/forge-runner/last-build.txt to trigger mios-bootc-switch.service, automating the bootc kernel/image switch immediately after a Forgejo Runner build completes.\n# AI-related: /usr/libexec/mios/bootc-switch-from-build.sh, mios-bootc-switch, mios-bootc-switch.service, multi-user.target\n# /usr/lib/systemd/system/mios-bootc-switch.path\n# Watches the build-output sentinel that the Forgejo Runner workflow\n# writes after a successful `podman build`. PathChanged fires on\n# either creation or modification, so re-running the workflow with\n# the same image ref still triggers a re-stage (bootc switch is\n# idempotent on identical refs -- this is fine)."
 Description = "'MiOS' watch for Forgejo Runner build output -> bootc switch"
@@ -2292,6 +2318,9 @@ keys = [
   "MIOS_GUACAMOLE_SSH_PASSPHRASE",
   "MIOS_GUACAMOLE_WINDOWS_PASSWORD",
   "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD",
+  # Sunshine's web/API logins MiOS generates and pairs with ([remote.sunshine], [remote.sunshine.windows])
+  "MIOS_SUNSHINE_WEB_PASSWORD",
+  "MIOS_SUNSHINE_WINDOWS_WEB_PASSWORD",
 ]
 
 # Dotted SSOT paths whose VALUE is a secret: GET /portal/config and miosd's GET
@@ -7886,12 +7915,30 @@ port_key         = "rdp_gnome"               # beside [remote.rdp]'s live MiOS d
 wsl_port_key     = ""                        # "rdp" = on a WSL guest GNOME takes [ports].rdp (the forwarded port) and xrdp/native stand down; "" = [ports].rdp stays the MiOS desktop's (mios-rdp-server)
 
 # [remote.sunshine] -- Sunshine (the Moonlight host) streams the LIVE console, so it disconnects nobody.
-# Its ports are fixed offsets from [ports].sunshine (Sunshine's own `port`); the pairing web UI stays
+# Its ports are fixed offsets from [ports].sunshine (Sunshine's own `port`); the web UI and its API stay
 # local. A Windows host's rules come from here (Get-MiOS.ps1, tailnet only).
+#
+# Pairing is one MiOS step, never Sunshine's web UI: `miosd stream pair --host <h> --pin <PIN>` (and
+# the session selector's Options > "Pair a Moonlight client") submits the PIN Moonlight shows to
+# Sunshine's local API (GET/POST /api/pin on the web port, HTTP basic auth, TLS to localhost) ON the
+# host that runs it: this host, a Blade over the mesh SSH path of [terminal.sessions], or -- from its
+# WSL guest, through interop -- a Windows host. The API login is MiOS's: `miosd stream login`
+# (mios-sunshine-login.timer, as root) claims a Sunshine that has none yet, with a login it generates
+# into <[paths].etc_dir>/secrets.env (0600 root, never printed). A Sunshine whose login someone else
+# set is never overwritten: put that login under the keys below. Retrieval is a local root command:
+# `sudo miosd stream login --show`. The API client takes every request on stdin (curl --config -),
+# so no credential reaches an argv, a log or a URL.
 [remote.sunshine]
 tcp_offsets = [-5, 0, 21]           # HTTPS, HTTP, RTSP
 udp_offsets = [9, 10, 11, 13, 21]   # video, control, audio, microphone, RTSP
-web_offset  = 1                     # the web UI: never opened; the operator pairs on the console
+web_offset  = 1                     # the web UI and API: never opened; MiOS pairs through it on the host itself
+username_key    = "MIOS_SUNSHINE_WEB_USER"       # secrets.env keys of the API login of this host's Sunshine (a Blade's)
+password_key    = "MIOS_SUNSHINE_WEB_PASSWORD"
+username        = "mios"                         # the name of a login MiOS generates (Sunshine compares it case-insensitively)
+password_length = 32                             # generated password: [A-Za-z0-9] from the kernel CSPRNG
+api_client      = "/usr/bin/curl"                # reads each request from stdin (--config -)
+pair_timeout_s  = 30                             # Sunshine holds POST /api/pin open while Moonlight finishes the handshake
+client_name     = "Moonlight"                    # the paired client's name when neither --name nor the pending request gives one
 
 [remote.sunshine.windows]
 install     = true
@@ -7899,6 +7946,13 @@ winget_id   = "LizardByte.Sunshine"
 version     = "2026.914.233613"     # system SSOT only: the elevated step never takes a pin from the operator layer
 exe         = "C:\\Program Files\\Sunshine\\sunshine.exe"
 rule_prefix = "MiOS Stream - "      # not "MiOS - ": build-mios.ps1 owns those and removes what it did not open
+# The Windows host's Sunshine is reached from its WSL guest (MiOS-DEV) through interop: Windows' own
+# curl.exe dials Sunshine's API on Windows' loopback, where its web port is [ports].sunshine + web_offset.
+# Its API login lives in the GUEST's secrets.env under these keys (the guest's root claims it).
+username_key = "MIOS_SUNSHINE_WINDOWS_WEB_USER"
+password_key = "MIOS_SUNSHINE_WINDOWS_WEB_PASSWORD"
+api_client   = "/mnt/c/Windows/System32/curl.exe"
+host_probe   = "/mnt/c/Windows/System32/hostname.exe"   # the Windows computer name, to know a Windows host is this guest's own
 
 # [windows.remote] -- RDP into a Windows host signs in as the local MiOS accounts ([identity] keys
 # below) in account_form, never a Microsoft account. MiOS never creates an account or sets a password.
@@ -8405,7 +8459,8 @@ warning         = "Signs in as a different user than the console session, which 
 # every streaming host surface requires the `capability` marker, which role-apply
 # materializes only where [blade.hardware_caps] proves the encoder. Sunshine is
 # [containers.mios-sunshine], the Moonlight host: a user unit streaming the
-# logged-in session. Pairing a client is the operator's, in Sunshine's own UI.
+# logged-in session. Pairing a client is one MiOS step ([remote.sunshine]:
+# `miosd stream pair`), never Sunshine's own UI.
 # ----------------------------------------------------------------------------
 [streaming]
 capability = "stream-host"   # the /etc/mios/blade.d marker every streaming host surface requires
@@ -8440,13 +8495,13 @@ short       = "MiOS Sunshine"
 description = "Moonlight clients of the Blade's Sunshine host ([containers.mios-sunshine]) across the tailnet."
 tcp         = ["sunshine_https", "sunshine", "sunshine_rtsp"]
 udp         = ["sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp"]
-local_only  = ["sunshine_web"]   # pairing (the PIN) is the operator's, in Sunshine's own UI on the Blade
+local_only  = ["sunshine_web"]   # the web UI and API: MiOS pairs through it on the Blade itself ([remote.sunshine])
 # Moonlight registers no URI handler: the selector maps moonlight:// to launch_cli
 # (Moonlight's `stream` command). Desktop is Sunshine's default application.
 launch_uri  = "moonlight://{host}:{port}/Desktop"
 launch_cli  = "moonlight stream {host}:{port} Desktop"
 launch_port = "sunshine"
-launch_help = "Moonlight registers no moonlight:// handler: add the host {host}:{port} in Moonlight if it is not listed, pair it (type the PIN Moonlight shows into Sunshine's own web UI on {host}, which stays local), then open Desktop."
+launch_help = "Moonlight registers no moonlight:// handler: add the host {host}:{port} in Moonlight if it is not listed and start pairing it, then enter the PIN Moonlight shows here (or on any MiOS node: miosd stream pair --host {host} --pin <PIN>); then open Desktop."
 
 [streaming.hosts.mios-steam-remote-play]
 short       = "MiOS Steam Remote Play"
