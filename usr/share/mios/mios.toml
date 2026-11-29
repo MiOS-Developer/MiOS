@@ -8026,6 +8026,13 @@ transports    = ["ssh", "ttyd"]
 #   wsl_port      the [ports] key a WSL guest's Windows host forwards for it (the provider's
 #                 own wsl_port_key wins); on a WSL guest the key must be in [firewall.windows].expose
 # Probed on the host itself, a port nothing listens on is reported too.
+# A transport's clients are its protocol's, listed once in [remote.clients].
+[remote.clients]
+rdp  = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+vnc  = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
+ssh  = ["OpenSSH", "Windows Terminal"]
+http = ["browser"]
+
 [remote.transports.rdp-live]
 protocol    = "rdp"
 port        = "rdp"
@@ -8034,7 +8041,6 @@ scope       = "system"
 provided_by = "remote.rdp"
 live_session = true
 binaries    = ["/usr/sbin/xrdp"]
-clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
 
 [remote.transports.vnc]
 protocol    = "vnc"
@@ -8045,7 +8051,6 @@ provided_by = "remote.vnc"
 live_session = true
 # [remote.vnc].wayvnc_binary = "auto" takes the first installed: the upstream build, then the distro package.
 binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
-clients     = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
 
 # GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
 # and GDM starts a headless GNOME session (mutter --headless, a seatless logind
@@ -8060,7 +8065,6 @@ scope       = "system"
 provided_by = "remote.gnome"
 binaries    = ["/usr/libexec/gnome-remote-desktop-daemon"]
 secrets     = ["remote.gnome.username_key", "remote.gnome.password_key"]   # mios-rdp gnome provisions nothing without them
-clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
 
 [remote.transports.ssh]
 protocol    = "ssh"
@@ -8070,7 +8074,6 @@ scope       = "system"
 provided_by = ""
 binaries    = ["/usr/sbin/sshd"]
 wsl_port    = "ssh_wsl"                 # a Windows host forwards MiOS-DEV's sshd on the protocol port (its own OpenSSH holds [ports].ssh)
-clients     = ["OpenSSH", "Windows Terminal"]
 
 [remote.transports.ttyd]
 protocol    = "http"                    # loopback; the tailnet reaches it through [tailscale.serve.routes.ttyd_bash]
@@ -8079,7 +8082,6 @@ unit        = "mios-ttyd-bash.service"
 scope       = "system"
 provided_by = ""
 binaries    = ["/usr/bin/ttyd"]
-clients     = ["browser"]
 
 # ----------------------------------------------------------------------------
 # [remote.sessions] catalogue half -- the session selector's launch targets

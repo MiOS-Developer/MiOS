@@ -1103,13 +1103,17 @@ desktop_names = []
 session_files = ["tmux-console.desktop"]
 compositor = ""
 transports = ["ssh", "ttyd"]
+[remote.clients]
+rdp = ["Windows App"]
+vnc = ["TigerVNC"]
+ssh = ["OpenSSH"]
+http = ["browser"]
 [remote.transports.rdp-live]
 protocol = "rdp"
 port = "rdp"
 unit = "xrdp.service"
 scope = "system"
 provided_by = "remote.rdp"
-clients = ["Windows App"]
 [remote.transports.vnc]
 protocol = "vnc"
 port = "vnc"
@@ -1117,28 +1121,24 @@ unit = "mios-vnc.service"
 scope = "user"
 provided_by = "remote.vnc"
 binaries = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
-clients = ["TigerVNC"]
 [remote.transports.grd-remote-login]
 protocol = "rdp"
 port = "rdp"
 unit = "gnome-remote-desktop.service"
 scope = "system"
 provided_by = ""
-clients = ["Windows App"]
 [remote.transports.ssh]
 protocol = "ssh"
 port = "ssh"
 unit = "sshd.service"
 scope = "system"
 provided_by = ""
-clients = ["OpenSSH"]
 [remote.transports.ttyd]
 protocol = "http"
 port = "ttyd_bash"
 unit = "mios-ttyd-bash.service"
 scope = "system"
 provided_by = ""
-clients = ["browser"]
 "#;
 
     /// The fixture's [remote.transports.vnc].binaries, in order.

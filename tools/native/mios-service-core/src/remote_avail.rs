@@ -507,7 +507,16 @@ fn transport(
             }
         }
     };
-    let clients = strs(t, "clients", &ctx)?;
+    // Clients are the protocol's, listed once in [remote.clients]; a per-transport copy is refused.
+    if t.get("clients").is_some() {
+        return Err(format!(
+            "[{ctx}].clients: a transport's clients are its protocol's, listed once in [remote.clients]"
+        ));
+    }
+    let clients = match at(data, "remote.clients") {
+        Some(c) => opt_strs(c, &protocol, "remote.clients")?,
+        None => Vec::new(),
+    };
     let binaries = opt_strs(t, "binaries", &ctx)?;
     if let Some(b) = binaries.iter().find(|b| !b.starts_with('/')) {
         return Err(format!("[{ctx}].binaries: {b:?} is not an absolute path"));
@@ -970,6 +979,10 @@ ssh_wsl = 22
 sunshine = 47989
 [firewall.windows]
 expose = ["rdp", "rdp_gnome", "ssh_wsl"]
+[remote.clients]
+rdp = ["Windows App"]
+vnc = ["TigerVNC"]
+ssh = ["OpenSSH"]
 [remote.rdp]
 enabled = true
 operator_uid = 1000
@@ -1010,7 +1023,6 @@ scope = "system"
 provided_by = "remote.rdp"
 live_session = true
 binaries = ["/usr/sbin/xrdp"]
-clients = ["Windows App"]
 [remote.transports.vnc]
 protocol = "vnc"
 port = "vnc"
@@ -1018,7 +1030,6 @@ unit = "mios-vnc.service"
 scope = "user"
 provided_by = "remote.vnc"
 live_session = true
-clients = ["TigerVNC"]
 [remote.transports.grd-remote-login]
 protocol = "rdp"
 port = "rdp_gnome"
@@ -1026,7 +1037,6 @@ unit = "gnome-remote-desktop.service"
 scope = "system"
 provided_by = "remote.gnome"
 secrets = ["remote.gnome.username_key", "remote.gnome.password_key"]
-clients = ["Windows App"]
 [remote.transports.ssh]
 protocol = "ssh"
 port = "ssh"
@@ -1034,7 +1044,6 @@ unit = "sshd.service"
 scope = "system"
 provided_by = ""
 wsl_port = "ssh_wsl"
-clients = ["OpenSSH"]
 [streaming]
 capability = "stream-host"
 [streaming.hosts.mios-sunshine]
@@ -1353,6 +1362,26 @@ launch_help = "Pair {host}:{port} in Moonlight"
                 client_identifier("gnome@b550", "default")
             )
         );
+    }
+
+    #[test]
+    fn clients_are_the_protocols_listed_once() {
+        let rep = report(&data(), None, &BLADE, &Live::default(), None).unwrap();
+        // rdp-live and the GNOME remote login are both RDP: one list, read for both.
+        assert_eq!(by(&rep, "mios", "rdp-live").clients, ["Windows App"]);
+        assert_eq!(
+            by(&rep, "gnome", "grd-remote-login").clients,
+            ["Windows App"]
+        );
+        assert_eq!(by(&rep, "mios", "vnc").clients, ["TigerVNC"]);
+        let mut d = data();
+        d["remote"]["transports"]["ssh"]
+            .as_table_mut()
+            .unwrap()
+            .insert("clients".into(), Value::Array(vec!["copy".into()]));
+        assert!(report(&d, None, &BLADE, &Live::default(), None)
+            .unwrap_err()
+            .contains("listed once in [remote.clients]"));
     }
 
     #[test]

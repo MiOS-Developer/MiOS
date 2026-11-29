@@ -198,5 +198,6 @@ Neither is shipped. The Hyprland build lives in
 | `[remote.vnc].allow_tailscale`, `allow_lan`, `allow_hosting_gateway` | who the firewall admits |
 | `[remote.sessions].order`, `[remote.sessions.<type>]` | session types and their transports |
 | `[remote.transports.<name>]` | protocol, `[ports]` key, unit, scope, gating table |
+| `[remote.clients].<protocol>` | the clients of every transport of that protocol (`rdp`, `vnc`, `ssh`, `http`), listed once |
 | `[remote.transports.<name>].binaries`, `secrets`, `live_session`, `wsl_port` | what the availability report checks before a row is offered |
 | `[remote.sessions.<type>].wsl_hint` | how a WSL guest serves a session type it cannot run |
