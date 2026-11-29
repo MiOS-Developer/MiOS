@@ -67,6 +67,33 @@ def test_build_context_preserves_tracked_sources():
         assert retained.read_text() == "copied operator edit", "restoration must retain copied edits"
         assert private.read_text() == "untracked cache", "restoration must not modify untracked files"
 
+def _baked_unit(root, name):
+    """A tracked unit as the image installs it: the bake renderer
+    (automation/34-render-quadlets.sh, also run by mios-pull) over a copy beside
+    the vendor SSOT, in a private HOME so no user tier takes part."""
+    catalog = os.environ.get("MIOS_NATIVE_BIN_DIR", "")
+    candidates = (os.environ.get("MIOS_RENDER_QUADLETS_BIN", ""),
+                  os.path.join(catalog, "mios-render-quadlets") if catalog else "",
+                  str(root / "tools/native/target/release/mios-render-quadlets"),
+                  str(root / "tools/native/target/debug/mios-render-quadlets"),
+                  "/usr/libexec/mios/mios-render-quadlets",
+                  shutil.which("mios-render-quadlets") or "")
+    tool = next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+    assert tool, "the bake renderer mios-render-quadlets is required to render " + name
+    with tempfile.TemporaryDirectory(prefix="mios-baked-unit-") as tmp:
+        stage = Path(tmp)
+        (stage / "usr/share/mios").mkdir(parents=True)
+        shutil.copyfile(root / "usr/share/mios/mios.toml", stage / "usr/share/mios/mios.toml")
+        if (root / "usr/lib/mios/mios.d").is_dir():
+            shutil.copytree(root / "usr/lib/mios/mios.d", stage / "usr/lib/mios/mios.d")
+        units = stage / "usr/lib/systemd/system"
+        units.mkdir(parents=True)
+        shutil.copyfile(root / "usr/lib/systemd/system" / name, units / name)
+        result = subprocess.run([tool, "--root", tmp], capture_output=True, text=True,
+                                env={"PATH": os.defpath, "HOME": tmp, "LANG": "C.UTF-8"})
+        assert result.returncode == 0, f"{tool} failed on {name}: {result.stderr}"
+        return (units / name).read_text()
+
 def test_node_daemon_unit_command():
     """The installed unit runs the daemon, which resolves its identity and SSOT port at run time."""
     root = Path(__file__).resolve().parents[1]
@@ -81,8 +108,13 @@ def test_node_daemon_unit_command():
     assert not any(":-" in value for value in [service["ExecStart"], *service["Environment"]]), "node unit must carry no shell default expressions"
     unit = (root / "usr/lib/systemd/system/mios-node.service").read_text()
     assert f"ExecStart={service['ExecStart']}" in unit, "node unit must match SSOT"
-    # systemd expands ${VAR} only in Exec*= lines, so the projection
-    # (mios-unit-gen) ships Environment= values with [ports] resolved.
+    # The tracked unit keeps the bake placeholders as declared (5c3344d6e). systemd
+    # expands ${VAR} only in Exec*= lines, so the installed render resolves [ports]
+    # in the Environment= values.
+    for value in service["Environment"]:
+        assert f"Environment={value}" in unit, "tracked node environment must match SSOT"
+    installed = _baked_unit(root, "mios-node.service")
+    assert f"ExecStart={service['ExecStart']}" in installed, "the render must keep the node command"
     ports = config["ports"]
     offset = int(ports.get("stack_id", 0)) * 10000
     def resolved(value):
@@ -90,7 +122,7 @@ def test_node_daemon_unit_command():
                       lambda m: str(int(ports[m.group(1).lower()]) + offset), value)
     for value in service["Environment"]:
         assert "${" not in resolved(value), f"unresolvable SSOT port in {value}"
-        assert f"Environment={resolved(value)}" in unit, "node environment must match SSOT"
+        assert f"Environment={resolved(value)}" in installed, "installed node environment must resolve the SSOT ports"
 
 
 if __name__ == "__main__":

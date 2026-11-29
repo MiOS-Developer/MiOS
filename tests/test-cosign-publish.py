@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,40 @@ _SECRET_MARKER = "private-signer-output-must-not-escape"
 
 def _payload(digest=_DIGEST):
     return {"critical": {"image": {"docker-manifest-digest": digest}}}
+
+
+def _baked_unit(name: str) -> str:
+    """A tracked unit as the image installs it.
+
+    Tracked units keep the ${MIOS_*} bake placeholders; the bake renderer
+    (automation/34-render-quadlets.sh, also run by mios-pull) resolves them from
+    the vendor SSOT. It runs here over a copy, in a private HOME so no user tier
+    takes part.
+    """
+    catalog = os.environ.get("MIOS_NATIVE_BIN_DIR", "")
+    candidates = (os.environ.get("MIOS_RENDER_QUADLETS_BIN", ""),
+                  os.path.join(catalog, "mios-render-quadlets") if catalog else "",
+                  str(_ROOT / "tools/native/target/release/mios-render-quadlets"),
+                  str(_ROOT / "tools/native/target/debug/mios-render-quadlets"),
+                  "/usr/libexec/mios/mios-render-quadlets",
+                  shutil.which("mios-render-quadlets") or "")
+    tool = next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+    if tool is None:
+        raise AssertionError("the bake renderer mios-render-quadlets is required to render " + name)
+    with tempfile.TemporaryDirectory(prefix="mios-baked-unit-") as tmp:
+        root = Path(tmp)
+        (root / "usr/share/mios").mkdir(parents=True)
+        shutil.copyfile(_ROOT / "usr/share/mios/mios.toml", root / "usr/share/mios/mios.toml")
+        if (_ROOT / "usr/lib/mios/mios.d").is_dir():
+            shutil.copytree(_ROOT / "usr/lib/mios/mios.d", root / "usr/lib/mios/mios.d")
+        units = root / "usr/lib/systemd/system"
+        units.mkdir(parents=True)
+        shutil.copyfile(_ROOT / "usr/lib/systemd/system" / name, units / name)
+        result = subprocess.run([tool, "--root", tmp], capture_output=True, text=True,
+                                env={"PATH": os.defpath, "HOME": tmp, "LANG": "C.UTF-8"})
+        if result.returncode != 0:
+            raise AssertionError(f"{tool} failed on {name}: {result.stderr}")
+        return (units / name).read_text()
 
 
 class TestCosignPublish(unittest.TestCase):
@@ -100,18 +135,20 @@ class TestCosignPublish(unittest.TestCase):
         content = _REGISTRY_SVC.read_text()
         for section in ("[Unit]", "[Service]", "[Install]"):
             self.assertIn(section, content)
-        # Rendered from [units."mios-registry.service"]: the loopback address is
-        # resolved at render (a missing value must never publish on every
-        # interface); the ports expand at start from install.env. The host port is
+        # Declared in [units."mios-registry.service"]. The tracked unit keeps the
+        # bake placeholders (5c3344d6e); the installed render resolves the loopback
+        # address (a missing value must never publish on every interface) and leaves
+        # the ports to expand at start from install.env. The host port is
         # [ports].registry; the registry listens on [ports].registry_internal.
         import tomllib
         with open(_ROOT / "usr/share/mios/mios.toml", "rb") as fh:
             ssot = tomllib.load(fh)
+        installed = _baked_unit(_REGISTRY_SVC.name)
         bind = "%s:${MIOS_PORTS_REGISTRY}:${MIOS_PORTS_REGISTRY_INTERNAL}" % ssot["network"]["loopback"]
-        self.assertIn("-p " + bind, content)
-        self.assertIn("REGISTRY_HTTP_ADDR=0.0.0.0:${MIOS_PORTS_REGISTRY_INTERNAL}", content)
-        self.assertIn("EnvironmentFile=-/etc/mios/install.env", content)
-        self.assertNotIn(":-", content.split("ExecStart=", 1)[1].split("\n\n", 1)[0])
+        self.assertIn("-p " + bind, installed)
+        self.assertIn("REGISTRY_HTTP_ADDR=0.0.0.0:${MIOS_PORTS_REGISTRY_INTERNAL}", installed)
+        self.assertIn("EnvironmentFile=-/etc/mios/install.env", installed)
+        self.assertNotIn(":-", installed.split("ExecStart=", 1)[1].split("\n\n", 1)[0])
         # The baked core image ([build.bake].core), found by mios-bake-plan in this unit.
         self.assertIn("docker.io/library/registry:3.1.2", content)
         self.assertIn("docker.io/library/registry:3.1.2", ssot["build"]["bake"]["core"])

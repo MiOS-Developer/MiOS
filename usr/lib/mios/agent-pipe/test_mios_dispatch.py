@@ -831,13 +831,34 @@ def test_host_origin_middleware():
     print("[PASS] Host and Origin header validation rejects evil.example with 403 (P1-15 / task_3562)")
 
 def test_socket_unit_loopback_only():
+    import importlib.util
+    import ipaddress
     import os
+    import re
     here = os.path.dirname(os.path.abspath(__file__))
-    sock_path = os.path.normpath(os.path.join(here, "..", "..", "..", "lib", "systemd", "system", "mios-agent-pipe.socket"))
+    root = os.path.normpath(os.path.join(here, "..", "..", "..", ".."))
+    sock_path = os.path.join(root, "usr", "lib", "systemd", "system", "mios-agent-pipe.socket")
     with open(sock_path, "r", encoding="utf-8") as fh:
         content = fh.read()
-    assert "ListenStream=127.0.0.1:8700" in content, "ListenStream must be 127.0.0.1:8700 (loopback only)"
-    assert "\nListenStream=8700\n" not in content, "bare 8700 (0.0.0.0) prohibited"
+    # The tracked unit keeps the bake placeholders (5c3344d6e). Render it as the
+    # bake does: every ${MIOS_*}, bare or with a :- fallback, from the SSOT exports
+    # of this tree (its own resolver, never an installed copy).
+    spec = importlib.util.spec_from_file_location(
+        "_mios_toml_socket_tree", os.path.join(root, "usr", "lib", "mios", "mios_toml.py"))
+    mios_toml = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mios_toml)
+    exports = mios_toml.emit_exports(mios_toml.vendor_tree(root))
+    placeholder = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)(?::-[^}]*)?\}")
+    missing = sorted({m.group(1) for m in placeholder.finditer(content)} - set(exports))
+    assert not missing, f"unrendered placeholder(s): {missing}"
+    rendered = placeholder.sub(lambda m: exports[m.group(1)], content)
+    loopback, port = exports["MIOS_NETWORK_LOOPBACK"], exports["MIOS_PORTS_AGENT_PIPE"]
+    assert ipaddress.ip_address(loopback).is_loopback, f"[network].loopback is not a loopback address: {loopback}"
+    tcp = [line for line in rendered.splitlines()
+           if line.startswith("ListenStream=") and not line.startswith("ListenStream=/")]
+    assert tcp == [f"ListenStream={loopback}:{port}"], \
+        f"ListenStream must be [network].loopback:[ports].agent_pipe ({loopback}:{port}) only, got {tcp}"
+    assert f"\nListenStream={port}\n" not in rendered, f"bare {port} (0.0.0.0) prohibited"
     print("[PASS] mios-agent-pipe.socket binds TCP to loopback only (task_3562)")
 
 def test_prompt_injection_ssot_defaults():

@@ -56,6 +56,8 @@ print('  [PASS] SCM_RIGHTS FD transfer confirmed')
 echo "--- Test 3: Systemd socket unit validation ---"
 [ -f "${SOCKET_UNIT}" ] || { echo "ERROR: ${SOCKET_UNIT} missing"; exit 1; }
 # Render the unit as the bake does: ${MIOS_*} placeholders from the resolver's exports of the SSOT.
+# The tracked unit keeps main's bake placeholders, the ${MIOS_*:-fallback} form included
+# (5c3344d6e); the bake resolves that form from the SSOT as well, never from its fallback.
 RENDERED_SOCKET="${MOCK_DIR}/mios-agent-pipe.socket"
 AGENT_PIPE_LISTEN="$(MIOS_TOML_ROOT="${MIOS_TOML_ROOT:-$ROOT}" python3 - "${SOCKET_UNIT}" "${RENDERED_SOCKET}" "${ROOT}" <<'PY'
 import os, re, sys
@@ -63,10 +65,11 @@ sys.path.insert(0, os.path.join(sys.argv[3], "usr", "lib", "mios"))
 import mios_toml
 exports = mios_toml.emit_exports(mios_toml.vendor_tree(os.environ["MIOS_TOML_ROOT"]))
 text = open(sys.argv[1], encoding="utf-8").read()
-missing = sorted(set(re.findall(r"\$\{(MIOS_[A-Z0-9_]+)\}", text)) - set(exports))
+placeholder = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)(?::-[^}]*)?\}")
+missing = sorted({m.group(1) for m in placeholder.finditer(text)} - set(exports))
 if missing:
     sys.exit("unrendered placeholder(s): " + ", ".join(missing))
-open(sys.argv[2], "w", encoding="utf-8").write(re.sub(r"\$\{(MIOS_[A-Z0-9_]+)\}", lambda m: exports[m.group(1)], text))
+open(sys.argv[2], "w", encoding="utf-8").write(placeholder.sub(lambda m: exports[m.group(1)], text))
 print(exports["MIOS_NETWORK_LOOPBACK"] + ":" + exports["MIOS_PORTS_AGENT_PIPE"])
 PY
 )"
