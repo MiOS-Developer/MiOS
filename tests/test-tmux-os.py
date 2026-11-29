@@ -608,11 +608,13 @@ enabled = false
     def test_t8_workspace_resize_keeps_floating_panes_floating(self):
         h = self.harness("t8", f'\n[mcp.agents]\nbinary = "{RELAY}"\n')
         h.start()
-        # Negative control: a plain layout preset turns a float into a tiled pane.
+        # Control: before tmux 3.8 a plain layout preset turned a float into a tiled pane (the
+        # reason the relay never applies one over a float); 3.8 layouts keep floating panes.
         h.I("split-window", "-d", "-t", "main", "sleep 300")
         f0 = h.I("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", "main", "-x", "30", "-y", "8", "-X", "2", "-Y", "2", "sleep 300")
         h.I("select-layout", "-t", "main", "tiled")
-        self.assertEqual(h.I("display", "-p", "-t", f0, "#{pane_floating_flag}"), "0")
+        major, minor = (int(n) for n in re.findall(r"\d+", h.I("display", "-p", "#{version}"))[:2])
+        self.assertEqual(h.I("display", "-p", "-t", f0, "#{pane_floating_flag}"), "1" if (major, minor) >= (3, 8) else "0")
         saved = {k: os.environ.get(k) for k in ("MIOS_TOML", "MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_RESOLVER_NATIVE", "TMUX", "TMUX_PANE")}
         try:
             os.environ.update({"MIOS_TOML": str(VENDOR), "MIOS_VENDOR_TOML": str(VENDOR), "MIOS_HOST_TOML": str(h.host), "MIOS_USER_TOML": h.env["MIOS_USER_TOML"], "MIOS_RESOLVER_NATIVE": "0"})
