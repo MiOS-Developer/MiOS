@@ -62,6 +62,16 @@ def main():
     m.configure(launch_verbs=frozenset({"open_app", "launch_app", "open_url"}),
                 os_control_action_verbs=frozenset({"open_app", "close_window"}))
 
+    from mios_pipe.routing import oscontrol_evidence as ev
+    evidence = ("_OSCONTROL_ENDPOINTS_CACHE", "_load_oscontrol_endpoints", "_URI_SCHEME_RE", "_UNICODE_DASH_RE",
+                "_normalize_target_text", "_execution_target", "_launch_receipt", "_receipt_target",
+                "_receipt_has_contradiction", "_is_dispatched_unconfirmed", "_target_snapshot", "_probe_windows",
+                "_is_loopback_url", "_should_use_windows_interop", "_window_key", "_window_diff", "_win_titles",
+                "_window_delta_text", "_os_target", "_win_hay", "_launch_proc_patterns", "_proc_present",
+                "_command_succeeded")
+    check("routing/oscontrol_evidence.py holds the evidence helpers and oscontrol re-exports each one",
+          all(getattr(m, n) is getattr(ev, n) for n in evidence))
+
     shell = {"hwnd": 1, "title": "Program Manager", "proc": "explorer"}
     before = {"ok": True, "count": 1, "windows": [shell]}
     opened_win = {"hwnd": 42, "title": "Sample App - Home", "proc": "msrdc"}

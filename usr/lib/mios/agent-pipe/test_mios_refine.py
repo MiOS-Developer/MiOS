@@ -690,6 +690,15 @@ def t_relative_publication_day_protocol_recovery():
           parsed["requested_time_window"] is None and bool(parsed.get("_requested_time_window_error")))
 
 
+def t_time_window_split():
+    import mios_grounding
+    from mios_pipe.context import time_window
+    names = ("_validate_requested_time_window", "_REQUESTED_TIME_WINDOW_PROMPT", "_REQUESTED_TIME_WINDOW_SCHEMA",
+             "_temporal_reference_prompt", "_refine_requested_time_window")
+    check("context/time_window.py holds the requested-window helpers and grounding re-exports each one",
+          all(getattr(mios_grounding, n) is getattr(time_window, n) for n in names))
+
+
 def main():
     _configure()
     t_salvage_corpus()
@@ -701,6 +710,7 @@ def main():
     t_selected_model_receipt_and_protected_stage()
     t_requested_time_window_refiner_handler_news_integration()
     t_relative_publication_day_protocol_recovery()
+    t_time_window_split()
     t_stream_deadline_and_cancellation()
     print(f"\n{'ALL PASS' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
