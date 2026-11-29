@@ -1110,50 +1110,55 @@ pub enum Action {
         root: PathBuf,
     },
     /// Resolve one entry and transport on a host to its credential-free launch target.
-    Resolve {
-        #[arg(long, default_value = "/")]
-        root: PathBuf,
-        #[arg(long)]
-        entry: String,
-        #[arg(long, value_enum)]
-        transport: Option<Kind>,
-        /// The host's selector name.
-        #[arg(long)]
-        host: String,
-        #[arg(long, default_value = "")]
-        host_name: String,
-        #[arg(long, default_value = "")]
-        dns_name: String,
-        #[arg(long, default_value = "")]
-        address: String,
-        /// Host roles; none given = derive them from --tag, --os and --backend.
-        #[arg(long = "role")]
-        roles: Vec<String>,
-        #[arg(long = "tag")]
-        tags: Vec<String>,
-        #[arg(long, default_value = "")]
-        os: String,
-        #[arg(long, default_value = "")]
-        backend: String,
-        /// This node, which relays browser streams of hosts that serve none.
-        #[arg(long, default_value = "")]
-        gateway_name: String,
-        #[arg(long, default_value = "")]
-        gateway_dns_name: String,
-        #[arg(long = "gateway-role")]
-        gateway_roles: Vec<String>,
-        /// A mesh host whose port forward reaches a host without a tailnet address of its own.
-        #[arg(long, default_value = "")]
-        via_name: String,
-        #[arg(long, default_value = "")]
-        via_dns_name: String,
-        #[arg(long, default_value = "")]
-        via_address: String,
-        #[arg(long = "via-role")]
-        via_roles: Vec<String>,
-        #[arg(long, value_enum, default_value = "json")]
-        format: Format,
-    },
+    // Boxed: its arguments would make every Action (and miosd's Commands) that large.
+    Resolve(Box<ResolveArgs>),
+}
+
+/// `miosd remote-session resolve`: the host, its roles and the mesh hosts that reach it.
+#[derive(clap::Args, Debug, Clone)]
+pub struct ResolveArgs {
+    #[arg(long, default_value = "/")]
+    root: PathBuf,
+    #[arg(long)]
+    entry: String,
+    #[arg(long, value_enum)]
+    transport: Option<Kind>,
+    /// The host's selector name.
+    #[arg(long)]
+    host: String,
+    #[arg(long, default_value = "")]
+    host_name: String,
+    #[arg(long, default_value = "")]
+    dns_name: String,
+    #[arg(long, default_value = "")]
+    address: String,
+    /// Host roles; none given = derive them from --tag, --os and --backend.
+    #[arg(long = "role")]
+    roles: Vec<String>,
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    #[arg(long, default_value = "")]
+    os: String,
+    #[arg(long, default_value = "")]
+    backend: String,
+    /// This node, which relays browser streams of hosts that serve none.
+    #[arg(long, default_value = "")]
+    gateway_name: String,
+    #[arg(long, default_value = "")]
+    gateway_dns_name: String,
+    #[arg(long = "gateway-role")]
+    gateway_roles: Vec<String>,
+    /// A mesh host whose port forward reaches a host without a tailnet address of its own.
+    #[arg(long, default_value = "")]
+    via_name: String,
+    #[arg(long, default_value = "")]
+    via_dns_name: String,
+    #[arg(long, default_value = "")]
+    via_address: String,
+    #[arg(long = "via-role")]
+    via_roles: Vec<String>,
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
 }
 
 fn load(root: &std::path::Path) -> Result<Catalogue, String> {
@@ -1178,27 +1183,28 @@ pub fn run(action: Action) -> Result<(), String> {
             );
             Ok(())
         }
-        Action::Resolve {
-            root,
-            entry,
-            transport,
-            host,
-            host_name,
-            dns_name,
-            address,
-            roles,
-            tags,
-            os,
-            backend,
-            gateway_name,
-            gateway_dns_name,
-            gateway_roles,
-            via_name,
-            via_dns_name,
-            via_address,
-            via_roles,
-            format,
-        } => {
+        Action::Resolve(args) => {
+            let ResolveArgs {
+                root,
+                entry,
+                transport,
+                host,
+                host_name,
+                dns_name,
+                address,
+                roles,
+                tags,
+                os,
+                backend,
+                gateway_name,
+                gateway_dns_name,
+                gateway_roles,
+                via_name,
+                via_dns_name,
+                via_address,
+                via_roles,
+                format,
+            } = *args;
             let catalogue = load(&root)?;
             let roles = if roles.is_empty() {
                 catalogue.roles_for(&Facts {
