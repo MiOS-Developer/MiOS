@@ -1,6 +1,6 @@
 #!/bin/bash
-# AI-hint: Cross-build the native Windows MiOS-Tmux (tmux.exe) in MiOS-DEV: resolve the floating [keybindings.tmux.desktop.source] release and the libevent release of its .windows table (each proven by GitHub's published asset digest, or by a pinned sha256), then run `mios-gen build-tmux-desktop --target windows` (which re-verifies both, applies the desktop and Windows patches with --fuzz=0, builds with the [build.native.windows] toolchain and audits the DLL imports) and install tmux.exe with its build receipt under an install root.
-# AI-related: usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows] [build.native.windows], tools/native/mios-gen/src/tmux_windows_build.rs, automation/lib/upstream-latest.sh, automation/lib/tmux-desktop.sh
+# AI-hint: Cross-build the native Windows MiOS-Tmux in MiOS-DEV: resolve the floating tmux and libevent releases (digest-verified), run `mios-gen build-tmux-desktop --target windows`, then install tmux.exe and its receipt under an install root.
+# AI-related: usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows], usr/share/mios/mios.toml [build.native.windows], tools/native/mios-gen/src/tmux_windows_build.rs, automation/lib/upstream-latest.sh, automation/lib/tmux-desktop.sh
 # AI-functions: main
 
 set -euo pipefail
