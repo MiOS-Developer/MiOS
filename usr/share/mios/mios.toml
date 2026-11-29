@@ -93,6 +93,10 @@ open_ports = [
   "k3s_api",
   "ceph_dashboard",
 ]
+# firewalld services opened the same way, tailnet only: admin SSH, the file shares, and the HCI lanes the
+# Blade invariant runs over the mesh (Pacemaker/corosync as high-availability, the k3s kubelet, libvirt
+# migration). mdns, dhcpv6-client and mios-pxe stay on the LAN: discovery, the DHCP client and PXE boot.
+tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "high-availability", "kubelet", "libvirt"]
 
 # [firewall.windows] -- the Windows-host exposure of MiOS-DEV (Get-MiOS.ps1:
 # WSL Hyper-V firewall rules; build-mios.ps1: Windows Defender rules + portproxy).

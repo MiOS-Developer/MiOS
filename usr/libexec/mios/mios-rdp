@@ -854,7 +854,7 @@ cmd_services_firewall() {
     load_cfg
     command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
     firewall-cmd --state >/dev/null 2>&1 || { log "firewalld not running"; exit 0; }
-    local json key var port specs=() z r p opened=() dns
+    local json key var port specs=() z r p opened=() dns svcs=() s pats=() svc_opened=0
     json="$("$TOML_GET" --section firewall 2>/dev/null || echo '{}')"
     for key in $(printf '%s' "$json" | python3 -I -c 'import json,sys
 d = json.loads(sys.stdin.read() or "{}")
@@ -865,6 +865,20 @@ print(" ".join(k for k in d.get("open_ports", []) if isinstance(k, str) and k.re
         specs+=("${port}/tcp")
     done
     ((${#specs[@]})) || { log "[firewall].open_ports is empty or unreadable -- opening nothing"; exit 0; }
+    # [firewall].tailnet_services: whole firewalld services (ssh, the shares, the HCI lanes) opened the same way.
+    mapfile -t svcs < <(printf '%s' "$json" | python3 -I -c 'import json, re, sys
+d = json.loads(sys.stdin.read() or "{}")
+for s in d.get("tailnet_services", []):
+    if isinstance(s, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", s) and not s.startswith("mios-"):
+        print(s)')
+    pats=(-e "service name=\"${SERVICES_SVC}\"")
+    for s in "${svcs[@]}"; do pats+=(-e "service name=\"${s}\""); done
+    # A WSL NAT guest's sshd is forwarded by its Windows host on [ports].ssh_wsl ([firewall.windows]): the portproxy
+    # address and the tailnet reach it, nothing else.
+    if _wsl_host_source >/dev/null; then
+        port="${MIOS_PORTS_SSH_WSL:-$("$TOML_GET" ports ssh_wsl "" 2>/dev/null || true)}"
+        [[ "$port" =~ ^[0-9]+$ ]] && specs+=("${port}/tcp")
+    fi
     _fw_define "$SERVICES_SVC" "MiOS services" "MiOS service ports from [firewall].open_ports, tailnet only" "${specs[@]}"
     for z in $(firewall-cmd --permanent --get-zones); do
         _fw --permanent --zone="$z" --remove-service="$SERVICES_SVC" || true
@@ -873,11 +887,19 @@ print(" ".join(k for k in d.get("open_ports", []) if isinstance(k, str) and k.re
                 _fw --permanent --zone="$z" --remove-port="$p" && log "removed plain ${p} from zone ${z} (tailnet only)"
             fi
         done
+        for s in "${svcs[@]}"; do
+            _fw --permanent --zone="$z" --remove-service="$s" || true
+        done
         while IFS= read -r r; do
             [[ -n "$r" ]] && _fw --permanent --zone="$z" --remove-rich-rule="$r"
-        done < <(firewall-cmd --permanent --zone="$z" --list-rich-rules 2>/dev/null | grep -F "service name=\"${SERVICES_SVC}\"" || true)
+        done < <(firewall-cmd --permanent --zone="$z" --list-rich-rules 2>/dev/null | grep -F "${pats[@]}" || true)
     done
     _fw_open "$SERVICES_SVC" nolan
+    for s in "${svcs[@]}"; do
+        firewall-cmd --permanent --get-services | tr ' ' '\n' | grep -qx "$s" || { log "firewalld has no service '${s}' -- skipped"; continue; }
+        _fw_open "$s" nolan
+        svc_opened=$((svc_opened + 1))
+    done
     dns="${MIOS_PORTS_ADGUARD_DNS:-$("$TOML_GET" ports adguard_dns "" 2>/dev/null || true)}"
     if [[ "$dns" =~ ^[0-9]+$ ]]; then
         _fw --permanent --add-port="${dns}/tcp" || true
@@ -885,7 +907,7 @@ print(" ".join(k for k in d.get("open_ports", []) if isinstance(k, str) and k.re
     fi
     _fw --reload
     if ((${#opened[@]})); then
-        log "MiOS services (${#specs[@]} ports) open on: ${opened[*]}; DNS ${dns:-none} on the default zone"
+        log "MiOS services (${#specs[@]} ports, ${svc_opened} firewalld services) open on: $(printf '%s\n' "${opened[@]}" | sort -u | paste -sd ';'); DNS ${dns:-none} on the default zone"
     else
         log "MiOS services closed everywhere ([remote.rdp].allow_tailscale=${RDP_ALLOW_TAILSCALE}); DNS ${dns:-none} on the default zone"
     fi

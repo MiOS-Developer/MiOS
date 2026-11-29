@@ -2929,6 +2929,7 @@ _mios_input MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE MIOS_FIREWALLD_ZONE || { return 
 : "${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:=drop}"
 [ -n "${MIOS_FIREWALLD_ZONE+x}" ] || MIOS_FIREWALLD_ZONE="${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:-}"
 : "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,hermes,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,ssh_ca,agent_pipe,ai_legacy,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
+: "${MIOS_FIREWALL_TAILNET_SERVICES:=ssh,cockpit,samba,nfs,rpc-bind,mountd,high-availability,kubelet,libvirt}"
 : "${MIOS_FIREWALL_WINDOWS_DISABLE_RULES:=RemoteDesktop-Shadow-In-TCP,MiOS-WSL-SSH}"
 : "${MIOS_FIREWALL_WINDOWS_EXPOSE:=forge_http,open_webui,hermes,cockpit,llm_light,code_server,guacamole_web,rdp,rdp_gnome,ssh_wsl}"
 : "${MIOS_FIREWALL_WINDOWS_PROFILES:=Private,Domain}"

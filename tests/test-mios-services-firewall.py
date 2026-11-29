@@ -35,6 +35,7 @@ with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as _f:
 OPEN = [k for k in SSOT["firewall"]["open_ports"]]
 PORTS = {k: SSOT["ports"][k] for k in OPEN}
 DNS = SSOT["ports"]["adguard_dns"]
+TAILNET_SERVICES = SSOT["firewall"]["tailnet_services"]
 
 FAKE_TOML = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -46,7 +47,7 @@ else:
 """
 
 
-class TestServicesFirewall(unittest.TestCase):
+class _FwEnv(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="mios-services-fw-test-")
         self.bin = os.path.join(self.tmp, "bin")
@@ -63,15 +64,19 @@ class TestServicesFirewall(unittest.TestCase):
         _GNOME._bin(self.bin, "systemd-detect-virt", f"#!/bin/sh\necho {kind}\n[ {kind} != none ]\n")
         _GNOME._bin(self.bin, "wslinfo", f"#!/bin/sh\necho {mode}\n")
 
-    def run_fw(self, zones, iface=None, rdp=None):
+    def run_fw(self, zones, iface=None, rdp=None, known=None):
+        # firewalld's own service catalogue: every tailnet service unless the test says otherwise
+        known = TAILNET_SERVICES + ["mdns", "dhcpv6-client"] if known is None else known
         state = {"default": "public", "iface": {"tailscale0": "FedoraServer"} if iface is None else iface,
-                 "services": {}, "zones": zones, "log": []}
+                 "services": {k: [] for k in known}, "zones": zones, "log": []}
         sp = os.path.join(self.tmp, "fw.json")
         with open(sp, "w") as f:
             json.dump(state, f)
         keys = {f"ports.{k}": str(v) for k, v in PORTS.items()}
         keys["ports.adguard_dns"] = str(DNS)
-        sections = {"firewall": {"open_ports": OPEN}, "remote.rdp": dict({"enabled": True}, **(rdp or {}))}
+        keys["ports.ssh_wsl"] = str(SSOT["ports"]["ssh_wsl"])
+        sections = {"firewall": {"open_ports": OPEN, "tailnet_services": TAILNET_SERVICES},
+                    "remote.rdp": dict({"enabled": True}, **(rdp or {}))}
         env = {"PATH": self.bin + ":/usr/bin:/bin", "MIOS_TOML_GET": os.path.join(self.bin, "mios-toml-get"),
                "FAKE_KEYS": json.dumps(keys), "FAKE_SECTIONS": json.dumps(sections), "FAKE_FW_STATE": sp,
                "HOME": self.tmp, "LANG": "C"}
@@ -84,6 +89,8 @@ class TestServicesFirewall(unittest.TestCase):
     def _z(ports=(), services=(), rich=()):
         return {"ports": list(ports), "services": list(services), "rich": list(rich)}
 
+
+class TestServicesFirewall(_FwEnv):
     def test_every_open_port_is_tailnet_only_and_plain_openings_are_scrubbed(self):
         plain = ["%d/tcp" % PORTS[k] for k in ("ssh", "cockpit", "open_webui", "guacamole_web")] + ["22/tcp"]
         st, err = self.run_fw({"public": self._z(ports=plain), "FedoraServer": self._z(), "trusted": self._z()})
@@ -114,6 +121,12 @@ class TestServicesFirewall(unittest.TestCase):
         st, err = self.run_fw({"public": self._z()}, iface={})
         self.assertIn('rule family="ipv4" source address="172.25.112.1/32" service name="mios-services" accept',
                       st["zones"]["public"]["rich"])
+        # The sshd port its Windows host forwards joins the service there, and only there.
+        self.assertIn("%d/tcp" % SSOT["ports"]["ssh_wsl"], st["services"]["mios-services"])
+
+    def test_bare_metal_does_not_open_the_wsl_sshd_forward(self):
+        st, _ = self.run_fw({"public": self._z(), "FedoraServer": self._z()})
+        self.assertNotIn("%d/tcp" % SSOT["ports"]["ssh_wsl"], st["services"]["mios-services"])
 
     def test_tailnet_off_opens_nothing(self):
         st, err = self.run_fw({"public": self._z(), "FedoraServer": self._z()}, rdp={"allow_tailscale": False})
@@ -121,6 +134,45 @@ class TestServicesFirewall(unittest.TestCase):
             self.assertNotIn("mios-services", z["services"])
             self.assertFalse([r for r in z["rich"] if "mios-services" in r])
         self.assertIn("closed everywhere", err)
+
+
+class TestTailnetServices(_FwEnv):
+    def test_ssh_shares_and_hci_lanes_move_to_the_tailnet_zone(self):
+        lan = ["ssh", "samba", "nfs", "high-availability", "kubelet", "mdns", "dhcpv6-client"]
+        st, err = self.run_fw({"public": self._z(services=lan), "FedoraServer": self._z(), "libvirt": self._z(services=["cockpit"])})
+        for s in TAILNET_SERVICES:
+            self.assertIn(s, st["zones"]["FedoraServer"]["services"], s)
+            self.assertNotIn(s, st["zones"]["public"]["services"], s)
+        self.assertNotIn("cockpit", st["zones"]["libvirt"]["services"])
+        self.assertEqual(sorted(st["zones"]["public"]["services"]), ["dhcpv6-client", "mdns"])  # LAN-only by design
+        self.assertIn("%d firewalld services" % len(TAILNET_SERVICES), err)
+
+    def test_unzoned_tailnet_gets_rich_rules_per_service(self):
+        st, _ = self.run_fw({"public": self._z(services=["ssh", "samba"])}, iface={})
+        rich = st["zones"]["public"]["rich"]
+        for s in ("ssh", "samba", "high-availability", "kubelet"):
+            self.assertIn('rule family="ipv4" source address="100.64.0.0/10" service name="%s" accept' % s, rich)
+        self.assertNotIn("ssh", st["zones"]["public"]["services"])
+        self.assertNotIn("samba", st["zones"]["public"]["services"])
+
+    def test_stale_service_rules_are_replaced_not_stacked(self):
+        old = 'rule family="ipv4" source address="192.168.0.0/16" service name="samba" accept'
+        st, _ = self.run_fw({"public": self._z(rich=[old])}, iface={})
+        self.assertNotIn(old, st["zones"]["public"]["rich"])
+        self.assertEqual(1, st["zones"]["public"]["rich"].count(
+            'rule family="ipv4" source address="100.64.0.0/10" service name="samba" accept'))
+
+    def test_a_service_firewalld_lacks_is_skipped(self):
+        st, err = self.run_fw({"public": self._z(), "FedoraServer": self._z()}, known=["ssh"])
+        self.assertEqual(st["zones"]["FedoraServer"]["services"].count("ssh"), 1)
+        self.assertNotIn("kubelet", st["zones"]["FedoraServer"]["services"])
+        self.assertIn("firewalld has no service 'kubelet'", err)
+
+    def test_ssot_lists_the_hci_lanes(self):
+        for s in ("ssh", "samba", "nfs", "high-availability", "kubelet"):
+            self.assertIn(s, TAILNET_SERVICES)
+        for lan in ("mdns", "dhcpv6-client", "mios-pxe"):
+            self.assertNotIn(lan, TAILNET_SERVICES)
 
 
 class TestTailnetOnlySurfaces(unittest.TestCase):
