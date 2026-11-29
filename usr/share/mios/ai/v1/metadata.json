@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
+  "total_files_scanned": 4475,
+  "total_metadata_entries": 3585,
+  "total_hints": 3579,
   "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_related_links": 7352,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1566,7 +1566,8 @@
       "related": [
         "usr/share/mios/dropins/",
         "usr/share/mios/mios.toml",
-        "/usr/lib/systemd/system/"
+        "/usr/lib/systemd/system/",
+        "/usr/lib/systemd/user/"
       ],
       "functions": [],
       "doc": null,
@@ -11277,6 +11278,50 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-stream-host-capability.py",
+      "hint": "Asserts game/desktop streaming stays on a Blade that owns a GPU encoder: only the GPU and desktop archetypes grant stream-host, [blade.hardware_caps] gates it on the gpu-encoder proof (so the WSL GPU fallback and every hosted guest lose it), mios-sunshine requires it, its generated drop-in and k3s/Pacemaker projections condition on the marker, and the drop-in fanout puts a user-scope Quadlet's drop-ins where the user manager reads them.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/blade.sh",
+        "usr/libexec/mios/role-apply",
+        "automation/48-mios-dropin-fanout.sh",
+        "usr/share/mios/dropins/blade-stream-host.conf"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-stream-launch-hints.py",
+      "hint": "Asserts the session selector's streaming contract: every [streaming.hosts.*] surface declares a moonlight:// or steam:// launch hint whose only tokens are {host} and {port}, whose {port} is a [ports] key the surface opens over TCP on the tailnet, and whose key names, environment names, verb and JSON object type are documented where the selector reads them (the verb's output itself is tools/native/mios-gen/src/stream_hosts.rs's tests).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/stream_hosts.rs",
+        "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-stream-ports-firewall.py",
+      "hint": "Asserts the streaming port and firewall projections: [ports.categories.stream] is Sunshine's own offset table plus Valve's pinned Steam Remote Play ports, every stream port is either opened by a [streaming.hosts.*] surface or declared local-only (the Sunshine web UI never reaches the tailnet), the committed firewalld services are exactly those ports, the allowance unit runs on every host after role-apply, none of the ports joins the public firewalld or Windows exposure lists, and the Sunshine Quadlet binds the SSOT base port.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/services/mios-sunshine.xml",
+        "usr/lib/firewalld/services/mios-steam-remote-play.xml",
+        "usr/lib/systemd/system/mios-stream-firewall.service",
+        "usr/share/containers/systemd/users/mios-sunshine.container",
+        "tools/native/mios-gen/src/stream_hosts.rs"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-streaming-asr-latency.py",
       "hint": "Tests for task_681 & task_682: streaming ASR latency (<100ms) and WER benchmark.",
       "related": [
@@ -14032,6 +14077,23 @@
       "functions": [
         "stage"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/stream_hosts.rs",
+      "hint": "`mios-gen stream-firewall` and `mios-gen stream-hints` -- a Blade's [streaming] host surfaces. stream-firewall renders one firewalld service per [streaming.hosts.<name>] into usr/lib/firewalld/services/<name>.xml from [ports] (--check fails on a stale, hand-edited or orphaned file). With --apply on a live root it reconciles each service's ports with the layered SSOT and opens it on the tailnet only -- the zone holding [streaming].tailnet_interface, else rich rules for [streaming].tailnet_cidrs -- where the host holds the [streaming].capability marker (and the host's `when` key is true), and removes it from every zone everywhere else. stream-hints fills each surface's launch_uri / launch_cli templates ({host}, {port}) for one host and prints them as an OpenAI-format list for the session selector.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/services/mios-sunshine.xml",
+        "usr/lib/firewalld/services/mios-steam-remote-play.xml",
+        "usr/lib/systemd/system/mios-stream-firewall.service",
+        "usr/lib/mios/blade.sh",
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -24760,6 +24822,20 @@
         "src/mios-rs/mios-probe/src/storage.rs",
         "local-fs.target",
         "swap.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-stream-firewall.service",
+      "hint": "Reconciles the [streaming.hosts.*] firewalld services (Sunshine, Steam Remote Play) at every boot: tailnet-only where this host holds [streaming].capability, removed from every zone elsewhere -- `mios-gen stream-firewall --apply`.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/stream_hosts.rs",
+        "usr/lib/firewalld/services/mios-sunshine.xml",
+        "usr/lib/firewalld/services/mios-steam-remote-play.xml"
       ],
       "functions": [],
       "doc": null,
@@ -41086,6 +41162,15 @@
     },
     {
       "path": "usr/share/mios/dropins/blade-service-plane.conf",
+      "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/dropins/blade-stream-host.conf",
       "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
       "related": [],
       "functions": [],

@@ -80,7 +80,7 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 | Image | identical OCI image and tag | identical |
 | Bake | every payload baked, including model weights | identical |
 | Units started | **7** | **75** |
-| Capabilities granted | *(none)* | `controller`, `gpu-serving`, `service-plane` |
+| Capabilities granted | *(none)* | `controller`, `gpu-serving`, `service-plane`, `stream-host` |
 | Capability-gated units it starts | 0 | 68 |
 | Always-on units (`[blade].seat_side`) | 7 | 7 |
 | Local inference lanes | **0** | up to 4 |
@@ -110,7 +110,8 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 | `agent-browser, service-plane` | 1 |
 | `controller, service-plane` | 3 |
 | `gpu-serving, service-plane` | 2 |
-| `service-plane` | 63 |
+| `service-plane` | 62 |
+| `service-plane, stream-host` | 1 |
 
 ## Health: what greenboot asks on each
 

@@ -72,6 +72,16 @@ is the obvious case, since it cannot float.
 | sidecar | pxe_hub_api | 8585 |
 | sidecar | chrome_cdp (pinned) | 9222 |
 | sidecar | chrome_cdp_worker (pinned) | 9223 |
+| stream | sunshine_https | 47984 |
+| stream | sunshine | 47989 |
+| stream | sunshine_web | 47990 |
+| stream | sunshine_video | 47998 |
+| stream | sunshine_control | 47999 |
+| stream | sunshine_audio | 48000 |
+| stream | sunshine_rtsp | 48010 |
+| stream | steam_stream_udp (pinned) | 27031 |
+| stream | steam_remote_play (pinned) | 27036 |
+| stream | steam_stream_tcp (pinned) | 27037 |
 | webtools | searxng | 8800 |
 | webtools | crawl4ai | 8810 |
 | webtools | firecrawl | 8820 |
