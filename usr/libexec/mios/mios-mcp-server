@@ -45,6 +45,7 @@ if len(_sys.argv) == 3 and _sys.argv[1] in ("--workspace-focus", "--workspace-vi
     _os.execv(_relay, [_relay, _sys.argv[1], _sys.argv[2]])
 
 import asyncio
+import errno
 import json
 import os
 import re
@@ -681,6 +682,25 @@ def _workspace_call(action, ui=None, **arguments):
     return receipt["result"]
 
 
+
+async def _remove_private_directory(temporary, budget_seconds=5.0):
+    """Remove a bridge's private TemporaryDirectory once its shells are gone.
+
+    kill-server only signals the panes. A pane shell's own exit (its history
+    file, a receipt) can still land in its HOME while rmtree walks it, and the
+    walk then fails with ENOTEMPTY. Retry that one error for a bounded time;
+    a tree still refilling after the budget, or any other error, is raised.
+    """
+    deadline = time.monotonic() + budget_seconds
+    while True:
+        try:
+            temporary.cleanup()
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                raise
+        await asyncio.sleep(0.05)
+
 class _TmuxBridge:
     """Per MCP session upstream client, private socket and bounded slot policy.
 
@@ -882,8 +902,8 @@ class _TmuxBridge:
                     await self._tmux("kill-server")
                 finally:
                     if self.socket_dir:
-                        self.socket_dir.cleanup()
-                    self.directory.cleanup()
+                        await _remove_private_directory(self.socket_dir)
+                    await _remove_private_directory(self.directory)
 
     async def _tmux(self, *args, check=False):
         command = ["tmux", "-u", "-L", "mcp-headless", "-f", os.devnull, *args]

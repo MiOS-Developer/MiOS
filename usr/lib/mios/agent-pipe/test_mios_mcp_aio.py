@@ -2,6 +2,7 @@
 # AI-related: /usr/libexec/mios/mios-mcp-server, /usr/share/mios/mios.toml [mcp.tmux], /usr/share/doc/mios/mcp-tmux.md
 # AI-functions: TestMcpAio, load_relay, payload
 import asyncio
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -740,6 +741,43 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire_ss["structuredContent"].get("slot"), 4)
 
         await self.bridge.call("mios_tmux_close_pane", {"slot": 4})
+
+class TestPrivateDirectoryRemoval(unittest.IsolatedAsyncioTestCase):
+    """The bridge's teardown waits out a pane shell that still writes into its HOME."""
+
+    async def test_late_write_during_teardown_is_waited_out(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        home = tempfile.TemporaryDirectory(prefix="mios-tmux-", dir=base.name)
+        real_cleanup, calls = home.cleanup, []
+        def racing_cleanup():
+            calls.append(1)
+            if len(calls) < 3:
+                Path(home.name, f"late-{len(calls)}").write_text("history")
+                raise OSError(errno.ENOTEMPTY, "Directory not empty", home.name)
+            real_cleanup()
+        home.cleanup = racing_cleanup
+        await relay._remove_private_directory(home)
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(os.path.exists(home.name))
+
+    async def test_other_errors_and_an_exhausted_budget_are_raised(self):
+        class Refusing:
+            def __init__(self, code):
+                self.code, self.calls = code, 0
+            def cleanup(self):
+                self.calls += 1
+                raise OSError(self.code, os.strerror(self.code))
+        denied = Refusing(errno.EACCES)
+        with self.assertRaises(PermissionError):
+            await relay._remove_private_directory(denied)
+        self.assertEqual(denied.calls, 1)
+        refilling = Refusing(errno.ENOTEMPTY)
+        with self.assertRaises(OSError) as raised:
+            await relay._remove_private_directory(refilling, budget_seconds=0.2)
+        self.assertEqual(raised.exception.errno, errno.ENOTEMPTY)
+        self.assertGreater(refilling.calls, 1)
+
 
 class TestAgentProjection(unittest.TestCase):
     def test_client_projection_migrates_invalid_entries_and_preserves_user_config(self):
