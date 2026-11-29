@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4508,
-  "total_metadata_entries": 3618,
-  "total_hints": 3612,
-  "total_functions_indexed": 2523,
-  "total_related_links": 7515,
+  "total_files_scanned": 4529,
+  "total_metadata_entries": 3634,
+  "total_hints": 3628,
+  "total_functions_indexed": 2600,
+  "total_related_links": 7592,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1566,7 +1566,8 @@
       "related": [
         "usr/share/mios/dropins/",
         "usr/share/mios/mios.toml",
-        "/usr/lib/systemd/system/"
+        "/usr/lib/systemd/system/",
+        "/usr/lib/systemd/user/"
       ],
       "functions": [],
       "doc": null,
@@ -6122,12 +6123,34 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/remote_sessions.rs",
+      "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions]",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "src/mios-rs/miosd/src/remote_login.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs"
+      ],
+      "functions": [
+        "Catalogue::from_doc",
+        "Catalogue::roles_for",
+        "Catalogue::offers",
+        "Catalogue::resolve",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/sessions.rs",
-      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section; keyboard, controller vocabulary and mouse driven, Linux-console safe.",
+      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-terminal",
-        "tools/native/mios-resolver/src/terminal_tuis.rs"
+        "usr/libexec/mios/mios-ttyd-launch",
+        "tools/native/mios-resolver/src/terminal_tuis.rs",
+        "src/mios-rs/miosd/src/remote_sessions.rs"
       ],
       "functions": [],
       "doc": null,
@@ -7528,7 +7551,7 @@
     },
     {
       "path": "tests/test-blade-port-wiring.py",
-      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web; image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.",
+      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-k3s.container",
@@ -8605,7 +8628,7 @@
       "path": "tests/test-heavy-resource-guard.py",
       "hint": "Offline admission and runtime guard tests using the installed native resolver; all probes, sleeps and service actions are mocked.",
       "related": [
-        "usr/libexec/mios/ai/heavy-resource-guard.sh",
+        "usr/libexec/mios/ai/heavy-resource-guard",
         "usr/libexec/mios/mios-gpu-passthrough",
         "usr/share/mios/mios.toml"
       ],
@@ -11041,6 +11064,48 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-remote-desktop.py",
+      "hint": "Contract test for the remote desktop transports: the SSOT ([ports].vnc in the desktop band, [remote.vnc] never unauthenticated, [remote.sessions] -> [remote.transports] closure with GNOME on the GRD remote login at [ports].rdp), the mios-vnc.service / mios-vnc-firewall.service projections, the port projection into the globals twins, the configurator, and the `mios-gen remote-desktop` verbs: transports (session type -> transport map on a fake Blade and a fake WSL guest), vnc-config / vnc-enabled (auth, TLS paths, refusal without wayvnc or PAM) and firewall (tailnet-only opening, WSL host gateway, disabled scrub) against a recording fake firewall-cmd. Negative control: the pre-change tree fails the same contract.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/mios-vnc-firewall.service",
+        "usr/lib/pam.d/wayvnc",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "ssot_checks",
+        "unit_ini",
+        "FakeRoot",
+        "listen_table",
+        "Ssot",
+        "Projections",
+        "Transports",
+        "VncVerbs",
+        "RenderedConfigOnRealWayvnc",
+        "FirewallVerb",
+        "PreChangeNegative"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-remote-session-catalogue.py",
+      "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions]",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "usr/libexec/mios/mios-ttyd-launch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-reputation.py",
       "hint": "Tests for task_288: mios_reputation \u2014 IntrospecLOO marginal contribution.",
       "related": [
@@ -11488,6 +11553,50 @@
       "related": [],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-stream-host-capability.py",
+      "hint": "Asserts game/desktop streaming stays on a Blade that owns a GPU encoder: only the GPU and desktop archetypes grant stream-host, [blade.hardware_caps] gates it on the gpu-encoder proof (so the WSL GPU fallback and every hosted guest lose it), mios-sunshine requires it, its generated drop-in and k3s/Pacemaker projections condition on the marker, and the drop-in fanout puts a user-scope Quadlet's drop-ins where the user manager reads them.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/blade.sh",
+        "usr/libexec/mios/role-apply",
+        "automation/48-mios-dropin-fanout.sh",
+        "usr/share/mios/dropins/blade-stream-host.conf"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-stream-launch-hints.py",
+      "hint": "Asserts the session selector's streaming contract: every [streaming.hosts.*] surface declares a moonlight:// or steam:// launch hint whose only tokens are {host} and {port}, whose {port} is a [ports] key the surface opens over TCP on the tailnet, and whose key names, environment names, verb and JSON object type are documented where the selector reads them (the verb's output itself is tools/native/mios-gen/src/stream_hosts.rs's tests).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/stream_hosts.rs",
+        "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-stream-ports-firewall.py",
+      "hint": "Asserts the streaming port and firewall projections: [ports.categories.stream] is Sunshine's own offset table plus Valve's pinned Steam Remote Play ports, every stream port is either opened by a [streaming.hosts.*] surface or declared local-only (the Sunshine web UI never reaches the tailnet), the committed firewalld services are exactly those ports, the allowance unit runs on every host after role-apply, none of the ports joins the public firewalld or Windows exposure lists, and the Sunshine Quadlet binds the SSOT base port.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/services/mios-sunshine.xml",
+        "usr/lib/firewalld/services/mios-steam-remote-play.xml",
+        "usr/lib/systemd/system/mios-stream-firewall.service",
+        "usr/share/containers/systemd/users/mios-sunshine.container",
+        "tools/native/mios-gen/src/stream_hosts.rs"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -14072,6 +14181,32 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/guacamole.rs",
+      "hint": "`mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/containers/systemd/mios-guacamole.container",
+        "usr/share/doc/mios/guides/guacamole-connections.md",
+        "tools/native/mios-service-core/src/remote_avail.rs"
+      ],
+      "functions": [
+        "label",
+        "connection_id",
+        "client_identifier",
+        "client_path",
+        "settings",
+        "hosts",
+        "plan",
+        "gate",
+        "render",
+        "run_render",
+        "run_url"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/hypr3d_spawn.rs",
       "hint": "Hypr3D \"Retina\" window opening ([desktop.hyprland.hypr3d.spawn]): per output, the window_scale /",
       "related": [
@@ -14260,6 +14395,33 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/remote_desktop.rs",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "related": [
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/share/mios/mios.toml [remote.vnc]",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/mios-vnc-firewall.service",
+        "usr/lib/pam.d/wayvnc",
+        "usr/libexec/mios/mios-rdp",
+        "tests/test-remote-desktop.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "Vnc",
+        "wayvnc_config",
+        "wayvnc_argv",
+        "HostFacts",
+        "sessions_report",
+        "Firewall",
+        "firewall_apply",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/render.rs",
       "hint": "The render-* projectors of mios-gen: .desktop launchers, automation/lib/globals.{sh,ps1} in full, man pages, and the [ports] table with its fallbacks, all from mios.toml (ADR-0021, Law 14).",
       "related": [
@@ -14322,6 +14484,23 @@
       "functions": [
         "stage"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/stream_hosts.rs",
+      "hint": "`mios-gen stream-firewall` and `mios-gen stream-hints` -- a Blade's [streaming] host surfaces. stream-firewall renders one firewalld service per [streaming.hosts.<name>] into usr/lib/firewalld/services/<name>.xml from [ports] (--check fails on a stale, hand-edited or orphaned file). With --apply on a live root it reconciles each service's ports with the layered SSOT and opens it on the tailnet only -- the zone holding [streaming].tailnet_interface, else rich rules for [streaming].tailnet_cidrs -- where the host holds the [streaming].capability marker (and the host's `when` key is true), and removes it from every zone everywhere else. stream-hints fills each surface's launch_uri / launch_cli / launch_help templates ({host}, {port}) for one host and prints them as an OpenAI-format list for the session selector.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/services/mios-sunshine.xml",
+        "usr/lib/firewalld/services/mios-steam-remote-play.xml",
+        "usr/lib/systemd/system/mios-stream-firewall.service",
+        "usr/lib/mios/blade.sh",
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -15930,6 +16109,42 @@
         "tools/native/mios-resolver"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/remote_avail.rs",
+      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "tools/native/mios-gen/src/stream_hosts.rs",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs"
+      ],
+      "functions": [
+        "port_of",
+        "plain_name",
+        "HostFacts::probe",
+        "HostFacts::assumed",
+        "compositor_blocker",
+        "live_instance",
+        "listening_ports",
+        "Live::probe",
+        "Live::durable",
+        "report",
+        "Report::transport",
+        "stream_launch",
+        "stream_blocker",
+        "streams",
+        "fill",
+        "host_label",
+        "connection_id",
+        "client_identifier",
+        "client_path"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -19150,6 +19365,24 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/context/time_window.py",
+      "hint": "Requested publication window (news freshness intent) for the refiner: the prompt and JSON schema the classifier fills, validation of the model's bounds, and the narrow today/yesterday/tomorrow resolution. Moved verbatim out of context/grounding.py, which re-exports every name.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/context/grounding.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/verity.py",
+        "usr/lib/mios/agent-pipe/test_mios_refine.py"
+      ],
+      "functions": [
+        "_validate_requested_time_window",
+        "_temporal_reference_prompt",
+        "_refine_requested_time_window"
+      ],
+      "doc": "usr/share/doc/mios/manual/context.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/context/tokenize.py",
       "hint": "WS-A5 tokenizer seam for the agent-pipe. Centralizes the scattered \"len // 4\" token estimate behind ONE pluggable interface -- count_text...",
       "related": [],
@@ -19837,6 +20070,40 @@
       "hint": "OS-CONTROL fast-path responder + window enum/verify helpers extracted VERBATIM from server.py (refactor R9 wave).",
       "related": [],
       "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/oscontrol_evidence.py",
+      "hint": "OS-control evidence helpers: launch-receipt and execution-target reading, the window snapshot/diff and target matching, process-presence probes, and the registered desktop executor endpoints. Pure functions of their inputs; moved verbatim out of routing/oscontrol.py, which re-exports every name.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/oscontrol.py",
+        "usr/lib/mios/agent-pipe/test_mios_oscontrol.py",
+        "usr/lib/mios/agent-pipe/server.py"
+      ],
+      "functions": [
+        "_normalize_target_text",
+        "_execution_target",
+        "_launch_receipt",
+        "_receipt_target",
+        "_receipt_has_contradiction",
+        "_is_dispatched_unconfirmed",
+        "_target_snapshot",
+        "_probe_windows",
+        "_is_loopback_url",
+        "_should_use_windows_interop",
+        "_load_oscontrol_endpoints",
+        "_window_key",
+        "_window_diff",
+        "_win_titles",
+        "_window_delta_text",
+        "_os_target",
+        "_win_hay",
+        "_launch_proc_patterns",
+        "_proc_present",
+        "_command_succeeded"
+      ],
       "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": false
@@ -21892,7 +22159,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_edge.py",
-      "hint": "Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring and the patched ttyd page and its golden.",
+      "hint": "Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_edge.py"
@@ -25467,6 +25734,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-stream-firewall.service",
+      "hint": "Reconciles the [streaming.hosts.*] firewalld services (Sunshine, Steam Remote Play) at every boot: tailnet-only where this host holds [streaming].capability, removed from every zone elsewhere -- `mios-gen stream-firewall --apply`.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/stream_hosts.rs",
+        "usr/lib/firewalld/services/mios-sunshine.xml",
+        "usr/lib/firewalld/services/mios-steam-remote-play.xml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-suggestion-refresh.service",
       "hint": "Systemd unit that triggers a one-shot script to refresh MiOS-aware starter chips in webui.db by querying pgvector and the refine endpoint, ensuring the UI prompt suggestions stay current.",
       "related": [],
@@ -26924,7 +27205,7 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/ai/heavy-resource-guard.sh",
+      "path": "usr/libexec/mios/ai/heavy-resource-guard",
       "hint": "Existing WSL heavy guard, reading admission and running limits through the native layered SSOT resolver. Sourced, not run: `mios-gpu-passthrough --heavy-guard check|watch` is its entry point.",
       "related": [
         "usr/libexec/mios/mios-gpu-passthrough",
@@ -30030,7 +30311,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-gpu-passthrough",
-      "hint": "Syncs Quadlet configs with live CDI specs in /run/cdi/, mapping the GPU vendors declared in mios.toml [gpu.cdi] onto the background AI service Quadlets (mios-llm-light, the vLLM/SGLang heavy lane) per detected hardware; no vendor literal. --heavy-guard check|watch is the WSL dev VM's heavy-lane resource guard (ai/heavy-resource-guard.sh).",
+      "hint": "Syncs Quadlet configs with live CDI specs in /run/cdi/, mapping the GPU vendors declared in mios.toml [gpu.cdi] onto the background AI service Quadlets (mios-llm-light, the vLLM/SGLang heavy lane) per detected hardware; no vendor literal. --heavy-guard check|watch is the WSL dev VM's heavy-lane resource guard (ai/heavy-resource-guard).",
       "related": [
         "/usr/libexec/mios/mios-gpu-passthrough",
         "/usr/libexec/mios/mios-toml-get",
@@ -32194,7 +32475,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-ttyd-launch",
-      "hint": "Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml, then execs it through mios-credential exec ttyd, which adds ttyd's own login from the credstore root writes.",
+      "hint": "Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml (the bash terminal opens the remote logon, `miosd remote-login web`, unless [ttyd].bash_shell is set or [terminal.remote_login].web_entry is off), then execs it through mios-credential exec ttyd, which adds ttyd's own login from the credstore root writes.",
       "related": [
         "/usr/libexec/mios/mios-ttyd-launch",
         "/etc/mios/userenv.sh",
@@ -37234,6 +37515,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/guides/guacamole-connections.md",
+      "hint": "Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the stable connection id and client URL form the session selector links to, and how to check a render.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/containers/systemd/mios-guacamole.container",
+        "tools/native/mios-gen/src/guacamole.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/guides/hud.md",
       "hint": "The MiOS HUD's information architecture: the dock (localhost and sessions: apps, windows, sessions, VMs, moving windows between them) and the topbar (inbound, external, notifications, systems). What each owns, what moved between them, how window portability really works per target and per app, the nested on-screen keyboard, and controller/keyboard navigation.",
       "related": [
@@ -40555,6 +40849,23 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/remote-desktop.md",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/lib/systemd/system/mios-vnc-firewall.service",
+        "usr/lib/pam.d/wayvnc",
+        "usr/libexec/mios/mios-rdp",
+        "tests/test-remote-desktop.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/remote-usb.md",
       "hint": "Operator guide for generic USB forwarding: RDP MS-RDPEUSB (URBDRC) bridged to an already-loaded USB/IP vhci_hcd port, the shared [remote.device_forwarding] allow/deny policy, per-session target selection, the SPICE usbredir filter and the capability report across RDP, USB/IP, SPICE and nested sessions.",
       "related": [
@@ -41829,6 +42140,15 @@
     },
     {
       "path": "usr/share/mios/dropins/blade-service-plane.conf",
+      "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/dropins/blade-stream-host.conf",
       "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
       "related": [],
       "functions": [],
