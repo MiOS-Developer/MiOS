@@ -29,6 +29,7 @@ hypr3d_is_active() {
         local probe="$rdir/mios-shaderglass-room.$$" v=""
         [[ "$probe" != *"'"* && "$probe" != *"\\"* ]] || return 1
         rm -f "$probe"
+        # TD-1: eval-safe, input=compositor Lua with only the session runtime dir and PID interpolated (quote and backslash rejected above), not agent-controlled
         hyprctl eval "local p = hl.plugin and hl.plugin.hypr3d; local a = false; if p and p.active then local ok, v = pcall(p.active); a = ok and v and true or false end; local f = io.open('$probe', 'w'); if f then f:write(a and '1' or '0'); f:close() end" >/dev/null 2>&1 || true
         v=$(cat "$probe" 2>/dev/null || true)
         rm -f "$probe"
@@ -66,24 +67,29 @@ main() {
         local subcmd="${1:-toggle}"
         case "$subcmd" in
             toggle)
+                # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled
                 hyprctl eval 'hl.plugin.hypr3d.crt("toggle")' >/dev/null 2>&1 || hyprctl dispatch hypr3d:crt toggle
                 "$MIOSD" shaderglass toggle >/dev/null 2>&1 &
                 exit 0
                 ;;
             setup)
+                # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled
                 hyprctl eval 'hl.plugin.hypr3d.crt("select")' >/dev/null 2>&1 || hyprctl dispatch hypr3d:crt select
                 exit 0
                 ;;
             cycle|preset)
+                # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled
                 hyprctl eval 'hl.plugin.hypr3d.crt("cycle")' >/dev/null 2>&1 || hyprctl dispatch hypr3d:crt cycle
                 exit 0
                 ;;
             stop|off|clear)
+                # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled
                 hyprctl eval 'hl.plugin.hypr3d.crt("off")' >/dev/null 2>&1 || hyprctl dispatch hypr3d:crt off
                 "$MIOSD" shaderglass stop >/dev/null 2>&1 &
                 exit 0
                 ;;
             on|all)
+                # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled
                 hyprctl eval 'hl.plugin.hypr3d.crt("on")' >/dev/null 2>&1 || hyprctl dispatch hypr3d:crt on
                 exit 0
                 ;;
