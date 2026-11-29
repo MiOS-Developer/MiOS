@@ -373,7 +373,9 @@ elif kind == "tmux" and "has-session" in args:
                     self.assertEqual(created[2]["MIOS_THEME_PROJECTED"], "1")
                     self.assertTrue(Path(created[2]["MIOS_OMP_THEME"]).is_file())
                     if args[0] == "--bare":
-                        self.assertIn("MIOS_SESSION_BARE=1", created[1])
+                        # The bare marker is TMUXOS_SESSION_BARE since main's var-closure
+                        # rename (471c7ef35): it is no SSOT export, so it carries no MIOS_ name.
+                        self.assertIn("TMUXOS_SESSION_BARE=1", created[1])
 
     def test_explicit_desktop_and_disabled_selector_remain_supported(self):
         for args, env in [(("--desktop",), {}), ((), {"ROUTE_SELECTOR": "false"})]:
