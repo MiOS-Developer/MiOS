@@ -5592,6 +5592,129 @@ function Invoke-MiosLanExposure {
     $null = Invoke-MiosElevatedLanExposure -WslAddress $address
 }
 
+function Get-MiosWslKernelConfigValues {
+    # The [wsl2] kernel= and kernelModules= of .wslconfig lines, unescaped ('' when absent).
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
+    $values = [ordered]@{ kernel = ''; kernelModules = '' }
+    $inWsl2 = $false
+    foreach ($line in @($Lines)) {
+        if ($line -match '^\s*\[\s*wsl2\s*\]\s*(?:[#;].*)?$') { $inWsl2 = $true; continue }
+        if ($line -match '^\s*\[') { $inWsl2 = $false; continue }
+        if ($inWsl2 -and $line -match '^\s*(kernel|kernelModules)\s*=\s*(.*?)\s*$') { $values[$Matches[1]] = ($Matches[2] -replace '\\\\', '\') }
+    }
+    return $values
+}
+
+function Get-MiosWslKernelConfigLines {
+    # The .wslconfig lines with [wsl2] kernel= and kernelModules= set to Kernel / Modules ('' removes the key), written
+    # with escaped backslashes as .wslconfig requires. Every other line and section is kept; a missing [wsl2] is added.
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines, [AllowEmptyString()][string]$Kernel = '',
+        [AllowEmptyString()][string]$Modules = '')
+    $want = New-Object System.Collections.Generic.List[string]
+    if ($Kernel) { $want.Add('kernel=' + ($Kernel -replace '\\', '\\')) }
+    if ($Modules) { $want.Add('kernelModules=' + ($Modules -replace '\\', '\\')) }
+    $out = New-Object System.Collections.Generic.List[string]
+    $inWsl2 = $false; $seen = $false
+    foreach ($line in @($Lines)) {
+        if ($line -match '^\s*\[\s*wsl2\s*\]\s*(?:[#;].*)?$') {
+            $inWsl2 = $true; $seen = $true; $out.Add($line)
+            foreach ($w in $want) { $out.Add($w) }
+            continue
+        }
+        if ($line -match '^\s*\[') { $inWsl2 = $false }
+        if ($inWsl2 -and $line -match '^\s*(kernel|kernelModules)\s*=') { continue }
+        $out.Add($line)
+    }
+    if (-not $seen -and $want.Count) { $out.Add('[wsl2]'); foreach ($w in $want) { $out.Add($w) } }
+    return , $out.ToArray()
+}
+
+function Set-MiosWslKernel {
+    # mios.toml [wsl2.kernel].mode = "kernel" on the Windows host: the MiOS-built WSL kernel MiOS-DEV installed
+    # (`sudo mios-gen wsl-kernel install --mode kernel` -> <store_dir>/kernel/<release>/) is copied to
+    # %LOCALAPPDATA%\<windows_dir>\<release>\ and checked against its manifest's sha256; the .wslconfig kernel= and
+    # kernelModules= it replaces are recorded once (<windows_dir>\wslconfig-kernel.json) and both point at the copy.
+    # -Revert -- and any other mode while a record exists -- puts the recorded values back. It never runs
+    # wsl --shutdown: the kernel changes at the next WSL start, which restarts every distro, so that is the
+    # operator's step (setting mode = "kernel" is the operator's opt-in). Mode "modules" needs nothing here: MiOS-DEV
+    # loads vkms into Microsoft's own kernel (mios-wsl-kms.service).
+    param([string]$Distribution = '', [string]$Release = '', [switch]$Revert,
+        [string]$WslConfig = (Join-Path $env:USERPROFILE '.wslconfig'), [string]$Base = $env:LOCALAPPDATA, [string]$StoreRoot = '')
+    $rel = ([string](Get-MiosTomlValue -Section 'wsl2.kernel' -Key 'windows_dir' -Default '')).Trim()
+    if (-not $rel -or @($rel -split '/' | Where-Object { $_ -cnotmatch '^[A-Za-z0-9._-]+$' -or $_ -in @('.', '..') }).Count) {
+        throw "mios.toml [wsl2.kernel].windows_dir '$rel' is not a relative path of plain names"
+    }
+    if (-not $Base) { throw 'LOCALAPPDATA is unset: there is no place for the MiOS WSL kernel' }
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $root = Join-Path $Base ($rel -replace '/', $sep)
+    $record = Join-Path $root 'wslconfig-kernel.json'
+    $lines = @(if (Test-Path -LiteralPath $WslConfig) { [IO.File]::ReadAllLines($WslConfig) })
+    $current = Get-MiosWslKernelConfigValues -Lines $lines
+    $ours = { param([string]$Path) $Path -and $Path.StartsWith($root + $sep, [StringComparison]::OrdinalIgnoreCase) }
+    $write = {
+        param([string]$Kernel, [string]$Modules)
+        $new = Get-MiosWslKernelConfigLines -Lines $lines -Kernel $Kernel -Modules $Modules
+        [IO.File]::WriteAllLines($WslConfig, $new, (New-Object Text.UTF8Encoding($false)))
+    }
+    $mode = ([string](Get-MiosTomlValue -Section 'wsl2.kernel' -Key 'mode' -Default 'modules')).Trim()
+    if ($Revert -or $mode -ne 'kernel') {
+        if (-not (Test-Path -LiteralPath $record)) {
+            if ($Revert) { Log-Info "WSL kernel: nothing recorded in $record; .wslconfig unchanged" }
+            return [pscustomobject]@{ Changed = $false; Kernel = $current.kernel; Modules = $current.kernelModules }
+        }
+        $prior = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+        if ((& $ours $current.kernel) -or (& $ours $current.kernelModules)) { & $write ([string]$prior.kernel) ([string]$prior.kernelModules) }
+        Remove-Item -LiteralPath $record -Force
+        Log-Ok "WSL kernel: .wslconfig kernel= / kernelModules= restored to the recorded values; this takes effect at the next WSL start (wsl --shutdown restarts every distro: the operator's step)"
+        return [pscustomobject]@{ Changed = $true; Kernel = [string]$prior.kernel; Modules = [string]$prior.kernelModules }
+    }
+    if (-not $StoreRoot) {
+        if (-not $Distribution) { throw 'Set-MiosWslKernel needs -Distribution (the MiOS-DEV WSL distribution) or -StoreRoot' }
+        $store = ([string](Get-MiosTomlValue -Section 'wsl2.kernel' -Key 'store_dir' -Default '')).Trim()
+        if ($store -cnotmatch '^(/[A-Za-z0-9._-]+)+$' -or $store -match '/\.\.?(/|$)') { throw "mios.toml [wsl2.kernel].store_dir '$store' is not a plain absolute path" }
+        # The builder is registered as the SSOT name or as its podman machine (podman-<name>).
+        $StoreRoot = [string](@(@($Distribution, "podman-$Distribution") | ForEach-Object { "\\wsl.localhost\$_" + ($store -replace '/', '\') + '\kernel' } |
+            Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -First 1)
+        if (-not $StoreRoot) { throw "MiOS-DEV ($Distribution) holds no installed MiOS WSL kernel under $store/kernel" }
+    }
+    if (-not $Release) {
+        $Release = [string](@(Get-ChildItem -LiteralPath $StoreRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^[0-9]+(\.[0-9]+)+-' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'manifest.json')) } |
+            Sort-Object { [version](($_.Name -split '-')[0]) }) | Select-Object -Last 1 | ForEach-Object { $_.Name })
+    }
+    if ($Release -cnotmatch '^[0-9]+(\.[0-9]+){2,}-[A-Za-z0-9._-]+$') {
+        throw "no installed MiOS WSL kernel under ${StoreRoot}; run 'mios-gen wsl-kernel build --mode kernel' and 'sudo mios-gen wsl-kernel install --mode kernel' in MiOS-DEV"
+    }
+    $src = Join-Path $StoreRoot $Release
+    $manifest = Get-Content -LiteralPath (Join-Path $src 'manifest.json') -Raw | ConvertFrom-Json
+    if ([string]$manifest.object -ne 'mios.wsl_kernel.build' -or [string]$manifest.mode -ne 'kernel' -or [string]$manifest.release -ne $Release) {
+        throw "$src\manifest.json is not the MiOS WSL kernel build of $Release"
+    }
+    $dst = Join-Path $root $Release
+    $null = New-Item -ItemType Directory -Force -Path $dst
+    foreach ($name in @('bzImage', 'modules.vhdx')) {
+        $want = [string]$manifest.artifacts.$name
+        if ($want -cnotmatch '^[0-9a-f]{64}$') { throw "$src\manifest.json names no sha256 for $name" }
+        $to = Join-Path $dst $name
+        Copy-Item -LiteralPath (Join-Path $src $name) -Destination $to -Force
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $to).Hash.ToLowerInvariant() -ne $want) {
+            Remove-Item -LiteralPath $to -Force
+            throw "$name copied from $src does not match its manifest sha256"
+        }
+    }
+    $kernel = Join-Path $dst 'bzImage'; $modules = Join-Path $dst 'modules.vhdx'
+    if (-not (Test-Path -LiteralPath $record) -and -not (& $ours $current.kernel)) {
+        [IO.File]::WriteAllText($record, (([ordered]@{ kernel = $current.kernel; kernelModules = $current.kernelModules }) | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+    }
+    if ($current.kernel -ieq $kernel -and $current.kernelModules -ieq $modules) {
+        Log-Ok "WSL kernel: .wslconfig already boots the MiOS WSL kernel $Release"
+        return [pscustomobject]@{ Changed = $false; Kernel = $kernel; Modules = $modules }
+    }
+    & $write $kernel $modules
+    Log-Ok "WSL kernel: .wslconfig kernel= / kernelModules= point at the MiOS WSL kernel $Release (prior values recorded in $record); it loads at the next WSL start -- wsl --shutdown restarts every distro: the operator's step"
+    return [pscustomobject]@{ Changed = $true; Kernel = $kernel; Modules = $modules }
+}
+
 function ConvertTo-MiosCanonicalPrefix {
     # One rule address in the form this script writes (network/length), whatever form Windows reads it back in:
     # a bare address (a host prefix), address/length, or IPv4 address/dotted-mask. Anything else is returned as written.
@@ -8727,6 +8850,9 @@ exit 0
 
     Set-Step "Applying the Windows host exposure of MiOS-DEV (firewall rules, port forwards)..."
     try { Invoke-MiosLanExposure } catch { Log-Warn "Windows host exposure: $($_.Exception.Message)" }
+    # mios.toml [wsl2.kernel].mode = "kernel" only (the operator's opt-in): .wslconfig boots MiOS-DEV's installed MiOS
+    # WSL kernel from the next WSL start, which restarts every distro. Any other mode restores a recorded kernel.
+    try { $null = Set-MiosWslKernel -Distribution $DevDistro } catch { Log-Warn "WSL kernel: $($_.Exception.Message)" }
 
     End-Phase 4
 
