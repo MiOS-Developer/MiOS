@@ -2,6 +2,7 @@
 // AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml, tools/native/mios-launch, tools/native/mios-agent-relay, usr/libexec/mios/mios-mcp-server, tools/native/mios-resolver
 
 pub mod dashboard;
+pub mod headless;
 #[cfg(unix)]
 pub mod wayland_fd;
 pub mod host_tmux {
