@@ -1259,7 +1259,7 @@ pub mod roadmap_index {
                 .map(|d| d.len())
                 .unwrap_or(0);
         }
-        let (mut faithful_cnt, mut shipped_cnt) = (0, 0);
+        let (mut faithful_cnt, mut shipped_cnt, mut undeclared_cnt) = (0, 0, 0);
         for p in [
             mios_unit_gen::project(root),
             mios_unit_gen::project_user(root),
@@ -1268,8 +1268,16 @@ pub mod roadmap_index {
         .flatten()
         {
             faithful_cnt += p.faithful.len();
+            undeclared_cnt += p.undeclared.len();
             shipped_cnt += p.faithful.len() + p.drifted.len() + p.undeclared.len();
         }
+        // A drained register over a fully faithful tree is not "the largest
+        // hole": the note states what the measurement found.
+        let units_note = if drift_units_cnt == 0 && faithful_cnt == shipped_cnt {
+            "Every shipped unit and drop-in, system and session, renders from [units.*] / [user_units.*]; `mios-unit-gen --check` fails a hand edit.".to_owned()
+        } else {
+            format!("{drift_units_cnt} registered as drifting, {undeclared_cnt} not projected at all: the largest hole in part 1 of the thesis.")
+        };
 
         let table_lines = [
         "| | Measured | Note |",
@@ -1283,8 +1291,8 @@ pub mod roadmap_index {
         ),
         &format!("| Drift checks | {} | Falsifiability audited per check, not assumed. |", drift_count),
         &format!(
-            "| Units reproducing from SSOT | {} faithful of {} | {} registered as drifting: the largest hole in part 1 of the thesis. |",
-            faithful_cnt, shipped_cnt, drift_units_cnt
+            "| Units reproducing from SSOT | {} faithful of {} | {} |",
+            faithful_cnt, shipped_cnt, units_note
         ),
     ];
         Ok(format!("{}\n", table_lines.join("\n")))
