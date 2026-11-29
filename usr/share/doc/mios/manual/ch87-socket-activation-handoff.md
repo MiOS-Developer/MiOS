@@ -9,7 +9,7 @@ This chapter documents the architecture, file descriptor passing protocols, conn
 ```mermaid
 flowchart TD
     subgraph SystemdPlane ["Systemd & Socket Activation"]
-        SystemdSocket["mios-agent-pipe.socket\n- TCP 127.0.0.1:[ports].agent_pipe\n- Unix /run/mios/agent-pipe.sock"]
+        SystemdSocket["mios-agent-pipe.socket\n- TCP 127.0.0.1:[ports].agent_pipe\n- Unix /run/mios-agent-pipe/agent-pipe.sock"]
         KernelFds["Kernel Listen FDs\n(FD 3: TCP, FD 4: Unix)"]
     end
 
@@ -51,7 +51,7 @@ Standard service restart paradigms (`systemctl restart`) close the listening soc
 
 Under systemd socket activation, systemd binds and listens on specified endpoints before any service starts. When activated, file descriptors are passed starting at file descriptor index `3`:
 - `FD 3`: First listening socket (e.g. TCP `127.0.0.1:<[ports].agent_pipe>`).
-- `FD 4`: Second listening socket (e.g. Unix Domain Socket `/run/mios/agent-pipe.sock`).
+- `FD 4`: Second listening socket (e.g. Unix Domain Socket `/run/mios-agent-pipe/agent-pipe.sock`, in a `mios-ai`-owned directory).
 
 The `mios-socket-swap` daemon implements the systemd socket activation protocol:
 1. **Control Socket Discovery**: Connects to the active daemon via its local control socket or systemd runtime directory.
