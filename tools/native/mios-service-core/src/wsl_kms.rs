@@ -198,13 +198,16 @@ impl Config {
                             .map(|x| x.as_str().map(str::to_owned))
                             .collect::<Option<Vec<_>>>()
                     })
-                    .ok_or_else(|| format!("[wsl2.kernel.module_params].{name} must be an array of strings"))?;
+                    .ok_or_else(|| {
+                        format!("[wsl2.kernel.module_params].{name} must be an array of strings")
+                    })?;
                 if !module_name_ok(name)
                     || list.iter().any(|kv| {
                         !kv.split_once('=').is_some_and(|(k, v)| {
                             module_name_ok(k)
                                 && !v.is_empty()
-                                && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.,".contains(&c))
+                                && v.bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || b"_-.,".contains(&c))
                         })
                     })
                 {
@@ -264,8 +267,11 @@ impl Config {
         if !plain(&self.tag_prefix) {
             return Err(format!("[{ctx}].tag_prefix must be a plain tag prefix"));
         }
-        if !self.series.is_empty() && !self.series.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
-            return Err(format!("[{ctx}].series must be \"\" or a version prefix like \"6.18\""));
+        if !self.series.is_empty() && !self.series.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        {
+            return Err(format!(
+                "[{ctx}].series must be \"\" or a version prefix like \"6.18\""
+            ));
         }
         // A module build loads into the RUNNING kernel: it may add modules, never change the built-in kernel.
         if let Some(f) = self
@@ -279,14 +285,18 @@ impl Config {
             ));
         }
         if self.modules_config.is_empty() || self.kernel_config.is_empty() {
-            return Err(format!("[{ctx}].modules_config and kernel_config must not be empty"));
+            return Err(format!(
+                "[{ctx}].modules_config and kernel_config must not be empty"
+            ));
         }
         if Path::new(&self.kernel_base_config).is_absolute()
             || !Path::new(&self.kernel_base_config)
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
         {
-            return Err(format!("[{ctx}].kernel_base_config must be a path inside the kernel tree"));
+            return Err(format!(
+                "[{ctx}].kernel_base_config must be a path inside the kernel tree"
+            ));
         }
         if !self.kernel_localversion.starts_with('-')
             || !self.kernel_localversion.contains("WSL")
@@ -303,12 +313,16 @@ impl Config {
         if self.builder_image.is_empty()
             || self.builder_image.contains(char::is_whitespace)
             || self.builder_packages.is_empty()
-            || self
-                .builder_packages
-                .iter()
-                .any(|p| !plain(p) && !p.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c)))
+            || self.builder_packages.iter().any(|p| {
+                !plain(p)
+                    && !p
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
+            })
             || self.builder_install.trim().is_empty()
-            || self.builder_install.contains(['\n', ';', '&', '|', '`', '$'])
+            || self
+                .builder_install
+                .contains(['\n', ';', '&', '|', '`', '$'])
             || self.builder_clean.contains(['\n', ';', '&', '|', '`', '$'])
         {
             return Err(format!(
@@ -338,7 +352,10 @@ impl Config {
         if !lock_ok {
             return Err(format!("[{ctx}].build_lock must be an absolute or ~/ path"));
         }
-        for (k, v) in [("load_unit", &self.load_unit), ("desktop_unit", &self.desktop_unit)] {
+        for (k, v) in [
+            ("load_unit", &self.load_unit),
+            ("desktop_unit", &self.desktop_unit),
+        ] {
             if !v.ends_with(".service") || !plain(v) {
                 return Err(format!("[{ctx}].{k} must be a plain .service name"));
             }
@@ -383,7 +400,8 @@ pub fn version_of(release: &str) -> Option<&str> {
     let v = release.split('-').next()?;
     (!v.is_empty()
         && v.split('.').count() >= 3
-        && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())))
+        && v.split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())))
     .then_some(v)
 }
 
@@ -404,7 +422,8 @@ pub fn latest_tag(cfg: &Config, tags: &[String]) -> Option<String> {
         .filter_map(|t| {
             let v = t.strip_prefix(&cfg.tag_prefix)?;
             let ok = v.split('.').count() >= 3
-                && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
+                && v.split('.')
+                    .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
             let in_series = cfg.series.is_empty()
                 || v == cfg.series
                 || v.starts_with(&format!("{}.", cfg.series));
@@ -468,8 +487,7 @@ impl Manifest {
     pub fn read(dir: &Path) -> Result<Self, String> {
         let p = dir.join(MANIFEST);
         let text = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let m: Self =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        let m: Self = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
         if m.object != Self::OBJECT {
             return Err(format!("{}: not a {} manifest", p.display(), Self::OBJECT));
         }
@@ -483,7 +501,10 @@ impl Manifest {
         });
         if !names_ok
             || m.artifacts.keys().any(|k| {
-                k.is_empty() || !k.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                k.is_empty()
+                    || !k
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
             })
         {
             return Err(format!("{}: invalid module or artifact entry", p.display()));
@@ -601,7 +622,15 @@ pub fn status(cfg: &Config, root: &Path, sys: &Path, proc_: &Path) -> Status {
                 .collect()
         })
         .unwrap_or_default();
-    let missing = missing_step(cfg, wsl, &rel, card.as_ref(), alias_target.as_deref(), &staged, &dir);
+    let missing = missing_step(
+        cfg,
+        wsl,
+        &rel,
+        card.as_ref(),
+        alias_target.as_deref(),
+        &staged,
+        &dir,
+    );
     Status {
         object: "mios.wsl_kms".into(),
         wsl,
@@ -748,7 +777,9 @@ vkms = ["enable_cursor=1"]
 "#;
 
     fn cfg() -> Config {
-        Config::from_ssot(&toml::from_str(SSOT).unwrap()).unwrap().unwrap()
+        Config::from_ssot(&toml::from_str(SSOT).unwrap())
+            .unwrap()
+            .unwrap()
     }
 
     fn fake(release: &str) -> tempfile::TempDir {
@@ -787,7 +818,11 @@ vkms = ["enable_cursor=1"]
     fn stage(d: &Path, c: &Config, release: &str) -> PathBuf {
         let dir = c.store_for(d, Mode::Modules, release);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(MANIFEST), serde_json::to_string(&manifest(release)).unwrap()).unwrap();
+        fs::write(
+            dir.join(MANIFEST),
+            serde_json::to_string(&manifest(release)).unwrap(),
+        )
+        .unwrap();
         dir
     }
 
@@ -810,11 +845,16 @@ vkms = ["enable_cursor=1"]
         let c = cfg();
         assert_eq!(c.mode, Mode::Modules);
         assert_eq!(c.alias_symlink(), "dri/igpu");
-        assert_eq!(c.modules_config[1].line(), "# CONFIG_DRM_FBDEV_EMULATION is not set");
+        assert_eq!(
+            c.modules_config[1].line(),
+            "# CONFIG_DRM_FBDEV_EMULATION is not set"
+        );
         assert_eq!(c.module_params["vkms"], ["enable_cursor=1"]);
         let mut d: Value = toml::from_str(SSOT).unwrap();
         d["wsl2"]["kernel"]["modules_config"] = Value::Array(vec!["CONFIG_DRM=y".into()]);
-        assert!(Config::from_ssot(&d).unwrap_err().contains("only set =m or =n"));
+        assert!(Config::from_ssot(&d)
+            .unwrap_err()
+            .contains("only set =m or =n"));
         let mut d: Value = toml::from_str(SSOT).unwrap();
         d["wsl2"]["kernel"]["kernel_localversion"] = Value::String("-mios".into());
         assert!(Config::from_ssot(&d).unwrap_err().contains("WSL"));
@@ -829,7 +869,10 @@ vkms = ["enable_cursor=1"]
         assert_eq!(Config::from_ssot(&d).unwrap(), None);
         assert!(Fragment::parse("CONFIG_X=\"a\"b\"").is_err());
         assert!(Fragment::parse("X=y").is_err());
-        assert_eq!(Fragment::parse("CONFIG_HZ=250").unwrap().line(), "CONFIG_HZ=250");
+        assert_eq!(
+            Fragment::parse("CONFIG_HZ=250").unwrap().line(),
+            "CONFIG_HZ=250"
+        );
     }
 
     #[test]
@@ -850,10 +893,16 @@ vkms = ["enable_cursor=1"]
         .iter()
         .map(|s| s.to_string())
         .collect();
-        assert_eq!(latest_tag(&c, &tags).as_deref(), Some("linux-msft-wsl-6.18.64.1"));
+        assert_eq!(
+            latest_tag(&c, &tags).as_deref(),
+            Some("linux-msft-wsl-6.18.64.1")
+        );
         let mut c6 = c.clone();
         c6.series = "6.6".into();
-        assert_eq!(latest_tag(&c6, &tags).as_deref(), Some("linux-msft-wsl-6.6.87.2"));
+        assert_eq!(
+            latest_tag(&c6, &tags).as_deref(),
+            Some("linux-msft-wsl-6.6.87.2")
+        );
         c6.series = "7".into();
         assert_eq!(latest_tag(&c6, &tags), None);
     }
@@ -868,22 +917,34 @@ vkms = ["enable_cursor=1"]
         let st = status(&c, root, &sys, &proc_);
         assert!(st.wsl, "a WSL release counts");
         let m = st.missing.unwrap();
-        assert!(m.starts_with("no vkms build for kernel 6.18.58.1-microsoft-standard-WSL2"), "{m}");
+        assert!(
+            m.starts_with("no vkms build for kernel 6.18.58.1-microsoft-standard-WSL2"),
+            "{m}"
+        );
         // Built for another kernel (WSL updated it).
         stage(root, &c, "6.18.40.1-microsoft-standard-WSL2");
         let m = status(&c, root, &sys, &proc_).missing.unwrap();
-        assert!(m.contains("built for kernel 6.18.40.1") && m.contains("runs 6.18.58.1"), "{m}");
+        assert!(
+            m.contains("built for kernel 6.18.40.1") && m.contains("runs 6.18.58.1"),
+            "{m}"
+        );
         // Installed for this kernel, not loaded; then a load the kernel refused.
         let dir = stage(root, &c, REL);
         let m = status(&c, root, &sys, &proc_).missing.unwrap();
-        assert!(m.contains("installed but not loaded") && m.contains("mios-wsl-kms.service"), "{m}");
+        assert!(
+            m.contains("installed but not loaded") && m.contains("mios-wsl-kms.service"),
+            "{m}"
+        );
         fs::write(
             dir.join(LOAD_RESULT),
             r#"{"ok":false,"error":"vkms: disagrees about version of symbol drm_dev_alloc"}"#,
         )
         .unwrap();
         let m = status(&c, root, &sys, &proc_).missing.unwrap();
-        assert!(m.contains("disagrees about version") && m.contains("mode = \"kernel\""), "{m}");
+        assert!(
+            m.contains("disagrees about version") && m.contains("mode = \"kernel\""),
+            "{m}"
+        );
         // vgem alone is no KMS device; vkms without its alias is named; with it, ready.
         add_card(root, "card0", "vgem", &[]);
         add_card(root, "card1", "vkms", &["Virtual-1"]);
@@ -900,7 +961,10 @@ vkms = ["enable_cursor=1"]
         // Switched off in the SSOT.
         let mut off = c.clone();
         off.kms = "none".into();
-        assert!(status(&off, root, &sys, &proc_).missing.unwrap().contains("[wsl2].kms = \"none\""));
+        assert!(status(&off, root, &sys, &proc_)
+            .missing
+            .unwrap()
+            .contains("[wsl2].kms = \"none\""));
     }
 
     #[test]
@@ -910,7 +974,10 @@ vkms = ["enable_cursor=1"]
         let d = fake(REL);
         let (root, sys, proc_) = (d.path(), d.path().join("sys"), d.path().join("proc"));
         let m = status(&c, root, &sys, &proc_).missing.unwrap();
-        assert!(m.contains("--mode kernel") && m.contains("operator's OK"), "{m}");
+        assert!(
+            m.contains("--mode kernel") && m.contains("operator's OK"),
+            "{m}"
+        );
         let dir = c.store_for(root, Mode::Kernel, "6.18.64.1-microsoft-standard-WSL2-mios");
         fs::create_dir_all(&dir).unwrap();
         let mut man = manifest(REL);
@@ -918,7 +985,10 @@ vkms = ["enable_cursor=1"]
         man.modules.clear();
         fs::write(dir.join(MANIFEST), serde_json::to_string(&man).unwrap()).unwrap();
         let m = status(&c, root, &sys, &proc_).missing.unwrap();
-        assert!(m.contains("6.18.64.1-microsoft-standard-WSL2-mios is staged but WSL runs"), "{m}");
+        assert!(
+            m.contains("6.18.64.1-microsoft-standard-WSL2-mios is staged but WSL runs"),
+            "{m}"
+        );
     }
 
     #[test]

@@ -57,16 +57,24 @@ pub fn elf_section<'a>(elf: &'a [u8], want: &str) -> Option<&'a [u8]> {
     };
     let u64_at = |o: usize| {
         elf.get(o..o.checked_add(8)?).and_then(|b| {
-            usize::try_from(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).ok()
+            usize::try_from(u64::from_le_bytes([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ]))
+            .ok()
         })
     };
-    let (shoff, shentsize, shnum, shstrndx) = (u64_at(0x28)?, u16_at(0x3a)?, u16_at(0x3c)?, u16_at(0x3e)?);
+    let (shoff, shentsize, shnum, shstrndx) =
+        (u64_at(0x28)?, u16_at(0x3a)?, u16_at(0x3c)?, u16_at(0x3e)?);
     if shentsize < 64 || shstrndx >= shnum {
         return None;
     }
     let sh = |i: usize| -> Option<(usize, usize, usize)> {
         let b = shoff.checked_add(i.checked_mul(shentsize)?)?;
-        Some((u32_at(b)?, u64_at(b.checked_add(24)?)?, u64_at(b.checked_add(32)?)?))
+        Some((
+            u32_at(b)?,
+            u64_at(b.checked_add(24)?)?,
+            u64_at(b.checked_add(32)?)?,
+        ))
     };
     let (_, str_off, str_size) = sh(shstrndx)?;
     let strtab = elf.get(str_off..str_off.checked_add(str_size)?)?;
@@ -171,7 +179,10 @@ pub fn merge_config(base: &str, fragments: &[Fragment]) -> String {
 }
 
 /// Every difference between two configs, "CONFIG_X: old -> new" ("-" = absent).
-pub fn config_delta(base: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<String> {
+pub fn config_delta(
+    base: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+) -> Vec<String> {
     let keys: BTreeSet<&String> = base.keys().chain(new.keys()).collect();
     keys.into_iter()
         .filter_map(|k| {
@@ -192,7 +203,10 @@ pub fn config_delta(base: &BTreeMap<String, String>, new: &BTreeMap<String, Stri
 /// A module build loads into the running kernel: of the delta, everything that is not an unset
 /// option becoming a module (or an option the base never had) would change the built-in kernel
 /// the modules link against, and is refused.
-pub fn module_refusals(base: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<String> {
+pub fn module_refusals(
+    base: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+) -> Vec<String> {
     config_delta(base, new)
         .into_iter()
         .filter(|line| {
@@ -242,7 +256,9 @@ fn sha256_file(p: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("{}: {e}", p.display()))?;
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
         if n == 0 {
             break;
         }
@@ -266,14 +282,26 @@ fn run_cmd(cmd: &mut Command, what: &str) -> Result<String, String> {
 }
 
 /// A command run in the builder container: no network, the work tree mounted at its own path.
-fn in_builder(image: &str, work: &Path, cwd: &Path, args: &[String], what: &str) -> Result<String, String> {
+fn in_builder(
+    image: &str,
+    work: &Path,
+    cwd: &Path,
+    args: &[String],
+    what: &str,
+) -> Result<String, String> {
     let mut c = Command::new("podman");
-    c.args(["run", "--rm", "--network=none", "--security-opt=label=disable", "-v"])
-        .arg(format!("{0}:{0}", work.display()))
-        .arg("-w")
-        .arg(cwd)
-        .arg(image)
-        .args(args);
+    c.args([
+        "run",
+        "--rm",
+        "--network=none",
+        "--security-opt=label=disable",
+        "-v",
+    ])
+    .arg(format!("{0}:{0}", work.display()))
+    .arg("-w")
+    .arg(cwd)
+    .arg(image)
+    .args(args);
     eprintln!("[wsl-kernel] {what}: {}", args.join(" "));
     run_cmd(&mut c, what)
 }
@@ -332,7 +360,10 @@ impl BuildLock {
 
     #[cfg(not(unix))]
     pub fn acquire(_cfg: &Config, _wait: bool) -> Res<Self> {
-        Err(("wsl-kernel build runs only inside MiOS-DEV (Linux)".into(), 1))
+        Err((
+            "wsl-kernel build runs only inside MiOS-DEV (Linux)".into(),
+            1,
+        ))
     }
 }
 
@@ -369,16 +400,29 @@ pub fn closure(
             order.push((name.to_owned(), false));
             return Ok(());
         }
-        let (_, info) = index
-            .get(name)
-            .ok_or_else(|| format!("module {name} is neither built here, built in, nor a stock module"))?;
+        let (_, info) = index.get(name).ok_or_else(|| {
+            format!("module {name} is neither built here, built in, nor a stock module")
+        })?;
         stack.push(name.to_owned());
         for dep in info
             .get("depends")
-            .map(|d| d.split(',').map(str::trim).filter(|d| !d.is_empty()).collect::<Vec<_>>())
+            .map(|d| {
+                d.split(',')
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
         {
-            visit(&dep.replace('-', "_"), index, builtin, stock, seen, stack, order)?;
+            visit(
+                &dep.replace('-', "_"),
+                index,
+                builtin,
+                stock,
+                seen,
+                stack,
+                order,
+            )?;
         }
         stack.pop();
         seen.insert(name.to_owned());
@@ -406,7 +450,9 @@ pub fn abi_check(stock_kos: &[PathBuf], exported: &BTreeMap<String, (u32, String
             }
         }
         for (sym, crc) in versions(&bytes) {
-            let Some((want, owner)) = exported.get(&sym) else { continue };
+            let Some((want, owner)) = exported.get(&sym) else {
+                continue;
+            };
             if owner != "vmlinux" || !checked.insert(sym.clone()) {
                 continue;
             }
@@ -414,7 +460,8 @@ pub fn abi_check(stock_kos: &[PathBuf], exported: &BTreeMap<String, (u32, String
             if *want == crc {
                 a.matched += 1;
             } else if a.mismatched.len() < 16 {
-                a.mismatched.push(format!("{sym}: running 0x{crc:08x}, build 0x{want:08x}"));
+                a.mismatched
+                    .push(format!("{sym}: running 0x{crc:08x}, build 0x{want:08x}"));
             }
         }
     }
@@ -459,7 +506,12 @@ fn ls_remote(repo: &str, pattern: &str) -> Result<Vec<String>, String> {
 }
 
 /// The source tag a build fetches: the running kernel's own (modules) or the newest one (kernel).
-fn source_tag(cfg: &Config, mode: Mode, running: &str, remote: bool) -> Result<(String, Option<String>), String> {
+fn source_tag(
+    cfg: &Config,
+    mode: Mode,
+    running: &str,
+    remote: bool,
+) -> Result<(String, Option<String>), String> {
     let latest = if remote || mode == Mode::Kernel {
         let tags = ls_remote(&cfg.repo, &format!("refs/tags/{}*", cfg.tag_prefix))?;
         wsl_kms::latest_tag(cfg, &tags)
@@ -473,10 +525,12 @@ fn source_tag(cfg: &Config, mode: Mode, running: &str, remote: bool) -> Result<(
             })?;
             Ok((wsl_kms::tag_for(cfg, v), latest))
         }
-        Mode::Kernel => latest
-            .clone()
-            .map(|t| (t, latest))
-            .ok_or_else(|| format!("no {}* tag in {} for series {:?}", cfg.tag_prefix, cfg.repo, cfg.series)),
+        Mode::Kernel => latest.clone().map(|t| (t, latest)).ok_or_else(|| {
+            format!(
+                "no {}* tag in {} for series {:?}",
+                cfg.tag_prefix, cfg.repo, cfg.series
+            )
+        }),
     }
 }
 
@@ -490,7 +544,9 @@ fn resolve_mode(cfg: &Config, o: &Opts) -> Result<Mode, String> {
 }
 
 fn work_dir(cfg: &Config, o: &Opts) -> PathBuf {
-    o.work_dir.clone().unwrap_or_else(|| PathBuf::from(&cfg.work_dir))
+    o.work_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(&cfg.work_dir))
 }
 
 fn fragments(cfg: &Config, mode: Mode) -> Vec<Fragment> {
@@ -572,7 +628,8 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<u64, String> {
             #[cfg(unix)]
             {
                 let target = fs::read_link(e.path()).map_err(|e| e.to_string())?;
-                std::os::unix::fs::symlink(target, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+                std::os::unix::fs::symlink(target, &to)
+                    .map_err(|e| format!("{}: {e}", to.display()))?;
             }
         }
         files += 1;
@@ -612,13 +669,25 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
         eprintln!("[wsl-kernel] fetching {} {tag}", cfg.repo);
         e1(run_cmd(
             Command::new("git")
-                .args(["clone", "--quiet", "--depth", "1", "--single-branch", "--branch", tag.as_str(), cfg.repo.as_str()])
+                .args([
+                    "clone",
+                    "--quiet",
+                    "--depth",
+                    "1",
+                    "--single-branch",
+                    "--branch",
+                    tag.as_str(),
+                    cfg.repo.as_str(),
+                ])
                 .arg(&src),
             "git clone",
         ))?;
     }
     let commit = e1(run_cmd(
-        Command::new("git").arg("-C").arg(&src).args(["rev-parse", "HEAD"]),
+        Command::new("git")
+            .arg("-C")
+            .arg(&src)
+            .args(["rev-parse", "HEAD"]),
         "git rev-parse",
     ))?;
     // The heavy phase (toolchain image, kernel build, module install) runs under the build lock.
@@ -627,10 +696,20 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
     let ctx = work.join("builder");
     e1(private_dir(&ctx))?;
     e1(fs::write(ctx.join("Containerfile"), containerfile(cfg)).map_err(|e| e.to_string()))?;
-    eprintln!("[wsl-kernel] builder image {image} (base {}, pulled when newer)", cfg.builder_image);
+    eprintln!(
+        "[wsl-kernel] builder image {image} (base {}, pulled when newer)",
+        cfg.builder_image
+    );
     e1(run_cmd(
         Command::new("podman")
-            .args(["build", "--quiet", "--pull=newer", "-t", image.as_str(), "-f"])
+            .args([
+                "build",
+                "--quiet",
+                "--pull=newer",
+                "-t",
+                image.as_str(),
+                "-f",
+            ])
             .arg(ctx.join("Containerfile"))
             .arg(&ctx),
         "podman build (builder)",
@@ -638,7 +717,10 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
     let base = match mode {
         Mode::Modules => {
             let gz = e1(fs::read(o.proc_.join("config.gz")).map_err(|e| {
-                format!("{}/config.gz: {e} (the running kernel's config)", o.proc_.display())
+                format!(
+                    "{}/config.gz: {e} (the running kernel's config)",
+                    o.proc_.display()
+                )
             }))?;
             let mut text = String::new();
             e1(flate2::read::GzDecoder::new(&gz[..])
@@ -653,21 +735,51 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
     e1(private_dir(&out))?;
     e1(fs::write(out.join(".config"), merge_config(&base, &frags)).map_err(|e| e.to_string()))?;
     let o_arg = format!("O={}", out.display());
-    e1(in_builder(&image, &work, &src, &["make".into(), "-s".into(), o_arg.clone(), "olddefconfig".into()], "olddefconfig"))?;
+    e1(in_builder(
+        &image,
+        &work,
+        &src,
+        &[
+            "make".into(),
+            "-s".into(),
+            o_arg.clone(),
+            "olddefconfig".into(),
+        ],
+        "olddefconfig",
+    ))?;
     let new_text = e1(fs::read_to_string(out.join(".config")).map_err(|e| e.to_string()))?;
     let (base_cfg, new_cfg) = (parse_config(&base), parse_config(&new_text));
     let lost: Vec<String> = frags
         .iter()
         .filter(|f| new_cfg.get(&f.symbol).map(String::as_str).unwrap_or("n") != f.value)
-        .map(|f| format!("{} (wanted {}, got {})", f.symbol, f.value, new_cfg.get(&f.symbol).map(String::as_str).unwrap_or("n")))
+        .map(|f| {
+            format!(
+                "{} (wanted {}, got {})",
+                f.symbol,
+                f.value,
+                new_cfg.get(&f.symbol).map(String::as_str).unwrap_or("n")
+            )
+        })
         .collect();
     if !lost.is_empty() {
-        return Err((format!("Kconfig did not keep the fragment (unmet dependencies): {}", lost.join(", ")), 1));
+        return Err((
+            format!(
+                "Kconfig did not keep the fragment (unmet dependencies): {}",
+                lost.join(", ")
+            ),
+            1,
+        ));
     }
     let delta = config_delta(&base_cfg, &new_cfg);
-    let compiler = new_cfg.get("CONFIG_CC_VERSION_TEXT").cloned().unwrap_or_default();
+    let compiler = new_cfg
+        .get("CONFIG_CC_VERSION_TEXT")
+        .cloned()
+        .unwrap_or_default();
     if mode == Mode::Modules {
-        let want = base_cfg.get("CONFIG_CC_VERSION_TEXT").cloned().unwrap_or_default();
+        let want = base_cfg
+            .get("CONFIG_CC_VERSION_TEXT")
+            .cloned()
+            .unwrap_or_default();
         if want != compiler {
             return Err((
                 format!("the builder's compiler {compiler} is not the running kernel's {want}: set [wsl2.kernel].builder_image to that toolchain"),
@@ -685,25 +797,49 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
             ));
         }
     }
-    let release = e1(in_builder(&image, &work, &src, &["make".into(), "-s".into(), o_arg.clone(), "kernelrelease".into()], "kernelrelease"))?
-        .lines()
-        .last()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
+    let release = e1(in_builder(
+        &image,
+        &work,
+        &src,
+        &[
+            "make".into(),
+            "-s".into(),
+            o_arg.clone(),
+            "kernelrelease".into(),
+        ],
+        "kernelrelease",
+    ))?
+    .lines()
+    .last()
+    .unwrap_or_default()
+    .trim()
+    .to_owned();
     if mode == Mode::Modules && release != running {
-        return Err((format!("tag {tag} builds release {release}, but the running kernel is {running}"), 1));
+        return Err((
+            format!("tag {tag} builds release {release}, but the running kernel is {running}"),
+            1,
+        ));
     }
     let jobs = o
         .jobs
         .filter(|j| *j > 0)
         .or((cfg.jobs > 0).then_some(cfg.jobs))
-        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1));
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(1)
+        });
     e1(in_builder(
         &image,
         &work,
         &src,
-        &["make".into(), "-s".into(), o_arg.clone(), format!("-j{jobs}"), "all".into()],
+        &[
+            "make".into(),
+            "-s".into(),
+            o_arg.clone(),
+            format!("-j{jobs}"),
+            "all".into(),
+        ],
         "kernel build",
     ))?;
     let inst = work.join("install").join(mode.as_str()).join(&release);
@@ -730,7 +866,13 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
             &image,
             &work,
             &src,
-            &["make".into(), "-s".into(), o_arg.clone(), format!("INSTALL_HDR_PATH={}", inst.join("headers").display()), "headers_install".into()],
+            &[
+                "make".into(),
+                "-s".into(),
+                o_arg.clone(),
+                format!("INSTALL_HDR_PATH={}", inst.join("headers").display()),
+                "headers_install".into(),
+            ],
             "headers_install",
         ))?;
     }
@@ -760,7 +902,8 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
         Mode::Modules => {
             let running_mods = PathBuf::from("/lib/modules").join(&running);
             let stock_kos = walk_kos(&running_mods.join("kernel"));
-            let stock: BTreeSet<String> = stock_kos.iter().filter_map(|p| module_name_of(p)).collect();
+            let stock: BTreeSet<String> =
+                stock_kos.iter().filter_map(|p| module_name_of(p)).collect();
             let builtin = builtin_modules(&running_mods);
             let mut index = BTreeMap::new();
             for ko in walk_kos(&mods_dir) {
@@ -771,7 +914,8 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
                 }
             }
             let order = e1(closure(&cfg.load, &index, &builtin, &stock))?;
-            let exported = symvers(&e1(fs::read_to_string(out.join("Module.symvers")).map_err(|e| format!("Module.symvers: {e}")))?);
+            let exported = symvers(&e1(fs::read_to_string(out.join("Module.symvers"))
+                .map_err(|e| format!("Module.symvers: {e}")))?);
             let abi = abi_check(&stock_kos, &exported);
             for (name, built) in order {
                 if !built {
@@ -788,10 +932,18 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
                 let (path, info) = &index[&name];
                 let vermagic = info.get("vermagic").cloned().unwrap_or_default();
                 if !abi.vermagic.is_empty() && vermagic.trim() != abi.vermagic.trim() {
-                    return Err((format!("{name}.ko vermagic {vermagic:?} is not the running kernel's {:?}", abi.vermagic), 1));
+                    return Err((
+                        format!(
+                            "{name}.ko vermagic {vermagic:?} is not the running kernel's {:?}",
+                            abi.vermagic
+                        ),
+                        1,
+                    ));
                 }
                 let file = format!("{name}.ko");
-                e1(fs::copy(path, stage.join(&file)).map(|_| ()).map_err(|e| e.to_string()))?;
+                e1(fs::copy(path, stage.join(&file))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()))?;
                 manifest.modules.push(ModuleEntry {
                     sha256: e1(sha256_file(&stage.join(&file)))?,
                     name: name.clone(),
@@ -800,19 +952,30 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
                     vermagic,
                     depends: info
                         .get("depends")
-                        .map(|d| d.split(',').filter(|x| !x.is_empty()).map(|x| x.replace('-', "_")).collect())
+                        .map(|d| {
+                            d.split(',')
+                                .filter(|x| !x.is_empty())
+                                .map(|x| x.replace('-', "_"))
+                                .collect()
+                        })
                         .unwrap_or_default(),
                 });
             }
             if !abi.mismatched.is_empty() || (abi.stock_modules > 0 && abi.symbols == 0) {
-                let detail = if abi.mismatched.is_empty() { "no exported symbol could be compared".to_string() } else { abi.mismatched.join("; ") };
+                let detail = if abi.mismatched.is_empty() {
+                    "no exported symbol could be compared".to_string()
+                } else {
+                    abi.mismatched.join("; ")
+                };
                 return Err((format!("this build's symbol versions do not match the running kernel ({detail}): insmod would refuse it; use mode = \"kernel\""), 1));
             }
             manifest.abi = Some(abi);
         }
         Mode::Kernel => {
             let image_file = out.join("arch/x86/boot/bzImage");
-            e1(fs::copy(&image_file, stage.join("bzImage")).map(|_| ()).map_err(|e| format!("bzImage: {e}")))?;
+            e1(fs::copy(&image_file, stage.join("bzImage"))
+                .map(|_| ())
+                .map_err(|e| format!("bzImage: {e}")))?;
             // The modules VHD WSL mounts for this kernel: <release>/{modules,linux-headers,perf} in ext4.
             let vhd_root = work.join("vhd").join(&release);
             if vhd_root.exists() {
@@ -846,12 +1009,17 @@ fn build(cfg: &Config, o: &Opts) -> Res<Manifest> {
                 "mke2fs (modules VHD)",
             ))?;
             e1(run_cmd(
-                Command::new("qemu-img").args(["convert", "-O", "vhdx"]).arg(&img).arg(stage.join("modules.vhdx")),
+                Command::new("qemu-img")
+                    .args(["convert", "-O", "vhdx"])
+                    .arg(&img)
+                    .arg(stage.join("modules.vhdx")),
                 "qemu-img convert (modules VHD)",
             ))?;
             let _ = fs::remove_file(&img);
             for a in ["bzImage", "modules.vhdx"] {
-                manifest.artifacts.insert(a.into(), e1(sha256_file(&stage.join(a)))?);
+                manifest
+                    .artifacts
+                    .insert(a.into(), e1(sha256_file(&stage.join(a)))?);
             }
         }
     }
@@ -911,14 +1079,18 @@ fn newest_staged(dir: &Path) -> Option<String> {
 
 fn install(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     if root == Path::new("/") && euid() != 0 && !o.dry_run {
-        return Err(("install writes the root-owned store: run it with sudo".into(), 1));
+        return Err((
+            "install writes the root-owned store: run it with sudo".into(),
+            1,
+        ));
     }
     let mode = e1(resolve_mode(cfg, o))?;
     let staged = work_dir(cfg, o).join("stage").join(mode.as_str());
     let release = match (&o.release, mode) {
         (Some(r), _) => r.clone(),
         (None, Mode::Modules) => wsl_kms::release(&o.proc_),
-        (None, Mode::Kernel) => newest_staged(&staged).ok_or_else(|| (format!("nothing staged under {}", staged.display()), 1))?,
+        (None, Mode::Kernel) => newest_staged(&staged)
+            .ok_or_else(|| (format!("nothing staged under {}", staged.display()), 1))?,
     };
     if version_of(&release).is_none() || release.contains('/') {
         return Err((format!("{release:?} is not a kernel release"), 1));
@@ -927,7 +1099,16 @@ fn install(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     e1(stage_file_ok(&src.join(MANIFEST)))?;
     let man = e1(Manifest::read(&src))?;
     if man.mode != mode || man.release != release {
-        return Err((format!("{} holds a {} build of {}, not {} {release}", src.display(), man.mode.as_str(), man.release, mode.as_str()), 1));
+        return Err((
+            format!(
+                "{} holds a {} build of {}, not {} {release}",
+                src.display(),
+                man.mode.as_str(),
+                man.release,
+                mode.as_str()
+            ),
+            1,
+        ));
     }
     let mut files: Vec<(String, String)> = man
         .modules
@@ -938,14 +1119,21 @@ fn install(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     files.extend(man.artifacts.iter().map(|(k, v)| (k.clone(), v.clone())));
     let dst = cfg.store_for(root, mode, &release);
     if o.dry_run {
-        return Ok(json!({"object": "mios.wsl_kernel.install", "dry_run": true, "from": src, "to": dst, "files": files.iter().map(|f| &f.0).collect::<Vec<_>>()}));
+        return Ok(
+            json!({"object": "mios.wsl_kernel.install", "dry_run": true, "from": src, "to": dst, "files": files.iter().map(|f| &f.0).collect::<Vec<_>>()}),
+        );
     }
     e1(private_dir(&dst))?;
     for (file, sha) in &files {
         e1(stage_file_ok(&src.join(file)))?;
         let bytes = e1(fs::read(src.join(file)).map_err(|e| e.to_string()))?;
         if hex(&Sha256::digest(&bytes)) != *sha {
-            return Err((format!("{file}: its sha256 is not the manifest's (the stage changed after the build)"), 1));
+            return Err((
+                format!(
+                    "{file}: its sha256 is not the manifest's (the stage changed after the build)"
+                ),
+                1,
+            ));
         }
         e1(write_file(&dst.join(file), &bytes))?;
     }
@@ -959,7 +1147,9 @@ fn install(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
             "then `wsl --shutdown` and start MiOS-DEV again".to_string(),
         ],
     };
-    Ok(json!({"object": "mios.wsl_kernel.install", "mode": mode.as_str(), "release": release, "dir": dst, "files": files.iter().map(|f| &f.0).collect::<Vec<_>>(), "next": next}))
+    Ok(
+        json!({"object": "mios.wsl_kernel.install", "mode": mode.as_str(), "release": release, "dir": dst, "files": files.iter().map(|f| &f.0).collect::<Vec<_>>(), "next": next}),
+    )
 }
 
 /// The runtime udev rule naming the vkms card with [wsl2.kernel].device_alias.
@@ -1003,13 +1193,18 @@ fn loadable(cfg: &Config, root: &Path, o: &Opts) -> Result<String, String> {
     if dir.join(MANIFEST).is_file() {
         Ok(format!("vkms modules for {} are installed", st.release))
     } else {
-        Err(st.missing.unwrap_or_else(|| format!("nothing installed for {}", st.release)))
+        Err(st
+            .missing
+            .unwrap_or_else(|| format!("nothing installed for {}", st.release)))
     }
 }
 
 fn load(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     if root == Path::new("/") && euid() != 0 && !o.dry_run {
-        return Err(("load inserts kernel modules: it runs as root (mios-wsl-kms.service)".into(), 1));
+        return Err((
+            "load inserts kernel modules: it runs as root (mios-wsl-kms.service)".into(),
+            1,
+        ));
     }
     e1(loadable(cfg, root, o))?;
     let release = wsl_kms::release(&o.proc_);
@@ -1024,7 +1219,14 @@ fn load(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
         }
         let man = e1(Manifest::read(&dir))?;
         if man.release != release {
-            return Err((format!("{} holds a build of {}, not {release}", dir.display(), man.release), 1));
+            return Err((
+                format!(
+                    "{} holds a build of {}, not {release}",
+                    dir.display(),
+                    man.release
+                ),
+                1,
+            ));
         }
         for m in &man.modules {
             if o.sys.join("module").join(&m.name).is_dir() {
@@ -1039,7 +1241,10 @@ fn load(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
                 e1(root_owned(&file))?;
             }
             if e1(sha256_file(&file))? != m.sha256 {
-                return Err((format!("{}: sha256 differs from the manifest", file.display()), 1));
+                return Err((
+                    format!("{}: sha256 differs from the manifest", file.display()),
+                    1,
+                ));
             }
             let mut argv = vec!["insmod".to_string(), file.display().to_string()];
             argv.extend(cfg.module_params.get(&m.name).cloned().unwrap_or_default());
@@ -1047,28 +1252,53 @@ fn load(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
         }
     }
     if o.dry_run {
-        return Ok(json!({"object": "mios.wsl_kernel.load", "dry_run": true, "release": release, "udev_rule": rule_path, "rule": rule, "commands": steps}));
+        return Ok(
+            json!({"object": "mios.wsl_kernel.load", "dry_run": true, "release": release, "udev_rule": rule_path, "rule": rule, "commands": steps}),
+        );
     }
     if let Some(parent) = rule_path.parent() {
         e1(fs::create_dir_all(parent).map_err(|e| e.to_string()))?;
     }
     e1(write_file(&rule_path, rule.as_bytes()))?;
-    let _ = run_cmd(Command::new("udevadm").args(["control", "--reload"]), "udevadm control --reload");
+    let _ = run_cmd(
+        Command::new("udevadm").args(["control", "--reload"]),
+        "udevadm control --reload",
+    );
     for argv in &steps {
         if let Err(e) = run_cmd(Command::new(&argv[0]).args(&argv[1..]), &argv.join(" ")) {
-            let r = LoadResult { ok: false, error: format!("{e} (journalctl -k names the refused symbol)") };
-            let _ = write_file(&dir.join(LOAD_RESULT), serde_json::to_string(&r).unwrap_or_default().as_bytes());
+            let r = LoadResult {
+                ok: false,
+                error: format!("{e} (journalctl -k names the refused symbol)"),
+            };
+            let _ = write_file(
+                &dir.join(LOAD_RESULT),
+                serde_json::to_string(&r).unwrap_or_default().as_bytes(),
+            );
             return Err((r.error, 1));
         }
     }
     if dir.is_dir() {
-        let r = LoadResult { ok: true, error: String::new() };
-        let _ = write_file(&dir.join(LOAD_RESULT), serde_json::to_string(&r).unwrap_or_default().as_bytes());
+        let r = LoadResult {
+            ok: true,
+            error: String::new(),
+        };
+        let _ = write_file(
+            &dir.join(LOAD_RESULT),
+            serde_json::to_string(&r).unwrap_or_default().as_bytes(),
+        );
     }
-    let _ = run_cmd(Command::new("udevadm").args(["trigger", "--subsystem-match=drm", "--action=add"]), "udevadm trigger");
-    let _ = run_cmd(Command::new("udevadm").args(["settle", "--timeout=10"]), "udevadm settle");
+    let _ = run_cmd(
+        Command::new("udevadm").args(["trigger", "--subsystem-match=drm", "--action=add"]),
+        "udevadm trigger",
+    );
+    let _ = run_cmd(
+        Command::new("udevadm").args(["settle", "--timeout=10"]),
+        "udevadm settle",
+    );
     let st = wsl_kms::status(cfg, root, &o.sys, &o.proc_);
-    Ok(json!({"object": "mios.wsl_kernel.load", "release": release, "commands": steps, "card": st.card, "alias_target": st.alias_target, "ready": st.ready, "missing": st.missing}))
+    Ok(
+        json!({"object": "mios.wsl_kernel.load", "release": release, "commands": steps, "card": st.card, "alias_target": st.alias_target, "ready": st.ready, "missing": st.missing}),
+    )
 }
 
 #[cfg(unix)]
@@ -1083,21 +1313,35 @@ fn real_uid() -> u32 {
 
 fn ready(cfg: &Config, root: &Path, o: &Opts) -> Result<String, String> {
     if real_uid() != cfg.operator_uid {
-        return Err(format!("uid {} is not the desktop operator ([remote.vnc].operator_uid = {})", real_uid(), cfg.operator_uid));
+        return Err(format!(
+            "uid {} is not the desktop operator ([remote.vnc].operator_uid = {})",
+            real_uid(),
+            cfg.operator_uid
+        ));
     }
     let st = wsl_kms::status(cfg, root, &o.sys, &o.proc_);
     match st.missing {
-        None => Ok(format!("{} ({}) is the MiOS desktop's KMS device", cfg.device_alias, st.card.unwrap_or_default())),
+        None => Ok(format!(
+            "{} ({}) is the MiOS desktop's KMS device",
+            cfg.device_alias,
+            st.card.unwrap_or_default()
+        )),
         Some(m) => Err(m),
     }
 }
 
 fn remove(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     if root == Path::new("/") && euid() != 0 && !o.dry_run {
-        return Err(("remove unloads modules and deletes the root-owned store: run it with sudo".into(), 1));
+        return Err((
+            "remove unloads modules and deletes the root-owned store: run it with sudo".into(),
+            1,
+        ));
     }
     let mode = e1(resolve_mode(cfg, o))?;
-    let release = o.release.clone().unwrap_or_else(|| wsl_kms::release(&o.proc_));
+    let release = o
+        .release
+        .clone()
+        .unwrap_or_else(|| wsl_kms::release(&o.proc_));
     if version_of(&release).is_none() || release.contains('/') {
         return Err((format!("{release:?} is not a kernel release"), 1));
     }
@@ -1114,31 +1358,46 @@ fn remove(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     }
     let rule = root.join(cfg.udev_rule.trim_start_matches('/'));
     if o.dry_run {
-        return Ok(json!({"object": "mios.wsl_kernel.remove", "dry_run": true, "release": release, "commands": steps, "delete": [dir, rule]}));
+        return Ok(
+            json!({"object": "mios.wsl_kernel.remove", "dry_run": true, "release": release, "commands": steps, "delete": [dir, rule]}),
+        );
     }
     for argv in &steps {
-        e1(run_cmd(Command::new(&argv[0]).args(&argv[1..]), &argv.join(" ")).map_err(|e| {
-            format!("{e}: stop the MiOS desktop ({}) first, it holds the vkms device", cfg.desktop_unit)
-        }))?;
+        e1(
+            run_cmd(Command::new(&argv[0]).args(&argv[1..]), &argv.join(" ")).map_err(|e| {
+                format!(
+                    "{e}: stop the MiOS desktop ({}) first, it holds the vkms device",
+                    cfg.desktop_unit
+                )
+            }),
+        )?;
     }
     if dir.is_dir() {
         e1(fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())))?;
     }
     if mode == Mode::Modules && rule.exists() {
         let _ = fs::remove_file(&rule);
-        let _ = run_cmd(Command::new("udevadm").args(["control", "--reload"]), "udevadm control --reload");
+        let _ = run_cmd(
+            Command::new("udevadm").args(["control", "--reload"]),
+            "udevadm control --reload",
+        );
     }
     let mut next = Vec::new();
     if mode == Mode::Kernel {
         next.push("Windows host: build-mios.ps1 Set-MiosWslKernel -Revert restores the recorded .wslconfig kernel= / kernelModules= (operator's OK, then wsl --shutdown)".to_string());
     }
-    Ok(json!({"object": "mios.wsl_kernel.remove", "release": release, "commands": steps, "deleted": dir, "next": next}))
+    Ok(
+        json!({"object": "mios.wsl_kernel.remove", "release": release, "commands": steps, "deleted": dir, "next": next}),
+    )
 }
 
 pub fn run(root: &Path, action: &str, o: Opts) -> Res<()> {
-    let data: Value = mios_resolver::resolve_merged(Some(root), false).map_err(|e| (e.to_string(), 1))?;
-    let cfg = e1(Config::from_ssot(&data))?.ok_or_else(|| ("[wsl2.kernel] is not declared in the SSOT".to_string(), 1))?;
-    let print = |v: &serde_json::Value| println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    let data: Value =
+        mios_resolver::resolve_merged(Some(root), false).map_err(|e| (e.to_string(), 1))?;
+    let cfg = e1(Config::from_ssot(&data))?
+        .ok_or_else(|| ("[wsl2.kernel] is not declared in the SSOT".to_string(), 1))?;
+    let print =
+        |v: &serde_json::Value| println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
     match action {
         "plan" => print(&e1(plan(&cfg, &o))?),
         "build" => {
@@ -1149,14 +1408,21 @@ pub fn run(root: &Path, action: &str, o: Opts) -> Res<()> {
                 m.mode.as_str(),
                 m.release,
                 work_dir(&cfg, &o).join("stage").display(),
-                if m.mode == Mode::Kernel { " --mode kernel" } else { "" }
+                if m.mode == Mode::Kernel {
+                    " --mode kernel"
+                } else {
+                    ""
+                }
             );
         }
         "install" => print(&install(&cfg, root, &o)?),
         "load" => print(&load(&cfg, root, &o)?),
         "loadable" => eprintln!("[wsl-kernel] {}", e1(loadable(&cfg, root, &o))?),
         "ready" => eprintln!("[wsl-kernel] {}", e1(ready(&cfg, root, &o))?),
-        "status" => print(&e1(serde_json::to_value(wsl_kms::status(&cfg, root, &o.sys, &o.proc_)).map_err(|e| e.to_string()))?),
+        "status" => print(&e1(serde_json::to_value(wsl_kms::status(
+            &cfg, root, &o.sys, &o.proc_,
+        ))
+        .map_err(|e| e.to_string()))?),
         "remove" => print(&remove(&cfg, root, &o)?),
         other => return Err((format!("unknown action {other:?}"), 2)),
     }
@@ -1229,25 +1495,41 @@ mod tests {
 
     #[test]
     fn modinfo_and_modversions_come_from_the_elf_sections() {
-        let info = format!("license=GPL\0depends=drm_kms_helper\0name=vkms\0vermagic={VERMAGIC}\0").into_bytes();
+        let info = format!("license=GPL\0depends=drm_kms_helper\0name=vkms\0vermagic={VERMAGIC}\0")
+            .into_bytes();
         let elf = fake_elf(&[
             (".text", vec![0x90; 16]),
             (".modinfo", info),
-            ("__versions", versions_section(&[("drm_dev_alloc", 0xdead_beef), ("kmalloc_caches", 7)])),
+            (
+                "__versions",
+                versions_section(&[("drm_dev_alloc", 0xdead_beef), ("kmalloc_caches", 7)]),
+            ),
         ]);
         let m = modinfo(&elf);
         assert_eq!(m["name"], "vkms");
         assert_eq!(m["depends"], "drm_kms_helper");
         assert_eq!(m["vermagic"], VERMAGIC);
-        assert_eq!(versions(&elf), vec![("drm_dev_alloc".to_string(), 0xdead_beef), ("kmalloc_caches".to_string(), 7)]);
+        assert_eq!(
+            versions(&elf),
+            vec![
+                ("drm_dev_alloc".to_string(), 0xdead_beef),
+                ("kmalloc_caches".to_string(), 7)
+            ]
+        );
         assert!(modinfo(b"not an elf").is_empty());
-        assert!(elf_section(&elf[..80], ".modinfo").is_none(), "a truncated file reads nothing");
+        assert!(
+            elf_section(&elf[..80], ".modinfo").is_none(),
+            "a truncated file reads nothing"
+        );
     }
 
     #[test]
     fn a_module_fragment_may_only_add_modules() {
         let base = "CONFIG_DRM=y\n# CONFIG_DRM_VKMS is not set\nCONFIG_HZ=250\n# CONFIG_DRM_FBDEV_EMULATION is not set\n";
-        let frags = vec![Fragment::parse("CONFIG_DRM_VKMS=m").unwrap(), Fragment::parse("CONFIG_DRM_FBDEV_EMULATION=n").unwrap()];
+        let frags = vec![
+            Fragment::parse("CONFIG_DRM_VKMS=m").unwrap(),
+            Fragment::parse("CONFIG_DRM_FBDEV_EMULATION=n").unwrap(),
+        ];
         let merged = merge_config(base, &frags);
         assert_eq!(merged.matches("CONFIG_DRM_VKMS").count(), 1, "{merged}");
         assert!(merged.ends_with("CONFIG_DRM_VKMS=m\n# CONFIG_DRM_FBDEV_EMULATION is not set\n"));
@@ -1255,32 +1537,65 @@ mod tests {
         // olddefconfig opened helper options the base never had: allowed (they are modules).
         n.insert("CONFIG_DRM_KMS_HELPER".into(), "m".into());
         n.insert("CONFIG_DRM_CLIENT_LOG".into(), "n".into());
-        assert_eq!(config_delta(&b, &n), vec!["CONFIG_DRM_KMS_HELPER: - -> m", "CONFIG_DRM_VKMS: n -> m"]);
+        assert_eq!(
+            config_delta(&b, &n),
+            vec!["CONFIG_DRM_KMS_HELPER: - -> m", "CONFIG_DRM_VKMS: n -> m"]
+        );
         assert!(module_refusals(&b, &n).is_empty());
         // Any change to what the running kernel built in is refused.
         n.insert("CONFIG_HZ".into(), "1000".into());
         n.insert("CONFIG_DRM".into(), "m".into());
-        assert_eq!(module_refusals(&b, &n), vec!["CONFIG_DRM: y -> m", "CONFIG_HZ: 250 -> 1000"]);
+        assert_eq!(
+            module_refusals(&b, &n),
+            vec!["CONFIG_DRM: y -> m", "CONFIG_HZ: 250 -> 1000"]
+        );
     }
 
     #[test]
     fn the_closure_loads_dependencies_first_and_skips_built_in_ones() {
         let mut index = BTreeMap::new();
         let info = |deps: &str| BTreeMap::from([("depends".to_string(), deps.to_string())]);
-        index.insert("vkms".to_string(), (PathBuf::from("vkms.ko"), info("drm_kms_helper,drm_shmem_helper")));
-        index.insert("drm_kms_helper".to_string(), (PathBuf::from("drm_kms_helper.ko"), info("drm-display-helper")));
-        index.insert("drm_display_helper".to_string(), (PathBuf::from("x.ko"), info("")));
+        index.insert(
+            "vkms".to_string(),
+            (
+                PathBuf::from("vkms.ko"),
+                info("drm_kms_helper,drm_shmem_helper"),
+            ),
+        );
+        index.insert(
+            "drm_kms_helper".to_string(),
+            (
+                PathBuf::from("drm_kms_helper.ko"),
+                info("drm-display-helper"),
+            ),
+        );
+        index.insert(
+            "drm_display_helper".to_string(),
+            (PathBuf::from("x.ko"), info("")),
+        );
         let builtin = BTreeSet::from(["drm_shmem_helper".to_string()]);
         let stock = BTreeSet::from(["drm_display_helper".to_string()]);
         let order = closure(&["vkms".into()], &index, &builtin, &stock).unwrap();
         assert_eq!(
             order,
-            vec![("drm_display_helper".into(), false), ("drm_kms_helper".into(), true), ("vkms".into(), true)]
+            vec![
+                ("drm_display_helper".into(), false),
+                ("drm_kms_helper".into(), true),
+                ("vkms".into(), true)
+            ]
         );
-        let err = closure(&["vkms".into()], &index, &BTreeSet::new(), &BTreeSet::new()).unwrap_err();
+        let err =
+            closure(&["vkms".into()], &index, &BTreeSet::new(), &BTreeSet::new()).unwrap_err();
         assert!(err.contains("drm_shmem_helper"), "{err}");
-        index.insert("drm_display_helper".to_string(), (PathBuf::from("x.ko"), info("vkms")));
-        assert!(closure(&["vkms".into()], &index, &builtin, &BTreeSet::new()).unwrap_err().contains("cycle"));
+        index.insert(
+            "drm_display_helper".to_string(),
+            (PathBuf::from("x.ko"), info("vkms")),
+        );
+        assert!(
+            closure(&["vkms".into()], &index, &builtin, &BTreeSet::new())
+                .unwrap_err()
+                .contains("cycle")
+        );
     }
 
     #[test]
@@ -1290,25 +1605,43 @@ mod tests {
         let info = format!("name=uinput\0vermagic={VERMAGIC}\0").into_bytes();
         fs::write(
             &ko,
-            fake_elf(&[(".modinfo", info), ("__versions", versions_section(&[("input_register_device", 0x1111), ("kfree", 0x2222), ("foo_mod_sym", 9)]))]),
+            fake_elf(&[
+                (".modinfo", info),
+                (
+                    "__versions",
+                    versions_section(&[
+                        ("input_register_device", 0x1111),
+                        ("kfree", 0x2222),
+                        ("foo_mod_sym", 9),
+                    ]),
+                ),
+            ]),
         )
         .unwrap();
         let exported = symvers(
             "0x00001111\tinput_register_device\tvmlinux\tEXPORT_SYMBOL\t\n0x00002222\tkfree\tvmlinux\tEXPORT_SYMBOL\t\n0x00000009\tfoo_mod_sym\tdrivers/foo\tEXPORT_SYMBOL_GPL\t\n",
         );
         let a = abi_check(&[ko.clone()], &exported);
-        assert_eq!((a.stock_modules, a.symbols, a.matched, a.vermagic.as_str()), (1, 2, 2, VERMAGIC));
+        assert_eq!(
+            (a.stock_modules, a.symbols, a.matched, a.vermagic.as_str()),
+            (1, 2, 2, VERMAGIC)
+        );
         assert!(a.mismatched.is_empty());
         let mut changed = exported.clone();
         changed.insert("kfree".into(), (0x3333, "vmlinux".into()));
         let a = abi_check(&[ko], &changed);
-        assert_eq!(a.mismatched, ["kfree: running 0x00002222, build 0x00003333"]);
+        assert_eq!(
+            a.mismatched,
+            ["kfree: running 0x00002222, build 0x00003333"]
+        );
     }
 
     fn cfg() -> Config {
         let text = include_str!("../../../../usr/share/mios/mios.toml");
         let data: Value = toml::from_str(text).unwrap();
-        Config::from_ssot(&data).unwrap().expect("[wsl2.kernel] declared")
+        Config::from_ssot(&data)
+            .unwrap()
+            .expect("[wsl2.kernel] declared")
     }
 
     #[test]
@@ -1316,23 +1649,39 @@ mod tests {
         let c = cfg();
         assert_eq!(c.mode, Mode::Modules);
         assert_eq!(c.kms, "vkms");
-        assert!(c.modules_config.iter().any(|f| f.line() == "CONFIG_DRM_VKMS=m"));
-        assert!(c.kernel_config.iter().any(|f| f.line() == "CONFIG_DRM_VKMS=y"));
+        assert!(c
+            .modules_config
+            .iter()
+            .any(|f| f.line() == "CONFIG_DRM_VKMS=m"));
+        assert!(c
+            .kernel_config
+            .iter()
+            .any(|f| f.line() == "CONFIG_DRM_VKMS=y"));
         assert_eq!(c.load, ["vkms"]);
         let cf = containerfile(&c);
-        assert!(cf.contains(&format!("FROM {}\n", c.builder_image)) && cf.contains("dwarves"), "{cf}");
+        assert!(
+            cf.contains(&format!("FROM {}\n", c.builder_image)) && cf.contains("dwarves"),
+            "{cf}"
+        );
         assert!(builder_tag(&c).starts_with("localhost/mios-wsl-kernel-builder:"));
         // The kernel mode keeps WSL in the release (systemd-detect-virt) and stops auto-versioning.
         let k = fragments(&c, Mode::Kernel);
-        assert!(k.iter().any(|f| f.symbol == "CONFIG_LOCALVERSION" && f.value.contains("WSL")));
-        assert!(k.iter().any(|f| f.line() == "# CONFIG_LOCALVERSION_AUTO is not set"));
+        assert!(k
+            .iter()
+            .any(|f| f.symbol == "CONFIG_LOCALVERSION" && f.value.contains("WSL")));
+        assert!(k
+            .iter()
+            .any(|f| f.line() == "# CONFIG_LOCALVERSION_AUTO is not set"));
     }
 
     #[test]
     fn the_udev_rule_names_only_the_vkms_card() {
         let rule = udev_rule(&cfg());
         let line = rule.lines().find(|l| !l.starts_with('#')).unwrap();
-        assert_eq!(line, "SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", KERNELS==\"vkms\", SYMLINK+=\"dri/igpu\"");
+        assert_eq!(
+            line,
+            "SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", KERNELS==\"vkms\", SYMLINK+=\"dri/igpu\""
+        );
     }
 
     #[cfg(unix)]
@@ -1344,7 +1693,11 @@ mod tests {
         let proc_ = d.path().join("proc");
         let sys = d.path().join("sys");
         fs::create_dir_all(proc_.join("sys/kernel")).unwrap();
-        fs::write(proc_.join("sys/kernel/osrelease"), "6.18.58.1-microsoft-standard-WSL2\n").unwrap();
+        fs::write(
+            proc_.join("sys/kernel/osrelease"),
+            "6.18.58.1-microsoft-standard-WSL2\n",
+        )
+        .unwrap();
         fs::create_dir_all(sys.join("class/drm")).unwrap();
         let work = d.path().join("work");
         let stage = work.join("stage/modules/6.18.58.1-microsoft-standard-WSL2");
@@ -1387,7 +1740,10 @@ mod tests {
         let r = install(&c, &root, &o).unwrap();
         let dir = c.store_for(&root, Mode::Modules, "6.18.58.1-microsoft-standard-WSL2");
         assert_eq!(fs::read(dir.join("vkms.ko")).unwrap(), b"ko");
-        assert_eq!(r["next"][0], format!("sudo systemctl start {}", c.load_unit));
+        assert_eq!(
+            r["next"][0],
+            format!("sudo systemctl start {}", c.load_unit)
+        );
         // A stage whose file changed after the build is refused.
         fs::write(stage.join("vkms.ko"), b"evil").unwrap();
         assert!(install(&c, &root, &o).unwrap_err().0.contains("sha256"));

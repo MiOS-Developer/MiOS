@@ -1298,8 +1298,10 @@ launch_help = "Pair {host}:{port} in Moonlight"
             .insert("requires_wsl2".into(), Value::Array(vec!["vnc:kms".into()]));
         d.as_table_mut().unwrap().insert(
             "wsl2".into(),
-            toml::from_str("kms = \"vkms\"\n[kernel]\ndesktop_unit = \"mios-wsl-desktop.service\"\n")
-                .unwrap(),
+            toml::from_str(
+                "kms = \"vkms\"\n[kernel]\ndesktop_unit = \"mios-wsl-desktop.service\"\n",
+            )
+            .unwrap(),
         );
         // vkms gives the guest a KMS device: Hyprland runs, VNC reaches the forwarded [ports].vnc.
         let vkms = HostFacts {
@@ -1326,7 +1328,11 @@ launch_help = "Pair {host}:{port} in Moonlight"
             r.contains("requires_wsl2 holds it until [wsl2].kms is on (it is \"none\")"),
             "{r}"
         );
-        assert_eq!(windows_gate_off(&d, "rdp"), None, "an ungated key is never held");
+        assert_eq!(
+            windows_gate_off(&d, "rdp"),
+            None,
+            "an ungated key is never held"
+        );
         // Without KMS the step probed on the guest is named, then how it serves meanwhile.
         let wsl = HostFacts::assumed("wsl").unwrap();
         let live = Live {

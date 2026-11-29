@@ -1222,7 +1222,10 @@ provided_by = ""
         let on_wsl = wayvnc_argv_for(&v, &wsl, bin, &p, "HEADLESS-MIOS-VNC");
         assert!(!on_wsl.contains(&"-g".to_owned()), "{on_wsl:?}");
         assert_eq!(on_wsl.len() + 1, argv.len());
-        assert_eq!(wayvnc_argv_for(&v, &blade, bin, &p, "HEADLESS-MIOS-VNC"), argv);
+        assert_eq!(
+            wayvnc_argv_for(&v, &blade, bin, &p, "HEADLESS-MIOS-VNC"),
+            argv
+        );
     }
 
     #[test]
