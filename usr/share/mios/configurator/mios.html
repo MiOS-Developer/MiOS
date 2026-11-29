@@ -2604,6 +2604,86 @@
       </div>
     </details>
 
+    <details class="section" id="adv-remote-vnc">
+      <summary>Remote &middot; VNC into the live desktop <span class="phase-badge">remote.vnc</span></summary>
+      <div class="section-body">
+        <p style="color: var(--muted); font-size: 12px; margin: 0 0 12px;">
+          Lets a VeNCrypt VNC client (TigerVNC, Remmina, Guacamole) attach to the operator's <b>running</b> Hyprland
+          session: wayvnc on <code>[ports].vnc</code> captures a dedicated headless output, so a Blade with no monitor
+          still serves a desktop. Sign-in is always the operator's own account password (PAM) inside TLS; the
+          certificate is generated on first start. The port opens only on the Tailscale zone
+          (<code>[remote.rdp].tailscale_interface</code> / <code>tailscale_cidrs</code>); LAN is an explicit opt-in.
+        </p>
+        <div class="grid">
+          <fieldset>
+            <legend>[remote.vnc] &mdash; access</legend>
+            <label for="f-vnc-enabled">enabled</label>
+            <input type="text" id="f-vnc-enabled" data-key="remote.vnc.enabled" data-type="bool" placeholder="true">
+
+            <label for="f-vnc-uid">operator_uid (whose live session is shared)</label>
+            <input type="text" id="f-vnc-uid" data-key="remote.vnc.operator_uid" data-type="int" placeholder="1000">
+
+            <label for="f-vnc-auth">auth (only "pam": the operator's password over TLS)</label>
+            <input type="text" id="f-vnc-auth" data-key="remote.vnc.auth" placeholder="pam">
+
+            <label for="f-vnc-ts">allow_tailscale</label>
+            <input type="text" id="f-vnc-ts" data-key="remote.vnc.allow_tailscale" data-type="bool" placeholder="true">
+
+            <label for="f-vnc-lan">allow_lan (opt-in, source-restricted to [remote.rdp].lan_cidrs)</label>
+            <input type="text" id="f-vnc-lan" data-key="remote.vnc.allow_lan" data-type="bool" placeholder="false">
+
+            <label for="f-vnc-gw">allow_hosting_gateway (WSL guest: the Windows host's portproxy address only)</label>
+            <input type="text" id="f-vnc-gw" data-key="remote.vnc.allow_hosting_gateway" data-type="bool" placeholder="true">
+
+            <label for="f-vnc-addr">listen_address</label>
+            <input type="text" id="f-vnc-addr" data-key="remote.vnc.listen_address" placeholder="::">
+
+            <label for="f-vnc-certdir">cert_dir (under $XDG_STATE_HOME, made on first start)</label>
+            <input type="text" id="f-vnc-certdir" data-key="remote.vnc.cert_dir" placeholder="mios/vnc">
+
+            <label for="f-vnc-certdays">cert_days</label>
+            <input type="text" id="f-vnc-certdays" data-key="remote.vnc.cert_days" data-type="int" placeholder="3650">
+          </fieldset>
+
+          <fieldset>
+            <legend>Output &amp; capture</legend>
+            <label for="f-vnc-mode">mode (virtual = headless output | mirror = a physical output)</label>
+            <input type="text" id="f-vnc-mode" data-key="remote.vnc.mode" placeholder="virtual">
+
+            <label for="f-vnc-vout">virtual_output (HEADLESS-*)</label>
+            <input type="text" id="f-vnc-vout" data-key="remote.vnc.virtual_output" placeholder="HEADLESS-MIOS-VNC">
+
+            <label for="f-vnc-vmode">virtual_mode (WxH[@Hz])</label>
+            <input type="text" id="f-vnc-vmode" data-key="remote.vnc.virtual_mode" placeholder="1920x1080@60">
+
+            <label for="f-vnc-vpos">virtual_position (auto or XxY)</label>
+            <input type="text" id="f-vnc-vpos" data-key="remote.vnc.virtual_position" placeholder="auto">
+
+            <label for="f-vnc-vws">virtual_workspace (empty = none)</label>
+            <input type="text" id="f-vnc-vws" data-key="remote.vnc.virtual_workspace" placeholder="vnc">
+
+            <label for="f-vnc-out">output (mode = mirror; empty = focused monitor)</label>
+            <input type="text" id="f-vnc-out" data-key="remote.vnc.output" placeholder="">
+
+            <label for="f-vnc-keep">keep_virtual_output</label>
+            <input type="text" id="f-vnc-keep" data-key="remote.vnc.keep_virtual_output" data-type="bool" placeholder="false">
+
+            <label for="f-vnc-fps">max_fps (wayvnc -f)</label>
+            <input type="text" id="f-vnc-fps" data-key="remote.vnc.max_fps" data-type="int" placeholder="60">
+
+            <label for="f-vnc-kb">keyboard_layout (wayvnc -k)</label>
+            <input type="text" id="f-vnc-kb" data-key="remote.vnc.keyboard_layout" placeholder="us">
+
+            <label for="f-vnc-dmabuf">capture_dmabuf (wayvnc -g)</label>
+            <input type="text" id="f-vnc-dmabuf" data-key="remote.vnc.capture_dmabuf" data-type="bool" placeholder="true">
+
+            <label for="f-vnc-bin">wayvnc_binary (auto or an absolute path)</label>
+            <input type="text" id="f-vnc-bin" data-key="remote.vnc.wayvnc_binary" placeholder="auto">
+          </fieldset>
+        </div>
+      </div>
+    </details>
+
     <details class="section" id="adv-color-presets">
       <summary>Color presets · jump-to baselines <span class="phase-badge">Phase 4 · Overlay</span></summary>
       <div class="section-body">
@@ -3042,6 +3122,8 @@
         <input type="text" id="f-port-ceph" data-key="ports.ceph_dashboard" data-type="int" placeholder="8443">
         <label for="f-port-rdp">rdp (GNOME Remote Desktop / xRDP)</label>
         <input type="text" id="f-port-rdp" data-key="ports.rdp" data-type="int" placeholder="3389">
+        <label for="f-port-vnc">vnc (wayvnc into the live MiOS session, [remote.vnc])</label>
+        <input type="text" id="f-port-vnc" data-key="ports.vnc" data-type="int" placeholder="8340">
         <label for="f-port-pgvector">pgvector (unified agent datastore)</label>
         <input type="text" id="f-port-pgvector" data-key="ports.pgvector" data-type="int" placeholder="5432">
         <label for="f-port-agent-pipe">agent_pipe (standalone router + refine + critic; fronts hermes)</label>

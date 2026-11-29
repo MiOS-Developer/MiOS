@@ -527,6 +527,19 @@ ExecStart = "/usr/libexec/mios/mios-rdp firewall"
 [units."mios-rdp-firewall.service".Install]
 WantedBy = "multi-user.target"
 
+[units."mios-vnc-firewall.service".Unit]
+Description = "MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc])"
+Documentation = "file:///usr/share/doc/mios/remote-desktop.md"
+After = "firewalld.service"
+Wants = "firewalld.service"
+ConditionPathExists = "/usr/bin/firewall-cmd"
+[units."mios-vnc-firewall.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/bin/mios-gen remote-desktop firewall"
+[units."mios-vnc-firewall.service".Install]
+WantedBy = "multi-user.target"
+
 [units."mios-bootc-switch.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors /var/lib/mios/forge-runner/last-build.txt to trigger mios-bootc-switch.service, automating the bootc kernel/image switch immediately after a Forgejo Runner build completes.\n# AI-related: /usr/libexec/mios/bootc-switch-from-build.sh, mios-bootc-switch, mios-bootc-switch.service, multi-user.target\n# /usr/lib/systemd/system/mios-bootc-switch.path\n# Watches the build-output sentinel that the Forgejo Runner workflow\n# writes after a successful `podman build`. PathChanged fires on\n# either creation or modification, so re-running the workflow with\n# the same image ref still triggers a re-stage (bootc switch is\n# idempotent on identical refs -- this is fine)."
 Description = "'MiOS' watch for Forgejo Runner build output -> bootc switch"
@@ -7677,6 +7690,142 @@ speaker_sink_prefix = "mios-remote-speaker" # unique native sink per connected R
 camera_source_prefix = "mios-remote-camera" # unique Video/Source node per selected remote camera
 
 # ----------------------------------------------------------------------------
+# [remote.vnc] -- VNC (RFB 3.8) into the operator's LIVE MiOS session (Hyprland +
+# extensions + Quickshell, GTK/Qt apps) for VeNCrypt-capable VNC clients: TigerVNC,
+# Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot drive Hyprland, so
+# this is the wlroots-protocol path: wayvnc (the upstream build of
+# automation/70-bake-wayvnc-upstream.sh when installed) captures a dedicated
+# HEADLESS-* output of the same Hyprland (mode "virtual"), so a Blade with no
+# monitor attached still serves a desktop -- the output exists without a display.
+# Unit: user mios-vnc.service (PartOf mios-desktop.target): creates the output,
+# renders the wayvnc config into $XDG_RUNTIME_DIR/mios-vnc (0600) and execs wayvnc
+# on listen_address:[ports].vnc; stopping it removes the output.
+# Auth: never rendered without it. auth = "pam" (the only mode): wayvnc
+# enable_auth + enable_pam against PAM service usr/lib/pam.d/wayvnc with the
+# operator's own account password -- wayvnc runs as the operator, so no other
+# account's password can verify. Encryption: VeNCrypt X.509 TLS (X509Plain, the only
+# security type offered) with a self-signed host certificate generated on first start
+# under $XDG_STATE_HOME/<cert_dir> (0600, 0700 dir), never baked into the image.
+# RSA-AES is not offered: the shipped wayvnc build refuses every RSA key and exits.
+# Firewall: system mios-vnc-firewall.service opens [ports].vnc ONLY on the zone that
+# holds [remote.rdp].tailscale_interface (else source rich rules for
+# [remote.rdp].tailscale_cidrs) -- the tailnet definition is [remote.rdp]'s, one copy;
+# allow_lan adds [remote.rdp].lan_cidrs; on a WSL guest with NAT (MiOS-DEV) the
+# tailnet ends on the Windows host, whose portproxy connects from the guest's
+# default-route gateway, so allow_hosting_gateway admits that ONE address (never the
+# NAT subnet). Consumer: tools/native/mios-gen/src/remote_desktop.rs
+# (`mios-gen remote-desktop vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`).
+# ----------------------------------------------------------------------------
+[remote.vnc]
+enabled             = true
+operator_uid        = 1000          # desktop operator; its live Hyprland session is the one shared (as [remote.rdp].operator_uid)
+mode                = "virtual"     # "virtual" = a dedicated HEADLESS-* output of the live session (no physical display needed) | "mirror" = share a physical output
+virtual_output      = "HEADLESS-MIOS-VNC"   # must start with HEADLESS- and differ from [remote.rdp].virtual_output
+virtual_mode        = "1920x1080@60"  # fixed WxH[@Hz] of the virtual output; wayvnc runs --disable-resizing (a wlr-output-management resize re-lists every head and Hyprland replaced the physical monitor's rule)
+virtual_position    = "auto"        # "auto" = Hyprland places it | "XxY" = fixed logical position
+virtual_workspace   = "vnc"         # default workspace of the virtual output (named; "" = none)
+output              = ""            # mode = "mirror": the output to share; "" = the focused output at start
+keep_virtual_output = false         # true = leave the virtual output in place when the unit stops
+listen_address      = "::"          # wayvnc address ("::" = every IPv6 and v4-mapped IPv4 address; "0.0.0.0" on a host without IPv6); the firewall decides who reaches it
+max_fps             = 60            # wayvnc -f
+keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
+capture_dmabuf      = true          # wayvnc -g: capture into GPU dmabufs (no CPU readback on the Hyprland main loop)
+auth                = "pam"         # the only mode: the operator's account password over TLS
+cert_dir            = "mios/vnc"    # relative to $XDG_STATE_HOME (~/.local/state): cert.pem + key.pem (VeNCrypt X.509 TLS)
+cert_days           = 3650
+wayvnc_binary       = "auto"        # "auto" = /usr/libexec/mios/wayvnc/wayvnc (upstream build) when installed, else /usr/bin/wayvnc; or an absolute path
+allow_tailscale     = true
+allow_lan           = false         # opt-in: also accept VNC from [remote.rdp].lan_cidrs (source-restricted rich rules)
+allow_hosting_gateway = true        # WSL guest only: admit the single default-route gateway address the Windows host's portproxy connects from
+
+# ----------------------------------------------------------------------------
+# [remote.sessions] -- desktop session type -> remote transports, the map a remote
+# login (the tuigreet/greetd-remote selector, the Portal, Guacamole connections)
+# reads after a session is chosen: `mios-gen remote-desktop transports [--session T]`
+# prints it as an OpenAI-shaped list with every transport resolved for THIS host
+# (port, unit, available + reason) and a session's default = its first available
+# transport. Availability follows the hardware: Hyprland needs a KMS device (a
+# Blade's GPU, a VM's virtio-gpu) even with no monitor attached; a WSL guest has
+# none (vgem only, no vkms) and its parent compositors fail Hyprland's backend
+# (WSLg offers no linux-dmabuf, a headless mutter parent only linux-dmabuf v3), so
+# MiOS-DEV serves the GNOME and MiOS-Tmux sessions; GNOME runs headless (mutter
+# --headless renders through GBM on vgem) behind the GRD remote login.
+# compositor: "hyprland" | "mutter" | "" (no compositor). session_files are looked up
+# in the greeter's session_dirs; desktop_names match XDG_CURRENT_DESKTOP.
+# ----------------------------------------------------------------------------
+[remote.sessions]
+order = ["mios", "gnome", "tmux-os"]
+
+[remote.sessions.mios]
+label         = "MiOS (Hyprland + extensions + Quickshell, GTK/Qt apps)"
+desktop_names = ["Hyprland"]
+session_files = ["hyprland.desktop", "mios-desktop-dgpu.desktop"]
+compositor    = "hyprland"
+transports    = ["rdp-live", "vnc"]
+
+[remote.sessions.gnome]
+label         = "GNOME"
+desktop_names = ["GNOME"]
+session_files = ["gnome.desktop", "gnome-wayland.desktop"]
+compositor    = "mutter"
+transports    = ["grd-remote-login"]
+
+[remote.sessions.tmux-os]
+label         = "MiOS-Tmux console (tmux-os sessions, apps and TUIs)"
+desktop_names = []
+session_files = ["tmux-console.desktop"]
+compositor    = ""
+transports    = ["ssh", "ttyd"]
+
+# [remote.transports.<name>] -- how a client reaches a session: protocol, the [ports]
+# key it listens on, the unit serving it (scope system|user) and the SSOT table whose
+# `enabled` gates it (provided_by; "" = provisioned outside this map).
+[remote.transports.rdp-live]
+protocol    = "rdp"
+port        = "rdp"
+unit        = "xrdp.service"            # [remote.rdp].server = "native" serves the same port from user mios-rdp-native.service
+scope       = "system"
+provided_by = "remote.rdp"
+clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+
+[remote.transports.vnc]
+protocol    = "vnc"
+port        = "vnc"
+unit        = "mios-vnc.service"
+scope       = "user"
+provided_by = "remote.vnc"
+clients     = ["TigerVNC", "Remmina", "Guacamole (vnc)"]   # VeNCrypt X509Plain clients
+
+# GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
+# and GDM starts a headless GNOME session (mutter --headless, a seatless logind
+# session), handed over to the user's gnome-remote-desktop. The server on [ports].rdp,
+# its TLS, credentials and GDM belong to the GRD/RDP provisioning; this entry wires only
+# the session type to it.
+[remote.transports.grd-remote-login]
+protocol    = "rdp"
+port        = "rdp"
+unit        = "gnome-remote-desktop.service"
+scope       = "system"
+provided_by = ""
+clients     = ["Windows App", "mstsc", "FreeRDP", "Remmina", "Guacamole (rdp)"]
+
+[remote.transports.ssh]
+protocol    = "ssh"
+port        = "ssh"
+unit        = "sshd.service"
+scope       = "system"
+provided_by = ""
+clients     = ["OpenSSH", "Windows Terminal"]
+
+[remote.transports.ttyd]
+protocol    = "http"                    # loopback; the tailnet reaches it through [tailscale.serve.routes.ttyd_bash]
+port        = "ttyd_bash"
+unit        = "mios-ttyd-bash.service"
+scope       = "system"
+provided_by = ""
+clients     = ["browser"]
+
+# ----------------------------------------------------------------------------
 # [remote.device_forwarding] -- one policy and one capability report for every
 # remote/VM generic-USB path on MiOS: RDP URBDRC (MS-RDPEUSB -> USB/IP vhci,
 # [remote.rdp.redirect].usb), SPICE usbredir (remote-viewer / QEMU usb-redir) and
@@ -10589,7 +10738,8 @@ guacamole_web      = 8220     # mios-guacamole browser desktop
 ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
 rdp                = 8300     # GNOME Remote Desktop / xRDP
-pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
+vnc                = 8340     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
+pgvector           = 8600    # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
@@ -10662,7 +10812,7 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal"]
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "vnc"]
 doc     = "Remote desktop and browser-pty session surfaces."
 
 [ports.categories.forge]
@@ -20065,6 +20215,7 @@ unit = [
     "tests/test-design-language-live.py",
     "tests/test-design-language.py",
     "tests/test-device-forwarding.py",
+    "tests/test-remote-desktop.py",
     "tests/test-dock-hud.py",
     "tests/test-gpu-display-routing.py",
     "tests/test-hyprland-capture-patch-live.py",
@@ -21020,7 +21171,7 @@ bevel_alpha = 1.0
 
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -21203,6 +21354,29 @@ Documentation = "file:///usr/libexec/mios/mios-rdp"
 [user_units."mios-rdp-native-failed.service".Service]
 Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-rdp native-failed \"mios-rdp-native.service failed\""
+
+# [remote.vnc]: wayvnc into the live Hyprland session on a dedicated HEADLESS-* output (no physical
+# display needed), PAM over TLS on [ports].vnc. ExecCondition skips the unit (with the reason in the
+# journal) when the transport is disabled, wayvnc is missing or the PAM service is absent -- an
+# unauthenticated listener is never started. Stopping the unit removes the output.
+[user_units."mios-vnc.service".Unit]
+Description = "MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc])"
+Documentation = "man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target"
+Requisite = "graphical-session.target"
+StartLimitIntervalSec = 120
+StartLimitBurst = 10
+[user_units."mios-vnc.service".Service]
+Type = "exec"
+ExecCondition = "/usr/bin/mios-gen remote-desktop vnc-enabled"
+ExecStart = "/usr/bin/mios-gen remote-desktop vnc-serve"
+ExecStopPost = "/usr/bin/mios-gen remote-desktop vnc-stop"
+Restart = "on-failure"
+RestartSec = 5
+Nice = 5
+[user_units."mios-vnc.service".Install]
+WantedBy = "mios-desktop.target"
 
 [units."mios-rdp-priv.socket".Unit]
 Description = "MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback)"
