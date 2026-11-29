@@ -6180,6 +6180,55 @@ test_edge_status() {
 test_legacy_archive() {  # A stray file in the store must fail; tools/test_drift-checks.py TestLegacyArchive plants the rest.
     local p="${ROOT}/.archive/hooks/neg-probe"; mkdir -p "${p%/*}"; : > "$p"; _neg_gate check_legacy_archive && { rm -f "$p"; die "check_legacy_archive passed with a stray file in .archive"; }; rm -f "$p"; rmdir "${p%/*}" 2>/dev/null || :; _neg_gate check_legacy_archive || die "check_legacy_archive failed after restoration: $_NEG_GATE_OUT"; }
 
+
+# One SSOT plant, the check must go red naming it, then the restored tree must
+# be green again. The SSOT is restored byte-for-byte from a copy, never by an
+# inverse edit, so a plant that fails to apply cannot leave the tree mutated.
+_ssot_plant_case() {
+    local check="$1" what="$2" expect="$3" sedexpr="$4"
+    local toml="${ROOT}/usr/share/mios/mios.toml"
+    _neg_gate "$check" || die "$check is red before the probe: $_NEG_GATE_OUT"
+    local backup; backup="$(mktemp)"; cp -p "$toml" "$backup"
+    sed -i -E "$sedexpr" "$toml"
+    if cmp -s "$toml" "$backup"; then
+        cp -p "$backup" "$toml"; rm -f "$backup"
+        die "$check probe did not apply ($what) -- the SSOT shape it targets moved"
+    fi
+    if _neg_gate "$check"; then
+        cp -p "$backup" "$toml"; rm -f "$backup"
+        die "$check passed despite $what"
+    fi
+    if ! grep -qF -- "$expect" <<<"$_NEG_GATE_OUT"; then
+        cp -p "$backup" "$toml"; rm -f "$backup"
+        die "$check failed for the wrong reason on $what (expected '$expect'): $_NEG_GATE_OUT"
+    fi
+    cp -p "$backup" "$toml" && rm -f "$backup"
+    _neg_gate "$check" || die "$check failed after restoration: $_NEG_GATE_OUT"
+    log "$check negative test passed"
+}
+
+test_keybind_collisions() {
+    log "Testing check_keybind_collisions"
+    # A binding whose action namespace is not declared is a contract violation.
+    _ssot_plant_case check_keybind_collisions "the hypr namespace dropped from action_namespaces" \
+        'must be <namespace>:<verb> with a namespace in action_namespaces' \
+        's/^action_namespaces = \["hypr", /action_namespaces = [/'
+}
+
+test_memory_poisoning_scan() {
+    log "Testing check_memory_poisoning_scan"
+    _ssot_plant_case check_memory_poisoning_scan "[pgvector].memory_guard_mode set to off" \
+        "memory_guard_mode in SSOT is 'off'" \
+        's/^memory_guard_mode *= *"[a-z]+"/memory_guard_mode = "off"/'
+}
+
+test_portal_product() {
+    log "Testing check_portal_product"
+    _ssot_plant_case check_portal_product "the [desktop.portal.gecko] spec table renamed away" \
+        '[desktop.portal.gecko].name is missing' \
+        's/^\[desktop\.portal\.gecko\]$/[desktop.portal.gecko_probe]/'
+}
+
 main() {
     if [[ $# -eq 1 && -n "$1" ]]; then
         if declare -f "$1" >/dev/null; then
@@ -6420,6 +6469,9 @@ _run_test test_leaked_fixtures
     _run_test test_rust_categories
     _run_test test_agentpipe_mypy
     _run_test test_legacy_archive
+    _run_test test_keybind_collisions
+    _run_test test_memory_poisoning_scan
+    _run_test test_portal_product
     if (( ${#_FAILED[@]} )); then
         echo -e "[1;31m[drift-gate-negatives][0m ${#_FAILED[@]} test(s) failed:" >&2
         printf '  %s
