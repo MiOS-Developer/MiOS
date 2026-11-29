@@ -6101,7 +6101,7 @@
       "path": "src/mios-rs/miosd/src/remote_sessions.rs",
       "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).",
       "related": [
-        "usr/share/mios/mios.toml [remote.sessions] [tailscale.serve.routes] [ports] [identity]",
+        "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/sessions.rs",
         "src/mios-rs/miosd/src/remote_login.rs"
       ],
@@ -10878,7 +10878,7 @@
       "path": "tests/test-remote-session-catalogue.py",
       "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
       "related": [
-        "usr/share/mios/mios.toml [remote.sessions] [terminal.remote_login] [ttyd]",
+        "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/remote_sessions.rs",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/libexec/mios/mios-ttyd-launch"
@@ -14104,7 +14104,7 @@
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
       "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
-        "usr/share/mios/mios.toml [remote.sessions] [remote.transports] [remote.vnc] [ports].vnc",
+        "usr/share/mios/mios.toml [remote.vnc]",
         "usr/lib/systemd/user/mios-vnc.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
