@@ -1,4 +1,4 @@
-# AI-hint: Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (T-169 / ISOL-01).
+# AI-hint: Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (task_170 / ISOL-01).
 # AI-doc: usr/share/doc/mios/concepts/container-os-runtime.md
 [Unit]
 Description=MiOS libkrun MicroVM Sandbox (%i)

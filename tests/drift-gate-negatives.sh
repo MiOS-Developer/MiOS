@@ -206,7 +206,7 @@ test_shellcheck_failure() {
     local tmp_bin_dir
     tmp_bin_dir="$(mktemp -d)"
 
-    # Sub-test 1: Task AGY-1810 - shellcheck absence under MIOS_DRIFT_REQUIRE_TOOLS=1 vs unset
+    # Sub-test 1: task_2389 - shellcheck absence under MIOS_DRIFT_REQUIRE_TOOLS=1 vs unset
     cat << 'EOF' > "${tmp_bin_dir}/shellcheck"
 #!/bin/sh
 echo "shellcheck: command not found" >&2
