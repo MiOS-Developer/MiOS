@@ -17,7 +17,22 @@ if [ ! -r "$SRC" ]; then
     log "Source missing: $SRC"
     exit 1
 fi
-SRC_BYTES=$(wc -c < "$SRC")
+# The managed body = the vendor soul + the shared tool grounding rendered from
+# [ai.tool_catalogue] (the same text agent-pipe injects), between its own markers
+# and ahead of any runtime context block.
+GROUNDING_BEGIN="### MIOS-TOOL-GROUNDING-BEGIN (managed by mios-hermes-soul-sync from [ai.tool_catalogue])"
+GROUNDING_END="### MIOS-TOOL-GROUNDING-END"
+CATALOGUE_PY="${MIOS_TOOL_CATALOGUE_PY:-/usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py}"
+WORKER_HOME_DIR="${MIOS_HERMES_WORKER_HOME:-/var/lib/mios/hermes-worker}"
+BODY=$(mktemp)
+trap 'rm -f "$BODY"' EXIT
+cat "$SRC" > "$BODY"
+_grounding="$(python3 "$CATALOGUE_PY" --grounding 2>/dev/null || true)"
+if [ -n "$_grounding" ]; then
+    printf '\n\n%s\n\n%s\n\n%s\n' "$GROUNDING_BEGIN" "$_grounding" "$GROUNDING_END" >> "$BODY"
+fi
+
+_trim_tail() { awk '{ l[NR]=$0; if ($0 != "") last=NR } END { for (i=1; i<=last; i++) print l[i] }' "$1"; }
 
 sync_one() {
     target="$1"; o_user="$2"; o_group="$3"
@@ -26,7 +41,7 @@ sync_one() {
     if [ ! -f "$target" ]; then
         install -d -m 0755 -o "$o_user" -g "$o_group" "$home_dir" 2>/dev/null || \
         install -d -m 0755 "$home_dir" 2>/dev/null || return 0
-        cp -f "$SRC" "$target" 2>/dev/null || return 0
+        cp -f "$BODY" "$target" 2>/dev/null || return 0
         chown "$o_user:$o_group" "$target" 2>/dev/null || true
         chmod 0644 "$target" 2>/dev/null || true
         log "Seeded $target"
@@ -34,18 +49,20 @@ sync_one() {
     fi
 
     if ! grep -q 'MiOS-managed' "$target" 2>/dev/null; then
-        log "$target lacks 'MiOS-managed' marker"
-        return 0
+        # The upstream default persona knows nothing of MiOS: replace it. A soul
+        # the operator wrote stays untouched.
+        if ! grep -qiE 'created by Nous Research|You are Hermes Agent' "$target" 2>/dev/null; then
+            log "$target lacks 'MiOS-managed' marker"
+            return 0
+        fi
     fi
 
     tbody=$(mktemp)
     awk -v m="$SOUL_CTX_MARKER" '
         { if (index($0, m) > 0) { exit } else { print } }
     ' "$target" > "$tbody"
-    sed -i -e '$ { /^$/d; }' "$tbody" 2>/dev/null || true
-    tbody_bytes=$(wc -c < "$tbody")
 
-    if [ "$tbody_bytes" -ge "$SRC_BYTES" ] && cmp -s -n "$SRC_BYTES" "$SRC" "$target"; then
+    if cmp -s <(_trim_tail "$tbody") <(_trim_tail "$BODY"); then
         log "$target body current"
         rm -f "$tbody"
         return 0
@@ -58,7 +75,7 @@ sync_one() {
     ' "$target" > "$rctx"
 
     newf=$(mktemp)
-    cat "$SRC" > "$newf"
+    cat "$BODY" > "$newf"
     if [ -s "$rctx" ]; then
         printf '\n\n' >> "$newf"
         cat "$rctx" >> "$newf"
@@ -74,6 +91,11 @@ sync_one() {
 sync_one "${HERMES_HOME}/SOUL.md" "$SOUL_USER" "$SOUL_GROUP"
 
 if [ "$(id -u)" = 0 ]; then
+    if [ -d "$WORKER_HOME_DIR" ]; then
+        _wowner="$(stat -c '%U' "$WORKER_HOME_DIR" 2>/dev/null || echo root)"
+        _wgroup="$(stat -c '%G' "$WORKER_HOME_DIR" 2>/dev/null || echo "$_wowner")"
+        sync_one "${WORKER_HOME_DIR}/SOUL.md" "$_wowner" "$_wgroup"
+    fi
     for _h in /var/home/*/.hermes /home/*/.hermes /root/.hermes; do
         [ -d "$_h" ] || continue
         _udir="$(dirname "$_h")"

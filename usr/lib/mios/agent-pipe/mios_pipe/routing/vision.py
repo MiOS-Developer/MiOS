@@ -28,6 +28,7 @@ from mios_config import _AUTH_HOSTPORTS, _TOOL_BACKEND, _TOOL_BACKEND_MODEL
 from mios_pipe.routing.vision_context import (  # noqa: F401 -- re-exported
     _ELIDED_IMAGE, _DEFAULT_TOOL_CTX, _tool_ctx, _prune_request_to_context_budget,
 )
+from mios_pipe.routing import toolcatalogue as _toolcat
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -399,8 +400,13 @@ def _client_tools_inject_identity(messages: list) -> list:
     if _contract:
         lead_parts.append(_contract)
     lead_parts.append(_CLIENT_TOOLS_IDENTITY)
-    lead = "\n\n".join(lead_parts)
     msgs = [dict(m) for m in messages if isinstance(m, dict)]
+    # The shared SSOT capability grounding, once (a Hermes soul may already carry it).
+    _grounding = _toolcat.grounding_text(_VERB_CATALOG or None)
+    _first = str(msgs[0].get("content") or "") if msgs and msgs[0].get("role") in ("system", "developer") else ""
+    if _grounding and _grounding.split("\n", 1)[0] not in _first:
+        lead_parts.append(_grounding)
+    lead = "\n\n".join(lead_parts)
     if msgs and msgs[0].get("role") in ("system", "developer"):
         base = _resolve_unresolved_date_tokens(str(msgs[0].get("content") or ""))
         msgs[0]["content"] = lead + "\n\n" + base
@@ -1262,6 +1268,17 @@ async def _apply_client_tools_verity(msg: dict, messages: list, base_req: dict,
     return {**msg, "content": content}
 
 
+def _with_approval_note(msg: dict) -> dict:
+    """Append this turn's ask-to-run note when a gated action did not run."""
+    note = _toolcat.pending_approval_note()
+    if not note or not isinstance(msg, dict) or msg.get("tool_calls"):
+        return msg
+    content = str(msg.get("content") or "")
+    if "mios_proposed_action" in content:
+        return msg
+    return {**msg, "content": (content.rstrip() + "\n\n" + note).strip()}
+
+
 async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                              max_iters: int = 6,
                              usage_out: Optional[dict] = None) -> dict:
@@ -1285,6 +1302,7 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     if not client_names and body.get("tools"):
         client_names = {((t.get("function") or {}).get("name") or t.get("name"))
                         for t in (body.get("tools") or []) if isinstance(t, dict)}
+    _action_cats = _toolcat.action_match(_intent, body.get("messages"))
 
     if str(body.get("tool_choice") or "").strip().lower() == "none":
         tools = []
@@ -1292,7 +1310,8 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     else:
         has_mios_verbs = any(_name_is_verb(n) for n in client_names if n)
         if has_mios_verbs or len(client_names) >= DEFAULT_TOOL_CAP:
-            log.info("client harness tools detected (%d tools, mios_verbs=%s) -> suppressing redundant _mios_sel",
+            log.info("client harness tools detected (%d tools, mios_verbs=%s) -> no semantic "
+                     "MiOS selection; the SSOT tool catalogue is still merged",
                      len(client_names), has_mios_verbs)
             _mios_sel = []
         else:
@@ -1303,6 +1322,27 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                              if ((t.get("function") or {}).get("name") or t.get("name")) not in client_names]
             else:
                 _mios_sel = []
+        # The SSOT tool catalogue reaches EVERY client-tools caller (Hermes TUI,
+        # Open WebUI, any OpenAI client), whatever tools it brought. A name or a
+        # verb the caller already supplies stays the caller's (its own policy).
+        _client_verbs: set = set()
+        for _cn in client_names:
+            if _cn and _name_is_verb(_cn):
+                try:
+                    _client_verbs.add(_resolve_verb_key(_cn) if callable(_resolve_verb_key) else _cn)
+                except Exception:  # noqa: BLE001
+                    _client_verbs.add(_cn)
+        _catalogue = (_toolcat.catalogue_tools(
+            _VERB_CATALOG, _verb_to_openai_tool, exclude_names=client_names,
+            exclude_verbs=_client_verbs) if callable(_verb_to_openai_tool) else [])
+        _sel_names = {((t.get("function") or {}).get("name") or t.get("name")) for t in _mios_sel}
+        _mios_sel = list(_mios_sel) + [
+            t for t in _catalogue
+            if ((t.get("function") or {}).get("name") or t.get("name")) not in _sel_names]
+        if _catalogue:
+            log.info("client-tools: %d SSOT catalogue tool(s) merged beside %d client tool(s)%s",
+                     len(_catalogue), len(client_names),
+                     (" for " + "+".join(_action_cats)) if _action_cats else "")
 
         raw_tools = [t for t in (body.get("tools") or []) if isinstance(t, dict)] + _mios_sel
         seen_names = set()
@@ -1336,8 +1376,13 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     _guardrail_retries = 0
     _max_iters = max(1, max_iters)
     server_results = False
+    _force_choice = None
+    _approval_pending = False
     for _iter_idx in range(_max_iters):
         req = dict(base_req)
+        if _force_choice and tools:
+            req["tool_choice"] = _force_choice
+        _force_choice = None
         req["messages"] = messages
         resp = await _client_tools_backend(req)
         _accumulate_usage(usage_out, resp)
@@ -1349,6 +1394,17 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
         if not tcs:
             _content_str = str(msg.get("content") or "").strip()
             if _content_str:
+                if (tools and _action_cats and "__refusal" not in _seen
+                        and str(base_req.get("tool_choice") or "").strip().lower() != "none"
+                        and _iter_idx + 1 < _max_iters and _toolcat.is_refusal(_content_str)):
+                    _seen.add("__refusal")
+                    log.warning("client-tools: refusal-type answer to a %s request -> one forced tool retry",
+                                "+".join(_action_cats))
+                    messages.append(msg)
+                    messages.append({"role": "system", "content": _toolcat.refusal_correction(
+                        [_toolcat.tool_name(t) for t in tools])})
+                    _force_choice = "required"
+                    continue
                 if (tools and str(base_req.get("tool_choice") or "").strip().lower() != "none"
                         and _FALSE_WINDOW_CLAIM_RE.search(_content_str)
                         and _guardrail_retries < 2
@@ -1400,7 +1456,8 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                             except Exception as exc:  # noqa: BLE001 -- try next choice / degrade-open
                                 log.warning("client-tools missing-tool nudge (%s, %r) failed: %s",
                                             missing_tool, _choice, type(exc).__name__)
-                return await _apply_client_tools_verity(msg, messages, base_req, usage_out=usage_out)
+                return _with_approval_note(
+                    await _apply_client_tools_verity(msg, messages, base_req, usage_out=usage_out))
             break
         _guard_err = _validate_client_tool_calls(tcs)
         if _guard_err and _guardrail_retries < 2 and _iter_idx + 1 < _max_iters:
@@ -1441,6 +1498,8 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                     _resolve_verb_key(fn.get("name", "")), args, session_id=chat_id)
             except Exception as e:  # noqa: BLE001
                 result = {"success": False, "stderr": f"dispatch error: {e}"}
+            if isinstance(result, dict) and result.get("hitl_blocked"):
+                _approval_pending = True
             _err = _format_tool_error(result)
             if _err:
                 result = _err
@@ -1448,6 +1507,12 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
                 "role": "tool", "tool_call_id": tc.get("id"),
                 "content": json.dumps(result)[:4000]})
             server_results = True
+        if _approval_pending and "__approval" not in _seen:
+            _seen.add("__approval")
+            messages.append({"role": "system", "content": (
+                "APPROVAL PENDING: a requested desktop action did NOT run; it waits for the "
+                "operator's OK. Do not claim it ran. Say which action is waiting and that "
+                "replying yes runs it.")})
     if not server_results:
         raise _ClientToolsBackendError("The tool backend returned no actionable response")
     # Synthesis is justified only by actual server execution results. Keep all
@@ -1460,7 +1525,8 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     _accumulate_usage(usage_out, response)
     message = ((response.get("choices") or [{}])[0] or {}).get("message") or {}
     if str(message.get("content") or "").strip() and not message.get("tool_calls"):
-        return await _apply_client_tools_verity(message, messages, base_req, usage_out=usage_out)
+        return _with_approval_note(
+            await _apply_client_tools_verity(message, messages, base_req, usage_out=usage_out))
     raise _ClientToolsBackendError("The tool backend could not summarize the execution results")
 
 def _client_tools_wrap(msg: dict, chat_id: str, model: str,

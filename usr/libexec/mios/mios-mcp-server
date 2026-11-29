@@ -89,6 +89,37 @@ def _agent_pipe_url():
 
 AGENT_PIPE_URL = _agent_pipe_url()
 
+# MIOS_MCP_TOOL_SCOPE=catalogue narrows this server to the SSOT MiOS tool catalogue
+# ([ai.tool_catalogue]: its verbs plus the terminal mcp_tools it names). The Hermes
+# gateway worker runs it so: desktop, app, file, web and terminal control, and no
+# agent-routing or nested-agent tool that could re-enter the orchestrator. Fails closed.
+_TOOL_SCOPE = os.environ.get("MIOS_MCP_TOOL_SCOPE", "").strip().lower()
+_SCOPE_NAMES = None
+
+
+def _scope_names() -> frozenset:
+    global _SCOPE_NAMES
+    if _SCOPE_NAMES is None:
+        try:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib",
+                                "mios", "agent-pipe", "mios_pipe", "routing", "toolcatalogue.py")
+            spec = importlib.util.spec_from_file_location("mios_tool_catalogue_scope", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            verbs = mios_toml.section(mios_toml.load_merged(), "verbs") or {}
+            _SCOPE_NAMES = frozenset(module.scope_names(verbs))
+        except Exception as error:  # noqa: BLE001 -- no catalogue: nothing is in scope
+            sys.stderr.write(f"[mios-mcp] tool catalogue unavailable ({type(error).__name__}); "
+                             "the scoped server lists no tools\n")
+            _SCOPE_NAMES = frozenset()
+    return _SCOPE_NAMES
+
+
+def _scope_allows(name: str) -> bool:
+    if _TOOL_SCOPE != "catalogue":
+        return True
+    return name in _scope_names()
+
 
 def _ssot_protocol_version() -> str:
     """MCP revision this server DECLARES -- the [mcp].protocol_version SSOT shared
@@ -415,6 +446,8 @@ def _handle_tools_call(mid, params: dict) -> dict:
     args = (params or {}).get("arguments") or {}
     if not name:
         return _err(mid, -32602, "missing tool name")
+    if not _scope_allows(name):
+        return _err(mid, -32601, f"{name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")
     try:
         if name.startswith("mios_skill__"):
             real = name[len("mios_skill__"):]
@@ -1830,6 +1863,7 @@ def _sdk_server(terminal_only=False, http=False):
         federation = getattr(bridge, "federation", None)
         if federation is not None and federation.serves(_ctx.request is not None):
             rows.extend(await federation.tool_rows({row.get("name") for row in rows}))
+        rows = [row for row in rows if _scope_allows(str(row.get("name", "")))]
         rows.sort(key=lambda row: row.get("name", ""))
         return types.ListToolsResult(
             tools=[types.Tool.model_validate(row) for row in rows],
@@ -1837,6 +1871,10 @@ def _sdk_server(terminal_only=False, http=False):
         )
 
     async def call_tool(_ctx, params):
+        if not _scope_allows(str(params.name or "")):
+            return types.CallToolResult(content=[types.TextContent(
+                type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
+                isError=True)
         federation = getattr(_ctx.lifespan_context, "federation", None)
         if (federation is not None and federation.serves(_ctx.request is not None)
                 and federation.may_own(params.name)):

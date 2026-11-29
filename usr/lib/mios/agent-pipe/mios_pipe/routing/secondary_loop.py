@@ -182,7 +182,8 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                                   messages: list, tools: list, timeout,
                                   push, allow_write: bool = False, tool_choice=None,
                                   session_id: Optional[str] = None,
-                                  terminal_response: Optional[dict] = None, max_tokens=None) -> list:
+                                  terminal_response: Optional[dict] = None, max_tokens=None,
+                                  action_steps: int = 0) -> list:
     import sys
     import time
     msgs = list(messages)
@@ -207,7 +208,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             _cpu_ep = True
             wall_clock_budget_s = max(wall_clock_budget_s, 165.0)
             reflexion_enable = False
-            _tool_max_iters = min(max(1, _tool_max_iters), 2)
+            # A compound desktop/app/file request ("open Notepad and type X") needs a
+            # tool round per matched catalogue category before the summary round.
+            _tool_max_iters = min(max(1, _tool_max_iters), max(2, int(action_steps or 0) + 1))
             _replan_max = 0
             if max_tokens is None:
                 max_tokens = 240

@@ -45,3 +45,12 @@ fi
 
 chown mios-ai:mios-ai "$WORKER_CFG" 2>/dev/null || true
 chmod 0640 "$WORKER_CFG" 2>/dev/null || true
+
+# The persona of every Hermes home (this worker, the service home, operator
+# ~/.hermes): the MiOS soul plus the shared tool grounding. Without it the worker
+# ran the upstream default persona and denied desktop control. A soul-sync
+# failure never blocks the worker.
+if [[ -x /usr/libexec/mios/mios-hermes-soul-sync ]]; then
+    MIOS_HERMES_WORKER_HOME="$WORKER_HOME" /usr/libexec/mios/mios-hermes-soul-sync 2>&1 \
+        | while IFS= read -r _line; do _log "$_line"; done || true
+fi

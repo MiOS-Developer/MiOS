@@ -545,6 +545,7 @@ usr/share/mios/ai/*
 !/usr/share/mios/ai/agent-contract.md
 !/usr/share/mios/ai/hermes-soul.md
 !/usr/share/mios/ai/hermes-soul-full.md
+!/usr/share/mios/ai/tool-grounding.md
 usr/share/mios/knowledge/
 usr/share/mios/memory/
 usr/share/mios/user-preferences.md

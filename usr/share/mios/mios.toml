@@ -3301,6 +3301,13 @@ hidpi_scale_factor = 1.0
 restore_token_path = ""          # default: $XDG_STATE_HOME/mios/cu-restore-token (skips the portal consent dialog on re-use)
 grounding_model    = ""          # vision grounding tag; empty => mios-pc-vision default (qwen3-vl:4b on mios-llm-light) or the vLLM mios-grounding lane
 require_approval   = true        # write-class ops (click/type/key) go through the DoD/approval gate; read-class (screenshot/window-list/ground) auto
+# The verbs require_approval gates, from every entry point (agent-pipe dispatch):
+# injected keyboard/mouse input on the Windows and Linux desktops. An umbrella
+# verb whose `action` argument is in approval_read_actions stays automatic.
+# The gate records an ask-to-run proposal: the operator replies "yes" in the same
+# chat (keyed by the conversation), or approves it via /v1/hitl/approve and retries.
+approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller"]
+approval_read_actions = ["find", "list-element", "screenshot", "ground", "atspi", "window-list"]
 # mios-computer-use-server (the dual MCP+A2A node server) bind. Loopback-only in
 # vendor; set bind_address to the tailnet IP in your /etc overlay + firewall the
 # port to the tailnet to let the central pipe consume this desktop remotely.
@@ -7961,6 +7968,81 @@ max_retries = 0
 # SDK read/write/pool inactivity limits, not a total agent wall-clock deadline.
 timeout_s = 90.0
 connect_timeout_s = 5.0
+
+# [ai.tool_catalogue] -- the ONE MiOS tool catalogue every AI entry point exposes:
+# the terminal `@<prompt>` / `mios <prompt>` path and agent-pipe /v1/chat/completions
+# (native loop), Hermes TUI and Open WebUI turns that bring their own tools[]
+# (agent-pipe merges this catalogue and runs it server-side), and the Hermes gateway
+# worker (mios-mcp-server with MIOS_MCP_TOOL_SCOPE=catalogue). Entries are [verbs.*]
+# keys; the model sees each verb's model_name. Hidden verbs belong here on purpose:
+# hidden only keeps a verb off the generic worker surface, never off this catalogue.
+# Per category: `verbs`, the clause-leading phrases (`leading`) and the anywhere
+# phrases (`anywhere`) that mark a request as needing it. A request matching an
+# `action_categories` entry is routed to a tool lane (never a tool-less chat path),
+# keeps its catalogue tools on compact CPU lanes, and a refusal-type answer to it
+# (`refusal_phrases`) is corrected once with a forced tool call.
+# The shared grounding prose lives in grounding_file ({catalogue} renders the tools).
+[ai.tool_catalogue]
+enable = true
+grounding_file = "/usr/share/mios/ai/tool-grounding.md"
+compact_tool_cap = 8
+categories = ["desktop", "apps", "files", "web", "terminal"]
+action_categories = ["desktop", "apps", "files", "terminal"]
+clause_lead_words = ["please", "pls", "kindly", "can you", "could you", "would you", "will you", "can u", "just", "now", "then", "also", "go ahead and", "i want you to", "i need you to", "i'd like you to", "for me", "and", "so", "ok", "okay", "yes", "directly"]
+refusal_phrases = ["i don't have the ability", "i do not have the ability", "i don't have a way to", "i do not have a way to", "i'm not able to open", "i am not able to open", "i'm unable to open", "i am unable to open", "i can't open", "i cannot open", "i can't directly", "i cannot directly", "i can't type", "i cannot type", "i can't interact", "i cannot interact", "unable to interact with", "not able to interact with", "i don't have access to your", "i do not have access to your", "i don't have direct access", "i do not have direct access", "no access to your desktop", "can't access your desktop", "cannot access your desktop", "i lack the ability", "outside of my capabilities", "beyond my capabilities", "you can copy-paste", "you can copy and paste", "copy-paste it into", "copy and paste it into", "paste it into notepad yourself"]
+
+[ai.tool_catalogue.desktop]
+verbs = ["pc_type", "pc_key", "pc_screenshot", "list_windows", "pc_click", "window_op", "cu_type", "cu_key", "cu_screenshot", "cu_click"]
+leading = ["type", "click", "double-click", "double click", "right-click", "right click", "press", "hit enter", "scroll", "take a screenshot", "take screenshot", "screenshot", "capture the screen", "capture my screen", "show me my screen", "focus", "switch to", "maximize", "minimize"]
+anywhere = ["screenshot", "screen shot", "on my screen", "into notepad", "in notepad", "into the window"]
+
+[ai.tool_catalogue.apps]
+verbs = ["open_app", "apps", "close_app"]
+leading = ["open", "launch", "start", "run the app", "bring up", "pull up", "fire up", "close", "quit"]
+anywhere = []
+
+[ai.tool_catalogue.files]
+verbs = ["text_create", "file_edit", "text_view", "list_dir", "find_file"]
+leading = ["create a file", "create file", "create a text file", "create a note", "create a document", "make a file", "make a note", "write a file", "write it to", "write that to", "write the", "save", "edit the file", "append", "put it in a file", "put that in a file", "read the file", "list the files"]
+anywhere = ["a file on my desktop", "file on my desktop", "to a file", "into a file", "in a file", "a text file", ".txt"]
+
+[ai.tool_catalogue.web]
+verbs = ["web_search", "fetch_page", "open_url"]
+leading = ["search", "look up", "google", "fetch", "get the latest", "get me the latest", "find out", "browse to", "go to"]
+anywhere = ["latest", "news", "headlines", "weather", "current events"]
+
+[ai.tool_catalogue.terminal]
+verbs = ["shell_session", "powershell_run"]
+# Native terminal tools the MiOS MCP server serves itself (not [verbs.*]); a
+# catalogue-scoped MCP client (the Hermes gateway worker) gets exactly these.
+mcp_tools = ["mios_tmux_session_open", "mios_tmux_execute_command", "mios_tmux_capture_pane", "mios_tmux_session_close"]
+leading = ["run the command", "run command", "run this command", "execute", "open a terminal", "in the terminal", "in tmux"]
+anywhere = ["in the terminal", "in a terminal", "tmux", "in a shell", "powershell"]
+
+# Executor-unavailable reasons a dispatch result is annotated with (mios_unavailable)
+# so the model reports the SPECIFIC cause and the offered alternatives instead of a
+# generic failure or a false capability denial. First match wins (table order).
+[ai.tool_catalogue.unavailable.input_injection_blocked]
+match = ["input_injection_blocked", "input injection blocked"]
+reason = "Keyboard and mouse input was blocked: the Windows desktop session is locked or disconnected, or an elevated window holds the foreground."
+alternatives = ["write the text to a file now with create_file (for example on the Desktop) and open it in Notepad once the session is unlocked", "retry the typing after the desktop session is unlocked or reconnected"]
+
+[ai.tool_catalogue.unavailable.executor_unreachable]
+match = ["executor request failed", "invalid executor configuration", "execution session is unavailable", "executor unreachable", "window enumeration unavailable"]
+reason = "The MiOS desktop executor is not reachable, so desktop actions cannot run right now."
+alternatives = ["write the result to a file with create_file instead", "retry once the desktop executor (mios-oscontrol) is back"]
+
+[ai.tool_catalogue.unavailable.unverified]
+match = ["executor verdict is unconfirmed", "dispatched_unconfirmed"]
+reason = "The desktop executor ran the action but could not confirm it took effect."
+alternatives = ["check the result with a screenshot or the window list before claiming success"]
+
+# The tool lane itself failed (timeout / no output) on an action request: the
+# answer states this instead of a tool-less fallback's prose.
+[ai.tool_catalogue.unavailable.lane_unavailable]
+match = ["the configured inference backends returned no output", "the tool backend is unavailable"]
+reason = "The tool-capable model lane did not answer in time, so no MiOS tool ran and nothing changed on this computer."
+alternatives = ["retry the request in a moment", "ask for the result as text here or as a file (create_file) instead"]
 
 [ai.kv]
 slot_save_path = "/var/lib/mios/llamacpp/slots"   # --slot-save-path for chat lanes (matches tmpfiles + mios-llm-light.yaml)
@@ -20187,6 +20269,7 @@ unit = [
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
+    "tests/test-ai-tool-catalogue.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [

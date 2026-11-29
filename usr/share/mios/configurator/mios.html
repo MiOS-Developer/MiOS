@@ -2183,6 +2183,12 @@
           <input id="f-ai-cli-timeout" data-key="ai.cli.timeout_s" data-type="float" type="number" min="0.001" step="0.1">
           <label for="f-ai-cli-connect-timeout">Interactive connection timeout (seconds)</label>
           <input id="f-ai-cli-connect-timeout" data-key="ai.cli.connect_timeout_s" data-type="float" type="number" min="0.001" step="0.1">
+          <label for="f-ai-tools-enable">MiOS tool catalogue on every AI entry point (terminal @, agent-pipe, Hermes, Open WebUI)</label>
+          <input id="f-ai-tools-enable" data-key="ai.tool_catalogue.enable" data-type="bool" type="text" placeholder="true">
+          <label for="f-ai-tools-grounding">Shared capability grounding file ({catalogue} renders the live tool names)</label>
+          <input id="f-ai-tools-grounding" data-key="ai.tool_catalogue.grounding_file" type="text" placeholder="/usr/share/mios/ai/tool-grounding.md">
+          <label for="f-ai-tools-cap">Catalogue tools a compact CPU lane keeps for a desktop/app/file request</label>
+          <input id="f-ai-tools-cap" data-key="ai.tool_catalogue.compact_tool_cap" data-type="int" type="number" min="3" step="1">
           <label for="f-ai-model">model</label>
           <select id="f-ai-model" data-key="ai.model" data-catalog-of="ai.catalog">
             <!-- Static fallback mirrors the vendor [[ai.catalog]] in
@@ -5073,6 +5079,8 @@
         <input type="text" id="f-cu-ground" data-key="computer_use.grounding_model" placeholder="(empty)">
         <label for="f-cu-approve">require_approval (write-class ops go through the approval gate)</label>
         <input type="text" id="f-cu-approve" data-key="computer_use.require_approval" data-type="bool" placeholder="true">
+        <label for="f-cu-approve-verbs">approval_verbs (desktop-input verbs the gate holds until the operator replies yes, comma-separated)</label>
+        <input type="text" id="f-cu-approve-verbs" data-key="computer_use.approval_verbs" data-array="csv" placeholder="pc_type,pc_key,pc_click">
         <label for="f-cu-enable">enable (the --user unit + graphical-session.target are the real gate)</label>
         <input type="text" id="f-cu-enable" data-key="computer_use.enable" data-type="bool" placeholder="true">
         <label for="f-cu-port">server_port (MCP + A2A + executor share this port)</label>

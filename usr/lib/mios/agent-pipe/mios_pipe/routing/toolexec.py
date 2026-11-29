@@ -347,13 +347,20 @@ def _format_tool_error(res: Any) -> Optional[dict]:
             has_error = True
             err_msg = str(res["error"])
         if has_error:
-            return {
+            out = {
                 "error": {
                     "message": err_msg,
                     "type": "invalid_request_error",
                     "code": "tool_execution_failed"
                 }
             }
+            # The model must still see WHY (session locked, executor down) and
+            # that an approval is pending, not only the generic failure.
+            if isinstance(res.get("mios_unavailable"), dict):
+                out["mios_unavailable"] = res["mios_unavailable"]
+            if res.get("hitl_blocked"):
+                out["hitl_blocked"] = True
+            return out
     return None
 
 _SERP_URL_RE = re.compile(

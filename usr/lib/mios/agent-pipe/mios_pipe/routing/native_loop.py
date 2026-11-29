@@ -35,6 +35,7 @@ from mios_config import (
 from mios_turn import _strip_think_tags
 from mios_pipe.routing import toolexec as _toolexec
 from mios_pipe.access.authn import _apply_outbound_auth
+from mios_pipe.routing import toolcatalogue as _toolcat
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -608,6 +609,10 @@ async def _respond_native_loop_direct(
 
     from mios_grounding import _env_grounding_static, _env_grounding_dynamic
     _cpu_compact = _is_cpu_lane(_backend)
+    # A desktop/app/file/terminal request keeps the SSOT tool catalogue on every
+    # lane, compact CPU lanes included, and is never answered tool-less.
+    _action_cats = (list((refined or {}).get("_tool_categories") or [])
+                    or _toolcat.action_match(last_user_text, messages))
     if _cpu_compact:
         _cpu_web_only = bool(refined and (refined.get("web") or refined.get("news")) and not refined.get("local_state"))
         _cpu_chat_only = bool(refined and refined.get("intent") == "chat" and not refined.get("local_state"))
@@ -618,12 +623,14 @@ async def _respond_native_loop_direct(
         _cpu_persona = "" if (_cpu_web_only or _cpu_chat_only or _cpu_lse_fast) else (persona_system[:350] if persona_system else "")
         _sys = "\n\n".join(p for p in (
             "You are MiOS-Agent on this workstation. Answer accurately from provided evidence or tools; cite only real sources; never fabricate facts, paths, or outputs.",
+            _toolcat.compact_grounding(_VERB_CATALOG, _action_cats),
             _cpu_persona,
             (_env_grounding_dynamic()[:260] if (refined and refined.get("local_state") and not _cpu_lse_fast) else ""),
         ) if p and p.strip())
     else:
         _sys = "\n\n".join(p for p in (
             _agent_contract(),
+            _toolcat.grounding_text(_VERB_CATALOG),
             (_capability_grounding(_VERB_CATALOG) if NATIVE_LOOP_CAPABILITY_GROUNDING else ""),
             _env_grounding_static(),
             persona_system,
@@ -808,6 +815,10 @@ async def _respond_native_loop_direct(
     _eff_cap = (len(_worker_tools_core_cache() or []) + STABLE_PREFIX_TAIL
                 if STABLE_PREFIX else NATIVE_LOOP_TOOL_CAP)
     _tools = list(await _worker_tools_surface_async(cap=_eff_cap, intent=last_user_text))
+    if _action_cats:
+        from mios_pipe.routing.verbcatalog import _verb_to_openai_tool as _catalogue_tool
+        _tools = _toolcat.merge_catalogue_tools(
+            _tools, _action_cats, _VERB_CATALOG or {}, _catalogue_tool)
     if not _cpu_compact:
         _tools = _tools + [{
         "type": "function",
@@ -886,6 +897,7 @@ async def _respond_native_loop_direct(
     _apply_outbound_auth(_hdrs, _backend)
     _raw = ""
     _fired: list = []
+    _tool_loop_failed = False
     _nl_timeout = max(float(NATIVE_LOOP_TIMEOUT_S), 180.0) if _is_cpu_lane(_backend) else float(NATIVE_LOOP_TIMEOUT_S)
     async with httpx.AsyncClient(timeout=httpx.Timeout(_nl_timeout),
                                  headers={"Content-Type": "application/json"}) as _c:
@@ -1070,6 +1082,8 @@ async def _respond_native_loop_direct(
                 or _files_hits_grounded
             )
         )
+        if _action_cats:
+            _cpu_pure_web = _cpu_pure_chat = _cpu_grounded_lse = False
         _loop_tools = [] if (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) else _tools
         if _loop_tools and _is_cpu_lane(_backend):
             _keep_names: list[str] = []
@@ -1104,7 +1118,13 @@ async def _respond_native_loop_direct(
                 if nm in _keep_set or xv in _keep_set:
                     return (2, 0)
                 return (3, 0)
-            _ranked = sorted(range(len(_loop_tools)), key=lambda i: (_cpu_tool_rank(_loop_tools[i]), i))
+            _cat_rank = {v: i for i, v in enumerate(
+                _toolcat.ranked_verbs(_action_cats, _VERB_CATALOG or {}))}
+            def _catalogue_first(t: dict) -> tuple:
+                _cv = str(t.get("x-mios-verb") or "")
+                return (0, _cat_rank[_cv]) if _cv in _cat_rank else (1, 0)
+            _ranked = sorted(range(len(_loop_tools)), key=lambda i: (
+                _catalogue_first(_loop_tools[i]), _cpu_tool_rank(_loop_tools[i]), i))
             def _compact_cpu_tool(t: dict) -> dict:
                 fn = t.get("function") or {}
                 fn2 = dict(fn)
@@ -1126,7 +1146,8 @@ async def _respond_native_loop_direct(
                 t2 = dict(t)
                 t2["function"] = fn2
                 return t2
-            _loop_tools = [_compact_cpu_tool(_loop_tools[i]) for i in _ranked[:3]]
+            _compact_cap = max(3, _toolcat.compact_tool_cap()) if _action_cats else 3
+            _loop_tools = [_compact_cpu_tool(_loop_tools[i]) for i in _ranked[:_compact_cap]]
         _loop_max_tokens = kwargs.get("max_tokens")
         if (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) and _loop_max_tokens is None:
             _loop_max_tokens = 300 if _cpu_grounded_lse else 240
@@ -1146,13 +1167,30 @@ async def _respond_native_loop_direct(
             _m2 = await _v1_secondary_tool_loop(
                 _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
                 _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
-                terminal_response=_terminal_response, max_tokens=_loop_max_tokens)
+                terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
+                action_steps=len(_action_cats))
             _notes = await _reviews
         finally:
             if not _reviews.done():
                 _reviews.cancel()
             await asyncio.gather(_reviews, return_exceptions=True)
         _raw = str(_terminal_response.get("content") or "")
+        if (_action_cats and _loop_tools and _toolcat.is_refusal(_raw)
+                and not any(isinstance(_mm, dict) and _mm.get("tool_calls") for _mm in _m2)):
+            log.warning("native-loop: refusal-type answer to a %s request -> one forced tool retry",
+                        "+".join(_action_cats))
+            _retry_response: dict = {}
+            _m2 = await _v1_secondary_tool_loop(
+                _c, _backend, _backend_model, _hdrs,
+                list(_msgs) + [{"role": "assistant", "content": _raw},
+                               {"role": "system", "content": _toolcat.refusal_correction(
+                                   [_toolcat.tool_name(_t) for _t in _loop_tools])}],
+                _loop_tools, _nl_timeout, _push, allow_write=_allow_write,
+                tool_choice="required", terminal_response=_retry_response,
+                max_tokens=_loop_max_tokens, action_steps=len(_action_cats))
+            _terminal_response = _retry_response
+            _raw = str(_terminal_response.get("content") or "")
+        _tool_loop_failed = bool(_terminal_response.get("_backend_failed")) or not _raw.strip()
         _council_draft = ""
         if _notes and not _terminal_response.get("_backend_failed"):
             # A review of the request is independent of the draft; synthesis now
@@ -1287,6 +1325,16 @@ async def _respond_native_loop_direct(
         _stripped = re.sub(r"(?is)</?think>", "", _raw).strip()
     _raw = _stripped
     _ans = _raw
+    if _action_cats and not _fired and _tool_loop_failed:
+        # The tool loop never ran a tool and a tool-less fallback answered: that
+        # prose can claim the action happened. State what really occurred.
+        _honest = _toolcat.unavailable_text("lane_unavailable")
+        if _honest:
+            log.warning("native-loop: %s request, tool lane failed and no tool ran -> "
+                        "honest unavailable answer instead of tool-less fallback prose",
+                        "+".join(_action_cats))
+            _ans = _raw = _honest
+            _recovered_final = True
     _skip_cpu_polish = (_is_cpu_lane(_backend) and len(_raw.strip()) >= 16
                         and not _toolexec._unfinished_tool_text(_raw, _tools))
     if not _live_streamed and not _recovered_final and not _skip_cpu_polish:
@@ -1350,6 +1398,11 @@ async def _respond_native_loop_direct(
             if _live_streamed and emit is not None:
                 emit({"content": _append, "answer": True})
             log.info("native-loop: appended %d real source(s)", len(_refs))
+    _approval = _toolcat.pending_approval_note()
+    if _approval and "mios_proposed_action" not in (_ans or ""):
+        _ans = ((_ans or "").rstrip() + "\n\n" + _approval).strip()
+        if _live_streamed and emit is not None:
+            emit({"content": "\n\n" + _approval, "answer": True})
     if not _ans or not _ans.strip():
         return JSONResponse(status_code=503, content={"error": {
             "message": "The configured inference backends returned no output",

@@ -26,11 +26,13 @@
 # lock held by the [ports].hermes gateway).
 #
 # LOOP-SAFETY: this worker hits the REAL [ports].llm_light model lane for inference, so it
-# never relays back to :8700. mcp_servers.mios stays DISABLED here (the relay's
-# MIOS_AGENT_PIPE_URL=:8700 would let a worker re-enter the orchestrator ->
-# :8700 -> council -> worker cycle). The worker's native toolsets already give
-# it terminal/file/web/browser/skills without the MCP relay. The P0 hop-budget/
-# Via guard (_HOP_HEADER/_VIA_HEADER, server.py) is the backstop either way.
+# never relays its own inference back to :8700. mcp_servers.mios is ENABLED with
+# MIOS_MCP_TOOL_SCOPE=catalogue: the server then lists and runs ONLY the SSOT MiOS
+# tool catalogue ([ai.tool_catalogue]: desktop, apps, files, web, terminal) plus
+# the mios_tmux_* terminal tools. tools/call goes to agent-pipe /v1/dispatch,
+# which runs one verb and never an orchestrator turn, and no catalogue verb routes
+# to an agent, so the orchestrator -> council -> worker cycle cannot form. The P0
+# hop-budget/Via guard (_HOP_HEADER/_VIA_HEADER, server.py) is the backstop.
 _config_version: 1
 
 # Primary model = the light lane ([ports].llm_light, granite4.1:8b), matching
@@ -229,18 +231,25 @@ agent:
   restart_drain_timeout: 20
   max_turns: 100
 
-# MCP CLIENT: DISABLED on the worker (loop-safety). The relay's
-# MIOS_AGENT_PIPE_URL=:8700 would let this worker re-enter the orchestrator ->
-# council -> worker cycle. The worker's native toolsets already give it the
-# terminal/file/web/browser/skills surface; it does its OWN inference on the light lane
-# and never needs to relay to :8700. Re-enable ONLY with a non-:8700 relay.
+# The catalogue reaches the model as real function tools: Hermes would otherwise
+# hide MCP tools behind its tool_search / tool_describe / tool_call bridge, a
+# three-step detour a local model rarely completes.
+tools:
+  tool_search:
+    enabled: "off"
+
+# MCP CLIENT: the MiOS tool catalogue, scoped (see LOOP-SAFETY above). Without it
+# the worker had no desktop or app control and answered desktop requests with a
+# capability denial. Approval-gated verbs ([computer_use].require_approval) still
+# wait for the operator: /v1/hitl/approve, then the same call is retried.
 mcp_servers:
   mios:
-    enabled: false
+    enabled: true
     command: /usr/libexec/mios/mios-mcp-server
     args: []
     env:
       MIOS_AGENT_PIPE_URL: http://localhost:8700
+      MIOS_MCP_TOOL_SCOPE: catalogue
     timeout: 120
     connect_timeout: 30
     supports_parallel_tool_calls: true
