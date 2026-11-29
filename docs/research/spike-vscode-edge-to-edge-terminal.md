@@ -17,7 +17,7 @@ The MiOS `.dotfiles` SSOT ships `usr/share/mios/themes/code-server-terminal.css`
 `vscode_custom_css.imports` + `vscode_custom_css.policy: true`, applied by the
 `be5invis.vscode-custom-css` extension. The user reports this genuinely worked
 once, then reverted after a restart/reconnect, repeatedly, across sessions —
-even after `tools/sync-dotfiles.py` was wired into `boot-mios-systems.sh` to
+even after `tools/sync-dotfiles.py` (now `mios-gen sync-dotfiles`) was wired into `boot-mios-systems.sh` to
 re-seed `settings.json` on every container start (commit `d7f65012`).
 
 Unverified assumption going in: that re-seeding `settings.json` on every boot
@@ -138,7 +138,7 @@ inspection against the *installed* artifacts in this exact container:
 
 ### Rationale
 
-The revert is not caused by the `.dotfiles`/`sync-dotfiles.py` wiring (which
+The revert is not caused by the `.dotfiles`/`mios-gen sync-dotfiles` wiring (which
 is correct and now self-healing on every container start). It is caused by
 `be5invis.vscode-custom-css` being placed in the **remote** extension host,
 where its `locateWorkbench()` algorithm can never find a workbench HTML file

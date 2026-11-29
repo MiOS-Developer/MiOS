@@ -47,7 +47,7 @@ SETTINGS_PATTERNS = [
 ]
 
 # Seeded into settings FILES only; the API-applied surfaces are projected by
-# tools/sync-dotfiles.py (ADR-0024).
+# mios-gen sync-dotfiles (ADR-0024).
 DEFAULT_SETTINGS = {
     "containers.containerCommand": "podman",
     "dev.containers.dockerPath": "podman",

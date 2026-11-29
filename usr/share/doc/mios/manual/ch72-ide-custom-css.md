@@ -49,7 +49,7 @@ a `*.code-workspace`): the Custom CSS extension is `extensionKind: ["ui"]` with
 no `browser` entry, so a web client (a browser Codespace, code-server's own
 workbench) never registers `vscode_custom_css.imports`, and an API write of an
 unregistered key throws. `mios.toml [dotfiles.vscode]` names the key as
-desktop-only and `tools/sync-dotfiles.py` keeps it off those surfaces
+desktop-only and `mios-gen sync-dotfiles` keeps it off those surfaces
 (ADR-0024); code-server gets the stylesheet through `mios-vscode-custom-css
 patch` instead.
 

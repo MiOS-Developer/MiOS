@@ -13315,7 +13315,7 @@ wm_border_px             = 0      # hyprland general:border_size / sway default_
 portal_term_chrome_px    = 0      # Portal expanded terminal card: .embed-box border width + radius
 portal_term_bleed        = true   # the ttyd iframe box reaches the card's left/right/bottom inner edges
 ttyd_padding_px          = 0      # ttyd page #terminal-container .terminal padding (upstream 5)
-code_server_density      = "compact"  # window.density.layout, rendered into .dotfiles/{vscode,code-server}/settings.json by tools/sync-dotfiles.py
+code_server_density      = "compact"  # window.density.layout, rendered into .dotfiles/{vscode,code-server}/settings.json by mios-gen sync-dotfiles
 code_server_modern_ui    = true   # workbench.experimental.modernUI in the same projections (ModernUI stays on)
 
 # One entry per terminal surface MiOS knows about, printed by mios-edge-status.
@@ -13331,7 +13331,7 @@ wt-profile-inject        = { reach = "partial", why = "the image ships the WSL t
 code-server-devcontainer = { reach = "partial", why = "stylesheet gutter 0; scrollbar reserve and 4px card perimeter removed by fail-loud bake patches; compact density; residual 1px transparent card border per edge; terminal-editor inset unverified", artifact = "usr/share/mios/themes/code-server-terminal.css", registry = "code-server-terminal" }
 code-server-agents       = { reach = "partial", why = "the same bake in the mios-agents image, which serves production code-server", artifact = "usr/share/mios/themes/code-server-terminal.css" }
 code-server-quadlet      = { reach = "n/a", why = "mios-code-server is retired and disabled (90-mios.preset); its def is inert" }
-vscode-settings          = { reach = "full", why = "window.density.layout compact with modernUI in every settings projection, gated by sync-dotfiles.py --check", artifact = ".dotfiles/code-server/settings.json" }
+vscode-settings          = { reach = "full", why = "window.density.layout compact with modernUI in every settings projection, gated by mios-gen sync-dotfiles --check", artifact = ".dotfiles/code-server/settings.json" }
 vscode-desktop           = { reach = "partial", why = "stylesheet only through the desktop custom-css extension; a client install gets no bundle patch, so the 10px ModernUI scrollbar reserve stays" }
 github-dev               = { reach = "none", why = "the workbench is served from the vendor CDN; no MiOS code runs in it" }
 codespaces-web           = { reach = "none", why = "the same CDN workbench; extensions cannot apply CSS" }
@@ -17200,7 +17200,7 @@ wipe_passphrase   = "mios"        # generic default passphrase gating the "Wipe 
 [dotfiles]
 
 # VS Code settings partition (ADR-0024): API-applied surfaces get client-portable
-# keys only; settings FILES keep the full profile. Read by sync-dotfiles.py, mios-dotfiles-render.
+# keys only; settings FILES keep the full profile. Read by mios-gen sync-dotfiles, mios-dotfiles-render.
 [dotfiles.vscode]
 # Registered only by the Electron workbench, src/vs/workbench/electron-browser/
 # desktop.contribution.ts, which workbench.desktop.main.ts alone imports; the web
@@ -17233,7 +17233,7 @@ unregistered_keys = [
 ]
 # The client-portable surfaces, relative to this repository. The settings object
 # sits at customizations.vscode.settings in a devcontainer.json and at settings in
-# a *.code-workspace; tools/sync-dotfiles.py derives that path from the file name.
+# a *.code-workspace; mios-gen sync-dotfiles derives that path from the file name.
 client_portable_surfaces = [
     ".devcontainer/devcontainer.json",
     ".devcontainer/artifact-builder/devcontainer.json",
@@ -17281,10 +17281,10 @@ target_port   = 8100
 identity_file = "~/.ssh/id_ed25519"
 
 # forwardPorts of every devcontainer.json above (both repos), projected by
-# tools/sync-dotfiles.py from these [ports] keys in order; the array is owned.
+# mios-gen sync-dotfiles from these [ports] keys in order; the array is owned.
 # containerEnv: each named MIOS_* entry is set to the value the resolver emits.
 # Every MiOS repo on GitHub, side by side under root; every MiOS image opens this
-# set. Post-create clones the missing ones; tools/sync-dotfiles.py projects it.
+# set. Post-create clones the missing ones; mios-gen sync-dotfiles projects it.
 [workspace]
 root         = "/workspaces"
 primary      = "MiOS"
@@ -20059,7 +20059,7 @@ unit = [
     "tests/test-shell-hud-contract.py",
     "tests/test-shell-hud-live.py",
     "tests/test-ai-metadata-native-parity.py",
-    "tests/test-sync-dotfiles-native-parity.py",
+    "tests/test-sync-dotfiles-native.py",
     "tests/test-env-snapshot-native-parity.py",
     "tests/test-appmenu-global.py",
     "tests/test-camera-v4l2-launcher.py",
@@ -20800,7 +20800,7 @@ calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--
 [[generation.sync.steps]]
 id = "dotfiles.projection"
 calls = [
-  { script = "tools/sync-dotfiles.py" },
+  { tool = "mios-gen", args = ["sync-dotfiles", "--root", "{root}"] },
   { tool = "mios-gen", args = ["render-tmux-theme", "--write-fixture", "{root}"] },
   { tool = "mios-gen", args = ["render-btop-theme", "--root", "{root}"] },
   { tool = "mios-gen", args = ["render-fastfetch", "--root", "{root}", "--mock", "--out", "{root}/tests/golden/fastfetch/mock.jsonc"] },

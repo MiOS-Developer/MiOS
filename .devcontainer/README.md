@@ -20,7 +20,7 @@ and the Dev Containers CLI attaches as that image user, so a container only
 ever attaches as an account its own image created. If the checkout's identity
 changes after the build, `boot-mios-systems.sh` stops `create` and `start`
 with a rebuild instruction instead of running as the old account.
-`tools/sync-dotfiles.py --check` reports a literal `remoteUser` as drift.
+`mios-gen sync-dotfiles --check` reports a literal `remoteUser` as drift.
 The build materializes sysusers before
 requiring the account, preserves UID 1000, initializes its home and workspace,
 and validates noninteractive development sudo policy. A known image identity can be

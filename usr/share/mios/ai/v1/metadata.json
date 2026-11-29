@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 4470,
-  "total_metadata_entries": 3582,
-  "total_hints": 3576,
-  "total_functions_indexed": 2383,
-  "total_related_links": 7343,
+  "total_metadata_entries": 3581,
+  "total_hints": 3575,
+  "total_functions_indexed": 2387,
+  "total_related_links": 7344,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11345,24 +11345,26 @@
       "has_shebang": false
     },
     {
-      "path": "tests/test-sync-dotfiles-native-parity.py",
-      "hint": "Differential gate for the dotfiles.projection stage: `mios-gen sync-dotfiles` must leave the same tree (bytes, modes, links), exit code, stdout and stderr as tools/sync-dotfiles.py -- over the real tree (--check, read-only), over a copy of the real tree's projection inputs in write mode, and over hermetic fixtures (stale surfaces, [theme.edge] and [keybindings] edits, a planted remoteUser and stale build account, a missing workspace, a stale stylesheet copy, HOME profiles and the theme extension, exit-1/2/3 failures); the hermetic suite tools/test_sync-dotfiles.py passes against the native leg; a deliberately mutated Python leg must make it go red.",
+      "path": "tests/test-sync-dotfiles-native.py",
+      "hint": "Regression gate for `mios-gen sync-dotfiles`: over hermetic scenarios its exit code, output and the tree it leaves equal the golden the retired Python leg recorded at parity; the real tree checks in sync; a changed input goes red.",
       "related": [
         "tools/native/mios-gen/src/dotfiles_sync.rs",
-        "tools/native/mios-gen/src/pyfmt.rs",
-        "tools/sync-dotfiles.py",
         "tools/test_sync-dotfiles.py",
-        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
-        "tests/golden/README.md (sync-dotfiles)"
+        "tests/golden/sync-dotfiles/scenarios.json",
+        "tests/golden/README.md",
+        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]"
       ],
       "functions": [
-        "native_gen",
-        "load_module",
+        "load_fixtures",
         "leg_env",
         "run_leg",
         "snapshot",
-        "tree_diff",
-        "TestSyncDotfilesNativeParity"
+        "digest_tree",
+        "Scenarios",
+        "record",
+        "compare",
+        "update_golden",
+        "TestSyncDotfilesNative"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -13743,11 +13745,12 @@
     },
     {
       "path": "tools/native/mios-gen/src/dotfiles_sync.rs",
-      "hint": "Native dotfiles.projection stage (`mios-gen sync-dotfiles`): syncs the .dotfiles VS Code / code-server settings SSOT to its byte copies, the skeleton and HOME profiles, renders the [theme.edge] and [keybindings] keys into the sources, and merges the ADR-0024 client-portable subset plus the [dotfiles.devcontainer]/[workspace] owned keys into every devcontainer.json / *.code-workspace -- the Rust port of tools/sync-dotfiles.py, byte- and message-identical to it.",
+      "hint": "Native dotfiles.projection stage (`mios-gen sync-dotfiles`): syncs the .dotfiles VS Code / code-server settings SSOT to its byte copies, the skeleton and HOME profiles, renders the [theme.edge] and [keybindings] keys into the sources, and merges the ADR-0024 client-portable subset plus the [dotfiles.devcontainer]/[workspace] owned keys into every devcontainer.json / *.code-workspace -- the Rust port of the retired tools/sync-dotfiles.py, held to the golden that leg recorded.",
       "related": [
-        "tools/sync-dotfiles.py",
         "tools/test_sync-dotfiles.py",
-        "tests/test-sync-dotfiles-native-parity.py",
+        "tests/test-sync-dotfiles-native.py",
+        "tests/golden/sync-dotfiles/scenarios.json",
+        ".devcontainer/boot-mios-systems.sh",
         "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
         "automation/98-drift-checks.sh (check_dotfiles_projection)",
         "tools/native/mios-gen/src/pyfmt.rs",
@@ -16503,15 +16506,6 @@
       "has_shebang": true
     },
     {
-      "path": "tools/sync-dotfiles.py",
-      "hint": "Syncs the .dotfiles SSOT to IDE profiles and skel; merges its client-portable subset (ADR-0024) into each devcontainer.json / *.code-workspace and projects [dotfiles.devcontainer] and [workspace] keys into them.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tools.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tools/sync-generated.sh",
       "hint": "Compatibility entry point; the complete ordered pipeline belongs to native mios-gen sync.",
       "related": [],
@@ -16761,15 +16755,17 @@
     },
     {
       "path": "tools/test_sync-dotfiles.py",
-      "hint": "Hermetic fixtures for sync-dotfiles.py: ADR-0024 prune and --check both ways, surface mode kept, empty partition fails loud, forwardPorts/containerEnv projected from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.",
+      "hint": "Hermetic fixtures for `mios-gen sync-dotfiles`: ADR-0024 prune and --check both ways, surface modes, empty partition fails loud, forwardPorts/containerEnv from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.",
       "related": [
-        "tools/sync-dotfiles.py",
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
+        "tests/test-sync-dotfiles-native.py",
         "usr/share/mios/mios.toml",
         "automation/98-drift-checks.sh",
         "tests/drift-gate-negatives.sh"
       ],
       "functions": [
         "main",
+        "native_gen",
         "test_rewrite_keeps_surface_mode",
         "test_new_surface_gets_umask_mode",
         "test_forward_ports_projection",
@@ -35417,11 +35413,11 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0024-vscode-client-scoped-settings.md",
-      "hint": "ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; sync-dotfiles.py prunes, check_dotfiles_projection gates.",
+      "hint": "ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; mios-gen sync-dotfiles prunes, check_dotfiles_projection gates.",
       "related": [
         "usr/share/mios/mios.toml [dotfiles.vscode]",
         ".dotfiles/vscode/settings.json",
-        "tools/sync-dotfiles.py",
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
         "usr/libexec/mios/mios-dotfiles-render",
         "automation/98-drift-checks.sh (check_dotfiles_projection)",
         "tests/drift-gate-negatives.sh (test_dotfiles_projection)",

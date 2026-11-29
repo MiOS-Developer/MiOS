@@ -1,5 +1,5 @@
-<!-- AI-hint: ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; sync-dotfiles.py prunes, check_dotfiles_projection gates. -->
-<!-- AI-related: usr/share/mios/mios.toml [dotfiles.vscode], .dotfiles/vscode/settings.json, tools/sync-dotfiles.py, usr/libexec/mios/mios-dotfiles-render, automation/98-drift-checks.sh (check_dotfiles_projection), tests/drift-gate-negatives.sh (test_dotfiles_projection), .devcontainer/devcontainer.json, .devcontainer/artifact-builder/devcontainer.json, mios.code-workspace, usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md -->
+<!-- AI-hint: ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; mios-gen sync-dotfiles prunes, check_dotfiles_projection gates. -->
+<!-- AI-related: usr/share/mios/mios.toml [dotfiles.vscode], .dotfiles/vscode/settings.json, tools/native/mios-gen/src/dotfiles_sync.rs, usr/libexec/mios/mios-dotfiles-render, automation/98-drift-checks.sh (check_dotfiles_projection), tests/drift-gate-negatives.sh (test_dotfiles_projection), .devcontainer/devcontainer.json, .devcontainer/artifact-builder/devcontainer.json, mios.code-workspace, usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md -->
 ---
 adr: 0024
 title: VS Code settings are partitioned by the client that applies them
@@ -27,8 +27,8 @@ green tree, not on a plan.
 ## Context
 
 ADR-0010 made `.dotfiles/vscode/settings.json` the one VS Code SSOT and
-`tools/sync-dotfiles.py` its projector. The projector had two output classes it
-treated as one:
+`tools/sync-dotfiles.py` its projector (ported to `mios-gen sync-dotfiles` under
+ADR-0021). The projector had two output classes it treated as one:
 
 - **byte copies** — settings FILES a client reads from disk
   (`etc/skel/.config/Code/User/settings.json`, the code-server seed, the
@@ -93,7 +93,7 @@ block.
    `devcontainer.json`, `settings` in a `*.code-workspace`), not a per-file
    literal.
 
-3. **The merge prunes.** `tools/sync-dotfiles.py` merges the portable subset
+3. **The merge prunes.** `mios-gen sync-dotfiles` merges the portable subset
    and REMOVES every partitioned key already present on a client-portable
    surface; surface-only keys still survive. `--check` diffs each surface
    against that projection and reports one line per file and key, in both
@@ -107,7 +107,7 @@ block.
 4. **The gate has both halves.** `mios-dotfiles-render check` (what
    `check_dotfiles_projection` runs, and what a deployed host ships) refuses
    any partitioned key on a client-portable surface, naming file and key;
-   `check_dotfiles_projection` then runs `tools/sync-dotfiles.py --check
+   `check_dotfiles_projection` then runs `mios-gen sync-dotfiles --check
    --client-surfaces` for the diff. `tests/drift-gate-negatives.sh
    test_dotfiles_projection` plants both failures (a desktop-only key put back
    on a surface; a key dropped from the SSOT list) and requires the gate to go
@@ -137,14 +137,14 @@ block.
 - **Keep one block and accept the toast.** Rejected: whether the writer stops
   at the first refused key is unverified, so every later setting in the block
   may silently not apply; and three of the keys never applied from there anyway.
-- **A literal desktop-only list in `sync-dotfiles.py`.** Rejected (Law 7); a
+- **A literal desktop-only list in the projector.** Rejected (Law 7); a
   list in code is also invisible to the Portal (ADR-0009) and to the render
   tool that ships in the image.
 - **Two SSOT files, one per client.** Rejected (Law 9): every portable key
   would be stated twice and could drift between the two.
 - **A second `[dotfiles.registry.*]` kind.** Rejected for now: the registry
   projects one template to one target; these surfaces are hand-authored files
-  with a MiOS-owned subtree, which is `sync-dotfiles.py`'s job. The partition
+  with a MiOS-owned subtree, which is the projector's job. The partition
   is data the registry could consume later.
 
 ## Consequences
@@ -181,10 +181,12 @@ Costs and open points (honest):
   `client_portable_surfaces`, `bootstrap_client_portable_surfaces`).
 - `.dotfiles/vscode/settings.json`, `.dotfiles/code-server/settings.json` —
   unregistered keys deleted; `docker.*` renamed to `containers.*`.
-- `tools/sync-dotfiles.py` — reads the partition through `mios_toml`, derives
-  the surfaces and their settings path from the SSOT, merges the portable
-  subset, prunes, and reports per file and key; `--client-surfaces`;
-  temp-file + rename writes; `MIOS_ROOT` / `MIOS_BOOTSTRAP_ROOT` roots.
+- `tools/native/mios-gen/src/dotfiles_sync.rs` (`mios-gen sync-dotfiles`, the
+  ADR-0021 port of `tools/sync-dotfiles.py`) — reads the partition from the
+  vendor SSOT and its `mios.d` fragments, derives the surfaces and their
+  settings path from the SSOT, merges the portable subset, prunes, and reports
+  per file and key; `--client-surfaces`; temp-file + rename writes; `--root`
+  (else `MIOS_ROOT`) / `MIOS_BOOTSTRAP_ROOT` roots.
 - `usr/libexec/mios/mios-dotfiles-render` — `check` refuses a partitioned key
   on a client-portable surface.
 - `automation/98-drift-checks.sh check_dotfiles_projection` — the second leg.
