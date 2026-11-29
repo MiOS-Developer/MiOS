@@ -1,11 +1,12 @@
-// AI-hint: `mios-gen stream-firewall` -- the firewall of a Blade's [streaming] host surfaces. Renders one firewalld service per [streaming.hosts.<name>] into usr/lib/firewalld/services/<name>.xml from [ports] (--check fails on a stale, hand-edited or orphaned file). With --apply on a live root it reconciles each service's ports with the layered SSOT and opens it on the tailnet only -- the zone holding [streaming].tailnet_interface, else rich rules for [streaming].tailnet_cidrs -- where the host holds the [streaming].capability marker (and the host's `when` key is true), and removes it from every zone everywhere else.
-// AI-related: usr/share/mios/mios.toml, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml, usr/lib/systemd/system/mios-stream-firewall.service, usr/lib/mios/blade.sh, usr/libexec/mios/mios-rdp
+// AI-hint: `mios-gen stream-firewall` and `mios-gen stream-hints` -- a Blade's [streaming] host surfaces. stream-firewall renders one firewalld service per [streaming.hosts.<name>] into usr/lib/firewalld/services/<name>.xml from [ports] (--check fails on a stale, hand-edited or orphaned file). With --apply on a live root it reconciles each service's ports with the layered SSOT and opens it on the tailnet only -- the zone holding [streaming].tailnet_interface, else rich rules for [streaming].tailnet_cidrs -- where the host holds the [streaming].capability marker (and the host's `when` key is true), and removes it from every zone everywhere else. stream-hints fills each surface's launch_uri / launch_cli templates ({host}, {port}) for one host and prints them as an OpenAI-format list for the session selector.
+// AI-related: usr/share/mios/mios.toml, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml, usr/lib/systemd/system/mios-stream-firewall.service, usr/lib/mios/blade.sh, usr/libexec/mios/mios-rdp, usr/share/doc/mios/manual/ch80-hardware-video-encoding.md
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::json;
 use toml::Value;
 
 pub const SERVICES_DIR: &str = "usr/lib/firewalld/services";
@@ -42,6 +43,21 @@ impl PortRange {
     }
 }
 
+/// A selector launch hint: templates over {host} and {port}.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub uri: String,
+    pub cli: Vec<String>,
+    pub port: Option<(String, u16)>,
+}
+
+impl Launch {
+    /// The URI scheme the hint is for (`moonlight`, `steam`).
+    pub fn scheme(&self) -> &str {
+        self.uri.split("://").next().unwrap_or("")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Host {
     pub name: String,
@@ -50,6 +66,7 @@ pub struct Host {
     pub when: Option<String>,
     pub ports: Vec<PortRange>,
     pub local_only: Vec<(String, u16)>,
+    pub launch: Option<Launch>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +244,7 @@ pub fn parse(data: &Value) -> Result<Streaming, String> {
             }
             local_only.push((key, p));
         }
+        let launch = launch(data, spec, &at, &ports)?;
         hosts.push(Host {
             name: name.clone(),
             short: text(spec, "short", &at)?,
@@ -234,6 +252,7 @@ pub fn parse(data: &Value) -> Result<Streaming, String> {
             when,
             ports,
             local_only,
+            launch,
         });
     }
     Ok(Streaming {
@@ -242,6 +261,68 @@ pub fn parse(data: &Value) -> Result<Streaming, String> {
         cidrs,
         hosts,
     })
+}
+
+/// launch_uri / launch_cli / launch_port: the selector hint of one surface. The
+/// {port} a client dials must be one the surface opens over TCP on the tailnet.
+fn launch(
+    data: &Value,
+    spec: &toml::map::Map<String, Value>,
+    at: &str,
+    ports: &[PortRange],
+) -> Result<Option<Launch>, String> {
+    if !spec.contains_key("launch_uri") {
+        if spec.contains_key("launch_cli") || spec.contains_key("launch_port") {
+            return Err(format!(
+                "{at}: launch_cli and launch_port need a launch_uri"
+            ));
+        }
+        return Ok(None);
+    }
+    let uri = text(spec, "launch_uri", at)?;
+    let scheme = uri.split_once("://").map(|(s, _)| s).unwrap_or("");
+    if scheme.is_empty()
+        || !scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        || !scheme.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.')
+        })
+    {
+        return Err(format!("{at}.launch_uri {uri:?} has no URI scheme"));
+    }
+    let cli: Vec<String> = text(spec, "launch_cli", at)?
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let port = match spec.get("launch_port") {
+        None => None,
+        Some(Value::String(key)) => {
+            let p = port(data, key).map_err(|e| format!("{at}.launch_port: {e}"))?;
+            if !ports
+                .iter()
+                .any(|r| r.proto == "tcp" && (r.lo..=r.hi).contains(&p))
+            {
+                return Err(format!(
+                    "{at}.launch_port: [ports].{key} ({p}) is not opened over TCP on the tailnet"
+                ));
+            }
+            Some((key.clone(), p))
+        }
+        Some(_) => return Err(format!("{at}.launch_port must name a [ports] key")),
+    };
+    for template in std::iter::once(&uri).chain(cli.iter()) {
+        let rest = template.replace("{host}", "").replace("{port}", "");
+        if rest.contains('{') || rest.contains('}') {
+            return Err(format!(
+                "{at}: {template:?} uses a token other than {{host}} and {{port}}"
+            ));
+        }
+        if template.contains("{port}") && port.is_none() {
+            return Err(format!(
+                "{at}: {template:?} uses {{port}} without a launch_port"
+            ));
+        }
+    }
+    Ok(Some(Launch { uri, cli, port }))
 }
 
 fn xml(s: &str) -> String {
@@ -518,6 +599,86 @@ pub fn run_apply(root: &Path) -> Result<Vec<String>, String> {
     apply(root, &data, &mut FirewallCmd)
 }
 
+/// DNS labels joined by dots (a MagicDNS name, a FQDN or an IPv4 literal).
+fn host_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+/// This host's name: <root>/etc/hostname, else the kernel's on the live root.
+fn local_name(root: &Path) -> String {
+    let mut sources = vec![root.join("etc/hostname")];
+    if root == Path::new("/") {
+        sources.push("/proc/sys/kernel/hostname".into());
+    }
+    sources
+        .iter()
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .map(|t| t.trim().to_string())
+        .find(|n| host_name(n))
+        .unwrap_or_else(|| "localhost".to_string())
+}
+
+/// The launch hints of every surface that declares one, as an OpenAI-format list.
+/// With `host` None they describe this host, and `available` / `reason` say whether
+/// each surface is open here; with Some(name) the templates are filled for that
+/// host, whose own capability the caller checks against `requires`.
+pub fn hints(root: &Path, data: &Value, host: Option<&str>) -> Result<serde_json::Value, String> {
+    let cfg = parse(data)?;
+    let name = match host {
+        Some(h) if host_name(h) => h.to_string(),
+        Some(h) => return Err(format!("{h:?} is not a host name")),
+        None => local_name(root),
+    };
+    let mut entries = Vec::new();
+    for h in &cfg.hosts {
+        let Some(l) = &h.launch else {
+            continue;
+        };
+        let port = l
+            .port
+            .as_ref()
+            .map(|(_, p)| p.to_string())
+            .unwrap_or_default();
+        let fill = |t: &str| t.replace("{host}", &name).replace("{port}", &port);
+        let (available, reason) = match host {
+            Some(_) => (serde_json::Value::Null, serde_json::Value::Null),
+            None => {
+                let why = closed_because(root, data, &cfg, h);
+                (json!(why.is_none()), json!(why))
+            }
+        };
+        entries.push(json!({
+            "id": h.name,
+            "object": "mios.stream.launch_hint",
+            "host": name,
+            "scheme": l.scheme(),
+            "uri": fill(&l.uri),
+            "command": l.cli.iter().map(|a| fill(a)).collect::<Vec<_>>(),
+            "port": l.port.as_ref().map(|(_, p)| *p),
+            "requires": { "capability": cfg.capability, "when": h.when },
+            "available": available,
+            "reason": reason,
+        }));
+    }
+    Ok(json!({ "object": "list", "data": entries }))
+}
+
+/// `stream-hints`: the layered SSOT under `root`, as pretty JSON.
+pub fn run_hints(root: &Path, host: Option<&str>) -> Result<String, String> {
+    let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&hints(root, &data, host)?).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +709,9 @@ description = "first & <only>"
 tcp = ["alpha", "beta"]
 udp = ["gamma..delta"]
 local_only = ["web"]
+launch_uri = "demo://{host}:{port}/x"
+launch_cli = "demo open {host}:{port}"
+launch_port = "alpha"
 
 [streaming.hosts.mios-two]
 short = "Two"
@@ -982,5 +1146,83 @@ tcp = ["gamma"]
             ["firewalld is not running: nothing opened or closed"]
         );
         assert_eq!(f.calls, ["--state"]);
+    }
+
+    #[test]
+    fn hints_fill_the_shipped_templates_for_a_named_host() {
+        let d = holding(false);
+        let v = hints(d.path(), &shipped(), Some("blade-b550")).unwrap();
+        assert_eq!(v["object"], "list");
+        let entry = |id: &str| {
+            v["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        let sun = entry("mios-sunshine");
+        assert_eq!(sun["object"], "mios.stream.launch_hint");
+        assert_eq!(sun["scheme"], "moonlight");
+        assert_eq!(sun["host"], "blade-b550");
+        assert_eq!(sun["uri"], "moonlight://blade-b550:47989/Desktop");
+        assert_eq!(
+            sun["command"],
+            json!(["moonlight", "stream", "blade-b550:47989", "Desktop"])
+        );
+        assert_eq!(sun["port"], 47989);
+        assert_eq!(
+            sun["requires"],
+            json!({"capability": "stream-host", "when": null})
+        );
+        assert!(
+            sun["available"].is_null(),
+            "another host's capability is the caller's to check"
+        );
+        let steam = entry("mios-steam-remote-play");
+        assert_eq!(steam["scheme"], "steam");
+        assert_eq!(steam["requires"]["when"], "packages.steam.enable");
+    }
+
+    #[test]
+    fn hints_for_this_host_say_whether_each_surface_is_open_here() {
+        for (cap, open) in [(true, true), (false, false)] {
+            let d = holding(cap);
+            fs::create_dir_all(d.path().join("etc")).unwrap();
+            fs::write(d.path().join("etc/hostname"), "mios-ps5\n").unwrap();
+            let v = hints(d.path(), &fixture(), None).unwrap();
+            let data = v["data"].as_array().unwrap();
+            assert_eq!(data.len(), 1, "only mios-one declares a hint");
+            assert_eq!(data[0]["host"], "mios-ps5");
+            assert_eq!(data[0]["uri"], "demo://mios-ps5:100/x");
+            assert_eq!(data[0]["command"], json!(["demo", "open", "mios-ps5:100"]));
+            assert_eq!(data[0]["available"], open);
+            if !open {
+                assert!(data[0]["reason"].as_str().unwrap().contains("stream-host"));
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_hints_and_hosts_are_refused() {
+        for bad in ["-blade", "a b", "blade_1", ""] {
+            assert!(
+                hints(Path::new("/nonexistent"), &fixture(), Some(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        let host = "[streaming.hosts.mios-bad]\nshort = \"x\"\ndescription = \"x\"\n";
+        for (rest, want) in [
+            ("udp = [\"gamma\"]\nlaunch_uri = \"demo://{host}:{port}\"\nlaunch_cli = \"demo\"\nlaunch_port = \"gamma\"", "not opened over TCP"),
+            ("tcp = [\"web\"]\nlaunch_uri = \"demo://{host}/{app}\"\nlaunch_cli = \"demo\"", "a token other than"),
+            ("tcp = [\"web\"]\nlaunch_uri = \"demo://{host}:{port}\"\nlaunch_cli = \"demo\"", "without a launch_port"),
+            ("tcp = [\"web\"]\nlaunch_cli = \"demo\"", "need a launch_uri"),
+            ("tcp = [\"web\"]\nlaunch_uri = \"no-scheme\"\nlaunch_cli = \"demo\"", "has no URI scheme"),
+            ("tcp = [\"web\"]\nlaunch_uri = \"demo://{host}\"", "launch_cli must be a non-empty string"),
+        ] {
+            let err = parse(&with(&format!("{host}{rest}"))).unwrap_err();
+            assert!(err.contains(want), "{rest}: {err}");
+        }
     }
 }

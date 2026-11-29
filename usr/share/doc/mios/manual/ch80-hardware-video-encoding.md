@@ -196,6 +196,63 @@ Moonlight PIN at `https://localhost:<[ports].sunshine_web>` on the Blade itself
 (or through an SSH tunnel to it). Sunshine keeps the paired clients in the
 user's `%h/.config/sunshine`.
 
+#### Launch hints (the session selector's contract)
+
+Each `[streaming.hosts.<name>]` surface a client can launch declares a selector
+hint. The session selector consumes these names:
+
+| SSOT key | Meaning |
+|---|---|
+| `[streaming].capability` | the marker a host must hold to offer any surface: `/etc/mios/blade.d/<capability>`, listed in `MIOS_BLADE_CAPS` (`/run/mios/blade.env`) and as `mios.capability/<capability>` on a k3s node |
+| `[streaming.hosts.<name>].launch_uri` | the launch hint; `{host}` is the host's tailnet name, `{port}` is `launch_port` |
+| `[streaming.hosts.<name>].launch_cli` | the same launch as a client command line, split on whitespace |
+| `[streaming.hosts.<name>].launch_port` | the `[ports]` key `{port}` names; it must be opened over TCP on the tailnet |
+| `[streaming.hosts.<name>].when` | an SSOT boolean the host must also have true (`packages.steam.enable` for Steam) |
+
+The resolver projects them like every SSOT key, for example
+`MIOS_STREAMING_CAPABILITY` and `MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_URI`
+(`_LAUNCH_CLI`, `_LAUNCH_PORT`).
+
+The shipped hints:
+
+- `mios-sunshine`: `moonlight://{host}:{port}/Desktop` and
+  `moonlight stream {host}:{port} Desktop`, with `{port}` = `[ports].sunshine`.
+  `moonlight://` is the selector's scheme: a Moonlight client registers no URI
+  handler, so the selector runs `launch_cli` (Moonlight's `stream` command) or
+  hands the client `{host}:{port}`. `Desktop` is Sunshine's default application.
+- `mios-steam-remote-play`: `steam://open/bigpicture` and
+  `steam steam://open/bigpicture`. A `steam://` URI names no host: the client's
+  Steam lists the Remote Play hosts signed in to the same account and streams
+  from the one the operator picks.
+
+`mios-gen stream-hints [--root /] [--host <name>]` fills the templates from the
+layered SSOT and prints them as an OpenAI-format list:
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "mios-sunshine",
+      "object": "mios.stream.launch_hint",
+      "host": "<name>",
+      "scheme": "moonlight",
+      "uri": "moonlight://<name>:47989/Desktop",
+      "command": ["moonlight", "stream", "<name>:47989", "Desktop"],
+      "port": 47989,
+      "requires": { "capability": "stream-host", "when": null },
+      "available": true,
+      "reason": null
+    }
+  ]
+}
+```
+
+Without `--host` it describes this host (its `/etc/hostname`), and `available` /
+`reason` say whether each surface is open here. With `--host` the templates are
+filled for that host and `available` is `null`: the caller checks that host's own
+`requires` (its capability marker and `when` key).
+
 ---
 
 ### <a name="80_cli_modes_and_telemetry"></a>80.CLI Modes, Telemetry & Fallback Governance

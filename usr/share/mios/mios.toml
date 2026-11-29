@@ -7742,12 +7742,21 @@ vendors = ["0x1002", "0x8086", "0x10de"]
 #   tcp / udp   [ports] keys; "lo..hi" is the inclusive range between two keys
 #   local_only  [ports] keys the host binds that stay off the tailnet
 #   when        a dotted SSOT boolean that must also be true
+# The session selector's launch hints (`mios-gen stream-hints`; contract: ch80):
+#   launch_uri  the hint; {host} is the host's tailnet name, {port} is launch_port
+#   launch_cli  the same launch as a client command line
+#   launch_port the [ports] key {port} names, opened over TCP on the tailnet
 [streaming.hosts.mios-sunshine]
 short       = "MiOS Sunshine"
 description = "Moonlight clients of the Blade's Sunshine host ([containers.mios-sunshine]) across the tailnet."
 tcp         = ["sunshine_https", "sunshine", "sunshine_rtsp"]
 udp         = ["sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp"]
 local_only  = ["sunshine_web"]   # pairing (the PIN) is the operator's, in Sunshine's own UI on the Blade
+# Moonlight registers no URI handler: the selector maps moonlight:// to launch_cli
+# (Moonlight's `stream` command). Desktop is Sunshine's default application.
+launch_uri  = "moonlight://{host}:{port}/Desktop"
+launch_cli  = "moonlight stream {host}:{port} Desktop"
+launch_port = "sunshine"
 
 [streaming.hosts.mios-steam-remote-play]
 short       = "MiOS Steam Remote Play"
@@ -7755,6 +7764,10 @@ description = "Steam Remote Play and Steam Link clients, Steam Link VR on a head
 when        = "packages.steam.enable"
 tcp         = ["steam_remote_play..steam_stream_tcp"]
 udp         = ["steam_stream_udp..steam_remote_play"]
+# steam:// names no host: the client's Steam lists the Remote Play hosts signed in
+# to its account and streams from the one the operator picks.
+launch_uri  = "steam://open/bigpicture"
+launch_cli  = "steam steam://open/bigpicture"
 
 
 [flatpak]

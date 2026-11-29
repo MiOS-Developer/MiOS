@@ -880,6 +880,17 @@ enum Commands {
         #[arg(long)]
         apply: bool,
     },
+    /// Launch hints (moonlight://, steam://) of the [streaming.hosts.*] surfaces as an
+    /// OpenAI-format list: this host's, saying whether each is open here, or --host's.
+    #[command(name = "stream-hints")]
+    StreamHints {
+        /// Root whose layered SSOT and capability markers are read (default $MIOS_ROOT or /)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Fill the templates for this tailnet host instead of describing this one
+        #[arg(long)]
+        host: Option<String>,
+    },
     #[command(name = "render-tuned")]
     RenderTuned {
         /// Repository root directory
@@ -2801,6 +2812,25 @@ fn main() -> ExitCode {
                     })
                     .map_err(|message| (message, 1)),
             )
+        }
+        Commands::StreamHints { root, host } => {
+            let root = root
+                .or_else(|| {
+                    env::var_os("MIOS_ROOT")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| PathBuf::from("/"));
+            return match stream_hosts::run_hints(&root, host.as_deref()) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("[stream-hints] {message}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Commands::RenderTuned { root, check } => {
             let r = resolve_root(root);
