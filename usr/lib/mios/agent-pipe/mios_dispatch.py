@@ -851,6 +851,12 @@ async def dispatch_verb(body: dict) -> JSONResponse:
     if not isinstance(args, dict):
         args = {}
     session_id = body.get("session_id")
+    # A front end that owns the conversation (Open WebUI's mios_verbs tool) names it,
+    # so an approval-gated call records its ask-to-run proposal under the same key
+    # the chat turn's "yes" is matched against.
+    conversation = str(body.get("conversation") or "").strip()[:200]
+    if conversation and _conv_key_var is not None:
+        _conv_key_var.set(conversation)
     result = await dispatch_mios_verb(tool, args, session_id=session_id)
     _record_dispatch_tool_call_row(tool, result, session_id)
     return JSONResponse(result)

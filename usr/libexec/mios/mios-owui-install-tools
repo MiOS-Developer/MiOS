@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Registers the MiOS Verbs toolset into the webui.db database to provide the LLM with native typed tool_calls for actions like launch_app and mios_find, bypassing terminal-mediated execution.
+# AI-hint: Registers the MiOS Verbs toolset into webui.db with a spec list DERIVED from mios.toml [ai.tool_catalogue] + [owui.verbs_tool] (never kept by hand), so Open WebUI's native tool_calls match every other MiOS AI entry point; verbs without a Tools method dispatch through agent-pipe /v1/dispatch.
 # AI-related: /usr/share/mios/owui/tools/mios_verbs.py, /usr/share/mios/owui/tools/mios_verbs.py., mios-owui-install-pipe, mios-hermes-firstboot, mios-agent, mios-daemon, mios-open-webui, mios-pgvector, mios-forge, mios-llm-light
 """mios-owui-install-tools -- idempotent registration of the MiOS
-verbs OWUI Tools class (launch_app / everything_search / mios_apps /
-mios_find) so the chat model gets them as native typed tool_calls
-instead of having to indirect through `terminal: mios-<verb>`.
+verbs OWUI Tools class so the chat model gets them as native typed
+tool_calls instead of having to indirect through `terminal: mios-<verb>`.
+The spec list is derived from [ai.tool_catalogue] (see derive_specs);
+tests/test-ai-tool-catalogue.py fails when the two drift apart.
 
 Matches the install pattern of mios-owui-install-pipe: writes
 directly into webui.db's `tool` table. Idempotent -- re-runs check
@@ -20,8 +21,10 @@ clients that consume MCP rather than OWUI's tool surface.
 """
 from __future__ import annotations
 
+import ast
 import datetime
 import copy
+import importlib.util
 import hashlib
 import json
 import os
@@ -59,6 +62,116 @@ def _admin_user_id(c: sqlite3.Connection) -> str | None:
         "SELECT id FROM user WHERE role='admin' ORDER BY created_at LIMIT 1"
     ).fetchone()
     return row[0] if row else None
+
+
+def _catalogue_module():
+    """The shared SSOT catalogue reader (agent-pipe's toolcatalogue.py, by path)."""
+    path = (Path(__file__).resolve().parents[2]
+            / "lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py")
+    spec = importlib.util.spec_from_file_location("mios_tool_catalogue_owui", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def method_args(source: str) -> dict:
+    """Tools-class method -> (parameter names, required names), read from the
+    mios_verbs source without importing it (Open WebUI's reserved __*__ excluded).
+    Source that does not parse yields no methods: every verb then dispatches."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "Tools":
+            out = {}
+            for fn in node.body:
+                if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)) or fn.name.startswith("_"):
+                    continue
+                positional = [a.arg for a in fn.args.args[1:]]
+                defaults = len(fn.args.defaults)
+                required = positional[:len(positional) - defaults] if defaults else positional
+                names = positional + [a.arg for a in fn.args.kwonlyargs]
+                out[fn.name] = ([n for n in names if not n.startswith("__")],
+                                [n for n in required if not n.startswith("__")])
+            return out
+    return {}
+
+
+def _sig_required(sig: str) -> list:
+    """Required parameters from a [verbs.*].sig ("a, b=1?, c?" -> [a])."""
+    out = []
+    for token in (sig or "").split(","):
+        token = token.strip()
+        if token and not token.endswith("?") and "=" not in token:
+            out.append(token)
+    return out
+
+
+def _param_schema(cfg: dict) -> dict:
+    schema = {"type": cfg.get("type", "string")}
+    if cfg.get("desc"):
+        schema["description"] = cfg["desc"]
+    if cfg.get("enum"):
+        schema["enum"] = list(cfg["enum"])
+    if "default" in cfg:
+        schema["default"] = cfg["default"]
+    if schema["type"] == "array":
+        schema["items"] = cfg.get("items") or {"type": "string"}
+    return schema
+
+
+def derive_specs(config: dict | None = None, source: str | None = None) -> tuple[list, dict]:
+    """The mios_verbs spec list, DERIVED from mios.toml (never kept by hand): every
+    [ai.tool_catalogue] verb plus [owui.verbs_tool].extra_verbs, minus owned_elsewhere.
+    A verb the Tools class implements keeps its method name and the parameters that
+    method takes; any other verb gets its model-facing name and an entry in the
+    returned name -> verb map, which the installed copy dispatches via agent-pipe."""
+    if config is None:
+        lib = str(Path(__file__).resolve().parents[2] / "lib/mios")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import mios_toml
+        config = mios_toml.load_merged()
+    verbs = config.get("verbs") or {}
+    owui = (config.get("owui") or {}).get("verbs_tool") or {}
+    catalogue = _catalogue_module()
+    catalogue._ai_section = lambda name: config.get(name) or {}
+    catalogue.reload()
+    keys = list(dict.fromkeys(catalogue.catalogue_verbs(verb_catalog=verbs)
+                              + [v for v in owui.get("extra_verbs") or [] if v in verbs]))
+    owned = {str(v) for v in owui.get("owned_elsewhere") or []}
+    methods = method_args(source if source is not None else SRC_PATH.read_text(encoding="utf-8"))
+    specs, dispatch, seen = [], {}, set()
+    for key in keys:
+        cfg = verbs.get(key) or {}
+        facing = str(cfg.get("model_name") or "").strip() or key
+        if key in owned or facing in owned:
+            continue
+        name = key if key in methods else facing
+        if name in seen:
+            continue
+        seen.add(name)
+        params = {p: c for p, c in (cfg.get("params") or {}).items() if isinstance(c, dict)}
+        if name in methods:
+            accepted, required = methods[name]
+            params = {p: c for p, c in params.items() if p in accepted}
+            required = [p for p in required if p in params]
+        else:
+            required = [p for p in _sig_required(str(cfg.get("sig") or "")) if p in params]
+            dispatch[name] = {"verb": key, "doc": str(cfg.get("desc") or "").strip()}
+        specs.append({"name": name, "description": str(cfg.get("desc") or "").strip(),
+                      "parameters": {"type": "object",
+                                     "properties": {p: _param_schema(c) for p, c in params.items()},
+                                     "required": required}})
+    return specs, dispatch
+
+
+def with_dispatch_map(content: str, dispatch: dict) -> str:
+    """The installed tool source: the vendor file plus the generated name -> verb map."""
+    return (content.rstrip("\n") + "\n\n\n# --- generated by mios-owui-install-tools from mios.toml "
+            "[ai.tool_catalogue] and [owui.verbs_tool]; never edit ---\n"
+            "_CATALOGUE_DISPATCH = " + repr(dispatch) + "\n")
 
 
 def install_local_tools() -> int:
@@ -99,331 +212,13 @@ def install_local_tools() -> int:
     if attached:
         c.commit()
 
-    specs = [
-        {
-            "name": "everything_search",
-            "description": "Search Windows NTFS index via Voidtools Everything CLI (es.exe). Sub-100ms, covers every mounted NTFS drive. THE default first call for any Windows file/launcher lookup -- ALWAYS prefer over recursive find / dir /s / Get-ChildItem -Recurse, and use BEFORE inventing a Steam/Epic URL when launch_app fails to resolve.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Everything query string. Supports substring (\"crew motorfest\"), wildcards (\"BeamNG*.exe\"), path filters (\"path:steamapps\"), size (\"size:>1gb\"), modify-date (\"dm:today\"). Quote multi-word substrings.",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Max results (default 10).",
-                        "default": 10,
-                    },
-                    "ext": {
-                        "type": "string",
-                        "description": "Optional comma-separated extension filter, e.g. \"exe,lnk,url\". Empty = no filter.",
-                        "default": "",
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-        {
-            "name": "web_search",
-            "description": "Search the WEB via the local, self-hosted SearXNG metasearch. USE THIS for ANYTHING from the internet or the current world: weather, news, current events, event dates/times/locations, prices, products, people, places, scores, facts, general knowledge -- any question whose answer is NOT a file on this machine. Returns real fetched results (title/url/content + instant answers) so you cite the source. NEVER invent a live fact (weather, an event schedule, a price) when this tool can fetch it, and NEVER fall back to remembered facts for a current/world question -- that is the stale-data / fabrication defect. This is NOT file search: everything_search / fs_search find files on disk and return nothing for a knowledge or current-events query.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Natural-language search query. Examples: \"toronto weather today\", \"anime north 2026 dates and location\", \"current price RTX 5090\".",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Max results to return (default 5).",
-                        "default": 5,
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-        {
-            "name": "fs_search",
-            "description": "Search the LINUX filesystem inside the MiOS-DEV / host environment -- the agentic peer to everything_search (which is Windows-only). Use for /usr /etc /var/lib /opt /home /root /var/log /usr/share/mios files. Backend: plocate -> locate -> find. Returns absolute Linux paths.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Substring (case-insensitive) on basename or full path. Examples: \"mios.toml\", \"hermes\", \"systemd/system\".",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Max results (default 20).",
-                        "default": 20,
-                    },
-                    "ext": {
-                        "type": "string",
-                        "description": "Comma-separated extension filter (e.g. \"py,toml,conf\"). Empty = no filter.",
-                        "default": "",
-                    },
-                    "path": {
-                        "type": "string",
-                        "description": "Optional subtree to restrict the search (e.g. \"/usr/share/mios\").",
-                        "default": "",
-                    },
-                    "type": {
-                        "type": "string",
-                        "enum": ["", "f", "d"],
-                        "description": "\"f\" files only, \"d\" directories only, empty = both.",
-                        "default": "",
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-        {
-            "name": "launch_app",
-            "description": "Launch a MiOS-registered Windows/Linux app by short name. Resolves through the canonical chain (Steam/Epic/Xbox/GOG/Battle.net via protocol handler, Windows Start Menu .url shortcuts via Everything, MiOS shim, Linux GUI, plain CLI). EXECUTE the launcher's returned target verbatim -- NEVER substitute your own choice (e.g. don't call Steam install when launch_app returned a uplay:// URI).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "App short name. Case-insensitive substring matches against the Windows games inventory; exact for shortnames. Examples: \"beamng\", \"notepad\", \"chromedev\", \"crew motorfest\".",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-        {
-            "name": "mios_find",
-            "description": "Resolve an app's launch info WITHOUT launching it (read-only). Returns the canonical command the launcher would execute. Use this when you want to know whether something is installed / how it would be invoked, before deciding whether to call launch_app.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "App short name (same matching rules as launch_app).",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-        {
-            "name": "mios_apps",
-            "description": "Inventory every installed app across all sources (Steam/Epic/Xbox/MS Store/flatpak/RPM/Windows shortcuts/MiOS shims/CLIs). Cached 5 minutes. Use to disambiguate when the operator's name is vague; check this BEFORE assuming an app is on a specific platform.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "filter": {
-                        "type": "string",
-                        "description": "Optional case-insensitive substring filter on display name. Empty = full inventory.",
-                        "default": "",
-                    }
-                },
-                "required": [],
-            },
-        },
-        {
-            "name": "system_status",
-            "description": "Snapshot of host MiOS state: active services, container status, last journal errors, GPU/CPU/RAM headline numbers. Read-only -- safe to call without side effects.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-        {
-            "name": "service_status",
-            "description": "systemctl status snapshot for a single Linux service (read-only). Returns is-active line + first 20 lines of status. Use this when the operator asks 'is X running' / 'why did X fail' / 'what's the status of <service>'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Service unit name. Examples: hermes-agent, mios-daemon, mios-open-webui, mios-pgvector, mios-llm-light, mios-forge.",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-        {
-            "name": "service_restart",
-            "description": "systemctl restart <name>. WRITE verb -- visibly restarts a Linux service. Use when the operator asks to restart / reload / kick a service. Confirms with the post-restart is-active state.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Service unit name (same names as service_status).",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-        {
-            "name": "process_list",
-            "description": "ps snapshot of running Linux processes, sorted by RSS (memory) or CPU. Read-only. Use when the operator asks 'what's using memory' / 'what's eating CPU' / 'is <process> running'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "filter": {
-                        "type": "string",
-                        "description": "Case-insensitive substring on command name. Empty = top processes overall.",
-                        "default": "",
-                    },
-                    "sort": {
-                        "type": "string",
-                        "enum": ["rss", "cpu"],
-                        "default": "rss",
-                        "description": "Sort key: rss (memory) or cpu.",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "default": 20,
-                        "description": "Max rows.",
-                    },
-                },
-                "required": [],
-            },
-        },
-        {
-            "name": "container_status",
-            "description": "podman ps -a snapshot. Read-only. Returns one line per container with name, status, image. Use when the operator asks 'is <container> running' / 'list containers' / 'show podman status'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Optional case-insensitive substring filter on container name. Empty = all containers (including stopped).",
-                        "default": "",
-                    }
-                },
-                "required": [],
-            },
-        },
-        {
-            "name": "container_restart",
-            "description": "podman restart <name>. WRITE verb. Use when the operator asks to restart a MiOS-DEV container (mios-open-webui, mios-llm-light, mios-pgvector, mios-forge, etc.).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Container name (exact). Examples: mios-open-webui, mios-llm-light, mios-pgvector, mios-forge, mios-searxng.",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-        {
-            "name": "open_app",
-            "description": "Open a desktop app on the operator's screen, optionally placing the window. Use this instead of launch_app when ALSO controlling position. Works for Windows apps (Steam/Epic/Xbox/protocol-handlers/.exe) and Linux GUI apps via WSLg.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string",
-                             "description": "App name or substring (case-insensitive)."},
-                    "position": {
-                        "type": "string",
-                        "enum": ["default", "as-is", "center",
-                                 "left", "right", "top", "bottom",
-                                 "top-left", "top-right",
-                                 "bottom-left", "bottom-right",
-                                 "maximize"],
-                        "default": "default",
-                        "description": "Where to place the new window. 'default' (MiOS global): 16:10 window sized at screen_width / golden-ratio, centered. 'as-is' = no MoveWindow at all. 'center' = centered at native size. 'maximize' = full WorkingArea.",
-                    },
-                    "args": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Extra positional arguments (e.g. a file path for notepad).",
-                    },
-                    "monitor": {
-                        "type": "integer",
-                        "default": 0,
-                        "description": "0-indexed monitor (0=primary).",
-                    },
-                },
-                "required": ["name"],
-            },
-        },
-        {
-            "name": "focus_window",
-            "description": "Bring an existing window to the foreground by title pattern. Case-insensitive substring match; first match wins.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Title pattern."},
-                },
-                "required": ["title"],
-            },
-        },
-        {
-            "name": "move_window",
-            "description": "Move an existing window to a canonical position. Substring + case-insensitive title match.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Title pattern."},
-                    "position": {
-                        "type": "string",
-                        "enum": ["default", "as-is", "center",
-                                 "left", "right", "top", "bottom",
-                                 "top-left", "top-right",
-                                 "bottom-left", "bottom-right",
-                                 "maximize"],
-                        "description": "Canonical position. 'as-is' is a noop.",
-                    },
-                    "monitor": {
-                        "type": "integer",
-                        "default": 0,
-                        "description": "0-indexed monitor (0=primary).",
-                    },
-                },
-                "required": ["title", "position"],
-            },
-        },
-        {
-            "name": "close_window",
-            "description": "Close a window by title pattern. Graceful (WM_CLOSE) lets the app save state; force (TerminateProcess) drops unsaved work. NEVER on MiOS infrastructure (hermes-agent / mios-open-webui / mios-daemon / mios-launcher) -- use `mios-restart <svc>` instead.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Title pattern."},
-                    "mode": {
-                        "type": "string",
-                        "enum": ["graceful", "force"],
-                        "default": "graceful",
-                        "description": "graceful = WM_CLOSE; force = TerminateProcess.",
-                    },
-                },
-                "required": ["title"],
-            },
-        },
-        {
-            "name": "list_windows",
-            "description": "Enumerate visible top-level windows. Use to disambiguate when a title pattern matches multiple, or to verify a window is presented.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-        {
-            "name": "screen_layout",
-            "description": "Report monitor layout (count + dims + primary index). Use to reason about which monitor is which when positioning windows.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-        {
-            "name": "open_url",
-            "description": "Open a URL in the operator's MiOS-defined default browser (visible). NEVER use browser_navigate for operator-visible browsing -- that's headless CDP.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "Absolute URL (http/https/file/etc)."},
-                    "browser": {
-                        "type": "string",
-                        "description": "Override the default browser (e.g. 'chromedev'). Empty = mios.toml default.",
-                    },
-                },
-                "required": ["url"],
-            },
-        },
-    ]
+    specs, dispatch = derive_specs(source=content)
+    if not specs:
+        # An empty derivation means the SSOT view is missing [ai.tool_catalogue] and
+        # [owui.verbs_tool]; installing it would silently strip every MiOS tool.
+        _log("mios.toml [ai.tool_catalogue] / [owui.verbs_tool] derived no tools -- keeping the installed row")
+        return 1
+    content = with_dispatch_map(content, dispatch)
 
     meta = {
         "description": "MiOS shell verbs exposed as native tool_calls.",

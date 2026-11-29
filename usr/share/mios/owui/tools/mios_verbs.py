@@ -46,6 +46,8 @@ import os
 import re
 import shlex
 import socket
+import urllib.error
+import urllib.request
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -145,6 +147,48 @@ async def _broker_send_async(line: str, timeout: float, capture: bool) -> dict:
     brokered CLI (such as mios-knowledge-search) queries Open WebUI's HTTP API.
     """
     return await asyncio.to_thread(_broker_send, line, timeout, capture)
+
+
+# Open WebUI holds a spec list for this tool that mios-owui-install-tools DERIVES from
+# mios.toml [ai.tool_catalogue] and [owui.verbs_tool]; it appends the name -> verb map
+# below to the installed copy. A listed name without its own method in Tools runs
+# through agent-pipe /v1/dispatch: the dispatcher, approval gate and unavailable
+# reasons every MiOS AI entry point shares.
+_CATALOGUE_DISPATCH: dict = {}
+
+
+def _agent_pipe_base() -> str:
+    """agent-pipe's origin: explicit, else Open WebUI's own OpenAI connection."""
+    explicit = os.environ.get("MIOS_AGENT_PIPE_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    base = os.environ.get("OPENAI_API_BASE_URL", "").strip().rstrip("/")
+    return base[:-3] if base.endswith("/v1") else base
+
+
+def _dispatch_verb(verb: str, args: dict, conversation: str, timeout: float) -> dict:
+    """One verb through agent-pipe /v1/dispatch. Never raises."""
+    base = _agent_pipe_base()
+    if not base:
+        return {"success": False, "stderr": "agent-pipe endpoint unknown (OPENAI_API_BASE_URL unset)"}
+    body = {"tool": verb, "args": args}
+    if conversation:
+        body["conversation"] = conversation
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    request = urllib.request.Request(base + "/v1/dispatch", data=json.dumps(body).encode("utf-8"),
+                                     headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            reply = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+    except urllib.error.HTTPError as error:
+        error.close()
+        return {"success": False, "stderr": f"agent-pipe dispatch: HTTP {error.code}"}
+    except (OSError, ValueError) as error:
+        return {"success": False, "stderr": f"agent-pipe dispatch: {type(error).__name__}"}
+    return reply if isinstance(reply, dict) else {"success": False, "stderr": "agent-pipe dispatch: bad reply"}
 
 def _parse_launch_receipt(out: str) -> Optional[dict]:
     """Extract the structured JSON launch receipt from broker stdout, if present."""
@@ -283,9 +327,37 @@ class Tools:
             default=60.0,
             description="Timeout for mios_apps inventory (rebuilds Windows app cache on first call after wipe; can take ~30s).",
         )
+        DISPATCH_TIMEOUT_S: float = Field(
+            default=120.0,
+            description="Timeout for a catalogue verb run through agent-pipe /v1/dispatch.",
+        )
 
     def __init__(self) -> None:
         self.valves = self.Valves()
+
+    def __getattr__(self, name: str):
+        """A derived catalogue name without its own method: dispatch it through
+        agent-pipe under this chat's conversation key, so an approval-gated call
+        is released by the operator's "yes" in the same chat."""
+        entry = _CATALOGUE_DISPATCH.get(name) if not name.startswith("_") else None
+        if not isinstance(entry, dict) or not entry.get("verb"):
+            raise AttributeError(name)
+        verb = str(entry["verb"])
+
+        async def _call(__metadata__: Optional[dict] = None, __chat_id__: Optional[str] = None,
+                        **kwargs) -> str:
+            if not self.valves.ENABLED:
+                return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+            chat = str((__metadata__ or {}).get("chat_id") or __chat_id__ or "").strip()
+            conversation = f"openwebui:{chat[:128]}" if chat else ""
+            args = {k: v for k, v in kwargs.items() if not k.startswith("__") and v is not None}
+            result = await asyncio.to_thread(_dispatch_verb, verb, args, conversation,
+                                             self.valves.DISPATCH_TIMEOUT_S)
+            return json.dumps(result)
+
+        _call.__name__ = name
+        _call.__doc__ = str(entry.get("doc") or name)
+        return _call
 
     async def launch_app(self, name: str, __user__: Optional[dict] = None) -> str:
         """Launch a MiOS-registered app by short name (SIDE-EFFECT WRITE

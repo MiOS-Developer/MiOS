@@ -374,7 +374,11 @@ class NativeAssetAttachmentTests(unittest.TestCase):
         self.exports = {'MIOS_OWUI_MODEL_ID': 'workspace-override', 'MIOS_AI_AGENT_MODEL': 'Legacy Display Name'}
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, {'MIOS_OWUI_MODEL_ID': ''}).start()
-        patch.dict(sys.modules, {'mios_toml': types.SimpleNamespace(resolved_export=self.exports.__getitem__)}).start()
+        # mios-owui-install-tools derives the mios_verbs specs from the merged SSOT view.
+        vendor = Path(__file__).resolve().parents[3] / 'usr/share/mios/mios.toml'
+        patch.dict(sys.modules, {'mios_toml': types.SimpleNamespace(
+            resolved_export=self.exports.__getitem__,
+            load_merged=lambda: tomllib.loads(vendor.read_text(encoding='utf-8')))}).start()
         with sqlite3.connect(self.db) as conn:
             conn.executescript('''CREATE TABLE user(id TEXT,role TEXT,created_at INT);
                 INSERT INTO user VALUES('owner','admin',1);
