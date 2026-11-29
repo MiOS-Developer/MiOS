@@ -8384,6 +8384,36 @@ mod tests {
                 "a replaced client must receive no input"
             );
         }
+
+        #[test]
+        fn captured_client_session_switch_updates_only_its_own_route() {
+            let server = PrivateServer::new();
+            server.receiver("alpha", "alpha", None);
+            let beta = server.receiver("beta", "beta", None);
+            server.receiver("gamma", "gamma", None);
+            let client = PrivateClient::attach(&server, "alpha");
+            let _other = PrivateClient::attach(&server, "gamma");
+            let target = receipt(&client, "0xaaa");
+            let mut binding =
+                capture_binding(&target, Path::new("/dev/input/event0"), &capture_config())
+                    .unwrap();
+            let worker = match binding.worker.take().unwrap() {
+                CaptureDispatcher::Tmux(worker) => worker,
+                _ => panic!("expected captured tmux"),
+            };
+            assert!(worker.submit("tmux:session-next".into()));
+            assert!(worker.submit("key:Y".into()));
+            drained(worker);
+            PrivateServer::wait(|| server.bytes("beta") == b"y");
+            assert!(server.bytes("alpha").is_empty() && server.bytes("gamma").is_empty());
+            assert_eq!(
+                captured_tmux(&capture_config(), client.process.id())
+                    .unwrap()
+                    .unwrap()
+                    .pane,
+                beta
+            );
+        }
         fn config() -> GlobalConfig {
             crate::config::tests::fixture_nav().0
         }
