@@ -427,8 +427,12 @@ services:
   mios-sunshine:
     nodeSelector:
       mios.capability/service-plane: "true"
+      mios.capability/stream-host: "true"
     tolerations:
       - key: "mios.capability/service-plane"
+        operator: "Exists"
+        effect: "NoSchedule"
+      - key: "mios.capability/stream-host"
         operator: "Exists"
         effect: "NoSchedule"
   mios-sys-env-refresh:
