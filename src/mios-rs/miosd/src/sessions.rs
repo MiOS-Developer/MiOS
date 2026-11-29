@@ -4883,23 +4883,28 @@ mod tests {
         assert_eq!(win.error.as_deref(), Some("Host key verification failed."));
     }
 
+    /// The vendor SSOT, parsed once for every test that reads it: these tests run beside
+    /// timing-bounded ones, and a parse of the whole SSOT is not free.
+    fn vendor_doc() -> &'static Value {
+        static DOC: OnceLock<Value> = OnceLock::new();
+        DOC.get_or_init(|| {
+            include_str!("../../../../usr/share/mios/mios.toml")
+                .parse()
+                .unwrap()
+        })
+    }
+
     /// The selector with the vendor [remote.sessions] catalogue, as shipped.
     fn remote_cfg() -> Config {
         let mut c = cfg(3);
-        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
-        c.remote = Catalogue::from_doc(&doc).unwrap();
+        c.remote = Catalogue::from_doc(vendor_doc()).unwrap();
         assert!(c.remote.is_some(), "the vendor catalogue is enabled");
         c
     }
 
     /// A [ports] value of the vendor SSOT.
     fn doc_port(key: &str) -> i64 {
-        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
-        doc["ports"][key].as_integer().unwrap()
+        vendor_doc()["ports"][key].as_integer().unwrap()
     }
 
     fn with_host(mut node: Node, roles: &[&str], dns_name: &str) -> Node {
@@ -4990,9 +4995,7 @@ mod tests {
         );
         // Forced off, a browser stream is a notice naming the route to enable.
         let mut off = cfg(3);
-        let mut doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
+        let mut doc = vendor_doc().clone();
         doc["tailscale"]["serve"]["routes"]["guacamole"]["enabled"] = Value::Boolean(false);
         off.remote = Catalogue::from_doc(&doc).unwrap();
         let rows_off = remote_rows(&off, &nodes, Delivery::Both, &ASCII);
@@ -5033,12 +5036,10 @@ mod tests {
     #[test]
     fn a_peers_own_probe_gates_its_rows_and_an_old_peer_falls_back_to_its_roles() {
         let c = remote_cfg();
-        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
+        let doc = vendor_doc();
         let blade = remote_avail::HostFacts::assumed("none").unwrap();
         let mut report =
-            remote_avail::report(&doc, None, &blade, &remote_avail::Live::default(), None).unwrap();
+            remote_avail::report(doc, None, &blade, &remote_avail::Live::default(), None).unwrap();
         let stopped = "the MiOS desktop is not running: uid 1000 has no live Hyprland session";
         for transport in report.data.iter_mut().flat_map(|s| s.transports.iter_mut()) {
             if transport.name == "rdp-live" {
@@ -5080,9 +5081,7 @@ mod tests {
     #[test]
     fn vendor_entry_ids_are_the_session_types() {
         let c = remote_cfg();
-        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
+        let doc = vendor_doc();
         let ids: std::collections::BTreeSet<&str> = c
             .remote
             .as_ref()
@@ -5151,9 +5150,7 @@ mod tests {
 
         // The shipped stream targets carry both paths: launch_cli, and host:port, app and help.
         let c = remote_cfg();
-        let doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
+        let doc = vendor_doc();
         let port = doc["ports"]["sunshine"].as_integer().unwrap();
         let blade = Host {
             name: "b550".into(),
