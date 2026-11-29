@@ -229,7 +229,7 @@ inverts: it is now installed by the `dev-userspace` phase. `[packages.dev_overla
 - **One gate (Law 8):** `devcontainer.json`'s `build.args.MIOS_PROFILE` and the
   mirrors' `image` tag are projections of the profiles' `targets` and `[image].ref`.
   The existing `devcontainer.json` projector (ADR-0024's
-  `tools/sync-dotfiles.py`) writes them, and `check_devcontainer_projection`
+  `mios-gen sync-dotfiles`) writes them, and `check_devcontainer_projection`
   re-renders and diffs. A hand edit fails.
 - **WSL2 / MiOS-DEV** is the OCI image built with the profiles that list `wsl2`; the WSL
   artifact is a format of that image, as today.
@@ -259,7 +259,7 @@ inverts: it is now installed by the `dev-userspace` phase. `[packages.dev_overla
 |---|---|---|
 | profile resolution, `extends` closure, `MIOS_PROFILE` emit | Rust | `tools/native/mios-resolver` |
 | phase filter, `build --list --profile` | Rust | `src/mios-rs/mios-build`, `src/mios-rs/miosd` |
-| `devcontainer.json` build/image projection + `--check` | Python today (ADR-0024 projector); Rust when that projector ports | `tools/sync-dotfiles.py` |
+| `devcontainer.json` build/image projection + `--check` | Rust (the ADR-0024 projector, ported under ADR-0021) | `tools/native/mios-gen/src/dotfiles_sync.rs` |
 | profile integrity + projection gates | Rust runner, Python body where the peers are Python | `tools/drift-checks.py`, wired in `automation/98-drift-checks.sh` |
 | section skip at install time | bash glue (thin, Law 14) | `automation/lib/packages.sh` |
 | profile seeding, runtime profile state | Python (AI plane) | `usr/libexec/mios/seed-db-config.py` |
@@ -309,7 +309,7 @@ L1 → (L2, L3, L5 in parallel) → L4 → (L6, L7).
 | **L1 ssot-profiles** | `usr/share/mios/mios.toml` (incl. dropping `.devcontainer/Containerfile` from `[bootstrap.sync].mirror_files`), `usr/libexec/mios/seed-db-config.py` | `python3 tools/drift-checks.py db-seed-coverage` exits 0 with `[profiles]` present; `just drift-gate` green | drop `'profiles'` from `_CANONICAL_SECTIONS` on a copy → fails `Section 'profiles' is not handled by seed-db-config.py` |
 | **L2 native-profile** | `tools/native/mios-resolver/**`, `src/mios-rs/mios-build/**`, `src/mios-rs/miosd/src/**` | `cargo test -p mios-build`; `miosd build --list --profile core` prints exactly `[profiles.core].phases` in ordinal order | a copy of `mios.toml` with `DEVLOOP-PLANTED-phase` in `core.phases` → `miosd` exits non-zero naming `DEVLOOP-PLANTED-phase` |
 | **L3 bake-glue** | `automation/build.sh`, `automation/lib/packages.sh`, `Containerfile`, `tests/test-profile-packages.sh` | with a stub `DNF_BIN`, `MIOS_PROFILE=core install_packages gaming` logs `outside profile core` and calls dnf 0 times; `bash -n` clean | a core list naming `DEVLOOP-PLANTED-section` → `get_packages_strict` fails naming it |
-| **L4 devcontainer-native** | `.devcontainer/devcontainer.json`, `.devcontainer/Containerfile` (deleted), `tools/sync-dotfiles.py` | `devcontainer build` of MiOS's `devcontainer.json` produces an image whose RPM set ⊇ the `dev` profile set; `sync-dotfiles.py --check` exits 0; `bash tools/sync-generated.sh` reaches a fixed point | set `build.args.MIOS_PROFILE` to `DEVLOOP-PLANTED` by hand → `check_devcontainer_projection` fails naming `devcontainer.json` |
+| **L4 devcontainer-native** | `.devcontainer/devcontainer.json`, `.devcontainer/Containerfile` (deleted), `tools/native/mios-gen/src/dotfiles_sync.rs` | `devcontainer build` of MiOS's `devcontainer.json` produces an image whose RPM set ⊇ the `dev` profile set; `mios-gen sync-dotfiles --check` exits 0; `bash tools/sync-generated.sh` reaches a fixed point | set `build.args.MIOS_PROFILE` to `DEVLOOP-PLANTED` by hand → `check_devcontainer_projection` fails naming `devcontainer.json` |
 | **L5 gates** | `tools/drift-checks.py`, `automation/98-drift-checks.sh`, `tests/drift-gate-negatives.sh` | `just drift-gate` and `bash tests/run-suites.sh lint` green | `core` extending a profile that omits a core phase → `check_profile_integrity` fails `core is not a subset of DEVLOOP-PLANTED-profile` |
 | **L6 cloud-degrade** | `.devcontainer/boot-mios-systems.sh` (`start` mode), `usr/libexec/mios/mios-profile-extend`, agent-pipe capability module + its `test_mios_*.py` | cold cloud setup ≤ `budget_seconds` with the core verified present; manifest lists what degraded | `budget_seconds = 1` → extender stops after core, exits 0, and the manifest names every skipped component (a missing name fails the test) |
 | **L7 mirrors** | mios-bootstrap `.devcontainer/devcontainer.json` (and its `.devcontainer/Containerfile`, deleted); -dev-loop `.devcontainer/devcontainer.json`, `.devcontainer/Containerfile` (deleted), `skills/dev-loop/scripts/env/cloud-fedora-setup.sh`, `tests/test_devcontainer_mirror.py` | both mirrors' `devcontainer.json` pull the projected `dev` tag; -dev-loop `validate.sh` green | an `image` tag that differs from the projection → the -dev-loop test fails naming it; a literal `FEDORA_PACKAGES=` list → the -dev-loop test fails naming it |

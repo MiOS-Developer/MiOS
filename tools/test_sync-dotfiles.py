@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic fixtures for sync-dotfiles.py: ADR-0024 prune and --check both ways, surface mode kept, empty partition fails loud, forwardPorts/containerEnv projected from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.
-# AI-related: tools/sync-dotfiles.py, usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
-# AI-functions: main, test_rewrite_keeps_surface_mode, test_new_surface_gets_umask_mode, test_forward_ports_projection, test_container_env_projection, test_stale_stylesheet_copy_refused, test_edge_settings_projected
+# AI-hint: Hermetic fixtures for `mios-gen sync-dotfiles`: ADR-0024 prune and --check both ways, surface modes, empty partition fails loud, forwardPorts/containerEnv from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.
+# AI-related: tools/native/mios-gen/src/dotfiles_sync.rs, tests/test-sync-dotfiles-native.py, usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+# AI-functions: main, native_gen, test_rewrite_keeps_surface_mode, test_new_surface_gets_umask_mode, test_forward_ports_projection, test_container_env_projection, test_stale_stylesheet_copy_refused, test_edge_settings_projected
 """What the client-portable projection must not get wrong.
 
 A browser client throws on the first API-written key it never registered, so
@@ -9,19 +9,40 @@ the merge that used to be additive must PRUNE, and its --check must go red in
 both directions: a desktop-only key back on a surface, and a key that left the
 SSOT list while the surfaces still lack it (a scan of the surfaces for listed
 keys passes that one -- the Check-Without-Diff this file plants).
+
+The leg under test is the native stage, `mios-gen sync-dotfiles`; these
+fixtures held the retired tools/sync-dotfiles.py to the same contract.
+MIOS_GEN_BIN=<path> selects the binary (default: native_gen).
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "sync-dotfiles.py")
+ROOT = os.path.dirname(HERE)
+MUSL = "x86_64-unknown-linux-musl"
+
+
+def native_gen():
+    """The mios-gen under test: MIOS_GEN_BIN, else this tree's tools/native build (under CARGO_TARGET_DIR
+    or tools/native/target), else mios-gen on PATH, else the installed one; None when there is none."""
+    override = os.environ.get("MIOS_GEN_BIN")
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    target = os.environ.get("CARGO_TARGET_DIR") or os.path.join(ROOT, "tools", "native", "target")
+    cands = [os.path.join(target, *parts, "mios-gen")
+             for parts in ((MUSL, "release"), (MUSL, "debug"), ("release",), ("debug",))]
+    cands += [shutil.which("mios-gen") or "", "/usr/libexec/mios/mios-gen", "/usr/bin/mios-gen"]
+    return next((c for c in cands if c and os.access(c, os.X_OK)), None)
+
+
+GEN = native_gen()
 
 FAILED: list[str] = []
 PASSED = 0
@@ -104,7 +125,7 @@ def _fixture(root, desktop_only=DESKTOP_ONLY):
 def _run(root, boot, *args):
     env = dict(os.environ, MIOS_ROOT=root, MIOS_BOOTSTRAP_ROOT=boot, HOME=os.path.join(root, "home"))
     os.makedirs(env["HOME"], exist_ok=True)
-    res = subprocess.run([sys.executable, TOOL, *args], env=env, capture_output=True, text=True)
+    res = subprocess.run([GEN, "sync-dotfiles", *args], env=env, capture_output=True, text=True)
     return res.returncode, res.stdout + res.stderr
 
 
@@ -117,15 +138,6 @@ def _settings(path, key_path):
 
 def _mode(path):
     return oct(stat.S_IMODE(os.stat(path).st_mode))
-
-
-def _load_tool():
-    """The tool as a module (its name carries a hyphen), for the one helper a
-    fixture run cannot reach: a surface written where none existed before."""
-    spec = importlib.util.spec_from_file_location("sync_dotfiles", TOOL)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def test_prune_then_check_both_ways():
@@ -209,18 +221,23 @@ def test_rewrite_keeps_surface_mode():
 
 
 def test_new_surface_gets_umask_mode():
-    """A surface written where none existed gets what a plain open() gives it,
-    0o666 masked by the process umask, never mkstemp's private 0o600."""
-    mod = _load_tool()
-    with tempfile.TemporaryDirectory() as tmp:
-        old = os.umask(0o022)
-        try:
-            p = os.path.join(tmp, "new", "devcontainer.json")
-            mod._write_atomic(p, "{}\n")
-            check("mode: a new surface is 0o644 under umask 022", _mode(p), oct(0o644))
-            check("mode: the new surface holds the text", open(p, encoding="utf-8").read(), "{}\n")
-        finally:
-            os.umask(old)
+    """A surface written where none existed (a missing *.code-workspace) gets what a plain open()
+    gives it, 0o666 masked by the process umask, never a temp file's private 0o600."""
+    for umask, want in ((0o022, 0o644), (0o027, 0o640)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "MiOS")
+            boot = _fixture(root)
+            ws = os.path.join(root, "x.code-workspace")
+            os.unlink(ws)
+            old = os.umask(umask)
+            try:
+                rc, out = _run(root, boot, "--client-surfaces")
+            finally:
+                os.umask(old)
+            check(f"mode: umask {umask:#o} projection creates the missing surface", rc, 0)
+            check(f"mode: a new surface is {want:#o} under umask {umask:#o}", _mode(ws), oct(want))
+            check(f"mode: umask {umask:#o} leaves no temp file beside it",
+                  [f for f in os.listdir(root) if f.startswith(".x.code-workspace.")], [])
 
 
 def test_empty_partition_fails_loud():
@@ -454,6 +471,10 @@ def test_missing_workspace_is_projected_without_overwriting_user_fields():
 
 
 def main() -> int:
+    if not GEN or subprocess.run([GEN, "sync-dotfiles", "--help"], capture_output=True).returncode != 0:
+        print("[test_sync-dotfiles] cannot run: no mios-gen with a sync-dotfiles verb "
+              "(build tools/native or set MIOS_GEN_BIN)", file=sys.stderr)
+        return 2
     for fn in (test_prune_then_check_both_ways, test_unregistered_key_refused_at_the_source,
                test_rewrite_keeps_surface_mode, test_new_surface_gets_umask_mode, test_empty_partition_fails_loud,
                test_forward_ports_projection, test_container_env_projection, test_user_and_host_projection,

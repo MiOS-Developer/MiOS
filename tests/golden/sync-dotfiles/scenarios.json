@@ -1,0 +1,1482 @@
+{
+  "account --check --client-surfaces": {
+    "rc": 1,
+    "stderr": "[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: remoteUser 'mios-dev' must not be set: the image's USER is the [identity].username account its build created\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: hostRequirements {'cpus': 8, 'memory': '32gb', 'storage': '32gb'} differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME 'stale-user' differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceFolder None differs from the [workspace] projection '/workspaces'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceMount None differs from the [workspace] projection 'source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind'\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: folders differ from the [workspace].repos projection\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: remoteUser 'mios-dev' must not be set: the image's USER is the [identity].username account its build created\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: hostRequirements {'cpus': 8, 'memory': '32gb', 'storage': '32gb'} differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME 'stale-user' differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] Drift detected in 3 files: MiOS/.devcontainer/devcontainer.json, MiOS/x.code-workspace, mios-bootstrap/.devcontainer/devcontainer.json\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o755",
+        851,
+        "b7900633b4296e190224549e81ea3b76e69935e1940284639038ddbe5840c6f7"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        348,
+        "280e91fd7993a1d86b557f8567ccf5c4aaccdf770cf66784d7baace53d826c2b"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o755",
+        851,
+        "b7900633b4296e190224549e81ea3b76e69935e1940284639038ddbe5840c6f7"
+      ]
+    }
+  },
+  "account --client-surfaces": {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "[sync-dotfiles] Successfully synchronized .dotfiles SSOT to the client-portable surfaces.\n",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o755",
+        807,
+        "ed5619524b6fbac793427b62180556d141ea95f349bdfe7b5d7f4942809eeb17"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        279,
+        "4f14bc904ad8f7db5fc1731221c1041bd0911c932fb134bb9fc8568d394933ed"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o755",
+        683,
+        "9e67a88db8f3053e69f26be4d7e384a864f83d6db8c50b16fa0f3135c61003c8"
+      ]
+    }
+  },
+  "empty --check": {
+    "rc": 2,
+    "stderr": "[sync-dotfiles] FATAL: Missing SSOT source: [CASE]/MiOS/.dotfiles/vscode/settings.json\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ]
+    }
+  },
+  "full": {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "[sync-dotfiles] Successfully synchronized .dotfiles SSOT to 5 targets + the client-portable surfaces.\n",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        1006,
+        "0f32f97a99553e6960ebdf40eb286d1ba5306192e0c79030c4afb5e09cee1b9a"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        369,
+        "8d42347a02e65e79bd75f2f197508e6210d22fab1fbd9009a8e662301a4fe06b"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        398,
+        "43b992b172caf50987ac83edd0533727074ffdec264858aa434b2faddbfd9c14"
+      ],
+      "MiOS/.vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.vscode/settings.json": [
+        "file",
+        "0o644",
+        398,
+        "43b992b172caf50987ac83edd0533727074ffdec264858aa434b2faddbfd9c14"
+      ],
+      "MiOS/etc": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config/Code": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config/Code/User": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config/Code/User/settings.json": [
+        "file",
+        "0o644",
+        398,
+        "43b992b172caf50987ac83edd0533727074ffdec264858aa434b2faddbfd9c14"
+      ],
+      "MiOS/etc/skel/.local": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/User": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/User/settings.json": [
+        "file",
+        "0o644",
+        369,
+        "8d42347a02e65e79bd75f2f197508e6210d22fab1fbd9009a8e662301a4fe06b"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/extensions/mios-theme-mobile": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/extensions/mios-theme-mobile/package.json": [
+        "file",
+        "0o644",
+        30,
+        "14f4aa74c8486c9768c25631af6fdda1381bff7ebbd4cf19f6dd633c222207be"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/extensions/mios-theme-mobile/themes": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/extensions/mios-theme-mobile/themes/mios.json": [
+        "file",
+        "0o640",
+        15,
+        "7d1c330571c5db2bc146cfb7875eb99990ddf852cb719a288000b705eebdbdc7"
+      ],
+      "MiOS/etc/skel/.vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions/mios-theme-mobile": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions/mios-theme-mobile/package.json": [
+        "file",
+        "0o644",
+        30,
+        "14f4aa74c8486c9768c25631af6fdda1381bff7ebbd4cf19f6dd633c222207be"
+      ],
+      "MiOS/etc/skel/.vscode/extensions/mios-theme-mobile/themes": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions/mios-theme-mobile/themes/mios.json": [
+        "file",
+        "0o640",
+        15,
+        "7d1c330571c5db2bc146cfb7875eb99990ddf852cb719a288000b705eebdbdc7"
+      ],
+      "MiOS/etc/skel/.vscode/settings.json": [
+        "file",
+        "0o600",
+        398,
+        "43b992b172caf50987ac83edd0533727074ffdec264858aa434b2faddbfd9c14"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/agents": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/agents/code-server-mobile-settings.json": [
+        "file",
+        "0o644",
+        369,
+        "8d42347a02e65e79bd75f2f197508e6210d22fab1fbd9009a8e662301a4fe06b"
+      ],
+      "MiOS/usr/share/mios/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile/package.json": [
+        "file",
+        "0o644",
+        30,
+        "14f4aa74c8486c9768c25631af6fdda1381bff7ebbd4cf19f6dd633c222207be"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile/themes": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile/themes/mios.json": [
+        "file",
+        "0o640",
+        15,
+        "7d1c330571c5db2bc146cfb7875eb99990ddf852cb719a288000b705eebdbdc7"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        143,
+        "053ec5004abaaf933c655b852b45e2591ba670278a203db498dbf3bec92eb338"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        458,
+        "466c38c76b54eb949c92b7bf8b8c67702680a68bfa2d48234bd00a1dc07b80bd"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config/Code": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config/Code/User": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config/Code/User/settings.json": [
+        "file",
+        "0o644",
+        398,
+        "43b992b172caf50987ac83edd0533727074ffdec264858aa434b2faddbfd9c14"
+      ],
+      "home/.local": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share/code-server/User": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share/code-server/User/settings.json": [
+        "file",
+        "0o644",
+        369,
+        "8d42347a02e65e79bd75f2f197508e6210d22fab1fbd9009a8e662301a4fe06b"
+      ],
+      "home/.vscode-server": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/data": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/data/Machine": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/data/Machine/settings.json": [
+        "file",
+        "0o644",
+        398,
+        "43b992b172caf50987ac83edd0533727074ffdec264858aa434b2faddbfd9c14"
+      ],
+      "home/.vscode-server/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/extensions/mios-theme-mobile": [
+        "link",
+        "/nonexistent-theme"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        882,
+        "503130b1fc9a7afe86705768e97e9e999be73655e64d8558226f5b04dbfc8208"
+      ]
+    }
+  },
+  "full --check": {
+    "rc": 1,
+    "stderr": "[sync-dotfiles] DRIFT .dotfiles/vscode/settings.json: workbench.experimental.modernUI is '<absent>', mios.toml [theme.edge].code_server_modern_ui renders True\n[sync-dotfiles] DRIFT .dotfiles/code-server/settings.json: window.density.layout is 'comfortable', mios.toml [theme.edge].code_server_density renders 'compact'\n[sync-dotfiles] DRIFT [CASE]/MiOS/.dotfiles/vscode/settings.json: terminal shortcut settings differ from [keybindings] projection\n[sync-dotfiles] DRIFT [CASE]/MiOS/.dotfiles/code-server/settings.json: terminal shortcut settings differ from [keybindings] projection\n[sync-dotfiles] DRIFT .dotfiles/code-server/code-server-terminal.css: stale copy of the rendered stylesheet -- the one copy is usr/share/mios/themes/code-server-terminal.css (mios-dotfiles-render)\n[sync-dotfiles] DRIFT etc/skel/.vscode/settings.json: byte copy differs from the SSOT source\n[sync-dotfiles] DRIFT etc/skel/.config/Code/User/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT .vscode/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT etc/skel/.local/share/code-server/User/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT usr/share/mios/agents/code-server-mobile-settings.json: byte copy is missing\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: SSOT key zenMode.hideTabs is missing from the surface\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceFolder None differs from the [workspace] projection '/workspaces'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceMount None differs from the [workspace] projection 'source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind'\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: SSOT key zenMode.hideTabs is missing from the surface\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: folders differ from the [workspace].repos projection\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: SSOT key zenMode.hideTabs is missing from the surface\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] Drift detected in 13 files: .dotfiles/code-server/code-server-terminal.css, .dotfiles/code-server/settings.json, .dotfiles/vscode/settings.json, .vscode/settings.json, [CASE]/MiOS/.dotfiles/code-server/settings.json, [CASE]/MiOS/.dotfiles/vscode/settings.json, MiOS/.devcontainer/devcontainer.json, MiOS/x.code-workspace, etc/skel/.config/Code/User/settings.json, etc/skel/.local/share/code-server/User/settings.json, etc/skel/.vscode/settings.json, mios-bootstrap/.devcontainer/devcontainer.json, usr/share/mios/agents/code-server-mobile-settings.json\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/code-server-terminal.css": [
+        "file",
+        "0o644",
+        17,
+        "32c671c0af318450f4622e7f1b851f35ee0f5a45b949f6248f0dc978d00fb653"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        233,
+        "d5907b655040db873fb63c4d66f235a6a7b810056bb6a679836d3c41b4c8cc6d"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        215,
+        "e2b60e6ec603d974e9a026d6288ff6f4cba15872357c38b76daf9b105daf45b6"
+      ],
+      "MiOS/etc": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions/mios-theme-mobile": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/extensions/mios-theme-mobile/stale.txt": [
+        "file",
+        "0o644",
+        4,
+        "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"
+      ],
+      "MiOS/etc/skel/.vscode/settings.json": [
+        "file",
+        "0o600",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile/package.json": [
+        "file",
+        "0o644",
+        30,
+        "14f4aa74c8486c9768c25631af6fdda1381bff7ebbd4cf19f6dd633c222207be"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile/themes": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/extensions/mios-theme-mobile/themes/mios.json": [
+        "file",
+        "0o640",
+        15,
+        "7d1c330571c5db2bc146cfb7875eb99990ddf852cb719a288000b705eebdbdc7"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        143,
+        "053ec5004abaaf933c655b852b45e2591ba670278a203db498dbf3bec92eb338"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        348,
+        "280e91fd7993a1d86b557f8567ccf5c4aaccdf770cf66784d7baace53d826c2b"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config/Code": [
+        "dir",
+        "0o755"
+      ],
+      "home/.config/Code/User": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "home/.local/share/code-server/User": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/data": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/data/Machine": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/extensions": [
+        "dir",
+        "0o755"
+      ],
+      "home/.vscode-server/extensions/mios-theme-mobile": [
+        "link",
+        "/nonexistent-theme"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ]
+    }
+  },
+  "no_build --check --client-surfaces": {
+    "rc": 3,
+    "stderr": "[sync-dotfiles] FATAL: .devcontainer/devcontainer.json needs a build object with an args object for the canonical account\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        587,
+        "e323b42785021600cd391c4bfa00edd160b14bb49d8e6d001ae429722134fc49"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        348,
+        "280e91fd7993a1d86b557f8567ccf5c4aaccdf770cf66784d7baace53d826c2b"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ]
+    }
+  },
+  "no_workspace --check --client-surfaces": {
+    "rc": 1,
+    "stderr": "[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceFolder None differs from the [workspace] projection '/workspaces'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceMount None differs from the [workspace] projection 'source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind'\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: client-portable surface named by [dotfiles.vscode] is missing\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] Drift detected in 3 files: MiOS/.devcontainer/devcontainer.json, MiOS/x.code-workspace, mios-bootstrap/.devcontainer/devcontainer.json\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ]
+    }
+  },
+  "no_workspace --client-surfaces": {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "[sync-dotfiles] Successfully synchronized .dotfiles SSOT to the client-portable surfaces.\n",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        807,
+        "ed5619524b6fbac793427b62180556d141ea95f349bdfe7b5d7f4942809eeb17"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        247,
+        "60837ef81ecb83f4520ed6efab4f353486be97d01933713d2781806b5d92f1fe"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        683,
+        "9e67a88db8f3053e69f26be4d7e384a864f83d6db8c50b16fa0f3135c61003c8"
+      ]
+    }
+  },
+  "stale --check": {
+    "rc": 1,
+    "stderr": "[sync-dotfiles] DRIFT etc/skel/.vscode/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT etc/skel/.config/Code/User/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT .vscode/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT etc/skel/.local/share/code-server/User/settings.json: byte copy is missing\n[sync-dotfiles] DRIFT usr/share/mios/agents/code-server-mobile-settings.json: byte copy is missing\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceFolder None differs from the [workspace] projection '/workspaces'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceMount None differs from the [workspace] projection 'source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind'\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: folders differ from the [workspace].repos projection\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] Drift detected in 8 files: .vscode/settings.json, MiOS/.devcontainer/devcontainer.json, MiOS/x.code-workspace, etc/skel/.config/Code/User/settings.json, etc/skel/.local/share/code-server/User/settings.json, etc/skel/.vscode/settings.json, mios-bootstrap/.devcontainer/devcontainer.json, usr/share/mios/agents/code-server-mobile-settings.json\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        348,
+        "280e91fd7993a1d86b557f8567ccf5c4aaccdf770cf66784d7baace53d826c2b"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ]
+    }
+  },
+  "stale --check --client-surfaces": {
+    "rc": 1,
+    "stderr": "[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceFolder None differs from the [workspace] projection '/workspaces'\n[sync-dotfiles] DRIFT MiOS/.devcontainer/devcontainer.json: workspaceMount None differs from the [workspace] projection 'source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind'\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT MiOS/x.code-workspace: folders differ from the [workspace].repos projection\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.titleBarStyle must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: desktop-only key window.customTitleBarVisibility must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: unregistered key vscode_custom_css.policy must not reach a client-portable surface (ADR-0024)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: forwardPorts [8080, 11450] differs from the [dotfiles.devcontainer].forward_port_keys projection [9100, 9200]\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: containerEnv.MIOS_AI_ENDPOINT 'http://127.0.0.1:8080/v1' differs from the resolved SSOT value 'http://localhost:9200/v1' ([dotfiles.devcontainer].container_env_keys)\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: hostRequirements None differs from the [dotfiles.devcontainer].host_requirements projection {'cpus': 8, 'memory': '32gb', 'storage': '64gb'}\n[sync-dotfiles] DRIFT mios-bootstrap/.devcontainer/devcontainer.json: build.args.MIOS_IDENTITY_USERNAME None differs from the [identity].username projection 'fx-user'\n[sync-dotfiles] Drift detected in 3 files: MiOS/.devcontainer/devcontainer.json, MiOS/x.code-workspace, mios-bootstrap/.devcontainer/devcontainer.json\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        348,
+        "280e91fd7993a1d86b557f8567ccf5c4aaccdf770cf66784d7baace53d826c2b"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        689,
+        "24c74b0c80c4220325fafa692680d1da73f2555f18ae9b6cc692c7dc20d1ab20"
+      ]
+    }
+  },
+  "stale --client-surfaces": {
+    "rc": 0,
+    "stderr": "",
+    "stdout": "[sync-dotfiles] Successfully synchronized .dotfiles SSOT to the client-portable surfaces.\n",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        807,
+        "ed5619524b6fbac793427b62180556d141ea95f349bdfe7b5d7f4942809eeb17"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        279,
+        "4f14bc904ad8f7db5fc1731221c1041bd0911c932fb134bb9fc8568d394933ed"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        683,
+        "9e67a88db8f3053e69f26be4d7e384a864f83d6db8c50b16fa0f3135c61003c8"
+      ]
+    }
+  },
+  "unregistered_source": {
+    "rc": 1,
+    "stderr": "[sync-dotfiles] DRIFT .dotfiles/vscode/settings.json: unregistered key vscode_custom_css.policy is still in the SSOT -- delete it (or drop it from [dotfiles.vscode].unregistered_keys if it came back upstream)\n",
+    "stdout": "",
+    "tree": {
+      "MiOS": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        807,
+        "ed5619524b6fbac793427b62180556d141ea95f349bdfe7b5d7f4942809eeb17"
+      ],
+      "MiOS/.dotfiles": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/code-server/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/.dotfiles/vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.dotfiles/vscode/settings.json": [
+        "file",
+        "0o644",
+        265,
+        "cf4d8c66ec7c3d5466f9dbbf54918c9260954dd01874609f3a11d18166b8f6ff"
+      ],
+      "MiOS/.vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/.vscode/settings.json": [
+        "file",
+        "0o644",
+        265,
+        "cf4d8c66ec7c3d5466f9dbbf54918c9260954dd01874609f3a11d18166b8f6ff"
+      ],
+      "MiOS/etc": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config/Code": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config/Code/User": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.config/Code/User/settings.json": [
+        "file",
+        "0o644",
+        265,
+        "cf4d8c66ec7c3d5466f9dbbf54918c9260954dd01874609f3a11d18166b8f6ff"
+      ],
+      "MiOS/etc/skel/.local": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/User": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.local/share/code-server/User/settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/etc/skel/.vscode": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/etc/skel/.vscode/settings.json": [
+        "file",
+        "0o644",
+        265,
+        "cf4d8c66ec7c3d5466f9dbbf54918c9260954dd01874609f3a11d18166b8f6ff"
+      ],
+      "MiOS/usr": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/agents": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/agents/code-server-mobile-settings.json": [
+        "file",
+        "0o644",
+        229,
+        "9b98f9a919282180fe83ee2d431fd90df3385b17dd675ee03b94b635c033b791"
+      ],
+      "MiOS/usr/share/mios/keybindings": [
+        "dir",
+        "0o755"
+      ],
+      "MiOS/usr/share/mios/keybindings/vscode-settings.json": [
+        "file",
+        "0o644",
+        3,
+        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      ],
+      "MiOS/usr/share/mios/mios.toml": [
+        "file",
+        "0o644",
+        887,
+        "28e28cd3d60b85de0dae45a7e9c70ea5da46da42a7e4e2cfc4b12059ed5e7a0a"
+      ],
+      "MiOS/x.code-workspace": [
+        "file",
+        "0o644",
+        279,
+        "4f14bc904ad8f7db5fc1731221c1041bd0911c932fb134bb9fc8568d394933ed"
+      ],
+      "home": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer": [
+        "dir",
+        "0o755"
+      ],
+      "mios-bootstrap/.devcontainer/devcontainer.json": [
+        "file",
+        "0o644",
+        683,
+        "9e67a88db8f3053e69f26be4d7e384a864f83d6db8c50b16fa0f3135c61003c8"
+      ]
+    }
+  }
+}

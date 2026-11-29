@@ -1049,7 +1049,7 @@ def cmd_render(names):
 
 def _vscode_settings_path(rel):
     """Where a client-portable surface keeps its VS Code settings object, by file
-    type (the rule tools/sync-dotfiles.py projects by): customizations.vscode.
+    type (the rule mios-gen sync-dotfiles projects by): customizations.vscode.
     settings in a devcontainer.json, the top-level settings in a *.code-workspace."""
     if rel.endswith(".code-workspace"):
         return ("settings",)
@@ -1095,7 +1095,7 @@ def _check_vscode_client_surfaces(merged, drift):
             if k in banned:
                 drift.append(f"vscode-client-surface {label}: {banned[k]} key {k} must not reach a "
                              "client-portable surface (ADR-0024, mios.toml [dotfiles.vscode]) -- "
-                             "re-run python3 tools/sync-dotfiles.py")
+                             "re-run mios-gen sync-dotfiles")
 
 
 def cmd_check(names):
@@ -1143,7 +1143,7 @@ def cmd_check(names):
         sys.stderr.write(f"    {d}\n")
     if drift:
         sys.stderr.write(f"[mios-dotfiles-render] FAIL: {len(drift)} surface(s) drifted -- "
-                         "re-run `mios-sync-theme` / `tools/sync-dotfiles.py` (or fix the template) "
+                         "re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) "
                          "so every surface projects from the SSOT\n")
         return 1
     print(f"[mios-dotfiles-render] PASS: {sum(os.path.isfile(os.path.join(ROOT, SURFACES[n].template)) for n in SURFACES)} "

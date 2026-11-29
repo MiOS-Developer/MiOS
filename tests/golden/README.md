@@ -314,6 +314,19 @@ $ mios-gen standardize-docs --check
 [standardize-docs] specs/ markdown documentation is standardized ([..] files).
 ```
 
+### sync-dotfiles
+
+The `dotfiles.projection` stage, native since its port proved byte parity and retired `tools/sync-dotfiles.py` (ADR-0021). `tests/test-sync-dotfiles-native.py` holds it to the golden that Python leg recorded (`tests/golden/sync-dotfiles/scenarios.json`: exit code, output and the tree it leaves over the hermetic scenarios), checks the real tree and a copy of its projection inputs, and `tools/test_sync-dotfiles.py` runs the hermetic fixture suite against it. The positive control is the drift gate's own scope (`check_dotfiles_projection`: the client-portable surfaces; the byte copies are untracked) and names a nonexistent bootstrap sibling, so it never reads one that happens to sit next to the checkout.
+
+```console
+$ mios-gen sync-dotfiles --root [CWD]/nonexistent --check
+? 2
+[sync-dotfiles] FATAL: Missing SSOT source: [CWD]/nonexistent/.dotfiles/vscode/settings.json
+
+$ mios-gen sync-dotfiles --root [CWD] --bootstrap [CWD]/nonexistent --check --client-surfaces
+[sync-dotfiles] All .dotfiles projections in sync.
+```
+
 ### sync-wiki
 
 ```console

@@ -63,11 +63,12 @@ values. Run `mios-gen sync --root . --plan` to validate and inspect the complete
 generation pipeline, then `mios-gen sync --root .` to execute it. The ordered
 stages live in `[generation.sync]` in the SSOT. The old `tools/sync-generated.sh`
 entry point delegates to this native command. The environment baseline
-(`mios-gen env-snapshot`) and the AI header catalog (`mios-gen ai-metadata`) are
-native stages. Three declared stages still invoke Python adapters
-(`tools/sync-dotfiles.py`, `usr/libexec/mios/mios-dotfiles-render` and
-`usr/libexec/mios/mios-manual`); completing those Rust ports and verifying
-installed Windows and Linux pipelines remain required work.
+(`mios-gen env-snapshot`), the AI header catalog (`mios-gen ai-metadata`) and
+the dotfiles projection (`mios-gen sync-dotfiles`) are native stages. Two
+declared stages still invoke Python adapters
+(`usr/libexec/mios/mios-dotfiles-render` and `usr/libexec/mios/mios-manual`);
+completing those Rust ports and verifying installed Windows and Linux
+pipelines remain required work.
 
 ## Local AI contract
 

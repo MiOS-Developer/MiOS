@@ -316,8 +316,8 @@ Sources:
 | mios.d fragments | mechanism only | both resolvers | no fragment directory exists; bypassing consumers would ignore them anyway |
 | Dotfile engine (16 surfaces) | yes (render) / partly (lifecycle) | **Python** `usr/libexec/mios/mios-dotfiles-render` (1321 lines), `mios-dotfiles` | runs only at dev time; outputs committed; no bake, boot or login re-render |
 | Runtime theme bridge | yes | **bash+python** `mios-sync-theme(.service)` | system service, so it reads root's `~/.config`; 2 outputs only |
-| VS Code / code-server settings | partly | **Python** `tools/sync-dotfiles.py` | 67 hex literals per file, not from `[colors]`; mobile theme extension 150 literals, copied |
-| devcontainer.json / workspace | partly | **Python** `tools/sync-dotfiles.py` | literal `MIOS_AI_ROLE`, extension lists (13 vs 10 across repos), hostRequirements |
+| VS Code / code-server settings | partly | **Python** `tools/sync-dotfiles.py` (since ported: `mios-gen sync-dotfiles`) | 67 hex literals per file, not from `[colors]`; mobile theme extension 150 literals, copied |
+| devcontainer.json / workspace | partly | **Python** `tools/sync-dotfiles.py` (since ported: `mios-gen sync-dotfiles`) | literal `MIOS_AI_ROLE`, extension lists (13 vs 10 across repos), hostRequirements |
 | dconf | no | hand keyfile `etc/dconf/db/local.d/00-mios-theme` + **bash** `10-locale-theme.sh` | literals already diverged (font 11 vs `[theme.font].size=12`); DB probably unread (2.4) |
 | Flatpak overrides | partly | **bash** `10-locale-theme.sh:18-32`, `mios-flatpak-overrides-apply` | literals at build; two-layer private resolver at runtime |
 | Cursor env | no | static `usr/lib/environment.d/50-mios.conf` | duplicates `[theme.cursor_linux]` |
@@ -345,8 +345,8 @@ The source is each crate's `src/` and `Cargo.toml` `description` at `486c2bc2`, 
 | `mios-gen` | `quadlets` | Quadlet generation + `${MIOS_*}` render, ports | E (`mios-render-quadlets`) | `tools/generate-pod-quadlets.py`, `miosd generate-quadlets`, `miosd render-ports` |
 | `mios-gen` | `packages` | resolve `[packages.*]` + profile sections -> dnf/flatpak sets | P | `automation/lib/packages.sh`, `61-flatpak-bake.sh`, `mios-flatpak-install` |
 | `mios-gen` | `ai` | lane/model config projection | E (`mios-ai-config`) | AI-manifest Python generators (**inference**) |
-| `mios-gen` | `dotfiles` | `[dotfiles.registry.*]`, dconf, KConfig, VS Code, theme bridge; render/diff/apply | P | `mios-dotfiles-render`, `mios-dotfiles`, `mios-theme-render`, `mios-theme-broadcast`, `mios-sync-theme`, `sync-dotfiles.py`, `10-locale-theme.sh` |
-| `mios-gen` | `devcontainer` | devcontainer.json, workspace, `devcontainer.metadata` label | P | `sync-dotfiles.py` devcontainer half, `boot-mios-systems.sh` |
+| `mios-gen` | `dotfiles` | `[dotfiles.registry.*]`, dconf, KConfig, VS Code, theme bridge; render/diff/apply | P | `mios-dotfiles-render`, `mios-dotfiles`, `mios-theme-render`, `mios-theme-broadcast`, `mios-sync-theme`, `sync-dotfiles.py` (ported: `mios-gen sync-dotfiles`), `10-locale-theme.sh` |
+| `mios-gen` | `devcontainer` | devcontainer.json, workspace, `devcontainer.metadata` label | P | `sync-dotfiles.py` devcontainer half (ported: `mios-gen sync-dotfiles`), `boot-mios-systems.sh` |
 | `mios-gen` | `configurator`, `schema` | `mios.html` + catalogs; `mios.toml.schema.json` + OpenAI strict projection | P | hand-written `mios.html` |
 | `mios-gen` | `names` | names registry projection | E (`generate-names-registry`) | — |
 | `mios-gate` | `drift`, `ssot-lint`, `aiplane-lint`, `template-conform`, `template-compile`, `comment-lex`, `version-check`, `size-ceiling`, `edge-status` | regenerate-and-diff, laws, schema conformance, templates, `[theme.edge.reach]` | E (`mios-gate` in `src/mios-rs`; the rest in `tools/native`) | `automation/98-drift-checks.sh` checks (incl. twin parity), task_3204/task_953 |

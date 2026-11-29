@@ -18,6 +18,7 @@ mod btop_theme;
 mod display_scale;
 mod dock;
 mod docs;
+mod dotfiles_sync;
 mod env_snapshot;
 mod flatpak_overrides;
 mod gpu_topology;
@@ -39,6 +40,7 @@ mod metal_vs_hosted;
 mod nested_devices;
 mod nested_session;
 mod pod_quadlets;
+mod pyfmt;
 mod render;
 mod session_scale;
 mod sync;
@@ -210,6 +212,22 @@ enum Commands {
         root: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         args: Vec<String>,
+    },
+    /// Sync the .dotfiles editor settings SSOT to its copies and merge the client-portable subset into every devcontainer.json / *.code-workspace (dotfiles.projection).
+    #[command(name = "sync-dotfiles")]
+    SyncDotfiles {
+        /// The tree (default: MIOS_ROOT, else the working directory).
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// The mios-bootstrap checkout (default: MIOS_BOOTSTRAP_ROOT, else <root>/../mios-bootstrap).
+        #[arg(long)]
+        bootstrap: Option<PathBuf>,
+        /// Assert the projections match the SSOT without modifying disk.
+        #[arg(long)]
+        check: bool,
+        /// Only the API-applied devcontainer.json / *.code-workspace settings blocks; skip the byte copies, skeleton and HOME.
+        #[arg(long = "client-surfaces")]
+        client_surfaces: bool,
     },
     /// Project the AI header metadata catalog (usr/share/mios/ai/v1/metadata.json) from the tracked tree.
     #[command(name = "ai-metadata")]
@@ -1788,6 +1806,38 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             };
+        }
+        Commands::SyncDotfiles {
+            root,
+            bootstrap,
+            check,
+            client_surfaces,
+        } => {
+            let root = root
+                .or_else(|| {
+                    env::var_os("MIOS_ROOT")
+                        .filter(|r| !r.is_empty())
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
+            let bootstrap = bootstrap.or_else(|| {
+                env::var_os("MIOS_BOOTSTRAP_ROOT")
+                    .filter(|r| !r.is_empty())
+                    .map(PathBuf::from)
+            });
+            let home = env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from);
+            let out = dotfiles_sync::run(
+                &root,
+                bootstrap.as_deref(),
+                home.as_deref(),
+                check,
+                client_surfaces,
+            );
+            print!("{}", out.stdout);
+            eprint!("{}", out.stderr);
+            return ExitCode::from(out.code);
         }
         Commands::AiMetadata {
             root,

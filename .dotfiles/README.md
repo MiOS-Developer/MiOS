@@ -41,7 +41,7 @@ checks is the contract; symlink farms are not.
 
 ## VS Code settings: two kinds of surface (ADR-0024)
 
-`vscode/settings.json` is the full desktop profile. `tools/sync-dotfiles.py`
+`vscode/settings.json` is the full desktop profile. `mios-gen sync-dotfiles`
 projects it two ways, and `mios.toml [dotfiles.vscode]` is the partition:
 
 | Surface | How the client applies it | Gets |
