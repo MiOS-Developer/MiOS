@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3579,
-  "total_hints": 3573,
-  "total_functions_indexed": 2364,
-  "total_related_links": 7326,
+  "total_files_scanned": 4470,
+  "total_metadata_entries": 3582,
+  "total_hints": 3576,
+  "total_functions_indexed": 2383,
+  "total_related_links": 7343,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11345,6 +11345,30 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test-sync-dotfiles-native-parity.py",
+      "hint": "Differential gate for the dotfiles.projection stage: `mios-gen sync-dotfiles` must leave the same tree (bytes, modes, links), exit code, stdout and stderr as tools/sync-dotfiles.py -- over the real tree (--check, read-only), over a copy of the real tree's projection inputs in write mode, and over hermetic fixtures (stale surfaces, [theme.edge] and [keybindings] edits, a planted remoteUser and stale build account, a missing workspace, a stale stylesheet copy, HOME profiles and the theme extension, exit-1/2/3 failures); the hermetic suite tools/test_sync-dotfiles.py passes against the native leg; a deliberately mutated Python leg must make it go red.",
+      "related": [
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
+        "tools/native/mios-gen/src/pyfmt.rs",
+        "tools/sync-dotfiles.py",
+        "tools/test_sync-dotfiles.py",
+        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
+        "tests/golden/README.md (sync-dotfiles)"
+      ],
+      "functions": [
+        "native_gen",
+        "load_module",
+        "leg_env",
+        "run_leg",
+        "snapshot",
+        "tree_diff",
+        "TestSyncDotfilesNativeParity"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-sys-sync-live-reload.sh",
       "hint": "Automated zero-reboot sysctl parameter application (<50ms) and live udev test suite (task_767).",
       "related": [],
@@ -13572,7 +13596,8 @@
         "usr/share/mios/mios.toml [generation.sync]",
         "automation/98-drift-checks.sh (check_ai_metadata_fresh)",
         "tests/test-ai-metadata-native-parity.py",
-        "tests/golden/README.md"
+        "tests/golden/README.md",
+        "tools/native/mios-gen/src/pyfmt.rs"
       ],
       "functions": [
         "tracked_file_modes",
@@ -13711,6 +13736,31 @@
         "extract_ai_hint",
         "standardize_content",
         "run_standardize_docs"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/dotfiles_sync.rs",
+      "hint": "Native dotfiles.projection stage (`mios-gen sync-dotfiles`): syncs the .dotfiles VS Code / code-server settings SSOT to its byte copies, the skeleton and HOME profiles, renders the [theme.edge] and [keybindings] keys into the sources, and merges the ADR-0024 client-portable subset plus the [dotfiles.devcontainer]/[workspace] owned keys into every devcontainer.json / *.code-workspace -- the Rust port of tools/sync-dotfiles.py, byte- and message-identical to it.",
+      "related": [
+        "tools/sync-dotfiles.py",
+        "tools/test_sync-dotfiles.py",
+        "tests/test-sync-dotfiles-native-parity.py",
+        "usr/share/mios/mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge]",
+        "automation/98-drift-checks.sh (check_dotfiles_projection)",
+        "tools/native/mios-gen/src/pyfmt.rs",
+        "tests/golden/README.md (sync-dotfiles)"
+      ],
+      "functions": [
+        "run",
+        "Outcome",
+        "devcontainer_projection",
+        "project_edge_settings",
+        "load_policy",
+        "project_json_merges",
+        "write_atomic"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -13966,6 +14016,25 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/pyfmt.rs",
+      "hint": "Python-compatible renderings shared by the ports of Python generators: json.dumps(v, indent=2) with ensure_ascii, repr() of JSON-shaped values and float repr, and Python's == over JSON values (1 == 1.0 == True, dicts unordered), so a port reproduces its adapter's bytes and messages exactly.",
+      "related": [
+        "tools/native/mios-gen/src/ai_metadata.rs",
+        "tools/native/mios-gen/src/dotfiles_sync.rs",
+        "tests/golden/README.md"
+      ],
+      "functions": [
+        "dumps",
+        "json_string",
+        "repr",
+        "float_repr",
+        "py_eq"
+      ],
+      "doc": null,
       "comment_style": "slash",
       "has_shebang": false
     },
