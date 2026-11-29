@@ -36,6 +36,10 @@ tar -xf "$mios_pin_file" -C /usr/share/icons/ --no-same-owner \
     || die "Bibata: ${mios_pin_file##*/} ${mios_pin_version} did not extract"
 rm -rf -- "$_bibata_dl"
 [ -d "$BIBATA_DIR/cursors" ] || die "Bibata: ${mios_pin_version} carries no Bibata-Modern-Classic/cursors"
+# --no-same-owner above drops the archive's recorded owner; anything else not root's in /usr is refused.
+if [ -n "$(find "$BIBATA_DIR" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ]; then
+    die "Bibata: $BIBATA_DIR has entries not owned by root:root"
+fi
 mios_record_resolved Bibata-Modern-Classic "v${mios_pin_version}" \
     "${mios_pin_url} (${mios_pin_source})" "$mios_pin_sha"
 mios_ok "Bibata cursor installed: $(find "$BIBATA_DIR/cursors/" -mindepth 1 -maxdepth 1 | wc -l) cursors"

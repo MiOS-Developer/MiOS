@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Unit and regression test suite for test-uid-enforcement functionality.
-# AI-functions: test_generate_sysusers_remediation, test_audit_user_environment_mock_valid, test_audit_user_environment_mock_system_uid, test_subuid_subgid_parsing, TestUidEnforcement, TestIdentityGuard, TestRootExtractOwner, TestMiosAccountPrivilege
+# AI-functions: test_generate_sysusers_remediation, test_audit_user_environment_mock_valid, test_audit_user_environment_mock_system_uid, test_subuid_subgid_parsing, TestUidEnforcement, TestIdentityGuard, TestRootExtractOwner, TestMiosAccountPrivilege, TestOwnershipByName
 
 """
 Unit Test Suite for MiOS UID 1000 Enforcement & Systemd User Session Boundary.
@@ -269,6 +269,43 @@ class TestOperatorTmpfilesRetarget(unittest.TestCase):
             self.assertNotEqual(self.run_retarget(target,"bad/name").returncode,0);self.assertEqual(target.read_bytes(),before)
             planted=Path(str(target)+".mios-user.tmp");planted.write_text("other process")
             self.assertNotEqual(self.run_retarget(target).returncode,0);self.assertEqual(planted.read_text(),"other process");self.assertEqual(target.read_bytes(),before)
+
+
+class TestOwnershipByName(unittest.TestCase):
+    """uid 1000 is a preference, not a guarantee: a base image whose own user already holds 1000 gives
+    mios another uid, so anything that names mios's files by number hands them to that other account."""
+
+    ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+    def tmpfiles_entries(self):
+        tmpfiles_dir = os.path.join(self.ROOT, "usr", "lib", "tmpfiles.d")
+        for name in sorted(os.listdir(tmpfiles_dir)):
+            if not name.endswith(".conf"):
+                continue
+            with open(os.path.join(tmpfiles_dir, name), encoding="utf-8") as fh:
+                for number, line in enumerate(fh, 1):
+                    fields = line.split()
+                    if len(fields) >= 5 and not fields[0].startswith("#"):
+                        yield name, number, fields
+
+    def test_mios_home_is_owned_by_name(self):
+        home = [(n, i, f) for n, i, f in self.tmpfiles_entries()
+                if f[1] == "/var/home/mios" or f[1].startswith("/var/home/mios/")]
+        self.assertGreaterEqual(len(home), 9, "the /var/home/mios tmpfiles entries went missing")
+        for name, number, fields in home:
+            self.assertEqual((fields[3], fields[4]), ("mios", "mios"),
+                             f"{name}:{number} {fields[1]} must be owned by name, not {fields[3]}:{fields[4]}")
+
+    def test_bibata_tree_is_refused_unless_root_owned(self):
+        # TestRootExtractOwner pins --no-same-owner on the extract; this is the build's own check of the result.
+        with open(os.path.join(self.ROOT, "automation", "57-gnome.sh"), encoding="utf-8") as fh:
+            script = fh.read()
+        guard = 'find "$BIBATA_DIR" \\( ! -uid 0 -o ! -gid 0 \\) -print -quit'
+        self.assertIn(guard, script, "the build must refuse a Bibata tree that is not root:root")
+        last_extract = script.rfind("tar -xf")
+        installed = script.find('mios_ok "Bibata cursor installed')
+        self.assertTrue(last_extract < script.find(guard) < installed,
+                        "the root:root check must run after the extract and before the install is reported")
 
 if __name__ == "__main__":
     unittest.main()

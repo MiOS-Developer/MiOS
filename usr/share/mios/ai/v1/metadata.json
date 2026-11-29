@@ -3,7 +3,7 @@
   "total_files_scanned": 4530,
   "total_metadata_entries": 3637,
   "total_hints": 3631,
-  "total_functions_indexed": 2602,
+  "total_functions_indexed": 2603,
   "total_related_links": 7603,
   "entries": [
     {
@@ -12045,7 +12045,8 @@
         "TestUidEnforcement",
         "TestIdentityGuard",
         "TestRootExtractOwner",
-        "TestMiosAccountPrivilege"
+        "TestMiosAccountPrivilege",
+        "TestOwnershipByName"
       ],
       "doc": null,
       "comment_style": "hash",
