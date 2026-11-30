@@ -4579,14 +4579,16 @@ from mios_chat import (   # noqa: E402
 from mios_chat import chat_router, responses_api, chat_completions   # noqa: E402
 # Client-tools mesh council (mios_fanout.tools_council_complete): every Open WebUI /
 # tool-harness turn fans out across all live [nodes.*] endpoints -- local lanes and
-# other Blades -- streams their reasoning to the Thinking pane, then runs the tool loop.
-# Bounds are the native loop's SSOT council knobs ([dispatch] council_default,
-# council_max, council_review_timeout_s, council_review_max_tokens).
+# other Blades -- streams their reasoning to the Thinking pane, then streams the tool
+# model live. Bounds are the native loop's SSOT council knobs ([dispatch]).
 from mios_native_loop import COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKENS   # noqa: E402
 sys.modules["mios_fanout"].configure_tools_council(
     enabled=COUNCIL_DEFAULT, live=_live_agent_names, stream=_call_agent_stream,
     client=_get_client, tool_backend=_pick_tool_backend, inner=_client_tools_complete,
     loop=_client_tools_loop, sse=_client_tools_sse, wrap=_client_tools_wrap,
+    inject_identity=_client_tools_inject_identity,
+    prune=getattr(sys.modules["mios_vision"], "_prune_request_to_context_budget", None),
+    tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),
     timeout_s=COUNCIL_REVIEW_TIMEOUT_S, max_tokens=COUNCIL_REVIEW_MAX_TOKENS)
 sys.modules["mios_chat"]._client_tools_complete = sys.modules["mios_fanout"].tools_council_complete
 app.include_router(chat_router)

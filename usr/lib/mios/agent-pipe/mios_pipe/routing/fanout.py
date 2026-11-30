@@ -285,17 +285,21 @@ async def _pick_fanout_agents(primary_name: str,
 # council_review_max_tokens) across every live [nodes.*] inference endpoint --
 # local lanes AND other Blades' tailnet nodes -- except the tool backend, streams
 # each node's fragments as reasoning_content (the sse.py Thinking-pane contract),
-# then hands the completed perspectives to the tool loop as untrusted advisory
-# data. Dispatch rides streaming.call_agent_stream, so admission, priority and the
-# per-endpoint / per-lane semaphores govern it like any other fan-out.
+# then streams the tool model's response live with the completed perspectives as
+# untrusted advisory data. Dispatch rides streaming.call_agent_stream, so
+# admission, priority and the per-endpoint / per-lane semaphores govern it.
 _TC: dict = {"enabled": True, "live": None, "stream": None, "client": None,
              "tool_backend": None, "inner": None, "loop": None, "sse": None,
-             "wrap": None, "timeout_s": 8.0, "max_tokens": 96}
+             "wrap": None, "inject_identity": None, "prune": None, "tool_ctx": None,
+             "timeout_s": 8.0, "max_tokens": 96}
+
+_TC_PRETURN_TOOLS = frozenset({"list_attached_knowledge"})
 
 _TC_SYSTEM = ("You are one node of the MiOS mesh council, answering in parallel with "
-              "the other Blades and nodes. In a few short lines give the key facts, the "
-              "approach you would take, and what must be verified. Do not perform actions "
-              "or claim tools ran. No preamble.")
+              "the other Blades and nodes. MiOS is a local Fedora/bootc Linux agentic "
+              "AI operating system (never Apple iOS/macOS). In a few short lines give "
+              "the key facts, the approach you would take, and what must be verified. "
+              "Do not perform actions, claim tools ran, or invent teams/people. No preamble.")
 
 
 def configure_tools_council(**kw) -> None:
@@ -381,12 +385,23 @@ async def tools_council(messages: list, emit=None) -> list:
     deadline = loop.time() + timeout_s
     started: set = set()
     partial: dict = {}
-    buf: list = []
+    pending: dict = {}
+    last_speaker: list = [None]
 
-    def _flush() -> None:
-        if buf:
-            _emit("".join(buf))
-            buf.clear()
+    def _flush_node(n: str) -> None:
+        chunks = pending.pop(n, None)
+        if not chunks:
+            return
+        text = "".join(chunks)
+        if not text:
+            return
+        prefix = f"\n\n**{labels.get(n, n)}**\n" if last_speaker[0] != n else ""
+        last_speaker[0] = n
+        _emit(prefix + text)
+
+    def _flush_all() -> None:
+        for n in list(pending):
+            _flush_node(n)
 
     try:
         while True:
@@ -396,20 +411,21 @@ async def tools_council(messages: list, emit=None) -> list:
             try:
                 item = await asyncio.wait_for(q.get(), timeout=min(0.25, remaining))
             except (asyncio.TimeoutError, TimeoutError):
-                _flush()
+                for n in list(pending):
+                    if sum(len(x) for x in pending[n]) >= 60:
+                        _flush_node(n)
                 continue
             if not (isinstance(item, tuple) and len(item) == 3):
                 continue
             _, name, frag = item
-            if name not in started:
-                started.add(name)
-                buf.append(f"\n\n**{labels.get(name, name)}**\n")
-            buf.append(str(frag))
-            partial.setdefault(name, []).append(str(frag))
-            if sum(len(b) for b in buf) > 240:
-                _flush()
+            started.add(name)
+            s_frag = str(frag)
+            partial.setdefault(name, []).append(s_frag)
+            pending.setdefault(name, []).append(s_frag)
+            if "\n" in s_frag or sum(len(x) for x in pending[name]) >= 160:
+                _flush_node(name)
     finally:
-        _flush()
+        _flush_all()
         for t in tasks:
             if not t.done():
                 t.cancel()
@@ -443,6 +459,45 @@ def _tc_advise(body: dict, notes: list) -> dict:
     return b
 
 
+def _tc_is_first_leg(messages: list) -> bool:
+    """True when no real tool call or assistant reply has occurred since the last user turn.
+    Open WebUI pre-executes hidden metadata tools (list_attached_knowledge) before the first
+    model call, so trailing tool messages from those bootstrap calls still count as leg 1."""
+    non_sys = [m for m in (messages or [])
+               if isinstance(m, dict) and m.get("role") not in ("system", "developer")]
+    if not non_sys:
+        return False
+    if non_sys[-1].get("role") == "user":
+        return True
+    last_u = max((i for i, m in enumerate(non_sys) if m.get("role") == "user"), default=-1)
+    if last_u < 0:
+        return False
+    tail = non_sys[last_u + 1:]
+    preturn_ids: set = set()
+    for m in tail:
+        r = m.get("role")
+        if r == "assistant":
+            if str(m.get("content") or "").strip():
+                return False
+            tcs = m.get("tool_calls") or []
+            if not tcs:
+                return False
+            for tc in tcs:
+                fn = (tc.get("function") or {}).get("name") or tc.get("name") or ""
+                if fn not in _TC_PRETURN_TOOLS:
+                    return False
+                if tc.get("id"):
+                    preturn_ids.add(tc["id"])
+        elif r == "tool":
+            tname = m.get("name") or ""
+            tcid = m.get("tool_call_id") or ""
+            if tname not in _TC_PRETURN_TOOLS and (not tcid or tcid not in preturn_ids):
+                return False
+        else:
+            return False
+    return True
+
+
 def _tc_applies(body: dict) -> bool:
     if not _TC["enabled"] or not _TC["loop"]:
         return False
@@ -451,23 +506,66 @@ def _tc_applies(body: dict) -> bool:
     if any(isinstance(t, dict) and t.get("type") in ("namespace", "custom")
            for t in body.get("tools") or []):
         return False
-    # First leg only, never tool results. Server-side grounding (web/file prefetch) may
-    # append system messages after the user's turn, so judge the last non-system message.
-    msgs = [m for m in (body.get("messages") or [])
-            if isinstance(m, dict) and m.get("role") not in ("system", "developer")]
-    return bool(msgs) and msgs[-1].get("role") == "user"
+    return _tc_is_first_leg(body.get("messages") or [])
+
+
+async def _tc_stream_backend(body: dict, chat_id: str, model: str):
+    """Stream the tool backend's SSE chunks live, rewriting model -> requested model."""
+    url, mdl = await _TC["tool_backend"]()
+    req = dict(body)
+    req["model"] = mdl
+    req["stream"] = True
+    req.setdefault("parallel_tool_calls", False)
+    req["chat_template_kwargs"] = {"enable_thinking": False}
+    for _k in ("mios_flags", "_allow_write", "num_ctx"):
+        req.pop(_k, None)
+    if callable(_TC["inject_identity"]):
+        req["messages"] = _TC["inject_identity"](list(req.get("messages") or []))
+    if callable(_TC["prune"]) and callable(_TC["tool_ctx"]):
+        try:
+            req = _TC["prune"](req, max_ctx=_TC["tool_ctx"]())
+        except Exception as _e:  # noqa: BLE001
+            log.warning("tools-council stream prune failed: %s", _e)
+    client = await _TC["client"]()
+    async with client.stream(
+            "POST", f"{url}/chat/completions",
+            content=json.dumps(req).encode("utf-8"),
+            headers={"content-type": "application/json"}) as resp:
+        if resp.status_code != 200:
+            raise RuntimeError(f"tool backend HTTP {resp.status_code}")
+        async for line in resp.aiter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                yield b"data: [DONE]\n\n"
+                return
+            try:
+                ev = _loads_lenient(data)
+                ev["id"] = chat_id
+                ev["model"] = model
+                yield ("data: " + json.dumps(ev) + "\n\n").encode("utf-8")
+            except Exception:  # noqa: BLE001
+                continue
+    yield b"data: [DONE]\n\n"
 
 
 async def tools_council_complete(body: dict, streaming: bool, chat_id: str, model: str):
     """Council-first wrapper around the client-tools completion (see block comment)."""
     inner = _TC["inner"]
-    if not _tc_applies(body):
+    first_leg = _tc_applies(body)
+    # Full tool harnesses (e.g. Open WebUI) execute their own tools, so leg 2 can also
+    # stream live tokens + a brief Thinking line instead of buffering 50s in silence.
+    tools_list = body.get("tools") or []
+    is_harness = len(tools_list) >= 16 and callable(_TC["tool_backend"]) and callable(_TC["client"])
+    if not first_leg and not (streaming and _TC["enabled"] and is_harness
+                              and str(body.get("tool_choice") or "").strip().lower() != "none"):
         return await inner(body, streaming, chat_id, model)
     import asyncio
     import time as _time
     from fastapi.responses import JSONResponse, StreamingResponse
     names = set()
-    for _t in body.get("tools") or []:
+    for _t in tools_list:
         if isinstance(_t, dict):
             names.add((_t.get("function") or {}).get("name") or _t.get("name"))
 
@@ -498,26 +596,39 @@ async def tools_council_complete(body: dict, streaming: bool, chat_id: str, mode
 
     async def _gen():
         yield _chunk({"role": "assistant"})
-        q: "asyncio.Queue" = asyncio.Queue()
-        task = asyncio.create_task(tools_council(
-            body.get("messages") or [], lambda t: q.put_nowait(t)))
-        while not (task.done() and q.empty()):
+        notes: list = []
+        if first_leg:
+            q: "asyncio.Queue" = asyncio.Queue()
+            task = asyncio.create_task(tools_council(
+                body.get("messages") or [], lambda t: q.put_nowait(t)))
+            while not (task.done() and q.empty()):
+                try:
+                    text = await asyncio.wait_for(q.get(), timeout=0.25)
+                except (asyncio.TimeoutError, TimeoutError):
+                    continue
+                if text:
+                    yield _chunk({"reasoning_content": text, "reasoning": text})
             try:
-                text = await asyncio.wait_for(q.get(), timeout=0.25)
-            except (asyncio.TimeoutError, TimeoutError):
-                continue
-            if text:
-                yield _chunk({"reasoning_content": text, "reasoning": text})
+                notes = task.result()
+            except Exception as e:  # noqa: BLE001
+                log.warning("tools-council stream failed: %s", e)
+                notes = []
+            if notes:
+                yield _chunk({"reasoning_content": "\n\nSynthesizing with the tool model...\n",
+                              "reasoning": "\n\nSynthesizing with the tool model...\n"})
+        else:
+            yield _chunk({"reasoning_content": "Synthesizing answer from tool results...\n",
+                          "reasoning": "Synthesizing answer from tool results...\n"})
+        advised = _tc_advise(body, notes)
+        if is_harness:
+            try:
+                async for b in _tc_stream_backend(advised, chat_id, model):
+                    yield b
+                return
+            except Exception as e:  # noqa: BLE001 -- fall back to buffered loop
+                log.warning("tools-council live stream failed (%s) -> buffered loop", e)
         try:
-            notes = task.result()
-        except Exception as e:  # noqa: BLE001
-            log.warning("tools-council stream failed: %s", e)
-            notes = []
-        if notes:
-            yield _chunk({"reasoning_content": "\n\nSynthesizing with the tool model...\n",
-                          "reasoning": "\n\nSynthesizing with the tool model...\n"})
-        try:
-            msg = _ids(await _TC["loop"](_tc_advise(body, notes), names, chat_id))
+            msg = _ids(await _TC["loop"](advised, names, chat_id))
         except Exception as e:  # noqa: BLE001 -- headers are sent; finish the stream cleanly
             log.warning("tools-council tool loop failed: %s", e)
             msg = {"role": "assistant", "content":

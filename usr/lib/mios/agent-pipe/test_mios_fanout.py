@@ -235,6 +235,9 @@ def t_route_event():
 
 
 
+
+
+
 # ── client-tools mesh council (tools_council / tools_council_complete) ─────────
 TC_REG = {
     "node:local-cpu":  {"lane": "cpu", "endpoint": "http://localhost:8510/v1", "model": "m-cpu"},
@@ -335,6 +338,16 @@ def t_tools_council_complete():
         {"messages": [{"role": "user", "content": "q"}, {"role": "system", "content": "web grounding"}],
          "tools": tools}, False, "c4", "MiOS AI"))
     check("tools-council: runs when server grounding appended a system message after the user turn",
+          calls["inner"] == 0)
+    calls["inner"] = 0
+    asyncio.run(f.tools_council_complete(
+        {"messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "fc_1", "type": "function", "function": {"name": "list_attached_knowledge", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "fc_1", "name": "list_attached_knowledge", "content": "<attached_knowledge/>"}],
+         "tools": tools}, False, "c5", "MiOS AI"))
+    check("tools-council: runs on OWUI leg 1 after hidden list_attached_knowledge pre-turn call",
           calls["inner"] == 0)
     f.configure_tools_council(enabled=False)
     r3 = asyncio.run(f.tools_council_complete(
