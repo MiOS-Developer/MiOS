@@ -451,8 +451,11 @@ def _tc_applies(body: dict) -> bool:
     if any(isinstance(t, dict) and t.get("type") in ("namespace", "custom")
            for t in body.get("tools") or []):
         return False
-    msgs = [m for m in (body.get("messages") or []) if isinstance(m, dict)]
-    return bool(msgs) and msgs[-1].get("role") == "user"   # first leg only, never tool results
+    # First leg only, never tool results. Server-side grounding (web/file prefetch) may
+    # append system messages after the user's turn, so judge the last non-system message.
+    msgs = [m for m in (body.get("messages") or [])
+            if isinstance(m, dict) and m.get("role") not in ("system", "developer")]
+    return bool(msgs) and msgs[-1].get("role") == "user"
 
 
 async def tools_council_complete(body: dict, streaming: bool, chat_id: str, model: str):

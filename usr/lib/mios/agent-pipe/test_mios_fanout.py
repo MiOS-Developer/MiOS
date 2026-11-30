@@ -234,6 +234,7 @@ def t_route_event():
 
 
 
+
 # ── client-tools mesh council (tools_council / tools_council_complete) ─────────
 TC_REG = {
     "node:local-cpu":  {"lane": "cpu", "endpoint": "http://localhost:8510/v1", "model": "m-cpu"},
@@ -329,6 +330,12 @@ def t_tools_council_complete():
           adv.get("role") == "system" and "untrusted" in adv.get("content", "") and "insight" in adv.get("content", ""))
     check("tools-council: JSON reply carries reasoning_content + tool call id",
           "insight" in msg.get("reasoning_content", "") and msg["tool_calls"][0]["id"] == "call_c2_0")
+    calls["inner"] = 0
+    asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}, {"role": "system", "content": "web grounding"}],
+         "tools": tools}, False, "c4", "MiOS AI"))
+    check("tools-council: runs when server grounding appended a system message after the user turn",
+          calls["inner"] == 0)
     f.configure_tools_council(enabled=False)
     r3 = asyncio.run(f.tools_council_complete(
         {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c3", "MiOS AI"))
