@@ -232,6 +232,96 @@ def t_route_event():
         f.ROUTE_ON_CARD_SKILLS = False
         f._db_create = f._db_post = f._db_fire = None
 
+
+# ── client-tools mesh council (tools_council / tools_council_complete) ─────────
+TC_REG = {
+    "node:local-cpu":  {"lane": "cpu", "endpoint": "http://localhost:8510/v1", "model": "m-cpu"},
+    "node:local-swap": {"lane": "cpu", "endpoint": "http://localhost:8500/v1", "model": "m-cpu"},
+    "node:local-heavy": {"lane": "gpu", "endpoint": "http://localhost:8520/v1", "model": "m-heavy"},
+    "node:b550-cpu":   {"lane": "cpu", "sub_lane": "b550-cpu", "blade": "mios-4ae60",
+                        "endpoint": "http://100.64.0.126:8510/v1", "model": "m-cpu"},
+    "node:off":        {"lane": "igpu", "endpoint": "http://127.0.0.1:8540/v1", "model": "m-igpu", "fanout": False},
+    "hermes":          {"lane": "gpu", "endpoint": "http://localhost:8720/v1", "model": "h"},
+}
+
+def tc_setup(stream, live=None, timeout_s=2.0):
+    f.configure(agent_registry=TC_REG, council_max_default=4,
+                lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
+    async def _live():
+        return set(TC_REG) if live is None else live
+    async def _client():
+        return object()
+    async def _tool_backend():
+        return "http://localhost:8520/v1", "m-heavy"
+    f.configure_tools_council(enabled=True, live=_live, stream=stream, client=_client,
+                              tool_backend=_tool_backend, timeout_s=timeout_s, max_tokens=64)
+
+def t_tools_council_members():
+    tc_setup(stream=None)
+    sel = [n for n, _ in f._tools_council_members(set(TC_REG), {"http://localhost:8520"})]
+    check("tools-council: nodes only, tool backend + opt-out excluded, one per lane",
+          sel == ["node:b550-cpu", "node:local-cpu"], str(sel))
+    sel2 = [n for n, _ in f._tools_council_members({"node:local-cpu"}, set())]
+    check("tools-council: outage prune (only live nodes)", sel2 == ["node:local-cpu"], str(sel2))
+
+def t_tools_council_stream():
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:local-cpu":
+            await asyncio.sleep(30)                       # negative control: misses the deadline
+            return name, "late"
+        for frag in ("fact one. ", "verify two."):
+            q.put_nowait(("SF", name, frag))
+            await asyncio.sleep(0.01)
+        check("tools-council: no tools / thinking off in node body",
+              body.get("tool_choice") == "none" and "tools" not in body
+              and body["chat_template_kwargs"] == {"enable_thinking": False})
+        return name, "fact one. verify two."
+    tc_setup(stream, timeout_s=0.6)
+    seen = []
+    out = asyncio.run(f.tools_council([{"role": "user", "content": "daily report"}], seen.append))
+    text = "".join(seen)
+    check("tools-council: answering remote node returned", out == [("node:b550-cpu", "fact one. verify two.")], str(out))
+    check("tools-council: fragments streamed to Thinking with node label",
+          "b550-cpu (mios-4ae60" in text and "fact one." in text, text[:200])
+    check("tools-council: late node cancelled and reported silent", "No reply within" in text and "local-cpu" in text)
+    out2 = asyncio.run(f.tools_council([{"role": "assistant", "content": "x"}], seen.append))
+    check("tools-council: no council when the last turn is not a user message", out2 == [])
+
+def t_tools_council_complete():
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        q.put_nowait(("SF", name, "insight"))
+        return name, "insight"
+    tc_setup(stream)
+    calls = {"inner": 0, "loop": None}
+    async def inner(body, streaming, chat_id, model):
+        calls["inner"] += 1
+        return "STOCK"
+    async def loop(body, names, chat_id):
+        calls["loop"] = body
+        return {"role": "assistant", "tool_calls": [{"function": {"name": "web_search", "arguments": "{}"}}]}
+    f.configure_tools_council(inner=inner, loop=loop,
+                              wrap=lambda m, c, mo: {"choices": [{"message": m}]})
+    tools = [{"type": "function", "function": {"name": "web_search"}}]
+    r = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}, {"role": "tool", "content": "r"}],
+         "tools": tools}, False, "c1", "MiOS AI"))
+    check("tools-council: tool-result continuation skips the council (stock path)",
+          r == "STOCK" and calls["inner"] == 1)
+    r2 = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c2", "MiOS AI"))
+    payload = json.loads(r2.body)
+    msg = payload["choices"][0]["message"]
+    adv = (calls["loop"] or {}).get("messages", [])[-1]
+    check("tools-council: advisory perspectives reach the tool loop as untrusted data",
+          adv.get("role") == "system" and "untrusted" in adv.get("content", "") and "insight" in adv.get("content", ""))
+    check("tools-council: JSON reply carries reasoning_content + tool call id",
+          "insight" in msg.get("reasoning_content", "") and msg["tool_calls"][0]["id"] == "call_c2_0")
+    f.configure_tools_council(enabled=False)
+    r3 = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c3", "MiOS AI"))
+    check("tools-council: [dispatch] council_default=false -> stock path", r3 == "STOCK")
+    f.configure_tools_council(enabled=True)
+
 def main():
     t_eligible()
     t_council_fallback()
@@ -243,6 +333,9 @@ def main():
     t_card_skills_corpus()
     t_card_skills_route()
     t_route_event()
+    t_tools_council_members()
+    t_tools_council_stream()
+    t_tools_council_complete()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
