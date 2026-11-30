@@ -233,6 +233,7 @@ def t_route_event():
         f._db_create = f._db_post = f._db_fire = None
 
 
+
 # ── client-tools mesh council (tools_council / tools_council_complete) ─────────
 TC_REG = {
     "node:local-cpu":  {"lane": "cpu", "endpoint": "http://localhost:8510/v1", "model": "m-cpu"},
@@ -287,6 +288,18 @@ def t_tools_council_stream():
     out2 = asyncio.run(f.tools_council([{"role": "assistant", "content": "x"}], seen.append))
     check("tools-council: no council when the last turn is not a user message", out2 == [])
 
+def t_tools_council_partial():
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:b550-cpu":
+            q.put_nowait(("SF", name, "slow but useful"))
+            await asyncio.sleep(30)                       # streams, then misses the deadline
+        return name, ""
+    tc_setup(stream, timeout_s=0.5)
+    out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], None))
+    check("tools-council: a node cut off mid-stream contributes its partial text, marked",
+          len(out) == 1 and out[0][0] == "node:b550-cpu" and "slow but useful" in out[0][1]
+          and "partial" in out[0][1], str(out))
+
 def t_tools_council_complete():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
         q.put_nowait(("SF", name, "insight"))
@@ -335,6 +348,7 @@ def main():
     t_route_event()
     t_tools_council_members()
     t_tools_council_stream()
+    t_tools_council_partial()
     t_tools_council_complete()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0

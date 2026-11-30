@@ -380,6 +380,7 @@ async def tools_council(messages: list, emit=None) -> list:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     started: set = set()
+    partial: dict = {}
     buf: list = []
 
     def _flush() -> None:
@@ -404,6 +405,7 @@ async def tools_council(messages: list, emit=None) -> list:
                 started.add(name)
                 buf.append(f"\n\n**{labels.get(name, name)}**\n")
             buf.append(str(frag))
+            partial.setdefault(name, []).append(str(frag))
             if sum(len(b) for b in buf) > 240:
                 _flush()
     finally:
@@ -414,11 +416,17 @@ async def tools_council(messages: list, emit=None) -> list:
         results = await asyncio.gather(*tasks, return_exceptions=True)
     out = [(n, t.strip()) for r in results if isinstance(r, tuple) and len(r) == 2
            for n, t in [r] if isinstance(t, str) and t.strip()]
+    done = {n for n, _ in out}
+    for n, _c in members:      # cut off at the deadline: keep what it streamed, marked partial
+        text = "".join(partial.get(n, ())).strip()
+        if n not in done and text:
+            out.append((n, text + " [partial: cut off at the council deadline]"))
     answered = {n for n, _ in out} | started
     silent = [labels[n] for n, _ in members if n not in answered]
     if silent:
         _emit(f"\n\n_No reply within {timeout_s:g}s: {', '.join(silent)}_")
-    log.info("tools-council: %d/%d node(s) answered in %.1fs", len(out), len(members), timeout_s)
+    log.info("tools-council: %d/%d node(s) contributed (%d complete) in <=%.1fs",
+             len(out), len(members), len(done), timeout_s)
     return out
 
 
