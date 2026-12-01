@@ -11939,6 +11939,8 @@ chrome_cdp         = "http://localhost:${MIOS_PORTS_CHROME_CDP}/"
 local_forge_repo   = "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"
 repo               = "https://github.com/mios-developer/MiOS.git"
 bootstrap_repo     = "https://github.com/mios-developer/mios-bootstrap.git"
+dev_loop_repo      = "https://github.com/mios-developer/-dev-loop.git"        # the engineering-loop plugin repo
+micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # the resident miniature model's sources
 
 # Ports with no browser-openable URL: either they serve no page, or their
 # address is already a key their consumers resolve -- agent_pipe is
@@ -18771,18 +18773,62 @@ identity_file = "~/.ssh/id_ed25519"
 # forwardPorts of every devcontainer.json above (both repos), projected by
 # mios-gen sync-dotfiles from these [ports] keys in order; the array is owned.
 # containerEnv: each named MIOS_* entry is set to the value the resolver emits.
-# Every MiOS repo on GitHub, side by side under root; every MiOS image opens this
-# set. Post-create clones the missing ones; mios-gen sync-dotfiles projects it.
+# Every MiOS repo, side by side under root; every MiOS image opens this set.
+# `miosd workspace sync` clones a missing one into root/<name> and fast-forwards a
+# clean checkout of its remote's default branch (a dirty, diverged or other-branch
+# checkout is fetched and left as it is); mios-gen sync-dotfiles projects the folders
+# into the tracked workspace files. url is exactly one ${MIOS_URLS_*} reference to the
+# [urls] key that owns the remote, never a literal. code_workspace is the multi-root
+# file sync writes at root/<code_workspace> from the resolved six-tier table, so an
+# operator-tier repo shows up too.
 [workspace]
-root         = "/workspaces"
-primary      = "MiOS"
-devcontainer = ".devcontainer/devcontainer.json"
+root           = "/workspaces"
+primary        = "MiOS"
+devcontainer   = ".devcontainer/devcontainer.json"
+code_workspace = "mios.code-workspace"
 repos = [
-  { name = "MiOS",           url = "https://github.com/mios-developer/MiOS.git",           label = "MiOS (system root)" },
-  { name = "mios-bootstrap", url = "https://github.com/mios-developer/mios-bootstrap.git", label = "mios-bootstrap (installer and user overlay)" },
-  { name = "-dev-loop",      url = "https://github.com/mios-developer/-dev-loop.git",      label = "-dev-loop (engineering loop)" },
-  { name = "mios-micro",     url = "https://github.com/mios-developer/mios-micro.git",     label = "mios-micro" },
+  { name = "MiOS",           url = "${MIOS_URLS_REPO}",           label = "MiOS (system root)" },
+  { name = "mios-bootstrap", url = "${MIOS_URLS_BOOTSTRAP_REPO}", label = "mios-bootstrap (installer and user overlay)" },
+  { name = "-dev-loop",      url = "${MIOS_URLS_DEV_LOOP_REPO}",  label = "-dev-loop (engineering loop)" },
+  { name = "mios-micro",     url = "${MIOS_URLS_MICRO_REPO}",     label = "mios-micro" },
 ]
+
+# Commits made in a workspace checkout. `miosd workspace sync` writes [identity]
+# fullname/email as each checkout's local user.name/user.email (the resolved tiers,
+# so the operator's own identity is the operator tier's, never a value here), then
+# sign_commits as commit.gpgsign, signing_format as gpg.format (openpgp, x509 or ssh)
+# and signing_key as user.signingkey (empty unsets it). Signing needs a key, so
+# sign_commits = true with an empty signing_key is refused.
+[workspace.git]
+sign_commits   = false
+signing_format = "ssh"
+signing_key    = ""
+
+# The repo overlay (`miosd workspace overlay apply|refresh|watch|status|reset`), root
+# inside a container only; a host is never overlaid. Each of trees is mounted over
+# /<tree> as overlayfs: a scratch upper on a tmpfs at state (scratch_size), then the
+# repo checkout's <tree>/, then the container's own /<tree> (image plus its writable
+# layer). Every container write lands in scratch and the repo is never written through
+# the overlay; reset or a container restart drops scratch. trees may name only usr and
+# etc (Law 1): /var, /srv and the homes hold state and are never overlaid.
+# exclude: the container's own copy wins (bound back over the path; absent from the
+# container, the repo's copy is hidden) -- account databases, sudo policy (sudo refuses
+# files a non-root user owns), host keys and secrets. opaque: the repo's listing wins --
+# an entry the container has and the repo lacks is hidden, so a vendor drop-in the repo
+# removed stops applying (Law 13). The runtime's own mounts below a tree (resolv.conf,
+# hosts, hostname) are bound back on top. watch_debounce_ms is how long `watch` waits
+# after the last create, delete or rename under a tree before it remounts.
+[workspace.overlay]
+repo              = "MiOS"
+trees             = ["usr", "etc"]
+state             = "/run/mios/workspace-overlay"
+scratch_size      = "4g"
+watch_debounce_ms = 500
+exclude = [
+  "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/subuid", "etc/subgid",
+  "etc/sudoers", "etc/sudoers.d", "etc/machine-id", "etc/ssh", "etc/mios/secrets.env",
+]
+opaque = ["usr/lib/mios/mios.d"]
 
 [dotfiles.devcontainer]
 forward_port_keys  = ["code_server", "agent_pipe", "llm_light", "pgvector"]
@@ -21515,6 +21561,7 @@ unit = [
     "tests/test-m5-sandbox-licensing.py",
     "tests/test-fhs-sync-e2e.py",
     "tests/test-rde-engine.py",
+    "tests/test-workspace-overlay-dryrun.sh",
     "tests/test-cua-wayland.py",
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",

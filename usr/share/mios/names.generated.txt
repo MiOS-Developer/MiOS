@@ -8092,6 +8092,8 @@ urls.chrome_cdp  MIOS_URLS_CHROME_CDP
 urls.local_forge_repo  MIOS_URLS_LOCAL_FORGE_REPO
 urls.repo  MIOS_URLS_REPO
 urls.bootstrap_repo  MIOS_URLS_BOOTSTRAP_REPO
+urls.dev_loop_repo  MIOS_URLS_DEV_LOOP_REPO
+urls.micro_repo  MIOS_URLS_MICRO_REPO
 urls.non_addressable  MIOS_URLS_NON_ADDRESSABLE
 generator.placeholders  MIOS_GENERATOR_PLACEHOLDERS
 versions.fedora  MIOS_VERSIONS_FEDORA
@@ -13073,7 +13075,18 @@ rde.blade.identity_file  MIOS_RDE_BLADE_IDENTITY_FILE
 workspace.root  MIOS_WORKSPACE_ROOT
 workspace.primary  MIOS_WORKSPACE_PRIMARY
 workspace.devcontainer  MIOS_WORKSPACE_DEVCONTAINER
+workspace.code_workspace  MIOS_WORKSPACE_CODE_WORKSPACE
 workspace.repos  MIOS_WORKSPACE_REPOS
+workspace.git.sign_commits  MIOS_WORKSPACE_GIT_SIGN_COMMITS
+workspace.git.signing_format  MIOS_WORKSPACE_GIT_SIGNING_FORMAT
+workspace.git.signing_key  MIOS_WORKSPACE_GIT_SIGNING_KEY
+workspace.overlay.repo  MIOS_WORKSPACE_OVERLAY_REPO
+workspace.overlay.trees  MIOS_WORKSPACE_OVERLAY_TREES
+workspace.overlay.state  MIOS_WORKSPACE_OVERLAY_STATE
+workspace.overlay.scratch_size  MIOS_WORKSPACE_OVERLAY_SCRATCH_SIZE
+workspace.overlay.watch_debounce_ms  MIOS_WORKSPACE_OVERLAY_WATCH_DEBOUNCE_MS
+workspace.overlay.exclude  MIOS_WORKSPACE_OVERLAY_EXCLUDE
+workspace.overlay.opaque  MIOS_WORKSPACE_OVERLAY_OPAQUE
 dotfiles.devcontainer.forward_port_keys  MIOS_DOTFILES_DEVCONTAINER_FORWARD_PORT_KEYS
 dotfiles.devcontainer.container_env_keys  MIOS_DOTFILES_DEVCONTAINER_CONTAINER_ENV_KEYS
 dotfiles.devcontainer.host_requirements.cpus  MIOS_DOTFILES_DEVCONTAINER_HOST_REQUIREMENTS_CPUS
