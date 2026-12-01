@@ -156,6 +156,10 @@ pub struct Session {
     pub password_key: String,
     pub private_key_key: String,
     pub passphrase_key: String,
+    /// The secrets.env keys hold each host's OWN sign-in, generated there
+    /// ([guacamole.sessions.*].credentials_scope = "host"): only this host's connection carries
+    /// them; a peer's connection asks. "mesh" (the default): one sign-in for every host.
+    pub host_credentials: bool,
     pub domain: String,
     /// The SSH command [guacamole.sessions.*].command_source resolves to.
     pub command: String,
@@ -219,6 +223,26 @@ fn parameters_of(
     Ok(())
 }
 
+/// The (user, password) secrets.env key names of the transport that serves session type `key` on
+/// [ports] key `port_key` ([remote.sessions.<key>].transports, [remote.transports.<t>].secrets).
+fn transport_keys(data: &Value, key: &str, port_key: &str) -> Result<(String, String), String> {
+    let names = texts(get(data, &format!("remote.sessions.{key}.transports")));
+    let t = names
+        .iter()
+        .find(|n| text(get(data, &format!("remote.transports.{n}.port"))) == port_key)
+        .ok_or_else(|| {
+            format!("no [remote.sessions.{key}].transports entry is served on [ports].{port_key}")
+        })?;
+    let paths = texts(get(data, &format!("remote.transports.{t}.secrets")));
+    let resolved: Vec<String> = paths.iter().map(|p| text(get(data, p))).collect();
+    match resolved.as_slice() {
+        [user, pass] if !user.is_empty() && !pass.is_empty() => Ok((user.clone(), pass.clone())),
+        _ => Err(format!(
+            "[remote.transports.{t}].secrets must name two secrets.env keys (user, password)"
+        )),
+    }
+}
+
 /// One [guacamole.sessions.<key>] table over [guacamole.defaults]: a session key overrides the
 /// default of the same name; parameters start from the protocol's defaults and the session's own
 /// override them per parameter.
@@ -269,6 +293,33 @@ fn session_of(
             }
         },
     };
+    let scope = text(field("credentials_scope"));
+    if !matches!(scope.as_str(), "" | "mesh" | "host") {
+        return Err(format!(
+            "{} = {scope:?}: \"mesh\" (one sign-in for every host) or \"host\" (each host's own)",
+            at("credentials_scope")
+        ));
+    }
+    let host_credentials = scope == "host";
+    // transport_credentials: the session signs in with the secrets.env keys its server's own
+    // transport names ([remote.transports.<t>].secrets: [user key, password key]), the
+    // [remote.sessions.<key>] transport on this session's port_key -- one copy of the key names.
+    let (username_key, password_key) = match t.get("transport_credentials") {
+        None | Some(Value::Boolean(false)) => {
+            (text(t.get("username_key")), text(t.get("password_key")))
+        }
+        Some(Value::Boolean(true)) => {
+            if t.get("username_key").is_some() || t.get("password_key").is_some() {
+                return Err(format!(
+                    "{}: give transport_credentials or username_key/password_key, not both",
+                    at("transport_credentials")
+                ));
+            }
+            transport_keys(data, key, &port_key)
+                .map_err(|e| format!("{}: {e}", at("transport_credentials")))?
+        }
+        Some(_) => return Err(format!("{} must be a boolean", at("transport_credentials"))),
+    };
     let mut parameters = BTreeMap::new();
     parameters_of(
         defaults
@@ -287,10 +338,11 @@ fn session_of(
         protocol,
         port_key,
         username,
-        username_key: text(t.get("username_key")),
-        password_key: text(t.get("password_key")),
+        username_key,
+        password_key,
         private_key_key: text(t.get("private_key_key")),
         passphrase_key: text(t.get("passphrase_key")),
+        host_credentials,
         domain: text(t.get("domain")),
         command,
         warning: text(t.get("warning")),
@@ -757,6 +809,10 @@ pub fn render(
         params.insert("hostname".into(), p.host.address.clone());
         params.insert("port".into(), p.port.to_string());
         let mut prompts = Vec::new();
+        // A host-scoped sign-in is this host's own (generated here, e.g. by mios-rdp gnome): only
+        // this host's connection carries it, a peer's asks for the peer's.
+        let own = !s.host_credentials || p.host.address == st.loopback;
+        let secret = |key: &str| if own { secret(key) } else { None };
         let user = secret(&s.username_key)
             .map(str::to_string)
             .unwrap_or_else(|| s.username.clone());
@@ -804,7 +860,14 @@ pub fn render(
                 params.insert("passphrase".into(), v.to_string());
             }
         }
-        if !prompts.is_empty() {
+        if !prompts.is_empty() && !own {
+            notes.push(format!(
+                "{}: {} is {}'s own sign-in (host-scoped) -- Guacamole asks for it",
+                p.id,
+                prompts.join(", "),
+                p.host.name
+            ));
+        } else if !prompts.is_empty() {
             notes.push(format!(
                 "{}: {} unset in secrets.env -- Guacamole asks for it",
                 p.id,
@@ -1573,6 +1636,131 @@ warning = "disconnects the console session"
                 .any(|n| n.contains("gnome@ps5: MIOS_GUACAMOLE_RDP_PASSWORD unset")),
             "{notes:?}"
         );
+    }
+
+    /// The `<connection>` block of connection `id` in user-mapping.xml.
+    fn connection<'a>(xml: &'a str, id: &str) -> &'a str {
+        let start = xml
+            .find(&format!("<connection name=\"{id}\">"))
+            .unwrap_or_else(|| panic!("{id} not rendered: {xml}"));
+        let len = xml[start..].find("</connection>").unwrap();
+        &xml[start..start + len]
+    }
+
+    #[test]
+    fn transport_credentials_read_the_servers_own_key_names_once() {
+        let remote = "\n[remote.gnome]\nusername_key = \"MIOS_RDP_GNOME_USER\"\npassword_key = \"MIOS_RDP_GNOME_PASSWORD\"\n\
+                      [remote.sessions.gnome]\ntransports = [\"other\", \"grd-remote-login\"]\n\
+                      [remote.transports.other]\nport = \"ssh\"\nsecrets = []\n\
+                      [remote.transports.grd-remote-login]\nport = \"rdp\"\n\
+                      secrets = [\"remote.gnome.username_key\", \"remote.gnome.password_key\"]\n";
+        let ssot = format!(
+            "{}{remote}",
+            SSOT.replace(
+                "username_key = \"MIOS_GUACAMOLE_RDP_USER\"\npassword_key = \"MIOS_GUACAMOLE_RDP_PASSWORD\"",
+                "transport_credentials = true",
+            )
+        );
+        let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
+        let g = &st.sessions["gnome"];
+        // The transport on the session's own port_key ([ports].rdp here), not the first listed.
+        assert_eq!(
+            (g.username_key.as_str(), g.password_key.as_str()),
+            ("MIOS_RDP_GNOME_USER", "MIOS_RDP_GNOME_PASSWORD")
+        );
+        // A second copy beside it, no transport on the port, or a transport without both keys: refused.
+        let both = ssot.replace(
+            "transport_credentials = true",
+            "transport_credentials = true\npassword_key = \"MIOS_X\"",
+        );
+        assert!(settings(&toml::from_str::<Value>(&both).unwrap())
+            .unwrap_err()
+            .contains("not both"));
+        let off_port = ssot.replace("port = \"rdp\"\n", "port = \"vnc\"\n");
+        assert!(settings(&toml::from_str::<Value>(&off_port).unwrap())
+            .unwrap_err()
+            .contains("served on [ports].rdp"));
+        let one_key = ssot.replace(", \"remote.gnome.password_key\"]", "]");
+        assert!(settings(&toml::from_str::<Value>(&one_key).unwrap())
+            .unwrap_err()
+            .contains("two secrets.env keys"));
+        let not_bool = ssot.replace(
+            "transport_credentials = true",
+            "transport_credentials = \"yes\"",
+        );
+        assert!(settings(&toml::from_str::<Value>(&not_bool).unwrap())
+            .unwrap_err()
+            .contains("must be a boolean"));
+    }
+
+    #[test]
+    fn a_host_scoped_sign_in_reaches_only_this_hosts_own_connection() {
+        // GNOME remote login's handshake credentials are generated per host (mios-rdp gnome): this
+        // host's guacd dials its own GNOME Remote Desktop with them, a peer's connection asks.
+        let ssot = SSOT
+            .replace(
+                "username_key = \"MIOS_GUACAMOLE_RDP_USER\"\npassword_key = \"MIOS_GUACAMOLE_RDP_PASSWORD\"",
+                "username_key = \"MIOS_RDP_GNOME_USER\"\npassword_key = \"MIOS_RDP_GNOME_PASSWORD\"\ncredentials_scope = \"host\"",
+            );
+        let st = settings(&toml::from_str::<Value>(&ssot).unwrap()).unwrap();
+        assert!(st.sessions["gnome"].host_credentials && !st.sessions["tmux-os"].host_credentials);
+        let mut secrets = secrets_all();
+        secrets.insert("MIOS_RDP_GNOME_USER".into(), "stub-gnome-user".into());
+        secrets.insert("MIOS_RDP_GNOME_PASSWORD".into(), "stub-gnome-pass".into());
+        let s = status(&[("PS5", "linux", "100.64.0.102")]);
+        let (xml, cat, notes) = rendered(&st, &s, &secrets);
+        let own = connection(&xml, "gnome@b550");
+        assert!(
+            own.contains("<param name=\"hostname\">127.0.0.1</param>"),
+            "{own}"
+        );
+        assert!(
+            own.contains("<param name=\"username\">stub-gnome-user</param>"),
+            "{own}"
+        );
+        assert!(
+            own.contains("<param name=\"password\">stub-gnome-pass</param>"),
+            "{own}"
+        );
+        let peer = connection(&xml, "gnome@ps5");
+        assert!(
+            !peer.contains("stub-gnome"),
+            "a peer never gets this host's sign-in: {peer}"
+        );
+        assert!(
+            peer.contains("<param name=\"username\">user</param>"),
+            "username_source still names the account: {peer}"
+        );
+        assert!(!peer.contains("name=\"password\""), "{peer}");
+        let cred = |id: &str| {
+            cat["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == id)
+                .unwrap()["credentials"]
+                .clone()
+        };
+        assert_eq!(
+            (cred("gnome@b550"), cred("gnome@ps5")),
+            (json!("server"), json!("prompt"))
+        );
+        assert!(
+            notes.iter().any(|n| n == "gnome@ps5: MIOS_RDP_GNOME_PASSWORD is ps5's own sign-in (host-scoped) -- Guacamole asks for it"),
+            "{notes:?}"
+        );
+        // Mesh-scoped sessions are untouched: the SSH key still reaches every host.
+        assert!(connection(&xml, "tmux-os@ps5").contains("<param name=\"private-key\">"));
+        let public = format!("{cat}{}", notes.join("\n"));
+        assert!(!public.contains("stub-gnome"), "{public}");
+        // An unknown scope is refused rather than guessed.
+        let bad = ssot.replace(
+            "credentials_scope = \"host\"",
+            "credentials_scope = \"peer\"",
+        );
+        assert!(settings(&toml::from_str::<Value>(&bad).unwrap())
+            .unwrap_err()
+            .contains("credentials_scope"));
     }
 
     #[test]
