@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
-  "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_files_scanned": 4534,
+  "total_metadata_entries": 3641,
+  "total_hints": 3635,
+  "total_functions_indexed": 2615,
+  "total_related_links": 7613,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -8921,6 +8921,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ide-agents.py",
+      "hint": "The IDE agent payload ([ide.agents], [ide.extensions], `mios-gen ide-agents`, the mios-ide-agents hook):",
+      "related": [
+        "tools/native/mios-gen/src/ide_agents.rs",
+        "usr/libexec/mios/mios-ide-agents",
+        "usr/libexec/mios/mios-mcp-server"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-igpu-rpc-rust-e2e.py",
       "hint": "Comprehensive 4-tier E2E test suite for MiOS iGPU Inference Lane, RPC Compute Fabric, and Rust Hardcode-Lint Consolidation (task_191, task_192, task_3454).",
       "related": [
@@ -14230,6 +14243,31 @@
         "usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/ide_agents.rs",
+      "hint": "The IDE agent payload. [ide.agents] selects [agent_cli].tools rows; this plans and runs the newest-release",
+      "related": [
+        "usr/share/mios/mios.toml [agent_cli] [ide.agents] [ide.extensions]",
+        "usr/libexec/mios/mios-ide-agents"
+      ],
+      "functions": [
+        "load",
+        "config",
+        "plan",
+        "plan_json",
+        "extensions",
+        "environment",
+        "check",
+        "install",
+        "install_extensions",
+        "start",
+        "update",
+        "cli"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -26868,10 +26906,7 @@
     {
       "path": "usr/lib/tmpfiles.d/50-mios.conf",
       "hint": "Unified MiOS tmpfiles configuration defining persistent /var, runtime directories, and permissions (ADR-0030)",
-      "related": [
-        "/etc/pam.d/system-auth",
-        "/usr/lib/pam.d/system-auth"
-      ],
+      "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tmpfiles.d.md",
       "comment_style": "hash",
@@ -30649,6 +30684,21 @@
         "mios-find"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-ide-agents",
+      "hint": "The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in",
+      "related": [
+        "tools/native/mios-gen/src/ide_agents.rs",
+        "/usr/share/mios/mios.toml",
+        "/usr/share/doc/mios/guides/ide-agents.md"
+      ],
+      "functions": [
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -37595,6 +37645,20 @@
       "related": [
         "mios-agent-pipe",
         "mios-agent-pipe.container"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/ide-agents.md",
+      "hint": "How the code-server IDE carries the MiOS agent catalog: the [ide.agents] selection, the Day-N prefix and `mios agents --update`, the [ide.extensions] list and the rows that stay terminal-only, the local-AI wiring, sign-in persistence, and the one hook an IDE entrypoint calls.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/libexec/mios/mios-ide-agents",
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/lib/tmpfiles.d/50-mios.conf"
       ],
       "functions": [],
       "doc": null,

@@ -3572,9 +3572,11 @@ antigravity_linux_installer = "https://antigravity.google/cli/install.sh"
 antigravity_windows_installer = "https://antigravity.google/cli/install.ps1"
 antigravity_windows_installer_sha256 = "51c2cb4fada22ce0228da71b9506370383d6544bfebcec85fe7616a52b805344"
 branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
+# A row's env holds its own non-credential terminal settings ([ide.agents] hands them to the IDE
+# terminal); the claude rows turn their self-updater off, so only `mios agents --update` updates them.
 tools = [
-  { name = "claude", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"] },
-  { name = "claude-cloud", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"] },
+  { name = "claude", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
+  { name = "claude-cloud", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
   { name = "codex", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
   { name = "codex-cloud", package = "@openai/codex", kind = "cloud", mcp = true, experimental = true, launch_template = "codex cloud exec --env {env_id} {task}", status_template = "codex cloud list --json", result_template = "codex apply {task_id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["OPENAI_API_KEY"] },
   { name = "gemini", package = "@google/gemini-cli", kind = "npm", mcp = true, experimental = false, launch_template = "gemini -p {task} -o json --approval-mode default", required_credentials = ["GEMINI_API_KEY"] },
@@ -3583,7 +3585,7 @@ tools = [
   { name = "zcode", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
   { name = "agy", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
   { name = "aider", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
-  { name = "jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
+  { name = "jules", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
   { name = "gh-agent-task", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
 
@@ -3655,6 +3657,76 @@ sha256 = "8779b1bde1d39f8d420e3b57aa657b39891af434d3de44a919044cec06785921"
 [agent_cli.zcode.node_assets.win-x64]
 url = "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip"
 sha256 = "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
+
+
+# The IDE's agent payload: what code-server's integrated terminal and extension host carry
+# (usr/share/doc/mios/guides/ide-agents.md). tools names [agent_cli].tools rows; "*" is the
+# whole catalog. The newest release of each lands in the writable Day-N prefix, declared in
+# tmpfiles for the operator account: the first IDE start fills what is missing in the
+# background, and only `mios agents --update` replaces what is there, after the operator's OK.
+# The image payload under [agent_cli].linux_prefix stays on PATH until then. Vendor rows keep
+# their own sign-in: the operator signs in once per host from the IDE terminal.
+[ide.agents]
+enabled = true
+tools = ["*"]
+exclude = []
+prefix = "${MIOS_VAR_DIR}/agent-cli"
+channel = "latest"   # the npm dist-tag every npm row installs: the newest stable release
+install_on_first_start = true
+# Resolved SSOT names the IDE terminal receives; a value already in its environment wins.
+export = ["MIOS_AI_ENDPOINT", "MIOS_AI_MODEL", "MIOS_AI_AGENT_MODEL"]
+# Rows preconfigured against MIOS_AI_ENDPOINT: the mios-ai-config projection that writes the
+# owned local provider into the row's [agent_cli.interaction.clients.<row>].path.
+local = { opencode = "--opencode-stdin" }
+
+# How a row without a package reaches the prefix. The keys name [agent_cli] values, so
+# nothing is restated: package_key holds the package, url_key the install script. "image"
+# runs the image payload already on PATH (a pinned source build).
+[ide.agents.recipes]
+aider = { method = "uv-tool", package_key = "aider_package" }
+agy = { method = "script", url_key = "antigravity_linux_installer" }
+zcode = { method = "image" }
+
+# Each row's home-relative sign-in and config paths ("dir/" is a directory, created 0700 at IDE
+# start). They live in the IDE home, the IDE service's user volume, so a sign-in survives a rebuild.
+[ide.agents.state]
+claude = [".claude/", ".claude.json"]
+claude-cloud = [".claude/", ".claude.json"]
+codex = [".codex/"]
+codex-cloud = [".codex/"]
+gemini = [".gemini/"]
+copilot = [".copilot/"]
+opencode = [".config/opencode/", ".local/share/opencode/"]
+zcode = [".zcode/"]
+agy = [".gemini/antigravity-cli/"]
+jules = [".config/jules/"]
+gh-agent-task = [".config/gh/"]
+
+# Extensions code-server installs from its Open VSX gallery on first start and refreshes to their
+# newest release at each start (`mios agents --update` forces the same). Each names the catalog
+# row it fronts, so a row [ide.agents] drops takes its extension along. A row without one runs
+# from the IDE terminal and terminal_only says why; `mios-gen ide-agents check` holds every row
+# to one of the two.
+[ide.extensions]
+enabled = true
+cli = "code-server"
+refresh_on_start = true
+install = [
+  { id = "anthropic.claude-code", agent = "claude" },
+  { id = "openai.chatgpt", agent = "codex" },
+  { id = "google.geminicodeassist", agent = "gemini" },
+  { id = "sst-dev.opencode", agent = "opencode" },
+]
+terminal_only = [
+  { agent = "claude-cloud", reason = "the claude row's extension and CLI serve it" },
+  { agent = "codex-cloud", reason = "the codex row's extension and CLI serve it" },
+  { agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor's own editors only" },
+  { agent = "zcode", reason = "no Open VSX extension" },
+  { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
+  { agent = "aider", reason = "no Open VSX extension" },
+  { agent = "jules", reason = "no Open VSX extension" },
+  { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
+]
 
 
 # Native terminal tools are served by the SAME MiOS MCP endpoint. Each MCP
@@ -21032,6 +21104,7 @@ unit = [
     "tests/test-shell-reserve.py",
     "tests/test-sysmon-vfio-adversarial.py",
     "tests/test-agent-interaction.py",
+    "tests/test-ide-agents.py",
     "tests/test-hypr3d-stills.py",
     "tests/test-hypr3d-edge-quality.py",
     "tests/test-hypr3d-retina-spawn.py",
@@ -21833,6 +21906,10 @@ calls = [{ tool = "mios-gen", args = ["render-globals", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "agent-interaction.projection"
 calls = [{ tool = "mios-gen", args = ["render-agent-interaction", "--root", "{root}"] }]
+# [ide.agents] and [ide.extensions] against the catalog: each row selectable, installable, and served or explained.
+[[generation.sync.steps]]
+id = "ide-agents.catalog"
+calls = [{ tool = "mios-gen", args = ["ide-agents", "check", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "host-tuning.projection"
 calls = [{ tool = "mios-gen", args = ["render-tuned", "--root", "{root}"] }]

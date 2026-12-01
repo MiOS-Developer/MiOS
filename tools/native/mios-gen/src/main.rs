@@ -27,6 +27,7 @@ mod grub;
 mod guacamole;
 mod hypr3d_spawn;
 mod hyprland_build;
+mod ide_agents;
 mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
@@ -1001,6 +1002,57 @@ enum Commands {
         /// Report the client files that would change and exit 1, writing nothing
         #[arg(long)]
         check: bool,
+    },
+
+    /// The IDE agent payload ([ide.agents], [ide.extensions]): plan, check, env, extensions, install, start (the IDE entrypoint hook) or update (mios agents --update)
+    #[command(name = "ide-agents")]
+    IdeAgents {
+        /// plan | check | env | extensions | install | start | update
+        action: String,
+
+        /// Repository root directory
+        #[arg(long)]
+        root: Option<PathBuf>,
+
+        /// Read the layered SSOT (vendor < host < user), as the IDE does
+        #[arg(long)]
+        runtime: bool,
+
+        /// Every selected row (or extension) at its newest release, not only the missing ones
+        #[arg(long)]
+        update: bool,
+
+        /// extensions: install them through the IDE's CLI instead of listing them
+        #[arg(long)]
+        install: bool,
+
+        /// update: proceed without asking; the operator's OK given on the command line
+        #[arg(long)]
+        yes: bool,
+
+        /// install, update: print the plan and change nothing
+        #[arg(long)]
+        dry_run: bool,
+
+        /// extensions: print the rows as JSON
+        #[arg(long)]
+        json: bool,
+
+        /// start: the home whose sign-in paths and local agent config are prepared (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+
+        /// start: the native local-AI config projector
+        #[arg(long, default_value = "/usr/bin/mios-ai-config")]
+        ai_config: PathBuf,
+
+        /// An argument every IDE CLI call carries, as --ide-arg=--flag=value (start forwards the IDE command's directories)
+        #[arg(long = "ide-arg", allow_hyphen_values = true)]
+        ide_arg: Vec<String>,
+
+        /// start: the IDE command, run with the agent terminal environment
+        #[arg(last = true)]
+        command: Vec<String>,
     },
 
     /// Generates automation/lib/globals.sh and globals.ps1 from mios.toml SSOT
@@ -3021,6 +3073,35 @@ fn main() -> ExitCode {
                     Err((msg, code)) => Err((msg, code)),
                 },
             )
+        }
+        Commands::IdeAgents {
+            action,
+            root,
+            runtime,
+            update,
+            install,
+            yes,
+            dry_run,
+            json,
+            home,
+            ai_config,
+            ide_arg,
+            command,
+        } => {
+            return ide_agents::cli(ide_agents::Args {
+                action,
+                root: resolve_root(root),
+                runtime,
+                update,
+                install,
+                yes,
+                dry_run,
+                json,
+                home,
+                ai_config,
+                ide_args: ide_arg,
+                command,
+            });
         }
         Commands::RenderAgentInteraction {
             root,

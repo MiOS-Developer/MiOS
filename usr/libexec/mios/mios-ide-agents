@@ -1,0 +1,30 @@
+#!/bin/bash
+# AI-hint: The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in
+# directories, local-AI config and [ide.extensions] for the IDE user, then runs CMD (the IDE server command line)
+# with the agent terminal environment; without CMD it prints the exports for an entrypoint to eval. The other
+# verbs (plan, check, env, extensions, install, update) pass through to the native implementation.
+# AI-related: tools/native/mios-gen/src/ide_agents.rs, /usr/share/mios/mios.toml, /usr/share/doc/mios/guides/ide-agents.md
+# AI-functions: main
+
+set -euo pipefail
+
+main() {
+    local gen verb
+    for gen in /usr/libexec/mios/mios-gen /usr/bin/mios-gen; do
+        [[ -x "$gen" ]] && break
+    done
+    if [[ ! -x "$gen" ]]; then
+        printf '[mios-ide-agents] mios-gen is not installed\n' >&2
+        # The IDE still starts: an entrypoint hook never blocks it.
+        if [[ "${1:-}" == start && "${2:-}" == -- ]]; then
+            shift 2
+            exec "$@"
+        fi
+        exit 127
+    fi
+    verb="${1:-start}"
+    (($#)) && shift
+    exec "$gen" ide-agents "$verb" --root / --runtime "$@"
+}
+
+main "$@"
