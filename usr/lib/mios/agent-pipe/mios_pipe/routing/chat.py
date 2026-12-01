@@ -317,7 +317,7 @@ async def _quick_chat_reply(user_text: str, history: list = None) -> str:
     if not user_text or not user_text.strip():
         return ""
     msgs = [{"role": "system",
-             "content": ("You are MiOS AI. Reply to the user directly and "
+             "content": ("You are MiOS AI, the local agentic assistant of MiOS -- an open-source (Apache-2.0) Fedora/bootc Linux agentic AI operating system built solely by the MiOS project (never attribute yourself to any third-party corporation or mobile OS). MiOS natively controls Windows and Linux desktops via tools (open_app, open_url, windows_input, linux_input). Reply to the user directly and "
                          "concisely, in ENGLISH by default -- switch to "
                          "another language ONLY if the user's own message "
                          "is clearly written in it. Never drift to a "
