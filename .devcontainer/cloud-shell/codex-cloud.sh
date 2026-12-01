@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-hint: Codex Cloud entry point for MiOS: finds or clones the MiOS checkout and runs bootstrap.sh codex (install, start, check), which runs the MiOS image as the devcontainer with an unprivileged mios-dev wrapper. Fails closed.
+# AI-hint: Cloud container entry point for MiOS: finds or clones the MiOS checkout and runs bootstrap.sh (install, start, check), which runs the MiOS image as the devcontainer with an unprivileged mios-dev wrapper. Fails closed.
 # AI-related: .devcontainer/cloud-shell/bootstrap.sh, README.md, .devcontainer/devcontainer.json, .devcontainer/Containerfile, usr/share/mios/mios.toml
 # AI-functions: mios_checkout
 #

@@ -1,8 +1,8 @@
-<!-- AI-hint: Entry point for GitHub Copilot and AI agents working in the MiOS repo. Frames what MiOS is (an immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), points at the canonical agent contract, and lists the build/lint/manifest quick-action commands. The repo root IS the deployed system root.
+<!-- AI-hint: Entry point for repository AI agents working in the MiOS repo. Frames what MiOS is (an immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), points at the canonical agent contract, and lists the build/lint/manifest quick-action commands. The repo root IS the deployed system root.
      AI-related: usr/share/mios/ai/system.md, usr/share/mios/ai/INDEX.md, CLAUDE.md, AGENTS.md, automation/ai-bootstrap.sh, Justfile, mios-bootstrap -->
-# 'MiOS' — GitHub Copilot / AI-agent entry point
+# 'MiOS' — AI-agent entry point
 
-> _This is the `.github/` redirector for GitHub Copilot and other AI agents
+> _This is the `.github/` redirector for AI agents
 > arriving at the **MiOS** repo. It tells you what the project is, where the
 > authoritative agent contract lives, and the few commands that matter for
 > build/lint/manifest work. It does **not** redefine identity, posture, or the
@@ -46,9 +46,9 @@ agentic at once. The full statements live in the canonical docs below.
   (deployed from `mios-bootstrap`).
 - **Architectural Laws + OpenAI-compatible API surface (agent contract):**
   `usr/share/mios/ai/INDEX.md`.
-- **Claude Code overlay** (build commands, repo conventions, session rules):
-  `CLAUDE.md` at repo root; tool-neutral peer redirectors are `AGENTS.md` and
-  `GEMINI.md`. All defer to `usr/share/mios/ai/system.md` once the OS is running.
+- **Root redirectors** (build commands, repo conventions, session rules):
+  `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` at repo root. All defer to
+  `usr/share/mios/ai/system.md` once the OS is running.
 
 ## Quick actions
 

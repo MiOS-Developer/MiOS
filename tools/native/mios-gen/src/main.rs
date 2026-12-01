@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod agent_interaction;
+mod ide_agents;
 mod ai;
 mod ai_metadata;
 #[cfg(unix)]

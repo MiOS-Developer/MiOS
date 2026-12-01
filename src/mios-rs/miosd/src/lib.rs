@@ -11,6 +11,7 @@ pub mod daemon;
 pub mod drift;
 pub mod fhs_sync;
 pub mod rde;
+pub mod workspace;
 #[cfg(unix)]
 pub mod wallpaper;
 pub mod workspace;

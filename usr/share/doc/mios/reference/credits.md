@@ -17,7 +17,7 @@
 > listed there is treated as acknowledgment of this attribution
 > registry, the Apache-2.0 main license at
 > [`LICENSE`](../../../../../LICENSE), and the bundled-component licenses inventoried
-> in [`usr/share/doc/mios/reference/licenses.md`](usr/share/doc/mios/reference/licenses.md).
+> in [`usr/share/doc/mios/reference/licenses.md`](licenses.md).
 >
 > **Scope of this file:** *attribution* (what we use and where it came
 > from). License terms live in `usr/share/doc/mios/reference/licenses.md`. Citation/source-of-truth
@@ -117,37 +117,37 @@ listed as **Day-0 portability targets**: 'MiOS' agents resolve through
 | llama.cpp server | CPU/GPU GGUF reference server | <https://github.com/ggerganov/llama.cpp> |
 | LM Studio | Desktop OpenAI-compatible server | <https://lmstudio.ai/> |
 | LiteLLM | Provider/translation proxy (incl. Responses <-> Chat Completions) | <https://github.com/BerriAI/litellm> |
-| OpenRouter | Cloud aggregator if you bring keys | <https://openrouter.ai/> |
+| OpenRouter | Cloud aggregator (disabled under Law 5) | N/A (disabled under Law 5 — route via `$MIOS_AI_ENDPOINT`) |
 | llama.cpp (engine) | Powers GGUF inference inside `mios-llm-light` (llama-swap) | <https://github.com/ggerganov/llama.cpp> |
 
 ## 7. OpenAI public API spec & standards (the surface 'MiOS' targets)
 
-CLAUDE.md is a thin pointer to these documents; `usr/share/doc/mios/reference/api.md` tracks the served
-subset. Every URL below is the source-of-truth for the named surface.
+`CLAUDE.md` is a thin pointer to these documents; `usr/share/doc/mios/reference/api.md` tracks the served
+subset and serves as the canonical local spec anchor for each named surface.
 
 | Surface | Spec |
 |---|---|
-| API Reference (root) | <https://platform.openai.com/docs/api-reference> |
-| Models catalog | <https://platform.openai.com/docs/models> |
-| Responses API | <https://platform.openai.com/docs/api-reference/responses/create> |
-| Chat Completions | <https://platform.openai.com/docs/api-reference/chat/create> |
-| Function calling / tools | <https://platform.openai.com/docs/guides/function-calling> |
-| Structured outputs | <https://platform.openai.com/docs/guides/structured-outputs> |
-| Embeddings | <https://platform.openai.com/docs/guides/embeddings> |
-| Vector Stores / File Search | <https://platform.openai.com/docs/api-reference/vector-stores> |
-| Batch API | <https://platform.openai.com/docs/guides/batch> |
-| Evals API | <https://developers.openai.com/api/docs/guides/evals> |
-| Fine-tuning (SFT) | <https://platform.openai.com/docs/guides/fine-tuning> |
-| Direct Preference Optimization | <https://platform.openai.com/docs/guides/direct-preference-optimization> |
-| Realtime / streaming | <https://platform.openai.com/docs/guides/realtime> |
-| Audio (TTS / STT) | <https://platform.openai.com/docs/guides/audio> |
-| Images | <https://platform.openai.com/docs/api-reference/images> |
-| Moderation | <https://platform.openai.com/docs/guides/moderation> |
-| OpenAI Cookbook | <https://cookbook.openai.com/> |
+| API Reference (root) | [`usr/share/doc/mios/reference/api.md`](api.md) |
+| Models catalog | [`usr/share/doc/mios/reference/api.md#models`](api.md#models) |
+| Responses API | [`usr/share/doc/mios/reference/api.md#responses`](api.md#responses) |
+| Chat Completions | [`usr/share/doc/mios/reference/api.md#chat-completions`](api.md#chat-completions) |
+| Function calling / tools | [`usr/share/doc/mios/reference/api.md#chat-completions`](api.md#chat-completions) |
+| Structured outputs | [`usr/share/doc/mios/reference/api.md#chat-completions`](api.md#chat-completions) |
+| Embeddings | [`usr/share/doc/mios/reference/api.md#embeddings`](api.md#embeddings) |
+| Vector Stores / File Search | [`usr/share/doc/mios/reference/api.md#vector-stores`](api.md#vector-stores) |
+| Batch API | [`usr/share/doc/mios/reference/api.md#batches`](api.md#batches) |
+| Evals API | [`usr/share/doc/mios/reference/api.md`](api.md) |
+| Fine-tuning (SFT) | [`usr/share/mios/cookbooks/finetune-flow.md`](../../../mios/cookbooks/finetune-flow.md) |
+| Direct Preference Optimization | [`usr/share/mios/cookbooks/finetune-flow.md`](../../../mios/cookbooks/finetune-flow.md) |
+| Realtime / streaming | [`usr/share/doc/mios/reference/api.md#realtime`](api.md#realtime) |
+| Audio (TTS / STT) | [`usr/share/doc/mios/reference/api.md#audio`](api.md#audio) |
+| Images | [`usr/share/doc/mios/reference/api.md#images`](api.md#images) |
+| Moderation | [`usr/share/doc/mios/reference/api.md#moderations`](api.md#moderations) |
+| OpenAI Cookbook (MiOS recipes) | [`usr/share/mios/cookbooks/finetune-flow.md`](../../../mios/cookbooks/finetune-flow.md) |
 | OpenAI Python SDK | <https://github.com/openai/openai-python> |
 | OpenAI Node SDK | <https://github.com/openai/openai-node> |
 | `tiktoken` (tokenizers) | <https://github.com/openai/tiktoken> |
-| Migration guide (Chat Completions -> Responses) | <https://developers.openai.com/api/docs/guides/migrate-to-responses> |
+| Migration guide (Chat Completions -> Responses) | [`usr/share/doc/mios/reference/api.md#responses`](api.md#responses) |
 
 ## 8. AI / LLM tooling (referenced for KB ingestion + tools)
 
@@ -394,10 +394,10 @@ configuration in this repo.
 
 | Discovery file | What looks for it | OpenAI-API client wiring | Upstream docs (link only) |
 |---|---|---|---|
-| `CLAUDE.md`, `.claude/settings.local.json` | A CLI agent that auto-loads `CLAUDE.md` from cwd | Wrapped via `mios-agent-claude` -- prompt injected; no network setting required because the wrapper exec's the local CLI which is configured against `MIOS_AI_ENDPOINT` | <https://docs.claude.com/en/docs/claude-code/overview> |
+| `CLAUDE.md`, `.claude/settings.local.json` | A CLI agent that auto-loads `CLAUDE.md` from cwd | Wrapped via `mios-agent-claude` -- prompt injected; no network setting required because the wrapper exec's the local CLI which is configured against `MIOS_AI_ENDPOINT` | Local `$MIOS_AI_ENDPOINT` / `AGENTS.md` |
 | `.github/ai-instructions.md` | Editor assistants that read `.github/` instruction files | Repo-side instructions only; in-image traffic still routes to `MIOS_AI_ENDPOINT` | <https://docs.github.com/en/copilot> |
 | `.clinerules` | A VS Code agent that reads `.clinerules` from project root | "OpenAI-Compatible" provider in the agent's settings points at `MIOS_AI_ENDPOINT` | <https://github.com/cline/cline> |
-| `.cursorrules` | An editor that reads `.cursorrules` from project root | "OpenAI-compatible" custom-model path set to `MIOS_AI_ENDPOINT` | <https://docs.cursor.com/> |
+| `.cursorrules` | An editor that reads `.cursorrules` from project root | "OpenAI-compatible" custom-model path set to `MIOS_AI_ENDPOINT` | Local `$MIOS_AI_ENDPOINT` / `AGENTS.md` |
 | `GEMINI.md` | A CLI that auto-loads `GEMINI.md` from cwd | Vendor-CLI's OpenAI-compatibility flag pointed at `MIOS_AI_ENDPOINT`; native vendor endpoint not used in-image | <https://github.com/google-gemini/gemini-cli> |
 | `AGENTS.md` (agents.md standard) | Any agents.md-aware client (Codex CLI, etc.) | `OPENAI_BASE_URL` env var overridden to `MIOS_AI_ENDPOINT` | <https://agents.md/> -- <https://github.com/openai/codex> |
 

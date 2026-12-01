@@ -45,7 +45,7 @@ Read the installed/local contract sources and primary upstream specifications:
 
 - OCI Image Layout: https://github.com/opencontainers/image-spec/blob/main/image-layout.md
 - OCI Content Descriptors: https://github.com/opencontainers/image-spec/blob/main/descriptor.md
-- OpenAI supervised fine-tuning guide: https://platform.openai.com/docs/guides/supervised-fine-tuning
+- OpenAI supervised fine-tuning format (local recipe): `usr/share/mios/cookbooks/finetune-flow.md`
 
 ---
 

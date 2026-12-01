@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: Automated Antigravity CLI (AGY) agent runner for MiOS CI/CD pipeline cycles and artifact generation.
+# AI-hint: Automated pipeline agent runner for MiOS CI/CD pipeline cycles and artifact generation.
 # AI-related: automation/cicd/, .agents/subagents.json, .agents/skills/pipeline/SKILL.md, usr/share/mios/mios.toml
 # AI-functions: main, run_pipeline_agent, _mios_env
 

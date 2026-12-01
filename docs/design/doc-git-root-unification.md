@@ -1,4 +1,4 @@
-<!-- AI-hint: Git = $ROOT: one overlay mechanism, one installer. title: "Git = $ROOT — Unify CI/CD bake ≡ bare-metal/dev deploy + fold the installers" status: planned owner: claude-lane created: 2026-07-25 ---
+<!-- AI-hint: Git = $ROOT: one overlay mechanism, one installer. title: "Git = $ROOT — Unify CI/CD bake ≡ bare-metal/dev deploy + fold the installers" status: planned created: 2026-07-25 ---
      AI-related: usr/share/mios/mios.toml, docs/adr/, AGY-TASKS.md -->
 ---
 title: "Git = $ROOT — Unify CI/CD bake ≡ bare-metal/dev deploy + fold the installers"

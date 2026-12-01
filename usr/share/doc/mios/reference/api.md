@@ -23,8 +23,8 @@
 > per-endpoint probes below before relying on any specific endpoint in
 > production.
 >
-> **Source of truth for the spec:** OpenAI's published reference at
-> <https://platform.openai.com/docs/api-reference>. This document tracks that
+> **Source of truth for the spec:** OpenAI public `/v1` API specification
+> (tracked locally in this document and `usr/share/mios/ai/v1/surface.json`). This document tracks that
 > surface so any OpenAI-API-compatible client works unchanged against MiOS. When
 > MiOS's *served* set diverges from the full spec (e.g. audio/image endpoints may
 > not be implemented by the active lane), the divergence is noted in the
@@ -879,7 +879,7 @@ export OPENAI_API_KEY="$MIOS_AI_API_KEY"
 - Embedding output / chunk format: [`var/lib/mios/embeddings/chunks.jsonl`](var/lib/mios/embeddings/chunks.jsonl).
 - Fine-tuning training data: [`var/lib/mios/training/sft.jsonl`](var/lib/mios/training/sft.jsonl), [`var/lib/mios/training/dpo.jsonl`](var/lib/mios/training/dpo.jsonl).
 - Eval datasets: [`var/lib/mios/evals/dataset.jsonl`](var/lib/mios/evals/dataset.jsonl).
-- Upstream spec source: <https://platform.openai.com/docs/api-reference>.
+- Local `/v1` surface contract: `usr/share/mios/ai/v1/surface.json` (OpenAI public `/v1` API specification).
 
 ---
 

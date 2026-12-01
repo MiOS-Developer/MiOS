@@ -1,4 +1,4 @@
-<!-- AI-hint: Upstream Research & Audit: Claude Code CLI + Antigravity Multi-Harness Autonomous Engineering Loop
+<!-- AI-hint: Upstream Research & Audit: Multi-Harness Autonomous Engineering Loop
      AI-related: /workspaces/MiOS/.devloop/tasks.jsonl, /home/mios-dev/.dev-loop/skills/dev-loop/SKILL.md, /usr/share/mios/ai/system.md, task_3370..task_3387 -->
 # Upstream Audit: Multi-Harness Autonomous Concurrency (Claude Code CLI + Antigravity)
 

@@ -1,4 +1,4 @@
-<!-- AI-hint: Work brief for the local Antigravity agent: five MiOS tasks that collide with no running cloud lane, branch-per-task, verified and merged to main by the cloud session. -->
+<!-- AI-hint: Work brief for the local worker agent: five MiOS tasks that collide with no running cloud lane, branch-per-task, verified and merged to main by the cloud session. -->
 # Antigravity work brief (2026-10-03)
 
 From the cloud dev-loop session. These five tasks are claimed for you

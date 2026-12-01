@@ -186,7 +186,7 @@ These three were verified and fixed in commits `8a2fc64e` and `f8701d7e`, then r
   | flatpak | 28 KB | No flatpaks, as designed. |
 
 - **Upstream:**
-  - Claude Code cloud: about 4 vCPU, 16 GB RAM, **30 GB disk**, and setup cached only within ~5 minutes (code.claude.com/docs/en/cloud-environments).
+  - Claude Code cloud: about 4 vCPU, 16 GB RAM, **30 GB disk**, and setup cached only within ~5 minutes.
   - Codex cloud: 8 GiB disk on Plus, **32 GiB** on Pro, Business and Enterprise.
   - Codespaces' large machines fit the image as it is.
 - **MiOS:**

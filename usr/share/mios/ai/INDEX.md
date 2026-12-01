@@ -76,16 +76,16 @@ Law 5). The layers, front to back:
   reasoner when VRAM permits. See §2a.
 
 The endpoints below follow the OpenAI public API spec
-(<https://platform.openai.com/docs/api-reference>) verb-for-verb;
+([`usr/share/doc/mios/reference/api.md`](../../doc/mios/reference/api.md)) verb-for-verb;
 `x-mios.*` rows are MiOS extensions, namespaced so strict OpenAI
 clients can ignore them.
 
 | Path | Method | Served by | Spec |
 |---|---|---|---|
-| `/v1/chat/completions` | POST | MiOS-Agent pipe (port key `agent_pipe`) -- refines, decomposes, tool-loops, polishes | <https://platform.openai.com/docs/api-reference/chat> |
-| `/v1/responses` | POST | MiOS-Agent pipe (port key `agent_pipe`) -- backed by Hermes (port key `hermes`) by default | <https://platform.openai.com/docs/api-reference/responses> |
-| `/v1/embeddings` | POST | MiOS-Agent pipe (port key `agent_pipe`); proxied to **mios-llm-light** (port key `llm_light`, `nomic-embed-text`) | <https://platform.openai.com/docs/api-reference/embeddings> |
-| `/v1/models` | GET | MiOS-Agent pipe; manifest at `usr/share/mios/ai/v1/models.json` | <https://platform.openai.com/docs/api-reference/models/list> |
+| `/v1/chat/completions` | POST | MiOS-Agent pipe (port key `agent_pipe`) -- refines, decomposes, tool-loops, polishes | [`usr/share/doc/mios/reference/api.md#chat-completions`](../../doc/mios/reference/api.md#chat-completions) |
+| `/v1/responses` | POST | MiOS-Agent pipe (port key `agent_pipe`) -- backed by Hermes (port key `hermes`) by default | [`usr/share/doc/mios/reference/api.md#responses`](../../doc/mios/reference/api.md#responses) |
+| `/v1/embeddings` | POST | MiOS-Agent pipe (port key `agent_pipe`); proxied to **mios-llm-light** (port key `llm_light`, `nomic-embed-text`) | [`usr/share/doc/mios/reference/api.md#embeddings`](../../doc/mios/reference/api.md#embeddings) |
+| `/v1/models` | GET | MiOS-Agent pipe; manifest at `usr/share/mios/ai/v1/models.json` | [`usr/share/doc/mios/reference/api.md#models`](../../doc/mios/reference/api.md#models) |
 | `/v1/agents` (manifest) | GET | `usr/share/mios/ai/v1/agents.json` -- mirror of `[agents.*]` in mios.toml | -- |
 | `x-mios:/v1/mcp` | GET | `usr/share/mios/ai/v1/mcp.json` | <https://modelcontextprotocol.io/specification> |
 

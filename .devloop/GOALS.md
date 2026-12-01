@@ -142,7 +142,7 @@ The standing goal remains open. The published graphical-launch checkpoint is acc
 - **M7: MiOS-Field hypervisor and blade architecture.**
   - **Sources:**
     - design: `docs/design/mios-field-hypervisor.md`;
-    - the one master page: the MiOS Topology Atlas, https://claude.ai/artifact/3NcyFYkcsskVpfp4KurUoA;
+    - the one master page: the MiOS Topology Atlas (local design doc `docs/design/mios-field-hypervisor.md`);
     - tasks: the M7 epic in `tasks.jsonl`.
   - **Model (operator, 2026-10-09):**
     - L0 is the hardware.

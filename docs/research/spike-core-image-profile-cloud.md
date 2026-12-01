@@ -1,4 +1,4 @@
-<!-- AI-hint: Research spike deciding what the MiOS core image profile contains, measuring its size budget against a Claude Code cloud VM's container store, and recording the pipeline, preflight and gate work that ships it. -->
+<!-- AI-hint: Research spike deciding what the MiOS core image profile contains, measuring its size budget against a cloud VM's container store, and recording the pipeline, preflight and gate work that ships it. -->
 <!-- AI-related: usr/share/mios/mios.toml ([profiles.core] [image].core_ref [deployment.cloud].core_min_free_gb), Containerfile, automation/build.sh, automation/88-finalize.sh, .devcontainer/cloud-shell/bootstrap.sh, src/mios-rs/mios-gate/src/profiles.rs, .github/workflows/mios-ci.yml, tests/test-cloud-overlay.py, tests/drift-gate-negatives.sh, usr/share/doc/mios/adr/0025-core-image-profile.md -->
 # Technical Investigation & Research Spike: The core image profile for a cloud store that cannot hold the full image
 

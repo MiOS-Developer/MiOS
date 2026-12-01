@@ -58,8 +58,8 @@ AI inference.
 
 Architectural Law 5 (UNIFIED-AI-REDIRECTS) -- the agent loop must
 stay local. Without this block Hermes routes /v1/chat/completions
-to openrouter.ai with anthropic/claude-opus-4.6, which 401s on a
-fresh install (no OPENROUTER_API_KEY). custom_providers declares
+to a remote cloud aggregator/provider, which 401s on a
+fresh install (no cloud API key). custom_providers declares
 the local Ollama OpenAI surface; `agent` pins the thinking loop
 to that provider. config.local.yaml from build-mios.ps1 re-asserts
 these on the dev VM with the Network=host loopback URLs.
