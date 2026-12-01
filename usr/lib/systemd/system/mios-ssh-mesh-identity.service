@@ -1,0 +1,36 @@
+# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.
+# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service
+[Unit]
+Description='MiOS' mesh SSH identity and Guacamole SSH key provisioning
+Documentation=file:///usr/libexec/mios/mios-ssh-ca
+After=local-fs.target
+After=sshd-keygen.target
+Before=mios-guacamole.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-ssh-ca mesh-identity --quiet
+MemoryMax=64M
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_UNIX: getent resolves the login through NSS (sssd's socket).
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Root writes only secrets.env and the known_hosts file; the login's half (mesh-login) drops to
+# the login (CAP_SETUID/CAP_SETGID) and writes its own home, so no root write follows a link there.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+ReadWritePaths=/etc/mios
+ReadWritePaths=/etc/ssh
+ReadWritePaths=-/home
+ReadWritePaths=-/var/home
+
+[Install]
+WantedBy=multi-user.target

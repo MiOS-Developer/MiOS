@@ -1,5 +1,5 @@
-# AI-hint: Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance).
-# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml [ssh.ca], usr/lib/systemd/system/mios-ssh-ca.service
+# AI-hint: Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance) and the mesh SSH trust provisioner (mesh-identity).
+# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml [ssh.ca] [ssh.mesh], usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/systemd/system/mios-ssh-mesh-identity.service
 
 [package]
 name = "mios-ssh-ca"
@@ -9,6 +9,8 @@ description = "MiOS user SSH CA signer: short-lived agent certificates for verif
 
 [dependencies]
 mios-resolver = { path = "../mios-resolver" }
+# mesh-identity: the tailnet view's source (a WSL guest's Windows host) and base64.
+mios-service-core = { path = "../mios-service-core" }
 serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true

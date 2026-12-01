@@ -5,6 +5,8 @@ pub mod dashboard;
 pub mod headless;
 /// Per-host availability of the remote sessions (mios-gen remote-desktop / render-guacamole, miosd sessions).
 pub mod remote_avail;
+/// This host's tailnet view: its own tailscaled, or a WSL guest's Windows host's tailscale.
+pub mod tailnet;
 #[cfg(unix)]
 pub mod wayland_fd;
 /// A WSL guest's KMS device for the MiOS desktop ([wsl2.kernel]: mios-gen wsl-kernel, the availability report).
