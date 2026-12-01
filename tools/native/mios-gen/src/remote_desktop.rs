@@ -399,6 +399,23 @@ pub fn wayvnc_argv(v: &Vnc, binary: &Path, p: &Paths, output: &str) -> Vec<Strin
     a
 }
 
+/// [`wayvnc_argv`] for this host. A WSL guest has no GPU render node wayvnc can allocate dmabufs on
+/// (vgem's cannot back a rendered buffer, vkms has none: the MiOS desktop renders in software
+/// there, [wsl2.kernel]), so it captures into shared memory whatever capture_dmabuf says.
+pub fn wayvnc_argv_for(
+    v: &Vnc,
+    host: &HostFacts,
+    binary: &Path,
+    p: &Paths,
+    output: &str,
+) -> Vec<String> {
+    let mut a = wayvnc_argv(v, binary, p, output);
+    if host.wsl {
+        a.retain(|x| x != "-g");
+    }
+    a
+}
+
 fn lua_str(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -904,7 +921,8 @@ fn serve(v: &Vnc, root: &Path, paths: &Paths) -> Result<(), String> {
     }
     let _ = fs::remove_file(paths.control());
     write_private(&paths.config(), &wayvnc_config(v, paths))?;
-    let argv = wayvnc_argv(v, &bin, paths, &output);
+    let host = HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
+    let argv = wayvnc_argv_for(v, &host, &bin, paths, &output);
     eprintln!(
         "[mios-vnc] wayvnc on {}:{} (output {output}, PAM over TLS) in {wl} ({sig})",
         v.listen_address, v.port
@@ -987,7 +1005,7 @@ pub fn run(
             } else {
                 output.as_str()
             };
-            let argv = wayvnc_argv(&v, &bin, &paths, target);
+            let argv = wayvnc_argv_for(&v, &HostFacts::probe(&sys, &proc_), &bin, &paths, target);
             let doc = json!({
                 "object": "mios.remote_vnc_config",
                 "enabled": v.enabled,
@@ -1197,6 +1215,17 @@ provided_by = ""
         assert!(argv.contains(&"-R".to_owned()) && argv.contains(&"-g".to_owned()));
         // The positional listen address is never passed: the authenticated config owns address+port.
         assert!(!argv.iter().any(|a| a == "::" || a == "0.0.0.0"));
+        // A WSL guest (vkms, software rendering) captures into shared memory; a Blade keeps -g.
+        let bin = Path::new("/usr/libexec/mios/wayvnc/wayvnc");
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        let blade = HostFacts::assumed("none").unwrap();
+        let on_wsl = wayvnc_argv_for(&v, &wsl, bin, &p, "HEADLESS-MIOS-VNC");
+        assert!(!on_wsl.contains(&"-g".to_owned()), "{on_wsl:?}");
+        assert_eq!(on_wsl.len() + 1, argv.len());
+        assert_eq!(
+            wayvnc_argv_for(&v, &blade, bin, &p, "HEADLESS-MIOS-VNC"),
+            argv
+        );
     }
 
     #[test]

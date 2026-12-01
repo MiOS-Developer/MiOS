@@ -31,6 +31,11 @@ enable mios-wsl-graphical-session.service
 # epiphany / gnome-software with NameHasNoOwner.
 enable mios-wsl-env-import.service
 
+# [wsl2.kernel]: the MiOS desktop headless on the WSL guest's vkms card, for the desktop operator
+# only. ConditionVirtualization=wsl keeps it inert elsewhere; its ExecCondition skips it (naming the
+# missing step) until mios-wsl-kms.service loaded the device. Its session brings the VNC transport.
+enable mios-wsl-desktop.service
+
 # Computer-use node server (dual MCP + A2A + executor for this desktop). Gated
 # on the unit by graphical-session.target membership, so it activates only with
 # a real Wayland desktop (bare-metal GNOME or WSLg) and stays inert on headless

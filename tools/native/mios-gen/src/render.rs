@@ -7628,7 +7628,13 @@ report("again")
                 .join(selected.file_name().unwrap_or_default())
                 .join("device"),
         ) {
-            if let Some(pci) = pci.file_name().and_then(|s| s.to_str()) {
+            // Only a PCI GPU has a DRI_PRIME tag: a virtual card (a WSL guest's vkms, [wsl2.kernel])
+            // has none, and Mesa would warn in every client about a tag no device carries.
+            if let Some(pci) = pci
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| s.len() == 12 && s.as_bytes()[4] == b':' && s.as_bytes()[7] == b':')
+            {
                 command.env("DRI_PRIME", format!("pci-{}", pci.replace([':', '.'], "_")));
             }
         }

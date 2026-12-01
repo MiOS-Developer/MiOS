@@ -704,6 +704,32 @@ remote_addresses = ["LocalSubnet"]
         @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - forge_http*' }).Count | Should -Be 1
     }
 
+    It 'forwards the MiOS desktop''s vnc key from the tailnet alone while [wsl2].kms names its KMS device' {
+        $vncPort = [int]$script:ExpectedPlan.Ports.vnc
+        $vncPort | Should -BeGreaterThan 0
+        [string]$script:ExpectedPlan.Interfaces.vnc | Should -Not -Be ''
+        @($script:ExpectedPlan.Scopes.vnc) | Should -Not -Contain 'LocalSubnet'
+        @($script:Phase4Baseline.rules | Where-Object { $_.DisplayName -eq "MiOS - vnc ($vncPort/tcp)" }).Count | Should -Be 1
+        @($script:Phase4Baseline.proxies | Where-Object { [int]$_.ListenPort -eq $vncPort }).Count | Should -Be 1
+    }
+
+    It 'holds a requires_wsl2 key while its [wsl2] switch is off, and nothing else' {
+        $operatorToml = @"
+[wsl2]
+kms = "none"
+"@
+        $t = New-FakeRepoTree -Name 'vnc-gated-off' -UserToml $operatorToml
+        $got = Invoke-StubbedSetup -TreeObj $t -Mode 'setup'
+        $got.err | Should -Be ''
+        $vncPort = [int]$script:ExpectedPlan.Ports.vnc
+        @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - vnc *' }).Count | Should -Be 0
+        @($got.proxies | Where-Object { [int]$_.ListenPort -eq $vncPort }).Count | Should -Be 0
+        # Negative control: the ungated keys, the tailnet-only RDP ports among them, are unchanged.
+        @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - forge_http*' }).Count | Should -Be 1
+        @($got.rules | Where-Object { $_.DisplayName -like 'MiOS - rdp (*' }).Count | Should -Be 1
+        @($got.rules).Count | Should -Be (@($script:Phase4Baseline.rules).Count - 1)
+    }
+
     It 'narrows the Windows RDP rules to the tailnet and switches Shadow and the old WSL SSH rule off, recording their prior state' {
         $rollback = Join-Path $TestDrive 'firewall-rollback.json'
         $vendor = [IO.File]::ReadAllText($script:CanonicalVendorToml) -replace '(?m)^rollback_file\s*=.*$', ('rollback_file     = "' + $rollback.Replace('\', '\\') + '"')
