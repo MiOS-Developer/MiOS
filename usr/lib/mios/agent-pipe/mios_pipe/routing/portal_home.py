@@ -1,4 +1,4 @@
-# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.
+# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
 # AI-functions: home_config, ssot_facts, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, shell_response, home_or_classic
 
@@ -385,13 +385,15 @@ def _catalogue_view(catalogue: Json) -> Json:
     return {"entries": entries, "transports": transports}
 
 
-_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "note", "warning")
+_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "note", "warning",
+                "tunnel", "local", "client_label", "client")
 
 
 async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: float,
                         run: Callable[[list[str], float], Awaitable[tuple[int, bytes]]] = _run) -> Optional[Json]:
-    """One host's desktop targets: every graphical [remote.sessions] entry x transport `miosd remote-session
-    resolve` offers there, and `mios-rdp windows-sessions` (with each RDP option's .rdp) on a Windows host."""
+    """One host's desktop targets: every graphical and ide [remote.sessions] entry x transport `miosd remote-session
+    resolve` offers there (the IDE: its tailnet URL, ssh tunnel and phone command), and `mios-rdp windows-sessions`
+    (with each RDP option's .rdp) on a Windows host."""
     hosts = host_index(facts)
     want = host_name.lower()
     host = next((h for h in hosts if want in (h["name"].lower(), h["dns_name"].split(".")[0].lower())), None)
@@ -415,8 +417,8 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
         base += [a for r in catalogue_roles(catalogue, host, virt) for a in ("--role", r)]
         base += ["--gateway-name", me["name"], "--gateway-dns-name", me["dns_name"]]
         base += [a for r in catalogue_roles(catalogue, me, virt) for a in ("--gateway-role", r)]
-        jobs = [base + ["--entry", e["id"], "--transport", t] for e in out["catalogue"]["entries"] if e["type"] == "graphical"
-                for t in e["transports"]]
+        jobs = [base + ["--entry", e["id"], "--transport", t] for e in out["catalogue"]["entries"]
+                if e["type"] in ("graphical", "ide") for t in e["transports"]]
         sem = asyncio.Semaphore(6)
 
         async def one(argv: list[str]) -> tuple[int, bytes]:

@@ -1,8 +1,8 @@
-// AI-hint: MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options.
+// AI-hint: MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderHosts, renderSection
+// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderSection
 
-import type { AppTile, DesktopOption, HostRow, Link, Tone, UnitRow, View } from "./facts.ts";
+import type { AppTile, DesktopOption, HostRow, IdeTile, Link, Tone, UnitRow, View } from "./facts.ts";
 
 export function esc(value: unknown): string {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -216,7 +216,7 @@ export function renderDesktops(view: View): string {
     '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty">' + (h.self ? "loading" : "Open to list its sessions.") + "</p></div></details>").join("");
   return note + renderSection("Sessions on this host", sys) +
     renderSection("Graphical sessions", '<div class="mh-actions" data-delivery></div><div class="mh-grid">' + hosts + "</div>",
-      "Each opens in its default app (Remote Desktop, Moonlight, Steam) or as a Guacamole browser stream. A target never carries a password: the remote side asks for it.");
+      "Each opens in its default app (Remote Desktop, Moonlight, Steam) or as a Guacamole browser stream, and each MiOS host's IDE (code-server) on the tailnet or through an ssh tunnel. A target never carries a password: the remote side asks for it.");
 }
 
 /** One host's desktop options; an option with a warning asks before it opens. */
@@ -233,6 +233,17 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";
   }).join("");
+}
+
+/** One host's IDE tiles: open it on the tailnet, the phone client's command, the ssh tunnel and the URL it opens. */
+export function renderIdeTiles(tiles: IdeTile[]): string {
+  return tiles.map((t) => '<div class="mh-option-group">' + esc(t.label) + "</div>" +
+    '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
+    esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
+    (t.client ? kv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? kv("ssh tunnel", t.tunnel) : "") +
+    (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") +
+    '<div class="mh-actions">' + anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary")) +
+    "</div></div>").join("");
 }
 
 function hostCard(h: HostRow): string {

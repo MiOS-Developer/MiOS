@@ -168,6 +168,11 @@ export interface Target {
   browser?: string | null;
   note?: string | null;
   warning?: string | null;
+  /** A web app's (the IDE's) ssh port forward, the URL it opens on the client, and the phone client's command. */
+  tunnel?: string | null;
+  local?: string | null;
+  client_label?: string | null;
+  client?: string | null;
 }
 
 export interface CatalogueEntry {
@@ -328,6 +333,18 @@ export interface View {
     hosts: HostRow[];
   };
   chat: string;
+}
+
+/** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command. */
+export interface IdeTile {
+  id: string;
+  label: string;
+  href: string;
+  tunnel: string;
+  local: string;
+  client: string;
+  clientLabel: string;
+  note: string;
 }
 
 /** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
