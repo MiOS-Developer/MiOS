@@ -166,6 +166,13 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
     assert_eq!(plan.shell.process, "explorer");
     assert_eq!(plan.shell.auto_restart_value, "AutoRestartShell");
     assert_eq!(plan.shell.exit_message, 0x5B4);
+    assert_eq!(plan.steam_task.task_path, r"\MiOS\");
+    assert_eq!(plan.steam_task.task_name, "mios-headless-steam");
+    assert_eq!(plan.steam_task.full_task_name(), r"\MiOS\mios-headless-steam");
+    assert_eq!(plan.steam_task.delay_s, 20);
+    assert_eq!(plan.steam_task.process, "steam");
+    assert_eq!(plan.steam_task.args, strings(&["-silent"]));
+    assert_eq!(plan.steam_task.run_value, "Steam");
 }
 
 #[test]
@@ -311,6 +318,8 @@ struct Extras {
     schemes: BTreeSet<String>,
     power: BTreeMap<(String, String, String), u32>,
     features: BTreeMap<String, String>,
+    logon_tasks: BTreeMap<String, String>,
+    steam_exe: Option<String>,
 }
 
 const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -405,6 +414,8 @@ fn extras() -> Extras {
         schemes: [BALANCED, HIGH].iter().map(|s| (*s).to_owned()).collect(),
         power,
         features,
+        logon_tasks: BTreeMap::new(),
+        steam_exe: Some(r"C:\Program Files (x86)\Steam\steam.exe".into()),
     }
 }
 
@@ -763,6 +774,19 @@ impl WindowsHost for FakeWin {
         *state = if enable { "Enabled" } else { "Disabled" }.to_owned();
         // MediaPlayback finishes at the next reboot, as it does on Windows.
         Ok(name == "MediaPlayback")
+    }
+    fn register_logon_task(&mut self, full_name: &str, xml: &str) -> Result<(), String> {
+        self.extras
+            .logon_tasks
+            .insert(full_name.to_owned(), xml.to_owned());
+        Ok(())
+    }
+    fn unregister_logon_task(&mut self, full_name: &str) -> Result<(), String> {
+        self.extras.logon_tasks.remove(full_name);
+        Ok(())
+    }
+    fn steam_executable(&self, _run_value: &str) -> Result<Option<String>, String> {
+        Ok(self.extras.steam_exe.clone())
     }
 }
 
@@ -1383,6 +1407,98 @@ fn the_session_shell_is_recorded_and_restored() {
     host.session_shell = Some(r"C:\Tools\shell.exe".into());
     windows_user_off(&plan, &mut host, None).unwrap();
     assert_eq!(host.session_shell.as_deref(), Some(r"C:\Tools\shell.exe"));
+}
+
+#[test]
+fn steam_logon_task_round_trips_and_generates_expected_xml() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    let mut host = FakeWin::new(&plan);
+    let (user, report) = windows_user_on(&plan, &mut host, None, false).unwrap();
+    assert_eq!(user.steam_task.as_deref(), Some(r"\MiOS\mios-headless-steam"));
+    assert!(report
+        .iter()
+        .any(|l| l.contains(r"\MiOS\mios-headless-steam") && l.contains("registered")));
+    let xml = host
+        .extras
+        .logon_tasks
+        .get(r"\MiOS\mios-headless-steam")
+        .expect("steam logon task registered on headless on");
+    assert!(xml.contains("<LogonTrigger>"));
+    assert!(xml.contains("<Delay>PT20S</Delay>"));
+    assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+    assert!(xml.contains(&format!(
+        "<Command>{}\\MiOS\\bin\\mios-launch.exe</Command>",
+        LOCAL
+    )));
+    assert!(xml.contains("<Arguments>--headless steam-reconcile</Arguments>"));
+
+    // off removes the task; a second off with no state is idempotent.
+    let user = through_file(&user);
+    windows_user_off(&plan, &mut host, Some(&user)).unwrap();
+    assert!(!host
+        .extras
+        .logon_tasks
+        .contains_key(r"\MiOS\mios-headless-steam"));
+    windows_user_off(&plan, &mut host, None).unwrap();
+}
+
+#[test]
+fn steam_reconcile_positive_and_negative_controls() {
+    let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
+    assert_eq!(
+        extract_executable_path(r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#).as_deref(),
+        Some(r"C:\Program Files (x86)\Steam\steam.exe")
+    );
+    assert_eq!(
+        extract_executable_path(r"C:\Steam\steam.exe -silent").as_deref(),
+        Some(r"C:\Steam\steam.exe")
+    );
+
+    // Positive control: headless shell (wt.exe) active + Steam not running -> launches Steam -silent.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = Some(LIVE_SHELL.into());
+    let msg = windows_steam_reconcile(&plan, &mut host).unwrap();
+    assert!(msg.contains("launched"), "{msg}");
+    assert_eq!(
+        host.ran,
+        vec![strings(&[
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            "-silent"
+        ])]
+    );
+
+    // Negative control 1: Winlogon shell is unset (default explorer) -> skips without launching.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = None;
+    let msg = windows_steam_reconcile(&plan, &mut host).unwrap();
+    assert!(msg.contains("skipped"), "{msg}");
+    assert!(host.ran.is_empty());
+
+    // Negative control 1b: Winlogon shell explicitly names explorer.exe -> skips.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = Some(r"C:\Windows\explorer.exe".into());
+    let msg = windows_steam_reconcile(&plan, &mut host).unwrap();
+    assert!(msg.contains("skipped"), "{msg}");
+    assert!(host.ran.is_empty());
+
+    // Negative control 2: Steam is already running in the session -> skips without duplicate launch.
+    let mut host = FakeWin::new(&plan);
+    host.session_shell = Some(LIVE_SHELL.into());
+    host.spawn("steam", 1);
+    let msg = windows_steam_reconcile(&plan, &mut host).unwrap();
+    assert!(msg.contains("already running"), "{msg}");
+    assert!(host.ran.is_empty());
+
+    // Negative control 3: steam_process missing from protected_processes -> refused.
+    let mut unprotected = plan.clone();
+    unprotected
+        .protected_processes
+        .retain(|p| !windows_name_eq(p, "steam"));
+    let mut host = FakeWin::new(&unprotected);
+    host.session_shell = Some(LIVE_SHELL.into());
+    let err = windows_steam_reconcile(&unprotected, &mut host).unwrap_err();
+    assert!(err.contains("protected_processes"), "{err}");
+    assert!(host.ran.is_empty());
 }
 
 // ---------------------------------------------------------------------------

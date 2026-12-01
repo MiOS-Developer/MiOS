@@ -18183,6 +18183,15 @@ startup_disable      = [
   "OneDrive", "Teams", "ms-teams", "com.squirrel.Teams.Teams", "MicrosoftEdgeAutoLaunch_*",
   "EpicGamesLauncher", "EADesktop", "Battle.net", "GalaxyClient",
 ]
+# Per-user logon task keeping Steam (-silent) active for Remote Play when HKCU Winlogon\Shell
+# launches tmux-os instead of explorer.exe (which skips HKCU\...\Run). Registered by `on`,
+# removed by `off`, executed by `mios-launch --headless steam-reconcile`.
+steam_task_path    = '\MiOS\'
+steam_task_name    = "mios-headless-steam"
+steam_task_delay_s = 20
+steam_process      = "steam"
+steam_args         = ["-silent"]
+steam_run_value    = "Steam"
 # Per-user DWORDs `on` sets (HKCU, user part): Game Mode and the Game Bar off. `off` puts each
 # recorded value back, or removes it when it was absent.
 user_values = [
