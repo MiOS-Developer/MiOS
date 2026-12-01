@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4529,
-  "total_metadata_entries": 3634,
-  "total_hints": 3628,
-  "total_functions_indexed": 2600,
-  "total_related_links": 7592,
+  "total_files_scanned": 4532,
+  "total_metadata_entries": 3637,
+  "total_hints": 3631,
+  "total_functions_indexed": 2614,
+  "total_related_links": 7605,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6144,13 +6144,14 @@
     },
     {
       "path": "src/mios-rs/miosd/src/sessions.rs",
-      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
+      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-terminal",
         "usr/libexec/mios/mios-ttyd-launch",
         "tools/native/mios-resolver/src/terminal_tuis.rs",
-        "src/mios-rs/miosd/src/remote_sessions.rs"
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/stream_pair.rs"
       ],
       "functions": [],
       "doc": null,
@@ -6258,6 +6259,31 @@
         "src/mios-rs/miosd/src/shaderglass/release.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/stream_pair.rs",
+      "hint": "miosd stream: pairs Moonlight clients with a host's Sunshine through Sunshine's own local API ([remote.sunshine]), so no one opens Sunshine's web UI -- `login` claims a Sunshine that has no login yet with one MiOS generates into secrets.env (0600 root, never printed; `--show` is the explicit root retrieval), `pair` submits the PIN Moonlight shows (GET /api/pin lists the waiting clients, POST /api/pin answers one) on this host or, from its WSL guest, on the Windows host through interop. Every request reaches the API client on stdin (curl --config -), never an argv, a log or a URL.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sunshine] [remote.sunshine.windows] [units.\"mios-sunshine-login.service\"]",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/share/containers/systemd/users/mios-sunshine.container",
+        "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+      ],
+      "functions": [
+        "Side::from_doc",
+        "Curl::config",
+        "ensure_login",
+        "pair",
+        "SecretsFile::read",
+        "SecretsFile::upsert",
+        "generate_password",
+        "run",
+        "pair_here"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -16115,7 +16141,7 @@
     },
     {
       "path": "tools/native/mios-service-core/src/remote_avail.rs",
-      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
+      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; a Windows host's judgement ([windows.remote] probe: its inventory's local-account facts and a bounded TCP probe of windows_rdp and the Sunshine ports from the selector's host); and Guacamole's stable connection ids and client URLs.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -16136,10 +16162,15 @@
         "Live::durable",
         "report",
         "Report::transport",
+        "Report::windows_blocker",
         "stream_launch",
         "stream_blocker",
         "streams",
         "fill",
+        "WindowsFacts::from_output",
+        "WindowsJudge::from_doc",
+        "WindowsJudge::report",
+        "probe_tcp",
         "host_label",
         "connection_id",
         "client_identifier",
@@ -25762,6 +25793,33 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sunshine-login.service",
+      "hint": "Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/stream_pair.rs",
+        "mios-sunshine-login.timer",
+        "usr/share/containers/systemd/users/mios-sunshine.container"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sunshine-login.timer",
+      "hint": "Re-runs mios-sunshine-login.service until the user-scope Sunshine (or the Windows host's) answers and holds MiOS's API login.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "mios-sunshine-login.service",
+        "src/mios-rs/miosd/src/stream_pair.rs"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },

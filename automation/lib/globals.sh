@@ -5389,12 +5389,23 @@ _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES 
 : "${MIOS_REMOTE_SESSIONS_TMUX_OS_SESSION_FILES:=tmux-console.desktop}"
 : "${MIOS_REMOTE_SESSIONS_TMUX_OS_TRANSPORTS:=ssh,ttyd}"
 [ -n "${MIOS_REMOTE_SESSIONS_TRANSPORTS+x}" ] || MIOS_REMOTE_SESSIONS_TRANSPORTS='{ id = "rdp", label = "RDP (Windows App, mstsc, Remmina)", port = "rdp", roles = ["blade", "dev", "windows"], settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credentials:i:1", "authentication level:i:2"] },{ id = "vnc", label = "VNC (TigerVNC, Remmina)", port = "vnc", provided_by = "remote.vnc", roles = ["blade", "dev"] },{ id = "sunshine", label = "Sunshine stream (Moonlight)", roles = ["blade", "windows"], stream_host = "mios-sunshine" },{ id = "steam", label = "Steam Remote Play", roles = ["blade", "windows"], stream_host = "mios-steam-remote-play" },{ id = "guacamole-browser", label = "Browser stream (Guacamole)", relay_roles = ["windows"], roles = ["blade", "dev", "windows"] },{ id = "terminal", label = "Terminal (ssh, web terminal)", port = "ssh", roles = ["blade", "dev", "node", "windows"], route = "ttyd_bash" }'
+: "${MIOS_REMOTE_SUNSHINE_API_CLIENT:=/usr/bin/curl}"
+: "${MIOS_REMOTE_SUNSHINE_CLIENT_NAME:=Moonlight}"
+: "${MIOS_REMOTE_SUNSHINE_PAIR_TIMEOUT_S:=30}"
+: "${MIOS_REMOTE_SUNSHINE_PASSWORD_KEY:=MIOS_SUNSHINE_WEB_PASSWORD}"
+: "${MIOS_REMOTE_SUNSHINE_PASSWORD_LENGTH:=32}"
 : "${MIOS_REMOTE_SUNSHINE_TCP_OFFSETS:=-5,0,21}"
 : "${MIOS_REMOTE_SUNSHINE_UDP_OFFSETS:=9,10,11,13,21}"
+: "${MIOS_REMOTE_SUNSHINE_USERNAME:=mios}"
+: "${MIOS_REMOTE_SUNSHINE_USERNAME_KEY:=MIOS_SUNSHINE_WEB_USER}"
 : "${MIOS_REMOTE_SUNSHINE_WEB_OFFSET:=1}"
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_API_CLIENT:=/mnt/c/Windows/System32/curl.exe}"
 [ -n "${MIOS_REMOTE_SUNSHINE_WINDOWS_EXE+x}" ] || MIOS_REMOTE_SUNSHINE_WINDOWS_EXE='C:\Program Files\Sunshine\sunshine.exe'
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_HOST_PROBE:=/mnt/c/Windows/System32/hostname.exe}"
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_INSTALL:=true}"
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_PASSWORD_KEY:=MIOS_SUNSHINE_WINDOWS_WEB_PASSWORD}"
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_RULE_PREFIX:=MiOS Stream - }"
+: "${MIOS_REMOTE_SUNSHINE_WINDOWS_USERNAME_KEY:=MIOS_SUNSHINE_WINDOWS_WEB_USER}"
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_VERSION:=2026.914.233613}"
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_WINGET_ID:=LizardByte.Sunshine}"
 : "${MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_BINARIES:=/usr/libexec/gnome-remote-desktop-daemon}"
@@ -5886,7 +5897,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_STREAMING_HOSTS_MIOS_STEAM_REMOTE_PLAY_WHEN:=packages.steam.enable}"
 [ -n "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_DESCRIPTION+x}" ] || MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_DESCRIPTION='Moonlight clients of the Blade'"'"'s Sunshine host ([containers.mios-sunshine]) across the tailnet.'
 [ -n "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_CLI+x}" ] || MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_CLI='moonlight stream {host}:{port} Desktop'
-[ -n "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_HELP+x}" ] || MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_HELP='Moonlight registers no moonlight:// handler: add the host {host}:{port} in Moonlight if it is not listed, pair it (type the PIN Moonlight shows into Sunshine'"'"'s own web UI on {host}, which stays local), then open Desktop.'
+[ -n "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_HELP+x}" ] || MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_HELP='Moonlight registers no moonlight:// handler: add the host {host}:{port} in Moonlight if it is not listed and start pairing it, then enter the PIN Moonlight shows here (or on any MiOS node: miosd stream pair --host {host} --pin <PIN>); then open Desktop.'
 : "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_PORT:=sunshine}"
 [ -n "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_URI+x}" ] || MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LAUNCH_URI='moonlight://{host}:{port}/Desktop'
 : "${MIOS_STREAMING_HOSTS_MIOS_SUNSHINE_LOCAL_ONLY:=sunshine_web}"
@@ -7219,7 +7230,11 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WINDOWS_REMOTE_ACCOUNTS:=username,admin_username}"
 [ -n "${MIOS_WINDOWS_REMOTE_ACCOUNT_FORM+x}" ] || MIOS_WINDOWS_REMOTE_ACCOUNT_FORM='.\{user}'
 : "${MIOS_WINDOWS_REMOTE_CONSOLE_PROBE:=/mnt/c/Windows/System32/query.exe}"
+[ -n "${MIOS_WINDOWS_REMOTE_MICROSOFT_ACCOUNT_REASON+x}" ] || MIOS_WINDOWS_REMOTE_MICROSOFT_ACCOUNT_REASON='{account} on {host} is linked to a Microsoft account: Windows RDP signs in with local MiOS accounts only, so NLA refuses .\{account}. Switch it to a local account on {host} yourself: Settings > Accounts > Your info > Sign in with a local account instead. Until then the Sunshine stream shows the console with no sign-in.'
 [ -n "${MIOS_WINDOWS_REMOTE_OTHER_USER_WARNING+x}" ] || MIOS_WINDOWS_REMOTE_OTHER_USER_WARNING='this disconnects the active console session of {console_user}'
+: "${MIOS_WINDOWS_REMOTE_PROBE_KEYS:=windows_rdp}"
+: "${MIOS_WINDOWS_REMOTE_PROBE_STREAMS:=mios-sunshine}"
+: "${MIOS_WINDOWS_REMOTE_PROBE_TIMEOUT_MS:=800}"
 : "${MIOS_WINDOWS_REMOTE_RDP_USERS_SID:=S-1-5-32-555}"
 : "${MIOS_WINDOWS_REMOTE_REQUIRE_NLA:=true}"
 : "${MIOS_WINDOWS_XBOX_BAKED_WEBVIEW2_CHANNEL:=evergreen}"
