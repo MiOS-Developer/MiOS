@@ -156,15 +156,16 @@ impl Ide {
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let url = entry.get("url").and_then(Value::as_str).unwrap_or_default();
-                if !repo_name_ok(name) || !repo_url_ok(url) {
+                let raw_url = entry.get("url").and_then(Value::as_str).unwrap_or_default();
+                let url = mios_resolver::expand::expand(raw_url, &exports).text;
+                if !repo_name_ok(name) || url.contains("${") || !repo_url_ok(&url) {
                     return Err(format!(
                         "[workspace].repos entry {name:?} needs a plain name and an https:// url"
                     ));
                 }
                 repos.push(Repo {
                     name: name.to_owned(),
-                    url: url.to_owned(),
+                    url,
                 });
             }
         }
