@@ -108,8 +108,25 @@ def count_text(text: str) -> int:
 
 def count_messages(messages: Optional[List[dict]],
                    tools: Optional[list] = None) -> int:
-    parts = [str((m or {}).get("content") or "")
-             for m in (messages or []) if isinstance(m, dict)]
+    parts = []
+    for m in (messages or []):
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, list):
+            try:
+                parts.append(json.dumps(c, default=str))
+            except (TypeError, ValueError):
+                parts.append(str(c))
+        else:
+            parts.append(str(c or ""))
+        for tk in ("tool_calls", "function_call"):
+            tv = m.get(tk)
+            if tv:
+                try:
+                    parts.append(json.dumps(tv, default=str))
+                except (TypeError, ValueError):
+                    parts.append(str(tv))
     if tools:
         try:
             parts.append(json.dumps(tools, default=str))

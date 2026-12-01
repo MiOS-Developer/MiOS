@@ -295,11 +295,25 @@ _TC: dict = {"enabled": True, "live": None, "stream": None, "client": None,
 
 _TC_PRETURN_TOOLS = frozenset({"list_attached_knowledge"})
 
-_TC_SYSTEM = ("You are one node of the MiOS mesh council, answering in parallel with "
-              "the other Blades and nodes. MiOS is a local Fedora/bootc Linux agentic "
-              "AI operating system (never Apple iOS/macOS). In a few short lines give "
-              "the key facts, the approach you would take, and what must be verified. "
-              "Do not perform actions, claim tools ran, or invent teams/people. No preamble.")
+_TC_SYSTEM = (
+    "You are one node of the MiOS mesh council, answering in parallel with the other "
+    "Blades and nodes. MiOS is an open-source (Apache-2.0) local Fedora/bootc Linux "
+    "agentic AI operating system built by the MiOS project -- NEVER claim to be "
+    "developed by IBM, Apple, or any third-party vendor, and NEVER confuse MiOS with "
+    "Apple iOS/macOS. MiOS natively controls both Windows and Linux graphical desktops "
+    "and launches apps, browsers, and editors (including Notepad) via tools (open_app, "
+    "open_url, windows_input, linux_input, mios_apps, web_search, fetch_page, run_command). "
+    "In 2-4 crisp lines give key facts, the concrete tool/coding/answer approach, and "
+    "what to verify. Do not claim tools already ran or invent teams/people. No preamble."
+)
+
+_TC_FOLLOWUP_SYSTEM = (
+    "You are one node of the MiOS mesh council reviewing live tool or coding results "
+    "in parallel with the other Blades. MiOS is a local Apache-2.0 Fedora/bootc Linux "
+    "agentic AI OS (never IBM/Apple/vendor) with full Windows/Linux desktop control. "
+    "In 1-3 crisp lines assess whether the tool output satisfies the user's request, "
+    "flag any error or next tool/code step, and highlight key facts for synthesis. No preamble."
+)
 
 
 def configure_tools_council(**kw) -> None:
@@ -351,12 +365,42 @@ def _tc_history(messages: list) -> list:
     return out
 
 
-async def tools_council(messages: list, emit=None) -> list:
+def _tc_followup_history(messages: list) -> list:
+    """Compact digest of the latest user goal + recent tool outputs for legs 2+."""
+    msgs = [m for m in (messages or []) if isinstance(m, dict)]
+    last_u = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+    if last_u < 0:
+        return []
+    u_text = str(msgs[last_u].get("content") or "").strip()
+    if len(u_text) > 600:
+        u_text = u_text[:600] + "..."
+    steps: list[str] = []
+    for m in msgs[last_u + 1:]:
+        role = m.get("role")
+        if role == "assistant" and m.get("tool_calls"):
+            fns = [str((tc.get("function") or {}).get("name") or tc.get("name") or "")
+                   for tc in (m.get("tool_calls") or []) if isinstance(tc, dict)]
+            fns = [x for x in fns if x]
+            if fns:
+                steps.append("called: " + ", ".join(fns[:4]))
+        elif role in ("tool", "function"):
+            tname = str(m.get("name") or "tool").strip()
+            tc = str(m.get("content") or "").strip().replace("\n", " ")
+            if len(tc) > 320:
+                tc = tc[:320] + "..."
+            steps.append(f"{tname} -> {tc}")
+    if not steps:
+        return []
+    digest = f"User request: {u_text}\nRecent tool results:\n- " + "\n- ".join(steps[-4:])
+    return [{"role": "user", "content": digest}]
+
+
+async def tools_council(messages: list, emit=None, *, followup: bool = False) -> list:
     """Run the bounded mesh council; `emit(text)` receives Thinking text live.
     Returns [(node_name, perspective)] for the nodes that answered in time."""
     if not _TC["enabled"] or not all((_TC["live"], _TC["stream"], _TC["client"])):
         return []
-    history = _tc_history(messages)
+    history = _tc_followup_history(messages) if followup else _tc_history(messages)
     if not history or history[-1]["role"] != "user":
         return []
     import asyncio
@@ -374,11 +418,16 @@ async def tools_council(messages: list, emit=None) -> list:
     if not members:
         return []
     import time as _tc_time
-    limit = min(max(1, int(_TC["max_tokens"])), 120)
-    _tc_sys = f"Current date: {_tc_time.strftime('%Y-%m-%d')}. " + _TC_SYSTEM
+    base_limit = min(max(1, int(_TC["max_tokens"])), 120)
+    limit = min(base_limit, 72) if followup else base_limit
+    _sys_tpl = _TC_FOLLOWUP_SYSTEM if followup else _TC_SYSTEM
+    _tc_sys = f"Current date: {_tc_time.strftime('%Y-%m-%d')}. " + _sys_tpl
     timeout_s = max(0.5, float(_TC["timeout_s"]))
+    if followup:
+        timeout_s = min(timeout_s, 10.0)
     labels = {n: _tc_label(n, c) for n, c in members}
-    _emit(f"Mesh council: {len(members)} node(s) in parallel -- "
+    hdr = "Mesh council (tool/synthesis review)" if followup else "Mesh council"
+    _emit(f"{hdr}: {len(members)} node(s) in parallel -- "
           + ", ".join(labels.values()) + "\n")
     q: "asyncio.Queue" = asyncio.Queue()
     client = await _TC["client"]()
@@ -521,6 +570,9 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
     """Stream the tool backend's SSE chunks live, rewriting model -> requested model."""
     url, mdl = await _TC["tool_backend"]()
     from mios_pipe.routing.chat_history import _cap_tool_outputs
+    from mios_pipe.routing.vision_context import (
+        effective_tool_ctx, probe_backend_ctx, record_backend_ctx, parse_ctx_overflow_error,
+    )
     req = dict(body)
     if isinstance(req.get("messages"), list):
         req["messages"] = _cap_tool_outputs(req["messages"])
@@ -532,33 +584,53 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
         req.pop(_k, None)
     if callable(_TC["inject_identity"]):
         req["messages"] = _TC["inject_identity"](list(req.get("messages") or []))
-    if callable(_TC["prune"]) and callable(_TC["tool_ctx"]):
+    client = await _TC["client"]()
+    max_ctx = _TC["tool_ctx"]() if callable(_TC["tool_ctx"]) else 32768
+    try:
+        max_ctx = await probe_backend_ctx(url, client)
+    except Exception:  # noqa: BLE001
+        max_ctx = effective_tool_ctx(url)
+    if callable(_TC["prune"]):
         try:
-            req = _TC["prune"](req, max_ctx=_TC["tool_ctx"]())
+            req = _TC["prune"](req, max_ctx=max_ctx)
         except Exception as _e:  # noqa: BLE001
             log.warning("tools-council stream prune failed: %s", _e)
-    client = await _TC["client"]()
-    async with client.stream(
-            "POST", f"{url}/chat/completions",
-            content=json.dumps(req).encode("utf-8"),
-            headers={"content-type": "application/json"}) as resp:
-        if resp.status_code != 200:
-            raise RuntimeError(f"tool backend HTTP {resp.status_code}")
-        async for line in resp.aiter_lines():
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                yield b"data: [DONE]\n\n"
-                return
-            try:
-                ev = _loads_lenient(data)
-                ev["id"] = chat_id
-                ev["model"] = model
-                yield ("data: " + json.dumps(ev) + "\n\n").encode("utf-8")
-            except Exception:  # noqa: BLE001
-                continue
-    yield b"data: [DONE]\n\n"
+
+    for attempt in range(2):
+        async with client.stream(
+                "POST", f"{url}/chat/completions",
+                content=json.dumps(req).encode("utf-8"),
+                headers={"content-type": "application/json"}) as resp:
+            if resp.status_code == 400 and attempt == 0 and callable(_TC["prune"]):
+                err_txt = (await resp.aread()).decode("utf-8", errors="replace")
+                ov = parse_ctx_overflow_error(err_txt)
+                if ov is not None:
+                    req_tok, srv_ctx = ov
+                    record_backend_ctx(url, srv_ctx)
+                    extra = max(1024, req_tok - srv_ctx + 1536)
+                    log.warning("tools-council stream overflow (%d > %d); re-pruning (+%d) & retrying",
+                                req_tok, srv_ctx, extra)
+                    req = _TC["prune"](req, max_ctx=srv_ctx, extra_overhead=extra)
+                    continue
+                raise RuntimeError(f"tool backend HTTP 400: {err_txt[:160]}")
+            if resp.status_code != 200:
+                raise RuntimeError(f"tool backend HTTP {resp.status_code}")
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    yield b"data: [DONE]\n\n"
+                    return
+                try:
+                    ev = _loads_lenient(data)
+                    ev["id"] = chat_id
+                    ev["model"] = model
+                    yield ("data: " + json.dumps(ev) + "\n\n").encode("utf-8")
+                except Exception:  # noqa: BLE001
+                    continue
+        yield b"data: [DONE]\n\n"
+        return
 
 
 async def tools_council_complete(body: dict, streaming: bool, chat_id: str, model: str):
@@ -568,9 +640,12 @@ async def tools_council_complete(body: dict, streaming: bool, chat_id: str, mode
     # Full tool harnesses (e.g. Open WebUI) execute their own tools, so leg 2 can also
     # stream live tokens + a brief Thinking line instead of buffering 50s in silence.
     tools_list = body.get("tools") or []
-    is_harness = len(tools_list) >= 16 and callable(_TC["tool_backend"]) and callable(_TC["client"])
-    if not first_leg and not (streaming and _TC["enabled"] and is_harness
-                              and str(body.get("tool_choice") or "").strip().lower() != "none"):
+    can_stream_backend = callable(_TC["tool_backend"]) and callable(_TC["client"])
+    is_harness = len(tools_list) >= 16 and can_stream_backend
+    is_stream_followup = (not first_leg and streaming and _TC["enabled"] and can_stream_backend
+                          and bool(tools_list)
+                          and str(body.get("tool_choice") or "").strip().lower() != "none")
+    if not first_leg and not is_stream_followup:
         return await inner(body, streaming, chat_id, model)
     import asyncio
     import time as _time
@@ -608,30 +683,30 @@ async def tools_council_complete(body: dict, streaming: bool, chat_id: str, mode
     async def _gen():
         yield _chunk({"role": "assistant"})
         notes: list = []
-        if first_leg:
-            q: "asyncio.Queue" = asyncio.Queue()
-            task = asyncio.create_task(tools_council(
-                body.get("messages") or [], lambda t: q.put_nowait(t)))
-            while not (task.done() and q.empty()):
-                try:
-                    text = await asyncio.wait_for(q.get(), timeout=0.25)
-                except (asyncio.TimeoutError, TimeoutError):
-                    continue
-                if text:
-                    yield _chunk({"reasoning_content": text, "reasoning": text})
+        q: "asyncio.Queue" = asyncio.Queue()
+        task = asyncio.create_task(tools_council(
+            body.get("messages") or [], lambda t: q.put_nowait(t), followup=(not first_leg)))
+        while not (task.done() and q.empty()):
             try:
-                notes = task.result()
-            except Exception as e:  # noqa: BLE001
-                log.warning("tools-council stream failed: %s", e)
-                notes = []
-            if notes:
-                yield _chunk({"reasoning_content": "\n\nSynthesizing with the tool model...\n",
-                              "reasoning": "\n\nSynthesizing with the tool model...\n"})
-        else:
+                text = await asyncio.wait_for(q.get(), timeout=0.25)
+            except (asyncio.TimeoutError, TimeoutError):
+                continue
+            if text:
+                yield _chunk({"reasoning_content": text, "reasoning": text})
+        try:
+            notes = task.result()
+        except Exception as e:  # noqa: BLE001
+            log.warning("tools-council stream failed: %s", e)
+            notes = []
+        if notes:
+            _synth = ("\n\nSynthesizing with the tool model...\n" if first_leg
+                      else "\n\nContinuing synthesis with the tool model...\n")
+            yield _chunk({"reasoning_content": _synth, "reasoning": _synth})
+        elif not first_leg:
             yield _chunk({"reasoning_content": "Synthesizing answer from tool results...\n",
                           "reasoning": "Synthesizing answer from tool results...\n"})
         advised = _tc_advise(body, notes)
-        if is_harness:
+        if is_harness or is_stream_followup:
             try:
                 async for b in _tc_stream_backend(advised, chat_id, model):
                     yield b

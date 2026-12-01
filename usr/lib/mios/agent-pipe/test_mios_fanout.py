@@ -355,6 +355,113 @@ def t_tools_council_complete():
     check("tools-council: [dispatch] council_default=false -> stock path", r3 == "STOCK")
     f.configure_tools_council(enabled=True)
 
+def t_tools_council_followup_and_selfheal():
+    # Identity + desktop control hardening check
+    check("tools-council: _TC_SYSTEM rejects IBM/Apple and affirms GUI/Notepad tools",
+          "IBM" in f._TC_SYSTEM and "Notepad" in f._TC_SYSTEM and "open_app" in f._TC_SYSTEM)
+    check("tools-council: _TC_FOLLOWUP_SYSTEM rejects vendor claims",
+          "IBM" in f._TC_FOLLOWUP_SYSTEM and "MiOS" in f._TC_FOLLOWUP_SYSTEM)
+
+    # Distinct sub_lanes allow all 4 light+CPU mesh nodes in parallel
+    reg4 = {
+        "node:local-light": {"lane": "cpu", "sub_lane": "x570-light", "blade": "mios-1",
+                             "endpoint": "http://localhost:8500/v1", "model": "lfm2:700m"},
+        "node:local-cpu":   {"lane": "cpu", "sub_lane": "x570-cpu", "blade": "mios-1",
+                             "endpoint": "http://localhost:8510/v1", "model": "mios-agent-cpu"},
+        "node:b550-light":  {"lane": "cpu", "sub_lane": "b550-light", "blade": "mios-4ae60",
+                             "endpoint": "http://100.64.0.126:8500/v1", "model": "lfm2:700m"},
+        "node:b550-cpu":    {"lane": "cpu", "sub_lane": "b550-cpu", "blade": "mios-4ae60",
+                             "endpoint": "http://100.64.0.126:8510/v1", "model": "mios-agent-cpu"},
+        "node:local-heavy": {"lane": "gpu", "sub_lane": "x570-gpu", "blade": "mios-1",
+                             "endpoint": "http://localhost:8520/v1", "model": "mios-heavy"},
+    }
+    f.configure(agent_registry=reg4, council_max_default=6,
+                lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
+    sel4 = [n for n, _ in f._tools_council_members(set(reg4), {"http://localhost:8520"})]
+    check("tools-council: all 4 cross-Blade light+CPU nodes join when sub_lanes are distinct",
+          len(sel4) == 4 and "node:local-light" in sel4 and "node:b550-light" in sel4, str(sel4))
+
+    # Streaming leg 2+ (tool continuation) runs parallel council AND self-heals HTTP 400 overflow
+    from mios_pipe.routing import vision_context as vc
+    vc._BACKEND_CTX_CACHE.clear()
+    attempts = []
+
+    class _FakeResp:
+        def __init__(self, status_code, body_lines=None, err_text=""):
+            self.status_code = status_code
+            self._lines = body_lines or []
+            self._err = err_text
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def aread(self):
+            return self._err.encode("utf-8")
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class _FakeClient:
+        def stream(self, method, url, content=b"", headers=None):
+            payload = json.loads(content.decode("utf-8"))
+            attempts.append(payload)
+            if len(attempts) == 1:
+                return _FakeResp(
+                    400,
+                    err_text='{"error":{"message":"request (25892 tokens) exceeds the available context size (24576 tokens)"}}',
+                )
+            ev = {"choices": [{"index": 0, "delta": {"content": "Browser opened."}, "finish_reason": None}]}
+            return _FakeResp(200, body_lines=["data: " + json.dumps(ev), "data: [DONE]"])
+
+    async def stream_ok(name, cfg, body, headers, client, q, prefer_cpu=True):
+        q.put_nowait(("SF", name, f"ok from {name}"))
+        return name, f"ok from {name}"
+
+    async def _live4():
+        return set(reg4)
+
+    async def _client4():
+        return _FakeClient()
+
+    async def _tb():
+        return "http://backend.invalid/v1", "mios-heavy"
+
+    async def _inner_fail(*a, **k):
+        return "STOCK"
+
+    f.configure_tools_council(
+        enabled=True, live=_live4, stream=stream_ok, client=_client4,
+        tool_backend=_tb, inner=_inner_fail, loop=_inner_fail,
+        prune=vc._prune_request_to_context_budget, tool_ctx=lambda: 32768,
+        timeout_s=2.0, max_tokens=64,
+    )
+
+    async def _run_leg2():
+        body = {
+            "messages": [
+                {"role": "user", "content": "Launch a web browser"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "open_app", "arguments": '{"name":"browser"}'}}]},
+                {"role": "tool", "tool_call_id": "c1", "name": "open_app", "content": '{"ok": true, "app": "msedge"}'},
+            ],
+            "tools": [{"type": "function", "function": {"name": "open_app"}}],
+        }
+        resp = await f.tools_council_complete(body, True, "c_leg2", "MiOS AI")
+        chunks = []
+        async for b in resp.body_iterator:
+            chunks.append(b.decode("utf-8") if isinstance(b, bytes) else str(b))
+        return "".join(chunks)
+
+    sse_out = asyncio.run(_run_leg2())
+    check("tools-council leg 2+: streams parallel tool/synthesis review thinking",
+          "tool/synthesis review" in sse_out and "b550-light" in sse_out and "local-light" in sse_out,
+          sse_out[:300])
+    check("tools-council leg 2+: self-heals HTTP 400 n_ctx overflow and delivers final answer",
+          len(attempts) == 2 and "Browser opened." in sse_out
+          and vc._BACKEND_CTX_CACHE.get("http://backend.invalid/v1") == 24576,
+          f"attempts={len(attempts)} cache={vc._BACKEND_CTX_CACHE}")
+
+
 def main():
     t_eligible()
     t_council_fallback()
@@ -370,6 +477,7 @@ def main():
     t_tools_council_stream()
     t_tools_council_partial()
     t_tools_council_complete()
+    t_tools_council_followup_and_selfheal()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
