@@ -43,7 +43,7 @@ Session types (`[guacamole.sessions.*]`):
 | Session | Protocol | Target port (`port_key`) | Login |
 |---|---|---|---|
 | `mios` | VNC | `[ports].vnc`: wayvnc on the live MiOS (Hyprland) session (`[remote.vnc]`, `mios-vnc.service`; VeNCrypt TLS, PAM) | `[identity].username`, `MIOS_GUACAMOLE_VNC_PASSWORD` (that account's own password: wayvnc checks it through PAM) |
-| `gnome` | RDP | `[ports].rdp_gnome`: GNOME Remote Desktop's remote login (`[remote.gnome]`) | `MIOS_GUACAMOLE_RDP_USER` (else `[identity].username`), `MIOS_GUACAMOLE_RDP_PASSWORD` |
+| `gnome` | RDP | `[ports].rdp_gnome`: GNOME Remote Desktop's remote login (`[remote.gnome]`) | `[remote.gnome]`'s `MIOS_RDP_GNOME_USER`, `MIOS_RDP_GNOME_PASSWORD` (`transport_credentials = true`: the keys `[remote.transports.grd-remote-login].secrets` names): the handshake credentials `mios-rdp gnome` generates on each host (`credentials_scope = "host"`), so only this host's own `gnome@<host>` carries them; a peer's connection names `[identity].username` and asks for the password (`sudo mios-rdp gnome credentials` on that host shows it) |
 | `tmux-os` | SSH | `[ports].ssh`, running `[terminal.remote_login].session_command` (the MiOS Session Selector) | `[identity].username`, `MIOS_GUACAMOLE_SSH_KEY`, `MIOS_GUACAMOLE_SSH_PASSPHRASE` |
 | `windows` | RDP | `[ports].windows_rdp`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |
 | `windows-admin` | RDP | `[ports].windows_rdp`, domain `.` | `[identity].admin_username`, `MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD`; carries a warning, because Windows disconnects the console session |

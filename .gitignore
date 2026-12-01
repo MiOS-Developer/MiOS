@@ -855,6 +855,7 @@ usr/lib/udev/*
 usr/lib/udev/rules.d/*
 !/usr/lib/udev/rules.d/99-kvmfr.rules
 !/usr/lib/udev/rules.d/99-mios-*.rules
+!/usr/lib/udev/rules.d/62-mios-vgem-mutter.rules
 
 !/var/
 /var/*

@@ -3,7 +3,7 @@
 # /usr/share/containers/systemd/mios-guacamole.container
 
 [Unit]
-After=network-online.target mios-pgvector.service
+After=network-online.target mios-pgvector.service mios-rdp-gnome.service
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Apache Guacamole Web

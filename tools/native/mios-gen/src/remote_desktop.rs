@@ -983,6 +983,14 @@ pub fn run(
             );
             Ok(())
         }
+        "provisioners" => {
+            // One unit per line: what role-apply presets once on this host (a Blade, MiOS-DEV).
+            let host = HostFacts::probe(&sys, &proc_);
+            for unit in mios_service_core::remote_avail::provisioners(&data, &host)? {
+                println!("{unit}");
+            }
+            Ok(())
+        }
         "vnc-enabled" => {
             let v = Vnc::from_ssot(&data)?;
             eprintln!("[mios-vnc] {}", check_enabled(&v, root)?);

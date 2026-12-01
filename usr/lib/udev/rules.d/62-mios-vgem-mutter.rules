@@ -1,0 +1,9 @@
+# AI-hint: mutter never takes vgem (a WSL guest's only DRM device: virtual GEM, no display engine and no 3D) as a render device, so the headless GNOME shells of a remote login render surfaceless on llvmpipe there ([remote.gnome].wsl_session_env); a real GPU is untouched.
+# AI-related: usr/share/mios/mios.toml [remote.gnome], usr/libexec/mios/mios-rdp, usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf, usr/lib/systemd/system/mios-gdm-remote.service
+# /usr/lib/udev/rules.d/62-mios-vgem-mutter.rules
+# mutter --headless renders through GBM on the first DRM render node it can open; on vgem that
+# is a software path through a device that cannot scan out, and only for an account in the
+# render group (a GDM greeter has none). Tagged mutter-device-ignore, every headless shell takes
+# the same surfaceless EGL path instead. KERNELS matches the vgem parent on both the faux and
+# the older platform bus.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*|renderD[0-9]*", KERNELS=="vgem", TAG+="mutter-device-ignore"

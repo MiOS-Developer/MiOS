@@ -240,7 +240,7 @@ save()
 class FakeRoot:
     """A scratch SSOT root (the repo's vendor mios.toml + an optional host tier), fake sysfs/procfs and units."""
 
-    def __init__(self, host_toml='', units=(), wsl=False, kms=True, binaries=(), secrets=()):
+    def __init__(self, host_toml='', units=(), wsl=False, kms=True, binaries=(), secrets=(), provisioned=False):
         self.dir = Path(tempfile.mkdtemp(prefix='mios-rd-'))
         self.root = self.dir / 'root'
         (self.root / 'usr/share/mios').mkdir(parents=True)
@@ -270,6 +270,11 @@ class FakeRoot:
         (self.proc / 'version').write_text('Linux version 6.18.58.1-microsoft-standard-WSL2\n' if wsl else 'Linux version 6.18.0\n')
         (self.proc / 'net/route').write_text('Iface\tDestination\tGateway \tFlags\neth0\t00000000\t017019AC\t0003\n')
         self.env = dict(ENV, HOME=str(self.dir / 'home'))
+        if provisioned:
+            # GNOME Remote Desktop holds its sign-in: the record mios-rdp gnome writes, by the real writer.
+            r = subprocess.run([GEN, 'gnome-login', '--root', str(self.root), 'stamp', '--port', str(PORTS['rdp_gnome'])],
+                               capture_output=True, text=True, env=self.env, timeout=60)
+            assert r.returncode == 0, r.stderr
 
     def exe(self, rel, body='#!/bin/sh\nexit 0\n'):
         p = self.root / rel
@@ -313,7 +318,7 @@ class Transports(unittest.TestCase):
         return d, {s['type']: s for s in d['data']}
 
     def test_blade_defaults(self):
-        fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS)
+        fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS, provisioned=True)
         try:
             d, by = self.report(fr)
             self.assertEqual([s['type'] for s in d['data']], ['mios', 'gnome', 'tmux-os'])
@@ -331,7 +336,8 @@ class Transports(unittest.TestCase):
             fr.close()
 
     def test_wsl_guest_blocks_hyprland_and_serves_headless_gnome(self):
-        fr = FakeRoot(units=BLADE_UNITS, wsl=True, kms=False, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS)
+        fr = FakeRoot(units=BLADE_UNITS, wsl=True, kms=False, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS,
+                      provisioned=True)
         try:
             d, by = self.report(fr)
             self.assertEqual(d['host'], {'wsl': True, 'kms': False, 'render_node': True})
@@ -375,8 +381,50 @@ class Transports(unittest.TestCase):
         finally:
             fr.close()
 
-    def test_live_facts_name_a_stopped_desktop_and_a_silent_port(self):
+    def test_set_keys_without_the_provisioning_record_are_no_sign_in_yet(self):
+        # The keys are in secrets.env but GNOME Remote Desktop was never handed them: the row says so,
+        # naming the record and the unit that writes it, and comes back once the record exists.
         fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS)
+        try:
+            _, by = self.report(fr, '--session', 'gnome')
+            grd = by['gnome']['transports'][0]
+            self.assertFalse(grd['available'])
+            gnome = _REMOTE['gnome']
+            self.assertIn(f"{gnome['stamp_file']} is missing", grd['reason'])
+            self.assertIn(_TRANSPORTS['grd-remote-login']['provisioner'], grd['reason'])
+            self.assertIsNone(by['gnome']['default'])
+            r = subprocess.run([GEN, 'gnome-login', '--root', str(fr.root), 'stamp', '--port', str(PORTS['rdp_gnome'])],
+                               capture_output=True, text=True, env=fr.env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            _, by = self.report(fr, '--session', 'gnome')
+            self.assertEqual(by['gnome']['default'], 'grd-remote-login')
+            # Unset keys come first, and name who generates them.
+            (fr.root / 'etc/mios/secrets.env').write_text('')
+            _, by = self.report(fr, '--session', 'gnome')
+            self.assertIn('generates them', by['gnome']['transports'][0]['reason'])
+        finally:
+            fr.close()
+
+    def test_provisioners_are_the_session_types_this_host_can_run(self):
+        # role-apply presets these once: a Blade and MiOS-DEV run GNOME remote login's provisioner.
+        unit = _TRANSPORTS['grd-remote-login']['provisioner']
+        for wsl, kms in ((False, True), (True, False)):
+            fr = FakeRoot(units=BLADE_UNITS, wsl=wsl, kms=kms)
+            try:
+                r = fr.gen('provisioners')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split(), [unit])
+            finally:
+                fr.close()
+        fr = FakeRoot(host_toml='[remote.gnome]\nenabled = false\n')
+        try:
+            r = fr.gen('provisioners')
+            self.assertEqual((r.returncode, r.stdout.split()), (0, []))
+        finally:
+            fr.close()
+
+    def test_live_facts_name_a_stopped_desktop_and_a_silent_port(self):
+        fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS, provisioned=True)
         try:
             (fr.proc / 'net/tcp').write_text(listen_table(PORTS['rdp'], PORTS['ssh']))
             (fr.root / 'run/user' / str(tomllib.loads(SSOT.read_text())['remote']['vnc']['operator_uid'])).mkdir(parents=True)

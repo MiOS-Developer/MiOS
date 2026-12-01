@@ -1,12 +1,13 @@
-// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
-// AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
-// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, windows_gate_off, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
+// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, the provisioner's secret-free record that the server holds its sign-in, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
+// AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/gnome_login.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-rdp
+// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, windows_gate_off, Provisioned::new, read_stamp, provision_spec, provisioners, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
 // A WSL guest's KMS device (vkms, [wsl2.kernel]) is judged by crate::wsl_kms: probed on the guest, its missing step joins the MiOS session's reason.
 //! One answer to "can this host serve that session over that transport, and if not, why?".
 //!
 //! Facts come in two strengths. Durable facts hold until the host is reconfigured: the
 //! compositor the hardware allows, the unit and binary installed, the provider's switch,
-//! the secrets.env keys a server needs, the ports a WSL guest's Windows host forwards.
+//! the secrets.env keys a server needs, the provisioner's record that the server holds
+//! them, the ports a WSL guest's Windows host forwards.
 //! Live facts hold now: a socket listening on the port, the operator's Hyprland session.
 //! A peer that cannot be probed is judged on its assumed hardware alone ([`HostFacts::assumed`]).
 
@@ -364,6 +365,160 @@ impl Live {
     }
 }
 
+// ------------------------------------------------------------------ provisioning records
+
+/// The `object` of a provisioning record.
+pub const PROVISIONED_OBJECT: &str = "mios.remote_provisioned";
+
+/// The secret-free record a transport's provisioner writes once its server holds the sign-in
+/// ([remote.transports.<name>].stamp: the dotted SSOT path of the record's file). It names the
+/// port the server was set to and the secrets.env key NAMES it signs in with -- never a value,
+/// so it is world-readable and the session selector, running as the operator, can read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provisioned {
+    pub object: String,
+    pub transport: String,
+    pub port: u16,
+    /// The server holds the credentials named by `secret_keys`.
+    pub credentials: bool,
+    #[serde(default)]
+    pub secret_keys: Vec<String>,
+}
+
+impl Provisioned {
+    pub fn new(transport: &str, port: u16, secret_keys: &[String]) -> Self {
+        Self {
+            object: PROVISIONED_OBJECT.into(),
+            transport: transport.to_owned(),
+            port,
+            credentials: true,
+            secret_keys: secret_keys.to_vec(),
+        }
+    }
+}
+
+/// What a provisioning record's file says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stamp {
+    /// No record: the provisioner has not finished (or the server was never provisioned).
+    Absent,
+    /// Present but not readable here: nothing is claimed about it.
+    Unreadable,
+    /// Present but no provisioning record.
+    Invalid(String),
+    Record(Provisioned),
+}
+
+pub fn read_stamp(path: &Path) -> Stamp {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stamp::Absent,
+        Err(_) => Stamp::Unreadable,
+        Ok(text) => match serde_json::from_str::<Provisioned>(&text) {
+            Ok(p) if p.object == PROVISIONED_OBJECT => Stamp::Record(p),
+            Ok(p) => Stamp::Invalid(format!(
+                "its object is {:?}, not {PROVISIONED_OBJECT:?}",
+                p.object
+            )),
+            Err(e) => Stamp::Invalid(format!("not a provisioning record ({e})")),
+        },
+    }
+}
+
+/// [remote.transports.<name>].stamp resolved: the record's absolute path, or None when the
+/// transport declares no record.
+fn stamp_of(data: &Value, t: &Value, ctx: &str) -> Result<Option<String>, String> {
+    match opt_s(t, "stamp", ctx)?.as_str() {
+        "" => Ok(None),
+        path => at(data, path)
+            .and_then(Value::as_str)
+            .filter(|f| f.starts_with('/') && !f.contains(".."))
+            .map(|f| Some(f.to_owned()))
+            .ok_or_else(|| {
+                format!("[{ctx}].stamp names {path}, which holds no absolute file path")
+            }),
+    }
+}
+
+/// What a provisioner needs to write a transport's record: (transport name, record path,
+/// secrets.env key names), for the one transport `provider` ([remote.transports.*].provided_by)
+/// provides with a record.
+pub fn provision_spec(
+    data: &Value,
+    provider: &str,
+) -> Result<(String, String, Vec<String>), String> {
+    let table = at(data, "remote.transports")
+        .and_then(Value::as_table)
+        .ok_or("[remote.transports] missing")?;
+    let mut found = Vec::new();
+    for (name, t) in table {
+        if t.get("provided_by").and_then(Value::as_str) != Some(provider) {
+            continue;
+        }
+        let ctx = format!("remote.transports.{name}");
+        if let Some(stamp) = stamp_of(data, t, &ctx)? {
+            let mut keys = Vec::new();
+            for path in opt_strs(t, "secrets", &ctx)? {
+                if let Some(k) = at(data, &path)
+                    .and_then(Value::as_str)
+                    .filter(|k| !k.is_empty())
+                {
+                    keys.push(k.to_owned());
+                }
+            }
+            found.push((name.clone(), stamp, keys));
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(format!(
+            "no [remote.transports.*] provided by [{provider}] declares a stamp"
+        )),
+        _ => Err(format!(
+            "more than one [remote.transports.*] provided by [{provider}] declares a stamp"
+        )),
+    }
+}
+
+/// The provisioner units ([remote.transports.*].provisioner) of the session types this host can
+/// run (no compositor blocker) whose provider switch is on, each once, in [remote.sessions]
+/// order: what role-apply makes sure is enabled on a Blade and on MiOS-DEV.
+pub fn provisioners(data: &Value, host: &HostFacts) -> Result<Vec<String>, String> {
+    let sessions = at(data, "remote.sessions").ok_or("[remote.sessions] missing")?;
+    let mut out: Vec<String> = Vec::new();
+    for name in strs(sessions, "order", "remote.sessions")? {
+        let ctx = format!("remote.sessions.{name}");
+        let t = sessions
+            .get(name.as_str())
+            .ok_or_else(|| format!("[{ctx}] missing (named in order)"))?;
+        if compositor_blocker(&s(t, "compositor", &ctx)?, host).is_some() {
+            continue;
+        }
+        for tn in strs(t, "transports", &ctx)? {
+            let tctx = format!("remote.transports.{tn}");
+            let spec = at(data, &tctx).ok_or_else(|| format!("[{tctx}] missing"))?;
+            let unit = opt_s(spec, "provisioner", &tctx)?;
+            if unit.is_empty() || out.contains(&unit) {
+                continue;
+            }
+            if !plain_name(&unit) || !unit.ends_with(".service") {
+                return Err(format!(
+                    "[{tctx}].provisioner must be a plain .service unit name"
+                ));
+            }
+            let provider = opt_s(spec, "provided_by", &tctx)?;
+            let off = !provider.is_empty()
+                && at(data, &provider)
+                    .and_then(|p| p.get("enabled"))
+                    .and_then(Value::as_bool)
+                    == Some(false);
+            if !off {
+                out.push(unit);
+            }
+        }
+    }
+    Ok(out)
+}
+
 // ------------------------------------------------------------------ the report
 
 /// One server transport, resolved for one host.
@@ -562,6 +717,13 @@ fn transport(
             })?;
         secret_keys.push(key.to_owned());
     }
+    // The provisioner (a system unit) generates the sign-in when it is unset and writes the
+    // record once the server holds it; both are named in the reasons.
+    let stamp = stamp_of(data, t, &ctx)?;
+    let provisioner = opt_s(t, "provisioner", &ctx)?;
+    if !provisioner.is_empty() && !plain_name(&provisioner) {
+        return Err(format!("[{ctx}].provisioner must be a plain unit name"));
+    }
     let live_session = t
         .get("live_session")
         .map(|v| {
@@ -634,9 +796,48 @@ fn transport(
                     .map(String::as_str)
                     .collect();
                 why(&mut reason, !unset.is_empty(), || {
+                    let by = if provisioner.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (system unit {provisioner} generates them at its next start)")
+                    };
                     format!(
-                        "{} not set in {file}: the server signs nobody in without it",
+                        "{} not set in {file}: the server signs nobody in without it{by}",
                         unset.join(", ")
+                    )
+                });
+            }
+        }
+    }
+    // The server holds its sign-in only once the provisioner says so; a peer is not looked at.
+    if let (Some(root), Some(path)) = (root, stamp.as_deref()) {
+        let who = if provisioner.is_empty() {
+            "its provisioner".to_owned()
+        } else {
+            format!("system unit {provisioner}")
+        };
+        match read_stamp(&root.join(path.trim_start_matches('/'))) {
+            Stamp::Absent => why(&mut reason, true, || {
+                format!(
+                    "{scope} unit {unit} holds no sign-in yet: {path} is missing \
+                     ({who} writes it once the server holds its credentials)"
+                )
+            }),
+            Stamp::Unreadable => {}
+            Stamp::Invalid(e) => why(&mut reason, true, || {
+                format!("{path} cannot tell whether {unit} holds its sign-in: {e}")
+            }),
+            Stamp::Record(p) => {
+                why(&mut reason, !p.credentials, || {
+                    format!(
+                        "{path} records that {unit} holds no credentials: {who} has not finished"
+                    )
+                });
+                why(&mut reason, p.port != port, || {
+                    format!(
+                        "{unit} was provisioned for port {}, but this host serves it on \
+                         [ports].{port_key} ({port}): {who} re-provisions it at its next start",
+                        p.port
                     )
                 });
             }
@@ -685,7 +886,8 @@ fn transport(
             let mut text = format!(
                 "nothing listens on [ports].{port_key} ({port}) here: {scope} unit {unit} is not serving"
             );
-            if !secret_keys.is_empty() && live.secrets == Secrets::Unknown {
+            // With a record declared, its presence already said the sign-in is set.
+            if !secret_keys.is_empty() && live.secrets == Secrets::Unknown && stamp.is_none() {
                 text.push_str(&format!(
                     " (it serves once {} are set in secrets.env)",
                     secret_keys.join(" and ")
@@ -1237,6 +1439,199 @@ launch_help = "Pair {host}:{port} in Moonlight"
         // Unknown (not readable here): nothing is claimed about the keys.
         let rep = report(&d, Some(r.path()), &BLADE, &Live::default(), None).unwrap();
         assert!(by(&rep, "gnome", "grd-remote-login").available);
+    }
+
+    /// The fixture's GNOME remote login with its provisioner and record declared, as shipped.
+    fn provisioned_data() -> Value {
+        let mut d = data();
+        d["remote"]["gnome"]
+            .as_table_mut()
+            .unwrap()
+            .insert("stamp_file".into(), "/var/lib/mios/rdp-gnome.json".into());
+        let grd = d["remote"]["transports"]["grd-remote-login"]
+            .as_table_mut()
+            .unwrap();
+        grd.insert("stamp".into(), "remote.gnome.stamp_file".into());
+        grd.insert("provisioner".into(), "mios-rdp-gnome.service".into());
+        d
+    }
+
+    #[cfg(unix)]
+    fn write_secrets(r: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let f = r.join("etc/mios/secrets.env");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, body).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn write_stamp(r: &Path, body: &str) {
+        let f = r.join("var/lib/mios/rdp-gnome.json");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, body).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_gnome_row_needs_the_sign_in_set_and_recorded_and_names_the_missing_piece() {
+        let d = provisioned_data();
+        let r = root(&ALL_UNITS, &[]);
+        let grd = |live: &Live| {
+            let rep = report(&d, Some(r.path()), &BLADE, live, Some("gnome")).unwrap();
+            by(&rep, "gnome", "grd-remote-login").clone()
+        };
+        // Nothing provisioned: the unset keys come first, with who generates them.
+        assert_eq!(
+            grd(&Live::durable(&d, r.path())).reason.as_deref(),
+            Some(
+                "MIOS_RDP_GNOME_USER, MIOS_RDP_GNOME_PASSWORD not set in /etc/mios/secrets.env: the server \
+                 signs nobody in without it (system unit mios-rdp-gnome.service generates them at its next start)"
+            )
+        );
+        // The keys are set but GNOME Remote Desktop was never handed them: the record is missing.
+        write_secrets(
+            r.path(),
+            "MIOS_RDP_GNOME_USER=fake-user\nMIOS_RDP_GNOME_PASSWORD=fake-pass\n",
+        );
+        assert_eq!(
+            grd(&Live::durable(&d, r.path())).reason.as_deref(),
+            Some(
+                "system unit gnome-remote-desktop.service holds no sign-in yet: /var/lib/mios/rdp-gnome.json \
+                 is missing (system unit mios-rdp-gnome.service writes it once the server holds its credentials)"
+            )
+        );
+        // The record the provisioner writes makes the durable row available.
+        let keys = [
+            "MIOS_RDP_GNOME_USER".to_string(),
+            "MIOS_RDP_GNOME_PASSWORD".to_string(),
+        ];
+        let rec = Provisioned::new("grd-remote-login", 8340, &keys);
+        write_stamp(r.path(), &serde_json::to_string(&rec).unwrap());
+        assert!(grd(&Live::durable(&d, r.path())).available);
+        // A record for another port names both ports.
+        write_stamp(
+            r.path(),
+            &serde_json::to_string(&Provisioned::new("grd-remote-login", 8300, &keys)).unwrap(),
+        );
+        assert_eq!(
+            grd(&Live::durable(&d, r.path())).reason.as_deref(),
+            Some(
+                "gnome-remote-desktop.service was provisioned for port 8300, but this host serves it on \
+                 [ports].rdp_gnome (8340): system unit mios-rdp-gnome.service re-provisions it at its next start"
+            )
+        );
+        write_stamp(r.path(), "not json");
+        assert!(grd(&Live::durable(&d, r.path()))
+            .reason
+            .unwrap()
+            .starts_with("/var/lib/mios/rdp-gnome.json cannot tell whether gnome-remote-desktop.service holds its sign-in"));
+        let mut unset = rec.clone();
+        unset.credentials = false;
+        write_stamp(r.path(), &serde_json::to_string(&unset).unwrap());
+        assert!(grd(&Live::durable(&d, r.path()))
+            .reason
+            .unwrap()
+            .contains("records that gnome-remote-desktop.service holds no credentials"));
+
+        // The selector runs as the operator: secrets.env is root's, the record is world-readable.
+        write_stamp(r.path(), &serde_json::to_string(&rec).unwrap());
+        let proc_ = r.path().join("proc");
+        fs::create_dir_all(proc_.join("net")).unwrap();
+        let tcp = |ports: &[u16]| {
+            let mut t = String::from("  sl  local_address rem_address   st\n");
+            for (i, p) in ports.iter().enumerate() {
+                t.push_str(&format!("   {i}: 00000000:{p:04X} 00000000:0000 0A\n"));
+            }
+            fs::write(proc_.join("net/tcp"), t).unwrap();
+        };
+        tcp(&[8100]);
+        let mut live = Live::probe(&d, r.path(), &proc_);
+        live.secrets = Secrets::Unknown;
+        // Recorded but silent: the reason is the port alone, never a hint to set the keys.
+        assert_eq!(
+            grd(&live).reason.as_deref(),
+            Some("nothing listens on [ports].rdp_gnome (8340) here: system unit gnome-remote-desktop.service is not serving")
+        );
+        tcp(&[8100, 8340]);
+        let mut live = Live::probe(&d, r.path(), &proc_);
+        live.secrets = Secrets::Unknown;
+        assert!(grd(&live).available, "{:?}", grd(&live).reason);
+        // Listening without the record is still no sign-in: the record decides, not the socket.
+        fs::remove_file(r.path().join("var/lib/mios/rdp-gnome.json")).unwrap();
+        assert!(grd(&live).reason.unwrap().contains("holds no sign-in yet"));
+        // A peer is never looked at: its record is not claimed either way.
+        let rep = report(&d, None, &BLADE, &Live::default(), Some("gnome")).unwrap();
+        assert!(by(&rep, "gnome", "grd-remote-login").available);
+    }
+
+    #[test]
+    fn a_blade_and_mios_dev_run_the_gnome_provisioner_a_host_without_drm_does_not() {
+        let d = provisioned_data();
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        assert_eq!(
+            provisioners(&d, &BLADE).unwrap(),
+            ["mios-rdp-gnome.service"]
+        );
+        assert_eq!(provisioners(&d, &wsl).unwrap(), ["mios-rdp-gnome.service"]);
+        // No render node and no KMS: mutter cannot run, so GNOME remote login is not provisioned.
+        assert!(provisioners(&d, &HostFacts::default()).unwrap().is_empty());
+        // The provider's switch off: nothing to provision either.
+        let mut off = d.clone();
+        off["remote"]["gnome"]["enabled"] = Value::Boolean(false);
+        assert!(provisioners(&off, &BLADE).unwrap().is_empty());
+        // A transport without a provisioner contributes nothing; a bad unit name is refused.
+        assert!(provisioners(&data(), &BLADE).unwrap().is_empty());
+        let mut bad = d.clone();
+        bad["remote"]["transports"]["grd-remote-login"]["provisioner"] =
+            Value::String("x.socket".into());
+        assert!(provisioners(&bad, &BLADE).unwrap_err().contains(".service"));
+    }
+
+    #[test]
+    fn provisioning_records_round_trip_and_name_their_transport() {
+        let d = provisioned_data();
+        let (name, path, keys) = provision_spec(&d, "remote.gnome").unwrap();
+        assert_eq!(
+            (name.as_str(), path.as_str(), keys.as_slice()),
+            (
+                "grd-remote-login",
+                "/var/lib/mios/rdp-gnome.json",
+                &[
+                    "MIOS_RDP_GNOME_USER".to_string(),
+                    "MIOS_RDP_GNOME_PASSWORD".to_string()
+                ][..]
+            )
+        );
+        assert!(provision_spec(&d, "remote.rdp")
+            .unwrap_err()
+            .contains("declares a stamp"));
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("rec.json");
+        assert_eq!(read_stamp(&f), Stamp::Absent);
+        let rec = Provisioned::new(&name, 8340, &keys);
+        fs::write(&f, serde_json::to_string(&rec).unwrap()).unwrap();
+        assert_eq!(read_stamp(&f), Stamp::Record(rec.clone()));
+        let text = fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("fake-pass") && text.contains("MIOS_RDP_GNOME_PASSWORD"));
+        fs::write(
+            &f,
+            r#"{"object":"other","transport":"x","port":1,"credentials":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(read_stamp(&f), Stamp::Invalid(e) if e.contains("other")));
+        // A stamp path that is no absolute file path, or a provisioner that is no unit name, is refused.
+        let mut bad = provisioned_data();
+        bad["remote"]["gnome"]["stamp_file"] = Value::String("relative.json".into());
+        assert!(report(&bad, None, &BLADE, &Live::default(), None)
+            .unwrap_err()
+            .contains("holds no absolute file path"));
+        let mut bad = provisioned_data();
+        bad["remote"]["transports"]["grd-remote-login"]["provisioner"] =
+            Value::String("a b".into());
+        assert!(report(&bad, None, &BLADE, &Live::default(), None)
+            .unwrap_err()
+            .contains("plain unit name"));
     }
 
     #[test]

@@ -1,14 +1,16 @@
-# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.
+# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset (never printed; `mios-rdp gnome credentials` shows them), hands them, the host TLS cert and [ports].rdp_gnome to the system daemon, records the secret-free provisioning stamp, then starts it with the remote-login-only GDM (mios-gdm-remote.service). Runs on bare metal, VMs and a WSL guest (MiOS-DEV); never in an OCI container.
 [Unit]
 Description=MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM)
 Documentation=file:///usr/libexec/mios/mios-rdp
 After=network-online.target
 After=dbus.service
 After=mios-rdp-firewall.service
+After=gdm.service
 Wants=network-online.target
 ConditionPathExists=/usr/libexec/gnome-remote-desktop-daemon
 ConditionPathExists=/usr/bin/grdctl
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 
 [Service]
 Type=oneshot
