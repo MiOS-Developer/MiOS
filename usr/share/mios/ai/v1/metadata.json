@@ -4,7 +4,7 @@
   "total_metadata_entries": 3681,
   "total_hints": 3674,
   "total_functions_indexed": 2732,
-  "total_related_links": 7790,
+  "total_related_links": 7783,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -21,7 +21,7 @@
     },
     {
       "path": ".agents/rules/AGENTS.md",
-      "hint": "Antigravity CLI (AGY) project rules for MiOS development pipelines, CI/CD cycles, and artifacting.",
+      "hint": "Workspace project rules for MiOS development pipelines, CI/CD cycles, and artifacting.",
       "related": [
         "/usr/share/mios/ai/system.md",
         "/etc/mios/ai/system-prompt.md",
@@ -82,7 +82,7 @@
     },
     {
       "path": ".devcontainer/cloud-shell/bootstrap.sh",
-      "hint": "The one MiOS cloud-environment script: runs the devcontainer ([image].ref plus wiring) under podman or docker for Claude Code cloud, Codex cloud and Cloud Shell, creates a GCE VM that boots the image, preflights disk, pulls and applies the [deployment.cloud] overlay.",
+      "hint": "The one MiOS cloud-environment script: runs the devcontainer ([image].ref plus wiring) under podman or docker for cloud container sessions and Cloud Shell, creates a GCE VM that boots the image, preflights disk, pulls and applies the [deployment.cloud] overlay.",
       "related": [
         ".devcontainer/Containerfile",
         ".devcontainer/devcontainer.json",
@@ -116,7 +116,7 @@
     },
     {
       "path": ".devcontainer/cloud-shell/claude-code-cloud.sh",
-      "hint": "Claude Code cloud environment Setup script for MiOS: provisions the host (dev-loop plugin, agy), then bootstrap.sh claude-code pulls the MiOS image in the background and installs mios-dev; always exits 0.",
+      "hint": "Cloud environment setup script for MiOS: provisions the host (dev-loop plugin), then bootstrap.sh pulls the MiOS image in the background and installs mios-dev; always exits 0.",
       "related": [
         ".devcontainer/cloud-shell/bootstrap.sh",
         ".devcontainer/Containerfile",
@@ -133,7 +133,7 @@
     },
     {
       "path": ".devcontainer/cloud-shell/codex-cloud.sh",
-      "hint": "Codex Cloud entry point for MiOS: finds or clones the MiOS checkout and runs bootstrap.sh codex (install, start, check), which runs the MiOS image as the devcontainer with an unprivileged mios-dev wrapper. Fails closed.",
+      "hint": "Cloud container entry point for MiOS: finds or clones the MiOS checkout and runs bootstrap.sh (install, start, check), which runs the MiOS image as the devcontainer with an unprivileged mios-dev wrapper. Fails closed.",
       "related": [
         ".devcontainer/cloud-shell/bootstrap.sh",
         "README.md",
@@ -291,7 +291,7 @@
     },
     {
       "path": ".devloop/handoff/antigravity-2026-10-03.md",
-      "hint": "Work brief for the local Antigravity agent: five MiOS tasks that collide with no running cloud lane, branch-per-task, verified and merged to main by the cloud session.",
+      "hint": "Work brief for the local worker agent: five MiOS tasks that collide with no running cloud lane, branch-per-task, verified and merged to main by the cloud session.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -556,7 +556,7 @@
     },
     {
       "path": ".github/ai-instructions.md",
-      "hint": "Entry point for GitHub Copilot and AI agents working in the MiOS repo. Frames what MiOS is (an immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), points at the canonical agent contract, and lists the build/lint/manifest quick-action commands. The repo root IS the deployed system root.",
+      "hint": "Entry point for repository AI agents working in the MiOS repo. Frames what MiOS is (an immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), points at the canonical agent contract, and lists the build/lint/manifest quick-action commands. The repo root IS the deployed system root.",
       "related": [
         "usr/share/mios/ai/system.md",
         "usr/share/mios/ai/INDEX.md",
@@ -728,17 +728,14 @@
     },
     {
       "path": "AGENTS.md",
-      "hint": "The primary entry point and source of truth for all AI agents in mios-bootstrap \u2014 the interactive installer + user-editable layer of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the user-facing installer surface that drives the build pipeline into a deployed image.",
+      "hint": "The primary entry point and source of truth for all AI agents in mios.git \u2014 the system FHS overlay and OCI/bootc image source of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the system FHS substrate.",
       "related": [
-        "/etc/mios/profile.toml",
-        "/usr/share/mios/profile.toml",
         "/usr/share/mios/ai/system.md",
         "/etc/mios/ai/system-prompt.md",
         "/usr/share/mios/ai/",
         "/usr/share/mios/mios.toml",
-        "/usr/share/mios/llamacpp/llama-swap.yaml",
+        "/usr/share/mios/llamacpp/mios-llm-light.yaml",
         "/etc/mios/install.env",
-        "mios-bootstrap",
         "mios-dev",
         "mios-pipeline",
         "mios-pull",
@@ -787,15 +784,14 @@
     },
     {
       "path": "CLAUDE.md",
-      "hint": "Claude Code entry point for mios.git \u2014 the MiOS SYSTEM repo (the OCI/bootc image source), where the repo root IS the deployed system root. Use this to navigate the build pipeline (Containerfile -> automation/NN-*.sh), the mios.toml SSOT, the six architectural laws, the local AI plane, and the `just` build surface. Defers to AGENTS.md / /usr/share/mios/ai/system.md for runtime agent identity.",
+      "hint": "Thin redirector entry stub for mios.git \u2014 the MiOS system FHS overlay and OCI/bootc image source, where the repo root IS the deployed system root. Defers all agent identity and system rules to AGENTS.md -> /usr/share/mios/ai/system.md.",
       "related": [
+        "AGENTS.md",
+        "/usr/share/mios/ai/system.md",
+        "/etc/mios/ai/system-prompt.md",
+        "~/.config/mios/system-prompt.md",
         "usr/share/mios/mios.toml",
-        "usr/share/mios/ai/system.md",
         "usr/share/mios/ai/INDEX.md",
-        "automation/lib/packages.sh",
-        "automation/99-postcheck.sh",
-        "usr/lib/bootc/kargs.d/",
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
         "MIOS_AI_ENDPOINT"
       ],
       "functions": [],
@@ -850,7 +846,7 @@
     },
     {
       "path": "GEMINI.md",
-      "hint": "Per-tool entry stub for the Gemini CLI on mios.git (the system FHS overlay + OCI/bootc image source of MiOS). Defers all agent identity to the canonical agent prompt (AGENTS.md -> /usr/share/mios/ai/system.md) and records only the Gemini-CLI delta: layered prompt loading order and the binding to the single OpenAI-compatible AI endpoint (MIOS_AI_ENDPOINT) per Architectural Law 5. The endpoint fronts the local mios-llm-light inference lane, the agent-pipe/MiOS-Hermes orchestration, and PostgreSQL+pgvector memory.",
+      "hint": "Thin redirector entry stub for mios.git \u2014 the system FHS overlay and OCI/bootc image source of MiOS. Defers all agent identity and system rules to AGENTS.md -> /usr/share/mios/ai/system.md and binds every agent to MIOS_AI_ENDPOINT per Architectural Law 5.",
       "related": [
         "AGENTS.md",
         "/usr/share/mios/ai/system.md",
@@ -977,7 +973,7 @@
     },
     {
       "path": "SKILLS/context/.agents/rules/AGENTS.md",
-      "hint": "Antigravity CLI (AGY) project rules for MiOS development pipelines, CI/CD cycles, and artifacting.",
+      "hint": "Workspace project rules for MiOS development pipelines, CI/CD cycles, and artifacting.",
       "related": [
         "/usr/share/mios/ai/system.md",
         "/etc/mios/ai/system-prompt.md",
@@ -993,17 +989,14 @@
     },
     {
       "path": "SKILLS/context/AGENTS.md",
-      "hint": "The primary entry point and source of truth for all AI agents in mios-bootstrap \u2014 the interactive installer + user-editable layer of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the user-facing installer surface that drives the build pipeline into a deployed image.",
+      "hint": "The primary entry point and source of truth for all AI agents in mios.git \u2014 the system FHS overlay and OCI/bootc image source of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the system FHS substrate.",
       "related": [
-        "/etc/mios/profile.toml",
-        "/usr/share/mios/profile.toml",
         "/usr/share/mios/ai/system.md",
         "/etc/mios/ai/system-prompt.md",
         "/usr/share/mios/ai/",
         "/usr/share/mios/mios.toml",
-        "/usr/share/mios/llamacpp/llama-swap.yaml",
+        "/usr/share/mios/llamacpp/mios-llm-light.yaml",
         "/etc/mios/install.env",
-        "mios-bootstrap",
         "mios-dev",
         "mios-pipeline",
         "mios-pull",
@@ -2139,7 +2132,7 @@
     },
     {
       "path": "automation/cicd/05-run-agy-pipeline-agent.sh",
-      "hint": "Automated Antigravity CLI (AGY) agent runner for MiOS CI/CD pipeline cycles and artifact generation.",
+      "hint": "Automated pipeline agent runner for MiOS CI/CD pipeline cycles and artifact generation.",
       "related": [
         "automation/cicd/",
         ".agents/subagents.json",
@@ -2857,7 +2850,7 @@
     },
     {
       "path": "commands/antigravity/agents.toml",
-      "hint": "Agents slash command definition for Antigravity CLI (AGY) session inspection and switching.",
+      "hint": "Agents slash command definition for agent session inspection and switching.",
       "related": [
         "commands/",
         ".agents/skills/agents/SKILL.md",
@@ -2870,7 +2863,7 @@
     },
     {
       "path": "commands/antigravity/dev-loop.toml",
-      "hint": "Dev-loop slash command definition for Antigravity CLI (AGY) multi-harness dispatch.",
+      "hint": "Dev-loop slash command definition for multi-harness agent dispatch.",
       "related": [
         "commands/",
         ".agents/workflows/dev-loop.md",
@@ -2883,7 +2876,7 @@
     },
     {
       "path": "commands/antigravity/pipeline.toml",
-      "hint": "Pipeline slash command definition for Antigravity CLI (AGY) automated CI/CD runs.",
+      "hint": "Pipeline slash command definition for automated CI/CD runs.",
       "related": [
         "commands/",
         ".agents/skills/pipeline/SKILL.md",
@@ -2896,7 +2889,7 @@
     },
     {
       "path": "commands/gemini/dev-loop.toml",
-      "hint": "Dev-loop command definition for Gemini CLI multi-harness dispatch.",
+      "hint": "Dev-loop command definition for multi-harness CLI dispatch.",
       "related": [
         "commands/",
         "usr/share/mios/mios.toml"
@@ -3103,7 +3096,7 @@
     },
     {
       "path": "docs/design/doc-git-root-unification.md",
-      "hint": "Git = $ROOT: one overlay mechanism, one installer. title: \"Git = $ROOT \u2014 Unify CI/CD bake \u2261 bare-metal/dev deploy + fold the installers\" status: planned owner: claude-lane created: 2026-07-25 ---",
+      "hint": "Git = $ROOT: one overlay mechanism, one installer. title: \"Git = $ROOT \u2014 Unify CI/CD bake \u2261 bare-metal/dev deploy + fold the installers\" status: planned created: 2026-07-25 ---",
       "related": [
         "usr/share/mios/mios.toml",
         "docs/adr/",
@@ -3481,7 +3474,7 @@
     },
     {
       "path": "docs/research/UPSTREAM_AUDIT_MULTI_HARNESS_CONCURRENCY.md",
-      "hint": "Upstream Research & Audit: Claude Code CLI + Antigravity Multi-Harness Autonomous Engineering Loop",
+      "hint": "Upstream Research & Audit: Multi-Harness Autonomous Engineering Loop",
       "related": [
         "/workspaces/MiOS/.devloop/tasks.jsonl",
         "/home/mios-dev/.dev-loop/skills/dev-loop/SKILL.md",
@@ -3551,7 +3544,7 @@
     },
     {
       "path": "docs/research/spike-core-image-profile-cloud.md",
-      "hint": "Research spike deciding what the MiOS core image profile contains, measuring its size budget against a Claude Code cloud VM's container store, and recording the pipeline, preflight and gate work that ships it.",
+      "hint": "Research spike deciding what the MiOS core image profile contains, measuring its size budget against a cloud VM's container store, and recording the pipeline, preflight and gate work that ships it.",
       "related": [
         "usr/share/mios/mios.toml ([profiles.core] [image].core_ref [deployment.cloud].core_min_free_gb)",
         "Containerfile",
@@ -7441,7 +7434,7 @@
     },
     {
       "path": "tests/test-agy-agent-pipeline.py",
-      "hint": "Unit tests for MiOS Antigravity CLI (AGY) agent, subagents, workflows, and CI/CD artifacting integration.",
+      "hint": "Unit tests for MiOS workspace agent, subagents, workflows, and CI/CD artifacting integration.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch04-the-agentic-ai-stack.md",
@@ -29115,7 +29108,7 @@
     },
     {
       "path": "usr/libexec/mios/install-ai-clis.sh",
-      "hint": "Install MiOS-default AI assistant CLIs (Claude Code + Gemini CLI) as",
+      "hint": "Install MiOS-default AI assistant CLIs from [agent_cli] SSOT as",
       "related": [
         "/usr/libexec/mios/install-ai-clis.sh",
         "/etc/mios/mios.toml",
@@ -32443,7 +32436,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-remote",
-      "hint": "Executes the Claude Code CLI with remote-control mode enabled to allow mobile-to-host session syncing via official Anthropic OAuth polling, providing a persistent mobile-driven development loop for MiOS.",
+      "hint": "Executes the local agent CLI with remote-control mode enabled to allow mobile-to-host session syncing, providing a persistent mobile-driven development loop for MiOS.",
       "related": [
         "mios-ttyd-bash"
       ],
@@ -35221,7 +35214,7 @@
     },
     {
       "path": "usr/libexec/mios/ux/editor_config_gen.py",
-      "hint": "VS Code, Cursor, and Continue IDE configuration generator routing completions to local MiOS brain.",
+      "hint": "Editor and IDE AI configuration generator routing completions to the local MiOS brain.",
       "related": [
         "tests/test-ux.py",
         "usr/share/mios/mios.toml"
@@ -42183,7 +42176,7 @@
     },
     {
       "path": "usr/share/mios/agents/orchestrator-brief.md",
-      "hint": "MiOS architectural documentation: MiOS Frontier \u2014 Orchestrator Doctrine (Claude Sonnet 5, main panel).",
+      "hint": "MiOS architectural documentation: MiOS Orchestrator Doctrine (Main Orchestrator, main panel).",
       "related": [
         "mios-agents",
         "mios-a2o",
@@ -46057,7 +46050,7 @@
     },
     {
       "path": "usr/share/mios/windows/mios-claude-mcp-setup.ps1",
-      "hint": "Configures Claude Desktop and Claude Code to connect to the MiOS MCP server by dynamically resolving WSL distro names and ports to enable remo...",
+      "hint": "Configures desktop and CLI MCP clients to connect to the MiOS MCP server by dynamically resolving WSL distro names and ports to enable remote control and dispatch.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/windows.md",
