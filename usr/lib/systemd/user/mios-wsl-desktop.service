@@ -13,6 +13,7 @@ Type=simple
 ExecCondition=/usr/bin/mios-gen wsl-kernel ready
 ExecStart=/usr/bin/mios-gen hyprland-session
 Environment=LIBSEAT_BACKEND=noop
+Environment=MIOS_HEADLESS_REMOTE_SESSION=1
 UnsetEnvironment=WAYLAND_DISPLAY DISPLAY
 Restart=on-failure
 RestartSec=10
