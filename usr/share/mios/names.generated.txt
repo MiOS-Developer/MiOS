@@ -3639,6 +3639,7 @@ remote.vnc.allow_hosting_gateway  MIOS_REMOTE_VNC_ALLOW_HOSTING_GATEWAY
 remote.sessions.enabled  MIOS_REMOTE_SESSIONS_ENABLED
 remote.sessions.title  MIOS_REMOTE_SESSIONS_TITLE
 remote.sessions.order  MIOS_REMOTE_SESSIONS_ORDER
+remote.sessions.web_apps  MIOS_REMOTE_SESSIONS_WEB_APPS
 remote.sessions.mios.label  MIOS_REMOTE_SESSIONS_MIOS_LABEL
 remote.sessions.mios.desktop_names  MIOS_REMOTE_SESSIONS_MIOS_DESKTOP_NAMES
 remote.sessions.mios.session_files  MIOS_REMOTE_SESSIONS_MIOS_SESSION_FILES
@@ -3693,6 +3694,11 @@ remote.transports.ttyd.unit  MIOS_REMOTE_TRANSPORTS_TTYD_UNIT
 remote.transports.ttyd.scope  MIOS_REMOTE_TRANSPORTS_TTYD_SCOPE
 remote.transports.ttyd.provided_by  MIOS_REMOTE_TRANSPORTS_TTYD_PROVIDED_BY
 remote.transports.ttyd.binaries  MIOS_REMOTE_TRANSPORTS_TTYD_BINARIES
+remote.transports.code-server.protocol  MIOS_REMOTE_TRANSPORTS_CODE_SERVER_PROTOCOL
+remote.transports.code-server.port  MIOS_REMOTE_TRANSPORTS_CODE_SERVER_PORT
+remote.transports.code-server.unit  MIOS_REMOTE_TRANSPORTS_CODE_SERVER_UNIT
+remote.transports.code-server.scope  MIOS_REMOTE_TRANSPORTS_CODE_SERVER_SCOPE
+remote.transports.code-server.provided_by  MIOS_REMOTE_TRANSPORTS_CODE_SERVER_PROVIDED_BY
 remote.sessions.roles  MIOS_REMOTE_SESSIONS_ROLES
 remote.sessions.transports  MIOS_REMOTE_SESSIONS_TRANSPORTS
 remote.sessions.entries  MIOS_REMOTE_SESSIONS_ENTRIES

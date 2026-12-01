@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
-  "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_files_scanned": 4531,
+  "total_metadata_entries": 3638,
+  "total_hints": 3632,
+  "total_functions_indexed": 2606,
+  "total_related_links": 7608,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6124,7 +6124,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/remote_sessions.rs",
-      "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).",
+      "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, a Guacamole/ttyd browser URL on the host's tailscale serve route, or the IDE's code-server URL plus its ssh port forward and the phone client's command).",
       "related": [
         "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/sessions.rs",
@@ -6136,6 +6136,7 @@
         "Catalogue::roles_for",
         "Catalogue::offers",
         "Catalogue::resolve",
+        "Catalogue::ssh_reach",
         "run"
       ],
       "doc": null,
@@ -6144,7 +6145,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/sessions.rs",
-      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
+      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions], each MiOS host's IDE (code-server) row included); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-terminal",
@@ -11093,7 +11094,7 @@
     },
     {
       "path": "tests/test-remote-session-catalogue.py",
-      "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
+      "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, each MiOS host offers its IDE (code-server) over its serve route and an ssh tunnel, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
       "related": [
         "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/remote_sessions.rs",
@@ -16115,7 +16116,7 @@
     },
     {
       "path": "tools/native/mios-service-core/src/remote_avail.rs",
-      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
+      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map and its web apps (the IDE: [remote.sessions].web_apps) with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -16136,6 +16137,7 @@
         "Live::durable",
         "report",
         "Report::transport",
+        "Report::web_app",
         "stream_launch",
         "stream_blocker",
         "streams",
@@ -20178,7 +20180,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -23458,7 +23460,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/desktops.ts",
-      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/render.ts",
@@ -23471,7 +23473,8 @@
         "rdpFilename",
         "deliveryChoices",
         "desktopOptions",
-        "filterDelivery"
+        "filterDelivery",
+        "ideTiles"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -23520,7 +23523,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/render.ts",
-      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options.",
+      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
@@ -23539,6 +23542,7 @@
         "renderTerminals",
         "renderDesktops",
         "renderDesktopOptions",
+        "renderIdeTiles",
         "renderHosts",
         "renderSection"
       ],
@@ -37455,6 +37459,21 @@
         "mios-hermes-firstboot",
         "mios-oscontrol-server",
         "mios-pc-control"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/blink-shell.md",
+      "hint": "Phone access to every MiOS Blade, node and MiOS-DEV from Blink Shell on iOS over the tailnet: keys, hosts, ssh into the session selector, and each host's IDE (code-server) on its serve route or an ssh tunnel.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions] [identity] [ports] [tailscale.serve.routes.code_server]",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "usr/lib/mios/ts/portal/desktops.ts",
+        "usr/share/doc/mios/guides/blink-tmux-mobile-keys.md"
       ],
       "functions": [],
       "doc": null,

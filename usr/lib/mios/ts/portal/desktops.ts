@@ -1,8 +1,8 @@
-// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.
+// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery
+// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery, ideTiles
 
-import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, Target, WindowsOption } from "./facts.ts";
+import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, IdeTile, Target, WindowsOption } from "./facts.ts";
 
 const APP_LABELS: ReadonlyArray<[string, string]> = [
   ["rdp:", "Remote Desktop app"],
@@ -128,6 +128,37 @@ export function desktopOptions(facts: DesktopFacts): DesktopView {
     delivery: deliveryChoices(facts),
     options: calm.concat(warned).filter((o) => o.actions.length > 0),
   };
+}
+
+/**
+ * The host's IDE rows ([remote.sessions] entries of type ide), in catalogue order: the https tailnet URL while its
+ * serve route is on, the ssh port forward with the localhost URL it opens, and the phone client's command. Anything
+ * else in those fields (another scheme, a command that is no port forward) is dropped, and a row left with no way
+ * in is not shown. The delivery choice is for graphical sessions: it never hides the IDE.
+ */
+export function ideTiles(facts: DesktopFacts): IdeTile[] {
+  const entries = facts.catalogue ? facts.catalogue.entries : [];
+  const out: IdeTile[] = [];
+  for (const t of facts.targets) {
+    const e = entries.find((x) => x.id === t.entry);
+    if (!e || e.type !== "ide" || !t.transport) continue;
+    const href = /^https:\/\/[^\s]+$/i.test(String(t.browser || "")) ? String(t.browser) : "";
+    const local = /^http:\/\/localhost:[0-9]{1,5}\/$/.test(String(t.local || "")) ? String(t.local) : "";
+    const tunnel = /^ssh -L [0-9]{1,5}:[^\s]+:[0-9]{1,5} [^;&|`$<>]+$/.test(String(t.tunnel || "")) ? String(t.tunnel) : "";
+    const client = /^[^;&|`$<>]+$/.test(String(t.client || "")) ? String(t.client) : "";
+    if (!href && !(tunnel && local)) continue;
+    out.push({
+      id: t.entry + ":" + t.transport,
+      label: e.label || t.label || t.entry,
+      href,
+      tunnel: tunnel && local ? tunnel : "",
+      local: tunnel && local ? local : "",
+      client: href || (tunnel && local) ? client : "",
+      clientLabel: String(t.client_label || ""),
+      note: String(t.note || ""),
+    });
+  }
+  return out;
 }
 
 /** Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. */

@@ -25,6 +25,8 @@ const DESKTOPS_OBJECT = "mios.portal.home.desktops";
 
 /** How a resolved link reaches its upstream. */
 
+/** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command. */
+
 /** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
 
 // ---- links.ts
@@ -159,9 +161,9 @@ function sshHref(ssot      , dns        , address        )         {
 }
 
 // ---- desktops.ts
-// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.
+// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery
+// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery, ideTiles
 
 const APP_LABELS                                  = [
   ["rdp:", "Remote Desktop app"],
@@ -287,6 +289,37 @@ function desktopOptions(facts              )              {
     delivery: deliveryChoices(facts),
     options: calm.concat(warned).filter((o) => o.actions.length > 0),
   };
+}
+
+/**
+ * The host's IDE rows ([remote.sessions] entries of type ide), in catalogue order: the https tailnet URL while its
+ * serve route is on, the ssh port forward with the localhost URL it opens, and the phone client's command. Anything
+ * else in those fields (another scheme, a command that is no port forward) is dropped, and a row left with no way
+ * in is not shown. The delivery choice is for graphical sessions: it never hides the IDE.
+ */
+function ideTiles(facts              )            {
+  const entries = facts.catalogue ? facts.catalogue.entries : [];
+  const out            = [];
+  for (const t of facts.targets) {
+    const e = entries.find((x) => x.id === t.entry);
+    if (!e || e.type !== "ide" || !t.transport) continue;
+    const href = /^https:\/\/[^\s]+$/i.test(String(t.browser || "")) ? String(t.browser) : "";
+    const local = /^http:\/\/localhost:[0-9]{1,5}\/$/.test(String(t.local || "")) ? String(t.local) : "";
+    const tunnel = /^ssh -L [0-9]{1,5}:[^\s]+:[0-9]{1,5} [^;&|`$<>]+$/.test(String(t.tunnel || "")) ? String(t.tunnel) : "";
+    const client = /^[^;&|`$<>]+$/.test(String(t.client || "")) ? String(t.client) : "";
+    if (!href && !(tunnel && local)) continue;
+    out.push({
+      id: t.entry + ":" + t.transport,
+      label: e.label || t.label || t.entry,
+      href,
+      tunnel: tunnel && local ? tunnel : "",
+      local: tunnel && local ? local : "",
+      client: href || (tunnel && local) ? client : "",
+      clientLabel: String(t.client_label || ""),
+      note: String(t.note || ""),
+    });
+  }
+  return out;
 }
 
 /** Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. */
@@ -761,9 +794,9 @@ transform:translateX(-100%);transition:transform .2s ease;box-shadow:0 0 40px va
 }
 
 // ---- render.ts
-// AI-hint: MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options.
+// AI-hint: MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderHosts, renderSection
+// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderSection
 
 function esc(value         )         {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -977,7 +1010,7 @@ function renderDesktops(view      )         {
     '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty">' + (h.self ? "loading" : "Open to list its sessions.") + "</p></div></details>").join("");
   return note + renderSection("Sessions on this host", sys) +
     renderSection("Graphical sessions", '<div class="mh-actions" data-delivery></div><div class="mh-grid">' + hosts + "</div>",
-      "Each opens in its default app (Remote Desktop, Moonlight, Steam) or as a Guacamole browser stream. A target never carries a password: the remote side asks for it.");
+      "Each opens in its default app (Remote Desktop, Moonlight, Steam) or as a Guacamole browser stream, and each MiOS host's IDE (code-server) on the tailnet or through an ssh tunnel. A target never carries a password: the remote side asks for it.");
 }
 
 /** One host's desktop options; an option with a warning asks before it opens. */
@@ -994,6 +1027,17 @@ function renderDesktopOptions(options                 , state        , detail   
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";
   }).join("");
+}
+
+/** One host's IDE tiles: open it on the tailnet, the phone client's command, the ssh tunnel and the URL it opens. */
+function renderIdeTiles(tiles           )         {
+  return tiles.map((t) => '<div class="mh-option-group">' + esc(t.label) + "</div>" +
+    '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
+    esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
+    (t.client ? kv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? kv("ssh tunnel", t.tunnel) : "") +
+    (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") +
+    '<div class="mh-actions">' + anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary")) +
+    "</div></div>").join("");
 }
 
 function hostCard(h         )         {
@@ -1298,7 +1342,7 @@ function paintDesktops(s           , host        )       {
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
-  slot.innerHTML = renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
 
 async function loadDesktops(s           , host        )                {

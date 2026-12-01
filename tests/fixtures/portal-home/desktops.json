@@ -6,6 +6,7 @@
       {"id": "tmux-os", "label": "MiOS-Tmux / tmux-os sessions, apps and TUIs", "type": "terminal", "transports": ["terminal"]},
       {"id": "windows", "label": "Windows desktop (console user)", "type": "graphical", "transports": ["sunshine", "steam", "guacamole-browser", "rdp"]},
       {"id": "windows-admin", "label": "Windows RDP as another user", "type": "graphical", "transports": ["rdp", "guacamole-browser"]},
+      {"id": "ide", "label": "IDE (code-server)", "type": "ide", "transports": ["code-server"]},
       {"id": "options", "label": "Options", "type": "options", "transports": [], "delivery": ["both", "app", "browser"]}
     ],
     "transports": [
@@ -14,7 +15,8 @@
       {"id": "sunshine", "label": "Sunshine stream (Moonlight)"},
       {"id": "steam", "label": "Steam Remote Play"},
       {"id": "guacamole-browser", "label": "Browser stream (Guacamole)"},
-      {"id": "terminal", "label": "Terminal (ssh, web terminal)"}
+      {"id": "terminal", "label": "Terminal (ssh, web terminal)"},
+      {"id": "code-server", "label": "Browser IDE (tailnet HTTPS or ssh tunnel)"}
     ]
   },
   "blade": {
@@ -34,7 +36,11 @@
        "rdp_file": "full address:s:mios-1.tail1234.ts.net:8340\r\n"},
       {"entry": "tmux-os", "label": "tmux-os", "transport": "terminal", "host": "mios-1", "app": "ssh://mios-1.tail1234.ts.net:8100",
        "browser": "https://mios-1.tail1234.ts.net:8310/"},
-      {"entry": "mios", "label": "MiOS desktop", "transport": "vnc", "host": "mios-1", "app": "javascript:alert(1)"}
+      {"entry": "mios", "label": "MiOS desktop", "transport": "vnc", "host": "mios-1", "app": "javascript:alert(1)"},
+      {"entry": "ide", "label": "IDE (code-server)", "transport": "code-server", "host": "mios-1",
+       "note": "code-server asks for its own login on mios-1: usr/share/doc/mios/guides/blink-shell.md names the root-only command that reads it there.",
+       "tunnel": "ssh -L 8900:127.0.0.1:8900 -p 8100 user@mios-1.tail1234.ts.net", "local": "http://localhost:8900/",
+       "client_label": "Blink Shell", "client": "code http://localhost:8900/"}
     ]
   },
   "windows": {

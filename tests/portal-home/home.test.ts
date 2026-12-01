@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts } from "../../usr/lib/mios/ts/portal/facts.ts";
 import { appLinks, joinPath, parseUrlTemplate, portalRoot, serveHref, sshHref, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
-import { desktopOptions, filterDelivery, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
+import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { esc, renderApps, renderDesktopOptions, renderDesktops, renderHosts, renderOverview, renderShell, renderTerminals } from "../../usr/lib/mios/ts/portal/render.ts";
+import { esc, renderApps, renderDesktopOptions, renderDesktops, renderHosts, renderIdeTiles, renderOverview, renderShell, renderTerminals } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
@@ -247,6 +247,31 @@ test("without the catalogue a Windows host falls back to mios-rdp windows-sessio
   assert.deepEqual(view.options[1].actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(view.options[2].warning, /disconnects the active console session of user/);
   assert.equal(rdpFilename("x570", "rdp/../admin"), "x570-rdp-..-admin.rdp");
+});
+
+test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {
+  const d = desktops("blade");
+  const tiles = ideTiles(d);
+  assert.equal(tiles.length, 1);
+  assert.deepEqual([tiles[0].href, tiles[0].local, tiles[0].client],
+    ["", "http://localhost:8900/", "code http://localhost:8900/"]);
+  assert.equal(tiles[0].tunnel, "ssh -L 8900:127.0.0.1:8900 -p 8100 user@mios-1.tail1234.ts.net");
+  assert.ok(!desktopOptions(d).options.some((o) => o.id.startsWith("ide:")), "the IDE is no graphical session");
+  assert.ok(!filterDelivery(desktopOptions(d), "app").some((o) => o.id.startsWith("ide:")));
+  const html = renderIdeTiles(tiles);
+  assert.match(html, /<div class="mh-option-group">IDE \(code-server\)<\/div>/);
+  assert.match(html, /<b>Blink Shell<\/b><code>code http:\/\/localhost:8900\/<\/code>/);
+  assert.match(html, /<b>ssh tunnel<\/b><code>ssh -L 8900:127\.0\.0\.1:8900 -p 8100 user@mios-1\.tail1234\.ts\.net<\/code>/);
+  assert.match(html, /href="http:\/\/localhost:8900\/" target="_blank" rel="noopener">Open the tunnel end</);
+  assert.ok(!html.includes("Open IDE"), "no tailnet link while the route is off");
+  const on = { ...d, targets: d.targets.map((t) => t.entry === "ide"
+    ? { ...t, browser: "https://mios-1.tail1234.ts.net:8900/", client: "code https://mios-1.tail1234.ts.net:8900/" } : t) };
+  const live = ideTiles(on)[0];
+  assert.equal(live.href, "https://mios-1.tail1234.ts.net:8900/");
+  assert.match(renderIdeTiles([live]), /href="https:\/\/mios-1\.tail1234\.ts\.net:8900\/" target="_blank" rel="noopener">Open IDE</);
+  const bad = { ...d, targets: d.targets.map((t) => t.entry === "ide"
+    ? { ...t, browser: "javascript:alert(1)", tunnel: "ssh -L 1:x:1 h; rm -rf /", local: "file:///etc/passwd" } : t) };
+  assert.equal(ideTiles(bad).length, 0, "an unsafe link or a command that is no port forward is dropped");
 });
 
 // ---------------------------------------------------------------- layout

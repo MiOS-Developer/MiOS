@@ -1461,6 +1461,96 @@ def _derive_features(ssot: dict, arg: str) -> str:
     return "\n".join(out)
 
 
+def _derive_remote_access(ssot: dict, arg: str) -> str:
+    """How a phone terminal reaches each MiOS host role and its IDE, from the session catalogue.
+
+    One row per role of the [[remote.sessions.entries]] ide entry (`arg`, default "ide"): the
+    terminal transport's sshd port (a WSL guest's forwarded key), the web app's serve route and
+    port, [network].loopback for the tunnel and the entry's [identity] account. Host and tailnet
+    names stay placeholders: they are the operator's, never vendor values.
+    """
+    def at(key):
+        value = ssot
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    remote = at("remote.sessions") or {}
+    entry_id = arg or "ide"
+    entry = next((e for e in remote.get("entries") or []
+                  if isinstance(e, dict) and e.get("id") == entry_id), None)
+    if not entry or entry.get("type") != "ide" or not entry.get("transports"):
+        raise DeriverError(f"remote-access: no ide entry '{entry_id}' in [[remote.sessions.entries]]")
+    transports = {t.get("id"): t for t in remote.get("transports") or [] if isinstance(t, dict)}
+    web = transports.get(entry["transports"][0]) or {}
+    term = transports.get("terminal") or {}
+    roles = {r.get("id"): r for r in remote.get("roles") or [] if isinstance(r, dict)}
+    ports = at("ports") or {}
+    route_id = web.get("route", "")
+    route = at(f"tailscale.serve.routes.{route_id}") or {}
+    user = at(entry.get("account_key", "")) if entry.get("account_key") else None
+    loopback = at("network.loopback")
+    port = ports.get(web.get("port", ""))
+    if not route or not isinstance(port, int) or not isinstance(user, str) or not isinstance(loopback, str) \
+            or not term.get("port"):
+        raise DeriverError(f"remote-access: entry '{entry_id}' needs its web app's route and [ports] key, "
+                           "the terminal transport, [network].loopback and its account_key")
+    lb = f"[{loopback}]" if ":" in loopback else loopback
+    on = at("tailscale.serve.enabled") is True and route.get("enabled") is True
+    route_port = ports.get("tailnet_https" if route.get("front_door") else route.get("upstream", ""))
+    path = route.get("path", "/") or "/"
+    client_label, client_command = web.get("client_label", ""), web.get("client_command", "")
+    # The sshd a terminal row dials: the type map's transport on the terminal's [ports] key,
+    # whose wsl_port a WSL guest's Windows host forwards.
+    sshd = next((t for t in (at("remote.transports") or {}).values()
+                 if isinstance(t, dict) and t.get("port") == term["port"]), {})
+    host = "<node>.<tailnet>.ts.net"
+
+    def client(url):
+        return f"`{client_command.replace('{url}', url)}`" if client_command else f"`{url}`"
+
+    rows, configs, ssh_ports = [], [], set()
+    for rid in entry.get("roles") or []:
+        role = roles.get(rid) or {}
+        wsl = "wsl" in (role.get("virtualization") or [])
+        key = sshd.get("wsl_port") if wsl and sshd.get("wsl_port") else term["port"]
+        ssh_port = ports.get(key)
+        ssh_ports.add(ssh_port)
+        tag = f"`{role['tailscale_tag']}`" if role.get("tailscale_tag") else "untagged (the default role)"
+        if wsl:
+            tailnet = "tunnel only: a WSL guest runs no `tailscale serve`"
+        elif on:
+            tailnet = client(f"https://{host}:{route_port}{path}")
+        else:
+            tailnet = f"off until `[tailscale.serve.routes.{route_id}]` is on"
+        tunnel = (f"`ssh -L {port}:{lb}:{port} -p {ssh_port} {user}@{host}`, "
+                  f"then {client(f'http://localhost:{port}/')}")
+        via = role.get("reach_via") or []
+        login = f"`ssh -p {ssh_port} {user}@{host}`" + (
+            f" (its {', '.join(roles.get(v, {}).get('label', v) for v in via)} forwards `[ports].{key}`)"
+            if via else "")
+        rows.append(f"| {role.get('label', rid)} | {tag} | {login} | {tailnet} | {tunnel} |")
+        configs += [f"# {role.get('label', rid)}", "Host <node>", f"  HostName {host}", f"  User {user}",
+                    f"  Port {ssh_port}", f"  LocalForward {port} {lb}:{port}", ""]
+    out = ["| Host role | Tailnet tag | Sign in | IDE on the tailnet | IDE through an ssh tunnel |",
+           "|---|---|---|---|---|", *rows, ""]
+    if client_label:
+        out += [f"The IDE commands run in {client_label}; any browser opens the same URLs.", ""]
+    out += ["Blink `config` > Hosts, one entry per host (the SSH Config field takes the lines after `Host`):",
+            "", "```", *configs[:-1], "```", ""]
+    svc = at("tailscale.services") or {}
+    dst = [t for t in svc.get("host_tags") or [] if isinstance(t, str)]
+    ip = sorted({f"tcp:{p}" for p in ssh_ports if isinstance(p, int)} | ({f"tcp:{route_port}"} if isinstance(route_port, int) else set()))
+    grant = {"src": svc.get("clients") or [], "dst": dst, "ip": ip}
+    out += ["Tailnet grant this access needs (a proposal: the ACL is the operator's). The SSH ports carry the "
+            f"sign-in and the tunnel; tcp:{route_port} is the IDE route's, used once it is on:", "", "```json",
+            json.dumps(grant), "```", "",
+            "<!-- derived from usr/share/mios/mios.toml [[remote.sessions.entries]] "
+            f"{entry_id}, [[remote.sessions.transports]], [remote.transports], [ports], [network].loopback, "
+            f"{entry.get('account_key')}, [tailscale.serve.routes.{route_id}], [tailscale.services] -->"]
+    return "\n".join(out)
+
+
 DERIVERS = {
     "ports": _derive_ports,
     "laws": _derive_laws,
@@ -1473,6 +1563,7 @@ DERIVERS = {
     "units": _derive_units,
     "events": _derive_events,
     "features": _derive_features,
+    "remote-access": _derive_remote_access,
 }
 
 

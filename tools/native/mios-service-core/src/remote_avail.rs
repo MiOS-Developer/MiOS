@@ -1,6 +1,6 @@
-// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
+// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map and its web apps (the IDE: [remote.sessions].web_apps) with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
-// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
+// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, report, Report::transport, Report::web_app, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
 //! One answer to "can this host serve that session over that transport, and if not, why?".
 //!
 //! Facts come in two strengths. Durable facts hold until the host is reconfigured: the
@@ -417,6 +417,10 @@ pub struct Report {
     pub data: Vec<Session>,
     #[serde(default)]
     pub streams: Vec<Stream>,
+    /// The web apps the host serves beside its sessions ([remote.sessions].web_apps: the IDE's
+    /// code-server), each judged like a session's transport; absent from an older peer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_apps: Vec<Transport>,
 }
 
 impl Report {
@@ -432,6 +436,13 @@ impl Report {
 
     pub fn stream(&self, id: &str) -> Option<&Stream> {
         self.streams.iter().find(|s| s.id == id)
+    }
+
+    /// The web app ([remote.sessions].web_apps) declared on [ports] key `port_key`.
+    pub fn web_app(&self, port_key: &str) -> Option<&Transport> {
+        self.web_apps
+            .iter()
+            .find(|t| t.declared_port_key == port_key)
     }
 }
 
@@ -731,6 +742,15 @@ pub fn report(
             transports,
         });
     }
+    // The web apps beside the sessions: no compositor stands in their way, so each is judged on
+    // its own unit, switch, forward and port. A one-type report (`only`) carries none.
+    let web_apps = match only {
+        Some(_) => Vec::new(),
+        None => opt_strs(sessions, "web_apps", "remote.sessions")?
+            .iter()
+            .map(|n| transport(data, root, host, live, n, None))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
     let streams = match root {
         Some(root) => streams(data, root)?,
         None => Vec::new(),
@@ -741,6 +761,7 @@ pub fn report(
         probed: live.listening.is_some() || !live.hyprland.is_empty(),
         data: out,
         streams,
+        web_apps,
     })
 }
 
@@ -1382,6 +1403,83 @@ launch_help = "Pair {host}:{port} in Moonlight"
         assert!(report(&d, None, &BLADE, &Live::default(), None)
             .unwrap_err()
             .contains("listed once in [remote.clients]"));
+    }
+
+    /// The vendor shape of the IDE: code-server on loopback, the A2O container's unit.
+    fn with_web_app(expose: &str) -> Value {
+        let text = SSOT
+            .replacen(
+                "sunshine = 47989",
+                "sunshine = 47989\ncode_server = 8900",
+                1,
+            )
+            .replacen("expose = [\"rdp\", \"rdp_gnome\", \"ssh_wsl\"]", expose, 1)
+            .replacen(
+                "order = [\"mios\", \"gnome\", \"tmux-os\"]",
+                "order = [\"mios\", \"gnome\", \"tmux-os\"]\nweb_apps = [\"code-server\"]",
+                1,
+            );
+        toml::from_str(&format!(
+            "{text}\n[remote.transports.code-server]\nprotocol = \"http\"\nport = \"code_server\"\nunit = \"mios-agents.service\"\nscope = \"system\"\nprovided_by = \"\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_web_app_is_judged_like_a_session_transport() {
+        let d = with_web_app("expose = [\"rdp\", \"rdp_gnome\", \"ssh_wsl\", \"code_server\"]");
+        let mut units = ALL_UNITS.to_vec();
+        units.push("usr/lib/systemd/system/mios-agents.service");
+        let r = root(&units, &[]);
+        let rep = report(&d, Some(r.path()), &BLADE, &Live::default(), None).unwrap();
+        let ide = rep.web_app("code_server").unwrap();
+        assert_eq!(
+            (ide.name.as_str(), ide.port, ide.available),
+            ("code-server", 8900, true)
+        );
+        assert!(
+            rep.transport("ide", "code_server").is_none(),
+            "a web app is no session type"
+        );
+        // Not installed here, or installed and silent: the reason names what is missing.
+        let bare = root(&ALL_UNITS, &[]);
+        let rep = report(&d, Some(bare.path()), &BLADE, &Live::default(), None).unwrap();
+        assert_eq!(
+            rep.web_app("code_server").unwrap().reason.as_deref(),
+            Some("system unit mios-agents.service is not installed")
+        );
+        let live = Live {
+            listening: Some([8100].into_iter().collect()),
+            ..Live::default()
+        };
+        let rep = report(&d, Some(r.path()), &BLADE, &live, None).unwrap();
+        assert_eq!(
+            rep.web_app("code_server").unwrap().reason.as_deref(),
+            Some("nothing listens on [ports].code_server (8900) here: system unit mios-agents.service is not serving")
+        );
+        // A WSL guest serves it only where its Windows host forwards the port.
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        let rep = report(&d, None, &wsl, &Live::default(), None).unwrap();
+        assert!(rep.web_app("code_server").unwrap().available);
+        let closed = with_web_app("expose = [\"rdp\", \"rdp_gnome\", \"ssh_wsl\"]");
+        let rep = report(&closed, None, &wsl, &Live::default(), None).unwrap();
+        assert!(rep
+            .web_app("code_server")
+            .unwrap()
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("does not list code_server"));
+        // A one-type report carries none; a peer's JSON round-trips them; none declared, none sent.
+        let one = report(&d, None, &BLADE, &Live::default(), Some("gnome")).unwrap();
+        assert!(one.web_apps.is_empty());
+        let rep = report(&d, None, &BLADE, &Live::default(), None).unwrap();
+        let back: Report = serde_json::from_str(&serde_json::to_string(&rep).unwrap()).unwrap();
+        assert_eq!(back, rep);
+        let plain =
+            serde_json::to_value(report(&data(), None, &BLADE, &Live::default(), None).unwrap())
+                .unwrap();
+        assert!(plain.get("web_apps").is_none());
     }
 
     #[test]
