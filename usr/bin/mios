@@ -694,7 +694,7 @@ def main(argv: list[str]) -> int:
             "  mios desktop                       native TTY desktop with floating windows and dock\n"
             "  mios ai-terminal                     mobile text interface to MiOS AI\n"
             "  mios mcp                             combined MiOS + terminal MCP stdio\n"
-            "  mios agents [--install]              global SSOT agent CLI catalog / installation\n"
+            "  mios agents [--install | --update]   global SSOT agent CLI catalog / install / Day-N update\n"
             "  mios agent NAME [ARGS...]            launch a globally installed agent with native MCP\n"
             "  mios build                           run the MiOS OCI build pipeline (unattended on a non-TTY)\n"
             "  mios dash                            framed dashboard snapshot (services + telemetry)\n"
