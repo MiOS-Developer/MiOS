@@ -21284,8 +21284,18 @@ object_format = "sha256"     # git's sha256 object format; content is compared b
 since = "33ef72f3d2ebaf3c6660faa596db6c625cddb2a7"  # main's tree when the file-budget campaign began; first-parent history from here
 author = "mios-gen archive <archive@mios.localhost>"  # fixed author and committer; the date is SOURCE_DATE_EPOCH or the since commit's
 # Dropped paths never re-tracked (keys, tokens, credentials, valued .env, leaks), as globs with a reason each.
-# Screening all 315 dropped paths found none. Vendored assets are consolidated into bundles in-tree (task_3662).
-exclude = ["usr/share/mios/vendored/*", "usr/lib/bootc/bound-images.d/*"]
+# Vendored assets are consolidated into bundles in-tree (task_3662).
+# Temporary pre-rewrite excludes (remove on X570 after final-rewrite.sh rewrites 76f7042fff & deletes .bundle*):
+#   - .devloop/handoff/mios-*.bundle* (raw unpurged recovery bundles last held at f466a642a)
+#   - src/mios-rs/mios-node/{src/overlay.rs,tests/m2_deep_adversarial_stress_test.rs,tests/mesh_m2_stress_challenger_test.rs} (un-scrubbed in 76f7042fff)
+exclude = [
+    "usr/share/mios/vendored/*",
+    "usr/lib/bootc/bound-images.d/*",
+    ".devloop/handoff/mios-*.bundle*",
+    "src/mios-rs/mios-node/src/overlay.rs",
+    "src/mios-rs/mios-node/tests/m2_deep_adversarial_stress_test.rs",
+    "src/mios-rs/mios-node/tests/mesh_m2_stress_challenger_test.rs",
+]
 
 # --- Firstboot Models (task_180) ---
 [[ai.firstboot_models]]

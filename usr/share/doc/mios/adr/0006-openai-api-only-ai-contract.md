@@ -182,13 +182,13 @@ Negative / honest costs & DONE-vs-PLANNED:
 ## References
 
 - OpenAI API reference (the addressable surfaces, by name):
-  <https://platform.openai.com/docs/api-reference>
-- OpenAI Chat Completions: <https://platform.openai.com/docs/api-reference/chat>
+  `usr/share/doc/mios/reference/api.md`
+- OpenAI Chat Completions: `usr/share/doc/mios/reference/api.md#chat-completions`
 - OpenAI Responses API (agentic/stateful, MCP tool transport):
-  <https://platform.openai.com/docs/api-reference/responses>
-- OpenAI Embeddings: <https://platform.openai.com/docs/api-reference/embeddings>
-- OpenAI function/tool calling: <https://platform.openai.com/docs/guides/function-calling>
-- OpenAI structured outputs: <https://platform.openai.com/docs/guides/structured-outputs>
+  `usr/share/doc/mios/reference/api.md#responses`
+- OpenAI Embeddings: `usr/share/doc/mios/reference/api.md#embeddings`
+- OpenAI function/tool calling: `usr/share/doc/mios/reference/api.md#function-calling`
+- OpenAI structured outputs: `usr/share/doc/mios/reference/api.md#structured-outputs`
 - Model Context Protocol (MCP): <https://modelcontextprotocol.io/>
 - OpenAI-compatible local servers: llama.cpp
   (<https://github.com/ggml-org/llama.cpp>), vLLM

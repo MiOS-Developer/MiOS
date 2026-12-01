@@ -114,7 +114,7 @@ authorization and never forward one endpoint's credential to another endpoint.
 
 ## Upstream patterns and operational evidence
 
-- [Latency optimization](https://developers.openai.com/api/docs/guides/latency-optimization):
+- Latency optimization (`usr/share/doc/mios/reference/api.md`):
   parallelize independent work, reduce unnecessary calls and stream useful output.
   These are orchestration patterns; they do not require a new agent framework.
 - [Async task cancellation](https://docs.python.org/3/library/asyncio-task.html):

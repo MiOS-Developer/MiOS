@@ -1,4 +1,4 @@
-# AI-hint: Dev-loop command definition for Gemini CLI multi-harness dispatch.
+# AI-hint: Dev-loop command definition for multi-harness CLI dispatch.
 # AI-related: commands/, usr/share/mios/mios.toml
 
 [command]

@@ -1,4 +1,4 @@
-# AI-hint: Dev-loop slash command definition for Antigravity CLI (AGY) multi-harness dispatch.
+# AI-hint: Dev-loop slash command definition for multi-harness agent dispatch.
 # AI-related: commands/, .agents/workflows/dev-loop.md, usr/share/mios/mios.toml
 
 [command]

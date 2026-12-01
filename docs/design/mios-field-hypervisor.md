@@ -10,7 +10,7 @@ Quadlets, with exactly one live instance of each anywhere in the fleet.
 - **Status:** design for milestone M7 in `.devloop/GOALS.md`. The work is tracked under the M7 epic in
   `tasks.jsonl`.
 - **Inputs:** the operator's MiOS-Field specification and the clarifications of 2026-10-09.
-- **Diagrams:** the MiOS Topology Atlas, <https://claude.ai/artifact/3NcyFYkcsskVpfp4KurUoA>, is the one
+- **Diagrams:** the MiOS Topology Atlas (local hypervisor design spec §1–§2 below) is the one
   master page:
   - Part I holds Maps 1–7;
   - Part II covers D1, the GPU arbiter, the session paths and the flightpath;
@@ -41,7 +41,7 @@ The spec's earlier names map as follows: Tier 1 is L1. Tier 2 is the L2 seat VM 
    attaches to them and consoles into them. No user session runs on L1. The same tmux TUI desktop is
    to run in every MiOS image; that consolidation is its own epic.
 4. **L1 requires an iGPU, and the GPU mode decides who uses it.** This resolves decision D5 (Atlas
-   Figure 8b, <https://claude.ai/artifact/3NcyFYkcsskVpfp4KurUoA#gpumode>).
+   Figure 8b, §1 item 4 — GPU mode below).
    - **Attended mode, the default:**
      - the iGPU drives L1's local console, the tmux TUI desktop, and L1 keeps its physical function;
      - the seat takes a second discrete GPU, or an SR-IOV virtual function of the iGPU.
@@ -63,7 +63,7 @@ The spec's earlier names map as follows: Tier 1 is L1. Tier 2 is the L2 seat VM 
 9. **Hardware pressure sets the VM count.** The number of MiOS VMs on L2 follows CPU, RAM and GPU
    headroom.
 10. **L2 MiOS VMs host nested MiOS containers** (Atlas Map 1b,
-    <https://claude.ai/artifact/3NcyFYkcsskVpfp4KurUoA#nested>).
+    §1 item 10 — nested containers below).
     - Each one is a full, equivalent MiOS image, run as a systemd container under podman
       (`--systemd=always`), the shape the devcontainer and cloud-session paths use. (The cloud
       `gce-up` VM no longer does: it boots the image itself through `bootc switch`.)

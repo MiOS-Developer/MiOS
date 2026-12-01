@@ -4070,7 +4070,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LAWS_TARGET_LANGUAGES_DOMAINS_COMPOSITOR_PLUGINS_REASON:=Operator decision: C++ is a target language for compositor plugins only. Hyprland loads plugins through its C++ plugin ABI, so a compositor plugin cannot be written in another language.}"
 : "${MIOS_LAWS_TARGET_LANGUAGES_GRANDFATHERED_CS:=usr/share/mios/windows/MiOS-Launcher.cs,usr/share/mios/windows/MiosServiceTool.cs}"
 : "${MIOS_LEGIBILITY_ARCHIVE_AUTHOR:=mios-gen archive <archive@mios.localhost>}"
-: "${MIOS_LEGIBILITY_ARCHIVE_EXCLUDE:=usr/share/mios/vendored/*,usr/lib/bootc/bound-images.d/*}"
+: "${MIOS_LEGIBILITY_ARCHIVE_EXCLUDE:=usr/share/mios/vendored/*,usr/lib/bootc/bound-images.d/*,.devloop/handoff/mios-*.bundle*,src/mios-rs/mios-node/src/overlay.rs,src/mios-rs/mios-node/tests/m2_deep_adversarial_stress_test.rs,src/mios-rs/mios-node/tests/mesh_m2_stress_challenger_test.rs}"
 : "${MIOS_LEGIBILITY_ARCHIVE_OBJECT_FORMAT:=sha256}"
 : "${MIOS_LEGIBILITY_ARCHIVE_PATH:=.archive}"
 : "${MIOS_LEGIBILITY_ARCHIVE_REF:=legacy}"

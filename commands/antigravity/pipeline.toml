@@ -1,4 +1,4 @@
-# AI-hint: Pipeline slash command definition for Antigravity CLI (AGY) automated CI/CD runs.
+# AI-hint: Pipeline slash command definition for automated CI/CD runs.
 # AI-related: commands/, .agents/skills/pipeline/SKILL.md, usr/share/mios/mios.toml
 
 [command]

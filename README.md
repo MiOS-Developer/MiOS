@@ -246,7 +246,7 @@ A session's first prompt for live debugging:
 
 ### Codex Cloud environment
 
-Create or edit a Codex Cloud environment and paste the following blocks into the matching fields. The [official environment guide](https://learn.chatgpt.com/docs/environments/cloud-environments) describes **Install script**, **Start skill**, network access, secrets and publishing. This setup runs the canonical Fedora MiOS devcontainer through Podman; it does not replace the cloud provider's host kernel or turn that host into a booted bootc system. A cloud host must permit Podman containers. If it does not, installation fails and that environment cannot serve as this MiOS builder.
+Create or edit a Codex Cloud environment and paste the following blocks into the matching fields. The cloud environment guide describes **Install script**, **Start skill**, network access, secrets and publishing. This setup runs the canonical Fedora MiOS devcontainer through Podman; it does not replace the cloud provider's host kernel or turn that host into a booted bootc system. A cloud host must permit Podman containers. If it does not, installation fails and that environment cannot serve as this MiOS builder.
 
 **Environment name:**
 

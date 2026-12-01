@@ -203,57 +203,57 @@ subset. Every URL below is the source-of-truth for the named surface.
 * **Structured outputs**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/structured-outputs](https://platform.openai.com/docs/guides/structured-outputs)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#structured-outputs`
 
 * **Embeddings**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/embeddings](https://platform.openai.com/docs/guides/embeddings)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#embeddings`
 
 * **Batch API**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/batch](https://platform.openai.com/docs/guides/batch)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#batch`
 
 * **Evals API**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://developers.openai.com/api/docs/guides/evals](https://developers.openai.com/api/docs/guides/evals)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#evals`
 
 * **Fine-tuning (SFT)**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/fine-tuning](https://platform.openai.com/docs/guides/fine-tuning)
+  * *Official Homepage/Repository:* `usr/share/mios/cookbooks/finetune-flow.md`
 
 * **Direct Preference Optimization**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/direct-preference-optimization](https://platform.openai.com/docs/guides/direct-preference-optimization)
+  * *Official Homepage/Repository:* `usr/share/mios/cookbooks/finetune-flow.md`
 
 * **Realtime / streaming**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/realtime](https://platform.openai.com/docs/guides/realtime)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#realtime`
 
 * **Audio (TTS / STT)**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/audio](https://platform.openai.com/docs/guides/audio)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#audio`
 
 * **Images**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/api-reference/images](https://platform.openai.com/docs/api-reference/images)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#images`
 
 * **Moderation**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://platform.openai.com/docs/guides/moderation](https://platform.openai.com/docs/guides/moderation)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#moderation`
 
 * **OpenAI Cookbook**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://cookbook.openai.com/](https://cookbook.openai.com/)
+  * *Official Homepage/Repository:* `usr/share/mios/cookbooks/finetune-flow.md`
 
 * **OpenAI Python SDK**
 
@@ -273,7 +273,7 @@ subset. Every URL below is the source-of-truth for the named surface.
 * **Migration guide (Chat Completions \-\> Responses)**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* [https://developers.openai.com/api/docs/guides/migrate-to-responses](https://developers.openai.com/api/docs/guides/migrate-to-responses)
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#responses`
 
 ## 8\. AI / LLM tooling (referenced for KB ingestion \+ tools)
 

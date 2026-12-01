@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: VS Code, Cursor, and Continue IDE configuration generator routing completions to local MiOS brain.
+# AI-hint: Editor and IDE AI configuration generator routing completions to the local MiOS brain.
 # AI-related: tests/test-ux.py, usr/share/mios/mios.toml
 # AI-functions: EditorConfigGen, main
 """

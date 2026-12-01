@@ -1,4 +1,4 @@
-# AI-hint: Agents slash command definition for Antigravity CLI (AGY) session inspection and switching.
+# AI-hint: Agents slash command definition for agent session inspection and switching.
 # AI-related: commands/, .agents/skills/agents/SKILL.md, .agents/subagents.json
 
 [command]

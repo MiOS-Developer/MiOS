@@ -166,7 +166,7 @@ DONE vs PLANNED (honest):
   `usr/share/mios/portal/`, `usr/share/mios/configurator/mios.html`,
   `tools/mios-portal-app/`.
 - OpenAI `/v1` convergence: the same OpenAI-compatible front door
-  (<https://platform.openai.com/docs/api-reference>) serves the API while `GET /`
+  (`usr/share/doc/mios/reference/api.md`) serves the API while `GET /`
   serves the Portal — one door.
 - MiOS Laws 5/7/8: `usr/share/mios/mios.toml [laws]`, enforced by
   `automation/98-drift-checks.sh` + `automation/99-postcheck.sh`.

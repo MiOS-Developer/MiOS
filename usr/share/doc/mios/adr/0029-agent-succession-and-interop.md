@@ -166,10 +166,8 @@ The rule that matters most in this table: completion comes only from a report th
   - releases: https://github.com/a2aproject/A2A/releases
   - AAIF hosting: https://aaif.io/blog/a2a-joins-aaif
 - **MCP 2026-07-28:** https://modelcontextprotocol.io/specification/2026-07-28/changelog; tasks extension: https://modelcontextprotocol.io/extensions/tasks/overview
-- **OpenAI:**
-  - Agents SDK handoffs: https://openai.github.io/openai-agents-python/handoffs/
-  - tracing: https://openai.github.io/openai-agents-python/tracing/
-  - Responses background mode: https://developers.openai.com/api/docs/guides/background
+- **OpenAI `/v1` & Responses contract:**
+  - Local OpenAI `/v1` contract (handoffs, tracing, background responses): `usr/share/doc/mios/reference/api.md`
   - Open Responses: https://www.openresponses.org/specification
 - **Kubernetes:**
   - Lease v1: https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/lease-v1/
@@ -177,8 +175,6 @@ The rule that matters most in this table: completion comes only from a report th
 - **OpenTelemetry GenAI attributes:** https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/ (Development stability; moved to `semantic-conventions-genai`)
 - **AGENTS.md:** https://agents.md/
 - **Agent Client Protocol:** https://agentclientprotocol.com/protocol/schema
-- **Cloud CLIs:**
-  - https://code.claude.com/docs/en/claude-code-on-the-web
-  - https://jules.google/docs/cli/reference/
+- **Coordination & Cloud CLIs:**
+  - `.agents/COORDINATION.md` and `AGENTS.md` (harness-neutral agent coordination & headless CLI execution)
   - https://cli.github.com/manual/gh_agent-task_create
-  - https://antigravity.google/docs/cli/headless

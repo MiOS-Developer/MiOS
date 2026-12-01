@@ -16,23 +16,23 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.1 Responses API (recommended for new projects)
 
-- API reference (create): https://platform.openai.com/docs/api-reference/responses/create
-- API reference (get): https://platform.openai.com/docs/api-reference/responses/get
-- Migration guide (Chat Completions → Responses): https://developers.openai.com/api/docs/guides/migrate-to-responses
+- Local contract (create): `usr/share/doc/mios/reference/api.md#responses`
+- Local contract (get): `usr/share/doc/mios/reference/api.md#responses`
+- Migration guide (Chat Completions → Responses): `usr/share/doc/mios/reference/api.md#responses`
 - Key fields: `model`, `instructions` (system/developer), `input` (string OR array of typed items), `tools`, `text.format` (structured outputs), `previous_response_id` (multi-turn -- note that `instructions` are NOT carried across), `store` (default true)
 
 ### 1.2 Chat Completions API (universal)
 
-- API reference: https://platform.openai.com/docs/api-reference/chat/create
+- Local contract: `usr/share/doc/mios/reference/api.md#chat-completions`
 - Streaming: `stream: true` returns SSE chunks with `delta` shape
 - Tools: `tools[].type = "function"`, then `function: {name, description, parameters, strict?}`
 - Structured outputs: `response_format: {type: "json_schema", json_schema: {name, schema, strict}}`
-- This is the form supported by **every** OpenAI-compatible local runtime (Ollama, vLLM, LM Studio, llama.cpp server, LiteLLM, OpenRouter)
+- This is the form supported by **every** OpenAI-compatible local runtime (Ollama, vLLM, LM Studio, llama.cpp server, LiteLLM)
 
 ### 1.3 Vector Stores / File Search
 
-- Create vector store file: https://developers.openai.com/api/reference/resources/vector_stores/subresources/files/methods/create
-- Assistants File Search guide: https://developers.openai.com/api/docs/assistants/tools/file-search
+- Local contract (create vector store file): `usr/share/doc/mios/reference/api.md#vector-stores`
+- Local contract (file search): `usr/share/doc/mios/reference/api.md#vector-stores` (`usr/lib/mios/tools/responses-api/file_search.json`)
 - Files API alternatives & limits: https://fast.io/resources/openai-files-api-alternative/
 - Limits: per-file ≤ 512 MB; vector store ≤ 10,000 files (≤ 100,000,000 for stores created Nov 2025+); first GB free, then $0.10/GB/day
 - Chunking strategies:
@@ -43,14 +43,14 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.4 Function Calling (strict mode)
 
-- Guide: https://platform.openai.com/docs/guides/function-calling
+- Local contract: `usr/share/doc/mios/reference/api.md#function-calling`
 - Strict-mode rules: `strict: true` requires (a) every property listed in `required`, (b) `additionalProperties: false` on every nested object, (c) optional fields modeled as `["type", "null"]` unions (not "missing key")
 - Structured Outputs JSON Schema reference: https://deepwiki.com/openai/openai-dotnet/5.3-structured-outputs
 
 ### 1.5 Batch API
 
-- Guide: https://platform.openai.com/docs/guides/batch
-- Create batch: https://platform.openai.com/docs/api-reference/batch/create
+- Local contract: `usr/share/doc/mios/reference/api.md#batch` (`usr/share/mios/api/batch.requests.jsonl`)
+- Create batch: `usr/share/doc/mios/reference/api.md#batch`
 - Input format: JSONL with `{custom_id, method: "POST", url: "/v1/responses"|"/v1/chat/completions"|"/v1/embeddings", body}`
 - Limits: ≤ 50,000 requests, ≤ 200 MB per file
 - Cost: 50% discount on completion within 24h
@@ -58,7 +58,7 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.6 Evals API
 
-- Working with evals: https://developers.openai.com/api/docs/guides/evals
+- Local contract: `usr/share/doc/mios/reference/api.md#evals` (`etc/mios/eval-criteria.json`)
 - Tutorial: https://www.leanware.co/insights/openai-evals-api-guide
 - Definition shape: `POST /v1/evals` with `data_source_config: {type: "custom", item_schema, include_sample_schema: true}` and `testing_criteria: [...]`
 - Grader types: `string_check`, `text_similarity`, `label_model`, `score_model`, `python`
@@ -74,8 +74,8 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.8 Fine-tuning -- DPO (Direct Preference Optimization)
 
-- Guide: https://platform.openai.com/docs/guides/direct-preference-optimization
-- Cookbook: https://cookbook.openai.com/examples/fine_tuning_direct_preference_optimization_guide
+- Local recipe: `usr/share/mios/cookbooks/finetune-flow.md`
+- Local DPO dataset contract: `var/lib/mios/training/dpo.jsonl` (see `usr/share/doc/mios/reference/api.md`)
 - Azure Foundry equivalent: https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/fine-tuning-direct-preference-optimization
 - Per-line shape:
   ```json
@@ -108,7 +108,7 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.11 Prompt engineering & reasoning effort
 
-- Prompt engineering guide: https://developers.openai.com/api/docs/guides/prompt-engineering
+- Prompt engineering & reasoning effort: `usr/share/doc/mios/reference/api.md#responses`
 - XML-style structuring works well; markdown supported; multi-section prompts (`<role>`, `<task>`, `<output_contract>`) recommended
 - For o-series reasoning models: `reasoning.effort: "low" | "medium" | "high"` and `reasoning.summary` are accepted in Responses API
 
@@ -312,7 +312,7 @@ the deployed image via the `ctx` scratch stage and the
 - LM Studio: https://lmstudio.ai/ (OpenAI-compatible at `http://localhost:1234/v1`)
 - llama.cpp server: https://github.com/ggerganov/llama.cpp (`./llama-server`)
 - LiteLLM: https://github.com/BerriAI/litellm (proxy translating between dialects, including Responses ↔ Chat Completions)
-- OpenRouter: https://openrouter.ai/ (cloud aggregator, OpenAI-compatible)
+- OpenRouter: disabled under Law 5 (route via `$MIOS_AI_ENDPOINT`)
 
 ### 3.17 MCP (Model Context Protocol)
 
@@ -395,9 +395,9 @@ referenced but not yet scraped to chunk-level detail):
 
 ### 4.2 Open OpenAI API surfaces to track
 
-- Realtime API (voice/streaming): https://platform.openai.com/docs/guides/realtime
-- Image generation (`/v1/images/generations`): https://platform.openai.com/docs/api-reference/images
-- Audio (TTS, STT): https://platform.openai.com/docs/guides/audio
+- Realtime API (voice/streaming): `usr/share/doc/mios/reference/api.md#realtime`
+- Image generation (`/v1/images/generations`): `usr/share/doc/mios/reference/api.md#images`
+- Audio (TTS, STT): `usr/share/doc/mios/reference/api.md#audio`
 - Computer Use / browser tools (Responses): if 'MiOS' adds a UI-automation surface, integrate here
 - Reasoning models (`o3`, `o4-mini`, future): `reasoning.effort`, `reasoning.summary` in Responses API
 
@@ -419,7 +419,7 @@ The KB ships local-compatible alternatives for each (see top-level
 
 ### 4.4 Tooling for KB development
 
-- OpenAI Cookbook: https://cookbook.openai.com/
+- Local cookbooks & recipes: `usr/share/mios/cookbooks/` (`finetune-flow.md`, `ingest-kb.md`, `local-rag-day0.md`)
 - OpenAI Python SDK: https://github.com/openai/openai-python
 - OpenAI Node SDK: https://github.com/openai/openai-node
 - Tokenizer counts: `tiktoken` (`cl100k_base` for `text-embedding-3-*`, `o200k_base` for newer models): https://github.com/openai/tiktoken
@@ -445,7 +445,7 @@ The KB ships local-compatible alternatives for each (see top-level
 
 | Tier | Definition | Examples in this KB |
 |---|---|---|
-| **Primary** | Official upstream documentation | `bootc.dev`, `osbuild.org`, `platform.openai.com`, `developers.openai.com`, `docs.redhat.com`, the 'MiOS' repo itself |
+| **Primary** | Official upstream documentation | `bootc.dev`, `osbuild.org`, `OpenAI /v1 public API spec` (`usr/share/doc/mios/reference/api.md`), `docs.redhat.com`, the 'MiOS' repo itself |
 | **Secondary** | Official project repos (GitHub) | `bootc-dev/bootc`, `containers/composefs`, `ublue-os/ucore`, `sigstore/cosign`, `mios-dev/'MiOS'` |
 | **Tertiary** | Vendor/community blogs corroborating primary sources | Fedora Magazine, Microsoft Learn, OpenAI Cookbook |
 | **Validating** | Third-party format references for cross-checking OpenAI specs | DeepWiki, Leanware, Vectorize, CodeFriends |
@@ -619,7 +619,7 @@ with `README.md` §"Day-0 local-model compatibility".
 
 | Runtime | Endpoint | Chat | Embed | Tools | Strict | VStores | Resp | Batch | Evals | FT |
 | --- | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| OpenAI cloud | `https://api.openai.com/v1` | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] |
+| OpenAI cloud | (blocked by Law 5 -- route via `$MIOS_AI_ENDPOINT`) | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] | [ok] |
 | Azure OpenAI | (your resource) | [ok] | [ok] | [ok] | [ok] | [ok] | [!] region | [ok] | [ok] | [ok] |
 | **'MiOS' llm-light** (canonical, LAW 5) | `$MIOS_AI_ENDPOINT` | [ok] | [ok] | [ok] | [!] ignored |  |  |  |  |  |
 | Ollama (retired as a MiOS lane) | upstream Ollama default `/v1` | [ok] | [ok] | [ok] | [!] ignored |  |  |  |  | external |
@@ -627,7 +627,7 @@ with `README.md` §"Day-0 local-model compatibility".
 | LM Studio | `http://localhost:1234/v1` | [ok] | [ok] | [ok] | [!] ignored |  |  |  |  |  |
 | llama.cpp server | `http://localhost:8080/v1` | [ok] | [ok] | [ok] via grammars | [!] ignored |  |  |  |  | external |
 | LiteLLM proxy | `http://localhost:4000/v1` | [ok] | [ok] | [ok] proxied | [ok] proxied | proxied | translates | proxied | proxied | proxied |
-| OpenRouter | `https://openrouter.ai/api/v1` | [ok] | partial | [ok] | per-model |  |  |  |  |  |
+| OpenRouter | (blocked by Law 5 -- route via `$MIOS_AI_ENDPOINT`) | [ok] | partial | [ok] | per-model |  |  |  |  |  |
 
 `[!] ignored` = the runtime accepts `strict: true` as an unknown field
 and proceeds without enforcement (schema useful as documentation but

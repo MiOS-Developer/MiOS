@@ -491,7 +491,7 @@ thirteen tools and nothing else.
 
 ## Channel mode
 
-tmux-mcp can act as a [Claude Code channel](https://code.claude.com/docs/en/channels),
+tmux-mcp can act as an MCP channel (`--channel`),
 pushing terminal events into your session proactively — without a pending tool call.
 
 Start with `--channel`:

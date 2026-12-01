@@ -1029,9 +1029,9 @@ class TestGceNode(unittest.TestCase):
         doc = self.ignition(MIOS_DEPLOYMENT_CLOUD_GCE_PULL_SECRET="mios-ghcr-auth")
         rebase = self.files(doc)["/etc/mios-cloud/rebase.sh"][1]
         self.assertIn("PULL_SECRET=mios-ghcr-auth\n", rebase)
-        self.assertIn("secretmanager.googleapis.com", rebase)
+        self.assertIn('gcloud secrets versions access latest --secret="$PULL_SECRET" --project="$project"', rebase)
         self.assertIn("AUTH_FILE=" + self.gce["auth_file"], rebase)
-        self.assertIn('-H @- ', rebase, "the bearer token goes on stdin, never argv")
+        self.assertNotIn("Authorization: Bearer", rebase, "no bearer token on argv or curl headers")
         r = self.bootstrap("gce-ignition", MIOS_DEPLOYMENT_CLOUD_GCE_PULL_SECRET="a/b;rm")
         self.assertNotEqual(0, r.returncode)
         self.assertIn("not a Secret Manager secret id", r.stderr)

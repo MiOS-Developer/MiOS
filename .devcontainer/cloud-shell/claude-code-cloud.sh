@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-hint: Claude Code cloud environment Setup script for MiOS: provisions the host (dev-loop plugin, agy), then bootstrap.sh claude-code pulls the MiOS image in the background and installs mios-dev; always exits 0.
+# AI-hint: Cloud environment setup script for MiOS: provisions the host (dev-loop plugin), then bootstrap.sh pulls the MiOS image in the background and installs mios-dev; always exits 0.
 # AI-related: .devcontainer/cloud-shell/bootstrap.sh, .devcontainer/Containerfile, .devcontainer/devcontainer.json, .devcontainer/cloud-shell/README.md
 # AI-functions: main, mios_checkout
 #

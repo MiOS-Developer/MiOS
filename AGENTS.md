@@ -1,12 +1,12 @@
-<!-- AI-hint: The primary entry point and source of truth for all AI agents in mios-bootstrap — the interactive installer + user-editable layer of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the user-facing installer surface that drives the build pipeline into a deployed image.
-     AI-related: /etc/mios/profile.toml, /usr/share/mios/profile.toml, /usr/share/mios/ai/system.md, /etc/mios/ai/system-prompt.md, /usr/share/mios/ai/, /usr/share/mios/mios.toml, /usr/share/mios/llamacpp/llama-swap.yaml, /etc/mios/install.env, mios-bootstrap, mios-dev, mios-pipeline, mios-pull, mios-llm-light, mios-pgvector -->
+<!-- AI-hint: The primary entry point and source of truth for all AI agents in mios.git — the system FHS overlay and OCI/bootc image source of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the system FHS substrate.
+     AI-related: /usr/share/mios/ai/system.md, /etc/mios/ai/system-prompt.md, /usr/share/mios/ai/, /usr/share/mios/mios.toml, /usr/share/mios/llamacpp/mios-llm-light.yaml, /etc/mios/install.env, mios-dev, mios-pipeline, mios-pull, mios-llm-light, mios-pgvector -->
 # AGENTS.md
 
-> Canonical agent entry point for `mios-bootstrap.git` — the interactive
-> installer + user-editable layer for MiOS. Follows the [agents.md][1]
-> standard and is the SSOT for any agent CLI that arrives at this repo.
-> Per-tool stubs (`CLAUDE.md`, `GEMINI.md`, `system-prompt.md`) are thin
-> redirectors that defer here.
+> Canonical agent entry point for `mios.git` (<https://github.com/mios-dev/MiOS>) —
+> the system FHS overlay and OCI/bootc image source for MiOS. Follows the
+> [agents.md][1] standard and is the SSOT for any agent CLI that arrives at
+> this repo. Per-tool stubs (`CLAUDE.md`, `GEMINI.md`, `system-prompt.md`) are
+> thin redirectors that defer here.
 >
 > **Strict OpenAI API standards and patterns ONLY.** Every interface is
 > OpenAI-API-compatible verb-for-verb. No vendor-native protocols, no
@@ -14,7 +14,7 @@
 > vendor-specific agent / dev-tool product references in any AI file.
 >
 > **Universal Harness Neutrality & Native MiOS-MCP + tmux-mcp (Globally Binding):**
-> No agent or harness (Antigravity, OpenAI Codex, Claude Code, OpenCode, Gemini, etc.)
+> No agent or harness
 > is permanently hardcoded as the master, worker, or monitor. Absolutely **ANY AGENT** can be
 > dynamically promoted to Orchestrator or Monitor based on whichever Agent CLI is invoked.
 > All multi-agent workflows, inter-agent coordination, sub-pane spawning, command execution,
@@ -25,9 +25,9 @@
 > its own relay inbox; automatic coordinator takeover and desktop conversation transfer are
 > not implemented. See [.agents/COORDINATION.md](.agents/COORDINATION.md).
 >
-> **System repo:** <https://github.com/mios-dev/mios> — that's where
-> the FHS overlay, Containerfile, automation scripts, and the six
-> Architectural Laws live. This repo is the *user-facing entry surface*.
+> **Bootstrap repo:** <https://github.com/mios-dev/mios-bootstrap> — that's where
+> the interactive installer and user-editable profile overlay live. This repo is
+> the *system FHS overlay and OCI image source*.
 >
 > **Architecture Decision Records (ADRs):** See [ADR.md](ADR.md) for the index of system decision records.
 >
@@ -45,14 +45,13 @@ local agent stack behind one OpenAI-compatible endpoint. The OS can reason about
 itself, drive its own tools, and — because the whole thing is one rebuildable
 OCI image — effectively re-create itself.
 
-The system's lifecycle is a single throughline: **installer (this repo) →
-build pipeline → OCI image → bootc lifecycle on the host.** `mios.git` is the
-FHS overlay that gets baked into the image; `mios-bootstrap.git` (this repo) is
+The system's lifecycle is a single throughline: **installer (`mios-bootstrap.git`) →
+build pipeline (this repo) → OCI image → bootc lifecycle on the host.** `mios.git` (this repo) is the
+FHS overlay that gets baked into the image; `mios-bootstrap.git` is
 the user-facing entry surface that captures the operator's choices, performs the
 Total Root Merge, drives the build, and hands a deployed, self-developing host
-back to the operator. Everything below describes *this repo's* slice of that
-whole: how a paste on Windows or a `curl | bash` on Linux becomes a booted,
-agentic MiOS host that can then rebuild itself.
+back to the operator. Everything below describes how the OS substrate works and
+how `mios.git` and `mios-bootstrap.git` fit together.
 
 ### Five Load-Bearing Architectural Invariants (Corrections)
 To ensure agents reason correctly about the system substrate, the following five corrections to standard draft assumptions must be strictly adhered to:
@@ -67,17 +66,17 @@ To ensure agents reason correctly about the system substrate, the following five
 * **Project:** MiOS — pronounced *MyOS* (short for *My OS*). Research project,
   Apache-2.0. Generative: synthesized from seed scripts + curated docs, then
   expanded under human review.
-* **Role:** interactive installer (Phase 0..4) and user-editable layer
-  of the three-layer profile model (vendor < host < user). The *entry surface*
-  for the build-pipeline → image → bootc lifecycle.
+* **Role:** system FHS overlay, `Containerfile`, `automation/NN-*.sh` build
+  pipeline, systemd units, Quadlet sidecars, kernel args, tmpfiles, sysusers,
+  and canonical AI files (`usr/share/mios/ai/`).
 * **Version:** see `VERSION` (top-level).
-* **Owns:** AI files (`usr/share/mios/ai/`), knowledge graphs, user
-  profile templates, installer scripts (`Get-MiOS.ps1`,
+* **Owns:** `Containerfile`, FHS system overlay (`usr/`, `etc/`, `srv/`, `var/`),
+  `usr/share/mios/ai/`, `usr/share/mios/mios.toml`, `automation/`, systemd units,
+  Quadlet sidecars, kernel args, tmpfiles, sysusers.
+* **Does NOT own:** interactive user installer scripts (`Get-MiOS.ps1`,
   `bootstrap.{sh,ps1}`, `install.{sh,ps1}`, `build-mios.{sh,ps1}`,
-  `seed-merge.{sh,ps1}`).
-* **Does NOT own:** `Containerfile`, FHS system overlay, systemd units,
-  Quadlet sidecars, kernel args, tmpfiles, sysusers — those live in
-  `mios.git`. **Never double-track paths across the two repos.**
+  `seed-merge.{sh,ps1}`) and user profile templates — those live in
+  `mios-bootstrap.git`. **Never double-track paths across the two repos.**
 
 ## 2. The three project-wide laws (this repo's slice)
 

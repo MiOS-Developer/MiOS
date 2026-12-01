@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: The one MiOS cloud-environment script: runs the devcontainer ([image].ref plus wiring) under podman or docker for Claude Code cloud, Codex cloud and Cloud Shell, creates a GCE VM that boots the image, preflights disk, pulls and applies the [deployment.cloud] overlay.
+# AI-hint: The one MiOS cloud-environment script: runs the devcontainer ([image].ref plus wiring) under podman or docker for cloud container sessions and Cloud Shell, creates a GCE VM that boots the image, preflights disk, pulls and applies the [deployment.cloud] overlay.
 # AI-related: .devcontainer/Containerfile, .devcontainer/devcontainer.json, .devcontainer/artifact-builder/devcontainer.json, .devcontainer/cloud-shell/claude-code-cloud.sh, .devcontainer/cloud-shell/codex-cloud.sh, usr/share/mios/mios.toml
 # AI-functions: main, preflight, pull_image, status, up, enter, overlay, install_tailscale, tailnet, install_ssh_client, ssh_ca_bin, ssh_cert, render_dropin, gce_ignition, gce_up, claude_code, codex
 #
@@ -737,16 +737,13 @@ gce_ignition() {
         cat <<'SH'
 log() { echo "[mios-gce] $*"; }
 if [[ -n "$PULL_SECRET" && ! -s "$AUTH_FILE" ]]; then
-    # The registry credential comes from Secret Manager with this VM's service-account
-    # token; it is never in instance metadata, a log or a command line.
+    # The registry credential comes from Secret Manager via this VM's service-account
+    # identity; it is never in instance metadata, a log, or a command line.
     md=http://metadata.google.internal/computeMetadata/v1
-    token="$(curl -fsS -H 'Metadata-Flavor: Google' "$md/instance/service-accounts/default/token" | jq -r .access_token)"
     project="$(curl -fsS -H 'Metadata-Flavor: Google' "$md/project/project-id")"
     install -d -m 0700 "$(dirname "$AUTH_FILE")"
     umask 077
-    curl -fsS -H @- "https://secretmanager.googleapis.com/v1/projects/$project/secrets/$PULL_SECRET/versions/latest:access" \
-        <<<"Authorization: Bearer $token" | jq -er .payload.data | base64 -d > "$AUTH_FILE.new"
-    unset token
+    gcloud secrets versions access latest --secret="$PULL_SECRET" --project="$project" > "$AUTH_FILE.new"
     chmod 0600 "$AUTH_FILE.new"
     mv -f "$AUTH_FILE.new" "$AUTH_FILE"
     log "registry credential for $REF fetched from Secret Manager secret $PULL_SECRET"

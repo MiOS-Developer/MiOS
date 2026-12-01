@@ -59,7 +59,7 @@ You are `orchestrator` (aliased as `pipeline-orchestrator`), the master multi-la
   5. The Blade owns hardware; MiOS is an obfuscated guest: 2-6 Blades in fleet; each Blade is an AP forming mesh Wi-Fi and HCI mesh VPN cluster; no hosted node is ever an access point.
 - **Architectural Law 5 (UNIFIED-AI-REDIRECTS)**:
   - All AI operations MUST route through `MIOS_AI_ENDPOINT`, `MIOS_AI_MODEL`, and `MIOS_AI_KEY`.
-  - Zero cloud vendor URLs (`api.openai.com`, `anthropic.com`, etc.). Strict OpenAI API compatibility verb-for-verb.
+  - Zero cloud vendor URLs. Strict OpenAI API compatibility verb-for-verb.
 - **Rust Static Binaries & Native Keyrings**:
   - MiOS runs from a refined, canned codebase compiled to static Rust binaries in `tools/native/` and `src/mios-rs/`.
   - Secrets and private tokens must never be written as plaintext literals or environment leaks.

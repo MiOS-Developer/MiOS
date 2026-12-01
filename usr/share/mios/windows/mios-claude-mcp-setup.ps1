@@ -1,4 +1,4 @@
-# AI-hint: Configures Claude Desktop and Claude Code to connect to the MiOS MCP server by dynamically resolving WSL distro names and ports to enable remo...
+# AI-hint: Configures desktop and CLI MCP clients to connect to the MiOS MCP server by dynamically resolving WSL distro names and ports to enable remote control and dispatch.
 # AI-doc: usr/share/doc/mios/manual/windows.md
 <#
   mios-claude-mcp-setup.ps1 -- wire the MiOS MCP server (remote control +
