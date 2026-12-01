@@ -881,4 +881,102 @@ def request_launch(url,**kwargs):
         self.assertEqual(self.call_log(),[])
 
 
+
+class WslHeadlessIsolationTest(unittest.TestCase):
+    def _run_startup_hook(self, headless: bool):
+        import tomllib
+
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as fh:
+            doc = tomllib.load(fh)
+        unit_env = doc["user_units"]["mios-wsl-desktop.service"]["Service"]["Environment"]
+        self.assertIn("MIOS_HEADLESS_REMOTE_SESSION=1", unit_env)
+        hook = doc["desktop"]["hyprland"]["startup"][0]
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            state_env = base / "manager.env"
+            state_env.write_text("WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\n", encoding="utf-8")
+            calls = base / "calls.log"
+            sctl = bin_dir / "systemctl"
+            sctl.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "with Path(os.environ['TEST_CALLS']).open('a') as fh:\n"
+                "    fh.write('systemctl ' + ' '.join(args) + '\\n')\n"
+                "if len(args) >= 2 and args[0] == '--user' and args[1] == 'set-environment':\n"
+                "    sf = Path(os.environ['TEST_STATE_ENV'])\n"
+                "    cur = dict(l.split('=', 1) for l in sf.read_text().splitlines() if '=' in l)\n"
+                "    for kv in args[2:]:\n"
+                "        k, v = kv.split('=', 1)\n"
+                "        cur[k] = v\n"
+                "    sf.write_text('\\n'.join(f'{k}={v}' for k, v in sorted(cur.items())) + '\\n')\n",
+                encoding="utf-8",
+            )
+            sctl.chmod(0o755)
+            dbus = bin_dir / "dbus-update-activation-environment"
+            dbus.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "with Path(os.environ['TEST_CALLS']).open('a') as fh:\n"
+                "    fh.write('dbus ' + ' '.join(args) + '\\n')\n"
+                "sf = Path(os.environ['TEST_STATE_ENV'])\n"
+                "cur = dict(l.split('=', 1) for l in sf.read_text().splitlines() if '=' in l)\n"
+                "for k in args:\n"
+                "    if not k.startswith('-') and k in os.environ:\n"
+                "        cur[k] = os.environ[k]\n"
+                "sf.write_text('\\n'.join(f'{k}={v}' for k, v in sorted(cur.items())) + '\\n')\n",
+                encoding="utf-8",
+            )
+            dbus.chmod(0o755)
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "TEST_CALLS": str(calls),
+                "TEST_STATE_ENV": str(state_env),
+                "WAYLAND_DISPLAY": "wayland-9",
+                "DISPLAY": ":9",
+                "HYPRLAND_INSTANCE_SIGNATURE": "headless-vkms",
+                "XDG_CURRENT_DESKTOP": "Hyprland",
+            }
+            if headless:
+                env["MIOS_HEADLESS_REMOTE_SESSION"] = "1"
+            res = subprocess.run(["/bin/sh", "-c", hook], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return state_env.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8")
+
+    def test_launcher_daemon_stays_on_wslg_while_headless_wsl_desktop_is_active(self):
+        import importlib.machinery
+        import importlib.util
+
+        manager_text, call_log = self._run_startup_hook(headless=True)
+        self.assertNotIn("dbus ", call_log)
+        self.assertIn("MIOS_REMOTE_WAYLAND_DISPLAY=wayland-9", manager_text)
+        self.assertIn("MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=headless-vkms", manager_text)
+        spec = importlib.util.spec_from_loader(
+            "mios_launcher_wslg_test",
+            importlib.machinery.SourceFileLoader(
+                "mios_launcher_wslg_test", str(ROOT / "usr/libexec/mios/mios-launcher-daemon")
+            ),
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            refreshed = mod._refresh_gui_environment({"XDG_RUNTIME_DIR": rt}, manager_text, rt, os.getuid(), 1.0)
+            self.assertEqual(refreshed.get("WAYLAND_DISPLAY"), "wayland-0")
+            self.assertEqual(refreshed.get("DISPLAY"), ":0")
+            self.assertNotIn("HYPRLAND_INSTANCE_SIGNATURE", refreshed)
+            self.assertIsNone(mod._execution_context(refreshed))
+
+    def test_normal_blade_session_still_imports_display_into_user_manager(self):
+        manager_text, call_log = self._run_startup_hook(headless=False)
+        self.assertIn("dbus --systemd WAYLAND_DISPLAY", call_log)
+        self.assertIn("WAYLAND_DISPLAY=wayland-9", manager_text)
+        self.assertIn("HYPRLAND_INSTANCE_SIGNATURE=headless-vkms", manager_text)
+
+
 if __name__=='__main__':unittest.main()

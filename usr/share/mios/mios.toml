@@ -10130,8 +10130,8 @@ window_rules = [
   # this rule only keeps miosd placement from re-tiling it when dragged).
   { name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" }, float = true, center = true },
 ]
-startup = ["dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && { systemctl --user reset-failed mios-shell.service 2>/dev/null; systemctl --user restart mios-desktop.target; }"]
-shutdown = ["systemctl --user stop mios-desktop.target graphical-session.target"]
+startup = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user set-environment \"MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY\" \"MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE\" && systemctl --user start mios-desktop.target; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && { systemctl --user reset-failed mios-shell.service 2>/dev/null; systemctl --user restart mios-desktop.target; }; fi"]
+shutdown = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi"]
 bindings = [
   { key = "SUPER + Super_L", dispatcher = "exec_cmd", args = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call search toggle", flags = { release = true } , label = "Global search" },
   { key = "SUPER + Super_R", dispatcher = "exec_cmd", args = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call search toggle", flags = { release = true } , label = "Global search" },
@@ -22825,7 +22825,7 @@ StartLimitBurst = 5
 Type = "simple"
 ExecCondition = "/usr/bin/mios-gen wsl-kernel ready"
 ExecStart = "/usr/bin/mios-gen hyprland-session"
-Environment = "LIBSEAT_BACKEND=noop"
+Environment = ["LIBSEAT_BACKEND=noop", "MIOS_HEADLESS_REMOTE_SESSION=1"]
 UnsetEnvironment = "WAYLAND_DISPLAY DISPLAY"
 Restart = "on-failure"
 RestartSec = 10
