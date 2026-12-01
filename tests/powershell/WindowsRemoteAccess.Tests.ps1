@@ -17,10 +17,11 @@ BeforeAll {
     function Resolve-MiosTomlText { return $script:UserText }
 
     function New-Fixture {
-        param([hashtable]$Users, [string[]]$GroupSids = @(), $Nla = 1, [bool]$SunshineInstalled = $false)
+        param([hashtable]$Users, [string[]]$GroupSids = @(), $Nla = 1, [bool]$SunshineInstalled = $false, [string]$Console = '')
         $script:Calls = [System.Collections.Generic.List[string]]::new()
         $script:FakeUsers = $Users; $script:FakeGroup = $GroupSids; $script:FakeNla = $Nla
         $script:SunshineInstalled = $SunshineInstalled
+        $script:FakeConsole = $Console
         $script:FakeRules = @([pscustomobject]@{ Name = 'sun-own'; DisplayName = 'Sunshine'; Direction = 'Inbound'; Enabled = 'True' })
     }
     function Get-LocalGroupMember { param($SID, $ErrorAction) @($script:FakeGroup | ForEach-Object { [pscustomobject]@{ SID = $_ } }) }
@@ -31,6 +32,7 @@ BeforeAll {
         [pscustomobject]@{ Name = $Name; SID = $u.Sid; PrincipalSource = $u.Source }
     }
     function Get-ItemProperty { param($Path, $Name, $ErrorAction) [pscustomobject]@{ UserAuthentication = $script:FakeNla } }
+    function Get-CimInstance { param($ClassName, $ErrorAction) [pscustomobject]@{ UserName = $script:FakeConsole } }
     function Add-LocalGroupMember { param($SID, $Member, $ErrorAction) $script:Calls.Add("add-group $SID $Member") }
     function Set-ItemProperty { param($Path, $Name, $Value, $Type, $ErrorAction) $script:Calls.Add("set $Name=$Value") }
     function New-LocalUser { $script:Calls.Add('NEW-LOCALUSER') }
@@ -88,6 +90,21 @@ Describe 'Windows RDP signs in as the local MiOS accounts' {
         Set-MiosWindowsRemoteAccess
         @($script:Calls | Where-Object { $_ -like '*WINDOWS-RDP-MICROSOFT-ACCOUNT*user*' }).Count | Should -Be 1
         @($script:Calls | Where-Object { $_ -match 'SET-LOCALUSER|add-group' }).Count | Should -Be 0
+        # The reason and the fix are the SSOT's, the text the session selector shows on that RDP row.
+        @($script:Calls | Where-Object { $_ -like '*WINDOWS-RDP-MICROSOFT-ACCOUNT*Settings > Accounts > Your info > Sign in with a local account instead*' }).Count | Should -Be 1
+    }
+
+    It 'names a Microsoft-linked console user that [identity] does not list, read-only' {
+        New-Fixture -Users @{ user = $script:Local.user; admin = $script:Local.admin; owner = @{ Sid = 'S-1-5-21-1-2-3-1003'; Source = 'MicrosoftAccount' } } `
+            -GroupSids @('S-1-5-21-1-2-3-1001', 'S-1-5-21-1-2-3-1002') -Console 'MIOS-1\owner'
+        $plan = Get-MiosWindowsRemotePlan
+        $plan.ConsoleUser | Should -Be 'owner'
+        @($plan.MicrosoftLinked) | Should -Be @('owner')
+        @($plan.Accounts) | Should -Not -Contain 'owner'
+        @($plan.AddToGroup) | Should -Not -Contain 'owner'
+        Set-MiosWindowsRemoteAccess
+        @($script:Calls | Where-Object { $_ -like '*WINDOWS-RDP-MICROSOFT-ACCOUNT*owner*' }).Count | Should -Be 1
+        @($script:Calls | Where-Object { $_ -match 'SET-LOCALUSER|NEW-LOCALUSER|add-group' }).Count | Should -Be 0
     }
 
     It 'refuses a built-in account even when the operator layer names it' {
@@ -145,6 +162,14 @@ Describe 'Sunshine on a Windows host streams the console from the tailnet only' 
         New-Fixture -Users $script:Local -SunshineInstalled $true
         Set-MiosWindowsRemoteAccess
         @($script:Calls | Where-Object { $_ -like 'winget *' }).Count | Should -Be 0
+    }
+
+    It 'pairs Moonlight through MiOS, never through Sunshine''s web UI, and sets no Sunshine login itself' {
+        New-Fixture -Users $script:Local -SunshineInstalled $false
+        Set-MiosWindowsRemoteAccess
+        @($script:Calls | Where-Object { $_ -like 'host *miosd stream pair --host * --pin <PIN>*' }).Count | Should -Be 1
+        @($script:Calls | Where-Object { $_ -like '*web UI*' }).Count | Should -Be 0
+        @($script:Calls | Where-Object { $_ -like '*--creds*' }).Count | Should -Be 0
     }
 
     It 'takes pins and ports from the system SSOT only' {

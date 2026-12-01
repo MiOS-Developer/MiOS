@@ -1,5 +1,5 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
-// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs
+// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
 //! Global tmux session selector (`miosd sessions`): the default entry of every interactive
 //! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
 //! nodes ([terminal.sessions]), starts new bare Tmux-OS sessions, opens the MiOS AI workspace
@@ -85,6 +85,15 @@ struct Config {
     /// What this node can serve now ([remote.sessions] availability, probed here): its own rows'
     /// gate, and what `--list --local` reports to the selector of every other node.
     availability: Option<Report>,
+    /// How a Windows peer's rows are judged ([windows.remote] probe): None = not judged.
+    windows_judge: Option<remote_avail::WindowsJudge>,
+    /// The local accounts a Windows peer's inventory reports the PrincipalSource of.
+    windows_accounts: Vec<String>,
+    /// This node has a tailnet address of its own (set when the tailnet view arrives): a port
+    /// silent to it is silent to tailnet clients too.
+    from_tailnet: bool,
+    /// [remote.sunshine.windows].host_probe: on a WSL guest, its Windows host's computer name.
+    windows_host_probe: String,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -263,6 +272,8 @@ enum Choice {
     },
     /// Cycle where graphical selections open ([remote.sessions] options entry).
     RemoteOptions,
+    /// Options: pair a Moonlight client with a host's Sunshine by the PIN Moonlight shows.
+    PairStream,
 }
 
 /// Glyphs that the Linux console font cannot draw get ASCII stand-ins there.
@@ -430,7 +441,31 @@ fn config(root: &Path) -> Result<Config, String> {
         Ok(remote) => (remote, None),
         Err(error) => (None, Some(error)),
     };
+    // A broken [windows.remote] probe leaves Windows rows unjudged and says why.
+    let (windows_judge, remote_error) = match remote
+        .as_ref()
+        .map(|_| remote_avail::WindowsJudge::from_doc(&v))
+        .transpose()
+    {
+        Ok(judge) => (judge.flatten(), remote_error),
+        Err(error) => (None, remote_error.or(Some(error))),
+    };
     Ok(Config {
+        windows_accounts: remote
+            .as_ref()
+            .map(Catalogue::windows_accounts)
+            .unwrap_or_default(),
+        windows_judge,
+        from_tailnet: false,
+        windows_host_probe: v
+            .get("remote")
+            .and_then(|r| r.get("sunshine"))
+            .and_then(|s| s.get("windows"))
+            .and_then(|w| w.get("host_probe"))
+            .and_then(Value::as_str)
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or_default()
+            .to_owned(),
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
             as u64,
@@ -739,10 +774,27 @@ fn powershell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// The read-only Windows facts a Windows host's rows are judged by (no elevation, nothing
+/// changed): the console user and each MiOS account's PrincipalSource (Get-LocalUser), printed
+/// as one marked JSON line before the tmux listing. It never throws: a host that cannot say
+/// prints no line, and its rows are judged on the TCP probe alone.
+fn windows_facts_script(c: &Config) -> String {
+    let names: Vec<String> = c
+        .windows_accounts
+        .iter()
+        .map(|name| powershell_quote(name))
+        .collect();
+    format!(
+        "try {{ $mf=@{{console_user='';accounts=@{{}}}}; try {{ $mf.console_user=[string](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName }} catch {{}}; foreach ($mn in @({})) {{ $mu=Get-LocalUser -Name $mn -ErrorAction SilentlyContinue -ErrorVariable me; if ($mu) {{ $mf.accounts[$mn]=[string]$mu.PrincipalSource }} elseif ($me -and [string]$me[0].FullyQualifiedErrorId -like 'UserNotFound*') {{ $mf.accounts[$mn]='Missing' }} }}; Write-Output ({} + ($mf | ConvertTo-Json -Compress)) }} catch {{}}; ",
+        names.join(","),
+        powershell_quote(remote_avail::WINDOWS_FACTS_MARKER)
+    )
+}
+
 fn windows_inventory_command(c: &Config) -> String {
     let script = format!(
-        "$ErrorActionPreference='Stop'; & {} -L {} list-sessions -F '{}'; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}",
-        powershell_quote(&c.windows_tmux), powershell_quote(&c.windows_socket), FORMAT
+        "$ErrorActionPreference='Stop'; {}& {} -L {} list-sessions -F '{}'; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}",
+        windows_facts_script(c), powershell_quote(&c.windows_tmux), powershell_quote(&c.windows_socket), FORMAT
     );
     format!(
         "{} -NoLogo -NoProfile -NonInteractive -Command {}",
@@ -779,8 +831,14 @@ fn native_windows_command(c: &Config, session: Option<&str>) -> String {
         Some(session) => format!("attach-session -t {}", powershell_quote(session)),
         None => format!("list-sessions -F {}", powershell_quote(FORMAT)),
     };
+    // The listing (not an attach) carries the host's read-only facts line first.
+    let facts = if session.is_none() {
+        windows_facts_script(c)
+    } else {
+        String::new()
+    };
     let script = format!(
-        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $exe=(Get-Command {} -CommandType Application -ErrorAction Stop).Source; $item=Get-Item -LiteralPath $exe -Force; if($item.LinkType -eq 'SymbolicLink' -and $item.Target){{$exe=[string]@($item.Target)[0]}}; $env:TERM={}; & $exe -L {} {}; exit $LASTEXITCODE",
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; {facts}$exe=(Get-Command {} -CommandType Application -ErrorAction Stop).Source; $item=Get-Item -LiteralPath $exe -Force; if($item.LinkType -eq 'SymbolicLink' -and $item.Target){{$exe=[string]@($item.Target)[0]}}; $env:TERM={}; & $exe -L {} {}; exit $LASTEXITCODE",
         powershell_quote(&c.windows_tmux), powershell_quote(&c.remote_term), powershell_quote(&c.windows_socket), action
     );
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -794,10 +852,18 @@ fn native_windows_command(c: &Config, session: Option<&str>) -> String {
     )
 }
 
-fn windows_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Session>, String> {
+/// A Windows peer's tmux sessions (or why it lists none) and the facts line its listing printed.
+fn windows_sessions(
+    c: &Config,
+    node: &Node,
+    deadline: Instant,
+) -> (
+    Result<Vec<Session>, String>,
+    Option<remote_avail::WindowsFacts>,
+) {
     let native = peer_config(c, &node.name, &node.address)
         .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
-    let out = run_bounded(
+    let out = match run_bounded(
         Command::new("ssh")
             .args(ssh_args(c, &node.address, &node.name))
             .arg(if native {
@@ -806,33 +872,102 @@ fn windows_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<Vec<Se
                 windows_inventory_command(c)
             }),
         deadline,
-    )
-    .map_err(|error| error.to_string())?;
+    ) {
+        Ok(out) => out,
+        Err(error) => return (Err(error), None),
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let facts = remote_avail::WindowsFacts::from_output(&stdout);
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr)
-            .lines()
-            .last()
-            .unwrap_or("Windows inventory unavailable")
-            .trim()
-            .into());
+        return (
+            Err(String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .last()
+                .unwrap_or("Windows inventory unavailable")
+                .trim()
+                .into()),
+            facts,
+        );
     }
-    let mut sessions = visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout)));
+    let listing: Vec<&str> = stdout
+        .lines()
+        .filter(|line| !line.starts_with(remote_avail::WINDOWS_FACTS_MARKER))
+        .collect();
+    let mut sessions = visible_sessions(c, parse_sessions(&listing.join("\n")));
     if !native && sessions.is_empty() {
-        return Err(
-            "No live native Windows sessions; creation requires the native Windows endpoint".into(),
+        return (
+            Err(
+                "No live native Windows sessions; creation requires the native Windows endpoint"
+                    .into(),
+            ),
+            facts,
         );
     }
     for session in sessions.iter_mut().filter(|_| !native) {
         session.unavailable = Some("Native Windows session is live; attach needs an authorized Windows ConPTY endpoint. Linux SSH PTY cannot attach it.".into());
     }
-    Ok(sessions)
+    (Ok(sessions), facts)
 }
 
-/// A peer's answer: its sessions and, from a MiOS node new enough to say, what it can serve.
+/// The name a Windows host's reasons give it: its computer name, else what the selector shows.
+fn windows_display_name(node: &Node) -> String {
+    [
+        node.host_name.as_str(),
+        node.dns_name.split('.').next().unwrap_or_default(),
+        node.name.as_str(),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty())
+    .unwrap_or_default()
+    .to_owned()
+}
+
+/// A Windows peer, judged ([windows.remote] probe): its inventory over ssh and -- at the same
+/// time, from this host -- how its RDP and Sunshine ports answer. Its rows are judged even when
+/// it lists no tmux session.
+fn windows_peer(c: &Config, node: &Node, deadline: Instant) -> PeerInventory {
+    let (listing, facts, reach) = std::thread::scope(|scope| {
+        let probe = c.windows_judge.as_ref().map(|judge| {
+            let timeout = judge
+                .timeout
+                .min(deadline.saturating_duration_since(Instant::now()))
+                .max(Duration::from_millis(50));
+            let address = node.address.clone();
+            scope.spawn(move || remote_avail::probe_tcp(&address, &judge.ports, timeout))
+        });
+        let (listing, facts) = windows_sessions(c, node, deadline);
+        let reach = probe.and_then(|dial| dial.join().ok()).unwrap_or_default();
+        (listing, facts, reach)
+    });
+    let availability = c.windows_judge.as_ref().map(|judge| {
+        judge.report(
+            &windows_display_name(node),
+            facts.as_ref(),
+            &reach,
+            c.from_tailnet,
+        )
+    });
+    match listing {
+        Ok(sessions) => PeerInventory {
+            sessions,
+            availability,
+            error: None,
+        },
+        Err(error) => PeerInventory {
+            sessions: Vec::new(),
+            availability,
+            error: Some(error),
+        },
+    }
+}
+
+/// A peer's answer: its sessions and, from a MiOS node new enough to say, what it can serve;
+/// `error` = why it lists no session although it answered (a Windows host judged regardless).
 #[derive(Default)]
 struct PeerInventory {
     sessions: Vec<Session>,
     availability: Option<Report>,
+    error: Option<String>,
 }
 
 impl From<Vec<Session>> for PeerInventory {
@@ -840,6 +975,7 @@ impl From<Vec<Session>> for PeerInventory {
         Self {
             sessions,
             availability: None,
+            error: None,
         }
     }
 }
@@ -867,6 +1003,7 @@ fn peer_inventory(c: &Config, value: &serde_json::Value) -> Result<PeerInventory
     Ok(PeerInventory {
         sessions: visible_sessions(c, sessions),
         availability,
+        error: None,
     })
 }
 
@@ -877,7 +1014,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
             PeerBackend::WindowsInterop | PeerBackend::NativeWindows
         )
     }) {
-        return windows_sessions(c, node, deadline).map(PeerInventory::from);
+        return Ok(windows_peer(c, node, deadline));
     }
 
     let program = peer_config(c, &node.name, &node.address)
@@ -1421,9 +1558,11 @@ where
                     Ok(PeerInventory {
                         sessions,
                         availability,
+                        error,
                     }) => {
                         node.sessions = sessions;
                         node.availability = availability;
+                        node.error = error;
                     }
                     Err(e) => node.error = Some(e),
                 }
@@ -1447,16 +1586,19 @@ fn tailnet_view(c: &Config, deadline: Instant) -> (SelfView, Vec<Node>) {
     );
     let stdout = status.map(|o| o.stdout).unwrap_or_default();
     let candidates = collect_tailscale_candidates(c, &stdout);
-    (
-        self_view(&stdout),
-        query_candidate_nodes(
-            c,
-            candidates,
-            deadline,
-            probe_mios_node_udp,
-            remote_sessions,
-        ),
-    )
+    let view = self_view(&stdout);
+    // A Windows peer's silent port rules its rows out only when this node dials it from the
+    // tailnet itself (a NAT guest is filtered where tailnet clients are not).
+    let mut c = c.clone();
+    c.from_tailnet = !view.address.is_empty();
+    let nodes = query_candidate_nodes(
+        &c,
+        candidates,
+        deadline,
+        probe_mios_node_udp,
+        remote_sessions,
+    );
+    (view, nodes)
 }
 
 /// Query the tailnet on a worker thread; the selector polls the receiver between frames.
@@ -1734,16 +1876,30 @@ fn remote_rows(
         }
     }
     if let Some(entry) = options {
+        let label = menu_text(catalogue.entry_label(&entry), c.console);
         out.push((
             Some(Choice::RemoteOptions),
             Line::from(format!(
-                "{}{}open graphical sessions in: {}",
-                menu_text(catalogue.entry_label(&entry), c.console),
+                "{label}{}open graphical sessions in: {}",
                 g.sep,
                 delivery.label()
             )),
             bold,
         ));
+        // Pairing is one step here, never Sunshine's web UI: offered where a host streams.
+        if hosts
+            .iter()
+            .any(|host| catalogue.pairs_moonlight(&host.roles))
+        {
+            out.push((
+                Some(Choice::PairStream),
+                Line::from(format!(
+                    "{label}{}Pair a Moonlight client (enter the PIN Moonlight shows)",
+                    g.sep
+                )),
+                bold,
+            ));
+        }
     }
     out
 }
@@ -2934,6 +3090,7 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             entry,
             transport,
         } => return remote_handoff(c, nodes, node, &entry, transport),
+        Choice::PairStream => return pair_handoff(c, nodes),
         Choice::Attach { node, session } if nodes[node].local => {
             Command::new(TERMINAL).args(["--session", &session]).exec()
         }
@@ -3170,9 +3327,28 @@ fn remote_handoff(
         if let Some(note) = &target.note {
             let _ = writeln!(out, "  {note}");
         }
+        // Moonlight asks to pair a host it has not paired yet: its PIN is entered here, and the
+        // host's Sunshine takes it through its local API (never its web UI).
+        if kind == Some(Kind::Sunshine) {
+            let _ = write!(
+                out,
+                "\n  If Moonlight shows a pairing PIN, enter it here (Enter skips): "
+            );
+            let _ = out.flush();
+            let pin = read_answer();
+            if !pin.is_empty() {
+                pair_and_report(c, chosen, &pin, &mut out);
+            }
+        }
     } else {
         let _ = writeln!(out, "Cancelled; nothing was opened.");
     }
+    back_to_selector(c, &mut out)
+}
+
+/// "Enter: back to the session selector", then the selector again.
+fn back_to_selector(c: &Config, out: &mut std::io::Stdout) -> String {
+    use std::io::Write;
     let _ = write!(out, "\nEnter: back to the session selector ");
     let _ = out.flush();
     let _ = read_answer();
@@ -3184,6 +3360,236 @@ fn remote_handoff(
         Err(error) => error,
     };
     format!("exec failed: {error}")
+}
+
+/// This WSL guest's Windows host: its computer name through interop ([remote.sunshine.windows]
+/// host_probe), bounded; None off a WSL guest or when it cannot say.
+fn this_windows_host(c: &Config) -> Option<String> {
+    if c.virtualization != "wsl" || c.windows_host_probe.is_empty() {
+        return None;
+    }
+    let out = run_bounded(
+        &mut Command::new(&c.windows_host_probe),
+        Instant::now() + LOCAL_DEADLINE,
+    )
+    .ok()
+    .filter(|out| out.status.success())?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The `miosd stream pair` that pairs on `node`: run here (this host's Sunshine, or this WSL
+/// guest's Windows host's through interop), or over the mesh SSH path on the host whose
+/// Sunshine it is (a Windows host's through its windows-interop guest). Its own output reports.
+fn pair_command(
+    c: &Config,
+    node: &Node,
+    pin: &str,
+    name: Option<&str>,
+    pairing_id: Option<&str>,
+) -> Result<Command, String> {
+    crate::stream_pair::check_request(pin, name, pairing_id)?;
+    let backend = peer_config(c, &node.name, &node.address).map(|peer| peer.backend.clone());
+    let windows = matches!(
+        backend,
+        Some(PeerBackend::WindowsInterop | PeerBackend::NativeWindows)
+    );
+    let mut tail: Vec<String> = vec!["stream".into(), "pair".into(), "--pin".into(), pin.into()];
+    if windows {
+        tail.push("--windows".into());
+    }
+    if let Some(name) = name {
+        tail.extend(["--name".into(), name.into()]);
+    }
+    if let Some(id) = pairing_id {
+        tail.extend(["--pairing-id".into(), id.into()]);
+    }
+    let own_windows_host = windows
+        && this_windows_host(c).is_some_and(|computer| {
+            [
+                node.host_name.as_str(),
+                node.dns_name.split('.').next().unwrap_or_default(),
+                node.name.as_str(),
+            ]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&computer))
+        });
+    if node.local || own_windows_host {
+        let exe = std::env::current_exe().map_err(|e| format!("miosd: {e}"))?;
+        let mut command = Command::new(exe);
+        // `--root` belongs to the verb (stream pair), not to miosd itself.
+        command
+            .args(&tail[..2])
+            .arg("--root")
+            .arg(&c.root)
+            .args(&tail[2..]);
+        return Ok(command);
+    }
+    match backend {
+        Some(PeerBackend::NativeWindows) => Err(format!(
+            "{} is reached through its native Windows endpoint, which holds no Sunshine login: pair it from its WSL guest (a windows-interop peer), or on that guest: miosd stream pair --windows --pin <PIN>",
+            node.name
+        )),
+        _ => {
+            let program = peer_config(c, &node.name, &node.address)
+                .and_then(|peer| peer.inventory_program.as_deref())
+                .unwrap_or(&c.inventory_program);
+            let remote: Vec<String> = std::iter::once(shell_quote(program))
+                .chain(tail.iter().map(|arg| shell_quote(arg)))
+                .collect();
+            let mut command = Command::new("ssh");
+            command
+                .args(ssh_args(c, &node.address, &node.name))
+                .arg(remote.join(" "));
+            Ok(command)
+        }
+    }
+}
+
+/// Pair on `node` now, the result printed by the pairing itself; a failure to start it here.
+fn pair_and_report(c: &Config, node: &Node, pin: &str, out: &mut std::io::Stdout) {
+    use std::io::Write;
+    match pair_command(c, node, pin, None, None).and_then(|mut command| {
+        command
+            .status()
+            .map_err(|error| format!("{}: {error}", command.get_program().to_string_lossy()))
+    }) {
+        Ok(status) if status.success() => {}
+        Ok(_) => {
+            let _ = writeln!(
+                out,
+                "  Not paired: start pairing in Moonlight again and enter the new PIN."
+            );
+        }
+        Err(error) => {
+            let _ = writeln!(out, "  Not paired: {}", menu_text(&error, c.console));
+        }
+    }
+}
+
+/// Options > Pair a Moonlight client: the host whose Sunshine pairs (asked when several stream),
+/// then the PIN Moonlight shows once pairing starts there (add the host, select it).
+fn pair_handoff(c: &Config, nodes: &[Node]) -> String {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let Some(catalogue) = &c.remote else {
+        return "Remote sessions are not configured".into();
+    };
+    let hosts: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| catalogue.pairs_moonlight(&node.roles))
+        .collect();
+    let _ = writeln!(out, "\nPair a Moonlight client");
+    let chosen = match hosts.as_slice() {
+        [] => {
+            let _ = writeln!(out, "  No host here streams to Moonlight.");
+            None
+        }
+        [one] => Some(*one),
+        many => {
+            for (index, node) in many.iter().enumerate() {
+                let _ = writeln!(out, "  {}. {}", index + 1, menu_text(&node.name, c.console));
+            }
+            let _ = write!(out, "  Which host's Sunshine [1-{}]: ", many.len());
+            let _ = out.flush();
+            read_answer()
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| many.get(n.wrapping_sub(1)))
+                .copied()
+        }
+    };
+    match chosen {
+        Some(node) => {
+            let _ = write!(
+                out,
+                "  In Moonlight, add {} and select it to start pairing; then enter the PIN it shows (Enter cancels): ",
+                menu_text(
+                    if node.dns_name.is_empty() { &node.name } else { &node.dns_name },
+                    c.console
+                )
+            );
+            let _ = out.flush();
+            let pin = read_answer();
+            if pin.is_empty() {
+                let _ = writeln!(out, "  Cancelled; nothing was paired.");
+            } else {
+                pair_and_report(c, node, &pin, &mut out);
+            }
+        }
+        None if !hosts.is_empty() => {
+            let _ = writeln!(out, "  Cancelled; nothing was paired.");
+        }
+        None => {}
+    }
+    back_to_selector(c, &mut out)
+}
+
+/// `miosd stream pair --host <h>`: find `host` among this node and its mesh hosts (the tailnet
+/// and [[terminal.sessions.peers]], no inventory query) and pair there.
+pub fn pair_on_host(args: &crate::stream_pair::PairArgs, host: &str) -> Result<String, String> {
+    crate::stream_pair::check_request(&args.pin, args.name.as_deref(), args.pairing_id.as_deref())?;
+    let c = config(&args.root)?;
+    let me = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case(&me) {
+        let here = crate::stream_pair::PairArgs {
+            host: None,
+            ..args.clone()
+        };
+        return crate::stream_pair::pair_here(&here);
+    }
+    let status = run_bounded(
+        Command::new("tailscale").args(["status", "--json"]),
+        Instant::now() + TAILSCALE_DEADLINE,
+    );
+    let stdout = status.map(|o| o.stdout).unwrap_or_default();
+    let view = self_view(&stdout);
+    if host.eq_ignore_ascii_case(&view.dns_name)
+        || host.eq_ignore_ascii_case(&view.host_name)
+        || (!view.address.is_empty() && host == view.address)
+    {
+        let here = crate::stream_pair::PairArgs {
+            host: None,
+            ..args.clone()
+        };
+        return crate::stream_pair::pair_here(&here);
+    }
+    let wanted = host.trim_end_matches('.');
+    let node = collect_tailscale_candidates(&c, &stdout)
+        .into_iter()
+        .map(|(node, _)| node)
+        .find(|node| {
+            [
+                node.name.as_str(),
+                node.host_name.as_str(),
+                node.dns_name.as_str(),
+                node.dns_name.split('.').next().unwrap_or_default(),
+                node.address.as_str(),
+            ]
+            .iter()
+            .any(|n| !n.is_empty() && n.eq_ignore_ascii_case(wanted))
+        })
+        .ok_or_else(|| {
+            format!("no mesh host {host} here (tailnet peers and [[terminal.sessions.peers]])")
+        })?;
+    let mut command = pair_command(
+        &c,
+        &node,
+        &args.pin,
+        args.name.as_deref(),
+        args.pairing_id.as_deref(),
+    )?;
+    let status = command
+        .status()
+        .map_err(|error| format!("{}: {error}", command.get_program().to_string_lossy()))?;
+    if status.success() {
+        Ok(String::new())
+    } else {
+        Err(crate::stream_pair::REPORTED.into())
+    }
 }
 
 /// The web terminal's logon ([terminal.remote_login].web_entry; the ttyd bash terminal and the
@@ -4139,6 +4545,10 @@ mod tests {
             remote_error: None,
             virtualization: String::new(),
             availability: None,
+            windows_judge: None,
+            windows_accounts: Vec::new(),
+            from_tailnet: false,
+            windows_host_probe: String::new(),
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -5244,5 +5654,206 @@ mod tests {
         assert_eq!(windows.roles, ["windows"]);
         assert_eq!(windows.host_name, "MIOS-1");
         assert_eq!(windows.dns_name, "mios-1.t.ts.net");
+    }
+
+    /// The selector with the vendor catalogue and the vendor Windows judge, as config() builds it.
+    fn windows_cfg() -> Config {
+        let mut c = remote_cfg();
+        c.windows_judge = remote_avail::WindowsJudge::from_doc(vendor_doc()).unwrap();
+        assert!(
+            c.windows_judge.is_some(),
+            "the vendor SSOT judges Windows hosts"
+        );
+        c.windows_accounts = c.remote.as_ref().unwrap().windows_accounts();
+        c
+    }
+
+    #[test]
+    fn a_windows_listing_carries_its_read_only_facts_line_and_an_attach_does_not() {
+        let c = windows_cfg();
+        let doc = vendor_doc();
+        let user = doc["identity"]["username"].as_str().unwrap();
+        let facts = windows_facts_script(&c);
+        assert!(facts.contains(&format!("'{user}'")), "{facts}");
+        assert!(facts.contains("Get-LocalUser") && facts.contains("PrincipalSource"));
+        assert!(facts.contains(&format!("'{}'", remote_avail::WINDOWS_FACTS_MARKER)));
+        // Read-only: nothing that changes an account, a group or a setting.
+        for verb in ["Set-", "New-", "Add-", "Remove-", "Enable-", "Disable-"] {
+            assert!(!facts.contains(verb), "{verb} in {facts}");
+        }
+        assert!(windows_inventory_command(&c).contains("Get-LocalUser"));
+        let decode = |command: String| -> String {
+            let b64 = command.rsplit(' ').next().unwrap().to_owned();
+            let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut bits = Vec::new();
+            for ch in b64.bytes().filter(|b| *b != b'=') {
+                bits.push(table.iter().position(|t| *t == ch).unwrap() as u32);
+            }
+            let mut bytes = Vec::new();
+            for chunk in bits.chunks(4) {
+                let n = chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0u32, |n, (i, v)| n | (v << (18 - 6 * i)));
+                for i in 0..chunk.len().saturating_sub(1) {
+                    bytes.push((n >> (16 - 8 * i)) as u8);
+                }
+            }
+            let units: Vec<u16> = bytes
+                .chunks(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            String::from_utf16(&units).unwrap()
+        };
+        assert!(decode(native_windows_command(&c, None)).contains("Get-LocalUser"));
+        assert!(!decode(native_windows_command(&c, Some("work"))).contains("Get-LocalUser"));
+        // The listing still parses with the facts line in it; the line is not a session.
+        let out = format!(
+            "{}{{\"console_user\":\"MIOS-1\\\\{user}\",\"accounts\":{{\"{user}\":\"MicrosoftAccount\"}}}}\nwork\t2\t0\n",
+            remote_avail::WINDOWS_FACTS_MARKER
+        );
+        let facts = remote_avail::WindowsFacts::from_output(&out).unwrap();
+        assert_eq!(facts.accounts[user], "MicrosoftAccount");
+        let listing: Vec<&str> = out
+            .lines()
+            .filter(|l| !l.starts_with(remote_avail::WINDOWS_FACTS_MARKER))
+            .collect();
+        assert_eq!(parse_sessions(&listing.join("\n")).len(), 1);
+    }
+
+    #[test]
+    fn a_windows_peer_is_judged_even_when_it_lists_no_session() {
+        let c = windows_cfg();
+        let judge = c.windows_judge.clone().unwrap();
+        let user = vendor_doc()["identity"]["username"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let windows = Node {
+            host_name: "MIOS-1".into(),
+            roles: vec!["windows".into()],
+            dns_name: "mios-1.tailnet.ts.net".into(),
+            ..peer("mios-1")
+        };
+        let nodes = query_candidate_nodes(
+            &c,
+            vec![(windows, true)],
+            Instant::now() + Duration::from_secs(2),
+            |_, _, _| true,
+            |_c, node, _deadline| -> Result<PeerInventory, String> {
+                let facts = remote_avail::WindowsFacts {
+                    console_user: format!("MIOS-1\\{user}"),
+                    accounts: [(user.clone(), "MicrosoftAccount".to_owned())]
+                        .into_iter()
+                        .collect(),
+                };
+                let reach = judge
+                    .ports
+                    .iter()
+                    .map(|(k, _)| (k.clone(), remote_avail::Reach::Answered))
+                    .collect();
+                Ok(PeerInventory {
+                    sessions: Vec::new(),
+                    availability: Some(judge.report(
+                        &windows_display_name(node),
+                        Some(&facts),
+                        &reach,
+                        true,
+                    )),
+                    error: Some("No live native Windows sessions".into()),
+                })
+            },
+        );
+        assert_eq!(
+            nodes[0].error.as_deref(),
+            Some("No live native Windows sessions")
+        );
+        let blade = with_host(local(&[]), &["blade"], "mios-b550.tailnet.ts.net");
+        let all = [blade, nodes[0].clone()];
+        let rows = remote_rows(&c, &all, Delivery::Both, &ASCII);
+        // The console user is Microsoft-linked: its RDP row is a notice with the fix, and the
+        // Sunshine stream (no sign-in) stays the way in.
+        let rdp = rows
+            .iter()
+            .find_map(|row| match &row.0 {
+                Some(Choice::Notice(reason))
+                    if row.1.to_string().contains("Windows desktop (console user)")
+                        && row.1.to_string().contains("RDP") =>
+                {
+                    Some(reason.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            rdp.contains("Microsoft account")
+                && rdp.contains(
+                    "Settings > Accounts > Your info > Sign in with a local account instead"
+                )
+                && rdp.contains("MIOS-1"),
+            "{rdp}"
+        );
+        assert!(rows.iter().any(|row| matches!(&row.0,
+            Some(Choice::Remote { node: 1, entry, transport: Some(Kind::Sunshine) }) if entry == "windows")));
+        // Options offers pairing once, because a host here streams to Moonlight.
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.0 == Some(Choice::PairStream))
+                .count(),
+            1
+        );
+        // Only hosts without a stream: no pairing row.
+        let dev = [with_host(local(&[]), &["dev"], "mios-dev.tailnet.ts.net")];
+        assert!(!remote_rows(&c, &dev, Delivery::Both, &ASCII)
+            .iter()
+            .any(|row| row.0 == Some(Choice::PairStream)));
+    }
+
+    #[test]
+    fn pairing_runs_here_or_over_the_mesh_ssh_path_and_never_takes_a_bad_pin() {
+        let mut c = windows_cfg();
+        c.peers = vec![
+            PeerConfig {
+                node: "mios-1".into(),
+                backend: PeerBackend::WindowsInterop,
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: "mios-2".into(),
+                backend: PeerBackend::NativeWindows,
+                ..PeerConfig::default()
+            },
+        ];
+        let args = |command: &Command| -> Vec<String> {
+            command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let here = pair_command(&c, &local(&[]), "4321", Some("iPhone"), None).unwrap();
+        assert_eq!(
+            args(&here),
+            ["stream", "pair", "--root", "/", "--pin", "4321", "--name", "iPhone"]
+        );
+        let blade = pair_command(&c, &peer("mios-b550"), "4321", None, None).unwrap();
+        assert_eq!(blade.get_program(), "ssh");
+        let blade = args(&blade);
+        assert_eq!(
+            blade.last().unwrap(),
+            "'/usr/bin/miosd' 'stream' 'pair' '--pin' '4321'"
+        );
+        assert!(blade.contains(&"BatchMode=yes".to_owned()));
+        // A Windows host pairs through its WSL guest (the windows-interop peer), via interop there.
+        let windows = pair_command(&c, &peer("mios-1"), "4321", None, None).unwrap();
+        assert_eq!(
+            args(&windows).last().unwrap(),
+            "'/usr/bin/miosd' 'stream' 'pair' '--pin' '4321' '--windows'"
+        );
+        assert!(pair_command(&c, &peer("mios-2"), "4321", None, None)
+            .unwrap_err()
+            .contains("WSL guest"));
+        // A PIN that is not Moonlight's 4 digits, or a hostile name, never reaches a command.
+        assert!(pair_command(&c, &peer("mios-b550"), "4321; reboot", None, None).is_err());
+        assert!(pair_command(&c, &peer("mios-b550"), "4321", Some("a\nb"), None).is_err());
     }
 }

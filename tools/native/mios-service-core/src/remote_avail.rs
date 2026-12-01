@@ -1,6 +1,6 @@
-// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.
+// AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; a Windows host's judgement ([windows.remote] probe: its inventory's local-account facts and a bounded TCP probe of windows_rdp and the Sunshine ports from the selector's host); and Guacamole's stable connection ids and client URLs.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
-// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, windows_gate_off, report, Report::transport, stream_launch, stream_blocker, streams, fill, host_label, connection_id, client_identifier, client_path
+// AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, windows_gate_off, report, Report::transport, Report::windows_blocker, stream_launch, stream_blocker, streams, fill, WindowsFacts::from_output, WindowsJudge::from_doc, WindowsJudge::report, probe_tcp, host_label, connection_id, client_identifier, client_path
 // A WSL guest's KMS device (vkms, [wsl2.kernel]) is judged by crate::wsl_kms: probed on the guest, its missing step joins the MiOS session's reason.
 //! One answer to "can this host serve that session over that transport, and if not, why?".
 //!
@@ -423,6 +423,10 @@ pub struct Report {
     pub data: Vec<Session>,
     #[serde(default)]
     pub streams: Vec<Stream>,
+    /// A Windows host's answer ([`WindowsJudge::report`]): its sign-in accounts and the ports the
+    /// selector's host reached there. None for a MiOS host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<WindowsHost>,
 }
 
 impl Report {
@@ -438,6 +442,24 @@ impl Report {
 
     pub fn stream(&self, id: &str) -> Option<&Stream> {
         self.streams.iter().find(|s| s.id == id)
+    }
+
+    /// What ruled a Windows host's RDP row out: the [ports] key it dials did not answer, or the
+    /// account it signs in as is not a local one. None = nothing known against it.
+    pub fn windows_blocker(&self, account: Option<&str>, port_key: &str) -> Option<String> {
+        let windows = self.windows.as_ref()?;
+        let port = windows
+            .ports
+            .iter()
+            .find(|p| !port_key.is_empty() && p.key == port_key && !p.available);
+        let account = account.and_then(|name| {
+            windows
+                .accounts
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(name) && !a.available)
+        });
+        port.and_then(|p| p.reason.clone())
+            .or_else(|| account.and_then(|a| a.reason.clone()))
     }
 }
 
@@ -793,6 +815,7 @@ pub fn report(
         probed: live.listening.is_some() || !live.hyprland.is_empty(),
         data: out,
         streams,
+        windows: None,
     })
 }
 
@@ -953,6 +976,314 @@ pub fn streams(data: &Value, root: &Path) -> Result<Vec<Stream>, String> {
         });
     }
     Ok(out)
+}
+
+// ------------------------------------------------------------------ Windows hosts
+
+/// How one TCP port of a host answered a connect from the probing host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reach {
+    /// A connection: something listens there and the path admits this host.
+    Answered,
+    /// Refused (RST): the path admits this host and nothing listens.
+    Refused,
+    /// No answer in time, or no route: nothing listens or a firewall drops this host.
+    Silent,
+}
+
+/// One [ports] key a Windows host was dialled on from the selector's host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortReach {
+    pub object: String,
+    pub key: String,
+    pub port: u16,
+    pub reach: Reach,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// One local MiOS account a Windows host signs RDP in as ([windows.remote].accounts).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub object: String,
+    pub name: String,
+    /// Get-LocalUser's PrincipalSource (Local, MicrosoftAccount, ActiveDirectory, AzureAD), or
+    /// "Missing" when the host has no such account.
+    pub source: String,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// A Windows host's part of its [`Report`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowsHost {
+    pub object: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub console_user: String,
+    pub accounts: Vec<Account>,
+    pub ports: Vec<PortReach>,
+    /// The probing host has a tailnet address of its own, so a port silent to it is silent to
+    /// a tailnet client too.
+    pub from_tailnet: bool,
+}
+
+/// The line a Windows inventory prints its facts on, before its JSON.
+pub const WINDOWS_FACTS_MARKER: &str = "MIOS-WINDOWS-FACTS ";
+
+/// What a Windows host's read-only inventory says (no elevation): the console user and the
+/// PrincipalSource of each account it was asked about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsFacts {
+    #[serde(default)]
+    pub console_user: String,
+    #[serde(default)]
+    pub accounts: BTreeMap<String, String>,
+}
+
+impl WindowsFacts {
+    /// The facts line among an inventory's output lines; None when the host printed none.
+    pub fn from_output(text: &str) -> Option<Self> {
+        text.lines()
+            .rev()
+            .find_map(|line| {
+                line.trim_end_matches('\r')
+                    .strip_prefix(WINDOWS_FACTS_MARKER)
+            })
+            .and_then(|json| serde_json::from_str(json.trim()).ok())
+    }
+}
+
+/// A stream surface of a Windows host, judged by the TCP ports its clients dial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbedStream {
+    id: String,
+    short: String,
+    keys: Vec<String>,
+}
+
+/// How the selector judges a Windows host ([windows.remote] probe_keys, probe_streams,
+/// probe_timeout_ms, microsoft_account_reason): built once from the SSOT, then applied to each
+/// host's inventory facts and TCP probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsJudge {
+    /// Every [ports] key dialled on a Windows host, and its port.
+    pub ports: Vec<(String, u16)>,
+    /// Each connect's bound.
+    pub timeout: std::time::Duration,
+    streams: Vec<ProbedStream>,
+    microsoft_reason: String,
+}
+
+fn fill_account(template: &str, account: &str, host: &str) -> String {
+    template
+        .replace("{account}", account)
+        .replace("{host}", host)
+}
+
+impl WindowsJudge {
+    /// None when [windows.remote] declares no probe.
+    pub fn from_doc(data: &Value) -> Result<Option<Self>, String> {
+        let ctx = "windows.remote";
+        let Some(t) = at(data, ctx) else {
+            return Ok(None);
+        };
+        if t.get("probe_keys").is_none() && t.get("probe_streams").is_none() {
+            return Ok(None);
+        }
+        let mut keys = opt_strs(t, "probe_keys", ctx)?;
+        let mut streams = Vec::new();
+        for id in opt_strs(t, "probe_streams", ctx)? {
+            let sctx = format!("streaming.hosts.{id}");
+            let spec = at(data, &sctx).ok_or_else(|| {
+                format!("[{ctx}].probe_streams names [{sctx}], which does not exist")
+            })?;
+            // A "lo..hi" range is a fixed band (Steam's): a stream is dialled on its named ports.
+            let tcp: Vec<String> = opt_strs(spec, "tcp", &sctx)?
+                .into_iter()
+                .filter(|key| !key.contains(".."))
+                .collect();
+            if tcp.is_empty() {
+                return Err(format!("[{sctx}] names no tcp port key to dial"));
+            }
+            for key in &tcp {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+            let short = opt_s(spec, "short", &sctx)?;
+            streams.push(ProbedStream {
+                short: if short.is_empty() { id.clone() } else { short },
+                id,
+                keys: tcp,
+            });
+        }
+        let ports = keys
+            .iter()
+            .map(|key| port_of(data, key).map(|port| (key.clone(), port)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ms = match t.get("probe_timeout_ms") {
+            None => 800,
+            Some(v) => v
+                .as_integer()
+                .filter(|ms| (1..=10_000).contains(ms))
+                .ok_or_else(|| format!("[{ctx}].probe_timeout_ms must be 1..10000"))?,
+        };
+        let microsoft_reason = s(t, "microsoft_account_reason", ctx)?;
+        let rest = microsoft_reason
+            .replace("{account}", "")
+            .replace("{host}", "");
+        if microsoft_reason.trim().is_empty()
+            || rest.contains(['{', '}'])
+            || !microsoft_reason.contains("{account}")
+        {
+            return Err(format!(
+                "[{ctx}].microsoft_account_reason must name {{account}} and may name {{host}}, nothing else"
+            ));
+        }
+        Ok(Some(Self {
+            ports,
+            timeout: std::time::Duration::from_millis(ms.unsigned_abs()),
+            streams,
+            microsoft_reason,
+        }))
+    }
+
+    /// The report Windows host `host` (its name as the selector shows it) is judged by: what its
+    /// inventory said (None = it said nothing) and how its ports answered this host.
+    pub fn report(
+        &self,
+        host: &str,
+        facts: Option<&WindowsFacts>,
+        reach: &BTreeMap<String, Reach>,
+        from_tailnet: bool,
+    ) -> Report {
+        let ms = self.timeout.as_millis();
+        let ports: Vec<PortReach> = self
+            .ports
+            .iter()
+            .filter_map(|(key, port)| {
+                let answer = *reach.get(key)?;
+                let reason = match answer {
+                    Reach::Answered => None,
+                    Reach::Refused => Some(format!(
+                        "nothing listens on {host}:{port} ([ports].{key}): the connection was refused"
+                    )),
+                    Reach::Silent if from_tailnet => Some(format!(
+                        "{host}:{port} ([ports].{key}) did not answer this host within {ms} ms: \
+                         nothing serves it there, or its firewall drops the tailnet"
+                    )),
+                    // A NAT guest is filtered where a tailnet client is not: no verdict.
+                    Reach::Silent => None,
+                };
+                Some(PortReach {
+                    object: "mios.port_reach".into(),
+                    key: key.clone(),
+                    port: *port,
+                    reach: answer,
+                    available: reason.is_none(),
+                    reason,
+                })
+            })
+            .collect();
+        let streams = self
+            .streams
+            .iter()
+            .filter(|stream| stream.keys.iter().all(|key| reach.contains_key(key)))
+            .map(|stream| {
+                let reason = ports
+                    .iter()
+                    .filter(|p| stream.keys.contains(&p.key))
+                    .find_map(|p| p.reason.clone())
+                    .map(|why| format!("{} is not serving on {host}: {why}", stream.short));
+                Stream {
+                    object: "mios.stream.launch_hint".into(),
+                    id: stream.id.clone(),
+                    available: reason.is_none(),
+                    reason,
+                }
+            })
+            .collect();
+        let accounts = facts
+            .map(|f| {
+                f.accounts
+                    .iter()
+                    .map(|(name, source)| {
+                        let reason = match source.as_str() {
+                            "Local" => None,
+                            "MicrosoftAccount" => {
+                                Some(fill_account(&self.microsoft_reason, name, host))
+                            }
+                            "Missing" => Some(format!(
+                                "{host} has no local account {name}: MiOS never creates one; create it in Windows yourself"
+                            )),
+                            other => Some(format!(
+                                "{name} on {host} is a {other} account, not a local one: Windows RDP signs in with local MiOS accounts only"
+                            )),
+                        };
+                        Account {
+                            object: "mios.windows_account".into(),
+                            name: name.clone(),
+                            source: source.clone(),
+                            available: reason.is_none(),
+                            reason,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Report {
+            object: "list".into(),
+            host: HostFacts::default(),
+            probed: !reach.is_empty(),
+            data: Vec::new(),
+            streams,
+            windows: Some(WindowsHost {
+                object: "mios.windows_host".into(),
+                console_user: facts.map(|f| f.console_user.clone()).unwrap_or_default(),
+                accounts,
+                ports,
+                from_tailnet,
+            }),
+        }
+    }
+}
+
+/// Dial every port of `address` at once, each connect bounded by `timeout` (so the whole probe is
+/// too). Only an IP address is dialled: resolving a name is a call nothing bounds.
+pub fn probe_tcp(
+    address: &str,
+    ports: &[(String, u16)],
+    timeout: std::time::Duration,
+) -> BTreeMap<String, Reach> {
+    let Ok(ip) = address
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<std::net::IpAddr>()
+    else {
+        return BTreeMap::new();
+    };
+    std::thread::scope(|scope| {
+        let pending: Vec<_> = ports
+            .iter()
+            .map(|(key, port)| {
+                let target = std::net::SocketAddr::new(ip, *port);
+                let dial = scope.spawn(move || {
+                    match std::net::TcpStream::connect_timeout(&target, timeout) {
+                        Ok(_) => Reach::Answered,
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                            Reach::Refused
+                        }
+                        Err(_) => Reach::Silent,
+                    }
+                });
+                (key.clone(), dial)
+            })
+            .collect();
+        pending
+            .into_iter()
+            .map(|(key, dial)| (key, dial.join().unwrap_or(Reach::Silent)))
+            .collect()
+    })
 }
 
 // ------------------------------------------------------------------ Guacamole links
@@ -1519,5 +1850,172 @@ launch_help = "Pair {host}:{port} in Moonlight"
         let j: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(j["host"], BLADE.json());
         assert_eq!(j["data"][0]["type"], "mios");
+        // A MiOS host's report carries no Windows part, and an older reader's JSON still parses.
+        assert!(j.get("windows").is_none());
+    }
+
+    const WINDOWS: &str = r#"
+[ports]
+windows_rdp = 3389
+sunshine_https = 47984
+sunshine = 47989
+sunshine_rtsp = 48010
+steam_remote_play = 27036
+steam_stream_tcp = 27037
+[windows.remote]
+probe_keys = ["windows_rdp"]
+probe_streams = ["mios-sunshine"]
+probe_timeout_ms = 300
+microsoft_account_reason = "{account} on {host} is linked to a Microsoft account: switch it (Settings > Accounts > Your info > Sign in with a local account instead)."
+[streaming.hosts.mios-sunshine]
+short = "MiOS Sunshine"
+tcp = ["sunshine_https", "sunshine", "sunshine_rtsp"]
+[streaming.hosts.mios-steam-remote-play]
+tcp = ["steam_remote_play..steam_stream_tcp"]
+"#;
+
+    fn judge() -> WindowsJudge {
+        WindowsJudge::from_doc(&toml::from_str(WINDOWS).unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn reach(pairs: &[(&str, Reach)]) -> BTreeMap<String, Reach> {
+        pairs.iter().map(|(k, r)| ((*k).to_owned(), *r)).collect()
+    }
+
+    #[test]
+    fn the_windows_judge_dials_rdp_and_the_streams_named_ports() {
+        let j = judge();
+        assert_eq!(
+            j.ports,
+            [
+                ("windows_rdp".to_owned(), 3389),
+                ("sunshine_https".to_owned(), 47984),
+                ("sunshine".to_owned(), 47989),
+                ("sunshine_rtsp".to_owned(), 48010)
+            ]
+        );
+        assert_eq!(j.timeout, std::time::Duration::from_millis(300));
+        // No probe declared: no judge; a broken reference or template is refused.
+        let mut d: Value = toml::from_str(WINDOWS).unwrap();
+        let remote = d["windows"]["remote"].as_table_mut().unwrap();
+        remote.remove("probe_keys");
+        remote.remove("probe_streams");
+        assert_eq!(WindowsJudge::from_doc(&d).unwrap(), None);
+        let broken = |from: &str, to: &str| {
+            WindowsJudge::from_doc(&toml::from_str(&WINDOWS.replacen(from, to, 1)).unwrap())
+                .unwrap_err()
+        };
+        assert!(broken("[\"mios-sunshine\"]", "[\"nope\"]").contains("does not exist"));
+        assert!(broken("{account} on {host}", "{user} on {host}").contains("{account}"));
+        assert!(broken("probe_timeout_ms = 300", "probe_timeout_ms = 0").contains("1..10000"));
+        // Steam's fixed band is a range: nothing to dial by name.
+        assert!(
+            broken("[\"mios-sunshine\"]", "[\"mios-steam-remote-play\"]")
+                .contains("no tcp port key")
+        );
+    }
+
+    #[test]
+    fn a_refused_port_rules_out_its_rows_and_a_silent_one_only_from_the_tailnet() {
+        let j = judge();
+        let answered = reach(&[
+            ("windows_rdp", Reach::Answered),
+            ("sunshine_https", Reach::Answered),
+            ("sunshine", Reach::Answered),
+            ("sunshine_rtsp", Reach::Answered),
+        ]);
+        let rep = j.report("mios-1", None, &answered, true);
+        assert!(rep.probed && rep.data.is_empty());
+        assert_eq!(rep.windows_blocker(None, "windows_rdp"), None);
+        assert!(rep.stream("mios-sunshine").unwrap().available);
+        let mut refused = answered.clone();
+        refused.insert("windows_rdp".into(), Reach::Refused);
+        refused.insert("sunshine".into(), Reach::Refused);
+        let rep = j.report("mios-1", None, &refused, false);
+        assert_eq!(
+            rep.windows_blocker(None, "windows_rdp").as_deref(),
+            Some(
+                "nothing listens on mios-1:3389 ([ports].windows_rdp): the connection was refused"
+            )
+        );
+        let sunshine = rep.stream("mios-sunshine").unwrap();
+        assert!(!sunshine.available);
+        assert_eq!(
+            sunshine.reason.as_deref(),
+            Some("MiOS Sunshine is not serving on mios-1: nothing listens on mios-1:47989 ([ports].sunshine): the connection was refused")
+        );
+        // Silent to a NAT guest says nothing; silent to a tailnet host rules the row out.
+        let mut silent = answered.clone();
+        silent.insert("windows_rdp".into(), Reach::Silent);
+        assert_eq!(
+            j.report("mios-1", None, &silent, false)
+                .windows_blocker(None, "windows_rdp"),
+            None
+        );
+        let rep = j.report("mios-1", None, &silent, true);
+        assert!(rep
+            .windows_blocker(None, "windows_rdp")
+            .unwrap()
+            .contains("did not answer this host within 300 ms"));
+        // An unprobed host (no IP to dial) reports no port and no stream: nothing is judged.
+        let rep = j.report("mios-1", None, &BTreeMap::new(), true);
+        assert!(!rep.probed && rep.streams.is_empty());
+        assert_eq!(rep.windows_blocker(None, "windows_rdp"), None);
+        // The report travels with the peer inventory.
+        let back: Report = serde_json::from_str(&serde_json::to_string(&rep).unwrap()).unwrap();
+        assert_eq!(back, rep);
+    }
+
+    #[test]
+    fn rdp_as_a_microsoft_linked_or_missing_account_is_ruled_out_with_the_fix() {
+        let text = "tmux line\r\nMIOS-WINDOWS-FACTS {\"console_user\":\"MIOS-1\\\\user\",\"accounts\":{\"user\":\"MicrosoftAccount\",\"admin\":\"Local\",\"ghost\":\"Missing\",\"corp\":\"AzureAD\"}}\r\n";
+        let facts = WindowsFacts::from_output(text).unwrap();
+        assert_eq!(facts.console_user, "MIOS-1\\user");
+        assert_eq!(WindowsFacts::from_output("a\tb\tc\n"), None);
+        let rep = judge().report("mios-1", Some(&facts), &BTreeMap::new(), true);
+        let why = rep.windows_blocker(Some("USER"), "windows_rdp").unwrap();
+        assert_eq!(
+            why,
+            "user on mios-1 is linked to a Microsoft account: switch it (Settings > Accounts > Your info > Sign in with a local account instead)."
+        );
+        assert_eq!(rep.windows_blocker(Some("admin"), "windows_rdp"), None);
+        assert!(rep
+            .windows_blocker(Some("ghost"), "")
+            .unwrap()
+            .contains("no local account ghost"));
+        assert!(rep
+            .windows_blocker(Some("corp"), "")
+            .unwrap()
+            .contains("AzureAD account, not a local one"));
+        // An account the inventory did not report is not judged.
+        assert_eq!(rep.windows_blocker(Some("other"), ""), None);
+        let windows = rep.windows.as_ref().unwrap();
+        assert_eq!(windows.console_user, "MIOS-1\\user");
+        assert!(windows.ports.is_empty());
+    }
+
+    #[test]
+    fn the_tcp_probe_tells_an_answer_from_a_refusal_and_dials_only_addresses() {
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open_port = open.local_addr().unwrap().port();
+        let closed_port = {
+            let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            gone.local_addr().unwrap().port()
+        };
+        let ports = [
+            ("open".to_owned(), open_port),
+            ("closed".to_owned(), closed_port),
+        ];
+        let timeout = std::time::Duration::from_millis(500);
+        let got = probe_tcp("127.0.0.1", &ports, timeout);
+        assert_eq!(got.get("open"), Some(&Reach::Answered));
+        assert_eq!(got.get("closed"), Some(&Reach::Refused));
+        assert!(probe_tcp("mios-1.tailnet.ts.net", &ports, timeout).is_empty());
+        assert_eq!(
+            probe_tcp("[::1]", &[("v6".to_owned(), closed_port)], timeout).len(),
+            1
+        );
     }
 }
