@@ -473,6 +473,103 @@ def t_tools_council_followup_and_selfheal():
           f"attempts={len(attempts)} cache={vc._BACKEND_CTX_CACHE}")
 
 
+
+
+def t_tools_council_parallel_gpu_sticky_and_guards():
+    from mios_pipe.routing import fanout_guards as fg
+    import datetime as _dt
+    cur_yr = str(_dt.datetime.now().astimezone().year)
+
+    # 1. Stale 'as of 2023' scrub (positive) vs historical car year preserved (negative)
+    scrub_d = f._tc_sanitize_identity("Latest JDM Cars Research as of 2023-12-01 (1998 Skyline R34)")
+    check("council temporal scrub rewrites stale 'as of 2023' to current year",
+          cur_yr in scrub_d and "2023-12-01" not in scrub_d and "1998 Skyline R34" in scrub_d,
+          scrub_d)
+
+    # 2. web_search stale-year rewrite + bogus __labels__ strip (positive + negative)
+    rw_pos = fg._tc_rewrite_tool_args(
+        "web_search",
+        json.dumps({"query": "latest JDM cars 2024", "__labels__": {"running": "true", "completed": "false"}}),
+        ["research web for latest on JDM cars"],
+    )
+    rw_pos_o = json.loads(rw_pos)
+    check("web_search stale-year rewrite fixes 2024->current year and drops bogus __labels__ (positive)",
+          rw_pos_o.get("query") == f"latest JDM cars {cur_yr}" and "__labels__" not in rw_pos_o, rw_pos)
+    rw_neg = fg._tc_rewrite_tool_args(
+        "web_search",
+        json.dumps({"query": "best JDM cars 2024"}),
+        ["what were the best JDM cars of 2024?"],
+    )
+    check("web_search stale-year rewrite preserves explicit user-named 2024 (negative)",
+          json.loads(rw_neg).get("query") == "best JDM cars 2024", rw_neg)
+
+    # 3. Duplicate-failed-call guard (positive + negative)
+    fail_msgs = [
+        {"role": "user", "content": "research web for latest on JDM cars"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {
+                "name": "fetch_page", "arguments": '{"url": "https://example.invalid/jdm-2024"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "name": "fetch_page",
+         "content": '{"success": false, "stderr": "Page returned no extractable content."}'},
+    ]
+    adv_fail = fg._tc_failed_calls_advisory(fail_msgs)
+    check("duplicate-failed-call guard flags failed fetch_page URL (positive)",
+          adv_fail is not None and "DO NOT repeat" in adv_fail and "example.invalid/jdm-2024" in adv_fail,
+          str(adv_fail))
+    ok_msgs = [
+        {"role": "user", "content": "research web for latest on JDM cars"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c2", "type": "function", "function": {
+                "name": "fetch_page", "arguments": '{"url": "https://example.invalid/ok"}'}}]},
+        {"role": "tool", "tool_call_id": "c2", "name": "fetch_page",
+         "content": '{"success": true, "content": "2026 Toyota GR GT3 unveiled."}'},
+    ]
+    check("duplicate-failed-call guard stays silent on succeeded fetch_page (negative)",
+          fg._tc_failed_calls_advisory(ok_msgs) is None)
+
+    # 4. Concurrent GPU inclusion + sticky-speaker streaming (zero newline ping-pong!)
+    reg_gpu = {
+        "node:local-heavy": {"lane": "gpu", "sub_lane": "x570-gpu", "blade": "mios-1",
+                             "endpoint": "http://localhost:8520/v1", "model": "mios-heavy"},
+        "node:b550-light":  {"lane": "cpu", "sub_lane": "b550-light", "blade": "mios-4ae60",
+                             "endpoint": "http://100.64.0.126:8500/v1", "model": "lfm2:700m"},
+        "node:x570-cpu":    {"lane": "cpu", "sub_lane": "x570-cpu", "blade": "mios-1",
+                             "endpoint": "http://localhost:8510/v1", "model": "mios-agent-cpu"},
+    }
+    async def _interleaved_stream(name, cfg, body, headers, client, q, prefer_cpu=False):
+        for i in range(3):
+            q.put_nowait(("SF", name, f"{name}-line-{i}\n"))
+            await asyncio.sleep(0.015)
+        return name, f"{name}-line-0\n{name}-line-1\n{name}-line-2"
+
+    f.configure(agent_registry=reg_gpu, council_max_default=6,
+                lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
+    async def _live_all():
+        return set(reg_gpu)
+    async def _client():
+        return object()
+    async def _tb():
+        return "http://localhost:8520/v1", "mios-heavy"
+    f.configure_tools_council(enabled=True, live=_live_all, stream=_interleaved_stream,
+                              client=_client, tool_backend=_tb, timeout_s=2.0, max_tokens=64)
+    seen_gpu: list[str] = []
+    out_gpu = asyncio.run(f.tools_council(
+        [{"role": "user", "content": "latest JDM cars"}], seen_gpu.append, include_gpu=True))
+    txt_gpu = "".join(seen_gpu)
+    names_gpu = {n for n, _ in out_gpu}
+    check("tools-council include_gpu=True fires GPU concurrently with mesh nodes",
+          names_gpu == {"node:local-heavy", "node:b550-light", "node:x570-cpu"}, str(names_gpu))
+    check("sticky-speaker streaming emits each node heading ONCE (zero newline ping-pong)",
+          txt_gpu.count("**local-heavy (") == 1
+          and txt_gpu.count("**b550-light (") == 1
+          and txt_gpu.count("**x570-cpu (") == 1,
+          txt_gpu)
+    out_nogpu = asyncio.run(f.tools_council(
+        [{"role": "user", "content": "latest JDM cars"}], None, include_gpu=False))
+    check("tools-council include_gpu=False excludes GPU node (negative control)",
+          "node:local-heavy" not in {n for n, _ in out_nogpu}, str(out_nogpu))
+
+
 def main():
     t_eligible()
     t_council_fallback()
@@ -489,6 +586,7 @@ def main():
     t_tools_council_partial()
     t_tools_council_complete()
     t_tools_council_followup_and_selfheal()
+    t_tools_council_parallel_gpu_sticky_and_guards()
     from mios_pipe.routing.fanout import _tc_sanitize_identity
     _bad = _tc_sanitize_identity(
         "I am Granite, a large language model developed by IBM (International Business Machines Corporation). "

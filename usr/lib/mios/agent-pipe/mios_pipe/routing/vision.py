@@ -337,6 +337,13 @@ _CLIENT_TOOLS_IDENTITY = (
     "verify, never assume \"Windows 10\"). "
     "For reading web pages or articles, use fetch_page or fetch_url_markdown "
     "(NEVER run curl/wget via run_command to dump raw HTML). "
+    "For any 'latest', 'recent', 'current', 'new', or 'today' query, ALWAYS search "
+    "with the current year shown at the top (NEVER 2023/2024/2025 unless the user "
+    "explicitly requested that year). NEVER claim a past knowledge cutoff and NEVER "
+    "fabricate specs, editions, or model names if fetch_page fails -- instead try a "
+    "different result URL or refine web_search with the current year. For web research "
+    "answers, ALWAYS end with a grounded 'Sources' list of clickable [Title](URL) "
+    "links strictly from URLs returned by your tool calls. "
     "Answer the user's actual question directly from tool outputs; NEVER invent "
     "system specs, GPUs, model lists, or facts not returned by a tool."
 )
