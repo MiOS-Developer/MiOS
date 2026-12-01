@@ -103,6 +103,8 @@ pub struct Role {
     pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tailscale_tag: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tailscale_tags: Vec<String>,
     #[serde(default)]
     pub peer_backends: Vec<String>,
     #[serde(default)]
@@ -516,20 +518,22 @@ impl Catalogue {
         let host_tags: Option<Vec<&str>> = at(doc, "tailscale.services.host_tags")
             .and_then(Value::as_array)
             .map(|tags| tags.iter().filter_map(Value::as_str).collect());
-        for role in self
-            .roles
-            .iter()
-            .filter(|role| !role.tailscale_tag.is_empty())
-        {
-            if !role.tailscale_tag.starts_with("tag:")
-                || host_tags
-                    .as_ref()
-                    .is_some_and(|tags| !tags.contains(&role.tailscale_tag.as_str()))
-            {
-                return Err(format!(
-                    "remote.sessions.roles {}: tailscale_tag must be one of [tailscale.services].host_tags",
-                    role.id
-                ));
+        for role in &self.roles {
+            let role_tags = (!role.tailscale_tag.is_empty())
+                .then_some(role.tailscale_tag.as_str())
+                .into_iter()
+                .chain(role.tailscale_tags.iter().map(String::as_str));
+            for tag in role_tags {
+                if !tag.starts_with("tag:")
+                    || host_tags
+                        .as_ref()
+                        .is_some_and(|tags| !tags.contains(&tag))
+                {
+                    return Err(format!(
+                        "remote.sessions.roles {}: tailscale_tag must be one of [tailscale.services].host_tags",
+                        role.id
+                    ));
+                }
             }
         }
         let owns_display: BTreeMap<&str, bool> = self
@@ -871,7 +875,8 @@ impl Catalogue {
             .roles
             .iter()
             .filter(|role| {
-                (!role.tailscale_tag.is_empty() && facts.tags.contains(&role.tailscale_tag))
+                ((!role.tailscale_tag.is_empty() && facts.tags.contains(&role.tailscale_tag))
+                    || role.tailscale_tags.iter().any(|tag| facts.tags.contains(tag)))
                     || (!facts.backend.is_empty()
                         && role.peer_backends.iter().any(|b| b == facts.backend))
                     || (!facts.os.is_empty()
@@ -1638,7 +1643,7 @@ launch_cli = "steam steam://open/bigpicture"
 launch_help = "Sign in to the same Steam account on {{host}}."
 
 [tailscale.services]
-host_tags = ["tag:mios-blade", "tag:mios-dev"]
+host_tags = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]
 
 [tailscale.serve.routes.guacamole]
 enabled = true
@@ -1659,6 +1664,7 @@ title = "Remote sessions"
 id = "blade"
 label = "MiOS Blade"
 tailscale_tag = "tag:mios-blade"
+tailscale_tags = ["tag:mios-full"]
 virtualization = ["none"]
 owns_display = true
 
@@ -1935,6 +1941,22 @@ delivery = ["both", "app", "browser"]
                 ..Facts::default()
             }),
             ["blade"]
+        );
+        let full_tags = vec!["tag:mios-full".to_owned()];
+        assert_eq!(
+            c.roles_for(&Facts {
+                tags: &full_tags,
+                ..Facts::default()
+            }),
+            ["blade"]
+        );
+        let unknown_tags = vec!["tag:other".to_owned()];
+        assert_eq!(
+            c.roles_for(&Facts {
+                tags: &unknown_tags,
+                ..Facts::default()
+            }),
+            ["node"]
         );
         assert_eq!(
             c.roles_for(&Facts {

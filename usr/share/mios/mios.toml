@@ -8323,6 +8323,7 @@ binaries    = ["/usr/bin/ttyd"]
 id             = "blade"
 label          = "MiOS Blade"
 tailscale_tag  = "tag:mios-blade"
+tailscale_tags = ["tag:mios-full"]
 virtualization = ["none"]           # this node on bare metal owns its GPUs and displays
 owns_display   = true
 
@@ -13045,7 +13046,7 @@ upstream = "rdp_gnome"
 # apply in the admin console. Only the enabled toggles follow the operator tier.
 [tailscale.services]
 enabled     = true
-host_tags   = ["tag:mios-blade", "tag:mios-dev"]
+host_tags   = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]
 clients     = ["autogroup:member"]
 tag_owners  = ["autogroup:admin"]
 host_access = ["*"]

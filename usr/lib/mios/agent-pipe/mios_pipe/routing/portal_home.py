@@ -370,6 +370,7 @@ def catalogue_roles(catalogue: Json, host: Json, virt: str) -> list[str]:
     none = the default role. Mirrors the catalogue's own rule so the gateway can be named to the resolver."""
     roles = [r for r in catalogue.get("roles") or [] if isinstance(r, dict) and isinstance(r.get("id"), str)]
     held = [r["id"] for r in roles if (r.get("tailscale_tag") and r["tailscale_tag"] in host.get("tags", []))
+            or any(t in host.get("tags", []) for t in (r.get("tailscale_tags") or []))
             or (host.get("backend") and host["backend"] in (r.get("peer_backends") or []))
             or (host.get("os") and host["os"] in (r.get("tailscale_os") or []))
             or (host.get("self") and virt and virt in (r.get("virtualization") or []))]

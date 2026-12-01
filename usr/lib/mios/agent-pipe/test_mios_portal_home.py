@@ -144,11 +144,12 @@ class TestPortalHome(unittest.TestCase):
             self.assertNotIn(hidden, targets)
 
     def test_catalogue_roles_match_tag_backend_os_virtualization_else_the_default(self):
-        cat = {"roles": [{"id": "blade", "tailscale_tag": "tag:mios-blade", "virtualization": ["none"]},
+        cat = {"roles": [{"id": "blade", "tailscale_tag": "tag:mios-blade", "tailscale_tags": ["tag:mios-full"], "virtualization": ["none"]},
                          {"id": "dev", "tailscale_tag": "tag:mios-dev", "virtualization": ["wsl"]},
                          {"id": "node", "default": True},
                          {"id": "windows", "peer_backends": ["windows-interop"], "tailscale_os": ["windows"]}]}
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": ["tag:mios-blade"], "os": "linux"}, ""), ["blade"])
+        self.assertEqual(portal_home.catalogue_roles(cat, {"tags": ["tag:mios-full"], "os": "linux"}, ""), ["blade"])
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "windows"}, ""), ["windows"])
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux", "self": True}, "wsl"), ["dev"])
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux"}, "wsl"), ["node"], "virtualization is this node's only")

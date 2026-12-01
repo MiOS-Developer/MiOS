@@ -41,7 +41,7 @@ check('transports cover exactly the transport vocabulary', set(transports) == KI
 check('exactly one default role', sum(1 for r in roles.values() if r.get('default')) == 1)
 host_tags = set(at('tailscale.services.host_tags') or [])
 check('role tags are [tailscale.services].host_tags',
-      all(r['tailscale_tag'] in host_tags for r in roles.values() if r.get('tailscale_tag')))
+      all(tag in host_tags for r in roles.values() for tag in ([r['tailscale_tag']] if r.get('tailscale_tag') else []) + list(r.get('tailscale_tags') or [])))
 check('Blades own displays; MiOS-DEV and hosted nodes do not',
       roles['blade'].get('owns_display') is True and not roles['dev'].get('owns_display')
       and not roles['node'].get('owns_display'))
@@ -211,6 +211,9 @@ else:
             '{port}', str(at(f"ports.{hint['launch_port']}")))
         check('a tagged Blade streams to Moonlight at its streaming launch hint', t.get('app') == want,
               f"{t.get('app')} != {want} {out.stderr}")
+        out_full, t_full = resolve('mios', 'sunshine', 'mios-b550', '--tag', 'tag:mios-full')
+        check('a tag:mios-full peer also resolves as a Blade and gets blade rows', t_full.get('app') == want,
+              f"{t_full.get('app')} != {want} {out_full.stderr}")
         def fill(s):
             return s.replace('{host}', 'mios-b550.tailnet.ts.net').replace('{port}', str(at(f"ports.{hint['launch_port']}")))
         check('a local seat runs launch_cli; a remote terminal gets host:port, the application and launch_help',
