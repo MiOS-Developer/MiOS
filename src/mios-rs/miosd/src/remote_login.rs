@@ -945,7 +945,7 @@ fn start_time(pid: u32) -> Result<u64, String> {
         .ok_or_else(|| "invalid process identity".into())
 }
 fn tty(fd: i32) -> Result<PathBuf, String> {
-    let mut b = [0i8; 4096];
+    let mut b = [0 as libc::c_char; 4096];
     // SAFETY: b is writable storage of the provided length.
     if unsafe { libc::ttyname_r(fd, b.as_mut_ptr(), b.len()) } != 0 {
         return Err("remote login needs an interactive PTY".into());

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# AI-hint: PRoot-safe ps wrapper for Android/PRoot ARM Blades where /proc/stat is unreadable (procps-ng 'Unable to get system boot time').
+# AI-doc: usr/share/doc/mios/manual/profile.d.md
+if [ -r /proc/stat ]; then
+    exec /usr/bin/ps "$@"
+fi
+out_file="$(mktemp /tmp/.ps-out.XXXXXX 2>/dev/null || true)"
+err_file="$(mktemp /tmp/.ps-err.XXXXXX 2>/dev/null || true)"
+if [ -z "$out_file" ] || [ -z "$err_file" ]; then
+    exec /usr/bin/ps -eo pid,ppid,user,args 2>/dev/null
+fi
+trap 'rm -f "$out_file" "$err_file"' EXIT
+if /usr/bin/ps "$@" >"$out_file" 2>"$err_file"; then
+    cat "$out_file"
+    exit 0
+fi
+rc=$?
+if grep -q 'Unable to get system boot time' "$err_file" 2>/dev/null; then
+    exec /usr/bin/ps -eo pid,ppid,user,args 2>/dev/null
+fi
+cat "$out_file"
+cat "$err_file" >&2
+exit "$rc"

@@ -1343,3 +1343,10 @@ usr/share/mios/virtio/*.iso
 
 # Direct process inspection regression coverage.
 !/tests/test-sysview-process.py
+
+# ARM Blade (Rocky 10 / PRoot) ServerBox-safe SSH drop-in, supervisor, ps wrapper, and tests.
+!/usr/share/mios/arm-blade/
+!/usr/share/mios/arm-blade/01-mios-arm-blade.conf
+!/usr/share/mios/arm-blade/mios-arm-services
+!/usr/share/mios/arm-blade/mios-proot-ps
+!/tests/test-arm-blade-ssh-proot.py

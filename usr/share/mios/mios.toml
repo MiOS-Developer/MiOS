@@ -21895,6 +21895,7 @@ unit = [
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
     "tests/test-ai-tool-catalogue.py",
+    "tests/test-arm-blade-ssh-proot.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
