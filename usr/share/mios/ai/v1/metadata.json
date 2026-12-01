@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4533,
-  "total_metadata_entries": 3681,
-  "total_hints": 3674,
+  "total_files_scanned": 4537,
+  "total_metadata_entries": 3685,
+  "total_hints": 3678,
   "total_functions_indexed": 2732,
   "total_related_links": 7783,
   "entries": [
@@ -7575,6 +7575,15 @@
         "check"
       ],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-arm-blade-ssh-proot.py",
+      "hint": "Unit tests for ARM Blade ServerBox-safe OpenSSH drop-in, PRoot supervisor, 50-mios.sh PRoot guard, and aarch64 c_char portability.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -42339,6 +42348,33 @@
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/arm-blade/01-mios-arm-blade.conf",
+      "hint": "ServerBox / dartssh2-safe OpenSSH drop-in for MiOS ARM Blade (Rocky Linux 10 / Android PRoot).",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/ssh.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/arm-blade/mios-arm-services",
+      "hint": "PRoot-compatible service supervisor for mios-agent-pipe and sshd on headless ARM Blades (no systemd PID 1).",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/share/mios/arm-blade/mios-proot-ps",
+      "hint": "PRoot-safe ps wrapper for Android/PRoot ARM Blades where /proc/stat is unreadable (procps-ng 'Unable to get system boot time').",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/profile.d.md",
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/share/mios/base/Containerfile",
