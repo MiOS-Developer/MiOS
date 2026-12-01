@@ -683,6 +683,84 @@ pub fn display_plan(
     })
 }
 
+/// Login remains available when cache writes fail on a recovery filesystem.
+/// Repair GPU-profile choices without changing other desktop environments.
+fn refresh_session_caches(cache: &Path, session: &str, stale: &[String]) -> Vec<String> {
+    let chosen = format!("/usr/share/wayland-sessions/{session}");
+    let mut warnings = Vec::new();
+    let global = cache.join("tuigreet-lastsession-path");
+    if let Err(error) = write_atomic(&global, &chosen) {
+        warnings.push(format!("session cache {}: {error}", global.display()));
+    }
+    if stale.is_empty() {
+        return warnings;
+    }
+    match fs::read_dir(cache) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(error) => {
+                        warnings.push(format!("session cache {}: {error}", cache.display()));
+                        continue;
+                    }
+                };
+                if !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("tuigreet-lastsession-path-")
+                    || !entry.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    continue;
+                }
+                let path = entry.path();
+                if entry.metadata().is_ok_and(|m| m.len() > 4096) {
+                    warnings.push(format!(
+                        "session cache {} exceeds its size bound",
+                        path.display()
+                    ));
+                    continue;
+                }
+                match fs::read_to_string(&path) {
+                    Ok(value)
+                        if stale.iter().any(|name| {
+                            Path::new(value.trim())
+                                .file_name()
+                                .is_some_and(|file| file == name.as_str())
+                        }) =>
+                    {
+                        if let Err(error) = write_atomic(&path, &chosen) {
+                            warnings.push(format!("session cache {}: {error}", path.display()));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        warnings.push(format!("session cache {}: {error}", path.display()))
+                    }
+                }
+            }
+        }
+        Err(error) => warnings.push(format!("session cache {}: {error}", cache.display())),
+    }
+    warnings
+}
+
+fn stale_gpu_sessions(doc: &Value, profile: &str) -> Vec<String> {
+    if profile != "igpu" {
+        return vec![];
+    }
+    let Some(profiles) = doc["desktop"]["hyprland"]["hardware_profiles"].as_table() else {
+        return vec![];
+    };
+    profiles
+        .iter()
+        .filter(|(name, _)| name.as_str() != profile)
+        .filter_map(|(_, v)| v.get("session_file").and_then(Value::as_str))
+        .filter(|file| file.ends_with(".desktop") && !file.contains("/") && !file.contains(".."))
+        .map(String::from)
+        .collect()
+}
+
 /// Resolve the booted GPU before either login UI reads its remembered session.
 pub fn runtime(
     root: &Path,
@@ -732,10 +810,13 @@ pub fn runtime(
             "drm_device":plan.drm_device,"reason":plan.reason,"terminal_config":plan.terminal_config,
             "terminal_config_text":text,"argv":plan.argv}).to_string());
     }
-    write_atomic(
-        Path::new("/var/lib/greetd/tuigreet-lastsession-path"),
-        &format!("/usr/share/wayland-sessions/{file}"),
-    )?;
+    for warning in refresh_session_caches(
+        Path::new("/var/lib/greetd"),
+        &file,
+        &stale_gpu_sessions(&doc, &profile),
+    ) {
+        eprintln!("mios-gen hyprland-greeter: {warning}");
+    }
     if let Some(path) = &plan.terminal_config {
         // No terminal config = no hosted greeter; the launcher then falls back to the VT greeter by itself.
         if let Err(e) = DisplayHost::from_doc(&doc)
@@ -926,6 +1007,70 @@ mod tests {
     use super::*;
 
     const FRAGMENT: &str = include_str!("../tests/fixtures/greeter-ssot.toml");
+
+    #[cfg(unix)]
+    #[test]
+    fn session_cache_heals_gpu_choices_and_preserves_other_desktops_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        for user in ["mios", "root"] {
+            fs::write(
+                dir.path().join(format!("tuigreet-lastsession-path-{user}")),
+                "/usr/share/wayland-sessions/mios-desktop-dgpu.desktop\n",
+            )
+            .unwrap();
+        }
+        let other = dir.path().join("tuigreet-lastsession-path-guest");
+        fs::write(&other, "/usr/share/wayland-sessions/gnome.desktop").unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, "mios-desktop-dgpu.desktop").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.path().join("tuigreet-lastsession-path-link"))
+            .unwrap();
+        assert!(refresh_session_caches(
+            dir.path(),
+            "hyprland.desktop",
+            &["mios-desktop-dgpu.desktop".into()],
+        )
+        .is_empty());
+        for user in ["mios", "root"] {
+            assert_eq!(
+                fs::read_to_string(dir.path().join(format!("tuigreet-lastsession-path-{user}")))
+                    .unwrap(),
+                "/usr/share/wayland-sessions/hyprland.desktop"
+            );
+        }
+        assert!(fs::read_to_string(other)
+            .unwrap()
+            .ends_with("gnome.desktop"));
+        assert_eq!(
+            fs::read_to_string(outside).unwrap(),
+            "mios-desktop-dgpu.desktop"
+        );
+    }
+
+    #[test]
+    fn failed_global_cache_write_is_advisory_and_other_caches_still_heal() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("tuigreet-lastsession-path")).unwrap();
+        let user = dir.path().join("tuigreet-lastsession-path-mios");
+        fs::write(&user, "mios-desktop-dgpu.desktop").unwrap();
+        let warnings = refresh_session_caches(
+            dir.path(),
+            "hyprland.desktop",
+            &["mios-desktop-dgpu.desktop".into()],
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("tuigreet-lastsession-path"));
+        assert!(fs::read_to_string(user)
+            .unwrap()
+            .ends_with("hyprland.desktop"));
+        let absent = dir.path().join("missing");
+        assert!(!refresh_session_caches(
+            &absent,
+            "hyprland.desktop",
+            &["mios-desktop-dgpu.desktop".into()],
+        )
+        .is_empty());
+    }
 
     #[test]
     fn gpu_boot_choices_set_both_greeters_and_override_stale_session_memory() {

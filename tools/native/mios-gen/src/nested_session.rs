@@ -948,6 +948,18 @@ fn serve_control(
     match *l {}
 }
 
+// Local window targets can run on any Wayland desktop. Host-output routing
+// and Hypr3D room integration require the parent compositor API.
+fn parent_signature(target: &str, signature: Option<String>) -> Result<Option<String>, String> {
+    let signature = signature.filter(|s| !s.trim().is_empty());
+    if signature.is_none() && !["pip", "window", "side-by-side"].contains(&target) {
+        return Err(format!(
+            "nested target {target} requires a parent Hyprland compositor"
+        ));
+    }
+    Ok(signature)
+}
+
 pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
     let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
     let n = &data["desktop"]["nested"];
@@ -1008,8 +1020,7 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         true,
         "nested-session",
     )?;
-    let signature = env::var("HYPRLAND_INSTANCE_SIGNATURE")
-        .map_err(|_| "parent compositor signature missing")?;
+    let signature = parent_signature(&plan.target, env::var("HYPRLAND_INSTANCE_SIGNATURE").ok())?;
     let display = env::var("WAYLAND_DISPLAY").map_err(|_| "parent Wayland display missing")?;
     let display = if Path::new(&display).is_absolute() {
         PathBuf::from(display)
@@ -1020,13 +1031,17 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
     let target_output: Option<Json> = match plan.target.as_str() {
         "output" => Some(host_output(
             &parent,
-            &signature,
+            signature
+                .as_deref()
+                .ok_or("parent Hyprland compositor missing")?,
             plan.output.as_deref().unwrap_or_default(),
         )?),
         "remote" => Some(remote_output(
             &data,
             &parent,
-            &signature,
+            signature
+                .as_deref()
+                .ok_or("parent Hyprland compositor missing")?,
             plan.output.as_deref(),
         )?),
         _ => None,
@@ -1037,7 +1052,13 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         .and_then(Value::as_bool)
         .ok_or("desktop.nested.targets.hypr3d.open_room must be a boolean")?;
     if plan.target == "hypr3d" && !open_room {
-        eval(&parent,&signature,"assert(hl.plugin.hypr3d and hl.plugin.hypr3d.active(), 'the Hypr3D room is not open in the parent (desktop.nested.targets.hypr3d.open_room is false)')")?;
+        eval(
+            &parent,
+            signature
+                .as_deref()
+                .ok_or("parent Hyprland compositor missing")?,
+            "assert(hl.plugin.hypr3d and hl.plugin.hypr3d.active(), 'the Hypr3D room is not open in the parent (desktop.nested.targets.hypr3d.open_room is false)')",
+        )?;
     }
     let me = std::process::id();
     let mut claim = devices::Claim::take(
@@ -1092,8 +1113,11 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         toml::to_string(&patch).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let focused: Json = serde_json::from_str(&ipc(&parent, &signature, "j/activewindow")?)
-        .map_err(|e| e.to_string())?;
+    let focused: Json = match signature.as_deref() {
+        Some(sig) => serde_json::from_str(&ipc(&parent, sig, "j/activewindow")?)
+            .map_err(|e| e.to_string())?,
+        None => Json::Null,
+    };
     let input = owned.0.join("input");
     fs::create_dir(&input).map_err(|e| e.to_string())?;
     // Mask real evdev nodes in this process tree and expose only the assigned nodes. A private /tmp (labelled seats by
@@ -1279,148 +1303,156 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
             c
         })?);
 
-        let mut target = None;
-        for _ in 0..100 {
-            let v: Json = serde_json::from_str(&ipc(&parent, &signature, "j/clients")?)
-                .map_err(|e| e.to_string())?;
-            if let Some(w) = v
-                .as_array()
-                .and_then(|v| v.iter().find(|w| w["pid"].as_u64() == Some(wpid)))
-            {
-                target = Some(w.clone());
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        let w = target.ok_or("parent could not identify the owned nested output")?;
-        let address = w["address"].as_str().ok_or("nested address missing")?;
-        let stable = w["stableId"].as_str().ok_or("nested stable id missing")?;
         let layout = plan.target.as_str();
-        let edge = data["theme"]["shell"]["edge_margin_px"]
-            .as_float()
-            .or_else(|| {
-                data["theme"]["shell"]["edge_margin_px"]
-                    .as_integer()
-                    .map(|n| n as f64)
-            })
-            .ok_or("global edge margin missing")?;
         let mut room_window = false;
-        if layout == "pip" {
-            let pip = Command::new("/usr/bin/mios-pip-gravity")
-                .args([
-                    "on",
-                    "--window",
-                    address,
-                    "--pid",
-                    &wpid.to_string(),
-                    "--stable-id",
-                    stable,
-                ])
-                .status()
-                .map_err(|e| e.to_string())?;
-            if !pip.success() {
-                return Err("nested PiP adoption failed".into());
+        let parent_window = if let Some(signature) = signature.as_deref() {
+            let mut target = None;
+            for _ in 0..100 {
+                let v: Json = serde_json::from_str(&ipc(&parent, signature, "j/clients")?)
+                    .map_err(|e| e.to_string())?;
+                if let Some(w) = v
+                    .as_array()
+                    .and_then(|v| v.iter().find(|w| w["pid"].as_u64() == Some(wpid)))
+                {
+                    target = Some(w.clone());
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
             }
-        } else {
-            let mut code=format!("local w=nil;for _,v in ipairs(hl.get_windows()) do if v.address=={} then w=v end end;if not w or w.pid~={wpid} or w.stable_id~=tonumber({},16) then error('nested identity changed',0) end;local target={};{}hl.dispatch(hl.dsp.window.tag({{window=target,tag='+mios-pip-disabled'}}));",lua_str(address),lua_str(stable),lua_str(&format!("address:{address}")),
+            let w = target.ok_or("parent could not identify the owned nested output")?;
+            let address = w["address"].as_str().ok_or("nested address missing")?;
+            let stable = w["stableId"].as_str().ok_or("nested stable id missing")?;
+            let edge = data["theme"]["shell"]["edge_margin_px"]
+                .as_float()
+                .or_else(|| {
+                    data["theme"]["shell"]["edge_margin_px"]
+                        .as_integer()
+                        .map(|n| n as f64)
+                })
+                .ok_or("global edge margin missing")?;
+            if layout == "pip" {
+                let pip = Command::new("/usr/bin/mios-pip-gravity")
+                    .args([
+                        "on",
+                        "--window",
+                        address,
+                        "--pid",
+                        &wpid.to_string(),
+                        "--stable-id",
+                        stable,
+                    ])
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if !pip.success() {
+                    return Err("nested PiP adoption failed".into());
+                }
+            } else {
+                let mut code=format!("local w=nil;for _,v in ipairs(hl.get_windows()) do if v.address=={} then w=v end end;if not w or w.pid~={wpid} or w.stable_id~=tonumber({},16) then error('nested identity changed',0) end;local target={};{}hl.dispatch(hl.dsp.window.tag({{window=target,tag='+mios-pip-disabled'}}));",lua_str(address),lua_str(stable),lua_str(&format!("address:{address}")),
     // Unpin only a pinned window: Hyprland answers a pin change on a window that cannot be pinned with a warning.
     if w["pinned"].as_bool().unwrap_or(false){"hl.dispatch(hl.dsp.window.pin({window=target,action='disable'}));"}else{""});
-            let monitors: Json = serde_json::from_str(&ipc(&parent, &signature, "j/monitors")?)
-                .map_err(|e| e.to_string())?;
-            let own = monitors
-                .as_array()
-                .and_then(|v| v.iter().find(|m| m["id"] == w["monitor"]))
-                .ok_or("nested parent monitor missing")?;
-            match layout {
-                "side-by-side" => {
-                    let m = own;
-                    let num = |k: &str| m[k].as_f64().unwrap_or(0.0);
-                    let scale = num("scale").max(0.1);
-                    let reserved = |i: usize| m["reserved"][i].as_f64().unwrap_or(0.0);
-                    let width = (num("width") / scale / 2.0 - 2.0 * edge).max(1.0);
-                    let height =
-                        (num("height") / scale - reserved(1) - reserved(3) - 2.0 * edge).max(1.0);
-                    code+=&format!("hl.dispatch(hl.dsp.window.resize({{window=target,x={width},y={height},exact=true}}));hl.dispatch(hl.dsp.window.move({{window=target,x={},y={}}}));",num("x")+num("width")/scale/2.0+edge,num("y")+reserved(1)+edge);
-                }
-                "output" | "remote" => {
-                    let name = target_output
-                        .as_ref()
-                        .and_then(|m| m["name"].as_str())
-                        .ok_or("target output missing")?;
-                    code+=&format!("hl.dispatch(hl.dsp.window.move({{monitor={},window=target}}));hl.dispatch(hl.dsp.window.fullscreen({{window=target,mode='fullscreen',action='set'}}));",lua_str(name));
-                }
-                "hypr3d" => {
-                    let (x, y, bw, bh) = room_box(
-                        own,
-                        number(n, "width")? as f64,
-                        number(n, "height")? as f64,
-                        edge,
-                    );
-                    code+=&format!("hl.dispatch(hl.dsp.window.resize({{window=target,x={bw},y={bh},exact=true}}));hl.dispatch(hl.dsp.window.move({{window=target,x={x},y={y}}}));");
-                }
-                _ => {}
-            }
-            eval(&parent, &signature, &code)?;
-            if let Some(m) = &target_output {
-                // The session is placed only when the parent reports it fullscreen on that output.
-                let mut ok = false;
-                for _ in 0..40 {
-                    let v: Json = serde_json::from_str(&ipc(&parent, &signature, "j/clients")?)
-                        .map_err(|e| e.to_string())?;
-                    if v.as_array().into_iter().flatten().any(|c| {
-                        c["address"].as_str() == Some(address)
-                            && c["monitor"] == m["id"]
-                            && c["fullscreen"].as_i64().unwrap_or(0) > 0
-                    }) {
-                        ok = true;
-                        break;
+                let monitors: Json = serde_json::from_str(&ipc(&parent, &signature, "j/monitors")?)
+                    .map_err(|e| e.to_string())?;
+                let own = monitors
+                    .as_array()
+                    .and_then(|v| v.iter().find(|m| m["id"] == w["monitor"]))
+                    .ok_or("nested parent monitor missing")?;
+                match layout {
+                    "side-by-side" => {
+                        let m = own;
+                        let num = |k: &str| m[k].as_f64().unwrap_or(0.0);
+                        let scale = num("scale").max(0.1);
+                        let reserved = |i: usize| m["reserved"][i].as_f64().unwrap_or(0.0);
+                        let width = (num("width") / scale / 2.0 - 2.0 * edge).max(1.0);
+                        let height =
+                            (num("height") / scale - reserved(1) - reserved(3) - 2.0 * edge)
+                                .max(1.0);
+                        code+=&format!("hl.dispatch(hl.dsp.window.resize({{window=target,x={width},y={height},exact=true}}));hl.dispatch(hl.dsp.window.move({{window=target,x={},y={}}}));",num("x")+num("width")/scale/2.0+edge,num("y")+reserved(1)+edge);
                     }
-                    thread::sleep(Duration::from_millis(100));
-                }
-                if !ok {
-                    return Err(format!(
-                        "the nested window did not become fullscreen on {}",
-                        m["name"]
-                    ));
-                }
-            }
-            if layout == "hypr3d" {
-                let active = eval(
-                    &parent,
-                    &signature,
-                    "assert(hl.plugin.hypr3d and hl.plugin.hypr3d.active(), 'room closed')",
-                )
-                .is_ok();
-                if !active {
-                    if !open_room {
-                        return Err("the Hypr3D room closed before the session joined it".into());
+                    "output" | "remote" => {
+                        let name = target_output
+                            .as_ref()
+                            .and_then(|m| m["name"].as_str())
+                            .ok_or("target output missing")?;
+                        code+=&format!("hl.dispatch(hl.dsp.window.move({{monitor={},window=target}}));hl.dispatch(hl.dsp.window.fullscreen({{window=target,mode='fullscreen',action='set'}}));",lua_str(name));
                     }
-                    crate::render::render_hyprland::toggle_3d(root)?;
-                }
-                let probe=format!("local j=hl.plugin.hypr3d.export_layout();assert(string.find(j,{},1,true),'nested window is not a room window')",lua_str(&format!("\"id\":\"{address}\"")));
-                for _ in 0..50 {
-                    if eval(&parent, &signature, &probe).is_ok() {
-                        room_window = true;
-                        break;
+                    "hypr3d" => {
+                        let (x, y, bw, bh) = room_box(
+                            own,
+                            number(n, "width")? as f64,
+                            number(n, "height")? as f64,
+                            edge,
+                        );
+                        code+=&format!("hl.dispatch(hl.dsp.window.resize({{window=target,x={bw},y={bh},exact=true}}));hl.dispatch(hl.dsp.window.move({{window=target,x={x},y={y}}}));");
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    _ => {}
                 }
-                if !room_window {
-                    return Err("the nested window did not join the Hypr3D room".into());
+                eval(&parent, &signature, &code)?;
+                if let Some(m) = &target_output {
+                    // The session is placed only when the parent reports it fullscreen on that output.
+                    let mut ok = false;
+                    for _ in 0..40 {
+                        let v: Json = serde_json::from_str(&ipc(&parent, &signature, "j/clients")?)
+                            .map_err(|e| e.to_string())?;
+                        if v.as_array().into_iter().flatten().any(|c| {
+                            c["address"].as_str() == Some(address)
+                                && c["monitor"] == m["id"]
+                                && c["fullscreen"].as_i64().unwrap_or(0) > 0
+                        }) {
+                            ok = true;
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    if !ok {
+                        return Err(format!(
+                            "the nested window did not become fullscreen on {}",
+                            m["name"]
+                        ));
+                    }
+                }
+                if layout == "hypr3d" {
+                    let active = eval(
+                        &parent,
+                        &signature,
+                        "assert(hl.plugin.hypr3d and hl.plugin.hypr3d.active(), 'room closed')",
+                    )
+                    .is_ok();
+                    if !active {
+                        if !open_room {
+                            return Err(
+                                "the Hypr3D room closed before the session joined it".into()
+                            );
+                        }
+                        crate::render::render_hyprland::toggle_3d(root)?;
+                    }
+                    let probe=format!("local j=hl.plugin.hypr3d.export_layout();assert(string.find(j,{},1,true),'nested window is not a room window')",lua_str(&format!("\"id\":\"{address}\"")));
+                    for _ in 0..50 {
+                        if eval(&parent, &signature, &probe).is_ok() {
+                            room_window = true;
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    if !room_window {
+                        return Err("the nested window did not join the Hypr3D room".into());
+                    }
                 }
             }
-        }
-        // Only return focus if this launch itself took it. A later operator focus change wins.
-        if !["output", "remote", "hypr3d"].contains(&layout) {
-            if let (Some(a), Some(p), Some(stable)) = (
-                focused["address"].as_str(),
-                focused["pid"].as_u64(),
-                focused["stableId"].as_str(),
-            ) {
-                let restore=format!("local current=hl.get_active_window();if current and current.pid=={wpid} then for _,v in ipairs(hl.get_windows()) do if v.address=={} and v.pid=={p} and v.stable_id==tonumber({},16) then hl.dispatch(hl.dsp.focus({{window={}}}));break end end end",lua_str(a),lua_str(stable),lua_str(&format!("address:{a}")));
-                let _ = ipc(&parent, &signature, &format!("/eval {restore}"))?;
+            // Only return focus if this launch itself took it. A later operator focus change wins.
+            if !["output", "remote", "hypr3d"].contains(&layout) {
+                if let (Some(a), Some(p), Some(stable)) = (
+                    focused["address"].as_str(),
+                    focused["pid"].as_u64(),
+                    focused["stableId"].as_str(),
+                ) {
+                    let restore=format!("local current=hl.get_active_window();if current and current.pid=={wpid} then for _,v in ipairs(hl.get_windows()) do if v.address=={} and v.pid=={p} and v.stable_id==tonumber({},16) then hl.dispatch(hl.dsp.focus({{window={}}}));break end end end",lua_str(a),lua_str(stable),lua_str(&format!("address:{a}")));
+                    let _ = ipc(&parent, signature, &format!("/eval {restore}"))?;
+                }
             }
-        }
+            Some(address.to_owned())
+        } else {
+            None
+        };
         let device_json: Vec<Json> = assigned.iter().map(Device::to_json).collect();
         let controllers = assigned.iter().any(|d| d.kind == "controller");
         let tmux_socket = tmux_root.join(format!("tmux-{}/{}", owner_uid(&owned.0)?, socket_name));
@@ -1434,7 +1466,7 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        let mut descriptor = json!({"runtime":owned.0,"instance":inst,"x11_display":x11_display,"parent_window":address,"parent_window_pid":wpid,"layout":layout,"target":layout,"seat":plan.seat,"user":plan.user,"scale_mode":plan.scale_mode,"isolated_input":true,"devices":device_json,"physical_controllers_assigned":controllers,"registry":claim.path,"tmux_socket":tmux_socket,"terminal_session":terminal_session,
+        let mut descriptor = json!({"runtime":owned.0,"instance":inst,"x11_display":x11_display,"parent_window":parent_window,"parent_window_pid":wpid,"parent_placement_managed":signature.is_some(),"layout":layout,"target":layout,"seat":plan.seat,"user":plan.user,"scale_mode":plan.scale_mode,"isolated_input":true,"devices":device_json,"physical_controllers_assigned":controllers,"registry":claim.path,"tmux_socket":tmux_socket,"terminal_session":terminal_session,
    // /tmp: "shared" or the session's private /tmp on the host; pad_state is where an input bridge writes this session's
    // own Hypr3D controller packet (the room inside the session reads /tmp/mios-hypr3d-pad.bin there).
    "tmp":tmp.as_ref().map(|t|json!(t)).unwrap_or(json!("shared")),"pad_state":tmp.as_ref().map(|t|json!(t.join("mios-hypr3d-pad.bin"))).unwrap_or(Json::Null),
@@ -1471,9 +1503,11 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         descriptor["control_protocol_version"] = json!(1);
         fs::write(owned.0.join("session.json"), format!("{descriptor}\n"))
             .map_err(|e| e.to_string())?;
-        claim.update(json!({"state":"running","runtime":owned.0,"control_socket":control_socket_path,"control_protocol_version":1,"instance":inst["instance"],"wayland_display":inst["wl_socket"],"compositor_pid":pid,"parent_window_pid":wpid,"parent_window":address,"output":descriptor.get("output").cloned().unwrap_or(Json::Null),"tmp":descriptor["tmp"].clone(),"pad_state":descriptor["pad_state"].clone(),"descriptor":owned.0.join("session.json")}))?;
+        claim.update(json!({"state":"running","runtime":owned.0,"control_socket":control_socket_path,"control_protocol_version":1,"instance":inst["instance"],"wayland_display":inst["wl_socket"],"compositor_pid":pid,"parent_window_pid":wpid,"parent_window":parent_window,"output":descriptor.get("output").cloned().unwrap_or(Json::Null),"tmp":descriptor["tmp"].clone(),"pad_state":descriptor["pad_state"].clone(),"descriptor":owned.0.join("session.json")}))?;
         println!("{descriptor}");
-        let mut parent_events = ParentEvents::connect(&parent, &signature);
+        let mut parent_events = signature
+            .as_deref()
+            .map(|sig| ParentEvents::connect(&parent, sig));
         loop {
             if let Some(ref l) = control_listener {
                 serve_control(l, &mut claim, &registry, &parent, &owned.0);
@@ -1485,7 +1519,11 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                     Err(format!("nested compositor exited {status}"))
                 };
             }
-            if parent_events.closed(address) {
+            if parent_window
+                .as_deref()
+                .zip(parent_events.as_mut())
+                .is_some_and(|(address, events)| events.closed(address))
+            {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(());
@@ -1948,6 +1986,27 @@ pub fn return_controller(_parent: &Path, _registry: &Path, _o: &Options) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_window_targets_allow_a_non_hyprland_wayland_parent() {
+        for target in ["pip", "window", "side-by-side"] {
+            assert_eq!(parent_signature(target, None).unwrap(), None);
+            assert_eq!(parent_signature(target, Some(String::new())).unwrap(), None);
+            assert_eq!(
+                parent_signature(target, Some("live-instance".into())).unwrap(),
+                Some("live-instance".into())
+            );
+        }
+    }
+
+    #[test]
+    fn host_output_and_room_targets_require_hyprland() {
+        for target in ["output", "remote", "hypr3d"] {
+            assert!(parent_signature(target, None).unwrap_err().contains(target));
+            assert!(parent_signature(target, Some("live-instance".into()))
+                .unwrap()
+                .is_some());
+        }
+    }
     fn ssot() -> Value {
         toml::from_str::<Value>(
             &fs::read_to_string(
