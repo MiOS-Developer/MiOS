@@ -4,9 +4,9 @@
 
 import type { DesktopFacts, Facts, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
-import { desktopOptions, filterDelivery } from "./desktops.ts";
+import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { homeCss } from "./styles.ts";
-import { dot, esc, renderApps, renderDesktopOptions, renderDesktops, renderHostList, renderHosts, renderNav, renderOverview, renderShell, renderTerminals } from "./render.ts";
+import { dot, esc, renderApps, renderDesktopOptions, renderDesktops, renderHostList, renderHosts, renderIdeTiles, renderNav, renderOverview, renderShell, renderTerminals } from "./render.ts";
 import { buildView, stubView } from "./view.ts";
 import type { Boot } from "./view.ts";
 
@@ -306,7 +306,7 @@ function paintDesktops(s: HomeState, host: string): void {
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
-  slot.innerHTML = renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
 
 async function loadDesktops(s: HomeState, host: string): Promise<void> {

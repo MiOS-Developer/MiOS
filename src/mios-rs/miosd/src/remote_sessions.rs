@@ -1,6 +1,6 @@
-// AI-hint: Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).
+// AI-hint: Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, a Guacamole/ttyd browser URL on the host's tailscale serve route, or the IDE's code-server URL plus its ssh port forward and the phone client's command).
 // AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs, tools/native/mios-service-core/src/remote_avail.rs
-// AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, run
+// AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, Catalogue::ssh_reach, run
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -38,6 +38,9 @@ pub enum Kind {
     Steam,
     GuacamoleBrowser,
     Terminal,
+    /// A web app on the host's loopback (the IDE's code-server): its serve route, else an ssh
+    /// port forward over the terminal transport.
+    CodeServer,
 }
 
 impl Kind {
@@ -49,6 +52,7 @@ impl Kind {
             Kind::Steam => "steam",
             Kind::GuacamoleBrowser => "guacamole-browser",
             Kind::Terminal => "terminal",
+            Kind::CodeServer => "code-server",
         }
     }
     /// Streams encoded on the serving host's GPU from its own display: only hardware owners serve them.
@@ -59,6 +63,10 @@ impl Kind {
     fn browser_only(self) -> bool {
         matches!(self, Kind::GuacamoleBrowser)
     }
+    /// A web app a host serves beside its sessions ([remote.sessions].web_apps).
+    pub fn web_app(self) -> bool {
+        matches!(self, Kind::CodeServer)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +74,8 @@ impl Kind {
 pub enum SessionType {
     Graphical,
     Terminal,
+    /// The IDE: a web app row ([remote.sessions].web_apps), never a desktop session type.
+    Ide,
     Options,
 }
 
@@ -90,8 +100,9 @@ impl Delivery {
         match self {
             Delivery::Both => true,
             Delivery::App => !kind.browser_only(),
-            // A terminal target carries its web terminal, so it stays in a browser-only view.
-            Delivery::Browser => kind.browser_only() || kind == Kind::Terminal,
+            // A terminal target carries its web terminal and the IDE is a browser app, so both
+            // stay in a browser-only view (the delivery choice is for graphical sessions).
+            Delivery::Browser => kind.browser_only() || kind == Kind::Terminal || kind.web_app(),
         }
     }
 }
@@ -155,6 +166,12 @@ pub struct Transport {
     /// launch_uri, launch_cli, launch_port and launch_help, never a copy of them here.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stream_host: String,
+    /// The phone terminal client a web app's URL opens in, and its command line, a template
+    /// over {url} (Blink Shell's `code {url}`): both or neither, on a web app only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_command: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -223,6 +240,8 @@ pub struct Catalogue {
     /// The availability report of a host nobody probed, by its roles' virtualization class
     /// ("wsl" = MiOS-DEV, "none" = a Blade): hardware assumed, nothing live.
     assumed: BTreeMap<String, Report>,
+    /// [network].loopback: where a web app listens on its host (an ssh tunnel's far end).
+    loopback: Option<String>,
 }
 
 /// What discovery knows about a host; roles_for turns it into catalogue roles.
@@ -299,6 +318,18 @@ pub struct Target {
     /// What to do where the client cannot be launched from here ([streaming.hosts.*].launch_help).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
+    /// A web app's ssh port forward from the client to its loopback listener on the host, and
+    /// the URL it opens on the client then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
+    /// The phone terminal client and its command that opens the target (the browser URL, else
+    /// the tunnel's): client_label and client_command filled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 fn at<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
@@ -450,6 +481,7 @@ impl Catalogue {
             guacamole_ports: BTreeMap::new(),
             guacamole: None,
             assumed: BTreeMap::new(),
+            loopback: None,
         };
         catalogue.validate(doc)?;
         // A browser row opens the entry's own Guacamole connection (entry ids are its sessions).
@@ -646,6 +678,34 @@ impl Catalogue {
                     "remote.sessions transport {id} needs a [tailscale.serve.routes] route"
                 ));
             }
+            if transport.id.web_app() {
+                // Reached on its serve route, else through an ssh port forward to its loopback
+                // listener: it names both, and the address it listens on is [network].loopback.
+                if transport.route.is_empty() || transport.port.is_empty() {
+                    return Err(format!(
+                        "remote.sessions transport {id}: a web app names its [tailscale.serve.routes] route and its [ports] key"
+                    ));
+                }
+                let loopback = at(doc, "network.loopback")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty() && host_ok(v))
+                    .ok_or_else(|| {
+                        format!("remote.sessions transport {id}: [network].loopback must name the address a web app listens on")
+                    })?;
+                self.loopback = Some(loopback.to_owned());
+            }
+            if transport.client_label.is_empty() != transport.client_command.is_empty()
+                || (!transport.client_command.is_empty()
+                    && (!transport.id.web_app()
+                        || !printable(&transport.client_label)
+                        || !printable(&transport.client_command)
+                        || !transport.client_command.contains("{url}")
+                        || !template_ok(&transport.client_command, &["url"])))
+            {
+                return Err(format!(
+                    "remote.sessions transport {id}: client_label and client_command come together, on a web app only, the command a printable template placing {{url}}"
+                ));
+            }
             if !transport.path.is_empty()
                 && (!printable(&transport.path)
                     || transport.path.contains(char::is_whitespace)
@@ -708,10 +768,16 @@ impl Catalogue {
                 SessionType::Graphical => {
                     !entry.transports.is_empty()
                         && !entry.transports.contains(&Kind::Terminal)
+                        && !entry.transports.iter().any(|kind| kind.web_app())
                         && entry.delivery.is_empty()
                 }
                 SessionType::Terminal => {
                     entry.transports == [Kind::Terminal] && entry.delivery.is_empty()
+                }
+                SessionType::Ide => {
+                    !entry.transports.is_empty()
+                        && entry.transports.iter().all(|kind| kind.web_app())
+                        && entry.delivery.is_empty()
                 }
                 SessionType::Options => {
                     entry.transports.is_empty()
@@ -725,7 +791,7 @@ impl Catalogue {
             };
             if !shape {
                 return Err(format!(
-                    "remote.sessions entry {id}: a graphical entry names graphical transports, a terminal entry only terminal, options only delivery choices"
+                    "remote.sessions entry {id}: a graphical entry names graphical transports, a terminal entry only terminal, an ide entry only web apps, options only delivery choices"
                 ));
             }
             if let Some(key) = entry.port.as_ref().filter(|key| !key.is_empty()) {
@@ -1031,6 +1097,17 @@ impl Catalogue {
                 }
                 entry.port.clone().unwrap_or_else(|| transport.port.clone())
             }
+            // A web app is no session type: the report judges it in its web_apps.
+            Kind::CodeServer => {
+                return match report.web_app(&transport.port) {
+                    Some(app) if !app.available => Err(app
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| format!("{} cannot serve it", app.name))),
+                    Some(app) => Ok(Some(app.port)),
+                    None => Ok(None),
+                };
+            }
         };
         if key.is_empty() {
             return Ok(None);
@@ -1073,6 +1150,26 @@ impl Catalogue {
                 })
             })
             .ok_or(error)
+    }
+
+    /// Where a client's ssh reaches `host`'s sshd: the address and port its terminal row dials
+    /// (a WSL guest's forwarded key, a reach_via port forward named in the note); None when the
+    /// host offers no terminal or its sshd cannot answer there.
+    fn ssh_reach(&self, host: &Host, mesh: &Mesh) -> Option<(String, u16, Option<String>)> {
+        let transport = self
+            .transport(Kind::Terminal)
+            .filter(|t| t.enabled && !t.port.is_empty())?;
+        let entry = self.entries.iter().find(|entry| {
+            entry.kind == SessionType::Terminal
+                && self.offered(entry, Some(Kind::Terminal), &host.roles)
+        })?;
+        let port = match self.served(entry, Kind::Terminal, transport, host) {
+            Ok(Some(port)) => port,
+            Ok(None) => self.app_port(entry, transport)?,
+            Err(_) => return None,
+        };
+        let (address, via) = self.app_reach(host, mesh).ok()?;
+        Some((address, port, via))
     }
 
     /// Resolve one offer for `host` to its launch target. `mesh.gateway` is this node: it serves
@@ -1238,6 +1335,57 @@ impl Catalogue {
                 }
                 // The web terminal is optional beside ssh: a disabled route only drops it.
                 target.browser = self.browser_url(transport, host).ok();
+            }
+            Kind::CodeServer => {
+                // code-server asks for its own login: the target carries none. Its tailnet URL is
+                // the serve route on the host's MagicDNS name while that route is on; beside it,
+                // and alone while it is off, an ssh port forward over the host's terminal
+                // transport opens the loopback listener on the client's own localhost. A WSL
+                // guest runs no `tailscale serve` ([tailscale.serve]): it has the tunnel only.
+                let wsl_guest = host
+                    .availability
+                    .as_ref()
+                    .is_some_and(|report| report.host.wsl);
+                target.browser = if wsl_guest {
+                    None
+                } else {
+                    self.browser_url(transport, host).ok()
+                };
+                let loopback = self.loopback.clone().unwrap_or_default();
+                let remote_port = self
+                    .app_port(entry, transport)
+                    .filter(|_| !loopback.is_empty());
+                if let Some(port) = remote_port {
+                    if let Some((address, ssh_port, via)) = self.ssh_reach(host, mesh) {
+                        let user = account
+                            .as_deref()
+                            .map(|account| format!("{account}@"))
+                            .unwrap_or_default();
+                        target.tunnel = Some(format!(
+                            "ssh -L {port}:{}:{port} -p {ssh_port} {user}{address}",
+                            bracket(&loopback)
+                        ));
+                        target.local = Some(format!("http://localhost:{port}/"));
+                        if let Some(via) = via {
+                            target.note = Some(match target.note.take() {
+                                Some(note) => format!("{note} {via}"),
+                                None => via,
+                            });
+                        }
+                    }
+                }
+                if target.browser.is_none() && target.tunnel.is_none() {
+                    return Err(format!(
+                        "{} on {} has no tailnet URL (it needs [tailscale.serve.routes.{}] on and a MagicDNS name) and no ssh path to its loopback listener",
+                        entry.label, host.name, transport.route
+                    ));
+                }
+                if let Some(url) = target.browser.as_ref().or(target.local.as_ref()) {
+                    if !transport.client_command.is_empty() {
+                        target.client = Some(transport.client_command.replace("{url}", url));
+                        target.client_label = Some(transport.client_label.clone());
+                    }
+                }
             }
         }
         Ok(target)
@@ -2674,5 +2822,196 @@ delivery = ["both", "app", "browser"]
         assert!(c
             .resolve("windows", Some(Kind::Sunshine), &nat, &mesh)
             .is_ok());
+    }
+
+    /// The fixture with the IDE: code-server on loopback, its serve route on or off.
+    fn ide_fixture(route_on: bool) -> String {
+        let text = fixture()
+            .replacen("sunshine = 47989", "sunshine = 47989\ncode_server = 8900", 1)
+            .replacen(
+                "[guacamole]\nserve_route",
+                "[[remote.sessions.transports]]\nid = \"code-server\"\nlabel = \"Browser IDE\"\nroles = [\"blade\", \"dev\", \"node\"]\nport = \"code_server\"\nroute = \"code_server\"\nclient_label = \"Blink Shell\"\nclient_command = \"code {url}\"\n\n[guacamole]\nserve_route",
+                1,
+            )
+            .replacen(
+                "[[remote.sessions.entries]]\nid = \"options\"",
+                "[[remote.sessions.entries]]\nid = \"ide\"\nlabel = \"IDE (code-server)\"\ntype = \"ide\"\nroles = [\"blade\", \"dev\", \"node\"]\ntransports = [\"code-server\"]\naccount_key = \"identity.username\"\naccount_format = \"{account}\"\n\n[[remote.sessions.entries]]\nid = \"options\"",
+                1,
+            );
+        format!(
+            "{text}\n[network]\nloopback = \"127.0.0.1\"\n\n[tailscale.serve.routes.code_server]\nenabled = {route_on}\nproto = \"https\"\npath = \"/\"\nupstream = \"code_server\"\n"
+        )
+    }
+
+    fn ide_catalogue(route_on: bool) -> Catalogue {
+        Catalogue::from_doc(&doc(&ide_fixture(route_on)))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_ide_opens_on_its_serve_route_or_through_an_ssh_tunnel() {
+        let off = ide_catalogue(false);
+        let blade = host("b550", &["blade"]);
+        let tunnel = "ssh -L 8900:127.0.0.1:8900 -p 8100 user@b550.tailnet.ts.net";
+        // The route is off: the tunnel is the way in, and the phone opens its localhost end.
+        let t = off
+            .resolve("ide", Some(Kind::CodeServer), &blade, &Mesh::default())
+            .unwrap();
+        assert_eq!(t.browser, None);
+        assert_eq!(t.tunnel.as_deref(), Some(tunnel));
+        assert_eq!(t.local.as_deref(), Some("http://localhost:8900/"));
+        assert_eq!(t.client.as_deref(), Some("code http://localhost:8900/"));
+        assert_eq!(t.client_label.as_deref(), Some("Blink Shell"));
+        assert_eq!(
+            t.account, None,
+            "the account only names the tunnel's ssh user"
+        );
+        // The route is on: the tailnet URL first, the tunnel beside it.
+        let on = ide_catalogue(true);
+        let t = on
+            .resolve("ide", Some(Kind::CodeServer), &blade, &Mesh::default())
+            .unwrap();
+        assert_eq!(
+            t.browser.as_deref(),
+            Some("https://b550.tailnet.ts.net:8900/")
+        );
+        assert_eq!(
+            t.client.as_deref(),
+            Some("code https://b550.tailnet.ts.net:8900/")
+        );
+        assert_eq!(t.tunnel.as_deref(), Some(tunnel));
+        // Every MiOS host offers it, in every delivery view; a Windows host runs none.
+        for roles in [["blade"], ["dev"], ["node"]] {
+            let roles: Vec<String> = roles.iter().map(|r| (*r).to_owned()).collect();
+            for delivery in [Delivery::Both, Delivery::App, Delivery::Browser] {
+                assert!(off.offers(&roles, delivery).contains(&Offer {
+                    entry: "ide".into(),
+                    transport: Some(Kind::CodeServer),
+                }));
+            }
+        }
+        assert!(off
+            .resolve(
+                "ide",
+                Some(Kind::CodeServer),
+                &host("mios-1", &["windows"]),
+                &Mesh::default()
+            )
+            .unwrap_err()
+            .contains("not offered"));
+        // No credential reaches the target.
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains(SECRET));
+    }
+
+    #[test]
+    fn the_ide_tunnel_follows_the_hosts_sshd_and_its_availability() {
+        let c = ide_catalogue(false);
+        // MiOS-DEV behind NAT: the tunnel dials its Windows host's port forward, named in the note.
+        let dev = Host {
+            dns_name: String::new(),
+            address: String::new(),
+            ..host("mios-dev", &["dev"])
+        };
+        let windows = host("mios-1", &["windows"]);
+        let mesh = Mesh {
+            gateway: Some(&dev),
+            hosts: &[dev.clone(), windows],
+        };
+        let t = c
+            .resolve("ide", Some(Kind::CodeServer), &dev, &mesh)
+            .unwrap();
+        assert_eq!(
+            t.tunnel.as_deref(),
+            Some("ssh -L 8900:127.0.0.1:8900 -p 8100 user@mios-1.tailnet.ts.net")
+        );
+        assert_eq!(
+            t.note.as_deref(),
+            Some("Reached through the port forward of mios-1 to mios-dev.")
+        );
+        // Neither a route nor an ssh path: unavailable, naming the route to enable.
+        let error = c
+            .resolve("ide", Some(Kind::CodeServer), &dev, &Mesh::default())
+            .unwrap_err();
+        assert!(
+            error.contains("[tailscale.serve.routes.code_server]"),
+            "{error}"
+        );
+        // The host's own probe gates the row: code-server not serving there is its reason.
+        let report: Report = serde_json::from_value(serde_json::json!({
+            "object": "list", "host": {"wsl": false, "kms": true, "render_node": true},
+            "probed": true, "data": [],
+            "web_apps": [{
+                "object": "mios.remote_transport", "name": "code-server", "protocol": "http",
+                "declared_port_key": "code_server", "port_key": "code_server", "port": 8900,
+                "uri_template": "", "unit": "mios-agents.service", "scope": "system",
+                "provided_by": "", "clients": [], "available": false,
+                "reason": "nothing listens on [ports].code_server (8900) here"
+            }]
+        }))
+        .unwrap();
+        let mut guest_report = report.clone();
+        guest_report.host.wsl = true;
+        guest_report.web_apps[0].available = true;
+        guest_report.web_apps[0].reason = None;
+        let silent = Host {
+            availability: Some(report),
+            ..host("b550", &["blade"])
+        };
+        // A WSL guest runs no `tailscale serve`: even with the route on it has the tunnel only.
+        let guest = Host {
+            availability: Some(guest_report),
+            ..host("mios-dev", &["dev"])
+        };
+        let t = ide_catalogue(true)
+            .resolve("ide", Some(Kind::CodeServer), &guest, &Mesh::default())
+            .unwrap();
+        assert_eq!(t.browser, None);
+        assert!(t.tunnel.unwrap().ends_with("user@mios-dev.tailnet.ts.net"));
+        assert_eq!(
+            c.resolve("ide", Some(Kind::CodeServer), &silent, &Mesh::default())
+                .unwrap_err(),
+            "nothing listens on [ports].code_server (8900) here"
+        );
+    }
+
+    #[test]
+    fn ide_rows_take_only_web_apps_and_a_client_command_placing_the_url() {
+        let bad = |from: &str, to: &str| {
+            let text = ide_fixture(false);
+            assert!(text.contains(from), "fixture lacks {from}");
+            Catalogue::from_doc(&doc(&text.replacen(from, to, 1))).unwrap_err()
+        };
+        let error = bad(
+            "client_command = \"code {url}\"",
+            "client_command = \"code\"",
+        );
+        assert!(error.contains("client_command"), "{error}");
+        let error = bad("client_label = \"Blink Shell\"\n", "");
+        assert!(error.contains("come together"), "{error}");
+        let error = bad(
+            "transports = [\"code-server\"]\naccount_key",
+            "transports = [\"terminal\"]\naccount_key",
+        );
+        assert!(error.contains("an ide entry only web apps"), "{error}");
+        let error = bad(
+            "transports = [\"rdp\", \"guacamole-browser\"]\n\n[[remote.sessions.entries]]\nid = \"tmux-os\"",
+            "transports = [\"rdp\", \"code-server\"]\n\n[[remote.sessions.entries]]\nid = \"tmux-os\"",
+        );
+        assert!(error.contains("graphical entry"), "{error}");
+        let error = bad("[network]\nloopback = \"127.0.0.1\"\n", "");
+        assert!(error.contains("[network].loopback"), "{error}");
+        let error = bad("route = \"code_server\"\nclient_label", "client_label");
+        assert!(error.contains("route"), "{error}");
+        // Another transport never carries a phone client command.
+        let text = ide_fixture(false).replacen(
+            "port = \"ssh\"\nroute = \"ttyd_bash\"",
+            "port = \"ssh\"\nroute = \"ttyd_bash\"\nclient_label = \"x\"\nclient_command = \"open {url}\"",
+            1,
+        );
+        assert!(Catalogue::from_doc(&doc(&text))
+            .unwrap_err()
+            .contains("on a web app only"));
     }
 }

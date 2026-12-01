@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
+# AI-hint: SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, each MiOS host offers its IDE (code-server) over its serve route and an ssh tunnel, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.
 # AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/libexec/mios/mios-ttyd-launch
 # Env: MIOSD = the candidate miosd (explicit, otherwise a built or installed one; without any the target checks are reported as not run).
 import base64, json, os, subprocess, sys, tempfile, tomllib
@@ -7,7 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = tomllib.loads((ROOT / 'usr/share/mios/mios.toml').read_text())
-KINDS = {'rdp', 'vnc', 'sunshine', 'steam', 'guacamole-browser', 'terminal'}
+KINDS = {'rdp', 'vnc', 'sunshine', 'steam', 'guacamole-browser', 'terminal', 'code-server'}
+WEB_APPS = {'code-server'}
 DISPLAY_KINDS = {'sunshine', 'steam'}
 res = []
 
@@ -73,7 +74,7 @@ check('vnc transport dials [remote.transports.vnc] and follows its server switch
       transports['vnc'])
 
 required = {'mios': 'graphical', 'gnome': 'graphical', 'tmux-os': 'terminal', 'windows': 'graphical',
-            'windows-admin': 'graphical', 'options': 'options'}
+            'windows-admin': 'graphical', 'ide': 'ide', 'options': 'options'}
 check('catalogue has the required entries and types', all(entries.get(i, {}).get('type') == k for i, k in required.items()),
       sorted(entries))
 for eid, e in entries.items():
@@ -91,7 +92,7 @@ for eid, e in entries.items():
 
 # The entry ids are the session types: the type map's ([remote.sessions].order) and the ones
 # Guacamole streams ([guacamole.sessions]), so a browser row opens that <id>@<host> connection.
-sessions = {i for i, e in entries.items() if e['type'] != 'options'}
+sessions = {i for i, e in entries.items() if e['type'] not in ('options', 'ide')}
 check('entry ids are the session types Guacamole streams', sessions == set(at('guacamole.sessions') or {}),
       sorted(sessions))
 check('every type-map session type is an entry', set(at('remote.sessions.order') or []) <= sessions)
@@ -127,6 +128,26 @@ check('every stream hint says what a remote terminal does instead (launch_help)'
       all(at(f"streaming.hosts.{transports[k].get('stream_host')}.launch_help") for k in DISPLAY_KINDS))
 check('no other transport names a stream host', not any(t.get('stream_host') for k, t in transports.items()
                                                         if k not in DISPLAY_KINDS))
+
+# The IDE row: one per MiOS host, the web app the availability report judges ([remote.sessions].web_apps),
+# on the ide-container's own keys, never copies of them.
+ide = entries['ide']
+web = transports['code-server']
+server = rt.get('code-server', {})
+route = at(f"tailscale.serve.routes.{web.get('route')}") or {}
+check('the ide entry offers only web apps, on every MiOS host role and never a Windows host',
+      set(ide['transports']) <= WEB_APPS and set(ide['roles']) == {'blade', 'dev', 'node'}
+      and not set(web['roles']) & {'windows'}, ide)
+check('web apps are the availability report\'s ([remote.sessions].web_apps -> [remote.transports])',
+      set(at('remote.sessions.web_apps') or []) == WEB_APPS and all(at(f'remote.transports.{w}') for w in WEB_APPS))
+check('the IDE is the ide-container\'s code-server: [units].code_server, [ports].code_server, its serve route',
+      server.get('unit') == at('units.code_server') and server.get('port') == web.get('port') == 'code_server'
+      and route.get('upstream') == 'code_server' and route.get('proto') == 'https', (server, web.get('route')))
+check('the phone client command places the URL and names no credential',
+      '{url}' in web.get('client_command', '') and web.get('client_label')
+      and not any(w in (web.get('client_command', '') + ide.get('note', '')).lower() for w in ('password', 'secret')))
+check('the IDE tunnel signs in over ssh as the [identity] user',
+      ide.get('account_key') == 'identity.username' and ide.get('account_format') == '{account}')
 
 check('[terminal.remote_login].web_entry opens the remote logon from the web terminal',
       at('terminal.remote_login.web_entry') is True and at('ttyd.bash_shell') == '')
@@ -259,6 +280,25 @@ else:
               t.get('app') == 'ssh://kvm-1.tailnet.ts.net:%d' % at('ports.ssh'), out.stderr)
         out, _ = resolve('gnome', 'rdp', 'kvm-1')
         check('a hosted node is never offered a graphical session', out.returncode != 0, out.stderr)
+        code_port, loop = at('ports.code_server'), at('network.loopback')
+        user = at('identity.username')
+        loop = f'[{loop}]' if ':' in loop else loop
+        route_on = bool(at('tailscale.serve.enabled') and at(f"tailscale.serve.routes.{web['route']}.enabled"))
+        out, t = resolve('ide', 'code-server', 'mios-b550', '--role', 'blade')
+        tunnel = f"ssh -L {code_port}:{loop}:{code_port} -p {at('ports.ssh')} {user}@mios-b550.tailnet.ts.net"
+        route_port = at('ports.' + route.get('upstream', ''))
+        url = f'https://mios-b550.tailnet.ts.net:{route_port}/'
+        check("a Blade's IDE opens through an ssh tunnel to its loopback listener, and on its route when that is on",
+              t.get('tunnel') == tunnel and t.get('local') == f'http://localhost:{code_port}/'
+              and (t.get('browser') == url if route_on else 'browser' not in t), out.stdout + out.stderr)
+        check('the phone client command opens the IDE URL',
+              t.get('client') == web['client_command'].replace('{url}', url if route_on else f'http://localhost:{code_port}/')
+              and t.get('client_label') == web['client_label'] and 'account' not in t, t)
+        out, t = resolve('ide', 'code-server', 'mios-dev', '--role', 'dev')
+        check("MiOS-DEV's IDE tunnel dials the sshd its Windows host forwards ([ports].ssh_wsl)",
+              f" -p {at('ports.ssh_wsl')} " in t.get('tunnel', ''), out.stdout + out.stderr)
+        out, _ = resolve('ide', 'code-server', 'mios-1', '--os', 'windows')
+        check('a Windows host is never offered the IDE', out.returncode != 0 and 'not offered' in out.stderr, out.stderr)
         everything = ''.join(miosd('resolve', '--root', str(ROOT), '--entry', e, '--transport', k, '--host', 'h',
                                    '--dns-name', 'h.tailnet.ts.net', '--role', r).stdout
                              for e, entry in entries.items() for k in entry.get('transports', []) for r in entry['roles'])

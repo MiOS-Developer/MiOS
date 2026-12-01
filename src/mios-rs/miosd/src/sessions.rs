@@ -1,4 +1,4 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
 //! Global tmux session selector (`miosd sessions`): the default entry of every interactive
 //! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
@@ -25,7 +25,7 @@ use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Pa
 use ratatui::Frame;
 use toml::Value;
 
-use crate::remote_sessions::{Catalogue, Delivery, Facts, Host, Kind, Mesh};
+use crate::remote_sessions::{Catalogue, Delivery, Facts, Host, Kind, Mesh, Target};
 use mios_service_core::remote_avail::{self, Report};
 use mios_service_core::tailnet::{self, Source};
 
@@ -3294,14 +3294,40 @@ fn link(url: &str, console: bool) -> String {
 /// loginctl shows) that has its display (WAYLAND_DISPLAY or DISPLAY). Some(type) when it does.
 fn graphical_seat(env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let set = |key: &str| env(key).is_some_and(|value| !value.is_empty());
-    if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-        .iter()
-        .any(|key| set(key))
-    {
+    if over_ssh(&env) {
         return None;
     }
     let kind = env("XDG_SESSION_TYPE").filter(|t| t == "wayland" || t == "x11")?;
     (set("WAYLAND_DISPLAY") || set("DISPLAY")).then_some(kind)
+}
+
+/// This selector runs over SSH (SSH_CONNECTION, SSH_CLIENT, SSH_TTY; the web terminal's hop
+/// included): a remote terminal such as the operator's phone, which opens links itself.
+fn over_ssh(env: impl Fn(&str) -> Option<String>) -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|key| env(key).is_some_and(|value| !value.is_empty()))
+}
+
+/// A web app target's lines (the IDE): its tailnet URL as a terminal link, the ssh port forward
+/// and the URL it opens on the client, and -- from a remote terminal -- the phone client's
+/// command for it ([[remote.sessions.transports]] client_label / client_command).
+fn web_app_lines(target: &Target, remote: bool, console: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(url) = &target.browser {
+        out.push(format!("  Open:              {}", link(url, console)));
+    }
+    if let (Some(tunnel), Some(local)) = (&target.tunnel, &target.local) {
+        out.push(format!("  ssh tunnel:        {tunnel}"));
+        out.push(format!("  then open:         {}", link(local, console)));
+    }
+    if remote {
+        if let (Some(label), Some(command)) = (&target.client_label, &target.client) {
+            let label = format!("{label}:");
+            out.push(menu_text(&format!("  {label:<18} {command}"), console));
+        }
+    }
+    out
 }
 
 /// `program` as PATH would run it: a path is taken as given, a bare name searched in $PATH.
@@ -3429,7 +3455,12 @@ fn remote_handoff(
                 let _ = writeln!(out, "      {line}");
             }
         }
-        if let Some(browser) = &target.browser {
+        if kind.is_some_and(Kind::web_app) {
+            let remote = over_ssh(|key| std::env::var(key).ok());
+            for line in web_app_lines(&target, remote, c.console) {
+                let _ = writeln!(out, "{line}");
+            }
+        } else if let Some(browser) = &target.browser {
             let _ = writeln!(out, "  Browser stream:    {}", link(browser, c.console));
         }
         if let Some(note) = &target.note {
@@ -5553,7 +5584,17 @@ mod tests {
             .any(|(_, k)| matches!(k, Some(Kind::Sunshine | Kind::Steam))));
         assert!(remote(2).contains(&("windows".into(), Some(Kind::Sunshine))));
         assert!(remote(2).contains(&("windows".into(), Some(Kind::Rdp))));
-        assert!(remote(3).iter().all(|(_, k)| *k == Some(Kind::Terminal)));
+        assert!(remote(3)
+            .iter()
+            .all(|(_, k)| matches!(k, Some(Kind::Terminal | Kind::CodeServer))));
+        // One IDE row per MiOS host (MiOS-DEV, the Blade, a hosted node); a Windows host runs none.
+        for node in [0, 1, 3] {
+            assert!(
+                remote(node).contains(&("ide".into(), Some(Kind::CodeServer))),
+                "{node}"
+            );
+        }
+        assert!(!remote(2).iter().any(|(entry, _)| entry == "ide"));
         let text: Vec<String> = rows.iter().map(|row| row.1.to_string()).collect();
         assert!(text
             .iter()
@@ -5679,7 +5720,13 @@ mod tests {
             .unwrap()
             .entries
             .iter()
-            .filter(|e| e.kind != crate::remote_sessions::SessionType::Options)
+            .filter(|e| {
+                !matches!(
+                    e.kind,
+                    crate::remote_sessions::SessionType::Options
+                        | crate::remote_sessions::SessionType::Ide
+                )
+            })
             .map(|e| e.id.as_str())
             .collect();
         let guacamole: std::collections::BTreeSet<&str> = doc["guacamole"]["sessions"]
@@ -5692,6 +5739,103 @@ mod tests {
         for session in doc["remote"]["sessions"]["order"].as_array().unwrap() {
             assert!(ids.contains(session.as_str().unwrap()), "{session}");
         }
+    }
+
+    /// One IDE row per MiOS host, gated by what that host serves, printed with its link and --
+    /// from a remote terminal -- the phone client's command.
+    #[test]
+    fn ide_rows_follow_each_hosts_code_server_and_print_the_phone_command_remotely() {
+        let c = remote_cfg();
+        let doc = vendor_doc();
+        let blade = remote_avail::HostFacts::assumed("none").unwrap();
+        let mut report =
+            remote_avail::report(doc, None, &blade, &remote_avail::Live::default(), None).unwrap();
+        assert!(
+            report.web_app("code_server").is_some(),
+            "the vendor IDE is a web app"
+        );
+        let silent = "nothing listens on [ports].code_server here";
+        for app in &mut report.web_apps {
+            app.available = false;
+            app.reason = Some(silent.into());
+        }
+        let nodes = [
+            with_host(local(&[]), &["blade"], "mios-x.tailnet.ts.net"),
+            Node {
+                availability: Some(report),
+                ..with_host(peer("mios-b550"), &["blade"], "mios-b550.tailnet.ts.net")
+            },
+            with_host(peer("mios-1"), &["windows"], "mios-1.tailnet.ts.net"),
+        ];
+        let rows = remote_rows(&c, &nodes, Delivery::Both, &ASCII);
+        let ide = |node: usize| {
+            rows.iter().any(|row| {
+                matches!(&row.0, Some(Choice::Remote { node: n, entry, transport: Some(Kind::CodeServer) })
+                    if *n == node && entry == "ide")
+            })
+        };
+        assert!(ide(0), "this Blade serves its IDE");
+        assert!(!ide(1));
+        assert!(rows
+            .iter()
+            .any(|row| row.0 == Some(Choice::Notice(silent.into()))
+                && row.1.to_string().contains("IDE (code-server)")));
+        assert!(!ide(2), "a Windows host runs no IDE");
+        // The printed target: the link always, the phone client's command only remotely.
+        let hosts: Vec<Host> = nodes.iter().map(|node| remote_host(&c, node)).collect();
+        let mesh = Mesh {
+            gateway: hosts.first(),
+            hosts: &hosts,
+        };
+        let catalogue = c.remote.as_ref().unwrap();
+        let target = catalogue
+            .resolve("ide", Some(Kind::CodeServer), &hosts[0], &mesh)
+            .unwrap();
+        let port = doc_port("code_server");
+        let local = format!("http://localhost:{port}/");
+        assert_eq!(target.local.as_deref(), Some(local.as_str()));
+        let tunnel = target.tunnel.clone().unwrap();
+        assert!(
+            tunnel.starts_with(&format!("ssh -L {port}:"))
+                && tunnel.ends_with("@mios-x.tailnet.ts.net"),
+            "{tunnel}"
+        );
+        let here = web_app_lines(&target, false, false);
+        assert!(
+            here.iter()
+                .any(|l| l.contains(&format!("\x1b]8;;{local}\x1b\\"))),
+            "{here:?}"
+        );
+        let client = target.client.clone().unwrap();
+        assert!(!here.iter().any(|l| l.contains(&client)), "{here:?}");
+        let phone = web_app_lines(&target, true, true);
+        assert!(phone.iter().any(|l| l.contains(&client)), "{phone:?}");
+        assert!(
+            phone.iter().all(|l| !l.contains('\x1b')),
+            "the console gets plain URLs"
+        );
+        // The serve route on: the tailnet URL leads and the phone command opens it.
+        let mut doc_on = doc.clone();
+        doc_on["tailscale"]["serve"]["routes"]["code_server"]["enabled"] = Value::Boolean(true);
+        let on = Catalogue::from_doc(&doc_on).unwrap().unwrap();
+        let t = on
+            .resolve("ide", Some(Kind::CodeServer), &hosts[0], &Mesh::default())
+            .unwrap();
+        let url = format!("https://mios-x.tailnet.ts.net:{port}/");
+        assert_eq!(t.browser.as_deref(), Some(url.as_str()));
+        assert!(web_app_lines(&t, true, false)[0].contains(&url));
+        let command = catalogue
+            .transports
+            .iter()
+            .find(|t| t.id == Kind::CodeServer)
+            .map(|t| t.client_command.clone())
+            .unwrap();
+        assert_eq!(t.client, Some(command.replace("{url}", &url)));
+        assert!(over_ssh(env_of(&[(
+            "SSH_CONNECTION",
+            "100.64.0.105 50000 100.64.0.1 8100"
+        )])));
+        assert!(!over_ssh(env_of(&[("XDG_SESSION_TYPE", "wayland")])));
     }
 
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {

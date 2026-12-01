@@ -5,6 +5,8 @@
 
 This guide explains how to configure **Blink Shell** on iPhone and iPad to connect directly to **GitHub Codespaces** and **Google Cloud Shell** environments for MiOS project development using both visual web editors and optimized mobile terminal sessions.
 
+> For your own MiOS Blades, nodes and MiOS-DEV (ssh into the session selector, and each host's IDE on its serve route or an ssh tunnel), follow [blink-shell.md](blink-shell.md). Its per-host table is generated from the SSOT; the `snip mios-web` ports below predate it.
+
 ---
 
 ## 1. Visual Web Dev Environments in Blink Shell

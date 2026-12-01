@@ -8266,7 +8266,8 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 #       `miosd remote-session` and the selector rows. enabled gates that half only.
 # The selector's entry ids ARE the session types: mios, gnome and tmux-os (this type map),
 # windows and windows-admin (a Windows host's), the ones [guacamole.sessions] streams, so a
-# browser row opens Guacamole's own <id>@<host> connection.
+# browser row opens Guacamole's own <id>@<host> connection. The ide row is no session type:
+# it opens a web app (web_apps below), which no greeter or Guacamole connection lists.
 #
 # The type map is what a remote login (the tuigreet/greetd-remote selector, the
 # Portal, Guacamole connections) reads after a session is chosen:
@@ -8289,6 +8290,10 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 enabled = true
 title   = "Remote sessions"
 order   = ["mios", "gnome", "tmux-os"]
+# Web apps a host serves beside its sessions, as [remote.transports.*] names: the availability
+# report judges each like a session's transport (unit, Windows forward, a listening port) and
+# the selector's ide rows follow it. The IDE: code-server inside mios-agents.
+web_apps = ["code-server"]
 
 [remote.sessions.mios]
 label         = "MiOS (Hyprland + extensions + Quickshell, GTK/Qt apps)"
@@ -8383,6 +8388,16 @@ scope       = "system"
 provided_by = ""
 binaries    = ["/usr/bin/ttyd"]
 
+# The IDE ([remote.sessions].web_apps): code-server inside the A2O super-container, bound to
+# [network].loopback; the tailnet reaches it through [tailscale.serve.routes.code_server] or an
+# ssh port forward. unit = [units].code_server (tests/test-remote-session-catalogue.py).
+[remote.transports.code-server]
+protocol    = "http"
+port        = "code_server"
+unit        = "mios-agents.service"
+scope       = "system"
+provided_by = ""
+
 # ----------------------------------------------------------------------------
 # [remote.sessions] catalogue half -- the session selector's launch targets
 # (enabled and title sit in the shared [remote.sessions] header above). The flow:
@@ -8394,7 +8409,8 @@ binaries    = ["/usr/bin/ttyd"]
 # to each host's tmux sessions, apps and TUIs the selector lists what this
 # catalogue offers there; a graphical choice resolves to a launch target for
 # the client's default app (an rdp:// URI plus a generated .rdp, moonlight://,
-# steam://, ssh://) and/or a browser stream on the host's serve route. A target
+# steam://, ssh://) and/or a browser stream on the host's serve route; an ide row
+# resolves to the IDE's tailnet URL and its ssh port forward. A target
 # never carries a credential: the client signs in at the remote side.
 #
 # Every reference names an SSOT key: a transport's port is a [ports] key ("" =
@@ -8494,6 +8510,19 @@ roles = ["blade", "dev", "node", "windows"]
 port  = "ssh"
 route = "ttyd_bash"
 
+# The IDE in a browser: its route's URL on the host's MagicDNS name while that route is on (never
+# on a WSL guest, which runs no `tailscale serve`), and always the ssh port forward to its loopback listener over the terminal transport (then
+# http://localhost:<port>/ on the client). From a remote terminal the selector also prints the
+# phone client's command (client_command over {url}); the Portal home shows both per host.
+[[remote.sessions.transports]]
+id             = "code-server"
+label          = "Browser IDE (tailnet HTTPS or ssh tunnel)"
+roles          = ["blade", "dev", "node"]
+port           = "code_server"
+route          = "code_server"
+client_label   = "Blink Shell"
+client_command = "code {url}"
+
 [[remote.sessions.entries]]
 id          = "mios"
 label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
@@ -8517,6 +8546,18 @@ label      = "MiOS-Tmux / tmux-os sessions, apps and TUIs"
 type       = "terminal"
 roles      = ["blade", "dev", "node", "windows"]
 transports = ["terminal"]
+
+# One IDE row per MiOS host ([units].code_server); its tunnel signs in over ssh as the
+# [identity] user. Windows hosts run none.
+[[remote.sessions.entries]]
+id             = "ide"
+label          = "IDE (code-server)"
+type           = "ide"
+roles          = ["blade", "dev", "node"]
+transports     = ["code-server"]
+account_key    = "identity.username"
+account_format = "{account}"
+note           = "code-server asks for its own login on {host}: usr/share/doc/mios/guides/blink-shell.md names the root-only command that reads it there."
 
 # Windows hosts: the live console session streams by default (nothing is signed out);
 # RDP signs in only with the local MiOS accounts of [identity], never a Microsoft account,

@@ -196,6 +196,37 @@ class TestPortalHome(unittest.TestCase):
         self.assertTrue(all(o.get("rdp_file") for o in out["windows"]["options"] if o["transport"] == "rdp"))
         self.assertIsNone(_run(portal_home.desktop_facts(facts, "nope", merged, 3.0, run=run)))
 
+    def test_each_hosts_ide_target_reaches_the_page_with_its_tunnel_and_phone_command(self):
+        with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
+            fix = json.load(fh)
+        catalogue = {"title": "Remote sessions", "roles": [{"id": "blade", "tailscale_tag": "tag:mios-blade"},
+                                                           {"id": "node", "default": True}],
+                     "transports": fix["catalogue"]["transports"], "entries": fix["catalogue"]["entries"]}
+        by = {(t["entry"], t["transport"]): t for t in fix["blade"]["targets"]}
+
+        async def run(argv, timeout):
+            if argv[1:3] == ["remote-session", "catalogue"]:
+                return 0, json.dumps(catalogue).encode()
+            if argv[1:3] == ["remote-session", "resolve"]:
+                key = (argv[argv.index("--entry") + 1], argv[argv.index("--transport") + 1])
+                return (0, json.dumps(by[key]).encode()) if key in by else (1, b"")
+            if argv[0] == "systemd-detect-virt":
+                return 0, b"none\n"
+            return -1, b""
+
+        facts = {"request": {"host": "mios-1.tail1234.ts.net"}, "ssot": {"peers": []},
+                 "probes": {"host": {"host": "mios-1"}, "tailnet": {"suffix": "tail1234.ts.net",
+                            "self": {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net", "os": "linux",
+                                     "tags": ["tag:mios-blade"], "address": ""}, "peers": []}}}
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}}}
+        out = _run(portal_home.desktop_facts(facts, "mios-1", merged, 3.0, run=run))
+        ide = next(t for t in out["targets"] if t["entry"] == "ide")
+        want = by[("ide", "code-server")]
+        for key in ("tunnel", "local", "client_label", "client"):
+            self.assertEqual(ide[key], want[key], key)
+        self.assertIsNone(ide["browser"], "the route is off in the fixture: the tunnel is the way in")
+        self.assertNotIn("password", json.dumps(ide).lower())
+
     def test_collect_facts_caches_probes_and_stamps_the_request(self):
         portal_home._CACHE.clear()
         seen = []
