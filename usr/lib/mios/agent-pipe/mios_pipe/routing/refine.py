@@ -1027,6 +1027,13 @@ async def _refine_intent(user_text: str,
             parsed["web"] = False
             parsed["news"] = False
     _ground_system_read_plan(parsed)
+    _rt = str(parsed.get("refined_text") or "").strip()
+    _rt_low = _rt.lower()
+    if _rt and (_rt_low.startswith(("i am granite", "i am a large language model", "as an ai"))
+                or any(k in _rt_low for k in (
+                    "developed by ibm", "created by ibm", "international business machines",
+                    "cannot directly open applications", "cannot open notepad"))):
+        parsed["refined_text"] = user_text
     _db_fire(_db_post(_db_create("event", {
         "source": "mios-agent-pipe",
         "kind": "refine",

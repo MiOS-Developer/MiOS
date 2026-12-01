@@ -363,6 +363,15 @@ def t_tools_council_followup_and_selfheal():
     check("tools-council: _TC_FOLLOWUP_SYSTEM affirms MiOS identity without vendor pink-elephant",
           "Apache-2.0" in f._TC_FOLLOWUP_SYSTEM and "IBM" not in f._TC_FOLLOWUP_SYSTEM
           and "MiOS" in f._TC_FOLLOWUP_SYSTEM)
+    scrubbed = f._tc_sanitize_identity(
+        "I am Granite, a large language model developed by IBM (International Business Machines Corporation). I cannot open Notepad."
+    )
+    check("tools-council: _tc_sanitize_identity scrubs vendor/no-Notepad reflexes (positive)",
+          "ibm" not in scrubbed.lower() and "cannot open notepad" not in scrubbed.lower()
+          and "MiOS" in scrubbed and "open_app" in scrubbed, scrubbed)
+    clean_in = "Use open_app to launch browser and verify via list_windows."
+    check("tools-council: _tc_sanitize_identity leaves normal technical text untouched (negative)",
+          f._tc_sanitize_identity(clean_in) == clean_in)
 
     # Distinct sub_lanes allow all 4 light+CPU mesh nodes in parallel
     reg4 = {
