@@ -7,6 +7,8 @@ pub mod headless;
 pub mod remote_avail;
 #[cfg(unix)]
 pub mod wayland_fd;
+/// A WSL guest's KMS device for the MiOS desktop ([wsl2.kernel]: mios-gen wsl-kernel, the availability report).
+pub mod wsl_kms;
 pub mod host_tmux {
     use std::fs::{self, OpenOptions};
     use std::io::Write;

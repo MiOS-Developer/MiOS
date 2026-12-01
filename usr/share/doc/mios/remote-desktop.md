@@ -141,24 +141,32 @@ Measured inside MiOS-DEV:
 
 What follows for each session type:
 
-- **Hyprland (the `mios` session) cannot start in MiOS-DEV.** Hyprland always
+- **Hyprland (the `mios` session) needs vkms in MiOS-DEV.** Hyprland always
   needs either the DRM backend on a KMS device or a parent compositor through
-  its Wayland backend:
-  - Started headless, with neither, it aborts with `CBackend::create() failed!`.
+  its Wayland backend, and the stock WSL kernel gives it neither:
+  - Started headless, with neither, it aborts with `CBackend::create() failed!`
+    (aquamarine's headless backend has no allocator without a DRM device).
   - Nested in WSLg, the parent offers no linux-dmabuf.
   - Nested in a headless `mutter` parent, the parent offers linux-dmabuf v3,
     while Hyprland's Wayland backend binds v4 (`invalid version for global
     zwp_linux_dmabuf_v1`).
 
-  `transports` therefore reports the `mios` session unavailable on a WSL guest,
-  with this reason, and offers no default transport for it. The row stays in the
-  selector: its reason names what is missing and how MiOS-DEV serves the MiOS
-  session instead, the MiOS terminal desktop (`miosd desktop`, through the
-  root → `runuser -l` logind hand-off) on the tmux-os row.
-- **No VNC forward.** `[firewall.windows].expose` deliberately does not list
-  `vnc`: wayvnc shares only a live Hyprland session, which cannot start here, so
-  a Windows forward would be a tailnet port nothing can ever answer. Add `vnc`
-  (and to `tailnet_only`) once one of the changes below makes Hyprland run.
+  MiOS-DEV therefore gets the kernel's virtual KMS driver, vkms
+  (`[wsl2.kernel]`, `usr/share/doc/mios/wsl-kms.md`): built as modules for the
+  running WSL kernel, loaded by `mios-wsl-kms.service`, its card named
+  `/dev/dri/igpu`. `mios-wsl-desktop.service` (the operator's user unit) then
+  starts the same `mios-gen hyprland-session` a Blade runs, headless on that
+  card, and its session brings `mios-vnc.service`. Until vkms is loaded,
+  `transports` reports the `mios` session unavailable with the missing step
+  (no build for this kernel, not installed, not loaded, refused by the kernel)
+  and how MiOS-DEV serves the MiOS session meanwhile: the MiOS terminal desktop
+  (`miosd desktop`, through the root → `runuser -l` logind hand-off) on the
+  tmux-os row.
+- **VNC forward.** `[firewall.windows].expose` lists `vnc`, tailnet-only, and
+  `requires_wsl2 = ["vnc:kms"]` holds that forward while `[wsl2].kms = "none"`.
+  On a WSL guest wayvnc captures into shared memory (no `-g`): the desktop
+  renders in software (Mesa kms_swrast/llvmpipe on vkms dumb buffers), and no
+  render node there can back a GPU dmabuf.
 - **Headless GNOME runs in MiOS-DEV.** `gnome-shell --headless
   --virtual-monitor 1280x720` starts on vgem ("Created gbm renderer for
   /dev/dri/renderD128"), adds the virtual monitor `Meta-0` and exports
@@ -176,15 +184,11 @@ What follows for each session type:
   `[ports].vnc`, never the NAT subnet. The Windows rules decide who reaches
   the Windows listener.
 
-Making the MiOS session run in MiOS-DEV needs one of two changes:
-
-- a Hyprland/aquamarine Wayland backend that accepts linux-dmabuf v3 and opens
-  the parent's render node itself, so it can nest in a headless mutter;
-- a WSL kernel with vkms.
-
-Neither is shipped. The Hyprland build lives in
-`tools/native/mios-gen/src/hyprland_build.rs`, its patches in
-`usr/share/mios/hyprland/patches/`.
+The MiOS session runs in MiOS-DEV through vkms rather than a compositor patch
+(a Hyprland/aquamarine Wayland backend that accepted linux-dmabuf v3 would also
+nest it in a headless mutter): vkms keeps Hyprland's own DRM backend, the
+upstream compositor and the whole MiOS session exactly as a Blade runs them.
+`mios-gen wsl-kernel status` prints the device's state.
 
 ## Keys
 
@@ -201,3 +205,5 @@ Neither is shipped. The Hyprland build lives in
 | `[remote.clients].<protocol>` | the clients of every transport of that protocol (`rdp`, `vnc`, `ssh`, `http`), listed once |
 | `[remote.transports.<name>].binaries`, `secrets`, `live_session`, `wsl_port` | what the availability report checks before a row is offered |
 | `[remote.sessions.<type>].wsl_hint` | how a WSL guest serves a session type it cannot run |
+| `[wsl2].kms`, `[wsl2.kernel]` | the vkms KMS device of the MiOS session on a WSL guest (`usr/share/doc/mios/wsl-kms.md`) |
+| `[firewall.windows].requires_wsl2` | expose keys a Windows host forwards only while a `[wsl2]` switch is on (`vnc:kms`) |
