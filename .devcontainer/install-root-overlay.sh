@@ -18,6 +18,12 @@ fi
 
 echo " Initializing \MiOS COMPLETE System Root Overlay from $REPO_ROOT"
 
+# usr/ and etc/ belong to the repo overlay (`miosd workspace overlay`) while it is
+# mounted there; links merged under it would only land in its scratch layer.
+workspace_overlaid() {
+    awk -v m="$1" '$5 == m && / - overlay mios-workspace / { found = 1 } END { exit !found }' /proc/self/mountinfo
+}
+
 if [ "$(id -u)" -eq 0 ]; then
     ln -sf "${REPO_ROOT}/.git" "/.git"
 fi
@@ -35,6 +41,11 @@ if [ "$(id -u)" -eq 0 ]; then
         esac
 
         target="/$name"
+
+        if [ -d "$item" ] && workspace_overlaid "$target"; then
+            echo "  [OVERLAY] $target (miosd workspace overlay status)"
+            continue
+        fi
 
         if [ -d "$item" ]; then
             echo "  [MERGE] /$name"

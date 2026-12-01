@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: Post-create provisioning for the MiOS devcontainer: clones every [workspace] repo side by side, then applies the root overlay, agent shims and editor projection.
+# AI-hint: Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then the agent shims and editor projection.
 set -euo pipefail
 
 # [workspace] in the SSOT names the root and every MiOS repo; the devcontainer
@@ -11,20 +11,34 @@ WORKSPACE_DIR="$(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" workspace r
 mkdir -p "$WORKSPACE_DIR"
 
 echo "=== [1/6] Syncing the MiOS workspace ([workspace].repos) ==="
-while IFS=$'\t' read -r repo url; do
-    target="${WORKSPACE_DIR}/${repo}"
-    if [ -d "$target/.git" ] || [ -f "$target/.git" ]; then
-        echo "  [EXISTS] $target"
-    elif [ "$repo" = "-dev-loop" ] && [ -d "$HOME/.dev-loop/.git" ]; then
-        echo "  [LINK/SYNC] Existing checkout at $HOME/.dev-loop found"
-        ln -sfn "$HOME/.dev-loop" "$target"
-    else
+# An existing ~/.dev-loop checkout (where the toolkit's own installer looks) is
+# linked in instead of cloned a second time.
+if [ ! -e "${WORKSPACE_DIR}/-dev-loop" ] && [ -d "$HOME/.dev-loop/.git" ]; then
+    echo "  [LINK] Existing checkout at $HOME/.dev-loop"
+    ln -sfn "$HOME/.dev-loop" "${WORKSPACE_DIR}/-dev-loop"
+fi
+# A failed clone leaves a usable codespace; the folder shows as missing until the next sync.
+if miosd workspace --help >/dev/null 2>&1; then
+    # This checkout's miosd (boot-mios-systems.sh create builds it first) resolves each
+    # url from its ${MIOS_URLS_*} reference, clones the missing repos, fast-forwards clean
+    # default-branch checkouts, writes their git identity and signing from [identity] and
+    # [workspace.git], and writes the multi-root [workspace].code_workspace.
+    miosd workspace --root "${repo_root}" sync || echo "  [WARN] workspace sync reported problems (see above)"
+else
+    # An older miosd (a lifecycle that did not build this checkout's): clone only.
+    while IFS=$'\t' read -r repo ref; do
+        target="${WORKSPACE_DIR}/${repo}"
+        if [ -e "$target/.git" ]; then
+            echo "  [EXISTS] $target"
+            continue
+        fi
+        key="${ref#\$\{MIOS_URLS_}"; key="${key%\}}"
+        url="$(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" urls "$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')")"
         echo "  [CLONE] $repo -> $target"
-        # A failed clone leaves a usable codespace; the folder shows as missing until the next create.
-        git clone "$url" "$target" || echo "  [WARN] Failed to clone $url"
-    fi
-done < <(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" workspace repos \
-            | python3 -c 'import json, sys; print("\n".join(r["name"] + "\t" + r["url"] for r in json.load(sys.stdin)))')
+        git clone -- "$url" "$target" || echo "  [WARN] Failed to clone $repo"
+    done < <(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" workspace repos \
+                | python3 -c 'import json, sys; print("\n".join(r["name"] + "\t" + r["url"] for r in json.load(sys.stdin)))')
+fi
 
 # ~/.dev-loop is where the toolkit's own installer looks. No second link under
 # the workspace root: it would show as a duplicate folder in the opened workspace.
@@ -43,6 +57,10 @@ for repo_dir in "${WORKSPACE_DIR}"/*; do
 done
 
 echo "=== [2/6] Initializing Root Overlay (MiOS System Repo) ==="
+# usr/ and etc/ go over /usr and /etc as the repo overlay ([workspace.overlay]); the
+# merge below links the other top-level trees, and usr/ and etc/ as well when the
+# container cannot mount (no CAP_SYS_ADMIN).
+bash "${WORKSPACE_DIR}/MiOS/.devcontainer/boot-mios-systems.sh" overlay || echo "  [WARN] The repo overlay is not mounted; the root merge covers usr/ and etc/"
 # The devcontainer helpers stay in the checkout (the image carries only MiOS);
 # mios-agent-pipe-dev is also on the user's PATH as a command.
 sudo bash "${WORKSPACE_DIR}/MiOS/.devcontainer/install-root-overlay.sh" || echo "  [WARN] Overlay init completed with warnings"

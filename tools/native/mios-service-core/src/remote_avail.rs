@@ -2382,7 +2382,6 @@ launch_help = "Pair {host}:{port} in Moonlight"
             .contains("listed once in [remote.clients]"));
     }
 
-<<<<<<< ours
     /// The vendor shape of the IDE: code-server on loopback, the A2O container's unit.
     fn with_web_app(expose: &str) -> Value {
         let text = SSOT

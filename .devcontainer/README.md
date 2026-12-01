@@ -150,6 +150,147 @@ host-security services are deliberately not started automatically. They need
 host-specific privileges, devices, credentials, or persistent state and remain
 explicit developer actions.
 
+## Repo overlay workspace
+
+`[workspace]` in the SSOT names every MiOS repo: MiOS, mios-bootstrap,
+-dev-loop and mios-micro. Each `url` is exactly one `${MIOS_URLS_*}` reference
+to the `[urls]` key that owns the remote, never a literal, so a remote moves in
+one place. `miosd workspace` reads the resolved six-tier table (vendor < host <
+user), so a repo or an identity in the operator tier applies too. The lifecycle
+builds that `miosd` from this checkout first (`mios_core`), so the image's older
+copy is never the one that runs.
+
+| Command (inside the container) | What it does |
+|---|---|
+| `miosd workspace --root /workspaces/MiOS plan [--json]` | The resolved repos, code-workspace path, git policy and overlay layers. Changes nothing. |
+| `miosd workspace --root /workspaces/MiOS sync [--offline] [--json]` | Runs on post-create and every start: clones, updates, writes git config and the code-workspace. |
+| `miosd workspace --root /workspaces/MiOS code-workspace [--stdout\|--check]` | Writes, prints or checks `[workspace].root/[workspace].code_workspace`. |
+| `sudo miosd workspace --root /workspaces/MiOS overlay apply\|refresh\|watch\|status [--json]\|reset` | Controls the repo overlay. |
+
+### Checkouts
+
+`sync` puts each repo at `[workspace].root/<name>`, which is
+`/workspaces/<name>` on the workspace volume.
+
+- **Missing repo:** cloned. The clone checks out the remote's default branch.
+- **Existing checkout:** fetched, and `origin/HEAD` is re-read so a renamed
+  default branch is followed. A clean checkout of that branch fast-forwards
+  (`fast-forwarded` or `up-to-date`).
+- **Other checkouts are only fetched and left as they are.** That covers local
+  changes (`kept`), local commits that are not on the remote (`diverged`),
+  another branch or a detached HEAD (`kept`), and a remote with no default
+  branch (`fetched`).
+- **A directory that exists but is not a checkout** is left alone (`failed`).
+- **An `origin` that differs from the SSOT url** is reported, never rewritten.
+  A fork stays a fork.
+
+The local default branch always tracks `origin/<default>`.
+
+`sync` also writes `<root>/mios.code-workspace`. It is a multi-root file with one
+folder per repo, in table order, labelled from the table. The file follows the
+resolved tiers, which is why it is written at run time beside the tracked
+`MiOS/mios.code-workspace` projection. Open it in code-server for the whole set.
+
+### Git identity and signing
+
+Each checkout gets repo-local git config, so a commit made in the IDE carries the
+SSOT identity whatever `~/.gitconfig` says:
+
+- `user.name` and `user.email` come from `[identity].fullname` and
+  `[identity].email`. The vendor values are neutral placeholders, and an
+  operator sets their own in the user tier.
+- `commit.gpgsign`, `gpg.format` and `user.signingkey` come from
+  `[workspace.git]`. An empty `signing_key` unsets the key.
+- `sign_commits = true` with no key is refused, because git cannot sign without
+  one.
+
+The key itself stays in the operator's agent or keyring. The SSOT carries only
+its path or public half.
+
+### What is overlaid
+
+MiOS's repo root is the deployed FHS root, as on MiOS-DEV where `/` is a
+checkout. Inside the container, `overlay apply` mounts each `[workspace.overlay]`
+tree as overlayfs, top layer first:
+
+```
+/usr = scratch  /run/mios/workspace-overlay/usr/upper  tmpfs; every container write lands here
+     > repo     /workspaces/MiOS/usr                   read through, never written
+     > own      the container's own /usr               image plus its writable layer
+/etc = the same stack, with etc/
+```
+
+- **In-place edits show at once.** An edit to a repo file that rewrites it in
+  place appears at its FHS path immediately, because overlayfs reads the repo
+  file itself. For example, `/workspaces/MiOS/usr/share/mios/mios.toml` is
+  `/usr/share/mios/mios.toml`.
+- **New files usually show at once.** The exception is a path that was looked up
+  while it did not exist, because overlayfs caches the miss.
+- **Replacements show after a remount.** A file replaced by rename shows only
+  after the next remount. Atomic editor saves, `git checkout` and `git pull` all
+  replace files this way. The lifecycle starts `overlay watch`, which remounts
+  after any create, delete or rename under the trees, debounced by
+  `[workspace.overlay].watch_debounce_ms`. `overlay refresh` remounts by hand.
+  Both keep scratch.
+- **Deletions don't propagate.** A file the repo deleted still shows from the
+  container's own tree, because a lower layer cannot express a deletion. The
+  exception is an `opaque` directory, where the repo's listing wins.
+  `usr/lib/mios/mios.d` is opaque, so a vendor drop-in the repo removed stops
+  applying (Law 13). Tier-major precedence is unchanged: the overlay changes
+  what a tier holds, never which tier a file is in.
+- **The overlay shows sources, not bake output.** The image's bake steps are not
+  re-run. A Quadlet's `${MIOS_*}` placeholders, for example, show unrendered from
+  the repo. Test rendered output with an image build.
+- **Ownership comes from the checkout.** Repo files show with the checkout's
+  owner (the developer account). That is why sudo policy is excluded: sudo
+  refuses files that a non-root user owns.
+
+### What is not overlaid
+
+- **State and runtime trees:** `/var`, `/srv`, `/home`, `/root`, `/run`,
+  `/tmp` and `/opt`. `trees` accepts only `usr` and `etc` (Law 1).
+- **`exclude` paths,** where the container's own copy is bound back over the
+  path: account databases (`passwd`, `shadow`, `group`, `gshadow`, `subuid`,
+  `subgid`), `sudoers` and `sudoers.d`, `machine-id`, `etc/ssh` and
+  `etc/mios/secrets.env`. Writes to them go to the container's own files, as
+  they would without the overlay. If the container lacks a path and the repo
+  has it, the repo's copy is hidden.
+- **The runtime's own mounts** below a tree (`resolv.conf`, `hosts`,
+  `hostname`), which are bound back on top after every mount.
+- **The user tier** (`~/.config/mios`), the repo's `.git`, and every repo other
+  than `[workspace.overlay].repo`.
+- **Secrets.** No write goes through to the repo, so a container write such as
+  a password change or a host key never becomes a repo file.
+- **The host.** The mounts live only in the container's mount namespace.
+  `overlay` refuses to run outside a container, which it detects from
+  `/run/.containerenv`, `/.dockerenv` or `$container`.
+
+### Reset
+
+- `sudo miosd workspace --root /workspaces/MiOS overlay reset` unmounts every
+  tree and discards scratch. The container then sees its own `/usr` and `/etc`
+  again, and a running `watch` exits on its next event.
+- A container restart has the same effect, and `start` mounts the overlay
+  afresh with empty scratch.
+- The repo needs no reset, because it is never written through the overlay.
+  `git status` shows only your own edits.
+
+### Requirements
+
+Mounting needs `CAP_SYS_ADMIN`, so `devcontainer.json` adds it with `capAdd`.
+Under rootless Podman the capability is confined to the container's user
+namespace. Some hosts also need a local, uncommitted run argument, added the
+same way as the hardware passthrough below:
+
+- **Docker with AppArmor's default profile:** `--security-opt apparmor=unconfined`.
+- **An SELinux-enforcing Podman host:** `--security-opt label=disable`.
+
+Without mount permission, `overlay apply` fails with that hint and the
+`install-root-overlay.sh` link merge covers `usr/` and `etc/` as before.
+`tests/test-workspace-overlay-dryrun.sh` runs the whole contract in a throwaway
+container: an edit at its FHS path, writes kept out of the repo, excluded and
+runtime paths, and reset.
+
 ## Mobile portrait workbench
 
 The Dev Container and its two workspace files default to Dark Modern with a
