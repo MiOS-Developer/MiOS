@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4527,
-  "total_metadata_entries": 3675,
-  "total_hints": 3668,
+  "total_files_scanned": 4528,
+  "total_metadata_entries": 3676,
+  "total_hints": 3669,
   "total_functions_indexed": 2731,
   "total_related_links": 7777,
   "entries": [
@@ -20451,6 +20451,15 @@
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py",
       "hint": "Council/swarm fan-out SELECTION (refactor R3 wave; de-hardcoded per operator \"the scoring IS a hardcode in and of itself\").",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/fanout_guards.py",
+      "hint": "Council temporal grounding, identity/date scrubbers, duplicate-failed-call guard, and streaming web_search rewriter.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
