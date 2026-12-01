@@ -6,7 +6,7 @@
 # usr/share/mios/quickshell/GlassSurface.qml, usr/share/mios/quickshell/Notifications.qml,
 # usr/share/mios/quickshell/NotifModel.qml, usr/share/mios/quickshell/NotificationCenter.qml,
 # usr/share/mios/quickshell/Theme.qml, usr/share/mios/mios.toml, usr/share/mios/hyprland/hyprland.conf,
-# usr/libexec/mios/mios-steam-notify-bridge, etc/systemd/user/mios-steam-bridge.service
+# usr/libexec/mios/mios-steam-notify-bridge, usr/lib/systemd/user/mios-steam-bridge.service
 import json
 import os
 import re
@@ -269,8 +269,8 @@ class TestNotificationsGlassUnify(unittest.TestCase):
         self.assertFalse(data_neg2.get("intercepted"), "Regular Steam window must have intercepted=false")
 
     def test_m3_systemd_user_service(self):
-        """Positive: etc/systemd/user/mios-steam-bridge.service exists and is configured properly."""
-        service_path = os.path.join(ROOT, "etc/systemd/user/mios-steam-bridge.service")
+        """Positive: usr/lib/systemd/user/mios-steam-bridge.service exists and is configured properly."""
+        service_path = os.path.join(ROOT, "usr/lib/systemd/user/mios-steam-bridge.service")
         self.assertTrue(os.path.isfile(service_path), f"Missing {service_path}")
 
         with open(service_path, "r", encoding="utf-8") as f:

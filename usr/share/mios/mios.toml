@@ -197,6 +197,10 @@ WantedBy = "multi-user.target"
 comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and EDAC sources: a container or WSL has none, so the daemon would only fail to open tracefs there.\n# AI-related: rasdaemon.service, mios-ras-check.service, usr/lib/systemd/system-preset/90-mios.preset"
 ConditionVirtualization = "!container"
 
+[units."usbguard.service.d/10-mios-vendor-config.conf".Service]
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
+
 [units."mios-ras-check.service".Unit]
 comment = "# AI-hint: Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.\n# AI-related: /usr/bin/mios-probe, src/mios-rs/mios-probe/src/ras.rs, mios-ras-check.timer, rasdaemon.service"
 Description = "'MiOS' hardware error check"
@@ -210,6 +214,9 @@ ProtectSystem = "strict"
 ProtectHome = "read-only"
 PrivateTmp = "yes"
 NoNewPrivileges = "yes"
+
+[units."mios-ras-check.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-ras-check.timer".Unit]
 comment = "# AI-hint: Re-runs mios-ras-check hourly so corrected machine-check errors surface while the boot that logged them is still up.\n# AI-related: mios-ras-check.service, timers.target"
@@ -235,6 +242,9 @@ ExecStart = "/usr/libexec/mios/mios-tailscale-sync"
 # [tailscale.exit_node_health].state lives here between timer runs.
 RuntimeDirectory = "mios-tailscale-sync"
 RuntimeDirectoryPreserve = "yes"
+
+[units."mios-tailscale-sync.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-tailscale-sync.timer".Unit]
 comment = "# AI-hint: Re-runs mios-tailscale-sync so the exit node follows [tailscale].exit_nodes as peers come and go.\n# AI-related: mios-tailscale-sync.service, timers.target"
@@ -531,6 +541,7 @@ ExecStartPre = "/usr/libexec/mios/mios-rdp render"
 ExecStart = ["", "/usr/bin/xrdp-sesman --nodaemon --config /run/mios/rdp/sesman.ini"]
 
 [units."mios-rdp-firewall.service".Unit]
+comment = "# AI-hint: Oneshot running `mios-rdp firewall`: opens [ports].rdp and [ports].rdp_gnome on the tailnet firewalld zone only, per [remote.rdp] and [remote.gnome], so RDP is never reachable from the LAN or WAN zones.\n# AI-related: /usr/libexec/mios/mios-rdp, firewalld.service, xrdp.service"
 Description = "MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome])"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 After = "firewalld.service"
@@ -2091,6 +2102,17 @@ grandfathered_cs = [
   "usr/share/mios/windows/MiosServiceTool.cs",
 ]
 
+# Law 14 language-per-domain targets beyond the global map (Rust native; Python AI;
+# Bun/TS Portal; bash glue). A domain names the source extensions of its allowed
+# language and the repo-relative globs it covers; `*` matches any run of characters
+# including `/`. check_target_languages (bash + miosd twins) accepts a file of a
+# domain extension only when its path matches one of that domain's globs.
+[laws.target_languages.domains.compositor_plugins]
+language = "C++"
+extensions = [".cpp", ".cc", ".cxx"]
+globs = ["usr/share/mios/hyprland/plugins/*"]
+reason = "Operator decision: C++ is a target language for compositor plugins only. Hyprland loads plugins through its C++ plugin ABI, so a compositor plugin cannot be written in another language."
+
 [laws.projection_registry]
 surfaces = [
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
@@ -2869,8 +2891,8 @@ max_lines = 800
 submodule_roots = ["mios_pipe/"]
 oversize = [
     { path = "mios_pipe/federation/a2a.py",       lines =  1375 },
-    { path = "mios_pipe/federation/http_caps.py", lines =   688 },
-    { path = "mios_pipe/memory/knowledge.py",     lines =   871 },
+    { path = "mios_pipe/federation/http_caps.py", lines =   686 },
+    { path = "mios_pipe/memory/knowledge.py",     lines =   835 },
     { path = "mios_pipe/routing/agent_call.py",   lines =  1093 },
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
     { path = "mios_pipe/routing/dag_exec.py",     lines =  1127 },
@@ -2878,7 +2900,7 @@ oversize = [
     { path = "mios_pipe/routing/portal.py",       lines =  1273 },
     { path = "mios_pipe/routing/refine.py",       lines =  1071 },
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
-    { path = "mios_pipe/routing/web_research.py", lines =   909 },
+    { path = "mios_pipe/routing/web_research.py", lines =   908 },
 ]
 
 
@@ -7201,6 +7223,9 @@ RuntimeDirectoryPreserve = "yes"
 RemainAfterExit = "no"
 ExecStart = "/usr/bin/mios-gen light-backend --apply --reload"
 
+[units."mios-light-backend.service".Install]
+WantedBy = "mios-llm-light.service"
+
 [units."mios-heavy-engine.service".Unit]
 comment = "# AI-hint: Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/containers/systemd/mios-llm-heavy.container"
 Description = "'MiOS' heavy engine image projection"
@@ -7212,6 +7237,9 @@ Before = "mios-llm-heavy.service"
 Type = "oneshot"
 RemainAfterExit = "no"
 ExecStart = "/usr/bin/mios-gen model-tier --root / --lane heavy --image-dropin --apply --reload"
+
+[units."mios-heavy-engine.service".Install]
+WantedBy = "mios-llm-heavy.service"
 
 [llamacpp]
 enable     = true   # additive + gated; flip on after GGUFs baked + verified live
@@ -13070,8 +13098,8 @@ ansi_15_bright_white    = "#FFFFFF"   # pure white
 [bootstrap]
 mode             = "auto"
 windows_install_mode = "full" # full provision/build/deploy; "bootstrap" explicitly stops after host setup
-mios_repo        = "https://github.com/mios-dev/MiOS.git"
-bootstrap_repo   = "https://github.com/mios-dev/mios-bootstrap.git"
+mios_repo        = "https://github.com/mios-developer/MiOS.git"
+bootstrap_repo   = "https://github.com/mios-developer/mios-bootstrap.git"
 branch           = "main"
 install_packages = true   # run dnf install on PACKAGES.md after FHS overlay
 reboot_on_finish = true   # interactive y/N prompt at end of install
@@ -13328,9 +13356,9 @@ require_reboot_to_continue = true
 # Repo URLs cloned to C:\ during Pass-2.
 # Branch defaults to main; pin to a tag/SHA for reproducible installs.
 [bootstrap.prereqs.repos]
-mios_url            = "https://github.com/mios-dev/mios.git"
+mios_url            = "https://github.com/mios-developer/mios.git"
 mios_branch         = "main"
-bootstrap_url       = "https://github.com/mios-dev/mios-bootstrap.git"
+bootstrap_url       = "https://github.com/mios-developer/mios-bootstrap.git"
 bootstrap_branch    = "main"
 clone_root          = "C:\\"
 
@@ -19016,6 +19044,13 @@ name_prefix = "mios-"
 name_suffix = ".service"
 emit = "file"
 
+# Units an operator ruling forbids enabling ship without [Install]. Each entry
+# waives only the [Install] marker for that one unit, its reason must open with
+# "Ruling <id>:", and the unit must cite the same ruling. A stale entry (the
+# unit gained [Install]) fails conformance.
+[templates.systemd-unit.install_exemptions]
+"mios-attest.service" = "Ruling Q7: mios-attest-server stays disabled, conditioned off, until Keylime replaces it, so the unit carries no Install section and no WantedBy"
+
 [templates.quadlet]
 match = "^usr/share/containers/systemd/[\\w-]+\\.(?:container|pod|network|volume|image)$"
 comment = "hash"
@@ -19482,6 +19517,58 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 
 # Global relay capacity can scale within this explicit bound. The ratchet gate
 # rejects larger values, silent bound increases, and missing policy reasons.
+[drift.bounded_capacities."legibility.max_bootstrap_files"]
+limit = 224
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.agent_pipe.max_files"]
+limit = 419
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.automation.max_files"]
+limit = 163
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.data.max_files"]
+limit = 672
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.dependency.max_files"]
+limit = 108
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.docs.max_files"]
+limit = 703
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.etc.max_files"]
+limit = 86
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.misc.max_files"]
+limit = 66
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.modules.max_files"]
+limit = 581
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.projections.max_files"]
+limit = 392
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.rust.max_files"]
+limit = 405
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.tests.max_files"]
+limit = 564
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
+[drift.bounded_capacities."legibility.file_budget.domains.tools.max_files"]
+limit = 102
+reason = "Operator decision in the step-16 drift-gate burndown: re-baselined to main's measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]"
+
 [drift.bounded_capacities."mcp.agents.max_agents"]
 limit = 256
 reason = "Global relay registrations include remote sessions and subagents; the saved-state byte budget remains independently enforced."
@@ -19525,7 +19612,6 @@ required = [
 # tools/drift-checks.py, but only as keys it asserts are PRESENT; naming a key
 # is not consuming it, and that is exactly how they stayed dead.
 unconsumed = [
-  "client_tools_passthrough",
   "lane_concurrency_cpu",
   "lane_concurrency_gpu0",
   "reflexion_limit",
@@ -19535,7 +19621,7 @@ unconsumed = [
   "trace_max_spans_per_trace",
   "trace_max_traces",
 ]
-max_unconsumed = 9
+max_unconsumed = 8
 
 [drift.unimplemented]
 # Every miosd drift Check is implemented: the register is empty and its
@@ -20507,12 +20593,18 @@ not_mirrored = [
 ]
 
 # [legibility] -- the repo IS the deliverable. Floors fall only. See ROADMAP.md.
+# Floors and domain caps re-baselined to main's measured counts (ac3ccbbdd) by operator
+# decision in the step-16 drift-gate burndown: the check never ran in CI, so main sat far
+# over them. Each old value is kept as a 'drain goal' comment; check_ratchet_direction
+# still fails any growth against main.
 [legibility]
 # EVERY tracked file, dependencies included (ADR-0030). Shrink-only, really: it is no longer
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
-max_tracked_files = 3250
+# drain goal: 3250 (floor before the step-16 re-baseline)
+max_tracked_files = 4397
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
-max_bootstrap_files = 201
+# drain goal: 201 (floor before the step-16 re-baseline)
+max_bootstrap_files = 224
 # Raised to 3409 following approved merges on main: task_1018..task_1025, manual corpus,
 # devcontainer, artifacts, and core OS daemons.
 # GENERATED by tools/native/mios-size-ceiling; do not hand-edit. The valid band
@@ -20528,14 +20620,17 @@ max_tracked_mb    = 692
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
 tracked_mb_headroom = 1
-max_shell_lines   = 54941  # bash is glue only (Law 14). Re-baselined from approved merges.
-max_ps_lines      = 27878  # no new PowerShell-as-program (Law 14)
+# drain goal: 54941 (floor before the step-16 re-baseline)
+max_shell_lines   = 62131  # bash is glue only (Law 14). Re-baselined from approved merges.
+# drain goal: 27878 (floor before the step-16 re-baseline)
+max_ps_lines      = 33043  # no new PowerShell-as-program (Law 14)
 max_automation_phases = "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS}"  # one phase-count declaration, shared with build.ratchet
 max_libexec_verbs     = 328  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 
 # Script mass that converts to Rust binaries; the AI plane is exempt.
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
-max_tooling_python_lines = 80483   # module-test-coverage + static-linkage census folded into mios-gate (-618).
+# drain goal: 80483 (floor before the step-16 re-baseline)
+max_tooling_python_lines = 103348   # module-test-coverage + static-linkage census folded into mios-gate (-618).
 
 # ADR-0030: 500 tracked files EACH per repo (dependencies included). Each tracked file counts in the
 # FIRST domain of `order` whose glob matches (fnmatch: * also crosses /). max_files only comes DOWN:
@@ -20546,47 +20641,56 @@ target_bootstrap_files = 500   # the same cap for the sister repo mios-bootstrap
 order = ["dependency", "projections", "agent_pipe", "modules", "harness", "docs", "tests", "rust", "automation", "etc", "data", "tools", "archive", "misc"]
 
 [legibility.file_budget.domains.dependency]  # vendored wheels and archives fold into one bundle per kind (Law 12 still bakes them); one Cargo.lock
-max_files = 6
+# drain goal: 6 (cap before the step-16 re-baseline)
+max_files = 108
 target_files = 5
 globs = ["usr/share/mios/vendored/*", "*Cargo.lock"]
 
 [legibility.file_budget.domains.projections]  # rendered by the build from SSOT, not tracked; human views (ROADMAP/TASKS/ADR index) stay
-max_files = 319
+# drain goal: 319 (cap before the step-16 re-baseline)
+max_files = 392
 target_files = 5
 globs = ["usr/share/man/*", "usr/share/containers/systemd/*", "usr/share/applications/*.desktop", "usr/share/mios/dropins/*", "usr/lib/systemd/system/*", "usr/lib/systemd/user/*", "usr/lib/tmpfiles.d/*", "usr/lib/sysusers.d/*", "usr/lib/sysctl.d/*", "usr/lib/modprobe.d/*", "usr/share/mios/ai/v1/*", "usr/share/mios/reference/*", "ADR.md", "ROADMAP.md", "TASKS.md", "ARTIFACT-PROMPT.md", "automation/manifest.json", "usr/share/mios/pipe-boundaries.manifest.json"]
 
 [legibility.file_budget.domains.agent_pipe]  # domain modules of the AI plane
-max_files = 414
+# drain goal: 414 (cap before the step-16 re-baseline)
+max_files = 419
 target_files = 40
 globs = ["usr/lib/mios/agent-pipe/*"]
 
 [legibility.file_budget.domains.modules]  # few MiOS-MODULES, multicall by argv[0] (ruling Q19)
-max_files = 549
+# drain goal: 549 (cap before the step-16 re-baseline)
+max_files = 581
 target_files = 45
 globs = ["usr/libexec/*", "usr/bin/*"]
 
 [legibility.file_budget.domains.docs]  # one manual volume per domain; one ADR log
-max_files = 542
+# drain goal: 542 (cap before the step-16 re-baseline)
+max_files = 703
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 
 [legibility.file_budget.domains.tests]  # one suite per domain; fixtures as data bundles
-max_files = 281
+# drain goal: 281 (cap before the step-16 re-baseline)
+max_files = 564
 target_files = 40
 globs = ["tests/*"]
 
 [legibility.file_budget.domains.rust]  # one workspace; crates are the MiOS-MODULES
-max_files = 210
+# drain goal: 210 (cap before the step-16 re-baseline)
+max_files = 405
 target_files = 60
 globs = ["src/*", "tools/native/*", "rust-toolchain.toml"]
 
 [legibility.file_budget.domains.automation]  # phases as [build.phases] data run by the Rust build driver
-max_files = 160
+# drain goal: 160 (cap before the step-16 re-baseline)
+max_files = 163
 target_files = 15
 globs = ["automation/*", "Justfile", "Containerfile*"]
 
 [legibility.file_budget.domains.etc]  # profile.d one file per shell; skel rendered by the dotfiles registry (ADR-0010)
-max_files = 73
+# drain goal: 73 (cap before the step-16 re-baseline)
+max_files = 86
 target_files = 25
 globs = ["etc/*"]
 
@@ -20596,12 +20700,14 @@ target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 
 [legibility.file_budget.domains.data]  # usr data as SSOT tables or one bundle per domain
-max_files = 428
+# drain goal: 428 (cap before the step-16 re-baseline)
+max_files = 672
 target_files = 60
 globs = ["usr/*"]
 
 [legibility.file_budget.domains.tools]  # tools fold into mios-gen / mios-gate
-max_files = 96
+# drain goal: 96 (cap before the step-16 re-baseline)
+max_files = 102
 target_files = 30
 globs = ["tools/*", "installation/*"]
 
@@ -20611,7 +20717,8 @@ target_files = 5
 globs = [".archive/**"]
 
 [legibility.file_budget.domains.misc]  # root dotfiles and var seeds rendered or folded
-max_files = 20
+# drain goal: 20 (cap before the step-16 re-baseline)
+max_files = 66
 target_files = 20
 globs = ["*"]
 
@@ -21641,8 +21748,9 @@ binaries = [
   "mios-gate", "mios-gen", "mios-resolver", "mios-serve", "mios-probe",
   "mios-install", "mios-build", "mios-task", "mios-node", "mios-launch",
   "mios-wallpaperd", "mios-inputd", "mios-pip-gravity", "miosd", "mios-fanctl", "mios-displays", "mios-shot", "mios-mons",
+  "mios-controls",
 ]
-max_unowned = 128
+max_unowned = 5
 universe = [
   "tools/", "automation/", "usr/libexec/mios/", "usr/lib/mios/",
   "usr/share/mios/windows/", "installation/", "tests/", ".",
@@ -21653,15 +21761,16 @@ port-lane = ["gate", "gen"]
 native-tier = [
   "resolver", "serve", "probe", "install", "build", "task", "node", "apps",
   "wallpaperd", "daemon_meta", "fan", "shot", "input", "mons",
+  "displays", "controls", "pip_gravity",
 ]
 agent-plane = ["ai-plane"]
 build-lane = ["automation-glue"]
 qa-lane = ["tests"]
 
 [rust.categories.roles]
-cli = ["gate", "gen", "resolver", "probe", "install", "build", "task", "daemon_meta", "fan", "shot"]
+cli = ["gate", "gen", "resolver", "probe", "install", "build", "task", "daemon_meta", "fan", "shot", "displays", "controls"]
 services = ["serve"]
-daemons = ["node", "wallpaperd", "input"]
+daemons = ["node", "wallpaperd", "input", "pip_gravity"]
 apps = ["apps", "mons"]
 exempt = ["ai-plane", "automation-glue", "tests"]
 
@@ -21674,6 +21783,13 @@ scope = [
   "tools/audit-*.py", "tools/ascii-sweep.py",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
   "usr/lib/mios/mios_comments.py",
+  "automation/lib/mios_var_closure.py", "automation/validate-kargs.py",
+  "automation/verify-ps-signatures.ps1",
+  "tools/mios_tracked.py", "tools/pipe-parity-check.py",
+  "tools/verb-template-check.py", "tools/verify-images.py",
+  "usr/libexec/mios/win/xbox/conform.py", "usr/libexec/mios/win/xbox/spec_coverage.py",
+  "usr/libexec/mios/win/xbox/spec_items.py", "usr/libexec/mios/win/xbox/probe.py",
+  "usr/share/mios/windows/xbox/mios-xbox-probe.ps1",
 ]
 crates = [
   "mios-aiplane-lint", "mios-comment-lex", "mios-drift-runner", "mios-hardcode-lint",
@@ -21713,6 +21829,10 @@ scope = [
   "usr/libexec/mios/win/*.py",
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
+  "tools/lib/generate-sbom.py", "tools/sync-dotfiles.py",
+  "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
+  "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
+  "usr/libexec/mios/win/xbox/capture.py",
 ]
 crates = [
   "generate-names-registry", "mios-render-quadlets", "mios-unit-gen",
@@ -21726,6 +21846,11 @@ replaces = []
 scope = [
   "usr/lib/mios/mios_toml.py", "tools/lib/userenv.sh", "tools/read-ssot-key.py",
   "tools/refresh-env.py",
+  "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
+  "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py",
+  "usr/lib/mios/mios_env.py",
+  "usr/libexec/mios/materialize-config-toml.py", "usr/libexec/mios/materialize-user-config.py",
+  "usr/libexec/mios/seed-db-config.py", "usr/libexec/mios/cfg/drift_reconciler.py",
 ]
 crates = ["mios-toml-get", "mios-ai-config", "mios-ssot-walk", "mios-config"]
 
@@ -21747,6 +21872,14 @@ scope = [
   "usr/libexec/mios/ux/biometric_lock.py", "usr/libexec/mios/ux/clipboard_sync.py",
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
+  "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
+  "usr/lib/mios/mios_oscontrol_client.py",
+  "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
+  "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
+  "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",
+  "usr/libexec/mios/ui/webrtc_stream.py", "tools/provision-agent-mtls.py",
+  "usr/share/mios/windows/mios-igpu-server.ps1", "usr/share/mios/windows/mios-oscontrol-server.ps1",
+  "usr/share/mios/windows/mios-pc-control.ps1", "usr/share/mios/windows/mios-uia-dump.ps1",
 ]
 crates = ["mios-agent-relay", "mios-service-core", "mios-ssh-ca"]
 
@@ -21759,6 +21892,9 @@ scope = [
   "usr/lib/mios/mios_agent_tui.py",
   "tools/system-profiler.sh", "tools/run-all-profilers.sh",
   "tools/profile-compare.sh", "tools/fetch-image-facts.sh",
+  "tools/vfio-verify.sh", "tools/find-ovmf-firmware.sh",
+  "tools/get-secureboot-ovmf.sh", "tools/fix-secureboot-now.sh",
+  "usr/libexec/mios/diag/coredump_sanitizer.py", "usr/libexec/mios/diag/ebpf_trace.py",
 ]
 crates = ["mios-edge-status"]
 
@@ -21769,12 +21905,23 @@ replaces = []
 scope = [
   "Get-MiOS.ps1", "Uninstall-MiOS.ps1", "install-mios-agents.sh",
   "installation/*.sh", "installation/*.ps1",
-  "config/bootstrap/*.sh", "config/bootstrap/*.ps1",
   "usr/libexec/mios/deploy/*.py",
   "usr/share/mios/windows/mios-native-client-setup.ps1",
   "usr/share/mios/windows/mios-native-cmd.ps1",
   "usr/share/mios/windows/mios-ai-node.ps1",
   "tools/install.sh",
+  "automation/lib/agreements-banner.ps1",
+  "tools/fix-ovmf-enrollment.sh", "tools/configure-xbox-cpu.sh",
+  "tools/rtx4090-vfio-configurator.sh", "tools/vm-cpu-pin-manager.sh",
+  "usr/libexec/mios/vfio/setup-looking-glass.py",
+  "usr/libexec/mios/automation/35-xrdp-enhanced-session.sh",
+  "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
+  "usr/share/mios/windows/xbox/mios-gpu-driver.ps1",
+  "usr/share/mios/windows/mios-looking-glass-idd.ps1",
+  "usr/share/mios/windows/deploy-mios-hyperv-m.ps1",
+  "usr/share/mios/windows/mios-agent-cli-setup.ps1",
+  "usr/share/mios/windows/mios-*-mcp-setup.ps1",
+  "usr/share/mios/windows/mios-ssh-setup.ps1",
 ]
 
 [rust.categories.build]
@@ -21782,9 +21929,7 @@ binary = "mios-build"
 description = "Native compilation, phase registry validation, and artifact packaging"
 replaces = []
 scope = [
-  "build-mios.ps1", "mios-pipeline.ps1", "mios-build-local.ps1",
-  "mios-cloud-build.ps1", "mios-windows-export.ps1", "preflight.ps1",
-  "push-to-github.ps1",
+  "build-mios.ps1", "mios-build-local.ps1",
   "tools/sync-generated.sh", "tools/sync-bootstrap.py",
   "tools/ci-suites.py",
   "tools/lib/generate-build-scripts.py", "tools/windows/*.ps1",
@@ -21795,6 +21940,17 @@ scope = [
   "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1",
   "usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1",
   "usr/share/mios/windows/mios-wsl-keepalive.ps1",
+  "usr/share/mios/windows/mios-wsl-session-task.ps1",
+  "automation/mios-build-builder.ps1", "tools/compile-dashboard-binary.py",
+  "tools/lib/ci-runtime.sh", "tools/mios-upstream-monitor.sh",
+  "tools/sign-powershell.ps1", "usr/lib/mios/heavy-lock.sh",
+  "usr/libexec/mios/materialize-build-ctx.py",
+  "usr/libexec/mios/build/liveiso.py", "usr/libexec/mios/boot/fastboot_mgr.py",
+  "usr/libexec/mios/win/xbox/build.py", "usr/libexec/mios/win/xbox/fetch.py",
+  "usr/libexec/mios/win/xbox/resolve_latest.py", "usr/libexec/mios/win/xbox/worker.py",
+  "usr/share/mios/windows/build/MiOS-Xbox-Capture.ps1",
+  "usr/share/mios/windows/build/MiOS-Xbox-Worker.ps1",
+  "usr/share/mios/windows/build/New-MiOSXboxImage.ps1",
 ]
 crates = ["mios-bake-plan", "mios-toolchain-pin", "xtask"]
 
@@ -21807,11 +21963,22 @@ replaces = []
 binary = "mios-node"
 description = "MiOS edge mesh VPN coordinator and node daemon"
 replaces = []
+scope = [
+  "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py",
+  "usr/libexec/mios/cluster/raft_coordinator.py",
+  "usr/share/mios/windows/mios-tailscale-serve.ps1",
+]
 
 [rust.categories.apps]
 binary = "mios-launch"
 description = "Windows native terminal launcher and desktop client"
 replaces = []
+scope = [
+  "usr/share/mios/windows/mios-ai.ps1", "usr/share/mios/windows/mios-native-shell.ps1",
+  "usr/share/mios/windows/mios-window-foreground.ps1",
+  "usr/libexec/mios/cat/launcher.py", "usr/libexec/mios/desktop/gpu_terminal.py",
+  "usr/libexec/mios/display/looking_glass.py",
+]
 crates = ["mios-browser"]
 
 [rust.categories.mons]
@@ -21823,17 +21990,22 @@ replaces = []
 binary = "mios-wallpaperd"
 description = "Dynamic live wallpaper daemon and directX GPU supervisor"
 replaces = []
+scope = ["usr/share/mios/windows/Set-MiOSWallpaper.ps1"]
 
 [rust.categories.input]
 binary = "mios-inputd"
 description = "Native global controller input policy and evdev/uinput bridge; observe-first migration of the existing input daemon"
 replaces = []
-scope = ["usr/libexec/mios/mios-gamepad-hypr3d"]
+scope = ["usr/libexec/mios/mios-gamepad-hypr3d", "usr/libexec/mios/ui/libei_input.py"]
 
 [rust.categories.daemon_meta]
 binary = "miosd"
 description = "System management meta-CLI and execution dispatcher"
 replaces = []
+scope = [
+  "usr/lib/mios/cli/__init__.py", "usr/lib/mios/cli/formatter.py",
+  "usr/lib/mios/cli/plugin_loader.py", "usr/libexec/mios/plugins/hello.py",
+]
 
 [rust.categories.fan]
 binary = "mios-fanctl"
@@ -21849,6 +22021,18 @@ replaces = []
 binary = "mios-displays"
 description = "Monitor settings backend (list/apply/confirm/revert/save) for the Quickshell Displays app"
 replaces = []
+scope = ["usr/libexec/mios/display/multimonitor_sync.py"]
+
+[rust.categories.controls]
+binary = "mios-controls"
+description = "Terminal binding editor and device views for the layered MiOS binding map"
+replaces = []
+
+[rust.categories.pip_gravity]
+binary = "mios-pip-gravity"
+description = "Floating-window magnetism: PiP flank rails, HUD magnetism and named window-snap region geometry"
+replaces = []
+scope = ["usr/libexec/mios/mios_window_region.py"]
 
 # -- Exempt script domains (ADR-0011 language-per-domain; NOT porting targets) --
 [rust.categories.ai-plane]
@@ -21859,6 +22043,10 @@ scope = [
   "usr/lib/mios/agent-pipe/**", "usr/lib/mios/agents/**",
   "usr/lib/mios/gateway-agent/**", "usr/share/mios/owui/**",
   "usr/share/mios/hermes/**", "automation/support/**",
+  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**", "usr/lib/mios/mios_translate.py",
+  "usr/libexec/mios/mios-codemode-api.py", "usr/libexec/mios/prompt/pruning.py",
+  "usr/libexec/mios/rag/memory-compact.py", "usr/libexec/mios/graph/traversal.py",
+  "automation/cicd/02-distill-agent-weights.py",
 ]
 
 [rust.categories.automation-glue]
@@ -21872,8 +22060,7 @@ description = "Test suites port only with the surface they guard; tools/test_*.p
 replaces = []
 # mios-wl-fixtures: test-only Wayland clients for the live window tests (never installed).
 crates = ["mios-wl-fixtures"]
-scope = ["tests/**", "tools/test_*.py",
-  "usr/libexec/mios/test_mios_daemon_heavy_gate.py", "usr/libexec/mios/test_mios_owui_websearch.py"]
+scope = ["tests/**", "tools/test_*.py", "usr/lib/mios/test_*.py", "usr/libexec/mios/test_*.py"]
 
 # The SSOT walk every MIOS_* export projection applies: mios-resolver (and so
 # userenv.sh and globals.{sh,ps1}) and mios_toml.py read these lists from the
@@ -22014,6 +22201,10 @@ calls = [{ tool = "mios-gen", args = ["env-snapshot", "--root", "{root}", "--out
 [[generation.sync.steps]]
 id = "ai.manifests"
 calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]
+# The verb-catalog manifest (ai/v1/tools.generated.json) projects [verbs.*].
+[[generation.sync.steps]]
+id = "ai.verb-catalog"
+calls = [{ script = "usr/libexec/mios/mios-ai-manifest-gen", args = ["--root", "{root}"] }]
 # Canonical AST package surface includes every mounted public router before parity gates run.
 [[generation.sync.steps]]
 id = "ai.surface"
@@ -24478,6 +24669,11 @@ Restart = 'always'
 RestartSec = '5s'
 KillMode = 'process'
 LimitNOFILE = '65536'
+comment_1 = "# fhs-sync --root / writes only /run/mios/fhs-sync.json, missing top-level\n# FHS directories and the root .gitignore; full keeps / and /run writable\n# while /usr, /boot and /etc stay read-only, and it never writes /home or /tmp."
+NoNewPrivileges = 'yes'
+ProtectSystem = 'full'
+ProtectHome = 'read-only'
+PrivateTmp = 'yes'
 StandardOutput = 'journal'
 StandardError = 'journal'
 

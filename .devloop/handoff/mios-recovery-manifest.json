@@ -2,10 +2,10 @@
   "schema_version": 1,
   "artifact_type": "mios.source-recovery-inventory",
   "observed_at_utc": "2026-11-08",
-  "repository": "https://github.com/MiOS-Developer/MiOS",
+  "repository": "https://github.com/mios-developer/MiOS",
   "publication": {
     "main_snapshot_commit": "4bf38f52b7d5103c5b6ba6fada6a440e55475062",
-    "pull_request_url": "https://github.com/MiOS-Developer/MiOS/pull/65",
+    "pull_request_url": "https://github.com/mios-developer/MiOS/pull/65",
     "pull_request_base_ref": "refs/heads/main",
     "pull_request_base_commit": "4bf38f52b7d5103c5b6ba6fada6a440e55475062",
     "pull_request_source_ref": "refs/heads/claude/code-session-lryqdr",

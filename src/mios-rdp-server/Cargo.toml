@@ -1,3 +1,5 @@
+# AI-hint: Cargo workspace manifest for the MiOS native RDP server (mios-rdp-server + mios-rdp-priv), built against an upstream IronRDP checkout at bake time.
+# AI-related: automation/71-bake-rdp-server.sh, src/mios-rdp-server/crates/mios-rdp-server/Cargo.toml, src/mios-rdp-server/crates/mios-rdp-priv/Cargo.toml
 # MiOS native RDP server workspace (rdp-native-design.md section 2.3).
 # Built by automation/71-bake-rdp-server.sh in MiOS-DEV: the IronRDP default-branch HEAD is
 # resolved at build time and cloned to ../ironrdp next to this workspace (no pins, no committed

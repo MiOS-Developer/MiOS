@@ -16,7 +16,7 @@
 # AI-functions: main, static_tier, live_tier, check
 """Usage:
   python3 tests/test-appmenu-global.py                         # static tier
-  MIOS_LIVE_NESTED=1 MIOS_MIOSD=... MIOS_APPMENU_PLUGIN=... MIOS_APPMENU_FIXTURES=<dir with kde_dbusmenu, qt_menubar> \
+  MIOS_LIVE_NESTED=1 MIOS_MIOSD=... MIOS_APPMENU_PLUGIN=... MIOS_APPMENU_FIXTURES=<dir with kde_dbusmenu> \
     env -u MIOS_TOML python3 tests/test-appmenu-global.py live
 Optional: MIOS_LIVE_OUT (evidence dir, kept; default: a temp dir removed at exit), MIOS_APPMENU_CASES, MIOS_APPMENU_EXPECT=before|after (default after)."""
 import atexit
@@ -189,6 +189,12 @@ def a11y_buttons(address, pid):
         return [repr(e)[:200]]
 
 
+def qt_binding():
+    """The Qt fixture is Python: it needs PySide6 or PyQt6 importable by the interpreter that launches it."""
+    probe = 'import importlib.util as u, sys; sys.exit(0 if u.find_spec("PySide6") or u.find_spec("PyQt6") else 1)'
+    return sh(['python3', '-I', '-c', probe]).returncode == 0
+
+
 def cases(fixtures, tmp):
     """(name, kind, argv, class regex, extra env, activation (label path, expect)) -- expect: 'marker:<text>',
     'new-client' or 'pressed'. kind is the matrix row."""
@@ -200,7 +206,7 @@ def cases(fixtures, tmp):
     return [
         # ---- per-source fixtures -----------------------------------------------------------------------------------
         ('fixture-qt6', 'Qt 6 Widgets, native Wayland (dbusmenu /MenuBar + KDE appmenu)',
-         [f'{fixtures}/qt_menubar', 'org.mios.AppmenuQt', '{marker}', '--tool-window'], r'^org\.mios\.AppmenuQt$',
+         [*py, str(FIX / 'qt_menubar.py'), 'org.mios.AppmenuQt', '{marker}', '--tool-window'], r'^org\.mios\.AppmenuQt$',
          {'QT_QPA_PLATFORM': 'wayland'}, (['View', 'Show Grid'], 'marker:Show Grid off')),
         ('fixture-gtk3', 'GTK 3 GtkMenuBar widget, native Wayland (AT-SPI only)',
          [*py, str(FIX / 'gtk3_menubar.py'), 'org.mios.AppmenuGtk3', '{marker}'], r'^org\.mios\.AppmenuGtk3$',
@@ -481,6 +487,10 @@ def live_tier():
             if argv[0].startswith('/') and not Path(argv[0]).is_file() or not argv[0].startswith('/') and not shutil.which(argv[0]):
                 matrix.append({'case': name, 'kind': kind, 'skipped': f'{argv[0]} not available'})
                 check(f'[{name}] available', False if name.startswith('fixture') else True, f'skipped: {argv[0]} missing')
+                continue
+            if name == 'fixture-qt6' and not qt_binding():
+                matrix.append({'case': name, 'kind': kind, 'skipped': 'no Python Qt 6 binding (PySide6 or PyQt6)'})
+                check(f'[{name}] available', False, 'skipped: no Python Qt 6 binding (PySide6 or PyQt6)')
                 continue
             marker = Path(tmp) / f'marker-{name}.txt'
             marker.unlink(missing_ok=True)

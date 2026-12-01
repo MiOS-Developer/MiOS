@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping, Optional
@@ -635,3 +636,52 @@ async def recall(qvec: Any, *, table: str = "knowledge", k: int = 3,
     except Exception:  # noqa: BLE001 -- degrade-open
         _pg_mark_down()
         return []
+
+
+# Age of a row timestamp (psycopg datetime, epoch, or pg/ISO text), for the
+# recency-weighted recall in memory/knowledge and the HITL approval TTL.
+def _row_age_seconds(ts_val: Any) -> "Optional[float]":
+    """Best-effort seconds elapsed since a knowledge row's timestamp (`ts` creation
+    or `last_access`). Handles a psycopg datetime, an epoch int/float, or a pg/ISO
+    text stamp ('YYYY-MM-DD HH:MM:SS[.ffffff][+ZZ[:ZZ]]'). Returns None on any
+    failure -> the recency term degrades to no penalty (cosine-only)."""
+    if ts_val is None:
+        return None
+    try:
+        import datetime as _dt
+        now = _dt.datetime.now(_dt.timezone.utc)
+        if isinstance(ts_val, bool):
+            return None
+        if isinstance(ts_val, (int, float)):
+            t = _dt.datetime.fromtimestamp(float(ts_val), _dt.timezone.utc)
+        elif isinstance(ts_val, _dt.datetime):
+            t = ts_val if ts_val.tzinfo else ts_val.replace(tzinfo=_dt.timezone.utc)
+        else:
+            s = str(ts_val).strip()
+            if not s:
+                return None
+            s = s.replace(" ", "T", 1)              # pg space-sep -> ISO 'T'
+            try:
+                t = _dt.datetime.fromisoformat(s)
+            except ValueError:
+                s2 = re.sub(r'([+-]\d{2})$', r'\1:00', s)
+                t = _dt.datetime.fromisoformat(s2)
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=_dt.timezone.utc)
+        return max(0.0, (now - t).total_seconds())
+    except Exception:  # noqa: BLE001 -- degrade-open: no recency penalty
+        return None
+
+def _humanize_age(seconds: "Optional[float]") -> str:
+    """A compact 'as of ...' label for a recalled row's age (so a time-bound recall
+    is explicitly stamped and never asserted as current). None -> 'time unknown'."""
+    if seconds is None:
+        return "time unknown"
+    s = max(0.0, float(seconds))
+    if s < 90:
+        return f"{int(s)}s ago"
+    if s < 5400:
+        return f"{int(s / 60)}m ago"
+    if s < 129600:
+        return f"{int(s / 3600)}h ago"
+    return f"{int(s / 86400)}d ago"

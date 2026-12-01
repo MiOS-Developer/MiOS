@@ -167,8 +167,10 @@ disable mios-ceph.service
 disable mios-headscale.service
 disable mios-k3s.service
 disable mios-llm-heavy.service
-# Static oneshot the heavy unit Requires before each start (its image drop-in); never on its own.
+# Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
 disable mios-heavy-engine.service
+# Oneshot the light unit Requires before each start (its validated backend); its [Install] only names that unit, never boot on its own.
+disable mios-light-backend.service
 disable mios-llm-worker@.service
 # Explicit container alternative to the native mios-node.service (they Conflict); never on by default.
 disable mios-node-container.service

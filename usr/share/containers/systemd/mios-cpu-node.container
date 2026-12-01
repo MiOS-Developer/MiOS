@@ -12,10 +12,10 @@ Wants=network-online.target
 ContainerName=mios-cpu-node
 Entrypoint=/app/llama-server
 Environment=HOME=/var/lib/mios/llamacpp
-Exec=--model /models/${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE} --host 0.0.0.0 --port 8510 --ctx-size ${MIOS_LLAMACPP_CPU_NODE_CONTEXT} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --parallel 1 --threads ${MIOS_LLAMACPP_CPU_NODE_THREADS} --threads-batch ${MIOS_LLAMACPP_CPU_NODE_THREADS} --n-gpu-layers 0 --jinja --alias mios-agent-cpu --slot-save-path /var/lib/mios/llamacpp/slots
+Exec=--model /models/${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE} --host 0.0.0.0 --port ${MIOS_PORTS_CPU_NODE:-8510} --ctx-size ${MIOS_LLAMACPP_CPU_NODE_CONTEXT} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --parallel 1 --threads ${MIOS_LLAMACPP_CPU_NODE_THREADS} --threads-batch ${MIOS_LLAMACPP_CPU_NODE_THREADS} --n-gpu-layers 0 --jinja --alias mios-agent-cpu --slot-save-path /var/lib/mios/llamacpp/slots
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=827
-HealthCmd=curl -fsS http://localhost:8510/health || exit 1
+HealthCmd=curl -fsS http://localhost:${MIOS_PORTS_CPU_NODE:-8510}/health || exit 1
 HealthInterval=30s
 HealthRetries=3
 HealthStartPeriod=120s

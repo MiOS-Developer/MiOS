@@ -111,7 +111,8 @@ fi
 cp -a "$SRC" "$BUILD_DIR/src"
 rm -rf "$BUILD_DIR/src/target" "$BUILD_DIR/src/Cargo.lock"
 if [[ -z "$DESTDIR" ]]; then
-    mkdir -p /var/lib/mios-build/rdp-native
+    # Law 2: the cache dir is declared in tmpfiles.d, not mkdir'd here.
+    systemd-tmpfiles --create --prefix=/var/lib/mios-build/rdp-native "$ROOT_DIR/usr/lib/tmpfiles.d/50-mios.conf"
     rm -rf /var/lib/mios-build/rdp-native/ironrdp
     cp -a "$BUILD_DIR/ironrdp" /var/lib/mios-build/rdp-native/ironrdp
     chown -R 1000:1000 /var/lib/mios-build/rdp-native/ironrdp 2>/dev/null || true

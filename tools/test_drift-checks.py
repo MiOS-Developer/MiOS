@@ -1380,7 +1380,7 @@ class TestLegacyArchive(unittest.TestCase):
 
 class TestStructuredCheck(unittest.TestCase):
     def test_empty_directory_skips_and_populated_without_ssot_violates(self):
-        """Task AGY-1811: an empty directory still skips, and a directory that has usr/ but no mios.toml reports a violation."""
+        """task_2390: an empty directory still skips, and a directory that has usr/ but no mios.toml reports a violation."""
         with tempfile.TemporaryDirectory(prefix="structured-empty-") as empty_dir:
             env = dict(os.environ, MIOS_DRIFT_ROOT=empty_dir)
             r_empty = subprocess.run([sys.executable, _MOD_PATH, "structured"],

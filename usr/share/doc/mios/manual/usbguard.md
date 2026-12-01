@@ -12,7 +12,7 @@ IPC interface.
 
 RuleFile=/path/to/rules.conf
 
-<!-- mios-src:d2b079991341 from etc/usbguard/usbguard-daemon.conf:1-9 -->
+<!-- mios-src:d2b079991341 from usr/lib/usbguard/usbguard-daemon.conf:4-12 -->
 
 ### Rule set folder path. The USBGuard daemon will use this...
 
@@ -24,7 +24,7 @@ IPC interface.
 
 RuleFolder=/path/to/rulesfolder/
 
-<!-- mios-src:a580fe3e4a74 from etc/usbguard/usbguard-daemon.conf:12-20 -->
+<!-- mios-src:a580fe3e4a74 from usr/lib/usbguard/usbguard-daemon.conf:15-23 -->
 
 ### Implicit policy target. How to treat devices that don't...
 
@@ -37,7 +37,7 @@ policy. One of:
 * block  - block the device
 * reject - remove the device
 
-<!-- mios-src:cdd6a93af2fd from etc/usbguard/usbguard-daemon.conf:25-34 -->
+<!-- mios-src:cdd6a93af2fd from usr/lib/usbguard/usbguard-daemon.conf:28-37 -->
 
 ### Present device policy. How to treat devices that are...
 
@@ -53,7 +53,7 @@ daemon starts. One of:
 * apply-policy - evaluate the ruleset for every present
                  device
 
-<!-- mios-src:b643e99fa732 from etc/usbguard/usbguard-daemon.conf:37-49 -->
+<!-- mios-src:b643e99fa732 from usr/lib/usbguard/usbguard-daemon.conf:40-52 -->
 
 ### Present controller policy. How to treat USB controllers...
 
@@ -69,7 +69,7 @@ when the daemon starts. One of:
 * apply-policy - evaluate the ruleset for every present
                  device
 
-<!-- mios-src:5be06d056f73 from etc/usbguard/usbguard-daemon.conf:52-64 -->
+<!-- mios-src:5be06d056f73 from usr/lib/usbguard/usbguard-daemon.conf:55-67 -->
 
 ### Inserted device policy. How to treat USB devices that are...
 
@@ -83,7 +83,7 @@ How to treat USB devices that are already connected
 * apply-policy - evaluate the ruleset for every present
                  device
 
-<!-- mios-src:96041204ff44 from etc/usbguard/usbguard-daemon.conf:67-77 -->
+<!-- mios-src:96041204ff44 from usr/lib/usbguard/usbguard-daemon.conf:70-80 -->
 
 ### Restore controller device state. The USBGuard daemon...
 
@@ -100,7 +100,7 @@ policy could be bypassed by performing some sort of attack on the
 daemon (via a local exploit or via a USB device) to make it shutdown
 and restore to the operating-system default state (known to be permissive).
 
-<!-- mios-src:10db2f9600b7 from etc/usbguard/usbguard-daemon.conf:80-93 -->
+<!-- mios-src:10db2f9600b7 from usr/lib/usbguard/usbguard-daemon.conf:83-96 -->
 
 ### Device manager backend Which device manager backend...
 
@@ -114,7 +114,7 @@ Which device manager backend implementation to use. One of:
 * dummy  - A dummy device manager which simulates several devices and device
            events. Useful for testing.
 
-<!-- mios-src:b055aa9992fc from etc/usbguard/usbguard-daemon.conf:96-106 -->
+<!-- mios-src:b055aa9992fc from usr/lib/usbguard/usbguard-daemon.conf:99-109 -->
 
 ### Users allowed to use the IPC interface. A space delimited...
 
@@ -125,7 +125,7 @@ accept IPC connections from.
 
 IPCAllowedUsers=username1 username2 ...
 
-<!-- mios-src:6f4f4df7d531 from etc/usbguard/usbguard-daemon.conf:115-122 -->
+<!-- mios-src:6f4f4df7d531 from usr/lib/usbguard/usbguard-daemon.conf:118-125 -->
 
 ### Groups allowed to use the IPC interface. A space delimited...
 
@@ -136,7 +136,7 @@ accept IPC connections from.
 
 IPCAllowedGroups=groupname1 groupname2 ...
 
-<!-- mios-src:97c5f49201ad from etc/usbguard/usbguard-daemon.conf:125-132 -->
+<!-- mios-src:97c5f49201ad from usr/lib/usbguard/usbguard-daemon.conf:128-135 -->
 
 ### IPC access control definition files path. The files at this...
 
@@ -155,7 +155,7 @@ and should contain lines in the form:
 This way each file defines who is able to connect to the IPC
 bus and what privileges he has.
 
-<!-- mios-src:4254b8c0c9e8 from etc/usbguard/usbguard-daemon.conf:135-150 -->
+<!-- mios-src:4254b8c0c9e8 from usr/lib/usbguard/usbguard-daemon.conf:138-153 -->
 
 ### Generate device specific rules including the "via-port"...
 
@@ -173,7 +173,7 @@ the "parent-hash" attribute which also defines an association
 to the parent device. See usbguard-rules.conf(5) for more
 details.
 
-<!-- mios-src:3111c6edd3fb from etc/usbguard/usbguard-daemon.conf:153-167 -->
+<!-- mios-src:3111c6edd3fb from usr/lib/usbguard/usbguard-daemon.conf:156-170 -->
 
 ### USBGuard Audit events log backend One of
 
@@ -186,4 +186,4 @@ One of:
 * LinuxAudit - Log audit events using the Linux Audit
                subsystem (using audit_log_user_message)
 
-<!-- mios-src:366957a0ba9e from etc/usbguard/usbguard-daemon.conf:170-179 -->
+<!-- mios-src:366957a0ba9e from usr/lib/usbguard/usbguard-daemon.conf:173-182 -->

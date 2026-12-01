@@ -378,7 +378,6 @@ etc/xdg/xdg-desktop-portal/*
 !/etc/systemd/
 etc/systemd/*
 !/etc/systemd/user/
-!/etc/systemd/user/mios-steam-bridge.service
 !/etc/systemd/oomd.conf
 !/etc/systemd/resolved.conf.d/
 !/etc/systemd/resolved.conf.d/*
@@ -652,7 +651,8 @@ usr/lib/bootc/*
 !/usr/lib/bootc/install/
 !/usr/lib/bootc/install/**
 !/usr/lib/bootc/bound-images.d/
-!/usr/lib/bootc/bound-images.d/**
+usr/lib/bootc/bound-images.d/*
+!/usr/lib/bootc/bound-images.d/.gitkeep
 !/usr/lib/cloud/
 !/usr/lib/cloud/**
 !/usr/lib/cockpit/

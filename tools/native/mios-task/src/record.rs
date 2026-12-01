@@ -977,13 +977,27 @@ pub mod ids {
     }
 
     /// Text, as git decides it: no NUL byte in the first 8 KiB.
+    /// A file is text only if it holds no NUL byte anywhere. Sniffing a
+    /// prefix let a binary whose header is long and printable (a git bundle's
+    /// ref list runs past 40 KiB) read as text, so its pack bytes were scanned
+    /// for task ids. Callers already hold the whole file, so the full scan
+    /// costs no extra read.
     pub fn is_text(b: &[u8]) -> bool {
-        !b[..b.len().min(8192)].contains(&0)
+        !b.contains(&0)
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_nul_past_a_long_printable_header_is_binary() {
+            let mut b = vec![b'a'; 45 * 1024];
+            assert!(is_text(&b));
+            b.push(0);
+            b.extend_from_slice(b"pack");
+            assert!(!is_text(&b));
+        }
 
         #[test]
         fn ulid_round_trips_its_timestamp_and_sorts_by_time() {

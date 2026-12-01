@@ -21,6 +21,13 @@ $TrustedPublisherThumbprint = '57476AACDE410C05A63E9FEC8B97938605B9D8F5'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Say([string]$m) { Write-Output "[mios-lg-idd] $m" }
+# ADR-0003: the download (or staged package) must match the SHA-256 setup-looking-glass.py resolved for the client commit.
+function Test-SHA256Integrity([string]$Path, [string]$Expected) {
+    if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw "expected SHA-256 is not 64 hex digits: '$Expected'" }
+    $got = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $Expected.ToLower()) { throw "SHA-256 mismatch: got $got, expected $Expected" }
+    return $got
+}
 
 # BEGIN Protect-MiOSDir (setup-looking-glass.py also sends this function ahead of the staged .b64 chunks)
 # A directory only SYSTEM and Administrators can write (UsersRead adds BUILTIN\Users read/execute). %ProgramData% lets a
@@ -128,8 +135,7 @@ if ($idd -and ($idd.DisplayVersion.ToLower() -match [regex]::Escape($commit)) -a
         Say "downloading $Url"
         Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $zip
     }
-    $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-    if ($got -ne $Sha256.ToLower()) { throw "SHA-256 mismatch: got $got, expected $Sha256" }
+    $got = Test-SHA256Integrity $zip $Sha256
     Say "sha256 $got ok"
     Expand-Archive -Force -Path $zip -DestinationPath $dir
     $exe = Get-ChildItem -Path $dir -Recurse -Filter 'looking-glass-idd-setup.exe' | Select-Object -First 1
