@@ -33660,12 +33660,16 @@ usr/libexec/mios/mios-app-type	1	2	2	21	4cf49e7dcc4f	STAY	ai-header		0				0
 usr/libexec/mios/mios-app-type	5	5	1	3	ff4824a89213	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-apps	1	4	4	48	c77fbeace7f3	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:c77fbeace7f3	48	0
 usr/libexec/mios/mios-apps	14	14	1	3	1326f0ba9467	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-apps	140	140	1	0	2d79e36e9dae	DROP	banner		0				0
-usr/libexec/mios/mios-apps	279	279	1	4	d77ad420469f	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-apps	346	346	1	3	22060e0becc3	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-apps	471	471	1	0	f0414705e55f	DROP	banner		0				0
-usr/libexec/mios/mios-apps	474	474	1	0	a1d54e041781	DROP	banner		0				0
-usr/libexec/mios/mios-apps	514	515	2	24	fd263385b0d9	STAY	local-scoped		0				0
+usr/libexec/mios/mios-apps	77	77	1	2	171246f4e27f	DROP	banner		0				0
+usr/libexec/mios/mios-apps	78	78	1	1	70a807656b33	DROP	banner		0				0
+usr/libexec/mios/mios-apps	152	152	1	0	2d79e36e9dae	DROP	banner		0				0
+usr/libexec/mios/mios-apps	291	291	1	4	d77ad420469f	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-apps	404	404	1	3	22060e0becc3	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-apps	529	529	1	0	f0414705e55f	DROP	banner		0				0
+usr/libexec/mios/mios-apps	532	532	1	0	a1d54e041781	DROP	banner		0				0
+usr/libexec/mios/mios-apps	554	554	1	2	08bb2621a3ca	DROP	banner		0				0
+usr/libexec/mios/mios-apps	555	555	1	1	70a807656b33	DROP	banner		0				0
+usr/libexec/mios/mios-apps	584	585	2	24	fd263385b0d9	STAY	local-scoped		0				0
 usr/libexec/mios/mios-as-operator	1	4	4	45	22474a7f72b1	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:22474a7f72b1	45	0
 usr/libexec/mios/mios-as-operator	7	7	1	7	c0a19a34fd06	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-as-operator	62	62	1	0	92c49024626b	DROP	banner		0				0
@@ -34870,13 +34874,14 @@ usr/libexec/mios/mios-lan-status	122	122	1	19	1b86725525bb	STAY	local-scoped		0	
 usr/libexec/mios/mios-lan-status	138	138	1	0	512dadbe65b4	DROP	banner		0				0
 usr/libexec/mios/mios-launch	1	4	4	49	660575f8d904	STAY	ai-header		0				0
 usr/libexec/mios/mios-launch	7	7	1	7	c0a19a34fd06	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-launch	357	357	1	9	9f4e0838859a	STAY	local-scoped		0				0
-usr/libexec/mios/mios-launch	371	371	1	10	0df6685950dc	STAY	local-scoped		0				0
-usr/libexec/mios/mios-launch	407	408	2	22	33b2cc7e1ce7	STAY	local-scoped		0				0
-usr/libexec/mios/mios-launch	506	506	1	8	7df53abe10f5	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-launch	782	783	2	21	2bfbcd177707	STAY	local-scoped		0				0
-usr/libexec/mios/mios-launch	793	793	1	13	ce7b2ac33e72	STAY	local-scoped		0				0
-usr/libexec/mios/mios-launch	860	860	1	0	512dadbe65b4	DROP	banner		0				0
+usr/libexec/mios/mios-launch	351	351	1	12	34b11bb81d82	STAY	local-scoped		0				0
+usr/libexec/mios/mios-launch	375	375	1	9	9f4e0838859a	STAY	local-scoped		0				0
+usr/libexec/mios/mios-launch	389	389	1	10	0df6685950dc	STAY	local-scoped		0				0
+usr/libexec/mios/mios-launch	425	426	2	22	33b2cc7e1ce7	STAY	local-scoped		0				0
+usr/libexec/mios/mios-launch	524	524	1	8	7df53abe10f5	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-launch	800	801	2	21	2bfbcd177707	STAY	local-scoped		0				0
+usr/libexec/mios/mios-launch	811	811	1	13	ce7b2ac33e72	STAY	local-scoped		0				0
+usr/libexec/mios/mios-launch	878	878	1	0	512dadbe65b4	DROP	banner		0				0
 usr/libexec/mios/mios-launcher-daemon	1	4	4	51	989ddd9a7aa6	STAY	ai-header		0				0
 usr/libexec/mios/mios-launcher-daemon	5	57	55	382	10389a44c96e	MIGRATE	narrative-history	adr-candidate	0	usr/share/doc/mios/manual/mios.md	mios-src:10389a44c96e	382	0
 usr/libexec/mios/mios-launcher-daemon	73	74	2	25	0ef555cf7835	STAY	local-scoped		0				0
@@ -35232,7 +35237,8 @@ usr/libexec/mios/mios-open-url	187	187	1	3	c888984288ef	STAY	inline-scoped		0			
 usr/libexec/mios/mios-open-url	191	191	1	10	8a377b793927	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-open-url	200	200	1	1	968e18a5b755	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-open-url	219	219	1	15	7386e948a9db	STAY	local-scoped		0				0
-usr/libexec/mios/mios-open-url	357	359	3	32	294cca4e709c	STAY	midsize-why		0				0
+usr/libexec/mios/mios-open-url	330	330	1	13	67fa0bda54a3	STAY	local-scoped		0				0
+usr/libexec/mios/mios-open-url	410	412	3	32	294cca4e709c	STAY	midsize-why		0				0
 usr/libexec/mios/mios-os-control	1	3	3	42	615311352ead	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:615311352ead	42	0
 usr/libexec/mios/mios-os-control	4	42	38	248	7908d8f2663b	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:7908d8f2663b	248	0
 usr/libexec/mios/mios-os-control	70	70	1	7	64271cfd5e64	STAY	inline-scoped		0				0
@@ -36556,33 +36562,34 @@ usr/libexec/mios/mios-window-active	7	7	1	5	e130ed68aed0	STAY	inline-scoped		0		
 usr/libexec/mios/mios-window-active	12	12	1	7	c0a19a34fd06	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-windows	1	4	4	52	d129e2d8ba34	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:d129e2d8ba34	52	0
 usr/libexec/mios/mios-windows	11	14	4	41	043e417cda98	STAY	midsize-why		0				0
-usr/libexec/mios/mios-windows	66	66	1	9	c6aba46433ba	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	73	73	1	0	0bb45820a040	DROP	banner		0				0
-usr/libexec/mios/mios-windows	149	149	1	8	00915f13660a	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	188	188	1	6	85a964e2b96a	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	265	265	1	8	f0f595528e4a	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	324	324	1	11	2fd7bf180611	STAY	local-scoped		0				0
-usr/libexec/mios/mios-windows	329	329	1	2	3740789bcefd	DROP	banner		0				0
-usr/libexec/mios/mios-windows	330	331	2	19	6d8a9292bf24	STAY	local-scoped		0				0
-usr/libexec/mios/mios-windows	351	351	1	0	877633a69a79	DROP	banner		0				0
-usr/libexec/mios/mios-windows	355	355	1	0	c8c5aed6a311	DROP	banner		0				0
-usr/libexec/mios/mios-windows	367	367	1	0	877633a69a79	DROP	banner		0				0
-usr/libexec/mios/mios-windows	368	368	1	0	94e220b2522b	DROP	banner		0				0
-usr/libexec/mios/mios-windows	375	375	1	0	877633a69a79	DROP	banner		0				0
-usr/libexec/mios/mios-windows	376	376	1	0	94e220b2522b	DROP	banner		0				0
-usr/libexec/mios/mios-windows	398	399	2	19	62aa45f51668	STAY	local-scoped		0				0
-usr/libexec/mios/mios-windows	459	459	1	3	cdf016a5357d	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	508	508	1	3	ff4824a89213	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	523	523	1	8	300cfbc7481d	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	535	535	1	3	ff4824a89213	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	542	542	1	3	fe44c9343042	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	557	557	1	15	c8bdead68ea4	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	558	558	1	0	1a6a1aa98a0e	DROP	banner		0				0
-usr/libexec/mios/mios-windows	741	741	1	0	512dadbe65b4	DROP	banner		0				0
-usr/libexec/mios/mios-windows	775	775	1	13	1c481217fe3b	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	777	777	1	7	8178051b4495	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	1140	1140	1	3	ff4824a89213	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-windows	1177	1177	1	3	ff4824a89213	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	102	102	1	9	c6aba46433ba	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	109	109	1	0	0bb45820a040	DROP	banner		0				0
+usr/libexec/mios/mios-windows	185	185	1	8	00915f13660a	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	224	224	1	6	85a964e2b96a	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	301	301	1	8	f0f595528e4a	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	360	360	1	11	2fd7bf180611	STAY	local-scoped		0				0
+usr/libexec/mios/mios-windows	365	365	1	2	3740789bcefd	DROP	banner		0				0
+usr/libexec/mios/mios-windows	366	367	2	19	6d8a9292bf24	STAY	local-scoped		0				0
+usr/libexec/mios/mios-windows	387	387	1	0	877633a69a79	DROP	banner		0				0
+usr/libexec/mios/mios-windows	391	391	1	0	c8c5aed6a311	DROP	banner		0				0
+usr/libexec/mios/mios-windows	403	403	1	0	877633a69a79	DROP	banner		0				0
+usr/libexec/mios/mios-windows	404	404	1	0	94e220b2522b	DROP	banner		0				0
+usr/libexec/mios/mios-windows	411	411	1	0	877633a69a79	DROP	banner		0				0
+usr/libexec/mios/mios-windows	412	412	1	0	94e220b2522b	DROP	banner		0				0
+usr/libexec/mios/mios-windows	434	435	2	19	62aa45f51668	STAY	local-scoped		0				0
+usr/libexec/mios/mios-windows	495	495	1	3	cdf016a5357d	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	544	544	1	3	ff4824a89213	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	559	559	1	8	300cfbc7481d	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	571	571	1	3	ff4824a89213	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	578	578	1	3	fe44c9343042	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	593	593	1	15	c8bdead68ea4	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	594	594	1	0	1a6a1aa98a0e	DROP	banner		0				0
+usr/libexec/mios/mios-windows	773	773	1	11	1fb4e52a24ef	STAY	local-scoped		0				0
+usr/libexec/mios/mios-windows	793	793	1	0	512dadbe65b4	DROP	banner		0				0
+usr/libexec/mios/mios-windows	827	827	1	13	1c481217fe3b	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	829	829	1	7	8178051b4495	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	1192	1192	1	3	ff4824a89213	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-windows	1229	1229	1	3	ff4824a89213	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-winget	1	4	4	40	94f95bf33af9	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:94f95bf33af9	40	0
 usr/libexec/mios/mios-winget	11	11	1	0	40a6ab89aa12	DROP	banner		0				0
 usr/libexec/mios/mios-winget	64	64	1	6	1cacacc3d112	DROP	banner		0				0
