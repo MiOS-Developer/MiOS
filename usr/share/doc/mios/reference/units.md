@@ -22,7 +22,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-agent-pipe.socket` | `usr/lib/systemd/system` | MiOS Agent-Pipe Zero-Downtime Socket Activation |
 | `mios-agent-share-config.service` | `usr/lib/systemd/system` | MiOS' nonsecret agent-share SSOT projection |
 | `mios-agent-share.service` | `usr/lib/systemd/system` | MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route) |
-| `mios-agents.service` | `usr/lib/systemd/system` | MiOS' A2O agents super-container (Claude + agy/Gemini + tmux war room + code-server) |
+| `mios-agents.service` | `usr/lib/systemd/system` | MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o) |
 | `mios-ai-firstboot.service` | `usr/lib/systemd/system` | MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs) |
 | `mios-ai-firstboot.timer` | `usr/lib/systemd/system` | MiOS' AI first-boot provisioning retry (until the sentinel is written) |
 | `mios-ai-legacy-forward.service` | `usr/lib/systemd/system` | MiOS' AI Legacy Port Forwarder (8640 -> 8700) |
@@ -87,6 +87,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-framerate.service` | `usr/lib/systemd/user` | MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates) |
 | `mios-freeipa-enroll.service` | `usr/lib/systemd/system` | MiOS' FreeIPA Zero-Touch Enrollment |
 | `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
+| `mios-gdm-remote.service` | `usr/lib/systemd/system` | GNOME Display Manager for GNOME remote login only ([remote.gnome]) |
 | `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
 | `mios-gpu-amd.service` | `usr/lib/systemd/system` | MiOS' AMD GPU container plumbing (ROCm/KFD + DRI) |
 | `mios-gpu-detect.service` | `usr/lib/systemd/system` | MiOS' GPU Environment Detection |
@@ -196,12 +197,15 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-ssh-ca.service` | `usr/lib/systemd/system` | MiOS' user SSH CA signer (tailnet-only [ssh].user certificates for verified cloud nodes) |
 | `mios-ssh-host-cert.service` | `usr/lib/systemd/system` | MiOS' SSH host certificate enrollment and renewal |
 | `mios-ssh-host-cert.timer` | `usr/lib/systemd/system` | MiOS' SSH host certificate renewal schedule |
+| `mios-ssh-mesh-identity.service` | `usr/lib/systemd/system` | MiOS' mesh SSH identity and Guacamole SSH key provisioning |
 | `mios-status-agents.service` | `usr/lib/systemd/user` | MiOS agent relay observation for the Portal status view |
 | `mios-steam-bridge.service` | `usr/lib/systemd/user` | MiOS Steam Notification Bridge |
 | `mios-storage-link.service` | `usr/lib/systemd/system` | MiOS' USB storage link check |
 | `mios-stream-firewall.service` | `usr/lib/systemd/system` | MiOS streaming firewall: open [streaming.hosts.*] on the tailnet only, where this host holds [streaming].capability |
 | `mios-suggestion-refresh.service` | `usr/lib/systemd/system` | MiOS' starter-chip refresh (revolving suggestions) |
 | `mios-suggestion-refresh.timer` | `usr/lib/systemd/system` | MiOS' starter-chip refresh cadence |
+| `mios-sunshine-login.service` | `usr/lib/systemd/system` | MiOS Sunshine login: claim an unclaimed Sunshine API with the login MiOS generates ([remote.sunshine]) |
+| `mios-sunshine-login.timer` | `usr/lib/systemd/system` | MiOS Sunshine login: retry the claim while Sunshine is not answering |
 | `mios-swarm-pack-firstboot.service` | `usr/lib/systemd/system` | MiOS' swarm small-model pack arming (gpu_profile=swarm only) |
 | `mios-sync-theme.service` | `usr/lib/systemd/system` | MiOS theme bridge -- regenerate /etc/mios/theme from mios.toml [colors] |
 | `mios-sys-env-refresh.service` | `usr/lib/systemd/system` | MiOS' refresh the live system/environment cache (sys_env) in pgvector |
@@ -232,6 +236,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-webtools-redis.container` | `usr/share/containers/systemd` | MiOS' web-tools redis (firecrawl queue + ratelimit store) |
 | `mios-whisper.container` | `usr/share/containers/systemd` | MiOS' Whisper Streaming STT Engine (whisper.cpp) |
 | `mios-wol-proxy.service` | `usr/lib/systemd/system` | MiOS Signed Proxy Wake-on-LAN Daemon with SecureON Payload |
+| `mios-wsl-desktop.service` | `usr/lib/systemd/user` | MiOS desktop (Hyprland + Quickshell) headless on the WSL guest's vkms device ([wsl2.kernel]) |
 | `mios-wsl-early.service` | `usr/lib/systemd/system` | MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse}) |
 | `mios-wsl-env-import.service` | `usr/lib/systemd/user` | MiOS': import WSLg env into systemd user-bus + dbus activation |
 | `mios-wsl-firewall-loopback.service` | `usr/lib/systemd/system` | MiOS' WSL: trust the mirrored-mode loopback0 interface in firewalld |
@@ -243,6 +248,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-wsl-graphical-session.service` | `usr/lib/systemd/user` | MiOS': pull in graphical-session.target on WSLg |
 | `mios-wsl-init.service` | `usr/lib/systemd/system` | MiOS' WSL2 Runtime Bridge |
 | `mios-wsl-interop-priority.service` | `usr/lib/systemd/system` | MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe) |
+| `mios-wsl-kms.service` | `usr/lib/systemd/system` | MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel]) |
 | `mios-wsl-runtime-dir.service` | `usr/lib/systemd/system` | MiOS' WSL2 user-runtime-dir fallback |
 | `mios-wsl-theme-bridge.service` | `usr/lib/systemd/user` | MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme) |
 | `mios-wslg-env.service` | `usr/lib/systemd/user` | Import WSLg display environment into the systemd --user manager |
@@ -255,5 +261,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (247 unit(s)) -->
+<!-- derived from tracked unit files (253 unit(s)) -->
 <!-- /MIOS-GEN:units -->

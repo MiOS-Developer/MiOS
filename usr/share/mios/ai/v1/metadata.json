@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4532,
-  "total_metadata_entries": 3639,
-  "total_hints": 3633,
-  "total_functions_indexed": 2603,
-  "total_related_links": 7609,
+  "total_files_scanned": 4527,
+  "total_metadata_entries": 3675,
+  "total_hints": 3668,
+  "total_functions_indexed": 2729,
+  "total_related_links": 7774,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -64,7 +64,7 @@
     },
     {
       "path": ".devcontainer/boot-mios-systems.sh",
-      "hint": "Single devcontainer lifecycle entrypoint: create, start, and platform setup retain the original ordered hooks and fail behavior.",
+      "hint": "Single devcontainer lifecycle entrypoint: create, start, platform setup and the repo overlay (miosd workspace) retain the original ordered hooks and fail behavior.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -183,7 +183,7 @@
     },
     {
       "path": ".devcontainer/setup-devcontainer.sh",
-      "hint": "Post-create provisioning for the MiOS devcontainer: clones every [workspace] repo side by side, then applies the root overlay, agent shims and editor projection.",
+      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then the agent shims and editor projection.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -1205,6 +1205,19 @@
       "has_shebang": false
     },
     {
+      "path": "Uninstall-MiOS.ps1",
+      "hint": null,
+      "related": [
+        "mios-bootstrap",
+        "mios-agents",
+        "mios-dev"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "artifact.md",
       "hint": "Bundled manifest of MiOS CI/CD pipeline and devcontainer harness snippets, collected inline as one reference artifact.",
       "related": [],
@@ -1671,12 +1684,13 @@
     },
     {
       "path": "automation/58-gnome-remote-desktop.sh",
-      "hint": "Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before. mios-rdp-firewall.service (both RDP ports on the tailnet zone only, closing what is disabled) and mios-rdp-gnome.service (GNOME remote login, [remote.gnome], gated at runtime on its credentials) are enabled either way.",
+      "hint": "Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before. mios-rdp-firewall.service (both RDP ports on the tailnet zone only, closing what is disabled) and mios-rdp-gnome.service (GNOME remote login, [remote.gnome]: generates its handshake credentials into secrets.env at the host's first boot, then serves with the remote-login-only GDM, mios-gdm-remote.service, which is never enabled) are enabled either way.",
       "related": [
         "xrdp.service",
         "xrdp-sesman.service",
         "mios-rdp-firewall.service",
         "mios-rdp-gnome.service",
+        "mios-gdm-remote.service",
         "/usr/lib/systemd/user/mios-rdp-vnc.service",
         "/usr/libexec/mios/mios-rdp",
         "/usr/share/mios/mios.toml"
@@ -2411,7 +2425,7 @@
     },
     {
       "path": "automation/lib/tmux-desktop.sh",
-      "hint": "Resolve the [keybindings.tmux.desktop.source] release (version \"latest\" floats to the newest upstream tmux release, proven by GitHub's published asset digest; a concrete version is proven by its pinned sha256), build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which re-verifies the digest, the patch and an admitted build context), install the binary with its build receipt under an install root, and record the resolved release as build output. The image bake (59-tools.sh) and CI's drift-gate job both run it.",
+      "hint": "Resolve the [keybindings.tmux.desktop.source] release (latest, digest-verified, or pinned), build the patched MiOS desktop tmux via `mios-gen build-tmux-desktop`, install it with its receipt and record the release.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
         "tools/native/mios-gen/src/tmux_desktop_build.rs",
@@ -2428,7 +2442,7 @@
     },
     {
       "path": "automation/lib/tmux-windows.sh",
-      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in MiOS-DEV: resolve the floating [keybindings.tmux.desktop.source] release and the libevent release of its .windows table (each proven by GitHub's published asset digest, or by a pinned sha256), then run `mios-gen build-tmux-desktop --target windows` (which re-verifies both, applies the desktop and Windows patches with --fuzz=0, builds with the [build.native.windows] toolchain and audits the DLL imports) and install tmux.exe with its build receipt under an install root.",
+      "hint": "Cross-build the native Windows MiOS-Tmux in MiOS-DEV: resolve the floating tmux and libevent releases (digest-verified), run `mios-gen build-tmux-desktop --target windows`, then install tmux.exe and its receipt under an install root.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows]",
         "usr/share/mios/mios.toml [build.native.windows]",
@@ -4292,6 +4306,15 @@
       "has_shebang": false
     },
     {
+      "path": "mios-build-local.ps1",
+      "hint": "Legacy PowerShell redirector that routes local build commands to build-mios.ps1 to maintain backward compatibility for existing MiOS build scripts and one-liners.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/root.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "pyproject.toml",
       "hint": "Root pyproject.toml configuring strict static typing, linting, and testing for MiOS.",
       "related": [
@@ -4444,6 +4467,45 @@
       "hint": "MiOS-Portal chrome CSS, baked into omni.ja: Surfer's theme include patch makes",
       "related": [
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rdp-server/Cargo.toml",
+      "hint": "Cargo workspace manifest for the MiOS native RDP server (mios-rdp-server + mios-rdp-priv), built against an upstream IronRDP checkout at bake time.",
+      "related": [
+        "automation/71-bake-rdp-server.sh",
+        "src/mios-rdp-server/crates/mios-rdp-server/Cargo.toml",
+        "src/mios-rdp-server/crates/mios-rdp-priv/Cargo.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rdp-server/crates/mios-rdp-priv/Cargo.toml",
+      "hint": "Cargo manifest for mios-rdp-priv, the socket-activated root helper (PAM check, TLS key fd hand-over, xrdp fallback) for the native RDP server.",
+      "related": [
+        "src/mios-rdp-server/Cargo.toml",
+        "usr/lib/systemd/system/mios-rdp-priv@.service",
+        "usr/lib/systemd/system/mios-rdp-priv.socket"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rdp-server/crates/mios-rdp-server/Cargo.toml",
+      "hint": "Cargo manifest for mios-rdp-server, the native RDP server that streams the live desktop session over EGFX.",
+      "related": [
+        "src/mios-rdp-server/Cargo.toml",
+        "automation/71-bake-rdp-server.sh",
+        "usr/lib/systemd/user/mios-rdp-native.service"
       ],
       "functions": [],
       "doc": null,
@@ -6029,6 +6091,34 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/ide.rs",
+      "hint": "`miosd ide` (also `mios ide`) -- the ONE IDE ([ide]): `allowed` is the mios-ide user Quadlet's ExecCondition ([ide].enabled, the operator's own account, the capability markers its [blade.requires] entry names), `prepare` its ExecStartPre run as the operator (the persistent IDE home, a one-time copy-only import of the code-server data mios-agents served, the SSOT code-server settings and keybindings merged in, the applied login, the [workspace].repos checkouts), `status` what this host serves (the remote_avail \"ide\" row plus the login state, JSON) and `credentials` the root-only login report (`--show` prints a generated login, never by default).",
+      "related": [
+        "usr/share/mios/mios.toml [ide] [workspace] [blade.requires] [paths].var_ide_dir",
+        "usr/share/mios/ide/Containerfile",
+        "usr/share/containers/systemd/users/mios-ide.container",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-credential",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "src/mios-rs/miosd/src/main.rs"
+      ],
+      "functions": [
+        "Action",
+        "Ide::load",
+        "Ide::from_doc",
+        "denied",
+        "prepare",
+        "merge_settings",
+        "import_agents_data",
+        "login_state",
+        "status",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/launcher.rs",
       "hint": "miosd launcher: the tmux-os launcher for everything -- one organised, centred popup (grouped sections with headers, an aligned key column, two columns where wide enough) over running instances, AI and agents, every installed TUI and the pane/window/session menu rows; keyboard, mouse (right-click = options) and controller vocabulary; instance management (go to, pop out to its own desktop window, float/tile, move to window/session, rename, close); opened by the prefix keys, the controller's tmux:menu and the desktop CTRL+SUPER chord.",
       "related": [
@@ -6124,7 +6214,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/remote_sessions.rs",
-      "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, or a Guacamole/ttyd browser URL on the host's tailscale serve route).",
+      "hint": "Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, a Guacamole/ttyd browser URL on the host's tailscale serve route, or the IDE's code-server URL plus its ssh port forward and the phone client's command).",
       "related": [
         "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/sessions.rs",
@@ -6136,6 +6226,7 @@
         "Catalogue::roles_for",
         "Catalogue::offers",
         "Catalogue::resolve",
+        "Catalogue::ssh_reach",
         "run"
       ],
       "doc": null,
@@ -6144,13 +6235,14 @@
     },
     {
       "path": "src/mios-rs/miosd/src/sessions.rs",
-      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
+      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions], each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-terminal",
         "usr/libexec/mios/mios-ttyd-launch",
         "tools/native/mios-resolver/src/terminal_tuis.rs",
-        "src/mios-rs/miosd/src/remote_sessions.rs"
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/stream_pair.rs"
       ],
       "functions": [],
       "doc": null,
@@ -6263,6 +6355,31 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/stream_pair.rs",
+      "hint": "miosd stream: pairs Moonlight clients with a host's Sunshine through Sunshine's own local API ([remote.sunshine]), so no one opens Sunshine's web UI -- `login` claims a Sunshine that has no login yet with one MiOS generates into secrets.env (0600 root, never printed; `--show` is the explicit root retrieval), `pair` submits the PIN Moonlight shows (GET /api/pin lists the waiting clients, POST /api/pin answers one) on this host or, from its WSL guest, on the Windows host through interop. Every request reaches the API client on stdin (curl --config -), never an argv, a log or a URL.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sunshine] [remote.sunshine.windows] [units.\"mios-sunshine-login.service\"]",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/share/containers/systemd/users/mios-sunshine.container",
+        "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
+      ],
+      "functions": [
+        "Side::from_doc",
+        "Curl::config",
+        "ensure_login",
+        "pair",
+        "SecretsFile::read",
+        "SecretsFile::upsert",
+        "generate_password",
+        "run",
+        "pair_here"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/wallpaper.rs",
       "hint": "Wallpaper liveness monitoring and crash supervision daemon for MiOS living wallpaper.",
       "related": [
@@ -6271,6 +6388,40 @@
         "/usr/share/mios/wallpaper/Host.qml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/workspace.rs",
+      "hint": "`miosd workspace`: the IDE container's multi-repo workspace from SSOT [workspace]. sync clones or fast-forwards every [workspace].repos checkout under [workspace].root on its remote's default branch (never a dirty or diverged one), writes each checkout's git identity and signing config from [identity] and [workspace.git], and writes the multi-root code-workspace; overlay mounts the [workspace.overlay].repo tree over /usr and /etc inside a container only (overlayfs: tmpfs scratch upper > repo tree > the container's own tree), so repo edits are live at their FHS paths while the repo and the host stay untouched.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/main.rs",
+        ".devcontainer/boot-mios-systems.sh",
+        ".devcontainer/setup-devcontainer.sh",
+        ".devcontainer/install-root-overlay.sh",
+        ".devcontainer/README.md",
+        "tests/test-workspace-overlay-dryrun.sh",
+        "tools/native/mios-resolver/src/lib.rs"
+      ],
+      "functions": [
+        "plan_from",
+        "load_plan",
+        "reference_name",
+        "render_code_workspace",
+        "write_code_workspace",
+        "git_config_ops",
+        "sync_repo",
+        "sync",
+        "dispatch",
+        "overlay::apply",
+        "overlay::reset",
+        "overlay::status",
+        "overlay::watch",
+        "overlay::parse_mountinfo",
+        "overlay::overlay_options"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -6484,17 +6635,19 @@
       "has_shebang": false
     },
     {
-      "path": "tests/fixtures/appmenu-global/qt_menubar.cpp",
-      "hint": "Qt 6 Widgets fixture for tests/test-appmenu-global.py: a native Wayland QMainWindow whose QMenuBar Qt exports",
+      "path": "tests/fixtures/appmenu-global/qt_menubar.py",
+      "hint": "Qt 6 Widgets global-menu fixture for tests/test-appmenu-global.py (PySide6, else PyQt6).",
       "related": [
         "src/mios-rs/miosd/src/appmenu.rs",
         "usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp",
         "tests/test-appmenu-global.py"
       ],
-      "functions": [],
+      "functions": [
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "tests/fixtures/game-clients/x11-game-probe.py",
@@ -6642,6 +6795,19 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
+      "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
+      "related": [
+        "tests/_mios_xbox_fixtures.py",
+        "tests/test-mios-xbox-spec.py",
+        "tests/test-mios-xbox-build.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/fixtures/mios-xbox/regen-recorded.py",
@@ -6952,6 +7118,20 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/WslKernel.Tests.ps1",
+      "hint": "Pester unit tests for build-mios.ps1 Set-MiosWslKernel -- mios.toml [wsl2.kernel] mode \"kernel\" on the Windows host: the MiOS WSL kernel MiOS-DEV installed is copied under %LOCALAPPDATA%\\<windows_dir>\\<release>\\ and checked against its manifest sha256, .wslconfig kernel= / kernelModules= point at it with the prior values recorded once, -Revert (or any other mode) restores them, every other .wslconfig line is kept, a bad copy changes nothing, and mode \"modules\" is a no-op. Runs against TestDrive only: no .wslconfig, WSL or LOCALAPPDATA of the host is read or written.",
+      "related": [
+        "build-mios.ps1",
+        "usr/share/mios/mios.toml [wsl2.kernel]",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "usr/share/doc/mios/wsl-kms.md"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/challenger_m2_adversarial.ps1",
       "hint": "Milestone 2 Challenger 2 Empirical Adversarial Stress Test Suite",
       "related": [],
@@ -7244,10 +7424,12 @@
     },
     {
       "path": "tests/test-agents-entrypoint.py",
-      "hint": "Asserts the mios-agents image runs code-server: its final ENTRYPOINT is code-server in exec form with an empty CMD, and mios-agents.service passes only code-server arguments after the image name, so podman never execs a flag (exit 127).",
+      "hint": "Asserts both halves of the agents/IDE split run what they claim: the mios-agents war-room image's final ENTRYPOINT is the foreground tmux server with an empty CMD and mios-agents.service passes nothing after the image (no code-server flag, no port), while the IDE image's ENTRYPOINT is code-server and the generated mios-ide user Quadlet hands it only code-server flags and the workspace -- so podman never execs a flag (exit 127) in either.",
       "related": [
         "usr/share/mios/agents/Containerfile",
-        "usr/lib/systemd/system/mios-agents.service"
+        "usr/lib/systemd/system/mios-agents.service",
+        "usr/share/mios/ide/Containerfile",
+        "usr/share/containers/systemd/users/mios-ide.container"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -7789,7 +7971,7 @@
     },
     {
       "path": "tests/test-code-server-bake.py",
-      "hint": "Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the mios-agents image and builders.",
+      "hint": "Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.",
       "related": [
         "/usr/libexec/mios/mios-vscode-custom-css",
         "/.devcontainer/Containerfile",
@@ -7799,8 +7981,7 @@
         "/tools/ci-suites.py",
         "/.devcontainer/setup-devcontainer.sh",
         "/.devcontainer/boot-mios-systems.sh",
-        "/usr/share/mios/agents/Containerfile",
-        "/usr/libexec/mios/mios-agents-firstboot.sh",
+        "/usr/share/mios/ide/Containerfile",
         "/src/mios-rs/miosd/src/main.rs"
       ],
       "functions": [
@@ -7808,7 +7989,7 @@
         "TestDevcontainerLifecycle",
         "TestDevImageWiring",
         "TestOsImageProvides",
-        "TestAgentsContainerfile",
+        "TestIdeContainerfile",
         "TestBuilders"
       ],
       "doc": null,
@@ -8947,6 +9128,35 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ide-agents.py",
+      "hint": "The IDE agent payload ([ide.agents], [ide.extensions], `mios-gen ide-agents`, the mios-ide-agents hook):",
+      "related": [
+        "tools/native/mios-gen/src/ide_agents.rs",
+        "usr/libexec/mios/mios-ide-agents",
+        "usr/libexec/mios/mios-mcp-server"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ide-container.py",
+      "hint": "Two-sided contract tests for the ONE IDE (mios-ide): the [ide] SSOT and its role gate, the generated user Quadlet (rootless keep-id as the operator, loopback bind, the SSOT cgroup bounds, the deployed root as the primary workspace), the tmpfiles home, the tailnet route, the availability row, and the code_server login (the IDE home, a generated login while the operator credential is the published default, the root-only report that never echoes an operator login, user-scope restarts).",
+      "related": [
+        "usr/share/mios/mios.toml [ide] [containers.mios-ide]",
+        "usr/share/containers/systemd/users/mios-ide.container",
+        "usr/lib/tmpfiles.d/50-mios.conf",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-credential",
+        "src/mios-rs/miosd/src/ide.rs"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/ide.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-igpu-rpc-rust-e2e.py",
       "hint": "Comprehensive 4-tier E2E test suite for MiOS iGPU Inference Lane, RPC Compute Fabric, and Rust Hardcode-Lint Consolidation (task_191, task_192, task_3454).",
       "related": [
@@ -9818,13 +10028,17 @@
     },
     {
       "path": "tests/test-mios-rdp-gnome.py",
-      "hint": "Tests for GNOME remote login over RDP ([remote.gnome], usr/libexec/mios/mios-rdp gnome | enabled gnome | firewall): the firewall opens [ports].rdp_gnome only on the tailnet zone, adds the Windows host's portproxy address on a WSL NAT guest (never in mirrored mode or when allow_wsl_host is off) and scrubs stale openings; the gate fails open with a message naming the secrets.env keys when credentials are unset, refuses a group/world-readable secrets file and non-root callers; provisioning hands the password to grdctl on stdin only (never argv or logs), generates the host TLS cert at runtime, pins the SSOT port and starts GDM + the daemon. Fake firewall-cmd/grdctl/systemctl/id/ip only: no real firewalld, GDM or GRD.",
+      "hint": "Tests for GNOME remote login over RDP ([remote.gnome], usr/libexec/mios/mios-rdp gnome | enabled gnome | firewall): the firewall opens [ports].rdp_gnome only on the tailnet zone, adds the Windows host's portproxy address on a WSL NAT guest (never in mirrored mode or when allow_wsl_host is off) and scrubs stale openings; unset credentials are generated by default (`mios-gen gnome-login ensure`, faked here) and the gate fails open with a message naming the secrets.env keys only when generation is off; it refuses a group/world-readable or linked secrets file and non-root callers; provisioning hands the password to grdctl on stdin only (never argv or logs), generates the host TLS cert at runtime, pins the SSOT port, writes the secret-free provisioning record only once the daemon holds the sign-in, gives a WSL guest's GNOME shells the surfaceless llvmpipe environment and starts the remote-login-only GDM (or leaves a running console gdm.service to serve) + the daemon; `gnome credentials` shows the sign-in to root only. Fake firewall-cmd/grdctl/systemctl/id/ip/mios-gen only: no real firewalld, GDM or GRD.",
       "related": [
         "usr/libexec/mios/mios-rdp",
         "usr/share/mios/mios.toml",
         "mios.toml [remote.gnome] [remote.rdp] [ports].rdp_gnome",
         "usr/lib/systemd/system/mios-rdp-gnome.service",
+        "usr/lib/systemd/system/mios-gdm-remote.service",
         "usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
+        "usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf",
+        "usr/lib/udev/rules.d/62-mios-vgem-mutter.rules",
+        "tools/native/mios-gen/src/gnome_login.rs",
         "tests/test-mios-rdp-bridge.py"
       ],
       "functions": [],
@@ -11119,7 +11333,7 @@
     },
     {
       "path": "tests/test-remote-session-catalogue.py",
-      "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
+      "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, each MiOS host offers its IDE (code-server) over its serve route and an ssh tunnel, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
       "related": [
         "usr/share/mios/mios.toml [remote.sessions]",
         "src/mios-rs/miosd/src/remote_sessions.rs",
@@ -12404,6 +12618,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-workspace-overlay-dryrun.sh",
+      "hint": "Container dry run of `miosd workspace`: syncs a throwaway workspace root from local mirrors of this checkout (identity and remotes from a throwaway user tier), then mounts the repo overlay in a disposable rootless podman container and checks that repo edits show at their FHS paths, container writes stay out of the repo, excluded and runtime paths keep the container's own copies, watch follows renames, and reset restores the container's own trees. No host change: one mktemp directory and one --rm container.",
+      "related": [
+        "src/mios-rs/miosd/src/workspace.rs",
+        "usr/share/mios/mios.toml",
+        ".devcontainer/README.md",
+        ".devcontainer/boot-mios-systems.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -14170,6 +14398,30 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/gnome_login.rs",
+      "hint": "`mios-gen gnome-login` -- GNOME remote login's RDP sign-in ([remote.gnome]): `ensure` generates the GNOME Remote Desktop system daemon's handshake credentials into the root-only secrets.env when they are unset (the user name from [remote.gnome].username_source, a random password), never printing them; `show` prints them once, on a terminal, for the operator's RDP client; `stamp`/`unstamp` keep the secret-free provisioning record the availability report reads (mios_service_core::remote_avail::Provisioned). mios-rdp gnome drives it at boot.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/systemd/system/mios-rdp-gnome.service",
+        "tests/test-mios-rdp-gnome.py"
+      ],
+      "functions": [
+        "settings",
+        "value_of",
+        "ensure",
+        "show",
+        "stamp",
+        "unstamp",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/gpu_topology.rs",
       "hint": "GPU topology for the desktop hardware profiles: which DRM cards and render nodes this boot has (sysfs),",
       "related": [
@@ -14214,7 +14466,8 @@
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
         "usr/share/doc/mios/guides/guacamole-connections.md",
-        "tools/native/mios-service-core/src/remote_avail.rs"
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-service-core/src/tailnet.rs"
       ],
       "functions": [
         "label",
@@ -14223,9 +14476,12 @@
         "client_path",
         "settings",
         "hosts",
+        "hosts_seen",
         "plan",
         "gate",
         "render",
+        "origin",
+        "origin_seen",
         "run_render",
         "run_url"
       ],
@@ -14257,6 +14513,31 @@
         "usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/ide_agents.rs",
+      "hint": "The IDE agent payload. [ide.agents] selects [agent_cli].tools rows; this plans and runs the newest-release",
+      "related": [
+        "usr/share/mios/mios.toml [agent_cli] [ide.agents] [ide.extensions]",
+        "usr/libexec/mios/mios-ide-agents"
+      ],
+      "functions": [
+        "load",
+        "config",
+        "plan",
+        "plan_json",
+        "extensions",
+        "environment",
+        "check",
+        "install",
+        "install_extensions",
+        "start",
+        "update",
+        "cli"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -14423,9 +14704,10 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
         "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
         "usr/lib/systemd/user/mios-vnc.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
@@ -14620,7 +14902,7 @@
     },
     {
       "path": "tools/native/mios-gen/src/tmux_windows_build.rs",
-      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in an admitted MiOS-DEV context: the floating tmux release with the desktop and Windows patches (--fuzz=0), a verified libevent release, clang-cl/lld-link against the cargo-xwin CRT/SDK with a static CRT, then audit the PE image and its DLL imports against [build.native.windows] and stage it with a digest receipt.",
+      "hint": "Cross-build the native Windows MiOS-Tmux: verified tmux and libevent sources, the desktop and Windows patches (--fuzz=0), clang-cl and lld-link with a static CRT, a PE and DLL-import audit, staged with a digest receipt.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows]",
         "usr/share/mios/mios.toml [build.native.windows]",
@@ -14680,6 +14962,43 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/wsl_kernel.rs",
+      "hint": "`mios-gen wsl-kernel plan|build|install|load|loadable|ready|status|remove` -- the virtual KMS device (vkms) a WSL guest (MiOS-DEV) needs for the MiOS (Hyprland) desktop ([wsl2].kms, [wsl2.kernel]). build fetches the Microsoft WSL2-Linux-Kernel tag (mode \"modules\": the running kernel's own tag, /proc/config.gz and toolchain, refusing any built-in change and checking modversions against the stock modules; mode \"kernel\": the LATEST tag with Microsoft/config-wsl, a bzImage and a modules VHD) and builds it in a no-network builder container under the build lock; install stages it root-owned under store_dir; load (mios-wsl-kms.service) insmods it and names the card with a runtime udev alias; ready gates the operator's headless desktop unit; status / remove report and revert.",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [units.\"mios-wsl-kms.service\"] [user_units.\"mios-wsl-desktop.service\"]",
+        "tools/native/mios-service-core/src/wsl_kms.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "build-mios.ps1 (Set-MiosWslKernel)",
+        "usr/share/doc/mios/wsl-kms.md"
+      ],
+      "functions": [
+        "run",
+        "plan",
+        "build",
+        "install",
+        "load",
+        "loadable",
+        "ready",
+        "remove",
+        "elf_section",
+        "modinfo",
+        "versions",
+        "symvers",
+        "parse_config",
+        "merge_config",
+        "config_delta",
+        "module_refusals",
+        "closure",
+        "abi_check",
+        "containerfile",
+        "udev_rule",
+        "BuildLock"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -16142,14 +16461,17 @@
     },
     {
       "path": "tools/native/mios-service-core/src/remote_avail.rs",
-      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; and Guacamole's stable connection ids and client URLs.",
+      "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map and its web apps (the IDE: [remote.sessions].web_apps) with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, the provisioner's secret-free record that the server holds its sign-in, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; a Windows host's judgement ([windows.remote] probe: its inventory's local-account facts and a bounded TCP probe of windows_rdp and the Sunshine ports from the selector's host); and Guacamole's stable connection ids and client URLs.",
       "related": [
         "usr/share/mios/mios.toml",
+        "tools/native/mios-service-core/src/tailnet.rs",
         "tools/native/mios-gen/src/remote_desktop.rs",
         "tools/native/mios-gen/src/guacamole.rs",
+        "tools/native/mios-gen/src/gnome_login.rs",
         "tools/native/mios-gen/src/stream_hosts.rs",
         "src/mios-rs/miosd/src/remote_sessions.rs",
-        "src/mios-rs/miosd/src/sessions.rs"
+        "src/mios-rs/miosd/src/sessions.rs",
+        "usr/libexec/mios/mios-rdp"
       ],
       "functions": [
         "port_of",
@@ -16161,16 +16483,56 @@
         "listening_ports",
         "Live::probe",
         "Live::durable",
+        "Provisioned::new",
+        "read_stamp",
+        "provision_spec",
+        "provisioners",
+        "windows_gate_off",
         "report",
         "Report::transport",
+        "Report::web_app",
+        "Report::windows_blocker",
         "stream_launch",
         "stream_blocker",
         "streams",
         "fill",
+        "WindowsFacts::from_output",
+        "WindowsJudge::from_doc",
+        "WindowsJudge::report",
+        "probe_tcp",
         "host_label",
         "connection_id",
         "client_identifier",
         "client_path"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/tailnet.rs",
+      "hint": "This host's view of the tailnet (`tailscale status --json`), shared by the session selector (miosd sessions and its web terminal logon), mios-gen render-guacamole and the availability report: this node's own tailscaled, or -- on a WSL guest such as MiOS-DEV, which runs none -- its Windows host's tailscale.exe through WSL interop, run as [os_control].windows_interop_user and bounded by [tailscale.status].timeout_ms. That status's Self is then the Windows host: the mesh host whose port forward ([firewall.windows].expose) reaches the guest. A call that gives no view says which piece is missing (interop, the Windows tailscale, the interop account).",
+      "related": [
+        "usr/share/mios/mios.toml [tailscale.status] [os_control]",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/mios/mios_oscontrol_client.py"
+      ],
+      "functions": [
+        "Settings::from_doc",
+        "invocation",
+        "run_bounded",
+        "View::discover",
+        "View::discover_until",
+        "View::from_run",
+        "View::from_status",
+        "View::peers",
+        "View::own",
+        "View::windows_host",
+        "View::reach",
+        "ipv4",
+        "guest_alias"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -16199,6 +16561,31 @@
         "usr/share/mios/quickshell/Sidebar.qml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/wsl_kms.rs",
+      "hint": "[wsl2].kms + [wsl2.kernel] shared by `mios-gen wsl-kernel` and the remote-session availability report: the validated SSOT table, the build manifest a staged vkms build carries, and -- probed read-only on the WSL guest itself -- whether it has the virtual KMS device (vkms) the MiOS (Hyprland) desktop needs, and if not, the one step that is missing (no build for this kernel, built but not installed, installed but not loaded, a load the kernel refused, no device alias).",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel]",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/share/doc/mios/wsl-kms.md"
+      ],
+      "functions": [
+        "Config::from_ssot",
+        "Fragment::parse",
+        "Manifest",
+        "Status",
+        "status",
+        "missing",
+        "release",
+        "version_of",
+        "tag_for",
+        "vkms_card"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -16288,11 +16675,12 @@
     },
     {
       "path": "tools/native/mios-ssh-ca/Cargo.toml",
-      "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance).",
+      "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance) and the mesh SSH trust provisioner (mesh-identity).",
       "related": [
         "tools/native/Cargo.toml",
-        "usr/share/mios/mios.toml [ssh.ca]",
-        "usr/lib/systemd/system/mios-ssh-ca.service"
+        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
+        "usr/lib/systemd/system/mios-ssh-ca.service",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
       ],
       "functions": [],
       "doc": null,
@@ -16330,11 +16718,13 @@
     },
     {
       "path": "tools/native/mios-ssh-ca/src/main.rs",
-      "hint": "MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes.",
+      "hint": "MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes; `mesh-identity` provisions this node's mesh SSH identity, the Guacamole SSH key and a WSL guest's own host-key trust (mesh.rs).",
       "related": [
         "tools/native/mios-ssh-ca/src/lib.rs",
-        "usr/share/mios/mios.toml [ssh.ca]",
+        "tools/native/mios-ssh-ca/src/mesh.rs",
+        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
         "usr/lib/systemd/system/mios-ssh-ca.service",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
         "usr/lib/mios/mios_credentials.py"
       ],
       "functions": [
@@ -16342,6 +16732,7 @@
         "run",
         "init",
         "generate_key",
+        "generate_typed_key",
         "pubkey",
         "serve",
         "handle",
@@ -16349,7 +16740,34 @@
         "accepted_key",
         "sign",
         "respond",
+        "mesh_identity",
+        "mesh_login",
         "DeadlineReader"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-ssh-ca/src/mesh.rs",
+      "hint": "`mios-ssh-ca mesh-identity` provisions this node's mesh SSH trust (root, at boot, idempotent): every SSH Guacamole session's private key in secrets.env when unset ([guacamole.sessions.*].private_key_key; ssh-keygen [ssh.mesh].key_type, base64, root 0600), the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made by `mesh-login` running as that login), both public keys authorized for the login's sshd in its own marked authorized_keys block, and -- on a WSL guest seen through its Windows host -- the guest's own host keys trusted under its name in [terminal.sessions].known_hosts_file, the web terminal hop's HostKeyAlias. No key material is ever printed.",
+      "related": [
+        "tools/native/mios-ssh-ca/src/main.rs",
+        "usr/share/mios/mios.toml [ssh.mesh] [terminal.sessions] [guacamole.sessions] [tailscale.status]",
+        "tools/native/mios-service-core/src/tailnet.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
+      ],
+      "functions": [
+        "Plan::from_doc",
+        "managed",
+        "secret_value",
+        "with_secret",
+        "guest_host_key_lines",
+        "Account::lookup",
+        "root_step",
+        "login_step"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -20205,7 +20623,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -20519,7 +20937,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/vision_context.py",
-      "hint": "Client-tools CONTEXT BUDGET -- tiered pruning that fits a caller's messages + tools[] into the tool backend's window (stale results, compaction, schema budget, truncation), split out of vision.py.",
+      "hint": "Client-tools CONTEXT BUDGET -- tiered pruning that fits a caller's messages + tools[] into the tool backend's window (stale results, compaction, schema budget, truncation) -- plus the vision lane's HTML media-URL resolver, both split out of vision.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py",
         "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py",
@@ -23485,7 +23903,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/desktops.ts",
-      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning.",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/render.ts",
@@ -23498,7 +23916,8 @@
         "rdpFilename",
         "deliveryChoices",
         "desktopOptions",
-        "filterDelivery"
+        "filterDelivery",
+        "ideTiles"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -23547,7 +23966,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/render.ts",
-      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options.",
+      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
@@ -23566,6 +23985,7 @@
         "renderTerminals",
         "renderDesktops",
         "renderDesktopOptions",
+        "renderIdeTiles",
         "renderHosts",
         "renderSection"
       ],
@@ -24281,7 +24701,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-agents.service",
-      "hint": "Runs the mios-agents A2O super-container (code-server IDE + tmux war room + Claude CLI + agy/Gemini + the mios-a2o muxer) as a systemd-managed container.",
+      "hint": "Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -24911,6 +25331,19 @@
       "path": "usr/lib/systemd/system/mios-gateway-agent.service.d/60-workdir-root.conf",
       "hint": "Sets the WorkingDirectory to / for the mios-gateway-agent service to ensure it can access root-level MiOS identity files (MiOS.md, AGENTS.md) while maintaining state in HERMES_HOME.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-gdm-remote.service",
+      "hint": "GDM serving GNOME remote login only ([remote.gnome].display_manager): no greeter on any console seat (logind's seat records are hidden from it), no getty@tty1 conflict; started by mios-rdp gnome, never enabled; yields to gdm.service.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/lib/systemd/system/mios-rdp-gnome.service",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -25603,8 +26036,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-rdp-firewall.service",
+      "hint": "Oneshot running `mios-rdp firewall`: opens [ports].rdp and [ports].rdp_gnome on the tailnet firewalld zone only, per [remote.rdp] and [remote.gnome], so RDP is never reachable from the LAN or WAN zones.",
+      "related": [
+        "/usr/libexec/mios/mios-rdp",
+        "firewalld.service",
+        "xrdp.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-rdp-gnome.service",
-      "hint": "Provisions GNOME remote login over RDP ([remote.gnome]): host TLS cert, [ports].rdp_gnome and the operator's secrets.env credentials into the GNOME Remote Desktop system daemon, then starts it with GDM. Skipped, with the reason logged, while the credentials are unset.",
+      "hint": "Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset (never printed; `mios-rdp gnome credentials` shows them), hands them, the host TLS cert and [ports].rdp_gnome to the system daemon, records the secret-free provisioning stamp, then starts it with the remote-login-only GDM (mios-gdm-remote.service). Runs on bare metal, VMs and a WSL guest (MiOS-DEV); never in an OCI container.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -25762,6 +26208,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
+      "hint": "Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.",
+      "related": [
+        "/usr/libexec/mios/mios-ssh-ca",
+        "/usr/share/mios/mios.toml",
+        "mios-guacamole.service",
+        "sshd.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-storage-link.service",
       "hint": "Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).",
       "related": [
@@ -25804,6 +26264,33 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sunshine-login.service",
+      "hint": "Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/stream_pair.rs",
+        "mios-sunshine-login.timer",
+        "usr/share/containers/systemd/users/mios-sunshine.container"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sunshine-login.timer",
+      "hint": "Re-runs mios-sunshine-login.service until the user-scope Sunshine (or the Windows host's) answers and holds MiOS's API login.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "mios-sunshine-login.service",
+        "src/mios-rs/miosd/src/stream_pair.rs"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26109,6 +26596,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-wsl-kms.service",
+      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "usr/lib/systemd/user/mios-wsl-desktop.service"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26452,6 +26952,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
+      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.",
+      "related": [
+        "usr/lib/usbguard/usbguard-daemon.conf",
+        "usr/lib/systemd/system-preset/90-mios.preset",
+        "automation/51-hardening.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/user-.slice.d/10-mios-memory.conf",
       "hint": "Memory floor for every user slice, so the kernel reclaims system services and agent work before the operator's session.",
       "related": [
@@ -26753,6 +27266,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-wsl-desktop.service",
+      "hint": "Starts the MiOS (Hyprland) desktop headless on a WSL guest's virtual KMS device (vkms, [wsl2.kernel]) for the desktop operator, so MiOS-DEV serves the MiOS session over VNC, RDP and Guacamole like a Blade. WSL guests only.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "tools/native/mios-gen/src/render.rs (hyprland-session)",
+        "usr/lib/systemd/system/mios-wsl-kms.service",
+        "usr/lib/systemd/user/mios-vnc.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-wsl-env-import.service",
       "hint": "A systemd user service that imports WSLg environment variables (DISPLAY, WAYLAND_DISPLAY, XDG_SESSION_CLASS) into the systemd user-bus and dbus to enable GUI portal functionality and Flatpak integration in WSL.",
       "related": [],
@@ -26806,6 +27334,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/user.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf",
+      "hint": "On a WSL guest the GNOME shells of a remote login take [remote.gnome].wsl_session_env (surfaceless llvmpipe, no Xwayland: no KMS, no GPU of its own, a read-only WSLg /tmp/.X11-unix) from the file mios-rdp gnome writes there; elsewhere the file is absent and the command line is upstream's.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml",
+        "usr/lib/udev/rules.d/62-mios-vgem-mutter.rules"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26895,10 +27436,7 @@
     {
       "path": "usr/lib/tmpfiles.d/50-mios.conf",
       "hint": "Unified MiOS tmpfiles configuration defining persistent /var, runtime directories, and permissions (ADR-0030)",
-      "related": [
-        "/etc/pam.d/system-auth",
-        "/usr/lib/pam.d/system-auth"
-      ],
+      "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tmpfiles.d.md",
       "comment_style": "hash",
@@ -26934,6 +27472,20 @@
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/render.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/udev/rules.d/62-mios-vgem-mutter.rules",
+      "hint": "mutter never takes vgem (a WSL guest's only DRM device: virtual GEM, no display engine and no 3D) as a render device, so the headless GNOME shells of a remote login render surfaceless on llvmpipe there ([remote.gnome].wsl_session_env); a real GPU is untouched.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.gnome]",
+        "usr/libexec/mios/mios-rdp",
+        "usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf",
+        "usr/lib/systemd/system/mios-gdm-remote.service"
       ],
       "functions": [],
       "doc": null,
@@ -27007,8 +27559,12 @@
     },
     {
       "path": "usr/lib/usbguard/usbguard-daemon.conf",
-      "hint": "Configures the usbguard daemon to manage USB device authorization, defining policy enforcement for existing/new devices, rule file paths, and audit logging for the MiOS security subsystem.",
-      "related": [],
+      "hint": "Vendor usbguard-daemon policy (block unknown devices, apply the rule set to present and inserted devices, keep controllers); the daemon reads it unless an admin override exists at /etc/usbguard/usbguard-daemon.conf.",
+      "related": [
+        "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
+        "etc/usbguard/rules.conf",
+        "automation/51-hardening.sh"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -28871,12 +29427,12 @@
     },
     {
       "path": "usr/libexec/mios/mios-agents-firstboot.sh",
-      "hint": "Build-if-missing bootstrap for the mios-agents A2O super-container image",
+      "hint": "Build-if-missing bootstrap for the mios-agents A2O war-room image (tmux war room + the agent CLIs + mios-a2o). It seeds no editor state: code-server is the IDE's (mios-ide, `miosd ide prepare`).",
       "related": [
         "/usr/share/mios/agents/Containerfile",
         "/usr/share/mios/agents/mios-a2o",
         "mios-agents.service",
-        "mios-code-server.service",
+        "mios-ide.container",
         "mios-forge-firstboot"
       ],
       "functions": [],
@@ -30681,6 +31237,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-ide-agents",
+      "hint": "The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in",
+      "related": [
+        "tools/native/mios-gen/src/ide_agents.rs",
+        "/usr/share/mios/mios.toml",
+        "/usr/share/doc/mios/guides/ide-agents.md"
+      ],
+      "functions": [
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-ingest",
       "hint": "Python script for offline ingestion of local files (md, txt, rst, org) into the Postgres+pgvector knowledge table via parameterized mios-pg-query (extended-protocol bound params), utilizing mios-summarize to generate tiered L0/L1 metadata for the viking:// vault.",
       "related": [
@@ -31677,11 +32248,13 @@
     },
     {
       "path": "usr/libexec/mios/mios-rdp",
-      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: GNOME Remote Desktop system daemon + GDM, credentials only from secrets.env); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
+      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset via `mios-gen gnome-login`, hands them to the system daemon on stdin, records the secret-free provisioning stamp and starts the daemon with the remote-login-only GDM); `gnome credentials` shows that sign-in once (root, terminal); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
       "related": [
         "/usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop]",
         "/usr/lib/systemd/system/mios-rdp-gnome.service",
+        "/usr/lib/systemd/system/mios-gdm-remote.service",
         "/usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf",
+        "/usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf",
         "/usr/lib/systemd/system/xrdp.service.d/10-mios.conf",
         "/usr/lib/systemd/system/xrdp-sesman.service.d/10-mios.conf",
         "/usr/lib/systemd/system/mios-rdp-firewall.service",
@@ -31689,6 +32262,7 @@
         "/usr/lib/systemd/user/mios-rdp-native.service",
         "/usr/lib/systemd/system/mios-rdp-priv.socket",
         "/usr/libexec/mios/rdp-native/mios-rdp-server",
+        "tools/native/mios-gen/src/gnome_login.rs",
         "automation/58-gnome-remote-desktop.sh",
         "automation/71-bake-rdp-server.sh"
       ],
@@ -31842,7 +32416,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-sandbox-exec",
-      "hint": "Executes agent-generated code within a bubblewrap-based userspace sandbox, enforcing filesystem isolation, resource limits (cgroups), network restrictions and (T-230) a SECCOMP syscall filter based on specified security levels. Before T-230 the confined process reported `Seccomp: 0`: the filesystem and the network were jailed while mount, ptrace, keyctl and bpf were still reachable from inside. At level=enforce the filter is now mandatory -- if it cannot be built the run is REFUSED, the same stance this script already took for a missing bwrap, because confining a verb with no filter reads as protection while being none. Manual ch62.",
+      "hint": "Executes agent-generated code within a bubblewrap-based userspace sandbox, enforcing filesystem isolation, resource limits (cgroups), network restrictions and (task_210) a SECCOMP syscall filter based on specified security levels. Before task_210 the confined process reported `Seccomp: 0`: the filesystem and the network were jailed while mount, ptrace, keyctl and bpf were still reachable from inside. At level=enforce the filter is now mandatory -- if it cannot be built the run is REFUSED, the same stance this script already took for a missing bwrap, because confining a verb with no filter reads as protection while being none. Manual ch62.",
       "related": [
         "/usr/libexec/mios/mios-sandbox-exec",
         "/usr/libexec/mios/mios-seccomp-filter",
@@ -33326,7 +33900,7 @@
     },
     {
       "path": "usr/libexec/mios/role-apply",
-      "hint": "Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs.",
+      "hint": "Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs. The one other start: a remote-login provisioner (`mios-gen remote-desktop provisioners`, e.g. mios-rdp-gnome.service on a Blade and on MiOS-DEV) is preset and started the first boot it is seen, since a git-root host updated by mios-pull never replays presets.",
       "related": [
         "/usr/lib/mios/paths.sh",
         "/usr/lib/mios/blade.sh",
@@ -34038,17 +34612,15 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/test_mios_agents_firstboot.py",
-      "hint": "Two-sided controls for task_3432's second half -- mios-agents-firstboot.sh runs as root but must seed the coder home as that home's owner, never root.",
+      "path": "usr/libexec/mios/test_gpu_arbiter.py",
+      "hint": "Unit-proves the GPU arbiter state machine: legal claim/release paths, the sleep-vs-pause fallback, driver rebinding per PCI function, QMP hotplug payloads, published state, and refusal of illegal transitions.",
       "related": [
-        "usr/libexec/mios/mios-agents-firstboot.sh",
-        "usr/lib/tmpfiles.d/50-mios.conf",
-        "usr/lib/systemd/system/mios-agents.service"
+        "usr/libexec/mios/gpu_arbiter.py",
+        "usr/share/doc/mios/manual/gpu-arbiter.md"
       ],
       "functions": [
-        "run_firstboot_seeders",
-        "verify_seeded_ownership",
-        "TestAgentsFirstbootOwnership"
+        "TestGpuArbiter",
+        "TestQMPClient"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -36019,8 +36591,17 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/containers/systemd/users/mios-ide.container",
+      "hint": "MiOS mios-ide container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/systemd/users/mios-microvm-krun@.container",
-      "hint": "Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (T-169 / ISOL-01).",
+      "hint": "Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (task_170 / ISOL-01).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/concepts/container-os-runtime.md",
@@ -37489,6 +38070,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/guides/blink-shell.md",
+      "hint": "Phone access to every MiOS Blade, node and MiOS-DEV from Blink Shell on iOS over the tailnet: keys, hosts, ssh into the session selector, and each host's IDE (code-server) on its serve route or an ssh tunnel.",
+      "related": [
+        "usr/share/mios/mios.toml [remote.sessions] [identity] [ports] [tailscale.serve.routes.code_server]",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "usr/lib/mios/ts/portal/desktops.ts",
+        "usr/share/doc/mios/guides/blink-tmux-mobile-keys.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/guides/blink-tmux-mobile-keys.md",
       "hint": "Guide to configuring Blink Shell on iOS (iPhone/iPad) and tmux for Shift+Tab and mobile terminal shortcut combos.",
       "related": [
@@ -37591,7 +38187,8 @@
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
-        "tools/native/mios-gen/src/guacamole.rs"
+        "tools/native/mios-gen/src/guacamole.rs",
+        "tools/native/mios-service-core/src/tailnet.rs"
       ],
       "functions": [],
       "doc": null,
@@ -37623,6 +38220,29 @@
         "mios-agent-pipe",
         "mios-agent-pipe.container"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/ide-agents.md",
+      "hint": "How the code-server IDE carries the MiOS agent catalog: the [ide.agents] selection, the Day-N prefix and `mios agents --update`, the [ide.extensions] list and the rows that stay terminal-only, the local-AI wiring, sign-in persistence, and the one hook an IDE entrypoint calls.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/libexec/mios/mios-ide-agents",
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/lib/tmpfiles.d/50-mios.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/ide.md",
+      "hint": "The ONE IDE (mios-ide): code-server serving the full MiOS devcontainer image, rootless as the operator on every Blade, node and MiOS-DEV whose role grants it -- the image, the unit, the login and its retrieval, persistence, cgroup bounds, the mios-agents split, and how to check it.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -41296,6 +41916,25 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/wsl-kms.md",
+      "hint": "Operator guide for the MiOS (Hyprland) desktop on a WSL guest (MiOS-DEV): why the stock WSL kernel cannot run Hyprland, the vkms virtual KMS device MiOS builds for it ([wsl2].kms, [wsl2.kernel]: mode \"modules\" for the running Microsoft kernel, mode \"kernel\" for a whole MiOS WSL kernel from the latest tag), the build/install/load/remove verbs, the units that load it and start the headless desktop, how the remote-session rows and the Windows vnc forward follow it, and how to revert.",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [firewall.windows]",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "tools/native/mios-service-core/src/wsl_kms.rs",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "usr/lib/systemd/system/mios-wsl-kms.service",
+        "usr/lib/systemd/user/mios-wsl-desktop.service",
+        "build-mios.ps1 (Set-MiosWslKernel",
+        "Get-MiosLanExposurePlan)",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/flatpak/overrides/global",
       "hint": "Global Flatpak permission lockdown profile enforcing least-privilege sandbox boundaries across all desktop apps (task_433).",
       "related": [],
@@ -41331,7 +41970,7 @@
     },
     {
       "path": "usr/share/mios/agents/ACTIVATION.md",
-      "hint": "MiOS architectural documentation: mios-agents \u2014 Architect\u2192Operator (A2O) super-container.",
+      "hint": "MiOS architectural documentation: mios-agents \u2014 the Architect\u2192Operator (A2O) war room, and its split from the IDE (mios-ide).",
       "related": [
         "/etc/mios/install.env",
         "/usr/libexec/mios/mios-agents-firstboot.sh",
@@ -41342,7 +41981,9 @@
         "mios-code-server",
         "mios-agents-firstboot",
         "mios-root",
-        "mios-sync-env"
+        "mios-sync-env",
+        "mios-ide",
+        "/usr/share/mios/ide/Containerfile"
       ],
       "functions": [],
       "doc": null,
@@ -41351,7 +41992,7 @@
     },
     {
       "path": "usr/share/mios/agents/Containerfile",
-      "hint": "MiOS configuration and runtime asset for Containerfile.",
+      "hint": "The mios-agents A2O war-room image: the tmux war room, the agent CLIs and the mios-a2o muxer on the MiOS base. It serves no editor: the ONE IDE (code-server in the full MiOS devcontainer image) is mios-ide ([ide], /usr/share/mios/ide/Containerfile).",
       "related": [
         "/usr/share/mios/agents",
         "mios-a2o",
@@ -41359,7 +42000,8 @@
         "mios-frontier-sync",
         "mios-agents",
         "mios-root",
-        "mios-agents-path"
+        "mios-agents-path",
+        "mios-ide"
       ],
       "functions": [],
       "doc": null,
@@ -42994,6 +43636,23 @@
       "related": [
         "tools/native/mios-gen/src/render.rs (render_hyprland::LOADER)",
         "usr/share/mios/hyprland/hyprland.lua"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ide/Containerfile",
+      "hint": "The IDE layer of the ONE IDE ([ide]): the FULL MiOS devcontainer image (.devcontainer/Containerfile FROM [image].ref, tagged [image].dev_local_tag) plus code-server at the [image.sidecars].code_server pin with both [theme.edge] workbench bake patches. The full image already bakes that release (automation/59-tools.sh); it is kept when it is the pinned version and verifies, else the pinned upstream release is laid in and patched. Built by `miosd build-if-missing ide`; run rootless as the operator by the mios-ide user Quadlet.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/.devcontainer/Containerfile",
+        "/usr/libexec/mios/mios-vscode-custom-css",
+        "/usr/share/mios/themes/code-server-terminal.css",
+        "/usr/share/containers/systemd/users/mios-ide.container",
+        "/src/mios-rs/miosd/src/main.rs",
+        "/src/mios-rs/miosd/src/ide.rs"
       ],
       "functions": [],
       "doc": null,

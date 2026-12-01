@@ -1,0 +1,47 @@
+# AI-hint: MiOS mios-ide container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-ide] in mios.toml.
+# /usr/share/containers/systemd/mios-ide.container
+
+[Unit]
+After=network-online.target
+ConditionUser=!@system
+Description='MiOS' IDE: code-server in the full MiOS devcontainer image (rootless, the operator)
+Documentation=file:///usr/share/doc/mios/guides/ide.md
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-ide
+Environment=MIOS_IDE=1
+Exec=--bind-addr 127.0.0.1:${MIOS_PORTS_CODE_SERVER:-8900} --config /var/lib/mios/ide/.config/code-server/config.yaml --user-data-dir /var/lib/mios/ide/.local/share/code-server --extensions-dir /var/lib/mios/ide/.local/share/code-server/extensions --disable-telemetry --disable-update-check /workspaces/MiOS/mios.code-workspace
+Group=%G
+HealthCmd=curl -fsS --max-time 5 http://127.0.0.1:${MIOS_PORTS_CODE_SERVER:-8900}/healthz >/dev/null
+HealthInterval=60s
+HealthRetries=3
+HealthStartPeriod=60s
+HealthTimeout=10s
+Image=localhost/mios-ide:latest
+Label=org.opencontainers.image.title=mios-ide
+Network=host
+Pull=never
+SecurityLabelDisable=true
+User=%U
+UserNS=keep-id
+Volume=/var/lib/mios/ide:/var/lib/mios/ide
+Volume=/var/lib/mios/ide/workspaces:/workspaces
+Volume=/:/workspaces/MiOS:rslave
+
+[Install]
+WantedBy=default.target
+
+[Service]
+CPUWeight=50
+Delegate=yes
+ExecCondition=/usr/bin/miosd ide allowed
+ExecStartPre=/usr/bin/miosd ide prepare
+ExecStartPre=/usr/bin/miosd build-if-missing ide
+IOWeight=50
+MemoryHigh=30%
+MemoryMax=40%
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=7200s
