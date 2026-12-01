@@ -87,6 +87,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-framerate.service` | `usr/lib/systemd/user` | MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates) |
 | `mios-freeipa-enroll.service` | `usr/lib/systemd/system` | MiOS' FreeIPA Zero-Touch Enrollment |
 | `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
+| `mios-gdm-remote.service` | `usr/lib/systemd/system` | GNOME Display Manager for GNOME remote login only ([remote.gnome]) |
 | `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
 | `mios-gpu-amd.service` | `usr/lib/systemd/system` | MiOS' AMD GPU container plumbing (ROCm/KFD + DRI) |
 | `mios-gpu-detect.service` | `usr/lib/systemd/system` | MiOS' GPU Environment Detection |
@@ -255,5 +256,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (247 unit(s)) -->
+<!-- derived from tracked unit files (248 unit(s)) -->
 <!-- /MIOS-GEN:units -->

@@ -1,0 +1,21 @@
+# AI-hint: GDM serving GNOME remote login only ([remote.gnome].display_manager): no greeter on any console seat (logind's seat records are hidden from it), no getty@tty1 conflict; started by mios-rdp gnome, never enabled; yields to gdm.service.
+# AI-related: usr/libexec/mios/mios-rdp, usr/lib/systemd/system/mios-rdp-gnome.service, usr/share/mios/mios.toml
+[Unit]
+Description=GNOME Display Manager for GNOME remote login only ([remote.gnome])
+Documentation=file:///usr/libexec/mios/mios-rdp
+Conflicts=gdm.service
+After=gdm.service
+After=systemd-user-sessions.service
+After=dbus.service
+After=mios-rdp-gnome.service
+ConditionPathExists=/usr/bin/gdm
+
+[Service]
+ExecStart=/usr/bin/gdm
+KillMode=mixed
+Restart=always
+IgnoreSIGPIPE=no
+EnvironmentFile=-/etc/locale.conf
+ExecReload=/bin/kill -SIGHUP $MAINPID
+KeyringMode=shared
+TemporaryFileSystem=/run/systemd/seats:ro
