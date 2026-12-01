@@ -2,7 +2,7 @@
   "schema_version": 1,
   "generated_at": "2026-11-05T17:36:20.139073+00:00",
   "node": "mios",
-  "source_repository": "https://github.com/MiOS-Developer/MiOS",
+  "source_repository": "https://github.com/mios-developer/MiOS",
   "source_commit": "150b5b461796d99607c2d28ceadf977ee2970fc8",
   "export_kind": "portable repository snapshot",
   "counts": {

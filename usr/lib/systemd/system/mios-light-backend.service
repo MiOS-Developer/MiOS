@@ -12,3 +12,6 @@ RuntimeDirectory=mios/light-backend
 RuntimeDirectoryPreserve=yes
 RemainAfterExit=no
 ExecStart=/usr/bin/mios-gen light-backend --apply --reload
+
+[Install]
+WantedBy=mios-llm-light.service

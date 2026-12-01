@@ -12,3 +12,6 @@ Type=oneshot
 ExecStart=/usr/libexec/mios/mios-tailscale-sync
 RuntimeDirectory=mios-tailscale-sync
 RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

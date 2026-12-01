@@ -1,5 +1,5 @@
 // Adversarial challenge test harness for R2: lampmath.hpp & wobble math contracts
-#include "/usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp"
+#include "../lampmath.hpp"
 
 #include <cassert>
 #include <cmath>

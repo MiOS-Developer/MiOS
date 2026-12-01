@@ -14,6 +14,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 import mios_capreg
+# The MCP resource projections of verbs/recipes/skills live with the rest of the
+# capability projection in lifecycle/capreg; re-exported for server.py.
+from mios_pipe.lifecycle.capreg import (  # noqa: F401 -- re-exported
+    _skill_to_mcp_resource, _recipe_to_mcp_resource, _verb_to_mcp_resource,
+)
 from mios_dci import (
     DCI_ENABLED,
     _DCI_ACTS,
@@ -220,36 +225,6 @@ async def list_tools_logic(include_rare: bool = True) -> JSONResponse:
             "skills": _sn,
         },
     })
-
-def _skill_to_mcp_resource(srow: dict) -> dict:
-    name = str(srow.get("name") or "")
-    return {
-        "uri": f"mios://skill/{name}",
-        "name": name,
-        "description": (str(srow.get("description") or ""))[:300],
-        "mimeType": "text/markdown",
-        "annotations": {"miosKind": "skill", "status": srow.get("status")},
-    }
-
-def _recipe_to_mcp_resource(rname: str, rcfg: dict) -> dict:
-    desc = rcfg.get("description") or rcfg.get("desc") or rcfg.get("summary") or ""
-    return {
-        "uri": f"mios://recipe/{rname}",
-        "name": rname,
-        "description": str(desc)[:300],
-        "mimeType": "application/json",
-        "annotations": {"miosKind": "recipe"},
-    }
-
-def _verb_to_mcp_resource(vname: str, vcfg: dict) -> dict:
-    desc = vcfg.get("description") or vcfg.get("desc") or vcfg.get("summary") or ""
-    return {
-        "uri": f"mios://verb/{vname}",
-        "name": vname,
-        "description": str(desc)[:300],
-        "mimeType": "application/json",
-        "annotations": {"miosKind": "verb", "tier": vcfg.get("tier")},
-    }
 
 async def v1_capabilities_logic(request: Request) -> JSONResponse:
     try:

@@ -477,6 +477,18 @@ def check_no_duplicate_value_key() -> int:
     # real duplicate.
     EXEMPT_VALUES = {"", "true", "false", "0", "1", "80", "443", "8080", "53", "22"}
 
+    def _is_trivial(val):
+        """A value with no letter or digit carries no fact to duplicate.
+
+        "/", "-", "*" and "?" are a root path, a separator, a glob and an
+        unknown marker; two keys agreeing on one is notation, not a second
+        copy of a setting, and collapsing them would couple unrelated tables.
+        Only punctuation/whitespace qualifies: a single letter ("C", "v") or a
+        short number ("2", "60") can be a real duplicated fact -- one port
+        copied twice -- so length alone exempts nothing.
+        """
+        return val in EXEMPT_VALUES or not any(ch.isalnum() for ch in val)
+
     DEFAULT_HEADER = [
         "# value-dup-baseline.tsv -- ratcheted exemption ledger for",
         "# automation/98-drift-checks.sh::check_no_duplicate_value_key (WS-GUP task_2063).",
@@ -591,7 +603,7 @@ def check_no_duplicate_value_key() -> int:
 
     live, coincidental = {}, 0
     for val, keys in by_value.items():
-        if val in EXEMPT_VALUES:
+        if _is_trivial(val):
             continue
         decls = {}
         for k in keys:
@@ -2068,6 +2080,35 @@ def check_verb_stub_backends() -> int:
                     if res and rel not in REGISTERED_STUBS:
                         violations.append(f"{rel}: {res}")
 
+    # A native backend is not a tracked file: [build.native.categories.*] installs
+    # it at bake into its install_dir (and compat_dirs). It counts as present only
+    # when the catalog places it at exactly that path AND a workspace crate builds it.
+    native = data.get("build", {}).get("native", {})
+    built = set()
+    for ws in native.get("workspaces", []):
+        try:
+            with open(os.path.join(root, ws, "Cargo.toml"), "rb") as f:
+                members = tomllib.load(f).get("workspace", {}).get("members", [])
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for member in members:
+            try:
+                with open(os.path.join(root, ws, member, "Cargo.toml"), "rb") as f:
+                    crate = tomllib.load(f)
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+            if "name" in crate.get("package", {}):
+                built.add(crate["package"]["name"])
+            built.update(b["name"] for b in crate.get("bin", []) if "name" in b)
+    native_installed = set()
+    for cat in (native.get("categories") or {}).values():
+        if not isinstance(cat, dict):
+            continue
+        dirs = [cat.get("install_dir", "")] + list(cat.get("compat_dirs", []))
+        for binary in cat.get("binaries", []):
+            if binary in built:
+                native_installed.update(f"{d.rstrip('/')}/{binary}" for d in dirs if d)
+
     def walk_verbs(prefix, d):
         for k, v in d.items():
             if k == "_defaults":
@@ -2081,8 +2122,10 @@ def check_verb_stub_backends() -> int:
                     if first.startswith("/usr/libexec/mios/") or first.startswith("/installation/"):
                         rel_path = first.lstrip("/")
                         full = os.path.join(root, rel_path)
-                        if not os.path.exists(full):
-                            violations.append(f"Verb {full_name} backend script missing: {rel_path}")
+                        if not os.path.exists(full) and first not in native_installed:
+                            violations.append(
+                                f"Verb {full_name} backend script missing: {rel_path} "
+                                "(neither tracked nor a buildable [build.native] catalog binary installed there)")
                 elif any(isinstance(val, dict) for val in v.values()):
                     walk_verbs(full_name, v)
 
@@ -3213,7 +3256,7 @@ def check_council_gate_ssot() -> int:
     return 0
 
 def check_test_hermeticity() -> int:
-    import os, sys, glob, re
+    import ast, os, sys, re
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     search_dirs = [
@@ -3221,6 +3264,18 @@ def check_test_hermeticity() -> int:
         os.path.join(root, "tests"),
     ]
 
+    # A live resource is a CALL that opens one. A reference is not: an offline
+    # test that replaces socket.socket to block egress, or patch("urllib...")
+    # naming the function as a string, touches no network.
+    live_calls = {
+        "psycopg.connect", "psycopg2.connect",
+        "requests.get", "requests.post", "requests.put", "requests.delete",
+        "requests.patch", "requests.head", "requests.request",
+        "urllib.request.urlopen", "urllib.request.build_opener",
+        "http.client.HTTPConnection", "http.client.HTTPSConnection",
+        "socket.socket", "socket.create_connection",
+    }
+    loopback = {"127.0.0.1", "::1", "localhost"}
     patterns = [
         re.compile(r"\bpsycopg\.connect\b"),
         re.compile(r"\brequests\.(get|post|put|delete)\b"),
@@ -3228,8 +3283,74 @@ def check_test_hermeticity() -> int:
         re.compile(r"\burllib\.request\b"),
         re.compile(r"\bhttp\.client\b"),
     ]
-
     guard_re = re.compile(r"(SkipTest|skipUnless|skipIf|setUpModule|@unittest\.skip|MIOS_" + r"TEST_LIVE|MIOS_" + r"TEST_DB)")
+    # An explicit opt-in read of a live-tier env switch, as a string literal.
+    live_opt_in = re.compile(r"MIOS_" + r"LIVE_[A-Z_]+")
+
+    def dotted(node, aliases):
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return None
+        parts.append(aliases.get(node.id, node.id))
+        return ".".join(reversed(parts))
+
+    def is_loopback_addr(node):
+        return (isinstance(node, ast.Tuple) and node.elts
+                and isinstance(node.elts[0], ast.Constant)
+                and node.elts[0].value in loopback)
+
+    def live_sites(tree):
+        aliases = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.asname:
+                        aliases[a.asname] = a.name
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                for a in n.names:
+                    aliases[a.asname or a.name] = n.module + "." + a.name
+        # Names a test binds to a loopback address: a private fixture listener.
+        loopback_names = set()
+        for n in ast.walk(tree):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "bind" and isinstance(n.func.value, ast.Name)
+                    and n.args and is_loopback_addr(n.args[0])):
+                loopback_names.add(n.func.value.id)
+        fixture_calls = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.With):
+                for item in n.items:
+                    if isinstance(item.optional_vars, ast.Name) and item.optional_vars.id in loopback_names:
+                        fixture_calls.add(id(item.context_expr))
+            elif isinstance(n, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id in loopback_names for t in n.targets):
+                    fixture_calls.add(id(n.value))
+        sites = []
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Call):
+                continue
+            name = dotted(n.func, aliases)
+            if name not in live_calls or id(n) in fixture_calls:
+                continue
+            if name == "socket.socket":
+                family = n.args[0] if n.args else next(
+                    (k.value for k in n.keywords if k.arg == "family"), None)
+                if family is not None and dotted(family, aliases) in ("socket.AF_UNIX", "AF_UNIX"):
+                    continue    # a private AF_UNIX fixture, not the network
+            if name == "socket.create_connection" and n.args and is_loopback_addr(n.args[0]):
+                continue
+            sites.append((n.lineno, name))
+        return sites
+
+    def guarded(content, tree):
+        if guard_re.search(content):
+            return True
+        return tree is not None and any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and live_opt_in.fullmatch(n.value)
+            for n in ast.walk(tree))
 
     bad = []
 
@@ -3245,19 +3366,20 @@ def check_test_hermeticity() -> int:
                     try:
                         with open(path, "r", encoding="utf-8", errors="ignore") as fh:
                             content = fh.read()
-
-                        has_live_call = False
-                        for p in patterns:
-                            if p.search(content):
-                                has_live_call = True
-                                break
-
-                        if has_live_call:
-                            if not guard_re.search(content):
-                                rel = os.path.relpath(path, root).replace("\\", "/")
-                                bad.append(f"{rel} calls live network/DB resource without a SkipTest/guard sentinel")
                     except OSError:
-                        pass
+                        continue
+                    rel = os.path.relpath(path, root).replace("\\", "/")
+                    try:
+                        tree = ast.parse(content, filename=rel)
+                    except (SyntaxError, ValueError):
+                        tree = None    # unparseable: fall back to the textual scan
+                    if tree is not None:
+                        sites = live_sites(tree)
+                    else:
+                        sites = [(0, p.pattern) for p in patterns if p.search(content)][:1]
+                    if sites and not guarded(content, tree):
+                        line, name = sites[0]
+                        bad.append(f"{rel}:{line} calls live network/DB resource ({name}) without a SkipTest/guard sentinel")
 
     if bad:
         for b in bad:

@@ -1,3 +1,5 @@
+# AI-hint: Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.
+# AI-related: tests/_mios_xbox_fixtures.py, tests/test-mios-xbox-spec.py, tests/test-mios-xbox-build.py
 # Test-only fixture credentials (never a real secret).
 [identity]
 username = "mios-fixture"

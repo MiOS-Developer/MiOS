@@ -22,11 +22,12 @@ from mios_toolexec import _format_tool_error
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_dispatch import dispatch_mios_verb
 from mios_config import _AUTH_HOSTPORTS, _TOOL_BACKEND, _TOOL_BACKEND_MODEL
-# The context-budget pruner lives in vision_context. Re-exported: the client-tools
-# responders below resolve _tool_ctx/_prune_request_to_context_budget here, and
-# the tests read all four as mios_vision.<name>.
+# The context-budget pruner and the HTML media-URL resolver live in vision_context.
+# Re-exported: the responders below resolve them here, and server.py and the
+# tests read them as mios_vision.<name>.
 from mios_pipe.routing.vision_context import (  # noqa: F401 -- re-exported
     _ELIDED_IMAGE, _DEFAULT_TOOL_CTX, _tool_ctx, _prune_request_to_context_budget,
+    _resolve_media_url_from_html,
 )
 from mios_pipe.routing import toolcatalogue as _toolcat
 
@@ -149,24 +150,6 @@ def _vision_msg_response(msg: str, streaming: bool, chat_id: str, model: str) ->
 
 def _vision_unavailable_response(streaming: bool, chat_id: str, model: str) -> Any:
     return _vision_msg_response(_VISION_UNAVAILABLE_MSG, streaming, chat_id, model)
-
-def _resolve_media_url_from_html(html: str) -> Optional[str]:
-    """Resolve a media-asset URL from a page's HTML metadata -- GENERIC (JSON-LD
-    contentUrl, og:image, og:video, twitter:image), no site-specific keyword, so it
-    works for Tenor/Imgur/etc. First hit wins (operator rule: no hardcoded domains)."""
-    m = re.search(r'"contentUrl"\s*:\s*"([^"]+\.(?:gif|mp4|webp|png|jpe?g)[^"]*)"',
-                  html or "", re.I)
-    if m:
-        try:
-            return m.group(1).encode().decode("unicode_escape")
-        except Exception:  # noqa: BLE001
-            return m.group(1)
-    for _prop in ("og:image", "og:video:secure_url", "og:video", "twitter:image"):
-        m = re.search(r'<meta[^>]+(?:property|name)=["\']' + re.escape(_prop)
-                      + r'["\'][^>]+content=["\']([^"\']+)["\']', html or "", re.I)
-        if m:
-            return m.group(1)
-    return None
 
 async def _vision_inline_remote_images(messages: list) -> bool:
     import io as _io

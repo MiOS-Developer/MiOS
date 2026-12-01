@@ -2011,10 +2011,33 @@ check_target_languages() {
         return 0
     fi
     local toml="$ROOT/usr/share/mios/mios.toml"
-    local allow bad="" nativebad f
+    local allow bad="" nativebad f domains ext glob indomain
     allow=$(awk '/^\[laws\.target_languages\]/{f=1} f&&/grandfathered_cs[[:space:]]*=[[:space:]]*\[/{g=1} g{print} g&&/\]/{exit}' "$toml" | grep -oE '"[^"]+\.cs"' | tr -d '"\r')
-    nativebad=$(cd "$ROOT" && (git ls-files '*.bat' '*.cmd' '*.go' '*.cpp' '*.cxx' '*.cc' 2>/dev/null; git ls-files --others --exclude-standard '*.bat' '*.cmd' '*.go' '*.cpp' '*.cxx' '*.cc' 2>/dev/null) | grep -v '^tools/mios-portal-app/' || true)
-    [[ -n "$nativebad" ]] && bad+="$nativebad"$'\n'
+    # [laws.target_languages.domains.<name>]: one "<extension>\t<glob>" line per
+    # pair; a file of a domain extension is accepted only under a domain glob.
+    domains=$(tr -d '\r' <"$toml" | awk '
+        function flush(  i, j) { if (d) for (i = 1; i <= ne; i++) for (j = 1; j <= ng; j++) print E[i] "\t" G[j]; d = 0; ne = 0; ng = 0; k = "" }
+        function grab(s, A, n) { while (match(s, /"[^"]*"/)) { A[++n] = substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH) } return n }
+        /^\[/ { flush(); if ($0 ~ /^\[laws\.target_languages\.domains\.[A-Za-z0-9_-]+\][[:space:]]*$/) d = 1; next }
+        !d { next }
+        /^[[:space:]]*extensions[[:space:]]*=/ { k = "e"; sub(/^[^=]*=/, "") }
+        /^[[:space:]]*globs[[:space:]]*=/ { k = "g"; sub(/^[^=]*=/, "") }
+        k == "e" { ne = grab($0, E, ne) }
+        k == "g" { ng = grab($0, G, ng) }
+        k != "" && /\]/ { k = "" }
+        END { flush() }')
+    nativebad=""
+    while IFS= read -r f; do
+        [[ -z "$f" || "$f" == tools/mios-portal-app/* ]] && continue
+        indomain=0
+        while IFS=$'\t' read -r ext glob; do
+            [[ -n "$ext" && -n "$glob" && "$f" == *"$ext" ]] || continue
+            # $glob is an SSOT glob pattern: matched unquoted as a case pattern.
+            case "$f" in $glob) indomain=1; break ;; esac
+        done <<<"$domains"
+        (( indomain )) || nativebad+="$f"$'\n'
+    done < <(cd "$ROOT" && (git ls-files '*.bat' '*.cmd' '*.go' '*.cpp' '*.cxx' '*.cc' 2>/dev/null; git ls-files --others --exclude-standard '*.bat' '*.cmd' '*.go' '*.cpp' '*.cxx' '*.cc' 2>/dev/null) | tr -d '\r')
+    [[ -n "$nativebad" ]] && bad+="$nativebad"
     while IFS= read -r f; do
         f_clean=$(echo "$f" | tr -d '\r')
         [[ -z "$f_clean" ]] && continue
@@ -2025,8 +2048,9 @@ check_target_languages() {
           echo "    Law 14 TARGET-LANGUAGES: new code must use the roadmap targets (Rust native tier; Python AI;"
           echo "    Bun/TS Portal; bash thin-glue). These non-target-language files are not grandfathered:"
           printf '%s\n' "$bad" | sed '/^[[:space:]]*$/d;s/^/      - /'
-          echo "    -> port to Rust, or add a legitimate pre-existing port target to"
-          echo "       mios.toml [laws.target_languages].grandfathered_cs"
+          echo "    -> port to Rust, move the file into its language's declared domain"
+          echo "       (mios.toml [laws.target_languages.domains.*].globs), or add a legitimate"
+          echo "       pre-existing port target to mios.toml [laws.target_languages].grandfathered_cs"
         } >&2
         _violation "Law 14 TARGET-LANGUAGES violated: new non-target-language source added"
     else
