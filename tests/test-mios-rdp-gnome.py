@@ -732,5 +732,94 @@ class TestGnomeSurfaces(unittest.TestCase):
         self.assertRegex(rules, r'(?m)^SUBSYSTEM=="drm".*KERNELS=="vgem".*TAG\+="mutter-device-ignore"')
 
 
+_ROLE_APPLY = os.path.join(_ROOT, "usr", "libexec", "mios", "role-apply")
+
+FAKE_ROLE_SYSTEMCTL = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if "preset" in sys.argv:
+    sys.exit(int(os.environ.get("FAKE_PRESET_RC", "0")))
+if "is-enabled" in sys.argv:
+    sys.exit(int(os.environ.get("FAKE_ENABLED_RC", "0")))
+"""
+
+
+class TestRoleApplyProvisioners(unittest.TestCase):
+    """role-apply presets each remote-login provisioner (`mios-gen remote-desktop provisioners`) the
+    first boot it sees it -- a git-root MiOS-DEV updated by mios-pull never replays presets -- and
+    keeps a later operator `systemctl disable`. The REAL function, extracted from role-apply."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mios-role-prov-test-")
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        self.log = os.path.join(self.tmp, "systemctl.jsonl")
+        open(self.log, "w").close()
+        _bin(self.bin, "systemctl", FAKE_ROLE_SYSTEMCTL)
+        self.markers = os.path.join(self.tmp, "presets")
+        with open(_ROLE_APPLY) as f:
+            self.fn = re.search(r"^_remote_provisioners\(\) \{.*?^\}\n", f.read(), re.S | re.M).group(0)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_fn(self, units="mios-rdp-gnome.service\n", start="1", gen=True, **extra):
+        g = os.path.join(self.tmp, "mios-gen")
+        if gen:
+            with open(g, "w") as f:
+                f.write("#!/bin/sh\n[ \"$1 $2\" = 'remote-desktop provisioners' ] || exit 9\nprintf '%s' \"$UNITS\"\n")
+            os.chmod(g, 0o755)
+        elif os.path.exists(g):
+            os.remove(g)  # an older image without mios-gen
+        script = ("set -euo pipefail\nlog() { printf '[mios-role] %s\\n' \"$*\"; }\n"
+                  "warn() { printf '[mios-role] WARN: %s\\n' \"$*\" >&2; }\n" + self.fn +
+                  '_remote_provisioners "$1" "$2" "$3"\necho done\n')
+        env = {"PATH": self.bin + ":/usr/bin:/bin", "FAKE_LOG": self.log, "UNITS": units, "LANG": "C"}
+        env.update(extra)
+        r = subprocess.run(["bash", "-c", script, "t", g, self.markers, start], capture_output=True, text=True,
+                           timeout=60, env=env)
+        with open(self.log) as f:
+            calls = [json.loads(l) for l in f if l.strip()]
+        open(self.log, "w").close()
+        return r, calls
+
+    def test_positive_first_seen_is_preset_and_started_then_left_alone(self):
+        r, calls = self.run_fn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [["preset", "mios-rdp-gnome.service"], ["-q", "is-enabled", "mios-rdp-gnome.service"],
+                                 ["start", "--no-block", "mios-rdp-gnome.service"]])
+        self.assertTrue(os.path.exists(os.path.join(self.markers, "mios-rdp-gnome.service")))
+        # Every later boot: the marker keeps whatever the operator decided since.
+        r, calls = self.run_fn()
+        self.assertEqual((r.returncode, calls), (0, []))
+        self.assertIn("done", r.stdout)
+
+    def test_no_start_presets_only_and_a_disabled_preset_is_not_started(self):
+        r, calls = self.run_fn(start="0")
+        self.assertEqual(calls, [["preset", "mios-rdp-gnome.service"]])
+        shutil.rmtree(self.markers)
+        r, calls = self.run_fn(FAKE_ENABLED_RC="1")
+        self.assertNotIn(["start", "--no-block", "mios-rdp-gnome.service"], calls)
+
+    def test_negative_bad_names_a_failed_preset_and_no_mios_gen_never_fail_the_role(self):
+        r, calls = self.run_fn(units="x; rm -rf /\nfoo.socket\n../evil.service\n")
+        self.assertEqual((r.returncode, calls), (0, []))
+        r, calls = self.run_fn(FAKE_PRESET_RC="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [["preset", "mios-rdp-gnome.service"]])
+        self.assertFalse(os.path.exists(os.path.join(self.markers, "mios-rdp-gnome.service")))
+        self.assertIn("preset mios-rdp-gnome.service failed", r.stderr)
+        r, calls = self.run_fn(gen=False)
+        self.assertEqual((r.returncode, calls), (0, []))
+        self.assertIn("done", r.stdout)
+
+    def test_role_apply_runs_it_for_every_resolved_role(self):
+        with open(_ROLE_APPLY) as f:
+            text = f.read()
+        self.assertIn('[[ -z "$ROLE" ]] || _remote_provisioners /usr/bin/mios-gen "${STATE_DIR}/presets" "$START_ON_CHANGE"',
+                      text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

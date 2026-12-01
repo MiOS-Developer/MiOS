@@ -402,6 +402,24 @@ class Transports(unittest.TestCase):
         finally:
             fr.close()
 
+    def test_provisioners_are_the_session_types_this_host_can_run(self):
+        # role-apply presets these once: a Blade and MiOS-DEV run GNOME remote login's provisioner.
+        unit = _TRANSPORTS['grd-remote-login']['provisioner']
+        for wsl, kms in ((False, True), (True, False)):
+            fr = FakeRoot(units=BLADE_UNITS, wsl=wsl, kms=kms)
+            try:
+                r = fr.gen('provisioners')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split(), [unit])
+            finally:
+                fr.close()
+        fr = FakeRoot(host_toml='[remote.gnome]\nenabled = false\n')
+        try:
+            r = fr.gen('provisioners')
+            self.assertEqual((r.returncode, r.stdout.split()), (0, []))
+        finally:
+            fr.close()
+
     def test_live_facts_name_a_stopped_desktop_and_a_silent_port(self):
         fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS, provisioned=True)
         try:
