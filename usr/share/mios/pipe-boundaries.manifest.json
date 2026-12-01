@@ -1025,7 +1025,9 @@
         "over_global_ceiling",
         "route_on_card_skills"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "configure_tools_council"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/hopbudget.py": {
       "configure_kwargs": [],
@@ -1563,6 +1565,14 @@
         "vision_model"
       ],
       "public_symbols": []
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/vision_context.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "effective_tool_ctx",
+        "parse_ctx_overflow_error",
+        "record_backend_ctx"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py": {
       "configure_kwargs": [

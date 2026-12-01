@@ -557,9 +557,7 @@ impl Catalogue {
                 .chain(role.tailscale_tags.iter().map(String::as_str));
             for tag in role_tags {
                 if !tag.starts_with("tag:")
-                    || host_tags
-                        .as_ref()
-                        .is_some_and(|tags| !tags.contains(&tag))
+                    || host_tags.as_ref().is_some_and(|tags| !tags.contains(&tag))
                 {
                     return Err(format!(
                         "remote.sessions.roles {}: tailscale_tag must be one of [tailscale.services].host_tags",
@@ -942,7 +940,10 @@ impl Catalogue {
             .iter()
             .filter(|role| {
                 ((!role.tailscale_tag.is_empty() && facts.tags.contains(&role.tailscale_tag))
-                    || role.tailscale_tags.iter().any(|tag| facts.tags.contains(tag)))
+                    || role
+                        .tailscale_tags
+                        .iter()
+                        .any(|tag| facts.tags.contains(tag)))
                     || (!facts.backend.is_empty()
                         && role.peer_backends.iter().any(|b| b == facts.backend))
                     || (!facts.os.is_empty()

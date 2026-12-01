@@ -172,6 +172,8 @@
     "COST_BUDGET_USD",
     "COUNCIL_DEFAULT",
     "COUNCIL_MAX_DEFAULT",
+    "COUNCIL_REVIEW_MAX_TOKENS",
+    "COUNCIL_REVIEW_TIMEOUT_S",
     "CRITIC_REFINE_ENABLED",
     "CRITIC_REFINE_MAX",
     "CRITIC_REFINE_MIN_CHARS",
@@ -1487,6 +1489,6 @@
   ],
   "counts": {
     "routes": 116,
-    "provided": 1366
+    "provided": 1368
   }
 }

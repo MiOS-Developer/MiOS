@@ -84,9 +84,9 @@ Blade, MiOS-DEV and a hosted node. A Windows host runs no IDE, so it has no row.
 <!-- MIOS-GEN:remote-access:ide -->
 | Host role | Tailnet tag | Sign in | IDE on the tailnet | IDE through an ssh tunnel |
 |---|---|---|---|---|
-| MiOS Blade | `tag:mios-blade` | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | off until `[tailscale.serve.routes.code_server]` is on | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
+| MiOS Blade | `tag:mios-blade` | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | `code https://<node>.<tailnet>.ts.net:8900/` | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
 | MiOS-DEV | `tag:mios-dev` | `ssh -p 22 user@<node>.<tailnet>.ts.net` (its Windows host forwards `[ports].ssh_wsl`) | tunnel only: a WSL guest runs no `tailscale serve` | `ssh -L 8900:127.0.0.1:8900 -p 22 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
-| Hosted node | untagged (the default role) | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | off until `[tailscale.serve.routes.code_server]` is on | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
+| Hosted node | untagged (the default role) | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | `code https://<node>.<tailnet>.ts.net:8900/` | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
 
 The IDE commands run in Blink Shell; any browser opens the same URLs.
 
@@ -118,7 +118,7 @@ Host <node>
 Tailnet grant this access needs (a proposal: the ACL is the operator's). The SSH ports carry the sign-in and the tunnel; tcp:8900 is the IDE route's, used once it is on:
 
 ```json
-{"src": ["autogroup:member"], "dst": ["tag:mios-blade", "tag:mios-dev"], "ip": ["tcp:22", "tcp:8100", "tcp:8900"]}
+{"src": ["autogroup:member"], "dst": ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"], "ip": ["tcp:22", "tcp:8100", "tcp:8900"]}
 ```
 
 <!-- derived from usr/share/mios/mios.toml [[remote.sessions.entries]] ide, [[remote.sessions.transports]], [remote.transports], [ports], [network].loopback, identity.username, [tailscale.serve.routes.code_server], [tailscale.services] -->
