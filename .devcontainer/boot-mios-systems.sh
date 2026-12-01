@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: Single devcontainer lifecycle entrypoint: create, start, and platform setup retain the original ordered hooks and fail behavior.
+# AI-hint: Single devcontainer lifecycle entrypoint: create, start, platform setup and the repo overlay (miosd workspace) retain the original ordered hooks and fail behavior.
 set -euo pipefail
 
 # The lifecycle commands run in the devcontainer's workspaceFolder, which is the
@@ -131,12 +131,37 @@ PY
     echo "[devcontainer:core] MiOS development core is ready."
 }
 
+# The repo overlay ([workspace.overlay]): this checkout's usr/ and etc/ over the
+# container's /usr and /etc, every write kept in a tmpfs scratch layer, the repo and the
+# host untouched. watch remounts after a create, delete or rename under those trees, so
+# renamed and newly named files show too. The SSOT user tier is the developer's, not
+# root's. Without mount permission it fails and the root merge covers usr/ and etc/.
+mios_workspace_overlay() {
+    local root=/workspaces/MiOS bin log user_toml
+    if ! bin="$(command -v miosd)" || ! "$bin" workspace --help >/dev/null 2>&1; then
+        echo "[devcontainer:overlay] miosd has no workspace verb yet; the native core builds it" >&2
+        return 1
+    fi
+    user_toml="${XDG_CONFIG_HOME:-${HOME}/.config}/mios/mios.toml"
+    sudo -n MIOS_USER_TOML="$user_toml" "$bin" workspace --root "$root" overlay apply || return 1
+    log="${XDG_STATE_HOME:-${HOME}/.local/state}/mios/workspace-overlay.log"
+    mkdir -p "$(dirname "$log")"
+    if ! pgrep -f "workspace --root ${root} overlay watch" >/dev/null 2>&1; then
+        # The log is the developer's own file, so the redirect stays outside sudo.
+        # shellcheck disable=SC2024
+        sudo -n MIOS_USER_TOML="$user_toml" setsid "$bin" workspace --root "$root" overlay watch \
+            >>"$log" 2>&1 </dev/null &
+    fi
+}
+
 mios_create() {
     echo "[devcontainer:post-create] Initializing embedded agent harness..."
     mkdir -p .devloop_artifacts .worktrees
     git config --global --add safe.directory /workspaces/MiOS
-    bash /workspaces/MiOS/.devcontainer/setup-devcontainer.sh
+    # The native core first: setup-devcontainer.sh syncs the workspace and mounts the
+    # repo overlay with this checkout's miosd.
     mios_core
+    bash /workspaces/MiOS/.devcontainer/setup-devcontainer.sh
     echo "[devcontainer:post-create] Full MiOS workspace and harness are ready."
 }
 
@@ -239,14 +264,21 @@ mios_start() {
         exit 1
     fi
 
+    echo "[devcontainer:boot] Reconciling MiOS development core..."
+    mios_core
+
+    # Every start tracks each repo's default branch and remounts the repo overlay
+    # (mounts do not survive a container restart; scratch starts empty).
+    echo "[devcontainer:boot] Syncing the workspace repos and the repo overlay..."
+    miosd workspace --root "${ROOT}" sync || echo "[devcontainer:boot] workspace sync reported problems; continuing" >&2
+    mios_workspace_overlay || echo "[devcontainer:boot] the repo overlay is not mounted; the root merge covers usr/ and etc/" >&2
+
     echo "[devcontainer:boot] Applying MiOS system overlay..."
     sudo bash "${ROOT}/.devcontainer/install-root-overlay.sh"
     # The same image as every MiOS; as a cloud/container deployment it takes the
     # [deployment.cloud] host drop-in: no runtime model pulls, desktop installs or session.
     sudo bash "${ROOT}/.devcontainer/cloud-shell/bootstrap.sh" overlay --apply
 
-    echo "[devcontainer:boot] Reconciling MiOS development core..."
-    mios_core
     mios_platform
     start_tailscale_mesh
     bash "${ROOT}/.devcontainer/mios-agent-pipe-dev" start
@@ -339,8 +371,11 @@ case "${1:-start}" in
     platform)
         mios_platform
         ;;
+    overlay)
+        mios_workspace_overlay
+        ;;
     --help|-h)
-        printf 'Usage: %s [create|start|platform]\n' "$0"
+        printf 'Usage: %s [create|start|platform|overlay]\n' "$0"
         ;;
     *)
         printf 'Unknown devcontainer lifecycle mode: %s\n' "$1" >&2

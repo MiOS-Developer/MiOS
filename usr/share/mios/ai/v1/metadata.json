@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
-  "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_files_scanned": 4532,
+  "total_metadata_entries": 3639,
+  "total_hints": 3633,
+  "total_functions_indexed": 2617,
+  "total_related_links": 7615,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -64,7 +64,7 @@
     },
     {
       "path": ".devcontainer/boot-mios-systems.sh",
-      "hint": "Single devcontainer lifecycle entrypoint: create, start, and platform setup retain the original ordered hooks and fail behavior.",
+      "hint": "Single devcontainer lifecycle entrypoint: create, start, platform setup and the repo overlay (miosd workspace) retain the original ordered hooks and fail behavior.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -183,7 +183,7 @@
     },
     {
       "path": ".devcontainer/setup-devcontainer.sh",
-      "hint": "Post-create provisioning for the MiOS devcontainer: clones every [workspace] repo side by side, then applies the root overlay, agent shims and editor projection.",
+      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then the agent shims and editor projection.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -6271,6 +6271,40 @@
         "/usr/share/mios/wallpaper/Host.qml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/workspace.rs",
+      "hint": "`miosd workspace`: the IDE container's multi-repo workspace from SSOT [workspace]. sync clones or fast-forwards every [workspace].repos checkout under [workspace].root on its remote's default branch (never a dirty or diverged one), writes each checkout's git identity and signing config from [identity] and [workspace.git], and writes the multi-root code-workspace; overlay mounts the [workspace.overlay].repo tree over /usr and /etc inside a container only (overlayfs: tmpfs scratch upper > repo tree > the container's own tree), so repo edits are live at their FHS paths while the repo and the host stay untouched.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/main.rs",
+        ".devcontainer/boot-mios-systems.sh",
+        ".devcontainer/setup-devcontainer.sh",
+        ".devcontainer/install-root-overlay.sh",
+        ".devcontainer/README.md",
+        "tests/test-workspace-overlay-dryrun.sh",
+        "tools/native/mios-resolver/src/lib.rs"
+      ],
+      "functions": [
+        "plan_from",
+        "load_plan",
+        "reference_name",
+        "render_code_workspace",
+        "write_code_workspace",
+        "git_config_ops",
+        "sync_repo",
+        "sync",
+        "dispatch",
+        "overlay::apply",
+        "overlay::reset",
+        "overlay::status",
+        "overlay::watch",
+        "overlay::parse_mountinfo",
+        "overlay::overlay_options"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -12377,6 +12411,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-workspace-overlay-dryrun.sh",
+      "hint": "Container dry run of `miosd workspace`: syncs a throwaway workspace root from local mirrors of this checkout (identity and remotes from a throwaway user tier), then mounts the repo overlay in a disposable rootless podman container and checks that repo edits show at their FHS paths, container writes stay out of the repo, excluded and runtime paths keep the container's own copies, watch follows renames, and reset restores the container's own trees. No host change: one mktemp directory and one --rm container.",
+      "related": [
+        "src/mios-rs/miosd/src/workspace.rs",
+        "usr/share/mios/mios.toml",
+        ".devcontainer/README.md",
+        ".devcontainer/boot-mios-systems.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },

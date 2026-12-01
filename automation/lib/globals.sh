@@ -2574,6 +2574,9 @@ _mios_input MIOS_PORTS_DEVPOD_AGENT MIOS_PORT_DEVPOD_AGENT MIOS_DEVPOD_AGENT_POR
 [ -n "${MIOS_DEVPOD_AGENT_PORT+x}" ] || MIOS_DEVPOD_AGENT_PORT="${MIOS_PORTS_DEVPOD_AGENT:-}"
 : "${MIOS_DEVPOD_IMAGE:=ghcr.io/loft-sh/devpod:v0.6.15}"
 : "${MIOS_DEVPOD_VERSION:=v0.6.15}"
+_mios_input MIOS_URLS_DEV_LOOP_REPO MIOS_DEV_LOOP_REPO_URL || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_URLS_DEV_LOOP_REPO:=https://github.com/mios-developer/-dev-loop.git}"
+[ -n "${MIOS_DEV_LOOP_REPO_URL+x}" ] || MIOS_DEV_LOOP_REPO_URL="${MIOS_URLS_DEV_LOOP_REPO:-}"
 : "${MIOS_DEV_VM_BASE_IMAGE:=quay.io/podman/machine-os:6.2}"
 : "${MIOS_DEV_VM_CPUS:=max}"
 : "${MIOS_DEV_VM_CPU_RESERVE_MIN:=2}"
@@ -4381,6 +4384,9 @@ _mios_input MIOS_META_MIOS_VERSION MIOS_VERSION || { return 1 2>/dev/null || exi
 : "${MIOS_META_SPEC_URL:=https://toml.io/en/v1.0.0}"
 [ -n "${MIOS_MICRO_ENDPOINT+x}" ] || MIOS_MICRO_ENDPOINT='http://localhost:'"${MIOS_PORTS_LLM_LIGHT:-}"'/v1'
 : "${MIOS_MICRO_MODEL:=lfm2:700m}"
+_mios_input MIOS_URLS_MICRO_REPO MIOS_MICRO_REPO_URL || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_URLS_MICRO_REPO:=https://github.com/mios-developer/mios-micro.git}"
+[ -n "${MIOS_MICRO_REPO_URL+x}" ] || MIOS_MICRO_REPO_URL="${MIOS_URLS_MICRO_REPO:-}"
 : "${MIOS_MIGRATION_USE_COMPILED_AINODE:=true}"
 : "${MIOS_MIGRATION_USE_COMPILED_OSCONTROL:=false}"
 : "${MIOS_MIGRATION_USE_RUST_RESOLVER_INSTALL_ENV:=true}"
@@ -9324,9 +9330,19 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WORKER_TOOLS_BM25_K1:=1.2}"
 : "${MIOS_WORKER_TOOLS_PRIORITY_FALLBACK_SCORES:=0.55,0.45,0.3,0.25,0.15}"
 : "${MIOS_WORKER_TOOLS_TOOL_PRIORITY_CORE_FIRST:=true}"
+: "${MIOS_WORKSPACE_CODE_WORKSPACE:=mios.code-workspace}"
 : "${MIOS_WORKSPACE_DEVCONTAINER:=.devcontainer/devcontainer.json}"
+: "${MIOS_WORKSPACE_GIT_SIGNING_FORMAT:=ssh}"
+: "${MIOS_WORKSPACE_GIT_SIGN_COMMITS:=false}"
+: "${MIOS_WORKSPACE_OVERLAY_EXCLUDE:=etc/passwd,etc/shadow,etc/group,etc/gshadow,etc/subuid,etc/subgid,etc/sudoers,etc/sudoers.d,etc/machine-id,etc/ssh,etc/mios/secrets.env}"
+: "${MIOS_WORKSPACE_OVERLAY_OPAQUE:=usr/lib/mios/mios.d}"
+: "${MIOS_WORKSPACE_OVERLAY_REPO:=MiOS}"
+: "${MIOS_WORKSPACE_OVERLAY_SCRATCH_SIZE:=4g}"
+: "${MIOS_WORKSPACE_OVERLAY_STATE:=/run/mios/workspace-overlay}"
+: "${MIOS_WORKSPACE_OVERLAY_TREES:=usr,etc}"
+: "${MIOS_WORKSPACE_OVERLAY_WATCH_DEBOUNCE_MS:=500}"
 : "${MIOS_WORKSPACE_PRIMARY:=MiOS}"
-[ -n "${MIOS_WORKSPACE_REPOS+x}" ] || MIOS_WORKSPACE_REPOS='{ label = "MiOS (system root)", name = "MiOS", url = "https://github.com/mios-developer/MiOS.git" },{ label = "mios-bootstrap (installer and user overlay)", name = "mios-bootstrap", url = "https://github.com/mios-developer/mios-bootstrap.git" },{ label = "-dev-loop (engineering loop)", name = "-dev-loop", url = "https://github.com/mios-developer/-dev-loop.git" },{ label = "mios-micro", name = "mios-micro", url = "https://github.com/mios-developer/mios-micro.git" }'
+[ -n "${MIOS_WORKSPACE_REPOS+x}" ] || MIOS_WORKSPACE_REPOS='{ label = "MiOS (system root)", name = "MiOS", url = "'"${MIOS_URLS_REPO:-}"'" },{ label = "mios-bootstrap (installer and user overlay)", name = "mios-bootstrap", url = "'"${MIOS_URLS_BOOTSTRAP_REPO:-}"'" },{ label = "-dev-loop (engineering loop)", name = "-dev-loop", url = "'"${MIOS_URLS_DEV_LOOP_REPO:-}"'" },{ label = "mios-micro", name = "mios-micro", url = "'"${MIOS_URLS_MICRO_REPO:-}"'" }'
 : "${MIOS_WORKSPACE_ROOT:=/workspaces}"
 : "${MIOS_WSL2_AUTO_PROXY:=true}"
 _mios_input MIOS_WSL2_DESKTOP_COMPAT_GDK_BACKEND MIOS_WSLG_GDK_BACKEND || { return 1 2>/dev/null || exit 1; }

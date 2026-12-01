@@ -9,6 +9,9 @@
     }
   },
   "init": true,
+  "capAdd": [
+    "SYS_ADMIN"
+  ],
   "containerEnv": {
     "MIOS_AI_ENDPOINT": "http://localhost:8700/v1",
     "MIOS_AI_ROLE": "builder",

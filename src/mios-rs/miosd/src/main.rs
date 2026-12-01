@@ -30,6 +30,7 @@ mod shaderglass;
 use miosd::fhs_sync;
 use miosd::native_generator;
 use miosd::rde;
+use miosd::workspace;
 mod terminal_runtime {
     #[cfg(target_os = "linux")]
     mod linux {
@@ -1051,6 +1052,14 @@ enum Commands {
         action: rde::RdeCommand,
         #[arg(long, default_value = ".")]
         root: String,
+    },
+    /// The IDE container's repo workspace from SSOT [workspace]: sync every repo, write the code-workspace, overlay the MiOS tree onto /usr and /etc
+    Workspace {
+        #[command(subcommand)]
+        action: workspace::WorkspaceCommand,
+        /// Resolve the SSOT from this checkout's vendor and host tiers instead of the live ones
+        #[arg(long)]
+        root: Option<String>,
     },
 }
 
@@ -2747,6 +2756,10 @@ async fn main() {
             let root_path = std::path::Path::new(root);
             let exit_code = rde::dispatch_action(action, root_path).await;
             std::process::exit(exit_code);
+        }
+        Commands::Workspace { action, root } => {
+            let root_path = root.as_deref().map(std::path::Path::new);
+            std::process::exit(workspace::dispatch(action, root_path));
         }
     }
 }

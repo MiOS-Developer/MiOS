@@ -13,6 +13,7 @@ pub mod fhs_sync;
 pub mod rde;
 #[cfg(unix)]
 pub mod wallpaper;
+pub mod workspace;
 pub mod native_generator {
     use std::path::{Path, PathBuf};
     use std::process::Command;
