@@ -417,9 +417,27 @@ pub struct Report {
     pub data: Vec<Session>,
     #[serde(default)]
     pub streams: Vec<Stream>,
+    /// [remote.apps]: the browser applications beside the sessions (the IDE), each one transport.
+    #[serde(default)]
+    pub apps: Vec<App>,
+}
+
+/// One [remote.apps.<id>] and whether this host serves it (its transport, resolved here).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct App {
+    pub object: String,
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+    pub reason: Option<String>,
+    pub transport: Transport,
 }
 
 impl Report {
+    pub fn app(&self, id: &str) -> Option<&App> {
+        self.apps.iter().find(|a| a.id == id)
+    }
+
     /// The transport of session `kind` declared on [ports] key `port_key`.
     pub fn transport(&self, kind: &str, port_key: &str) -> Option<&Transport> {
         self.data
@@ -435,13 +453,41 @@ impl Report {
     }
 }
 
+/// The unit file, or the Quadlet podman's generator makes it from (`<name>.container` for
+/// `<name>.service`, under users/ for a user unit), is installed under `root`.
 fn unit_present(root: &Path, scope: &str, unit: &str) -> bool {
-    let dirs: &[&str] = if scope == "user" {
-        &["usr/lib/systemd/user", "etc/systemd/user"]
+    let (dirs, quadlets): (&[&str], &[&str]) = if scope == "user" {
+        (
+            &["usr/lib/systemd/user", "etc/systemd/user"],
+            &[
+                "usr/share/containers/systemd/users",
+                "etc/containers/systemd/users",
+            ],
+        )
     } else {
-        &["usr/lib/systemd/system", "etc/systemd/system"]
+        (
+            &["usr/lib/systemd/system", "etc/systemd/system"],
+            &["usr/share/containers/systemd", "etc/containers/systemd"],
+        )
     };
+    let quadlet = unit
+        .strip_suffix(".service")
+        .map(|stem| format!("{stem}.container"));
     dirs.iter().any(|d| root.join(d).join(unit).exists())
+        || quadlet.is_some_and(|q| quadlets.iter().any(|d| root.join(d).join(&q).is_file()))
+}
+
+/// The role-apply capability `unit` needs here and this host lacks: its [blade.requires] entry
+/// (keyed by the unit's stem) names markers under MARKERS, all of which must exist.
+fn missing_capability(data: &Value, root: &Path, unit: &str) -> Option<String> {
+    let stem = unit.strip_suffix(".service").unwrap_or(unit);
+    let caps = at(data, "blade.requires")?.get(stem)?.as_array()?;
+    caps.iter()
+        .filter_map(Value::as_str)
+        .find(|cap| !root.join(MARKERS).join(cap).is_file())
+        .map(|cap| {
+            format!("this host's role does not grant {cap} ([blade.requires].{stem}): no /{MARKERS}/{cap}")
+        })
 }
 
 #[cfg(unix)]
@@ -565,6 +611,9 @@ fn transport(
         why(&mut reason, !unit_present(root, &scope, &unit), || {
             format!("{scope} unit {unit} is not installed")
         });
+        if reason.is_none() {
+            reason = missing_capability(data, root, &unit);
+        }
     }
     if let Some(p) = provider {
         why(
@@ -741,7 +790,38 @@ pub fn report(
         probed: live.listening.is_some() || !live.hyprland.is_empty(),
         data: out,
         streams,
+        apps: apps(data, root, host, live)?,
     })
+}
+
+/// Every [remote.apps] entry in its order, its one transport resolved for this host (no
+/// compositor: an app needs none). An SSOT without [remote.apps] has none.
+fn apps(
+    data: &Value,
+    root: Option<&Path>,
+    host: &HostFacts,
+    live: &Live,
+) -> Result<Vec<App>, String> {
+    let Some(table) = at(data, "remote.apps") else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for id in strs(table, "order", "remote.apps")? {
+        let ctx = format!("remote.apps.{id}");
+        let spec = table
+            .get(id.as_str())
+            .ok_or_else(|| format!("[{ctx}] missing (named in order)"))?;
+        let t = transport(data, root, host, live, &s(spec, "transport", &ctx)?, None)?;
+        out.push(App {
+            object: "mios.remote_app".into(),
+            label: s(spec, "label", &ctx)?,
+            available: t.available,
+            reason: t.reason.clone(),
+            id,
+            transport: t,
+        });
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ streaming hints
@@ -1382,6 +1462,134 @@ launch_help = "Pair {host}:{port} in Moonlight"
         assert!(report(&d, None, &BLADE, &Live::default(), None)
             .unwrap_err()
             .contains("listed once in [remote.clients]"));
+    }
+
+    /// The IDE app row: a user Quadlet (no unit file until podman's generator runs), gated by
+    /// the [blade.requires] capability of its stem, switched by [ide].enabled, loopback-only.
+    /// It is a [remote.apps] entry, never a [remote.sessions] type.
+    fn ide_data() -> Value {
+        let mut d = data();
+        let extra: Value = toml::from_str(
+            r#"
+[ports]
+code_server = 8900
+[ide]
+enabled = true
+[blade.requires]
+mios-ide = ["service-plane"]
+[remote.apps]
+order = ["ide"]
+[remote.apps.ide]
+label = "MiOS IDE"
+transport = "code-server"
+[remote.transports.code-server]
+protocol = "http"
+port = "code_server"
+unit = "mios-ide.service"
+scope = "user"
+provided_by = "ide"
+"#,
+        )
+        .unwrap();
+        fn merge(a: &mut Value, b: &Value) {
+            match (a, b) {
+                (Value::Table(at), Value::Table(bt)) => {
+                    for (k, v) in bt {
+                        match at.get_mut(k) {
+                            Some(slot) => merge(slot, v),
+                            None => {
+                                at.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+                (slot, v) => *slot = v.clone(),
+            }
+        }
+        merge(&mut d, &extra);
+        d
+    }
+
+    #[test]
+    fn the_ide_app_follows_its_quadlet_capability_switch_and_port() {
+        let d = ide_data();
+        let r = root(&[], &[]);
+        let ide = |d: &Value, live: &Live| {
+            report(d, Some(r.path()), &BLADE, live, None)
+                .unwrap()
+                .app("ide")
+                .cloned()
+                .unwrap()
+        };
+        let a = ide(&d, &Live::default());
+        assert_eq!(
+            (a.object.as_str(), a.label.as_str()),
+            ("mios.remote_app", "MiOS IDE")
+        );
+        assert_eq!(
+            a.reason.as_deref(),
+            Some("user unit mios-ide.service is not installed")
+        );
+        let q = r
+            .path()
+            .join("usr/share/containers/systemd/users/mios-ide.container");
+        fs::create_dir_all(q.parent().unwrap()).unwrap();
+        fs::write(&q, "[Container]\n").unwrap();
+        assert!(ide(&d, &Live::default()).reason.unwrap().starts_with(
+            "this host's role does not grant service-plane ([blade.requires].mios-ide)"
+        ));
+        fs::create_dir_all(r.path().join(MARKERS)).unwrap();
+        fs::write(r.path().join(MARKERS).join("service-plane"), "").unwrap();
+        let a = ide(&d, &Live::default());
+        assert!(a.available, "{:?}", a.reason);
+        let t = &a.transport;
+        assert_eq!(
+            (t.port_key.as_str(), t.port, t.scope.as_str()),
+            ("code_server", 8900, "user")
+        );
+        let mut off = d.clone();
+        off["ide"]["enabled"] = Value::Boolean(false);
+        assert_eq!(
+            ide(&off, &Live::default()).reason.as_deref(),
+            Some("[ide].enabled = false")
+        );
+        let live = Live {
+            listening: Some(BTreeSet::new()),
+            ..Live::default()
+        };
+        assert!(ide(&d, &live)
+            .reason
+            .unwrap()
+            .starts_with("nothing listens on [ports].code_server (8900)"));
+        // A WSL guest reaches it only through its Windows host's forward of [ports].code_server.
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        let rep = report(&d, None, &wsl, &Live::default(), None).unwrap();
+        assert!(rep
+            .app("ide")
+            .unwrap()
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("[firewall.windows].expose does not list code_server"));
+        // The apps are no session type: the desktop rows and their order are untouched.
+        assert_eq!(rep.data.len(), 3);
+        assert!(report(&d, None, &BLADE, &Live::default(), Some("ide")).is_err());
+        // An SSOT without [remote.apps] reports none.
+        assert!(report(&data(), None, &BLADE, &Live::default(), None)
+            .unwrap()
+            .apps
+            .is_empty());
+        // A system-scope Quadlet sits beside the system units, not under users/.
+        let r2 = root(&[], &[]);
+        let sq = r2
+            .path()
+            .join("usr/share/containers/systemd/mios-ide.container");
+        fs::create_dir_all(sq.parent().unwrap()).unwrap();
+        fs::write(&sq, "[Container]\n").unwrap();
+        assert!(unit_present(r2.path(), "system", "mios-ide.service"));
+        assert!(!unit_present(r2.path(), "user", "mios-ide.service"));
+        // A transport whose unit has no [blade.requires] entry is not gated by a marker.
+        assert_eq!(missing_capability(&d, r.path(), "sshd.service"), None);
     }
 
     #[test]

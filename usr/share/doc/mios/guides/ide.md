@@ -1,0 +1,66 @@
+<!-- AI-hint: The ONE IDE (mios-ide): code-server serving the full MiOS devcontainer image, rootless as the operator on every Blade, node and MiOS-DEV whose role grants it -- the image, the unit, the login and its retrieval, persistence, cgroup bounds, the mios-agents split, and how to check it. -->
+# The MiOS IDE (`mios-ide`)
+
+The IDE is code-server running **inside the full MiOS devcontainer image**, so its
+terminal is a MiOS userland with every toolchain the image bakes, opened on every
+MiOS repository at once. It is configured in `mios.toml [ide]`.
+
+## What runs
+
+| Piece | Source |
+|---|---|
+| Image `[ide].image` | the devcontainer (`[build.images.devcontainer]`: `.devcontainer/Containerfile` FROM `[image].ref`, tagged `[image].dev_local_tag`) plus the IDE layer `/usr/share/mios/ide/Containerfile` |
+| code-server | the `[image.sidecars].code_server` pin with both `[theme.edge]` workbench bake patches: kept from the full image when it is that release and verifies, else laid in from the pinned upstream release and patched; the build fails if the patches do not verify |
+| Unit | the user Quadlet `mios-ide` (`[containers.mios-ide]`, `[quadlets.scope].user`), in the operator's user manager (the operator lingers, so it starts at boot) |
+| Who and where | `miosd ide allowed` (its ExecCondition): `[ide].enabled`, the operator's own account (`[identity].username`), and the capability `[blade.requires].mios-ide` names (`service-plane`: every Blade and node archetype except a seat, and MiOS-DEV) |
+| Network | `[network].loopback:[ports].code_server` only; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
+| Privilege | rootless, `UserNS=keep-id`: the image's passwordless sudo is root of the operator's user namespace, never of the host |
+| cgroup | `[ide].memory_high`, `memory_max`, `cpu_weight`, `io_weight` on the unit, so the AI lanes keep serving |
+
+## Persistence and the workspace
+
+Everything the IDE keeps is under `[paths].var_ide_dir` (tmpfiles.d, the operator's):
+
+- `.config/code-server/config.yaml` -- the login (written by `mios-credential apply code_server`);
+- `.local/share/code-server/` -- settings, keybindings, snippets, global state and extensions;
+- `[ide].workspaces_dir` -- the `[workspace].repos` checkouts, mounted at `[workspace].root`.
+
+The deployed root is mounted at `<[workspace].root>/<[workspace].primary>`, and code-server
+opens `[ide].open`, the multi-root workspace of all of them. At every start
+`miosd ide prepare` merges the SSOT code-server settings (`.dotfiles/code-server/settings.json`,
+or its byte copy in the image's skel) into the IDE's settings -- only keys the IDE lacks, never
+replacing the operator's -- and clones any missing checkout; a failed clone only warns.
+
+## The login
+
+The `code_server` credential surface writes code-server's argon2 `hashed-password`. It is the
+operator's mios.html login; while that is still the published vendor default, the IDE gets a
+login generated once and kept 0600 root instead. Nothing prints it by default:
+
+```sh
+sudo mios ide credentials          # the login name and where the secret comes from
+sudo mios ide credentials --show   # also prints a GENERATED login (never the operator's own)
+```
+
+`miosd ide prepare` refuses to start code-server until the login is applied, so code-server never
+writes a plaintext password of its own.
+
+## mios-agents
+
+`mios-agents` keeps the A2O war room (tmux, the agent CLIs, `mios-a2o`) and serves no
+editor. Its former code-server state is imported once, copy-only, at the IDE's first start
+(`[ide].migrate_from`); see `/usr/share/mios/agents/ACTIVATION.md`.
+
+## Checking it
+
+```sh
+mios ide status                       # allowed here?, the login state, and the [remote.apps] "ide" row
+systemctl --user status mios-ide      # as the operator
+journalctl --user -u mios-ide
+```
+
+That row is the `apps` half of the availability report the session selector and the Portal
+read (`[remote.apps]`, `tools/native/mios-service-core/src/remote_avail.rs`; the IDE is no
+desktop session type, so it has no Guacamole connection): the Quadlet installed, the role's
+capability marker, `[ide].enabled`, the Windows forward on a WSL guest, and -- probed on the
+host -- whether anything listens on `[ports].code_server`.

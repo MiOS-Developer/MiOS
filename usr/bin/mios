@@ -445,6 +445,7 @@ KNOWN_VERBS = {
     "backup": ["/usr/libexec/mios/mios-backup"],
     "secret": ["/usr/libexec/mios/miosd", "secret"],
     "rde":    ["/usr/libexec/mios/miosd", "rde"],
+    "ide":    ["/usr/libexec/mios/miosd", "ide"],
     "help":   None,        # special-cased below
 }
 
@@ -701,6 +702,8 @@ def main(argv: list[str]) -> int:
             "  mios mini                            compact framed static dashboard snapshot\n"
             "  mios config                          open the HTML configurator in your browser\n"
             "  mios code                            open code-server in your browser\n"
+            "  mios ide [status|credentials]        the IDE (code-server in the full MiOS devcontainer);\n"
+            "                                       sudo mios ide credentials --show prints a generated login\n"
             "  mios ai [AGENT ARGS...]               native responsive head + four worker workspace\n"
             "  mios ai-web                          open Open WebUI in your browser\n"
             "  mios ai clear                        DAY-0 clean slate: wipe chats/jobs/kanban/DBs/RAG\n"

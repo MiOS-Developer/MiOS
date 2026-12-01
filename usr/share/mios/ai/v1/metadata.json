@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3637,
-  "total_hints": 3631,
-  "total_functions_indexed": 2602,
-  "total_related_links": 7603,
+  "total_files_scanned": 4534,
+  "total_metadata_entries": 3641,
+  "total_hints": 3635,
+  "total_functions_indexed": 2609,
+  "total_related_links": 7622,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6029,6 +6029,34 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/ide.rs",
+      "hint": "`miosd ide` (also `mios ide`) -- the ONE IDE ([ide]): `allowed` is the mios-ide user Quadlet's ExecCondition ([ide].enabled, the operator's own account, the capability markers its [blade.requires] entry names), `prepare` its ExecStartPre run as the operator (the persistent IDE home, a one-time copy-only import of the code-server data mios-agents served, the SSOT code-server settings and keybindings merged in, the applied login, the [workspace].repos checkouts), `status` what this host serves (the remote_avail \"ide\" row plus the login state, JSON) and `credentials` the root-only login report (`--show` prints a generated login, never by default).",
+      "related": [
+        "usr/share/mios/mios.toml [ide] [workspace] [blade.requires] [paths].var_ide_dir",
+        "usr/share/mios/ide/Containerfile",
+        "usr/share/containers/systemd/users/mios-ide.container",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-credential",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "src/mios-rs/miosd/src/main.rs"
+      ],
+      "functions": [
+        "Action",
+        "Ide::load",
+        "Ide::from_doc",
+        "denied",
+        "prepare",
+        "merge_settings",
+        "import_agents_data",
+        "login_state",
+        "status",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/launcher.rs",
       "hint": "miosd launcher: the tmux-os launcher for everything -- one organised, centred popup (grouped sections with headers, an aligned key column, two columns where wide enough) over running instances, AI and agents, every installed TUI and the pane/window/session menu rows; keyboard, mouse (right-click = options) and controller vocabulary; instance management (go to, pop out to its own desktop window, float/tile, move to window/session, rename, close); opened by the prefix keys, the controller's tmux:menu and the desktop CTRL+SUPER chord.",
       "related": [
@@ -7218,10 +7246,12 @@
     },
     {
       "path": "tests/test-agents-entrypoint.py",
-      "hint": "Asserts the mios-agents image runs code-server: its final ENTRYPOINT is code-server in exec form with an empty CMD, and mios-agents.service passes only code-server arguments after the image name, so podman never execs a flag (exit 127).",
+      "hint": "Asserts both halves of the agents/IDE split run what they claim: the mios-agents war-room image's final ENTRYPOINT is the foreground tmux server with an empty CMD and mios-agents.service passes nothing after the image (no code-server flag, no port), while the IDE image's ENTRYPOINT is code-server and the generated mios-ide user Quadlet hands it only code-server flags and the workspace -- so podman never execs a flag (exit 127) in either.",
       "related": [
         "usr/share/mios/agents/Containerfile",
-        "usr/lib/systemd/system/mios-agents.service"
+        "usr/lib/systemd/system/mios-agents.service",
+        "usr/share/mios/ide/Containerfile",
+        "usr/share/containers/systemd/users/mios-ide.container"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -7763,7 +7793,7 @@
     },
     {
       "path": "tests/test-code-server-bake.py",
-      "hint": "Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the mios-agents image and builders.",
+      "hint": "Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.",
       "related": [
         "/usr/libexec/mios/mios-vscode-custom-css",
         "/.devcontainer/Containerfile",
@@ -7773,8 +7803,7 @@
         "/tools/ci-suites.py",
         "/.devcontainer/setup-devcontainer.sh",
         "/.devcontainer/boot-mios-systems.sh",
-        "/usr/share/mios/agents/Containerfile",
-        "/usr/libexec/mios/mios-agents-firstboot.sh",
+        "/usr/share/mios/ide/Containerfile",
         "/src/mios-rs/miosd/src/main.rs"
       ],
       "functions": [
@@ -7782,7 +7811,7 @@
         "TestDevcontainerLifecycle",
         "TestDevImageWiring",
         "TestOsImageProvides",
-        "TestAgentsContainerfile",
+        "TestIdeContainerfile",
         "TestBuilders"
       ],
       "doc": null,
@@ -8917,6 +8946,22 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ide-container.py",
+      "hint": "Two-sided contract tests for the ONE IDE (mios-ide): the [ide] SSOT and its role gate, the generated user Quadlet (rootless keep-id as the operator, loopback bind, the SSOT cgroup bounds, the deployed root as the primary workspace), the tmpfiles home, the tailnet route, the availability row, and the code_server login (the IDE home, a generated login while the operator credential is the published default, the root-only report that never echoes an operator login, user-scope restarts).",
+      "related": [
+        "usr/share/mios/mios.toml [ide] [containers.mios-ide]",
+        "usr/share/containers/systemd/users/mios-ide.container",
+        "usr/lib/tmpfiles.d/50-mios.conf",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-credential",
+        "src/mios-rs/miosd/src/ide.rs"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/ide.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -24254,7 +24299,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-agents.service",
-      "hint": "Runs the mios-agents A2O super-container (code-server IDE + tmux war room + Claude CLI + agy/Gemini + the mios-a2o muxer) as a systemd-managed container.",
+      "hint": "Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -26868,10 +26913,7 @@
     {
       "path": "usr/lib/tmpfiles.d/50-mios.conf",
       "hint": "Unified MiOS tmpfiles configuration defining persistent /var, runtime directories, and permissions (ADR-0030)",
-      "related": [
-        "/etc/pam.d/system-auth",
-        "/usr/lib/pam.d/system-auth"
-      ],
+      "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tmpfiles.d.md",
       "comment_style": "hash",
@@ -28844,12 +28886,12 @@
     },
     {
       "path": "usr/libexec/mios/mios-agents-firstboot.sh",
-      "hint": "Build-if-missing bootstrap for the mios-agents A2O super-container image",
+      "hint": "Build-if-missing bootstrap for the mios-agents A2O war-room image (tmux war room + the agent CLIs + mios-a2o). It seeds no editor state: code-server is the IDE's (mios-ide, `miosd ide prepare`).",
       "related": [
         "/usr/share/mios/agents/Containerfile",
         "/usr/share/mios/agents/mios-a2o",
         "mios-agents.service",
-        "mios-code-server.service",
+        "mios-ide.container",
         "mios-forge-firstboot"
       ],
       "functions": [],
@@ -34011,23 +34053,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/test_mios_agents_firstboot.py",
-      "hint": "Two-sided controls for task_3432's second half -- mios-agents-firstboot.sh runs as root but must seed the coder home as that home's owner, never root.",
-      "related": [
-        "usr/libexec/mios/mios-agents-firstboot.sh",
-        "usr/lib/tmpfiles.d/50-mios.conf",
-        "usr/lib/systemd/system/mios-agents.service"
-      ],
-      "functions": [
-        "run_firstboot_seeders",
-        "verify_seeded_ownership",
-        "TestAgentsFirstbootOwnership"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/test_mios_ai_metadata.py",
       "hint": "Characterization tests for MiOS native AI metadata extractor and validator.",
       "related": [
@@ -35992,6 +36017,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/containers/systemd/users/mios-ide.container",
+      "hint": "MiOS mios-ide container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/systemd/users/mios-microvm-krun@.container",
       "hint": "Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (T-169 / ISOL-01).",
       "related": [],
@@ -37596,6 +37630,15 @@
         "mios-agent-pipe",
         "mios-agent-pipe.container"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/ide.md",
+      "hint": "The ONE IDE (mios-ide): code-server serving the full MiOS devcontainer image, rootless as the operator on every Blade, node and MiOS-DEV whose role grants it -- the image, the unit, the login and its retrieval, persistence, cgroup bounds, the mios-agents split, and how to check it.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -41304,7 +41347,7 @@
     },
     {
       "path": "usr/share/mios/agents/ACTIVATION.md",
-      "hint": "MiOS architectural documentation: mios-agents \u2014 Architect\u2192Operator (A2O) super-container.",
+      "hint": "MiOS architectural documentation: mios-agents \u2014 the Architect\u2192Operator (A2O) war room, and its split from the IDE (mios-ide).",
       "related": [
         "/etc/mios/install.env",
         "/usr/libexec/mios/mios-agents-firstboot.sh",
@@ -41315,7 +41358,9 @@
         "mios-code-server",
         "mios-agents-firstboot",
         "mios-root",
-        "mios-sync-env"
+        "mios-sync-env",
+        "mios-ide",
+        "/usr/share/mios/ide/Containerfile"
       ],
       "functions": [],
       "doc": null,
@@ -41324,7 +41369,7 @@
     },
     {
       "path": "usr/share/mios/agents/Containerfile",
-      "hint": "MiOS configuration and runtime asset for Containerfile.",
+      "hint": "The mios-agents A2O war-room image: the tmux war room, the agent CLIs and the mios-a2o muxer on the MiOS base. It serves no editor: the ONE IDE (code-server in the full MiOS devcontainer image) is mios-ide ([ide], /usr/share/mios/ide/Containerfile).",
       "related": [
         "/usr/share/mios/agents",
         "mios-a2o",
@@ -41332,7 +41377,8 @@
         "mios-frontier-sync",
         "mios-agents",
         "mios-root",
-        "mios-agents-path"
+        "mios-agents-path",
+        "mios-ide"
       ],
       "functions": [],
       "doc": null,
@@ -42967,6 +43013,23 @@
       "related": [
         "tools/native/mios-gen/src/render.rs (render_hyprland::LOADER)",
         "usr/share/mios/hyprland/hyprland.lua"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ide/Containerfile",
+      "hint": "The IDE layer of the ONE IDE ([ide]): the FULL MiOS devcontainer image (.devcontainer/Containerfile FROM [image].ref, tagged [image].dev_local_tag) plus code-server at the [image.sidecars].code_server pin with both [theme.edge] workbench bake patches. The full image already bakes that release (automation/59-tools.sh); it is kept when it is the pinned version and verifies, else the pinned upstream release is laid in and patched. Built by `miosd build-if-missing ide`; run rootless as the operator by the mios-ide user Quadlet.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/.devcontainer/Containerfile",
+        "/usr/libexec/mios/mios-vscode-custom-css",
+        "/usr/share/mios/themes/code-server-terminal.css",
+        "/usr/share/containers/systemd/users/mios-ide.container",
+        "/src/mios-rs/miosd/src/main.rs",
+        "/src/mios-rs/miosd/src/ide.rs"
       ],
       "functions": [],
       "doc": null,

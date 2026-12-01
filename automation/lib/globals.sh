@@ -617,6 +617,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_GUACD:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_HEADSCALE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_HERMES_BROWSER_WORKER:=service-plane,agent-browser}"
+: "${MIOS_BLADE_REQUIRES_MIOS_IDE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_K3S:=controller,service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_K3S_MASTER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_HEAVY:=gpu-serving,service-plane}"
@@ -791,10 +792,11 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/lmsysorg/sglang:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,docker.io/vllm/vllm-openai:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:latest,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
+: "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_IDE:=The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_MICRO:=Resident miniature model OCI artifact deferred to firstboot}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_SGLANG:=Heavy GPU inference image (~20GB)}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_VLLM:=Heavy GPU inference image (~27GB)}"
-: "${MIOS_BUILD_BAKE_FIRSTBOOT_TOKENS:=vllm,sglang,crawl4ai,firecrawl,mios-micro}"
+: "${MIOS_BUILD_BAKE_FIRSTBOOT_TOKENS:=vllm,sglang,crawl4ai,firecrawl,mios-micro,mios-ide}"
 : "${MIOS_BUILD_BAKE_GROUPS:=sys,cuda,heavy,extra}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA:=cuda}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY:=open-webui,ceph}"
@@ -3295,6 +3297,27 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDENTITY_IPA_REALM:=MIOS.INTERNAL}"
 : "${MIOS_IDENTITY_IPA_SERVER:=ipa.mios.internal}"
 : "${MIOS_IDENTITY_NAME:=mios}"
+: "${MIOS_IDE_BUILD_TIMEOUT:=7200s}"
+: "${MIOS_IDE_CLONE_TIMEOUT_S:=600}"
+: "${MIOS_IDE_CONTAINERFILE:=/usr/share/mios/ide/Containerfile}"
+: "${MIOS_IDE_CPU_WEIGHT:=50}"
+: "${MIOS_IDE_ENABLED:=true}"
+: "${MIOS_IDE_IMAGE:=localhost/mios-ide:latest}"
+: "${MIOS_IDE_IO_WEIGHT:=50}"
+: "${MIOS_IDE_KEYBINDINGS:=etc/skel/.local/share/code-server/User/keybindings.json}"
+: "${MIOS_IDE_MEMORY_HIGH:=30%}"
+: "${MIOS_IDE_MEMORY_MAX:=40%}"
+_mios_input MIOS_PATHS_VAR_AGENTS_DIR MIOS_VAR_AGENTS_DIR || { return 1 2>/dev/null || exit 1; }
+[ -n "${MIOS_PATHS_VAR_AGENTS_DIR+x}" ] || MIOS_PATHS_VAR_AGENTS_DIR="${MIOS_VAR_DIR:-}"'/agents'
+[ -n "${MIOS_IDE_MIGRATE_FROM+x}" ] || MIOS_IDE_MIGRATE_FROM="${MIOS_PATHS_VAR_AGENTS_DIR:-}"
+: "${MIOS_WORKSPACE_PRIMARY:=MiOS}"
+: "${MIOS_WORKSPACE_ROOT:=/workspaces}"
+[ -n "${MIOS_IDE_OPEN+x}" ] || MIOS_IDE_OPEN="${MIOS_WORKSPACE_ROOT:-}"'/'"${MIOS_WORKSPACE_PRIMARY:-}"'/mios.code-workspace'
+: "${MIOS_IDE_SETTINGS:=.dotfiles/code-server/settings.json,etc/skel/.local/share/code-server/User/settings.json}"
+: "${MIOS_IDE_UNIT:=mios-ide.service}"
+_mios_input MIOS_PATHS_VAR_IDE_DIR MIOS_VAR_IDE_DIR || { return 1 2>/dev/null || exit 1; }
+[ -n "${MIOS_PATHS_VAR_IDE_DIR+x}" ] || MIOS_PATHS_VAR_IDE_DIR="${MIOS_VAR_DIR:-}"'/ide'
+[ -n "${MIOS_IDE_WORKSPACES_DIR+x}" ] || MIOS_IDE_WORKSPACES_DIR="${MIOS_PATHS_VAR_IDE_DIR:-}"'/workspaces'
 _mios_input MIOS_PORTS_IGPU MIOS_PORT_IGPU MIOS_IGPU_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_IGPU:=11436}"
 [ -n "${MIOS_IGPU_PORT+x}" ] || MIOS_IGPU_PORT="${MIOS_PORTS_IGPU:-}"
@@ -4639,8 +4662,6 @@ _mios_input MIOS_PATHS_TOML_VENDOR MIOS_TOML_VENDOR || { return 1 2>/dev/null ||
 [ -n "${MIOS_PATHS_TOML_VENDOR+x}" ] || MIOS_PATHS_TOML_VENDOR="${MIOS_SHARE_DIR:-}"'/mios.toml'
 _mios_input MIOS_PATHS_USR_DIR MIOS_USR_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_USR_DIR:=/usr/lib/mios}"
-_mios_input MIOS_PATHS_VAR_AGENTS_DIR MIOS_VAR_AGENTS_DIR || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_PATHS_VAR_AGENTS_DIR+x}" ] || MIOS_PATHS_VAR_AGENTS_DIR="${MIOS_VAR_DIR:-}"'/agents'
 _mios_input MIOS_PATHS_VAR_AI_DIR MIOS_VAR_AI_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_VAR_AI_DIR+x}" ] || MIOS_PATHS_VAR_AI_DIR="${MIOS_VAR_DIR:-}"'/ai'
 _mios_input MIOS_PATHS_VAR_BACKUPS_DIR MIOS_VAR_BACKUPS_DIR || { return 1 2>/dev/null || exit 1; }
@@ -5168,7 +5189,7 @@ _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CON
 : "${MIOS_QUADLETS_ENABLE_MIOS_OPEN_WEBUI:=true}"
 : "${MIOS_QUADLETS_ENABLE_MIOS_PXE_HUB:=true}"
 : "${MIOS_QUADLETS_ENABLE_MIOS_RADOSGW:=true}"
-: "${MIOS_QUADLETS_SCOPE_USER:=mios-sunshine}"
+: "${MIOS_QUADLETS_SCOPE_USER:=mios-sunshine,mios-ide}"
 _mios_input MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE MIOS_QUADLET_DEV_NETWORK_MODE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE:=host}"
 [ -n "${MIOS_QUADLET_DEV_NETWORK_MODE+x}" ] || MIOS_QUADLET_DEV_NETWORK_MODE="${MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE:-}"
@@ -5225,6 +5246,9 @@ _mios_input MIOS_REFINE_TIMEOUT_SECONDS MIOS_REFINE_TIMEOUT_S || { return 1 2>/d
 _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES+x}" ] || MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES='remember,note,save,keep in mind,don'"'"'t forget,make a note'
 [ -n "${MIOS_REMEMBER_TRIGGER_PHRASES+x}" ] || MIOS_REMEMBER_TRIGGER_PHRASES="${MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES:-}"
+: "${MIOS_REMOTE_APPS_IDE_LABEL:=MiOS IDE (code-server in the full MiOS devcontainer image)}"
+: "${MIOS_REMOTE_APPS_IDE_TRANSPORT:=code-server}"
+: "${MIOS_REMOTE_APPS_ORDER:=ide}"
 : "${MIOS_REMOTE_CLIENTS_HTTP:=browser}"
 : "${MIOS_REMOTE_CLIENTS_RDP:=Windows App,mstsc,FreeRDP,Remmina,Guacamole (rdp)}"
 : "${MIOS_REMOTE_CLIENTS_SSH:=OpenSSH,Windows Terminal}"
@@ -5397,6 +5421,11 @@ _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES 
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_RULE_PREFIX:=MiOS Stream - }"
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_VERSION:=2026.914.233613}"
 : "${MIOS_REMOTE_SUNSHINE_WINDOWS_WINGET_ID:=LizardByte.Sunshine}"
+: "${MIOS_REMOTE_TRANSPORTS_CODE_SERVER_PORT:=code_server}"
+: "${MIOS_REMOTE_TRANSPORTS_CODE_SERVER_PROTOCOL:=http}"
+: "${MIOS_REMOTE_TRANSPORTS_CODE_SERVER_PROVIDED_BY:=ide}"
+: "${MIOS_REMOTE_TRANSPORTS_CODE_SERVER_SCOPE:=user}"
+: "${MIOS_REMOTE_TRANSPORTS_CODE_SERVER_UNIT:=mios-ide.service}"
 : "${MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_BINARIES:=/usr/libexec/gnome-remote-desktop-daemon}"
 : "${MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_PORT:=rdp_gnome}"
 : "${MIOS_REMOTE_TRANSPORTS_GRD_REMOTE_LOGIN_PROTOCOL:=rdp}"
@@ -5958,7 +5987,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_COCKPIT_REQUIRE_AUTH:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_COCKPIT_UPSTREAM:=cockpit}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_CREDENTIAL:=code_server}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_ENABLED:=false}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_ENABLED:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PATH:=/}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_REQUIRE_AUTH:=true}"
@@ -7130,6 +7159,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_VAR_BACKUPS_DIR+x}" ] || MIOS_VAR_BACKUPS_DIR="${MIOS_PATHS_VAR_BACKUPS_DIR:-}"
 [ -n "${MIOS_VAR_CACHE_DIR+x}" ] || MIOS_VAR_CACHE_DIR="${MIOS_PATHS_VAR_CACHE_DIR:-}"
 [ -n "${MIOS_VAR_CREDENTIAL_APPLY_DIR+x}" ] || MIOS_VAR_CREDENTIAL_APPLY_DIR="${MIOS_PATHS_VAR_CREDENTIAL_APPLY_DIR:-}"
+[ -n "${MIOS_VAR_IDE_DIR+x}" ] || MIOS_VAR_IDE_DIR="${MIOS_PATHS_VAR_IDE_DIR:-}"
 [ -n "${MIOS_VAR_MCP_DIR+x}" ] || MIOS_VAR_MCP_DIR="${MIOS_PATHS_VAR_MCP_DIR:-}"
 [ -n "${MIOS_VAR_ROOT_GIT_DIR+x}" ] || MIOS_VAR_ROOT_GIT_DIR="${MIOS_PATHS_VAR_ROOT_GIT_DIR:-}"
 [ -n "${MIOS_VAR_TAILSCALE_SYNC_DIR+x}" ] || MIOS_VAR_TAILSCALE_SYNC_DIR="${MIOS_PATHS_VAR_TAILSCALE_SYNC_DIR:-}"
@@ -9325,9 +9355,7 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WORKER_TOOLS_PRIORITY_FALLBACK_SCORES:=0.55,0.45,0.3,0.25,0.15}"
 : "${MIOS_WORKER_TOOLS_TOOL_PRIORITY_CORE_FIRST:=true}"
 : "${MIOS_WORKSPACE_DEVCONTAINER:=.devcontainer/devcontainer.json}"
-: "${MIOS_WORKSPACE_PRIMARY:=MiOS}"
 [ -n "${MIOS_WORKSPACE_REPOS+x}" ] || MIOS_WORKSPACE_REPOS='{ label = "MiOS (system root)", name = "MiOS", url = "https://github.com/mios-developer/MiOS.git" },{ label = "mios-bootstrap (installer and user overlay)", name = "mios-bootstrap", url = "https://github.com/mios-developer/mios-bootstrap.git" },{ label = "-dev-loop (engineering loop)", name = "-dev-loop", url = "https://github.com/mios-developer/-dev-loop.git" },{ label = "mios-micro", name = "mios-micro", url = "https://github.com/mios-developer/mios-micro.git" }'
-: "${MIOS_WORKSPACE_ROOT:=/workspaces}"
 : "${MIOS_WSL2_AUTO_PROXY:=true}"
 _mios_input MIOS_WSL2_DESKTOP_COMPAT_GDK_BACKEND MIOS_WSLG_GDK_BACKEND || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_WSL2_DESKTOP_COMPAT_GDK_BACKEND:=x11}"

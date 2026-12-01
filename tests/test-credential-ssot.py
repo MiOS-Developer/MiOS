@@ -2144,7 +2144,7 @@ etc_dir = "{d}"
 var_dir = "{d}/var"
 install_env = "{d}/install.env"
 var_credential_apply_dir = "${{MIOS_VAR_DIR}}/ledger"
-var_agents_dir = "{self.agents}"
+var_ide_dir = "{self.agents}"
 libexec_dir = "{d}/libexec"
 run_credential_inbox_dir = "{d}/inbox"
 [network]
@@ -3241,14 +3241,16 @@ class TestReconcilerUnit(unittest.TestCase):
         units = self._shipped()
         self.assertEqual(_ledger_sandbox_defects(units), [])
         runners = [n for n in units if "mios-credential apply" in units[n]]
-        self.assertIn("mios-agents.service", runners, "the scan no longer sees the IDE's ExecStartPre")
-        # Negative control: the round-3 mios-agents sandbox (no ledger dir) is reported.
+        self.assertIn("mios-credential-apply.service", runners, "the scan no longer sees the reconciler")
+        # The code_server login is the IDE's now (mios-ide, a user unit): the reconciler applies it,
+        # the war room no longer runs apply in its own ExecStartPre.
+        self.assertNotIn("mios-agents.service", runners)
+        # Negative control: the reconciler's sandbox without the ledger dir is reported.
         planted = dict(units)
-        planted["mios-agents.service"] = re.sub(r"(?m)^ReadWritePaths=.*$",
-                                                "ReadWritePaths=/var/lib/mios/agents /var/lib/containers /run",
-                                                units["mios-agents.service"])
+        planted["mios-credential-apply.service"] = re.sub(r"(?m)^ReadWritePaths=.*$", "ReadWritePaths=/run /etc",
+                                                          units["mios-credential-apply.service"])
         self.assertEqual(_ledger_sandbox_defects(planted),
-                         ["mios-agents.service: runs mios-credential apply without "
+                         ["mios-credential-apply.service: runs mios-credential apply without "
                           "/var/lib/mios/credential-apply in ReadWritePaths="])
 
     def test_ttyd_units_import_their_own_login(self):

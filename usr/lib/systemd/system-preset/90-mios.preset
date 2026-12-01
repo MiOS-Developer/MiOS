@@ -145,10 +145,10 @@ enable mios-cron-director.service
 # X"). Ships disabled-by-default in systemd; this preset turns it on.
 enable mios-sys-env-refresh.timer
 enable mios-open-webui.service
-# A2O agents super-container = the single code-server IDE (Claude CLI + agy/Gemini +
-# tmux war room), on MIOS_PORTS_CODE_SERVER. ExecStartPre builds localhost/mios-agents:latest
-# from /usr/share/mios/agents/Containerfile on first deploy; the deployed root / is the
-# workspace so agents develop MiOS from within itself.
+# A2O agents war room (the agent CLIs + tmux + mios-a2o). ExecStartPre builds
+# localhost/mios-agents:latest from /usr/share/mios/agents/Containerfile on first deploy.
+# The single code-server IDE is NOT here: it is the operator's rootless user Quadlet
+# mios-ide ([ide]), started by its [Install] WantedBy=default.target in the user manager.
 enable mios-agents.service
 
 # --- Quadlet Container Services ---
