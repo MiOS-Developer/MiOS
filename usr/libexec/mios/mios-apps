@@ -64,14 +64,26 @@ emit() {
     local cat="$1" name="$2" desc="$3" launch="$4"
     if [ -n "$CATEGORY" ] && [ "$cat" != "$CATEGORY" ]; then return; fi
     if [ -n "$FILTER" ]; then
-        local _fl="${FILTER,,}"
         local _hay="${cat,,} ${name,,} ${desc,,}"
-        local _fstem="${FILTER%s}"
-        _fstem="${_fstem,,}"
-        if [[ "$_hay" != *"$_fl"* ]] \
-             && { [ -z "$_fstem" ] || [[ "${cat,,}" != *"$_fstem"* ]]; }; then
-            return
+        local _matched=0 _tok _t _tstem
+        local -a _ftoks=()
+        if [[ "$FILTER" == *","* ]]; then
+            IFS=',' read -r -a _ftoks <<< "$FILTER"
+        else
+            _ftoks=("$FILTER")
         fi
+        for _tok in "${_ftoks[@]}"; do
+            _t="${_tok,,}"
+            _t="${_t#"${_t%%[![:space:]]*}"}"
+            _t="${_t%"${_t##*[![:space:]]}"}"
+            [ -n "$_t" ] || continue
+            _tstem="${_t%s}"
+            if [[ "$_hay" == *"$_t"* ]] || { [ -n "$_tstem" ] && [[ "${cat,,}" == *"$_tstem"* ]]; }; then
+                _matched=1
+                break
+            fi
+        done
+        if [ "$_matched" != "1" ]; then return 0; fi
     fi
     if [ "$NAMES" = "1" ]; then
         printf '%s\n' "$name"
@@ -309,7 +321,53 @@ if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ 
 fi
 
 header windows-browser
-if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-browser" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+if [ "$_WIN_WANT" = "1" ] && { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "windows-browser" ]; } && [ "$(_is_wsl)" = "1" ] && command -v mios-windows >/dev/null 2>&1; then
+    _BR_CACHE="${_AGENT_ENV_DIR}/windows-browsers.cache"
+    mkdir -p "$_AGENT_ENV_DIR" 2>/dev/null || true
+    _br_mtime=$(stat -c %Y "$_BR_CACHE" 2>/dev/null || echo 0)
+    if [ ! -s "$_BR_CACHE" ] || [ "$(( $(date +%s) - _br_mtime ))" -ge 600 ]; then
+        _BR_PS_CACHED="$(cat <<'PSEOF'
+function Get-Exe($c){ if($c -match '"([^"]+\.exe)"'){return $Matches[1]} elseif($c -match '([A-Za-z]:\\[^"]+?\.exe)'){return $Matches[1]} else {return ''} }
+$prog=''
+try { $prog=(Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -ErrorAction Stop).ProgId } catch {}
+$defExe=''
+foreach($h in 'HKLM:\SOFTWARE\Classes','HKCU:\SOFTWARE\Classes'){ try { $c=(Get-ItemProperty (Join-Path $h ($prog+'\shell\open\command')) -ErrorAction Stop).'(default)'; $e=Get-Exe $c; if($e){$defExe=$e;break} } catch {} }
+$seen=@{}
+if($defExe -and (Test-Path $defExe)){
+  $bn=[System.IO.Path]::GetFileNameWithoutExtension($defExe).ToLower()
+  $seen[$bn]=1
+  "$bn|1|$defExe"
+}
+foreach($root in 'HKLM:\SOFTWARE\Clients\StartMenuInternet','HKCU:\SOFTWARE\Clients\StartMenuInternet'){
+  if(Test-Path $root){ foreach($b in (Get-ChildItem $root -ErrorAction SilentlyContinue)){
+    $cmd=''; try { $cmd=(Get-ItemProperty (Join-Path $b.PSPath 'shell\open\command') -ErrorAction SilentlyContinue).'(default)' } catch {}
+    $e=Get-Exe $cmd; if(-not $e -or -not (Test-Path $e)){continue}
+    $bn=[System.IO.Path]::GetFileNameWithoutExtension($e).ToLower()
+    if($seen.ContainsKey($bn)){continue}; $seen[$bn]=1
+    if($defExe -and ($e -ieq $defExe)){ "$bn|1|$e" } else { "$bn|0|$e" }
+  }}
+}
+PSEOF
+)"
+        _br_tmp="/tmp/mios-win-browsers.$$.tmp"
+        timeout 8 mios-windows ps "$_BR_PS_CACHED" 2>/dev/null | tr -d '\r' > "$_br_tmp" || true
+        if grep -q '|' "$_br_tmp" 2>/dev/null; then
+            cp "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null && mv -f "$_BR_CACHE.new.$$" "$_BR_CACHE" 2>/dev/null || true
+        fi
+        rm -f "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null || true
+    fi
+    if [ -s "$_BR_CACHE" ]; then
+        while IFS='|' read -r _bn _bdef _bexe; do
+            _bn="$(printf '%s' "$_bn" | sed 's/^ *//; s/ *$//')"
+            [ -n "$_bn" ] || continue
+            _bdesc="Windows browser"
+            [ "$(printf '%s' "$_bdef" | tr -d ' ')" = "1" ] && _bdesc="Windows DEFAULT browser"
+            _btgt="${_bexe:-$_bn}"
+            emit windows-browser "$_bn" "$_bdesc" "mios-windows launch \"$_btgt\""
+        done < "$_BR_CACHE"
+    fi
+fi
+if false; then
     _BR_PS="$(cat <<'PSEOF'
 function Get-Exe($c){ if($c -match '"([^"]+\.exe)"'){return $Matches[1]} elseif($c -match '([A-Za-z]:\\[^"]+?\.exe)'){return $Matches[1]} else {return ''} }
 $prog=''
@@ -485,8 +543,20 @@ header agent-cli
 for tool in hermes opencode podman flatpak just bootc skopeo; do
     if [ -n "$CATEGORY" ] && [ "$CATEGORY" != "agent-cli" ]; then break; fi
     if [ -n "$FILTER" ]; then
-        _fl="${FILTER,,}"
-        if [[ "agent-cli ${tool,,}" != *"$_fl"* ]]; then continue; fi
+        _cli_ok=0
+        if [[ "$FILTER" == *","* ]]; then
+            IFS=',' read -r -a _cli_toks <<< "$FILTER"
+        else
+            _cli_toks=("$FILTER")
+        fi
+        for _ctok in "${_cli_toks[@]}"; do
+            _ct="${_ctok,,}"
+            _ct="${_ct#"${_ct%%[![:space:]]*}"}"
+            _ct="${_ct%"${_ct##*[![:space:]]}"}"
+            [ -n "$_ct" ] || continue
+            if [[ "agent-cli ${tool,,}" == *"$_ct"* ]]; then _cli_ok=1; break; fi
+        done
+        [ "$_cli_ok" = "1" ] || continue
     fi
     if command -v "$tool" >/dev/null 2>&1; then
         ver="$("$tool" --version 2>/dev/null || true)"

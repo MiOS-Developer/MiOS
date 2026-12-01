@@ -63,6 +63,42 @@ _have_win_exe() {
     return 1
 }
 
+_win_default_browser_resolve() {
+    local _exe=""
+    _exe="$(_run_win_exe powershell.exe -NoProfile -NonInteractive -Command '
+function Get-Exe($c){ if($c -match "\"([^\"]+\.exe)\""){return $Matches[1]} elseif($c -match "([A-Za-z]:\\[^\"]+?\.exe)"){return $Matches[1]} else {return ""} }
+$prog = ""
+try { $prog = (Get-ItemProperty "HKCU:\SOFTWARE\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice" -ErrorAction Stop).ProgId } catch {}
+if ($prog) {
+    foreach ($h in "HKLM:\SOFTWARE\Classes","HKCU:\SOFTWARE\Classes") {
+        try {
+            $c = (Get-ItemProperty (Join-Path $h ($prog + "\shell\open\command")) -ErrorAction Stop)."(default)"
+            $e = Get-Exe $c
+            if ($e -and (Test-Path $e)) { Write-Output $e; exit 0 }
+        } catch {}
+    }
+}
+' 2>/dev/null | tr -d '\r' | head -1 || true)"
+    if [ -n "$_exe" ]; then
+        printf '%s\n' "$_exe"
+        return 0
+    fi
+    local _cand
+    for _cand in \
+        "/mnt/c/Program Files/Zen Twilight/zen.exe" \
+        "/mnt/c/Program Files/Zen Browser/zen.exe" \
+        "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \
+        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" \
+        "/mnt/c/Program Files/Mozilla Firefox/firefox.exe" \
+        "/mnt/c/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe"; do
+        if [ -e "$_cand" ]; then
+            wslpath -w "$_cand" 2>/dev/null || printf '%s\n' "$_cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
 _app_paths_resolve() {  # <name> -> WSL path of the registered exe, or empty
     local name="$1" reg="/mnt/c/Windows/System32/reg.exe" win hive
     _have_win_exe "$reg" || return 1
@@ -734,8 +770,24 @@ PSEOF
                 esac
                 ;;
         esac
+        # Direct browser alias and System32 native binaries before UWP shell:AppsFolder cache
+        case "${app,,}" in
+            browser|web-browser|default-browser|internet|web)
+                if _def_br="$(_win_default_browser_resolve)" && [ -n "$_def_br" ]; then
+                    echo "Mios-windows launch: '$app' -> $_def_br" >&2
+                    if _mios_launch_via_executor "$_def_br" "$@"; then exit 0; fi
+                    exit 69
+                fi
+                ;;
+        esac
         if [ -e "$app" ]; then
             target="$app"
+        elif [[ "$app" != */* && "$app" != *\\* && "$app" != *" "* ]] && [ -e "/mnt/c/Windows/System32/${app}" ]; then
+            target="/mnt/c/Windows/System32/${app}"
+        elif [[ "$app" != */* && "$app" != *\\* && "$app" != *" "* ]] && [ -e "/mnt/c/Windows/System32/${app}.exe" ]; then
+            target="/mnt/c/Windows/System32/${app}.exe"
+        elif [[ "$app" != */* && "$app" != *\\* && "$app" != *" "* ]] && [ -e "/mnt/c/Windows/${app}.exe" ]; then
+            target="/mnt/c/Windows/${app}.exe"
         elif _cr="$(_win_cache_resolve "$app")" && [ -n "$_cr" ]; then
             _c_name="${_cr%%|*}"
             _c_target="${_cr#*|}"

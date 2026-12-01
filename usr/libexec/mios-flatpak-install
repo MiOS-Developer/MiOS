@@ -4,6 +4,7 @@
 # AI-functions: log, parse_ref, ensure_remote
 set -uo pipefail
 
+export HOME="${HOME:-/root}"
 LOG_TAG="mios-flatpak-install"
 log() { logger -t "$LOG_TAG" -- "$*"; printf '[%s] %s\n' "$LOG_TAG" "$*"; }
 
@@ -75,7 +76,7 @@ ensure_remote() {
     esac
 }
 
-mapfile -t INSTALLED < <(flatpak list --system --app --columns=application 2>/dev/null)
+mapfile -t INSTALLED < <(flatpak list --system --columns=application 2>/dev/null)
 declare -A have
 for app in "${INSTALLED[@]}"; do have["$app"]=1; done
 
