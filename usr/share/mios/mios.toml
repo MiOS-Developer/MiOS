@@ -21755,6 +21755,7 @@ unit = [
     "tests/test-windows-credential-pure-render.py",
     "tests/test-windows-login-credential.py",
     "tests/test-greeter.py",
+    "tests/test-recovery-unit-guards.py",
     "tests/test-hyprglass-edge-pass.py",
     "tests/test-mios-gpu-driver.py",
     "tests/test-mios-portal-build.sh",
@@ -27848,3 +27849,23 @@ ReadWritePaths = "/var/home /home /tmp /var/tmp"
 
 [units."mios-open-terminal.service".Install]
 WantedBy = "multi-user.target"
+
+[units."akmods.service.d/20-mios-runtime-writable.conf"]
+comment = "# AI-hint: Build kernel modules only when their package state and installation tree are writable.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+[units."akmods.service.d/20-mios-runtime-writable.conf".Unit]
+ConditionPathIsReadWrite = ["/var", "/usr"]
+
+[units."nvidia-persistenced.service.d/20-mios-device-present.conf"]
+comment = "# AI-hint: The NVIDIA persistence daemon serves host-owned devices; VFIO guests have no host control device.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+[units."nvidia-persistenced.service.d/20-mios-device-present.conf".Unit]
+ConditionPathExists = "/dev/nvidiactl"
+
+[units."systemd-repart.service.d/20-mios-image-boot.conf"]
+comment = "# AI-hint: Automatic image partition growth belongs to an image boot, not the existing mutable development root.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+[units."systemd-repart.service.d/20-mios-image-boot.conf".Unit]
+ConditionPathExists = "/run/ostree-booted"
+
+[units."mios-rdp-firewall.service.d/20-mios-config-writable.conf"]
+comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+[units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
+ConditionPathIsReadWrite = "/etc/firewalld"

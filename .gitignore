@@ -1343,3 +1343,10 @@ usr/share/mios/virtio/*.iso
 
 # Direct process inspection regression coverage.
 !/tests/test-sysview-process.py
+
+# Recovery systemd unit guards and greeter recovery tests (ported from lead Blade).
+!/tests/test-recovery-unit-guards.py
+!/usr/lib/systemd/system/akmods.service.d/20-mios-runtime-writable.conf
+!/usr/lib/systemd/system/nvidia-persistenced.service.d/20-mios-device-present.conf
+!/usr/lib/systemd/system/systemd-repart.service.d/20-mios-image-boot.conf
+!/usr/lib/systemd/system/mios-rdp-firewall.service.d/20-mios-config-writable.conf

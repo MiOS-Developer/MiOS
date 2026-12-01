@@ -1024,6 +1024,23 @@ fn nonblocking(input: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_camera_data_is_discarded_without_accepting_unknown_or_unopened_channels() {
+        use ironrdp_dvc::pdu::{DrdynvcClientPdu,DrdynvcDataPdu,DataPdu,DataFirstPdu};
+        let data=|id|ironrdp_core::encode_vec(&DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(id,vec![1])))).unwrap();
+        let mut server=DrdynvcServer::new();
+        assert!(server.process(&data(0)).is_err(),"never-issued IDs must fail");
+        server.create_channel(camera()).unwrap();
+        assert!(server.process(&data(0)).is_err(),"an unopened live channel is not retired");
+        assert!(server.close_channel(0).is_some());
+        assert!(server.process(&data(0)).unwrap().is_empty());
+        let fragmented=ironrdp_core::encode_vec(&DrdynvcClientPdu::Data(DrdynvcDataPdu::DataFirst(DataFirstPdu::new(0,100,vec![1])))).unwrap();
+        assert!(server.process(&fragmented).unwrap().is_empty());
+        assert!(server.process(&data(100)).is_err());
+        server.create_channel(camera()).unwrap();
+        assert!(server.process(&data(0)).unwrap().is_empty(),"retired data cannot reach a replacement channel");
+        assert!(server.process(&data(1)).is_err(),"replacement channel still requires its normal open handshake");
+    }
     use ironrdp_core::encode_vec;
     use ironrdp_dvc::DrdynvcClient;
     use ironrdp_rdpecam::{

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4528,
-  "total_metadata_entries": 3676,
-  "total_hints": 3669,
-  "total_functions_indexed": 2731,
-  "total_related_links": 7777,
+  "total_files_scanned": 4533,
+  "total_metadata_entries": 3681,
+  "total_hints": 3674,
+  "total_functions_indexed": 2732,
+  "total_related_links": 7790,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11298,6 +11298,23 @@
         "tests/test-reactive-loop.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-recovery-unit-guards.py",
+      "hint": "Two-sided systemd condition evaluation in private bubblewrap mount namespaces; never starts a unit or repartitions a disk. Covers VFIO device absence, writable package/config paths and image-only repart startup.",
+      "related": [
+        "usr/share/mios/mios.toml [units]",
+        "usr/lib/systemd/system/akmods.service.d",
+        "usr/lib/systemd/system/nvidia-persistenced.service.d",
+        "usr/lib/systemd/system/systemd-repart.service.d",
+        "usr/lib/systemd/system/mios-rdp-firewall.service.d"
+      ],
+      "functions": [
+        "GuardConditions"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -24341,6 +24358,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/akmods.service.d/20-mios-runtime-writable.conf",
+      "hint": "Build kernel modules only when their package state and installation tree are writable.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tests/test-recovery-unit-guards.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/authselect-apply-changes.service.d/50-mios-managed-profile.conf",
       "hint": "Upgrade only profiles actually managed by authselect; preserve custom PAM.",
       "related": [],
@@ -26061,6 +26090,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-rdp-firewall.service.d/20-mios-config-writable.conf",
+      "hint": "Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tests/test-recovery-unit-guards.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-rdp-gnome.service",
       "hint": "Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset (never printed; `mios-rdp gnome credentials` shows them), hands them, the host TLS cert and [ports].rdp_gnome to the system daemon, records the secret-free provisioning stamp, then starts it with the remote-login-only GDM (mios-gdm-remote.service). Runs on bare metal, VMs and a WSL guest (MiOS-DEV); never in an OCI container.",
       "related": [],
@@ -26704,6 +26745,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/nvidia-persistenced.service.d/20-mios-device-present.conf",
+      "hint": "The NVIDIA persistence daemon serves host-owned devices; VFIO guests have no host control device.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tests/test-recovery-unit-guards.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/podman.socket.d/10-mios-operator-access.conf",
       "hint": "Configures the podman.socket permissions to 0660 for the mios group, granting the system operator rootful container management access while restricting the mios-ai agent to read-only status.",
       "related": [],
@@ -26904,6 +26957,18 @@
       "path": "usr/lib/systemd/system/systemd-networkd-wait-online.service.d/10-mios-wsl2.conf",
       "hint": "Configures systemd-networkd-wait-online to skip network availability checks on WSL2 instances to prevent session timeouts during startup.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/systemd-repart.service.d/20-mios-image-boot.conf",
+      "hint": "Automatic image partition growth belongs to an image boot, not the existing mutable development root.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tests/test-recovery-unit-guards.py"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
