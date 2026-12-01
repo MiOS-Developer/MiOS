@@ -1,0 +1,21 @@
+# AI-hint: Starts the MiOS (Hyprland) desktop headless on a WSL guest's virtual KMS device (vkms, [wsl2.kernel]) for the desktop operator, so MiOS-DEV serves the MiOS session over VNC, RDP and Guacamole like a Blade. WSL guests only.
+# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, tools/native/mios-gen/src/render.rs (hyprland-session), usr/lib/systemd/system/mios-wsl-kms.service, usr/lib/systemd/user/mios-vnc.service
+[Unit]
+Description=MiOS desktop (Hyprland + Quickshell) headless on the WSL guest's vkms device ([wsl2.kernel])
+Documentation=file:///usr/share/doc/mios/wsl-kms.md
+ConditionVirtualization=wsl
+After=default.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/mios-gen wsl-kernel ready
+ExecStart=/usr/bin/mios-gen hyprland-session
+Environment=LIBSEAT_BACKEND=noop
+UnsetEnvironment=WAYLAND_DISPLAY DISPLAY
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4533,
-  "total_metadata_entries": 3638,
-  "total_hints": 3632,
+  "total_files_scanned": 4535,
+  "total_metadata_entries": 3640,
+  "total_hints": 3634,
   "total_functions_indexed": 2632,
-  "total_related_links": 7614,
+  "total_related_links": 7622,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -26134,6 +26134,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-wsl-kms.service",
+      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "usr/lib/systemd/user/mios-wsl-desktop.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-wsl-runtime-dir.service",
       "hint": "Ensures the /run/user/1000 directory and Wayland symlinks exist for the mios user on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.",
       "related": [
@@ -26753,6 +26766,21 @@
       "path": "usr/lib/systemd/user/mios-wakeword.service",
       "hint": "Systemd user service running the Three-Stage Acoustic Wake-Word filter chain (RNNoise, Silero VAD, OpenWakeWord) for hands-free system activation.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-wsl-desktop.service",
+      "hint": "Starts the MiOS (Hyprland) desktop headless on a WSL guest's virtual KMS device (vkms, [wsl2.kernel]) for the desktop operator, so MiOS-DEV serves the MiOS session over VNC, RDP and Guacamole like a Blade. WSL guests only.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/wsl_kernel.rs",
+        "tools/native/mios-gen/src/render.rs (hyprland-session)",
+        "usr/lib/systemd/system/mios-wsl-kms.service",
+        "usr/lib/systemd/user/mios-vnc.service"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",

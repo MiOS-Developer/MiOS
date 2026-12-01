@@ -30812,6 +30812,7 @@ usr/lib/systemd/system/mios-wsl-flatpak-export-sync.service	20	21	2	18	c01d23778
 usr/lib/systemd/system/mios-wsl-init.service	1	2	2	26	d4035c8fd1fb	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-interop-priority.service	1	2	2	31	339c54cb5d9a	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-interop-priority.service	6	19	14	130	735884b1b343	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/system.md	mios-src:735884b1b343	130	0
+usr/lib/systemd/system/mios-wsl-kms.service	1	2	2	47	4a768efa19a2	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/systemd/system/mios-wsl-runtime-dir.service	1	2	2	29	95de38edce7a	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-runtime-dir.service	4	13	10	92	16e0a3f4b96c	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/system.md	mios-src:16e0a3f4b96c	92	0
 usr/lib/systemd/system/mios-wsl-runtime-dir.service	23	25	3	31	8d03a2455bfd	STAY	midsize-why		0				0
@@ -30928,6 +30929,7 @@ usr/lib/systemd/user/mios-status-agents.service	1	2	2	32	8b62242cb9e9	STAY	ai-he
 usr/lib/systemd/user/mios-wakeword.service	1	1	1	19	612f0502690b	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-wakeword.service	3	15	13	74	c3f267aca45a	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:c3f267aca45a	74	0
 usr/lib/systemd/user/mios-wakeword.service	27	30	4	13	3c6f72fca467	DROP	commented-out-code		0				0
+usr/lib/systemd/user/mios-wsl-desktop.service	1	2	2	45	7e37f6ebe4c6	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-wsl-env-import.service	1	2	2	31	743aa5a4a788	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/user.md	mios-src:743aa5a4a788	31	0
 usr/lib/systemd/user/mios-wsl-env-import.service	8	24	17	95	a8939d83f49c	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/user.md	mios-src:a8939d83f49c	95	0
 usr/lib/systemd/user/mios-wsl-env-import.service	31	40	10	74	e4db02f2582c	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/user.md	mios-src:e4db02f2582c	74	0

@@ -232,6 +232,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-webtools-redis.container` | `usr/share/containers/systemd` | MiOS' web-tools redis (firecrawl queue + ratelimit store) |
 | `mios-whisper.container` | `usr/share/containers/systemd` | MiOS' Whisper Streaming STT Engine (whisper.cpp) |
 | `mios-wol-proxy.service` | `usr/lib/systemd/system` | MiOS Signed Proxy Wake-on-LAN Daemon with SecureON Payload |
+| `mios-wsl-desktop.service` | `usr/lib/systemd/user` | MiOS desktop (Hyprland + Quickshell) headless on the WSL guest's vkms device ([wsl2.kernel]) |
 | `mios-wsl-early.service` | `usr/lib/systemd/system` | MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse}) |
 | `mios-wsl-env-import.service` | `usr/lib/systemd/user` | MiOS': import WSLg env into systemd user-bus + dbus activation |
 | `mios-wsl-firewall-loopback.service` | `usr/lib/systemd/system` | MiOS' WSL: trust the mirrored-mode loopback0 interface in firewalld |
@@ -243,6 +244,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-wsl-graphical-session.service` | `usr/lib/systemd/user` | MiOS': pull in graphical-session.target on WSLg |
 | `mios-wsl-init.service` | `usr/lib/systemd/system` | MiOS' WSL2 Runtime Bridge |
 | `mios-wsl-interop-priority.service` | `usr/lib/systemd/system` | MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe) |
+| `mios-wsl-kms.service` | `usr/lib/systemd/system` | MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel]) |
 | `mios-wsl-runtime-dir.service` | `usr/lib/systemd/system` | MiOS' WSL2 user-runtime-dir fallback |
 | `mios-wsl-theme-bridge.service` | `usr/lib/systemd/user` | MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme) |
 | `mios-wslg-env.service` | `usr/lib/systemd/user` | Import WSLg display environment into the systemd --user manager |
@@ -255,5 +257,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (247 unit(s)) -->
+<!-- derived from tracked unit files (249 unit(s)) -->
 <!-- /MIOS-GEN:units -->
