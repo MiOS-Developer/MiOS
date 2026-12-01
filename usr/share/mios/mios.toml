@@ -7290,6 +7290,8 @@ heavy_slot_dir = "/var/lib/mios/llamacpp/heavy"
 # Keep the physical batch no larger than the logical batch. Server integer bounds apply.
 light_batch_size = 2048
 light_ubatch_size = 512
+# Prompt-cache RAM limit (MiB) inherited by every light server child; 0 disables prompt-cache RAM.
+light_cache_ram = 0
 # Explicit serving backend; CPU remains valid without any GPU or CDI devices.
 light_backend = "cpu"
 # auto uses the running desktop hardware profile; an explicit profile must exist.
@@ -17044,6 +17046,7 @@ Environment = [
   "LLAMA_ARG_THREADS=${MIOS_LLAMACPP_LIGHT_THREADS:-1}",
   "LLAMA_ARG_BATCH=${MIOS_LLAMACPP_LIGHT_BATCH_SIZE:-2048}",
   "LLAMA_ARG_UBATCH=${MIOS_LLAMACPP_LIGHT_UBATCH_SIZE:-512}",
+  "LLAMA_ARG_CACHE_RAM=${MIOS_LLAMACPP_LIGHT_CACHE_RAM:-0}",
   "LD_LIBRARY_PATH=/usr/lib/wsl/lib:/usr/local/cuda/lib64"
 ]
 EnvironmentFile = "/etc/mios/install.env"

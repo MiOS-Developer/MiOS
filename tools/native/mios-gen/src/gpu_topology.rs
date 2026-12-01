@@ -754,6 +754,7 @@ struct LightSettings {
     threads: i32,
     batch_size: i32,
     ubatch_size: i32,
+    cache_ram: i32,
     resource: Option<String>,
     profile: String,
     drivers: Vec<String>,
@@ -827,6 +828,15 @@ fn light_batch_size(llama: &Value, key: &str) -> Result<i32, String> {
         .ok_or_else(|| format!("llamacpp.{key} must be a positive 32-bit integer"))
 }
 
+fn light_cache_ram(llama: &Value) -> Result<i32, String> {
+    llama
+        .get("light_cache_ram")
+        .and_then(Value::as_integer)
+        .and_then(|n| i32::try_from(n).ok())
+        .filter(|n| *n >= 0)
+        .ok_or_else(|| "llamacpp.light_cache_ram must be a non-negative 32-bit integer".into())
+}
+
 fn light_settings(data: &Value) -> Result<LightSettings, String> {
     let llama = data.get("llamacpp").ok_or("missing [llamacpp]")?;
     let threads = llama
@@ -840,6 +850,7 @@ fn light_settings(data: &Value) -> Result<LightSettings, String> {
     if ubatch_size > batch_size {
         return Err("llamacpp.light_ubatch_size must not exceed light_batch_size".into());
     }
+    let cache_ram = light_cache_ram(llama)?;
     let slot = light_string(llama, "slot_dir")?;
     let slot = Path::new(slot);
     if !slot.is_absolute()
@@ -1012,6 +1023,7 @@ fn light_settings(data: &Value) -> Result<LightSettings, String> {
         threads,
         batch_size,
         ubatch_size,
+        cache_ram,
         resource,
         profile: profile.into(),
         drivers,
@@ -1519,8 +1531,8 @@ pub fn light_backend_plan(
         contents.push_str(&format!("GroupAdd={group}\n"));
     }
     contents.push_str(&format!(
-        "Environment=LLAMA_ARG_DEVICE={}\nEnvironment=LLAMA_ARG_N_GPU_LAYERS={}\nEnvironment=LLAMA_ARG_THREADS={}\nEnvironment=LLAMA_ARG_BATCH={}\nEnvironment=LLAMA_ARG_UBATCH={}\n",
-        cfg.device, cfg.layers, cfg.threads, cfg.batch_size, cfg.ubatch_size
+        "Environment=LLAMA_ARG_DEVICE={}\nEnvironment=LLAMA_ARG_N_GPU_LAYERS={}\nEnvironment=LLAMA_ARG_THREADS={}\nEnvironment=LLAMA_ARG_BATCH={}\nEnvironment=LLAMA_ARG_UBATCH={}\nEnvironment=LLAMA_ARG_CACHE_RAM={}\n",
+        cfg.device, cfg.layers, cfg.threads, cfg.batch_size, cfg.ubatch_size, cfg.cache_ram
     ));
     contents.push_str(&format!(
         "Environment=XDG_CACHE_HOME={}\n",
@@ -2846,6 +2858,58 @@ mod tests {
             fs::metadata(&first.output).unwrap().modified().unwrap(),
             modified
         );
+    }
+
+    #[test]
+    fn light_cache_ram_reaches_environment_and_rejects_invalid_values() {
+        let root = tempfile::tempdir().unwrap();
+        let mut data = ssot();
+        data["llamacpp"]["light_backend"] = Value::String("cpu".into());
+        let absent = root.path().join("absent");
+        let host = Host {
+            dri: &absent,
+            sys: &absent,
+        };
+        let first = light_backend_plan(root.path(), &data, &host, "").unwrap();
+        assert!(first
+            .contents
+            .contains("Environment=LLAMA_ARG_CACHE_RAM=0\n"));
+        apply_light_backend(root.path(), &first).unwrap();
+        let before = fs::read(&first.output).unwrap();
+
+        for valid in [0, 512, i64::from(i32::MAX)] {
+            let mut updated = data.clone();
+            updated["llamacpp"]["light_cache_ram"] = Value::Integer(valid);
+            let plan = light_backend_plan(root.path(), &updated, &host, "").unwrap();
+            assert!(plan
+                .contents
+                .contains(&format!("Environment=LLAMA_ARG_CACHE_RAM={valid}\n")));
+        }
+
+        for invalid_val in [
+            Value::Integer(-1),
+            Value::Integer(i64::from(i32::MAX) + 1),
+            Value::Float(0.5),
+            Value::String("0".into()),
+            Value::Boolean(false),
+        ] {
+            let mut invalid = data.clone();
+            invalid["llamacpp"]["light_cache_ram"] = invalid_val;
+            assert!(light_backend_plan(root.path(), &invalid, &host, "")
+                .unwrap_err()
+                .contains("llamacpp.light_cache_ram"));
+            assert_eq!(fs::read(&first.output).unwrap(), before);
+        }
+
+        let mut missing = data.clone();
+        missing["llamacpp"]
+            .as_table_mut()
+            .unwrap()
+            .remove("light_cache_ram");
+        assert!(light_backend_plan(root.path(), &missing, &host, "")
+            .unwrap_err()
+            .contains("llamacpp.light_cache_ram"));
+        assert_eq!(fs::read(&first.output).unwrap(), before);
     }
 
     #[test]
