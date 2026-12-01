@@ -8434,12 +8434,12 @@ serve_route         = "guacamole"        # [tailscale.serve.routes.<serve_route>
 login_user_source   = "identity.username"   # dotted SSOT path of the Guacamole login name
 login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]   # secrets.env keys, first set wins; none set = no file login
 skip_if_unavailable = "postgresql"       # SKIP_IF_UNAVAILABLE: providers whose failure must not block the file login (the JDBC schema is not seeded)
-self_name           = ""                 # this host's label; "" = its tailnet HostName, else the OS hostname
-self_kind           = "blade"            # offer list this host takes; a MiOS-DEV host tier sets "guest"
-discover            = true               # add tailnet peers (`tailscale status --json`) the session selector lists ([terminal.sessions] node_host_glob)
+self_name           = ""                 # this host's label; "" = its tailnet HostName (a WSL guest: "<its Windows host><guest_suffix>"), else the OS hostname
+self_kind           = "blade"            # offer list this host takes; a WSL guest seen through its Windows host ([tailscale.status]) takes "guest" by itself
+discover            = true               # add tailnet peers ([tailscale.status]: this node's, or a WSL guest's Windows host's) the session selector lists ([terminal.sessions] node_host_glob)
 guest_suffix        = "-dev"             # a Windows peer also carries its MiOS-DEV guest, labelled "<host><guest_suffix>"; "" = none
-# Host tier: hosts tailnet discovery cannot see (a host without the tailscale CLI, such as
-# MiOS-DEV, sees none), each a table:
+# Host tier: hosts tailnet discovery cannot see (a host with no tailnet view: no tailscale
+# CLI and no Windows host to ask), each a table:
 #   [[guacamole.hosts]]
 #   name     = "b550"
 #   address  = "b550.<tailnet>.ts.net"   # or its tailnet IP
@@ -12675,6 +12675,20 @@ advertise_exit_node = false
 shields_up = false
 auth_key_file = ""
 socks5_server = ""
+
+# This host's tailnet view (`tailscale status --json`) for the session selector, its web
+# terminal logon, render-guacamole and the availability report (mios-service-core tailnet.rs).
+# A WSL guest (MiOS-DEV) runs no tailscaled: wsl_source = "windows-host" asks its Windows
+# host's tailscale (windows_cli, run through WSL interop as [os_control].windows_interop_user;
+# root drops to that account, any other caller uses sudo -n). Its peers are the Windows host's
+# peers, and the Windows host itself (that status's Self) is the mesh host whose port forward
+# ([firewall.windows].expose) reaches the guest: its rows dial that host's tailnet address on
+# the forwarded ports. wsl_source = "guest" is a guest that runs its own tailscaled (the
+# `tailscale` CLI, a tailnet node of its own, as a Blade). timeout_ms bounds one status call.
+[tailscale.status]
+timeout_ms  = 2000
+wsl_source  = "windows-host"     # "windows-host" | "guest"
+windows_cli = "/mnt/c/Program Files/Tailscale/tailscale.exe"
 
 # A logged-out node with no pre-auth key (no auth_key_file, no key in the
 # environment) mints one for that single enrollment from <api>/tailnet/<tailnet>/keys

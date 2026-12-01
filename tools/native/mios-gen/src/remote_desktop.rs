@@ -1,5 +1,5 @@
-// AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).
-// AI-related: tools/native/mios-service-core/src/remote_avail.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
+// AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).
+// AI-related: tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
 // AI-functions: Vnc, wayvnc_config, wayvnc_argv, HostFacts, sessions_report, Firewall, firewall_apply, run
 //! `mios-gen remote-desktop transports|vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`.
 //!
@@ -22,6 +22,7 @@ use toml::Value;
 
 // The session map and host facts are shared with render-guacamole and the session selector.
 pub use mios_service_core::remote_avail::{live_instance, plain_name, port_of, HostFacts, Live};
+use mios_service_core::tailnet;
 
 /// firewalld service name of the VNC opening (one service, so a scrub finds every opening).
 pub const FW_SERVICE: &str = "mios-vnc";
@@ -969,6 +970,9 @@ pub fn run(
     firewall_cmd: Option<PathBuf>,
 ) -> Result<(), String> {
     let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    // Facts read from another /sys or /proc describe a fixture, not this host: its tailnet
+    // reach (which asks this host's real tailscale) is then not asked.
+    let this_host = sys.is_none() && proc_dir.is_none();
     let sys = sys.unwrap_or_else(|| PathBuf::from("/sys"));
     let proc_ = proc_dir.unwrap_or_else(|| PathBuf::from("/proc"));
     match action {
@@ -976,7 +980,20 @@ pub fn run(
             // This host's own answer: durable facts under `root`, then what is live now.
             let host = HostFacts::probe(&sys, &proc_);
             let live = Live::probe(&data, root, &proc_);
-            let report = sessions_report_live(&data, root, &host, &live, session)?;
+            let mut report = sessions_report_live(&data, root, &host, &live, session)?;
+            // How a client reaches this host ([tailscale.status]): its own tailnet node, or -- a
+            // WSL guest -- its Windows host's address, on which the forwarded ports above answer.
+            if this_host {
+                let view = match tailnet::Settings::from_doc(&data, host.wsl) {
+                    Ok(settings) => tailnet::View::discover(&settings),
+                    Err(reason) => tailnet::View {
+                        reason: Some(reason),
+                        ..tailnet::View::default()
+                    },
+                };
+                report["tailnet"] =
+                    serde_json::to_value(view.reach()).map_err(|e| e.to_string())?;
+            }
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?

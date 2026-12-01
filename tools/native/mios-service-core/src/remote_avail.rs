@@ -1,5 +1,5 @@
 // AI-hint: Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; a Windows host's judgement ([windows.remote] probe: its inventory's local-account facts and a bounded TCP probe of windows_rdp and the Sunshine ports from the selector's host); and Guacamole's stable connection ids and client URLs.
-// AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
+// AI-related: usr/share/mios/mios.toml, tools/native/mios-service-core/src/tailnet.rs, tools/native/mios-gen/src/remote_desktop.rs, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-gen/src/stream_hosts.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs
 // AI-functions: port_of, plain_name, HostFacts::probe, HostFacts::assumed, compositor_blocker, live_instance, listening_ports, Live::probe, Live::durable, windows_gate_off, report, Report::transport, Report::windows_blocker, stream_launch, stream_blocker, streams, fill, WindowsFacts::from_output, WindowsJudge::from_doc, WindowsJudge::report, probe_tcp, host_label, connection_id, client_identifier, client_path
 // A WSL guest's KMS device (vkms, [wsl2.kernel]) is judged by crate::wsl_kms: probed on the guest, its missing step joins the MiOS session's reason.
 //! One answer to "can this host serve that session over that transport, and if not, why?".
@@ -413,6 +413,29 @@ pub struct Stream {
     pub reason: Option<String>,
 }
 
+/// How a remote client reaches a host on the tailnet (crate::tailnet's View::reach): its own
+/// node, or -- a WSL guest -- its Windows host, whose port forward carries the guest's
+/// transports on the ports its report gives them. `reason` = why no address is known (no
+/// tailnet view: interop off, no Windows tailscale, the interop account; a stopped backend).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TailnetReach {
+    pub object: String,
+    /// "tailscaled" (this node's own) or "windows-host" (a WSL guest's Windows host).
+    pub via: String,
+    /// The tailnet machine a client dials, as a host label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dns_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// How many tailnet peers the view lists.
+    #[serde(default)]
+    pub peers: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A host's whole answer, OpenAI list shape. `probed` = live facts were read on the host itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -427,6 +450,10 @@ pub struct Report {
     /// selector's host reached there. None for a MiOS host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<WindowsHost>,
+    /// How a client reaches this host on the tailnet, when its view was read (the selector's
+    /// own node, `mios-gen remote-desktop transports`); absent from a report built without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<TailnetReach>,
 }
 
 impl Report {
@@ -816,6 +843,7 @@ pub fn report(
         data: out,
         streams,
         windows: None,
+        tailnet: None,
     })
 }
 
@@ -1245,6 +1273,7 @@ impl WindowsJudge {
                 ports,
                 from_tailnet,
             }),
+            tailnet: None,
         }
     }
 }
@@ -1852,6 +1881,36 @@ launch_help = "Pair {host}:{port} in Moonlight"
         assert_eq!(j["data"][0]["type"], "mios");
         // A MiOS host's report carries no Windows part, and an older reader's JSON still parses.
         assert!(j.get("windows").is_none());
+        // Built without a tailnet view, the report says nothing about its reach.
+        assert!(rep.tailnet.is_none() && j.get("tailnet").is_none());
+    }
+
+    /// A WSL guest's report carries how it is reached: its Windows host's tailnet address,
+    /// on which its transports' (forwarded) ports answer; or why no address is known.
+    #[test]
+    fn a_report_carries_the_hosts_tailnet_reach() {
+        let wsl = HostFacts::assumed("wsl").unwrap();
+        let mut rep = report(&data(), None, &wsl, &Live::default(), None).unwrap();
+        rep.tailnet = Some(TailnetReach {
+            object: "mios.tailnet_reach".into(),
+            via: "windows-host".into(),
+            host: "win-fixture".into(),
+            dns_name: "win-fixture.tail0000.ts.net".into(),
+            address: "100.64.0.10".into(),
+            peers: 3,
+            reason: None,
+        });
+        let j = serde_json::to_value(&rep).unwrap();
+        assert_eq!(j["tailnet"]["via"], "windows-host");
+        assert_eq!(j["tailnet"]["address"], "100.64.0.10");
+        assert!(j["tailnet"].get("reason").is_none());
+        assert_eq!(serde_json::from_value::<Report>(j).unwrap(), rep);
+        // An older peer's report (no tailnet key) still reads.
+        let mut old =
+            serde_json::to_value(report(&data(), None, &wsl, &Live::default(), None).unwrap())
+                .unwrap();
+        old.as_object_mut().unwrap().remove("tailnet");
+        assert!(serde_json::from_value::<Report>(old).unwrap().tailnet.is_none());
     }
 
     const WINDOWS: &str = r#"

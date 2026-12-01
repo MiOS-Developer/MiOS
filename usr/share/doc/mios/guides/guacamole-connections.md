@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the stable connection id and client URL form the session selector links to, and how to check a render. -->
-<!-- AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, tools/native/mios-gen/src/guacamole.rs -->
+<!-- AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-service-core/src/tailnet.rs -->
 
 # Guacamole connections
 
@@ -21,9 +21,16 @@ Each mesh host gets one connection per session type its kind offers
 | `windows` | every tailnet peer whose OS is `windows` | `windows`, `windows-admin` |
 | `guest` | the MiOS-DEV WSL guest each Windows peer carries, labelled `<host>-dev` (`guest_suffix`) and reached at that host's tailnet address through its portproxy | `mios`, `gnome`, `tmux-os` |
 
-Peers come from `tailscale status --json`. Shared-in nodes and exit nodes a VPN
-provider hosts are left out. A host the tailnet cannot list (a host without
-the tailscale CLI, such as MiOS-DEV, sees no peers) goes in the host tier
+Peers come from this host's tailnet view (`[tailscale.status]`,
+`tools/native/mios-service-core/src/tailnet.rs`): `tailscale status --json` of its
+own tailscaled, or -- on a WSL guest such as MiOS-DEV, which runs none -- its
+Windows host's `tailscale.exe` through WSL interop, run as
+`[os_control].windows_interop_user`. There the status's Self is the Windows host:
+it is listed as a `windows` host at its tailnet address, and the guest labels
+itself `<windows host><guest_suffix>` with the `guest` offer, the id every other
+host derives for it. Shared-in nodes and exit nodes a VPN provider hosts are left
+out. When there is no view, the render says why (WSL interop off, no Windows
+tailscale, the interop account). A host no view can list goes in the host tier
 (`/etc/mios/mios.toml`):
 
 ```toml
@@ -34,9 +41,10 @@ kind     = "blade"
 sessions = ["gnome", "tmux-os"]   # optional: overrides the offer
 ```
 
-`self_name` sets this host's label when its tailnet HostName is not the name
-the rest of the mesh uses, and `self_kind = "guest"` makes a MiOS-DEV host
-offer the guest list.
+`self_name` sets this host's label when its tailnet HostName (or a guest's
+derived label) is not the name the rest of the mesh uses, and `self_kind`
+names the offer list of a host that is not a WSL guest seen through its
+Windows host.
 
 Session types (`[guacamole.sessions.*]`):
 
