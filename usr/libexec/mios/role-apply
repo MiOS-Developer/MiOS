@@ -50,11 +50,26 @@ fi
 # Identity + home seeding (unchanged behaviour).
 # ---------------------------------------------------------------------------
 
+# systemd-detect-virt prints "none" AND exits non-zero on bare metal, so an
+# `|| echo` inside the substitution appended a second line to that verdict.
+VIRT=$(systemd-detect-virt 2>/dev/null) || true
+[[ -n "$VIRT" ]] || VIRT="None"
+
+_hostname_tag() {
+    local mach_id="$1" mac="$2" virt="${3:-None}"
+    if [[ "$virt" == "wsl" ]]; then
+        # WSL randomizes the virtual NIC MAC on every boot; keep the tag stable.
+        echo "$mach_id" | md5sum | head -c 5
+    else
+        echo "${mach_id}${mac}" | md5sum | head -c 5
+    fi
+}
+
 MAC=$(cat /sys/class/net/e*/address /sys/class/net/w*/address 2>/dev/null | head -1 || echo "")
 MACH_ID=$(cat /etc/machine-id 2>/dev/null || echo "")
 
 if [[ -n "$MACH_ID" ]]; then
-    TAG=$(echo "${MACH_ID}${MAC}" | md5sum | head -c 5)
+    TAG="$(_hostname_tag "$MACH_ID" "$MAC" "$VIRT")"
     CURRENT=$(hostname -s 2>/dev/null || echo "")
     if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" ]]; then
         hostnamectl set-hostname "mios-${TAG}" 2>/dev/null || true
@@ -80,11 +95,6 @@ fi
 if [[ -x /usr/libexec/mios/mios-vscode-custom-css ]]; then
     /usr/libexec/mios/mios-vscode-custom-css install --all >/dev/null 2>&1 || true
 fi
-
-# systemd-detect-virt prints "none" AND exits non-zero on bare metal, so an
-# `|| echo` inside the substitution appended a second line to that verdict.
-VIRT=$(systemd-detect-virt 2>/dev/null) || true
-[[ -n "$VIRT" ]] || VIRT="None"
 
 if [[ "$VIRT" == "container" ]]; then
     log "Container environment detected - bypassing Role Engine for stability"
