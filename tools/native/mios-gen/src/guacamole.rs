@@ -511,10 +511,7 @@ pub fn hosts_seen(
         String::new()
     };
     if st.discover && !windows_host.is_empty() && glob_match(&st.host_glob, &windows_host) {
-        match status
-            .and_then(|s| s.get("Self"))
-            .and_then(tailnet_address)
-        {
+        match status.and_then(|s| s.get("Self")).and_then(tailnet_address) {
             Some(address) => {
                 by_name.insert(
                     windows_host.clone(),
@@ -1180,7 +1177,9 @@ pub fn run_render(root: &Path, opts: &Options) -> Result<String, String> {
     let data = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
     let st = settings(&data)?;
     let mut notes = Vec::new();
-    let wsl = mios_service_core::remote_avail::HostFacts::probe(&root.join("sys"), &root.join("proc")).wsl;
+    let wsl =
+        mios_service_core::remote_avail::HostFacts::probe(&root.join("sys"), &root.join("proc"))
+            .wsl;
     let view = load_view(&data, wsl, opts.tailscale_status.as_deref(), &mut notes);
     let guest = view.source == Source::WindowsHost;
     let status = view.status;
@@ -2060,15 +2059,22 @@ warning = "disconnects the console session"
         assert_eq!(hosts[2].sessions, st.offer["guest"]);
         // A stale peer reusing the Windows host's HostName never replaces it.
         let mut stale = s.clone();
-        stale["Peer"]["nodekey:stale"] =
-            json!({"HostName": "X570", "OS": "linux", "Online": false, "TailscaleIPs": ["100.64.0.70"]});
+        stale["Peer"]["nodekey:stale"] = json!({"HostName": "X570", "OS": "linux", "Online": false, "TailscaleIPs": ["100.64.0.70"]});
         let mut notes = Vec::new();
         let seen = hosts_seen(&st, Some(&stale), true, "dev-guest", &mut notes);
         let x570 = seen.iter().find(|h| h.name == "x570").unwrap();
-        assert_eq!((x570.kind.as_str(), x570.address.as_str()), ("windows", "100.64.0.103"));
-        assert!(notes.iter().any(|n| n.contains("has this guest's Windows host's name")));
+        assert_eq!(
+            (x570.kind.as_str(), x570.address.as_str()),
+            ("windows", "100.64.0.103")
+        );
+        assert!(notes
+            .iter()
+            .any(|n| n.contains("has this guest's Windows host's name")));
         // A Blade's render of the same mesh derives the same guest id, at the Windows address.
-        let blade = status(&[("PS5", "linux", "100.64.0.102"), ("X570", "windows", "100.64.0.103")]);
+        let blade = status(&[
+            ("PS5", "linux", "100.64.0.102"),
+            ("X570", "windows", "100.64.0.103"),
+        ]);
         assert!(hosts_seen(&st, Some(&blade), false, "", &mut notes)
             .iter()
             .any(|h| h.name == "x570-dev" && h.kind == "guest" && h.address == "100.64.0.103"));
@@ -2101,9 +2107,11 @@ warning = "disconnects the console session"
             guest_suffix: String::new(),
             ..st.clone()
         };
-        assert!(hosts_seen(&unsuffixed, Some(&s), true, "dev-guest", &mut notes)
-            .iter()
-            .any(|h| h.name == "dev-guest" && h.address == "127.0.0.1"));
+        assert!(
+            hosts_seen(&unsuffixed, Some(&s), true, "dev-guest", &mut notes)
+                .iter()
+                .any(|h| h.name == "dev-guest" && h.address == "127.0.0.1")
+        );
     }
 
     /// render-guacamole on a WSL guest root ([tailscale.status] on, the kernel says WSL) reads
@@ -2122,7 +2130,11 @@ warning = "disconnects the console session"
             "Linux version 6.6.0-fixture-microsoft-standard-WSL2\n",
         )
         .unwrap();
-        fs::write(d.path().join("status.json"), windows_host_status().to_string()).unwrap();
+        fs::write(
+            d.path().join("status.json"),
+            windows_host_status().to_string(),
+        )
+        .unwrap();
         let opts = Options {
             tailscale_status: Some(d.path().join("status.json")),
             dry_run: true,
@@ -2132,7 +2144,10 @@ warning = "disconnects the console session"
         for id in ["tmux-os@x570-dev", "gnome@x570-dev", "tmux-os@ps5"] {
             assert!(dry.contains(&format!("\"id\": \"{id}\"")), "{id}: {dry}");
         }
-        assert!(!dry.contains("\"id\": \"tmux-os@b550\""), "the guest never claims its etc/hostname label when the mesh derives one");
+        assert!(
+            !dry.contains("\"id\": \"tmux-os@b550\""),
+            "the guest never claims its etc/hostname label when the mesh derives one"
+        );
         // The same root without the WSL kernel reads the status as its own (Self = this host).
         fs::remove_file(d.path().join("proc/version")).unwrap();
         let own = run_render(d.path(), &opts).unwrap();

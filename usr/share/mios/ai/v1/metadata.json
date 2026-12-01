@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4530,
-  "total_metadata_entries": 3635,
-  "total_hints": 3629,
-  "total_functions_indexed": 2616,
-  "total_related_links": 7601,
+  "total_files_scanned": 4532,
+  "total_metadata_entries": 3637,
+  "total_hints": 3631,
+  "total_functions_indexed": 2627,
+  "total_related_links": 7614,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -16296,11 +16296,12 @@
     },
     {
       "path": "tools/native/mios-ssh-ca/Cargo.toml",
-      "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance).",
+      "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance) and the mesh SSH trust provisioner (mesh-identity).",
       "related": [
         "tools/native/Cargo.toml",
-        "usr/share/mios/mios.toml [ssh.ca]",
-        "usr/lib/systemd/system/mios-ssh-ca.service"
+        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
+        "usr/lib/systemd/system/mios-ssh-ca.service",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
       ],
       "functions": [],
       "doc": null,
@@ -16338,11 +16339,13 @@
     },
     {
       "path": "tools/native/mios-ssh-ca/src/main.rs",
-      "hint": "MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes.",
+      "hint": "MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes; `mesh-identity` provisions this node's mesh SSH identity, the Guacamole SSH key and a WSL guest's own host-key trust (mesh.rs).",
       "related": [
         "tools/native/mios-ssh-ca/src/lib.rs",
-        "usr/share/mios/mios.toml [ssh.ca]",
+        "tools/native/mios-ssh-ca/src/mesh.rs",
+        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
         "usr/lib/systemd/system/mios-ssh-ca.service",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
         "usr/lib/mios/mios_credentials.py"
       ],
       "functions": [
@@ -16350,6 +16353,7 @@
         "run",
         "init",
         "generate_key",
+        "generate_typed_key",
         "pubkey",
         "serve",
         "handle",
@@ -16357,7 +16361,34 @@
         "accepted_key",
         "sign",
         "respond",
+        "mesh_identity",
+        "mesh_login",
         "DeadlineReader"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-ssh-ca/src/mesh.rs",
+      "hint": "`mios-ssh-ca mesh-identity` provisions this node's mesh SSH trust (root, at boot, idempotent): every SSH Guacamole session's private key in secrets.env when unset ([guacamole.sessions.*].private_key_key; ssh-keygen [ssh.mesh].key_type, base64, root 0600), the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made by `mesh-login` running as that login), both public keys authorized for the login's sshd in its own marked authorized_keys block, and -- on a WSL guest seen through its Windows host -- the guest's own host keys trusted under its name in [terminal.sessions].known_hosts_file, the web terminal hop's HostKeyAlias. No key material is ever printed.",
+      "related": [
+        "tools/native/mios-ssh-ca/src/main.rs",
+        "usr/share/mios/mios.toml [ssh.mesh] [terminal.sessions] [guacamole.sessions] [tailscale.status]",
+        "tools/native/mios-service-core/src/tailnet.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
+      ],
+      "functions": [
+        "Plan::from_doc",
+        "managed",
+        "secret_value",
+        "with_secret",
+        "guest_host_key_lines",
+        "Account::lookup",
+        "root_step",
+        "login_step"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -25748,6 +25779,20 @@
         "/usr/lib/systemd/system/mios-ssh-host-cert.timer",
         "/usr/lib/systemd/system/mios-ssh-host-cert.service",
         "/usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
+      "hint": "Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.",
+      "related": [
+        "/usr/libexec/mios/mios-ssh-ca",
+        "/usr/share/mios/mios.toml",
+        "mios-guacamole.service",
+        "sshd.service"
       ],
       "functions": [],
       "doc": null,

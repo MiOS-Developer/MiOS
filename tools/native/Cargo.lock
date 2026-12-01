@@ -2429,6 +2429,7 @@ name = "mios-ssh-ca"
 version = "0.3.0"
 dependencies = [
  "mios-resolver",
+ "mios-service-core",
  "serde_json",
  "tempfile",
  "toml",

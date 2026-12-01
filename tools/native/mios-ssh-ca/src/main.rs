@@ -1,9 +1,10 @@
-// AI-hint: MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes.
-// AI-related: tools/native/mios-ssh-ca/src/lib.rs, usr/share/mios/mios.toml [ssh.ca], usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/mios/mios_credentials.py
-// AI-functions: main, run, init, generate_key, pubkey, serve, handle, issue, accepted_key, sign, respond, DeadlineReader
+// AI-hint: MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes; `mesh-identity` provisions this node's mesh SSH identity, the Guacamole SSH key and a WSL guest's own host-key trust (mesh.rs).
+// AI-related: tools/native/mios-ssh-ca/src/lib.rs, tools/native/mios-ssh-ca/src/mesh.rs, usr/share/mios/mios.toml [ssh.ca] [ssh.mesh], usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/systemd/system/mios-ssh-mesh-identity.service, usr/lib/mios/mios_credentials.py
+// AI-functions: main, run, init, generate_key, generate_typed_key, pubkey, serve, handle, issue, accepted_key, sign, respond, mesh_identity, mesh_login, DeadlineReader
 
 #![forbid(unsafe_code)]
 
+mod mesh;
 mod request;
 
 use mios_ssh_ca::{
@@ -19,7 +20,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str =
-    "usage: mios-ssh-ca [--root DIR] <init|pubkey|init-host|pubkey-host|serve|request --dir DIR [--socket PATH] [--force] [--quiet]|host-cert [--socket PATH] [--force] [--quiet] [--reload-sshd]>";
+    "usage: mios-ssh-ca [--root DIR] <init|pubkey|init-host|pubkey-host|serve|request --dir DIR [--socket PATH] [--force] [--quiet]|host-cert [--socket PATH] [--force] [--quiet] [--reload-sshd]|mesh-identity [--quiet]|mesh-login --identity PATH --key-type TYPE --comment TEXT [--authorize LINE]...>";
 
 fn main() -> ExitCode {
     match run() {
@@ -44,6 +45,13 @@ fn run() -> Result<(), String> {
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.into());
     };
+    // The login's half runs as the login and reads no SSOT: its arguments are the whole plan.
+    if command == "mesh-login" {
+        return mesh_login(rest);
+    }
+    if command == "mesh-identity" {
+        return mesh_identity(root.as_deref(), rest);
+    }
     if !matches!(command.as_str(), "request" | "host-cert") && !rest.is_empty() {
         return Err(USAGE.into());
     }
@@ -97,6 +105,17 @@ fn init_host(cfg: &Config) -> Result<(), String> {
 /// made beside the target and hard-linked into place, which fails rather than
 /// replaces. Returns whether a key was created.
 pub(crate) fn generate_key(key: &Path, comment: &str, timeout: Duration) -> Result<bool, String> {
+    generate_typed_key(key, "ed25519", comment, timeout, false)
+}
+
+/// [`generate_key`] of `key_type`; `with_public` also links `<key>.pub` when none is there.
+pub(crate) fn generate_typed_key(
+    key: &Path,
+    key_type: &str,
+    comment: &str,
+    timeout: Duration,
+    with_public: bool,
+) -> Result<bool, String> {
     if key.symlink_metadata().is_ok() {
         return Ok(false);
     }
@@ -111,15 +130,24 @@ pub(crate) fn generate_key(key: &Path, comment: &str, timeout: Duration) -> Resu
     let fresh = tmp.path().join("key");
     run_bounded(
         Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
+            .args(["-q", "-t", key_type, "-N", "", "-C", comment, "-f"])
             .arg(&fresh),
         timeout,
     )?;
     match std::fs::hard_link(&fresh, key) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(format!("{}: {e}", key.display())),
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(format!("{}: {e}", key.display())),
     }
+    if with_public {
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        match std::fs::hard_link(tmp.path().join("key.pub"), &public) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", public.display())),
+        }
+    }
+    Ok(true)
 }
 
 fn pubkey_of(key_file: &Path, init_cmd: &str, timeout: Duration) -> Result<(), String> {
@@ -471,4 +499,67 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value, drain_limit: usize)
             Ok(n) => drained += n,
         }
     }
+}
+
+/// `mesh-identity`: this node's mesh SSH trust (mesh.rs) from the vendor and host tiers, run as
+/// root (mios-ssh-mesh-identity.service). Prints what it changed, never key material.
+fn mesh_identity(root: Option<&Path>, rest: &[String]) -> Result<(), String> {
+    let quiet = match rest {
+        [] => false,
+        [flag] if flag == "--quiet" => true,
+        _ => return Err(USAGE.into()),
+    };
+    let doc = mios_resolver::resolve_below_user(root).map_err(|e| e.to_string())?;
+    let base = root.unwrap_or(Path::new("/"));
+    let wsl =
+        mios_service_core::remote_avail::HostFacts::probe(&base.join("sys"), &base.join("proc"))
+            .wsl;
+    // The name the web terminal hop trusts this guest's host key under: its kernel hostname.
+    let hostname = if base == Path::new("/") {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+    } else {
+        std::fs::read_to_string(base.join("etc/hostname"))
+    }
+    .unwrap_or_default();
+    let hostname = hostname.trim();
+    let plan = mesh::Plan::from_doc(&doc, base, wsl, hostname)?;
+    let account = mesh::Account::lookup(&plan.login)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let login = |identity: &Path, comment: &str, extra: &[String]| {
+        mesh::spawn_login(&exe, &account, identity, &plan.key_type, comment, extra)
+    };
+    let report = mesh::root_step(&plan, &account, hostname, &login)?;
+    for line in &report {
+        println!("mios-ssh-ca: {line}");
+    }
+    if report.is_empty() && !quiet {
+        println!("mios-ssh-ca: the mesh SSH trust is current");
+    }
+    Ok(())
+}
+
+/// `mesh-login`: the login's half of `mesh-identity`, run as the login (mesh.rs login_step).
+fn mesh_login(rest: &[String]) -> Result<(), String> {
+    let (mut identity, mut key_type, mut comment, mut extra) = (None, None, None, Vec::new());
+    let mut args = rest.iter();
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or(USAGE)?.clone();
+        match flag.as_str() {
+            "--identity" => identity = Some(PathBuf::from(value)),
+            "--key-type" => key_type = Some(value),
+            "--comment" => comment = Some(value),
+            "--authorize" => extra.push(value),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let (Some(identity), Some(key_type), Some(comment)) = (identity, key_type, comment) else {
+        return Err(USAGE.into());
+    };
+    if !identity.is_absolute() {
+        return Err("--identity must be an absolute path".into());
+    }
+    for line in mesh::login_step(&identity, &key_type, &comment, &extra)? {
+        println!("{line}");
+    }
+    Ok(())
 }

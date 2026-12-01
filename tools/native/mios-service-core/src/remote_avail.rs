@@ -972,6 +972,25 @@ pub fn b64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64 (padding optional, whitespace ignored); None on any other byte.
+pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        if c == b'=' {
+            break;
+        }
+        acc = (acc << 6) | B64.iter().position(|b| *b == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
 /// Guacamole's client identifier of connection `id` in data source `data_source`:
 /// base64("<id>" NUL "c" NUL "<data_source>"), as guacamole-client's ClientIdentifier
 /// builds it, with '+', '/' and '=' percent-encoded as its own links carry it.
@@ -1413,6 +1432,22 @@ launch_help = "Pair {host}:{port} in Moonlight"
     }
 
     #[test]
+    fn base64_round_trips_and_refuses_other_bytes() {
+        for s in [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "abcd",
+            "-----BEGIN fixture-----\n\0\u{ff}",
+        ] {
+            assert_eq!(b64_decode(&b64_encode(s.as_bytes())).unwrap(), s.as_bytes());
+        }
+        assert_eq!(b64_decode("dXNl\ncg==").unwrap(), b"user");
+        assert!(b64_decode("not base64!").is_none());
+    }
+
+    #[test]
     fn the_report_round_trips_through_json() {
         let rep = report(&data(), None, &BLADE, &Live::default(), None).unwrap();
         let text = serde_json::to_string(&rep).unwrap();
@@ -1455,6 +1490,9 @@ launch_help = "Pair {host}:{port} in Moonlight"
             serde_json::to_value(report(&data(), None, &wsl, &Live::default(), None).unwrap())
                 .unwrap();
         old.as_object_mut().unwrap().remove("tailnet");
-        assert!(serde_json::from_value::<Report>(old).unwrap().tailnet.is_none());
+        assert!(serde_json::from_value::<Report>(old)
+            .unwrap()
+            .tailnet
+            .is_none());
     }
 }

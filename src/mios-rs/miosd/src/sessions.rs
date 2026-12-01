@@ -87,6 +87,9 @@ struct Config {
     /// Where the tailnet view comes from ([tailscale.status]): this node's tailscaled, or a WSL
     /// guest's Windows host. Err = an invalid table, which costs only the tailnet rows.
     tailnet: Result<tailnet::Settings, String>,
+    /// The account's mesh SSH identity ([terminal.sessions].mesh_identity_file, "~/" = $HOME)
+    /// when it exists: a peer that names no identity_file, and the web terminal hop, use it.
+    mesh_identity: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -443,6 +446,7 @@ fn config(root: &Path) -> Result<Config, String> {
     let host = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
     Ok(Config {
         tailnet: tailnet::Settings::from_doc(&v, host.wsl),
+        mesh_identity: mesh_identity(&v, std::env::var_os("HOME").as_deref()),
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
             as u64,
@@ -538,6 +542,22 @@ fn config(root: &Path) -> Result<Config, String> {
         remote,
         remote_error,
     })
+}
+
+/// [terminal.sessions].mesh_identity_file for this caller ("~/" = its `home`), when the file
+/// exists (`mios-ssh-ca mesh-identity` makes it).
+fn mesh_identity(v: &Value, home: Option<&std::ffi::OsStr>) -> Option<String> {
+    let file = v
+        .get("terminal")?
+        .get("sessions")?
+        .get("mesh_identity_file")?
+        .as_str()?;
+    let path = match file.strip_prefix("~/") {
+        Some(rest) => Path::new(home?).join(rest),
+        None => PathBuf::from(file),
+    };
+    let text = path.to_str()?.to_owned();
+    (path.is_absolute() && path.is_file() && !text.chars().any(char::is_control)).then_some(text)
 }
 
 /// systemd-detect-virt prints "none" on bare metal (exiting 1); an absent tool is unknown.
@@ -734,6 +754,9 @@ fn ssh_args_with(
             "-o".into(),
             "IdentitiesOnly=yes".into(),
         ]);
+    } else if let Some(path) = c.mesh_identity.as_deref() {
+        // Beside ssh's own default keys (no IdentitiesOnly): a key a peer already trusts still works.
+        args.extend(["-i".into(), path.into()]);
     }
     if let Some(path) = c.known_hosts_file.as_deref().filter(|p| !p.is_empty()) {
         args.extend(["-o".into(), format!("GlobalKnownHostsFile={path}")]);
@@ -1331,7 +1354,12 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
 /// route naming it, else itself. An unconfigured peer that is offline, or whose OS or HostName
 /// is no MiOS node's, is dropped; a WSL guest's Windows host (`windows_host`) never is.
 fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> Vec<(Node, bool)> {
-    let field = |k: &str| peer.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    let field = |k: &str| {
+        peer.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
     let name = peer_name(&field("DNSName"), &field("HostName"));
     let routes: Vec<_> = c.peers.iter().filter(|route| route.node == name).collect();
     let online = peer
@@ -1347,8 +1375,8 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
     {
         return Vec::new();
     }
-    let address = tailnet::ipv4(peer)
-        .unwrap_or_else(|| field("DNSName").trim_end_matches('.').to_owned());
+    let address =
+        tailnet::ipv4(peer).unwrap_or_else(|| field("DNSName").trim_end_matches('.').to_owned());
     let names: Vec<_> = if routes.is_empty() {
         vec![(name, &PeerBackend::Native)]
     } else {
@@ -3287,7 +3315,9 @@ fn forwarded_ssh_port(c: &Config) -> Result<u16, String> {
         Some(t) if t.available => Ok(t.port),
         Some(t) => Err(format!(
             "this guest's sshd cannot be reached through its Windows host: {}",
-            t.reason.as_deref().unwrap_or("its ssh transport is unavailable")
+            t.reason
+                .as_deref()
+                .unwrap_or("its ssh transport is unavailable")
         )),
         None => u16::try_from(c.ssh_port)
             .map_err(|_| "terminal.sessions.ssh_port is not a port".to_owned()),
@@ -4293,6 +4323,7 @@ mod tests {
             virtualization: String::new(),
             availability: None,
             tailnet: Ok(tailnet::Settings::default()),
+            mesh_identity: None,
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -5458,10 +5489,16 @@ mod tests {
             },
         );
         assert_eq!(*asked.lock().unwrap(), ["blade-a"]);
-        assert!(nodes.iter().any(|n| n.name == "win-fixture" && n.error.is_none()));
+        assert!(nodes
+            .iter()
+            .any(|n| n.name == "win-fixture" && n.error.is_none()));
         // This guest: no tailnet node of its own, the dev role, reached through its Windows host.
         let mut me = local(&[]);
-        me.availability = c.remote.as_ref().unwrap().assumed_report(&["dev".to_owned()]);
+        me.availability = c
+            .remote
+            .as_ref()
+            .unwrap()
+            .assumed_report(&["dev".to_owned()]);
         apply_self(&c, &mut me, &self_view_of(&view));
         assert_eq!(me.roles, ["dev"]);
         assert!(me.dns_name.is_empty());
@@ -5470,7 +5507,10 @@ mod tests {
             Some("reached through the port forward of win-fixture")
         );
         let reach = me.availability.as_ref().unwrap().tailnet.as_ref().unwrap();
-        assert_eq!((reach.via.as_str(), reach.address.as_str()), ("windows-host", "100.64.0.10"));
+        assert_eq!(
+            (reach.via.as_str(), reach.address.as_str()),
+            ("windows-host", "100.64.0.10")
+        );
         let mut all = vec![me];
         all.extend(nodes);
         let hosts: Vec<Host> = all.iter().map(|node| remote_host(&c, node)).collect();
@@ -5505,9 +5545,10 @@ mod tests {
             .iter()
             .any(|t| t.contains("100.64.0.10 (this guest's Windows host)")));
         let windows_index = all.iter().position(|n| n.windows_host).unwrap();
-        assert!(!table
-            .iter()
-            .any(|row| row.0 == Some(Choice::New { node: windows_index })));
+        assert!(!table.iter().any(|row| row.0
+            == Some(Choice::New {
+                node: windows_index
+            })));
         // The Windows host's own rows (Windows RDP) are offered.
         let remote = remote_rows(&c, &all, Delivery::Both, &ASCII);
         assert!(remote.iter().any(|row| matches!(&row.0,
@@ -5528,12 +5569,18 @@ mod tests {
         };
         let view = tailnet::View::from_run(
             &settings,
-            Err("WSL interop is off (fixture): this guest cannot ask its Windows host's tailscale"
-                .into()),
+            Err(
+                "WSL interop is off (fixture): this guest cannot ask its Windows host's tailscale"
+                    .into(),
+            ),
         );
         assert!(collect_view_candidates(&c, &view).is_empty());
         let mut me = local(&[]);
-        me.availability = c.remote.as_ref().unwrap().assumed_report(&["dev".to_owned()]);
+        me.availability = c
+            .remote
+            .as_ref()
+            .unwrap()
+            .assumed_report(&["dev".to_owned()]);
         apply_self(&c, &mut me, &self_view_of(&view));
         assert!(me
             .tailnet
@@ -5544,7 +5591,8 @@ mod tests {
         let hop = web_hop(&c, &view, "dev-guest").unwrap_err();
         assert!(hop.contains("sees no tailnet (WSL interop is off"), "{hop}");
         // An invalid [tailscale.status] costs only the tailnet rows, with its reason.
-        c.tailnet = Err("[tailscale.status].wsl_source \"x\" must be \"windows-host\" or \"guest\"".into());
+        c.tailnet =
+            Err("[tailscale.status].wsl_source \"x\" must be \"windows-host\" or \"guest\"".into());
         let invalid = discover_tailnet(&c, Instant::now() + Duration::from_secs(1));
         assert!(invalid.status.is_none() && invalid.reason.unwrap().contains("wsl_source"));
     }
@@ -5556,12 +5604,22 @@ mod tests {
     fn the_web_terminal_hop_on_a_wsl_guest_rides_its_windows_hosts_port_forward() {
         let mut c = remote_cfg();
         c.ssh_port = doc_port("ssh");
-        assert_ne!(c.ssh_port, doc_port("ssh_wsl"), "the two ports tell the hops apart");
+        assert_ne!(
+            c.ssh_port,
+            doc_port("ssh_wsl"),
+            "the two ports tell the hops apart"
+        );
         c.known_hosts_file = Some("/etc/ssh/ssh_known_hosts".into());
         let wsl = remote_avail::HostFacts::assumed("wsl").unwrap();
         c.availability = Some(
-            remote_avail::report(vendor_doc(), None, &wsl, &remote_avail::Live::default(), None)
-                .unwrap(),
+            remote_avail::report(
+                vendor_doc(),
+                None,
+                &wsl,
+                &remote_avail::Live::default(),
+                None,
+            )
+            .unwrap(),
         );
         let hop = web_hop(&c, &windows_host_view(), "Dev_Guest\n").unwrap();
         let port = doc_port("ssh_wsl").to_string();
@@ -5595,13 +5653,52 @@ mod tests {
         );
         let hop = web_hop(&c, &blade, "blade-a").unwrap();
         assert_eq!(hop.target, "100.64.0.11");
-        assert_eq!(
-            at_of(&hop.args, "-p"),
-            Some(doc_port("ssh").to_string())
-        );
+        assert_eq!(at_of(&hop.args, "-p"), Some(doc_port("ssh").to_string()));
         assert!(!hop.args.iter().any(|a| a.starts_with("HostKeyAlias=")));
         let none = web_hop(&c, &own_view(b"{}"), "blade-a").unwrap_err();
         assert!(none.contains("has no tailnet address"), "{none}");
+    }
+
+    /// The account's mesh SSH identity signs every ssh call whose peer names no identity_file
+    /// (the web terminal hop included), beside ssh's own defaults; a peer's own identity wins.
+    #[test]
+    fn ssh_calls_offer_the_mesh_identity_where_a_peer_names_none() {
+        let mut c = cfg(3);
+        let none = ssh_args(&c, "100.64.0.11", "blade-a");
+        assert!(!none.iter().any(|a| a == "-i"));
+        c.mesh_identity = Some("/home/fixture/.ssh/mios_mesh_ed25519".into());
+        let args = ssh_args(&c, "100.64.0.11", "blade-a");
+        assert_eq!(
+            at_of(&args, "-i").as_deref(),
+            Some("/home/fixture/.ssh/mios_mesh_ed25519")
+        );
+        assert!(!args.iter().any(|a| a == "IdentitiesOnly=yes"));
+        c.peers = vec![PeerConfig {
+            node: "blade-a".into(),
+            identity_file: Some("/home/fixture/.ssh/peer_key".into()),
+            ..PeerConfig::default()
+        }];
+        let own = ssh_args(&c, "100.64.0.11", "blade-a");
+        assert_eq!(
+            at_of(&own, "-i").as_deref(),
+            Some("/home/fixture/.ssh/peer_key")
+        );
+        assert_eq!(own.iter().filter(|a| *a == "-i").count(), 1);
+        assert!(own.iter().any(|a| a == "IdentitiesOnly=yes"));
+        // The SSOT path: "~/" is the caller's home, and only an existing file is offered.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        let doc: Value = toml::from_str(
+            "[terminal.sessions]\nmesh_identity_file = \"~/.ssh/mios_mesh_ed25519\"\n",
+        )
+        .unwrap();
+        assert_eq!(mesh_identity(&doc, Some(home.path().as_os_str())), None);
+        std::fs::write(home.path().join(".ssh/mios_mesh_ed25519"), "fixture\n").unwrap();
+        assert_eq!(
+            mesh_identity(&doc, Some(home.path().as_os_str())).map(PathBuf::from),
+            Some(home.path().join(".ssh/mios_mesh_ed25519"))
+        );
+        assert_eq!(mesh_identity(&doc, None), None, "no home, no ~/ identity");
     }
 
     fn at_of(args: &[String], flag: &str) -> Option<String> {
@@ -5617,7 +5714,11 @@ mod tests {
     fn live_tailnet_view_maps_into_selector_candidates() {
         let facts = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
         let mut c = remote_cfg();
-        c.virtualization = if facts.wsl { "wsl".into() } else { "none".into() };
+        c.virtualization = if facts.wsl {
+            "wsl".into()
+        } else {
+            "none".into()
+        };
         let settings = tailnet::Settings::from_doc(vendor_doc(), facts.wsl).unwrap();
         let view = tailnet::View::discover(&settings);
         let candidates = collect_view_candidates(&c, &view);
