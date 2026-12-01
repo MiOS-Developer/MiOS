@@ -340,9 +340,15 @@ def _tc_label(name: str, cfg: dict) -> str:
 
 
 def _tc_history(messages: list) -> list:
-    return [{"role": m["role"], "content": m["content"]} for m in (messages or [])
-            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
-            and isinstance(m.get("content"), str) and m["content"].strip()][-6:]
+    raw = [{"role": m["role"], "content": m["content"].strip()} for m in (messages or [])
+           if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+           and isinstance(m.get("content"), str) and m["content"].strip()][-3:]
+    out = []
+    for i, m in enumerate(raw):
+        cap = 1200 if i == len(raw) - 1 else 300
+        c = m["content"]
+        out.append({"role": m["role"], "content": c if len(c) <= cap else c[:cap] + "..."})
+    return out
 
 
 async def tools_council(messages: list, emit=None) -> list:
@@ -367,7 +373,9 @@ async def tools_council(messages: list, emit=None) -> list:
     members = _tools_council_members(set(live or ()), exclude)
     if not members:
         return []
-    limit = max(1, int(_TC["max_tokens"]))
+    import time as _tc_time
+    limit = min(max(1, int(_TC["max_tokens"])), 120)
+    _tc_sys = f"Current date: {_tc_time.strftime('%Y-%m-%d')}. " + _TC_SYSTEM
     timeout_s = max(0.5, float(_TC["timeout_s"]))
     labels = {n: _tc_label(n, c) for n, c in members}
     _emit(f"Mesh council: {len(members)} node(s) in parallel -- "
@@ -376,7 +384,7 @@ async def tools_council(messages: list, emit=None) -> list:
     client = await _TC["client"]()
     tasks = []
     for name, cfg in members:
-        body = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _TC_SYSTEM}]
+        body = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _tc_sys}]
                 + history, "max_tokens": limit, "stream": True, "tool_choice": "none",
                 "store": False, "chat_template_kwargs": {"enable_thinking": False}}
         tasks.append(asyncio.create_task(_TC["stream"](
@@ -512,7 +520,10 @@ def _tc_applies(body: dict) -> bool:
 async def _tc_stream_backend(body: dict, chat_id: str, model: str):
     """Stream the tool backend's SSE chunks live, rewriting model -> requested model."""
     url, mdl = await _TC["tool_backend"]()
+    from mios_pipe.routing.chat_history import _cap_tool_outputs
     req = dict(body)
+    if isinstance(req.get("messages"), list):
+        req["messages"] = _cap_tool_outputs(req["messages"])
     req["model"] = mdl
     req["stream"] = True
     req.setdefault("parallel_tool_calls", False)

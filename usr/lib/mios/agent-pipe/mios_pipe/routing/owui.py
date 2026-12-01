@@ -29,6 +29,9 @@ OWUI_TASK_PROMPT_PREFIXES = (
     "### task:\nanalyze the chat history",
     "### task:\nyou are an autocompletion",
     "### task:\ngenerate search queries",
+    "summarize the conversation history",
+    "create a compact summary of",
+    "### task:\nsummarize the conversation history",
 )
 
 
@@ -50,6 +53,8 @@ def is_owui_task_prompt(text: str) -> bool:
             "follow-up questions",
             "autocompletion",
             "search queries",
+            "summarize the conversation",
+            "compacted out of",
         )):
             return True
     return False

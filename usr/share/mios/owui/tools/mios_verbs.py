@@ -583,6 +583,22 @@ class Tools:
             except (json.JSONDecodeError, ValueError):
                 pass
 
+        if len(content) < 250:
+            fc_cmd = (
+                f"mios-firecrawl --json --max-chars {raw_cap} --timeout 25 {shlex.quote(clean_url)}"
+            )
+            fc_res = await _broker_send_async(fc_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
+            try:
+                fc_json = json.loads((fc_res.get("stdout") or "").strip())
+                if isinstance(fc_json, dict) and fc_json.get("success"):
+                    f_md = _clean_page_text(str(fc_json.get("markdown") or "").strip())
+                    if len(f_md) > len(content):
+                        content = f_md
+                        title = str(fc_json.get("title") or title).strip()
+                        engine = str(fc_json.get("engine") or "firecrawl")
+            except (json.JSONDecodeError, ValueError):
+                pass
+
         if not content:
             return json.dumps({
                 "success": False,

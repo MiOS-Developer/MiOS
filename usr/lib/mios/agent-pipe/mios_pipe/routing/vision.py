@@ -329,7 +329,11 @@ _CLIENT_TOOLS_IDENTITY = (
     "For any question about the host, OS, version, or environment, call system_status "
     "(or sys_env) and answer from its `os` field -- never state the OS from training data "
     "(you are a Fedora/GNOME Linux userland that may run inside a Windows host via WSL2; "
-    "verify, never assume \"Windows 10\")."
+    "verify, never assume \"Windows 10\"). "
+    "For reading web pages or articles, use fetch_page or fetch_url_markdown "
+    "(NEVER run curl/wget via run_command to dump raw HTML). "
+    "Answer the user's actual question directly from tool outputs; NEVER invent "
+    "system specs, GPUs, model lists, or facts not returned by a tool."
 )
 
 def _client_tools_mios_surface() -> list:
