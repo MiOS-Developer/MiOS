@@ -22,7 +22,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-agent-pipe.socket` | `usr/lib/systemd/system` | MiOS Agent-Pipe Zero-Downtime Socket Activation |
 | `mios-agent-share-config.service` | `usr/lib/systemd/system` | MiOS' nonsecret agent-share SSOT projection |
 | `mios-agent-share.service` | `usr/lib/systemd/system` | MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route) |
-| `mios-agents.service` | `usr/lib/systemd/system` | MiOS' A2O agents super-container (Claude + agy/Gemini + tmux war room + code-server) |
+| `mios-agents.service` | `usr/lib/systemd/system` | MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o) |
 | `mios-ai-firstboot.service` | `usr/lib/systemd/system` | MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs) |
 | `mios-ai-firstboot.timer` | `usr/lib/systemd/system` | MiOS' AI first-boot provisioning retry (until the sentinel is written) |
 | `mios-ai-legacy-forward.service` | `usr/lib/systemd/system` | MiOS' AI Legacy Port Forwarder (8640 -> 8700) |

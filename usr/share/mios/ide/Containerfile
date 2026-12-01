@@ -1,0 +1,50 @@
+# AI-hint: The IDE layer of the ONE IDE ([ide]): the FULL MiOS devcontainer image (.devcontainer/Containerfile FROM [image].ref, tagged [image].dev_local_tag) plus code-server at the [image.sidecars].code_server pin with both [theme.edge] workbench bake patches. The full image already bakes that release (automation/59-tools.sh); it is kept when it is the pinned version and verifies, else the pinned upstream release is laid in and patched. Built by `miosd build-if-missing ide`; run rootless as the operator by the mios-ide user Quadlet.
+# AI-related: /usr/share/mios/mios.toml, /.devcontainer/Containerfile, /usr/libexec/mios/mios-vscode-custom-css, /usr/share/mios/themes/code-server-terminal.css, /usr/share/containers/systemd/users/mios-ide.container, /src/mios-rs/miosd/src/main.rs, /src/mios-rs/miosd/src/ide.rs
+
+# miosd build-if-missing ide resolves every argument through mios-toml-get: the
+# [image.sidecars].code_server tag, the devcontainer image ([build.images.devcontainer]
+# tag), [theme.edge] px and [identity].username. None has a default here.
+ARG MIOS_CODE_SERVER_VERSION
+ARG MIOS_IDE_BASE
+FROM ghcr.io/coder/code-server:${MIOS_CODE_SERVER_VERSION} AS editor
+FROM ${MIOS_IDE_BASE}
+ARG MIOS_CODE_SERVER_VERSION
+ARG CODE_SERVER_SCROLLBAR_PX
+ARG CODE_SERVER_PERIMETER_PX
+ARG MIOS_IDENTITY_USERNAME
+
+USER 0
+COPY --from=mios /usr/libexec/mios/mios-vscode-custom-css /usr/libexec/mios/mios-vscode-custom-css
+COPY --from=mios /usr/share/mios/themes/code-server-terminal.css /usr/share/mios/themes/code-server-terminal.css
+# The editor stage is bind-mounted, never copied: a base that already carries the
+# pinned, verified release adds no second copy of it to the image.
+RUN --mount=type=bind,from=editor,source=/usr/lib/code-server,target=/run/mios-ide-editor \
+    set -eu; \
+    wb=/usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html; \
+    set -- --target "$wb" --css /usr/share/mios/themes/code-server-terminal.css \
+        --scrollbar-px "${CODE_SERVER_SCROLLBAR_PX:?}" --perimeter-px "${CODE_SERVER_PERIMETER_PX:?}"; \
+    version() { sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n 1; }; \
+    pinned="$(version /run/mios-ide-editor)"; \
+    [ "$pinned" = "${MIOS_CODE_SERVER_VERSION:?}" ] \
+        || { echo "[mios-ide] ERROR: the editor stage carries code-server '$pinned', want ${MIOS_CODE_SERVER_VERSION}" >&2; exit 1; }; \
+    if [ "$(version /usr/lib/code-server)" = "$pinned" ] && [ -f "$wb" ] \
+       && python3 /usr/libexec/mios/mios-vscode-custom-css verify "$@" >/dev/null 2>&1; then \
+        echo "[mios-ide] the base image bakes code-server ${pinned}, patched and verified: kept"; \
+    else \
+        echo "[mios-ide] laying the pinned code-server ${pinned} in"; \
+        rm -rf /usr/lib/code-server; \
+        cp -a /run/mios-ide-editor /usr/lib/code-server; \
+        ln -sfn /usr/lib/code-server/bin/code-server /usr/bin/code-server; \
+        test -f "$wb"; \
+        python3 /usr/libexec/mios/mios-vscode-custom-css patch "$@"; \
+    fi; \
+    test -f "$wb"; \
+    python3 /usr/libexec/mios/mios-vscode-custom-css verify "$@"; \
+    /usr/bin/code-server --version >/dev/null
+
+# The account the devcontainer stage made (UID 1000); the Quadlet runs it as the
+# operator through keep-id either way.
+USER ${MIOS_IDENTITY_USERNAME:-1000}
+# mios-ide.container passes only code-server flags and the workspace to open.
+ENTRYPOINT ["/usr/bin/code-server"]
+CMD []

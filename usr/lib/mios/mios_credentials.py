@@ -29,6 +29,10 @@ ttyd is the one exception to the shared credential: it takes its login only on a
 every local uid can read in /proc, so it gets its OWN login ([ttyd].auth_pass or
 MIOS_TTYD_AUTH_PASS, else a secret generated once), delivered by root through the credstore
 -- never a credential another surface uses (follow-up: ttyd behind the Portal).
+code-server (the IDE, [ide]) never serves the PUBLISHED vendor default: while the operator
+credential still equals the vendor tier's own [identity].default_password, the IDE gets a
+login generated once and kept 0600 root, which `mios-credential show code_server --reveal`
+(`sudo mios ide credentials --show`) prints on request; an operator-set login replaces it.
 """
 
 from __future__ import annotations
@@ -326,6 +330,7 @@ _SURFACE_TOML = {"portal": ("portal", "password"), "ttyd": ("ttyd", "auth_pass")
 _SURFACE_USER_TOML = {"portal": ("portal", "user"), "forge": ("services.forge", "admin_user"), "ttyd": ("ttyd", "auth_user")}
 _OWN_LOGIN = ("ttyd",)                # argv-only consumers: never the shared operator credential
 OWN_GENERATED = "generated"           # tier of an _OWN_LOGIN surface with no own login set
+GENERATED_FOR_DEFAULT = ("code_server",)  # a published vendor-default login becomes a generated one
 SECRETS_ENV_NAME = "secrets.env"      # Law 11: <[paths].etc_dir>/secrets.env, 0600 root
 CREDSTORE_DIR = "/run/credstore"      # systemd's ImportCredential= search dir -- not a tunable
 TOKEN_PREFIX = "mios-credential-apply-"
@@ -750,6 +755,39 @@ def _run(cmd, *, stdin=None, timeout=60):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, **kw)
 
 
+def _systemctl(ctx, unit: str) -> list:
+    """systemctl for `unit`: a [quadlets.scope].user unit runs in the operator's user manager."""
+    user = ((ctx or {}).get("user_units") or {}).get(unit)
+    return ["systemctl", "--user", f"--machine={user}@.host"] if user else ["systemctl"]
+
+
+def _user_units(data: dict) -> dict:
+    """{unit: operator} for every [quadlets.scope].user Quadlet's generated .service."""
+    user = _s(_sect(data, "identity").get("username")).strip()
+    scope = _sect(data, "quadlets.scope").get("user") or []
+    return {f"{_s(n).strip()}.service": user for n in scope if _s(n).strip()} if user else {}
+
+
+def published_defaults(surface: str) -> set:
+    """The credential values anyone can read in the image: the VENDOR tier's own
+    [identity].default_password and the surface's own vendor key."""
+    shipped = _vendor_tier()
+    out = {_s(_sect(shipped, "identity").get("default_password"))}
+    sk = _SURFACE_TOML.get(surface)
+    if sk:
+        out.add(_s(_sect(shipped, sk[0]).get(sk[1])))
+    out.discard("")
+    return out
+
+
+def _generated_for_default(surface: str, got: dict, ledger, create: bool) -> dict:
+    """A GENERATED_FOR_DEFAULT surface still on the published default gets its own login
+    (<ledger dir>/<surface>.generated, 0600 root, made once); any other value stands."""
+    if surface not in GENERATED_FOR_DEFAULT or got["value"] not in published_defaults(surface):
+        return got
+    return {"value": ledger.own_secret(surface, create=create), "tier": OWN_GENERATED, "shadowed": False}
+
+
 def _stage_restarts(ctx) -> None:
     """Persist intent BEFORE changing files; a crash or failed enqueue must remain retryable."""
     if not ctx["check"]:
@@ -757,9 +795,9 @@ def _stage_restarts(ctx) -> None:
             ctx["ledger"].queue_restart(ctx["surface"], unit)
 
 
-def _inactive_consumer(unit: str) -> bool:
+def _inactive_consumer(unit: str, ctx=None) -> bool:
     try:
-        res = _run(["systemctl", "show", "--property=ActiveState", "--value", unit])
+        res = _run(_systemctl(ctx, unit) + ["show", "--property=ActiveState", "--value", unit])
     except (OSError, subprocess.SubprocessError):
         return False              # unknown: keep activation pending without failing a pre-start hook
     return res.returncode == 0 and res.stdout.strip() in ("inactive", "failed")
@@ -771,12 +809,12 @@ def _retry_restarts(ctx) -> None:
         return
     for unit in ctx["ledger"].pending_restarts(ctx["surface"]):
         if not ctx["restart"]:
-            if _inactive_consumer(unit):
+            if _inactive_consumer(unit, ctx):
                 # Observe AFTER preparing files: a consumer starting during the write
                 # stays pending rather than being mistaken for an inactive consumer.
                 ctx["ledger"].restart_queued(ctx["surface"], unit)
             continue
-        res = _run(["systemctl", "--no-block", "try-restart", unit])
+        res = _run(_systemctl(ctx, unit) + ["--no-block", "try-restart", unit])
         ctx["restarted"].append(unit if res.returncode == 0 else f"{unit} (failed {res.returncode}; pending retry)")
         if res.returncode == 0:
             ctx["ledger"].restart_queued(ctx["surface"], unit)
@@ -1066,7 +1104,7 @@ def _code_server_hash(secret: str) -> str:
 
 def _apply_code_server(data, user, secret, ctx):
     import stat as _stat
-    home = _paths(data, "var_agents_dir")
+    home = _paths(data, "var_ide_dir")   # the IDE home ([ide]); the mios-ide Quadlet reads its config.yaml
     try:
         hst = os.lstat(home)
     except FileNotFoundError:
@@ -2184,7 +2222,8 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
             log(f"{surface}: {state}")
             continue
         try:
-            got = surface_password(surface, data, env=env)
+            got = _generated_for_default(surface, surface_password(surface, data, env=env), ledger,
+                                         create=not check)
             user = surface_user(surface, data)
             collides = False
             if surface in _OWN_LOGIN:
@@ -2213,10 +2252,11 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                    "restart": restart, "collides": collides,
                    "operator_set": _operator_set(got["tier"], taken),
                    "ledger": ledger, "surface": surface, "fingerprint": fp,
+                   "user_units": _user_units(data),
                    "restart_units": [_s(_sect(data, "units").get(key)).strip()
                                      for key in _RESTART_KEYS.get(surface, ())
                                      if _s(_sect(data, "units").get(key)).strip()]}
-            if surface in _OWN_LOGIN and not got["value"]:
+            if (surface in _OWN_LOGIN or got["tier"] == OWN_GENERATED) and not got["value"]:
                 state = "drift"                 # --check before the first apply generated it
             elif check and surface == "forge":
                 state = "unchanged" if ctx["fp_same"] or not ctx["operator_set"] else "drift"
@@ -2259,6 +2299,24 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
         for note in ctx["notes"]:
             log(note)
     return rc
+
+
+def login_report(surface: str, data: dict, *, reveal: bool = False, env=None) -> list:
+    """The lines `mios-credential show` prints (root): the login name and where its secret
+    comes from. The value is printed only with reveal=True and only for a GENERATED login;
+    an operator-set one is the operator's own mios.html credential and is never echoed."""
+    if surface not in GENERATED_FOR_DEFAULT:
+        raise CredentialError(f"show reports {', '.join(GENERATED_FOR_DEFAULT)}, not '{surface}'")
+    ledger = Ledger(_paths(data, "var_credential_apply_dir"), readonly=True)
+    got = _generated_for_default(surface, surface_password(surface, data, env=env), ledger, create=False)
+    lines = [f"user: {surface_user(surface, data)}"]
+    if got["tier"] != OWN_GENERATED:
+        return lines + [f"source: the operator credential ({got['tier']}), your mios.html login"]
+    if not got["value"]:
+        return lines + [f"source: a generated login, not made yet (`mios-credential apply {surface}` makes it)"]
+    lines.append(f"source: a generated login, kept 0600 root in {os.path.join(ledger.dir, surface + '.generated')}")
+    lines.append(f"password: {got['value']}" if reveal else "password: not shown (add --reveal)")
+    return lines
 
 
 def ttyd_argv(args: list, env=None) -> list:

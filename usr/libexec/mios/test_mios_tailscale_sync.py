@@ -1018,6 +1018,11 @@ class TestTailscaleServe(unittest.TestCase):
                 (_R_PORTAL + 'credential = "ttyd"\n', '[identity]\ndefault_password = "fixture-op-pw"\n', []),
                 (_R_PORTAL + 'credential = "ttyd"\n', '[ttyd]\nauth_pass = "fixture-ttyd-own"\n',
                  [f"serve --bg --https=443 --set-path=/ {target}"]),
+                # code_server (the IDE) is never served on the vendor default -- the reconciler
+                # generates its login -- so the default does not refuse its route, the operator's either.
+                (_R_PORTAL + 'credential = "code_server"\n', "", [f"serve --bg --https=443 --set-path=/ {target}"]),
+                (_R_PORTAL + 'credential = "code_server"\n', '[identity]\ndefault_password = "fixture-op-pw"\n',
+                 [f"serve --bg --https=443 --set-path=/ {target}"]),
                 # Negative control: the same route without `credential` publishes the vendor default.
                 (_R_PORTAL, "", [f"serve --bg --https=443 --set-path=/ {target}"])):
             toml = ident + _serve_toml(self.d, route, self.up)

@@ -1,6 +1,6 @@
-# AI-hint: Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the mios-agents image and builders.
-# AI-related: /usr/libexec/mios/mios-vscode-custom-css, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/agents/Containerfile, /usr/libexec/mios/mios-agents-firstboot.sh, /src/mios-rs/miosd/src/main.rs
-# AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestAgentsContainerfile, TestBuilders
+# AI-hint: Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.
+# AI-related: /usr/libexec/mios/mios-vscode-custom-css, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
+# AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders
 
 import hashlib
 import importlib.machinery
@@ -22,8 +22,7 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TOOL = os.path.join(ROOT, "usr/libexec/mios/mios-vscode-custom-css")
 CSS = os.path.join(ROOT, "usr/share/mios/themes/code-server-terminal.css")
-CF = os.path.join(ROOT, "usr/share/mios/agents/Containerfile")
-FIRSTBOOT = os.path.join(ROOT, "usr/libexec/mios/mios-agents-firstboot.sh")
+CF = os.path.join(ROOT, "usr/share/mios/ide/Containerfile")
 MAIN_RS = os.path.join(ROOT, "src/mios-rs/miosd/src/main.rs")
 TOML = os.path.join(ROOT, "usr/share/mios/mios.toml")
 WB = "/usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html"
@@ -647,37 +646,37 @@ def rust_toolchain_violations(script, containerfile):
 
 
 def containerfile_violations(text):
-    """Every way the agents Containerfile fails to pin code-server or to bake and verify both patches."""
+    """Every way the IDE layer's Containerfile fails to pin code-server or to bake and verify both patches."""
     errs = []
     lines = [ln.strip() for ln in text.replace("\\\n", " ").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     froms = [i for i, ln in enumerate(lines) if ln.startswith("FROM ")]
     cs = [i for i in froms if "ghcr.io/coder/code-server" in lines[i]]
     if not cs:
-        errs.append("agents/Containerfile: no FROM ghcr.io/coder/code-server")
+        errs.append("ide/Containerfile: no FROM ghcr.io/coder/code-server")
     for i in cs:
         if not re.fullmatch(r"FROM ghcr\.io/coder/code-server:\$\{MIOS_CODE_SERVER_VERSION\}(?: AS [A-Za-z0-9_-]+)?", lines[i]):
-            errs.append(f"agents/Containerfile: {lines[i]} (unpinned)")
+            errs.append(f"ide/Containerfile: {lines[i]} (unpinned)")
         if "ARG MIOS_CODE_SERVER_VERSION" not in lines[:i]:
-            errs.append("agents/Containerfile: ARG MIOS_CODE_SERVER_VERSION (no default) must precede the FROM")
+            errs.append("ide/Containerfile: ARG MIOS_CODE_SERVER_VERSION (no default) must precede the FROM")
     for ln in lines:
         if re.match(r"ARG (MIOS_CODE_SERVER_VERSION|CODE_SERVER_\w+_PX)=", ln):
-            errs.append(f"agents/Containerfile: {ln} (a default bypasses the layered loader)")
+            errs.append(f"ide/Containerfile: {ln} (a default bypasses the layered loader)")
     after = lines[cs[0] + 1:] if cs else lines
     for a in ("CODE_SERVER_SCROLLBAR_PX", "CODE_SERVER_PERIMETER_PX"):
         if f"ARG {a}" not in after:
-            errs.append(f"agents/Containerfile: ARG {a} missing after FROM")
+            errs.append(f"ide/Containerfile: ARG {a} missing after FROM")
     for src in (IMG_TOOL, IMG_CSS):
         if not any(re.fullmatch(rf"COPY --from=mios {re.escape(src)} \S+", ln) for ln in lines):
-            errs.append(f"agents/Containerfile: COPY --from=mios {src} missing")
+            errs.append(f"ide/Containerfile: COPY --from=mios {src} missing")
     runs = " ".join(ln for ln in lines if ln.startswith("RUN "))
     if f"wb={WB}" not in runs or 'test -f "$wb"' not in runs:
-        errs.append(f"agents/Containerfile: test -f {WB} missing")
+        errs.append(f"ide/Containerfile: test -f {WB} missing")
     for flag, arg in (("--scrollbar-px", "CODE_SERVER_SCROLLBAR_PX"), ("--perimeter-px", "CODE_SERVER_PERIMETER_PX")):
         if not re.search(rf'{flag} "\$\{{{arg}:\?\}}"', runs):
-            errs.append(f"agents/Containerfile: {flag} not fed by a required ${{{arg}}}")
+            errs.append(f"ide/Containerfile: {flag} not fed by a required ${{{arg}}}")
     for verb in ("patch", "verify"):
         if not re.search(rf'python3 {re.escape(IMG_TOOL)} {verb} "\$@"', runs):
-            errs.append(f"agents/Containerfile: {IMG_TOOL} {verb} not run")
+            errs.append(f"ide/Containerfile: {IMG_TOOL} {verb} not run")
     return errs
 
 
@@ -696,22 +695,40 @@ def builder_violations(name, text):
     return errs
 
 
-class TestAgentsContainerfile(unittest.TestCase):
+class TestIdeContainerfile(unittest.TestCase):
 
     def test_repo_containerfile_is_clean(self):
         self.assertEqual(containerfile_violations(_read(CF)), [])
 
+    def test_the_layer_sits_on_the_devcontainer_and_keeps_only_a_verified_bake(self):
+        lines = [ln.strip() for ln in _read(CF).replace("\\\n", " ").splitlines()
+                 if ln.strip() and not ln.lstrip().startswith("#")]
+        froms = [ln for ln in lines if ln.startswith("FROM ")]
+        self.assertEqual(froms[-1], "FROM ${MIOS_IDE_BASE}", "the IDE layer must sit on the devcontainer image")
+        self.assertIn("ARG MIOS_IDE_BASE", lines[:lines.index(froms[-1])])
+        run = next(ln for ln in lines if ln.startswith("RUN --mount=type=bind,from=editor"))
+        # The base's own code-server is kept only when it is the pinned version AND verifies.
+        self.assertRegex(run, r'\[ "\$\(version /usr/lib/code-server\)" = "\$pinned" \]')
+        self.assertIn('"$pinned" = "${MIOS_CODE_SERVER_VERSION:?}"', run)
+        mutant = _read(CF).replace('[ "$(version /usr/lib/code-server)" = "$pinned" ] && ', "")
+        self.assertNotEqual(mutant, _read(CF))
+        self.assertNotRegex(mutant.replace("\\\n", " "), r'\[ "\$\(version /usr/lib/code-server\)" = "\$pinned" \]')
+
+    def test_the_war_room_no_longer_bakes_code_server(self):
+        agents = _read(os.path.join(ROOT, "usr/share/mios/agents/Containerfile"))
+        self.assertIn("ide/Containerfile: no FROM ghcr.io/coder/code-server", containerfile_violations(agents))
+
     def test_latest_is_named(self):
         text = re.sub(r"(?m)^FROM ghcr\.io/coder/code-server:.*$", "FROM ghcr.io/coder/code-server:latest", _read(CF))
-        self.assertIn("agents/Containerfile: FROM ghcr.io/coder/code-server:latest (unpinned)", containerfile_violations(text))
+        self.assertIn("ide/Containerfile: FROM ghcr.io/coder/code-server:latest (unpinned)", containerfile_violations(text))
 
     def test_stage_alias_does_not_hide_an_unpinned_image(self):
         text = re.sub(r"(?m)^FROM ghcr\.io/coder/code-server:.*$", "FROM ghcr.io/coder/code-server:latest AS editor", _read(CF))
-        self.assertIn("agents/Containerfile: FROM ghcr.io/coder/code-server:latest AS editor (unpinned)", containerfile_violations(text))
+        self.assertIn("ide/Containerfile: FROM ghcr.io/coder/code-server:latest AS editor (unpinned)", containerfile_violations(text))
 
     def test_missing_verify_is_named(self):
         text = _read(CF).replace(f'{IMG_TOOL} verify "$@"', "true")
-        self.assertIn(f"agents/Containerfile: {IMG_TOOL} verify not run", containerfile_violations(text))
+        self.assertIn(f"ide/Containerfile: {IMG_TOOL} verify not run", containerfile_violations(text))
 
     def test_defaulted_arg_is_named(self):
         text = _read(CF).replace("ARG CODE_SERVER_PERIMETER_PX\n", "ARG CODE_SERVER_PERIMETER_PX=4\n")
@@ -720,56 +737,19 @@ class TestAgentsContainerfile(unittest.TestCase):
 
 class TestBuilders(unittest.TestCase):
 
-    def test_both_builders_clean(self):
-        self.assertEqual(builder_violations("mios-agents-firstboot.sh", _read(FIRSTBOOT)), [])
+    # The one builder is miosd (`build-if-missing ide`); its SSOT reads, pin refusal and the
+    # devcontainer -> layer order are unit-tested in main.rs (ide_builds_*, ide_refuses_*).
+    def test_the_builder_is_clean(self):
         self.assertEqual(builder_violations("miosd main.rs", _read(MAIN_RS)), [])
 
     def test_dropped_arg_is_named(self):
         text = _read(MAIN_RS).replace("CODE_SERVER_PERIMETER_PX=", "X=")
         self.assertIn("miosd main.rs: --build-arg CODE_SERVER_PERIMETER_PX missing", builder_violations("miosd main.rs", text))
 
-    def _resolve(self, values):
-        """Run firstboot's resolve_build_args against a stub mios-toml-get that serves `values`."""
-        body = re.search(r"(?ms)^resolve_build_args\(\) \{.*?^\}", _read(FIRSTBOOT)).group(0)
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = os.path.join(tmp, "mios-toml-get")
-            with open(stub, "w", newline="\n") as f:
-                f.write("#!/bin/sh\ncase \"$1 $2\" in\n")
-                for (section, key), v in values.items():
-                    f.write(f"  '{section} {key}') printf '%s\\n' '{v}' ;;\n")
-                f.write("esac\n")
-            os.chmod(stub, os.stat(stub).st_mode | stat.S_IXUSR)
-            shell_stub = _bash_directory(tmp) + "/mios-toml-get"
-            script = (f'set -euo pipefail\nTOML_GET="{shell_stub}"\nlog() {{ echo "$*" >&2; }}\n{body}\n'
-                      'resolve_build_args\nprintf "%s\\n" "${BUILD_ARGS[@]}"\n')
-            result = subprocess.run(["bash", "-s"], input=script.encode(), capture_output=True)
-            result.stdout = result.stdout.decode()
-            result.stderr = result.stderr.decode()
-            return result
-
-    def test_firstboot_resolves_ssot_values(self):
-        with open(TOML, "rb") as f:
-            data = tomllib.load(f)
-        img = data["image"]["sidecars"]["code_server"]
-        edge = data["theme"]["edge"]
-        vals = {("image.sidecars", "code_server"): img,
-                ("theme.edge", "code_server_scrollbar_px"): edge["code_server_scrollbar_px"],
-                ("theme.edge", "code_server_perimeter_px"): edge["code_server_perimeter_px"]}
-        r = self._resolve(vals)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split("\n")[:-1], [
-            "--build-arg", f"MIOS_CODE_SERVER_VERSION={img.rsplit(':', 1)[1]}",
-            "--build-arg", f"CODE_SERVER_SCROLLBAR_PX={edge['code_server_scrollbar_px']}",
-            "--build-arg", f"CODE_SERVER_PERIMETER_PX={edge['code_server_perimeter_px']}",
-            "--build-context", "mios=/"])
-
-    def test_firstboot_refuses_unpinned(self):
-        for img in ("ghcr.io/coder/code-server:latest", "ghcr.io/coder/code-server", "localhost:5000/code-server"):
-            r = self._resolve({("image.sidecars", "code_server"): img,
-                               ("theme.edge", "code_server_scrollbar_px"): 0,
-                               ("theme.edge", "code_server_perimeter_px"): 0})
-            self.assertNotEqual(r.returncode, 0, img)
-            self.assertIn(f"'{img}' has no pinned tag", r.stderr)
+    def test_the_war_room_builder_bakes_no_code_server(self):
+        firstboot = _read(os.path.join(ROOT, "usr/libexec/mios/mios-agents-firstboot.sh"))
+        for leftover in ("MIOS_CODE_SERVER_VERSION", "--build-context", "code-server-mobile-settings"):
+            self.assertNotIn(leftover, firstboot)
 
 
 class TestDevcontainerPublicationSmoke(unittest.TestCase):

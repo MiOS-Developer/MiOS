@@ -156,6 +156,7 @@ they are correct by construction rather than by maintenance.
 | `usr/share/doc/mios/guides/hud.md` | The MiOS HUD's information architecture: the dock (localhost and sessions: apps, windows, sessions, VMs, moving windows between them) and the topbar (inbound, external, notifications, systems). What... |
 | `usr/share/doc/mios/guides/hummingbird-distroless.md` | MiOS architectural documentation: Hummingbird: Distroless Agent-Pipe Service. |
 | `usr/share/doc/mios/guides/ide-agents.md` | How the code-server IDE carries the MiOS agent catalog: the [ide.agents] selection, the Day-N prefix and `mios agents --update`, the [ide.extensions] list and the rows that stay terminal-only, the... |
+| `usr/share/doc/mios/guides/ide.md` | The ONE IDE (mios-ide): code-server serving the full MiOS devcontainer image, rootless as the operator on every Blade, node and MiOS-DEV whose role grants it -- the image, the unit, the login and its... |
 | `usr/share/doc/mios/guides/inference-consolidation.md` | MiOS architectural documentation: Inference consolidation (WS-CONV-07). |
 | `usr/share/doc/mios/guides/install.md` | Documentation for ingesting the 'MiOS' knowledge base into any OpenAI-API-compatible runtime; procedures for local inference (mios-llm-light, port key `llm_light`), pgvector RAG ingestion, and evals... |
 | `usr/share/doc/mios/guides/memory-tiering.md` | MiOS architectural documentation: Memory Tiering Guide (WS-CONV-11). |
