@@ -2260,6 +2260,8 @@
           <input type="number" id="f-llamacpp-light-batch" data-key="llamacpp.light_batch_size" data-type="int" min="1" max="2147483647" step="1" value="2048">
           <label for="f-llamacpp-light-ubatch">Light inference physical batch size (tokens; at most the logical batch)</label>
           <input type="number" id="f-llamacpp-light-ubatch" data-key="llamacpp.light_ubatch_size" data-type="int" min="1" max="2147483647" step="1" value="512">
+          <label for="f-llamacpp-light-cache-ram">Light inference prompt cache RAM (MiB; 0 disables)</label>
+          <input type="number" id="f-llamacpp-light-cache-ram" data-key="llamacpp.light_cache_ram" data-type="int" min="0" max="2147483647" step="1" value="0">
           <label for="f-ai-embed">embed_model</label>
           <input type="text" id="f-ai-embed" data-key="ai.embed_model" placeholder="nomic-embed-text">
           <label for="f-ai-bake">bake_models (CSV; consumed by model prep scripts)</label>

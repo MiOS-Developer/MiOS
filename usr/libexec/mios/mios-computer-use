@@ -74,9 +74,9 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
 sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+    os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
 sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "ui"))
+    os.path.dirname(os.path.realpath(__file__)), "ui"))
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
 try:

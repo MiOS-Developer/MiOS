@@ -334,4 +334,27 @@ grep -qx 'SSOT_HW_CAPS=stream-host=gpu-encoder' <<<"$_q" \
     || die "the shipped SSOT must gate stream-host on the gpu-encoder proof"
 ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, [blade].wsl_gpu_fallback reaches it, and [blade.hardware_caps] + [streaming.encoder] reach the encoder proof"
 
-log "PASS: ${PASS}/28 assertions"
+# --- WSL hostname tag ignores randomized MAC, bare metal incorporates MAC ----
+eval "$(sed -n '/^_hostname_tag()/,/^}/p' "$SCRIPT")"
+declare -F _hostname_tag >/dev/null || die "_hostname_tag helper missing from role-apply"
+_virt_line=$(grep -n 'VIRT=$(systemd-detect-virt 2>/dev/null) || true' "$SCRIPT" | head -1 | cut -d: -f1)
+_tag_line=$(grep -n '_hostname_tag "\$MACH_ID"' "$SCRIPT" | head -1 | cut -d: -f1)
+[[ -n "$_virt_line" && -n "$_tag_line" && "$_virt_line" -lt "$_tag_line" ]] \
+    || die "VIRT must be detected before _hostname_tag computes the hostname"
+
+_mach="0123456789abcdef0123456789abcdef"
+_wsl_expected="$(echo "$_mach" | md5sum | head -c 5)"
+_wsl_tag_a="$(_hostname_tag "$_mach" "00:15:5d:31:46:30" "wsl")"
+_wsl_tag_b="$(_hostname_tag "$_mach" "00:15:5d:2c:38:60" "wsl")"
+[[ "$_wsl_tag_a" == "$_wsl_expected" && "$_wsl_tag_a" == "$_wsl_tag_b" ]] \
+    || die "WSL hostname tag drifted across MACs: a='$_wsl_tag_a' b='$_wsl_tag_b' want='$_wsl_expected'"
+ok "WSL hostname tag ignores randomized virtual MAC and stays stable"
+
+_bm_tag_a="$(_hostname_tag "$_mach" "aa:bb:cc:dd:ee:01" "None")"
+_bm_tag_b="$(_hostname_tag "$_mach" "aa:bb:cc:dd:ee:02" "None")"
+_kvm_tag_a="$(_hostname_tag "$_mach" "aa:bb:cc:dd:ee:01" "kvm")"
+[[ "$_bm_tag_a" != "$_bm_tag_b" && "$_bm_tag_a" == "$_kvm_tag_a" && "$_bm_tag_a" == "$(echo "${_mach}aa:bb:cc:dd:ee:01" | md5sum | head -c 5)" ]] \
+    || die "non-WSL hostname tag failed to incorporate MAC: a='$_bm_tag_a' b='$_bm_tag_b' kvm='$_kvm_tag_a'"
+ok "bare-metal and non-WSL guests incorporate MAC into the hostname tag"
+
+log "PASS: ${PASS}/30 assertions"

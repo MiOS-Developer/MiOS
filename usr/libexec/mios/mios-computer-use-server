@@ -58,7 +58,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+    os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
 from fastapi import FastAPI, Request, Response

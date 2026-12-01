@@ -533,6 +533,46 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No unique operator desktop session is ready"):
                 CU._invocation_window_list(True, local_only=True)
 
+    def test_symlinked_libexec_tools_resolve_real_lib_paths(self):
+        """All 4 CUA/PC-control scripts resolve ../../lib/mios via realpath when invoked through symlinks."""
+        libexec = ROOT / "usr" / "libexec" / "mios"
+        with tempfile.TemporaryDirectory(prefix="mios-symlink-cua-") as tmp:
+            bindir = Path(tmp) / "local" / "bin"
+            bindir.mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            for name, argv in (
+                ("mios-computer-use", ["--openai-tools"]),
+                ("mios-pc-control", ["--help"]),
+                ("mios-pc-vision", ["--help"]),
+            ):
+                link = bindir / name
+                link.symlink_to(libexec / name)
+                res = subprocess.run(
+                    [sys.executable, str(link), *argv],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    cwd=tmp,
+                )
+                self.assertEqual(res.returncode, 0, f"{name} symlink failed: {res.stderr}")
+
+            srv_link = bindir / "mios-computer-use-server"
+            srv_link.symlink_to(libexec / "mios-computer-use-server")
+            srv_res = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import runpy, sys; mod = runpy.run_path(sys.argv[1], run_name='symlink_check'); "
+                    "assert 'mios_toml' in sys.modules and callable(mod.get('main'))",
+                    str(srv_link),
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=tmp,
+            )
+            self.assertEqual(srv_res.returncode, 0, f"mios-computer-use-server symlink failed: {srv_res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

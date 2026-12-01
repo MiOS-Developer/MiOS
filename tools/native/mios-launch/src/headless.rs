@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{env, mem, ptr, thread};
+use std::{env, fs, mem, ptr, thread};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_DEPENDENT_SERVICES_RUNNING,
@@ -913,6 +913,100 @@ impl WindowsHost for Win32Host {
             (code, text) => Err(format!("dism exit {code}: {}", last_line(&text))),
         }
     }
+    fn register_logon_task(&mut self, full_name: &str, xml: &str) -> Result<(), String> {
+        let tmp = env::temp_dir().join(format!("mios-task-{}.xml", std::process::id()));
+        fs::write(&tmp, xml.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let tmp_str = tmp.to_string_lossy().into_owned();
+        let res = tool(
+            "schtasks.exe",
+            &["/Create", "/TN", full_name, "/XML", &tmp_str, "/F"],
+        );
+        let _ = fs::remove_file(&tmp);
+        match res? {
+            (0, _) => Ok(()),
+            (code, text) => Err(format!(
+                "schtasks /Create {full_name}: exit {code}: {}",
+                last_line(&text)
+            )),
+        }
+    }
+    fn unregister_logon_task(&mut self, full_name: &str) -> Result<(), String> {
+        if let Ok((0, _)) = tool("schtasks.exe", &["/Query", "/TN", full_name]) {
+            match tool("schtasks.exe", &["/Delete", "/TN", full_name, "/F"])? {
+                (0, _) => {}
+                (code, text) => {
+                    return Err(format!(
+                        "schtasks /Delete {full_name}: exit {code}: {}",
+                        last_line(&text)
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+    fn steam_executable(&self, run_value: &str) -> Result<Option<String>, String> {
+        if let Some(cmd) = reg_sz(
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            run_value,
+        )? {
+            if let Some(exe) = hl::extract_executable_path(&cmd) {
+                return Ok(Some(exe));
+            }
+        }
+        if let Some(exe) = reg_sz(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamExe")? {
+            let norm = exe.trim().replace('/', "\\");
+            if !norm.is_empty() {
+                return Ok(Some(norm));
+            }
+        }
+        if let Some(dir) = reg_sz(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")? {
+            let norm = dir.trim().replace('/', "\\");
+            if !norm.is_empty() {
+                return Ok(Some(format!("{}\\steam.exe", norm.trim_end_matches('\\'))));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn reg_sz(root: HKEY, sub: &str, name: &str) -> Result<Option<String>, String> {
+    let key = wide(sub);
+    let val = wide(name);
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let mut size = 0u32;
+    match unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            val.as_ptr(),
+            flags,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut size,
+        )
+    } {
+        0 => {}
+        ERROR_FILE_NOT_FOUND => return Ok(None),
+        e => return Err(format!("{sub}\\{name}: error {e}")),
+    }
+    let mut buf = vec![0u16; size as usize / 2 + 1];
+    let mut size = (buf.len() * 2) as u32;
+    match unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            val.as_ptr(),
+            flags,
+            ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size,
+        )
+    } {
+        0 => Ok(Some(utf16(&buf))),
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        e => Err(format!("{sub}\\{name}: error {e}")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -951,7 +1045,7 @@ fn print(lines: &[String]) {
 /// WSL guest's capability check.
 fn usage(hint: Option<String>) -> String {
     let mut text = format!(
-        "mios-launch --headless <on|off|toggle|status|plan|help> [--admin --plan PATH] [--no-landing]   ({})\n\
+        "mios-launch --headless <on|off|toggle|status|plan|steam-reconcile|help> [--admin --plan PATH] [--no-landing]   ({})\n\
          \n\
          Turns this Windows Blade headless without rebooting or signing anyone out, and back to the\n\
          graphical Xbox mode. Lists, paths and commands: mios.toml [blade.headless.windows].\n\
@@ -1013,6 +1107,22 @@ pub fn run(args: &[String], resolve: Resolve<'_>, terminal: Option<PathBuf>) -> 
             ))
         });
         println!("{}", usage(hint));
+        return Ok(());
+    }
+    if action == "steam-reconcile" {
+        let local = base("LOCALAPPDATA")?;
+        let plan_path = match value(args, "--plan")? {
+            Some(p) => PathBuf::from(p),
+            None => local.join(r"MiOS\state\headless-plan.json"),
+        };
+        let plan = match read::<PlanFile>(&plan_path)? {
+            Some(pf) => pf.plan,
+            None => {
+                let (config, _) = resolve()?;
+                WindowsPlan::from_ssot(&config)?
+            }
+        };
+        println!("{}", hl::windows_steam_reconcile(&plan, &mut host)?);
         return Ok(());
     }
     let (config, engine) = resolve()?;

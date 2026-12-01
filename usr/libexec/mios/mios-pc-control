@@ -30,7 +30,7 @@ def usage():
     sys.exit(0)
 
 sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+    os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
 from mios_oscontrol_client import executor_endpoint, request_json, require_verdict  # noqa: E402
 
 def _get_executor_endpoint():

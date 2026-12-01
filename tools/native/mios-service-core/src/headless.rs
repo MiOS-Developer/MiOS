@@ -244,6 +244,28 @@ pub struct Elevate {
     pub account: String,
 }
 
+/// `[blade.headless.windows]` steam_task_*: per-user logon task reconciling Steam (-silent)
+/// when the session shell is tmux-os rather than explorer.exe.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteamTaskPolicy {
+    pub task_path: String,
+    pub task_name: String,
+    pub delay_s: u64,
+    pub process: String,
+    pub args: Vec<String>,
+    pub run_value: String,
+}
+
+impl SteamTaskPolicy {
+    pub fn full_task_name(&self) -> String {
+        format!(
+            "{}\\{}",
+            self.task_path.trim_end_matches('\\'),
+            self.task_name
+        )
+    }
+}
+
 /// `[blade.headless.windows]`, resolved: every list, path and command the toggle uses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsPlan {
@@ -281,6 +303,8 @@ pub struct WindowsPlan {
     pub power: PowerPolicy,
     #[serde(default)]
     pub features: FeaturePolicy,
+    #[serde(default)]
+    pub steam_task: SteamTaskPolicy,
 }
 
 /// One Windows command line from an argv (CommandLineToArgvW rules). The program is always
@@ -433,6 +457,40 @@ impl WindowsPlan {
             port: reference(doc, t, path, "elevate_port_ref")?,
             account: text(t, path, "elevate_account")?,
         };
+        let steam_task_path = text(t, path, "steam_task_path")?;
+        if !steam_task_path.starts_with('\\') || steam_task_path.len() <= 1 {
+            return Err(format!(
+                "SSOT {path}.steam_task_path must be a Windows task folder starting with \\"
+            ));
+        }
+        let steam_task_name = text(t, path, "steam_task_name")?;
+        if steam_task_name.contains(['/', '\\']) {
+            return Err(format!(
+                "SSOT {path}.steam_task_name must not contain path separators"
+            ));
+        }
+        let steam_process = text(t, path, "steam_process")?;
+        if steam_process
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
+        {
+            return Err(format!(
+                "SSOT {path}.steam_process must be a single process name"
+            ));
+        }
+        if !listed(&protected_processes, &steam_process) {
+            return Err(format!(
+                "SSOT {TABLE}: steam_process {steam_process} must be listed in protected_processes"
+            ));
+        }
+        let steam_task = SteamTaskPolicy {
+            task_path: steam_task_path,
+            task_name: steam_task_name,
+            delay_s: number(t, path, "steam_task_delay_s", 3600)?,
+            process: steam_process,
+            args: argv(t, path, "steam_args")?,
+            run_value: text(t, path, "steam_run_value")?,
+        };
         Ok(Self {
             launcher: text(t, path, "launcher")?,
             user_state: text(t, path, "user_state")?,
@@ -456,6 +514,7 @@ impl WindowsPlan {
             task_prefixes,
             power,
             features,
+            steam_task,
         })
     }
 
@@ -610,6 +669,12 @@ pub trait WindowsHost {
     /// Enable or disable a feature without ever restarting; Ok(true) = Windows finishes the
     /// change at the next reboot.
     fn set_feature(&mut self, name: &str, enable: bool) -> Result<bool, String>;
+    /// Register or replace a per-user scheduled task from its XML definition.
+    fn register_logon_task(&mut self, full_name: &str, xml: &str) -> Result<(), String>;
+    /// Remove a per-user scheduled task if present (idempotent when absent).
+    fn unregister_logon_task(&mut self, full_name: &str) -> Result<(), String>;
+    /// Resolve the Steam executable path from HKCU Run (`run_value`) or Valve registry fallback.
+    fn steam_executable(&self, run_value: &str) -> Result<Option<String>, String>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,6 +724,9 @@ pub struct UserState {
     /// HKCU values `on` set, with what they were before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<ValueRecord>,
+    /// Per-user logon task registered by `on` (e.g. `\MiOS\mios-headless-steam`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_task: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1465,7 +1533,8 @@ pub fn windows_user_on(
         state.landing = Some(plan.landing.join(" "));
     }
     // The tmux-os session type: the next sign-in starts the landing terminal instead of the desktop.
-    let line = session_shell_line(plan, &host.local_app_data()?);
+    let local_app_data = host.local_app_data()?;
+    let line = session_shell_line(plan, &local_app_data);
     let current = host.session_shell(plan)?;
     if state.shell_prev.is_none() {
         state.shell_prev = Some(match current.as_deref() {
@@ -1482,10 +1551,160 @@ pub fn windows_user_on(
         "session shell: {line} (was {})",
         state.shell_prev.as_deref().unwrap_or(SHELL_UNSET)
     ));
+    if !plan.steam_task.task_name.is_empty() {
+        let launcher_exe = format!(
+            "{}\\{}",
+            local_app_data.trim_end_matches('\\'),
+            plan.launcher
+        );
+        let task_full = plan.steam_task.full_task_name();
+        let xml = steam_logon_task_xml(plan, &launcher_exe);
+        host.register_logon_task(&task_full, &xml)?;
+        state.steam_task = Some(task_full.clone());
+        report.push(format!(
+            "steam logon task: {task_full} registered (delay {}s)",
+            plan.steam_task.delay_s
+        ));
+    }
     report.push(RECOVERY.into());
     state.shell = Some(line);
     state.free_mb_after = host.free_memory_mb();
     Ok((state, report))
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Windows Task Scheduler XML for the per-user Steam logon reconciler (`PT{delay_s}S`, LeastPrivilege).
+pub fn steam_logon_task_xml(plan: &WindowsPlan, launcher_exe: &str) -> String {
+    let delay = plan.steam_task.delay_s;
+    let cmd = xml_escape(launcher_exe);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
+         \x20 <RegistrationInfo>\n\
+         \x20   <Description>MiOS headless Steam Remote Play reconciler</Description>\n\
+         \x20 </RegistrationInfo>\n\
+         \x20 <Triggers>\n\
+         \x20   <LogonTrigger>\n\
+         \x20     <Enabled>true</Enabled>\n\
+         \x20     <Delay>PT{delay}S</Delay>\n\
+         \x20   </LogonTrigger>\n\
+         \x20 </Triggers>\n\
+         \x20 <Principals>\n\
+         \x20   <Principal id=\"Author\">\n\
+         \x20     <LogonType>InteractiveToken</LogonType>\n\
+         \x20     <RunLevel>LeastPrivilege</RunLevel>\n\
+         \x20   </Principal>\n\
+         \x20 </Principals>\n\
+         \x20 <Settings>\n\
+         \x20   <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n\
+         \x20   <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
+         \x20   <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n\
+         \x20   <AllowHardTerminate>true</AllowHardTerminate>\n\
+         \x20   <StartWhenAvailable>true</StartWhenAvailable>\n\
+         \x20   <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n\
+         \x20   <AllowStartOnDemand>true</AllowStartOnDemand>\n\
+         \x20   <Enabled>true</Enabled>\n\
+         \x20   <Hidden>false</Hidden>\n\
+         \x20   <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n\
+         \x20 </Settings>\n\
+         \x20 <Actions Context=\"Author\">\n\
+         \x20   <Exec>\n\
+         \x20     <Command>{cmd}</Command>\n\
+         \x20     <Arguments>--headless steam-reconcile</Arguments>\n\
+         \x20   </Exec>\n\
+         \x20 </Actions>\n\
+         </Task>\n"
+    )
+}
+
+/// Extract the executable path from a Windows Run command line (`"C:\...\steam.exe" -silent` or unquoted).
+pub fn extract_executable_path(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let exe = rest[..end].trim();
+        return (!exe.is_empty()).then(|| exe.to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(idx) = lower.find(".exe") {
+        let after = idx + 4;
+        if trimmed.as_bytes().get(after).is_none_or(|b| b.is_ascii_whitespace()) {
+            return Some(trimmed[..after].to_owned());
+        }
+    }
+    trimmed.split_whitespace().next().map(str::to_owned)
+}
+
+fn shell_is_explorer(plan: &WindowsPlan, shell: Option<&str>) -> bool {
+    let Some(raw) = shell.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let token = extract_executable_path(raw).unwrap_or_else(|| raw.to_owned());
+    let base = token.rsplit(['\\', '/']).next().unwrap_or(&token);
+    windows_name_eq(base, &plan.shell.process)
+}
+
+/// Logon reconciler for `\MiOS\mios-headless-steam`: starts Steam (`-silent`) when the session
+/// shell is not explorer and Steam is not already running in this session.
+pub fn windows_steam_reconcile(
+    plan: &WindowsPlan,
+    host: &mut impl WindowsHost,
+) -> Result<String, String> {
+    if !plan.process_protected(&plan.steam_task.process) {
+        return Err(format!(
+            "SSOT {TABLE}: steam_process {} is not in protected_processes",
+            plan.steam_task.process
+        ));
+    }
+    let shell = host.session_shell(plan)?;
+    if shell_is_explorer(plan, shell.as_deref()) {
+        return Ok(format!(
+            "steam reconcile: skipped (session shell is {})",
+            plan.shell.process
+        ));
+    }
+    let session = host.session();
+    if host
+        .processes()?
+        .iter()
+        .any(|p| p.session == session && windows_name_eq(&p.name, &plan.steam_task.process))
+    {
+        return Ok(format!(
+            "steam reconcile: skipped ({} already running)",
+            plan.steam_task.process
+        ));
+    }
+    let Some(exe) = host.steam_executable(&plan.steam_task.run_value)? else {
+        return Ok(format!(
+            "steam reconcile: skipped ({} executable not registered)",
+            plan.steam_task.run_value
+        ));
+    };
+    let mut argv = vec![exe.clone()];
+    argv.extend(plan.steam_task.args.iter().cloned());
+    host.run(&argv)?;
+    Ok(format!(
+        "steam reconcile: launched {} {}",
+        exe,
+        plan.steam_task.args.join(" ")
+    ))
 }
 
 /// Put the per-user session shell back: the recorded value, or none when it was unset. Without a
@@ -1525,6 +1744,16 @@ pub fn windows_user_off(
 ) -> Result<Vec<String>, String> {
     // First: explorer started while another program is the session shell opens only a folder window.
     let mut report = vec![restore_session_shell(plan, host, state)?];
+    let task_full = state
+        .and_then(|s| s.steam_task.as_deref())
+        .map(str::to_owned)
+        .unwrap_or_else(|| plan.steam_task.full_task_name());
+    if !task_full.is_empty() && task_full != "\\" {
+        match host.unregister_logon_task(&task_full) {
+            Ok(()) => report.push(format!("steam logon task: {task_full} removed")),
+            Err(e) => report.push(format!("steam logon task: {task_full}: {e}")),
+        }
+    }
     if host.shell_running(&plan.shell) {
         report.push("shell: already running".into());
     } else {

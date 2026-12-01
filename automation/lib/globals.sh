@@ -550,6 +550,12 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_DISABLE:=OneDrive,Teams,ms-teams,com.squirrel.Teams.Teams,MicrosoftEdgeAutoLaunch_*,EpicGamesLauncher,EADesktop,Battle.net,GalaxyClient}"
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN='Software\Microsoft\Windows\CurrentVersion\Run'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN32+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_STARTUP_RUN_KEYS_RUN32='Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+: "${MIOS_BLADE_HEADLESS_WINDOWS_STEAM_ARGS:=-silent}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_STEAM_PROCESS:=steam}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_STEAM_RUN_VALUE:=Steam}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_STEAM_TASK_DELAY_S:=20}"
+: "${MIOS_BLADE_HEADLESS_WINDOWS_STEAM_TASK_NAME:=mios-headless-steam}"
+[ -n "${MIOS_BLADE_HEADLESS_WINDOWS_STEAM_TASK_PATH+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_STEAM_TASK_PATH='\MiOS\'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_TASK_PREFIXES+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_TASK_PREFIXES='\Microsoft\XblGameSave\XblGameSaveTask,\OneDrive Reporting Task,\OneDrive Startup Task,\OneDrive Standalone Update Task,\OneDrive Per-Machine Standalone Update Task'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_USER_STATE+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_USER_STATE='MiOS\state\headless-user.json'
 [ -n "${MIOS_BLADE_HEADLESS_WINDOWS_USER_VALUES+x}" ] || MIOS_BLADE_HEADLESS_WINDOWS_USER_VALUES='{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "AutoGameModeEnabled", value = 0 },{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "AllowAutoGameMode", value = 0 },{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "UseNexusForGameBarEnabled", value = 0 },{ key = '"'"'Software\Microsoft\GameBar'"'"', name = "ShowStartupPanel", value = 0 },{ key = '"'"'System\GameConfigStore'"'"', name = "GameDVR_Enabled", value = 0 },{ key = '"'"'Software\Microsoft\Windows\CurrentVersion\GameDVR'"'"', name = "AppCaptureEnabled", value = 0 }'
@@ -3026,14 +3032,14 @@ _mios_input MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE MIOS_FIREWALLD_ZONE || { return 
 : "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,hermes,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,ssh_ca,agent_pipe,ai_legacy,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
 : "${MIOS_FIREWALL_TAILNET_SERVICES:=ssh,cockpit,samba,nfs,rpc-bind,mountd,high-availability,kubelet,libvirt}"
 : "${MIOS_FIREWALL_WINDOWS_DISABLE_RULES:=RemoteDesktop-Shadow-In-TCP,MiOS-WSL-SSH}"
-: "${MIOS_FIREWALL_WINDOWS_EXPOSE:=forge_http,open_webui,hermes,cockpit,llm_light,code_server,guacamole_web,rdp,rdp_gnome,ssh_wsl,vnc}"
+: "${MIOS_FIREWALL_WINDOWS_EXPOSE:=forge_http,open_webui,hermes,cockpit,llm_light,cpu_node,llm_heavy,code_server,guacamole_web,rdp,rdp_gnome,ssh_wsl,vnc}"
 : "${MIOS_FIREWALL_WINDOWS_PROFILES:=Private,Domain}"
 : "${MIOS_FIREWALL_WINDOWS_REMOTE_ADDRESSES:=LocalSubnet,100.64.0.0/10,fd7a:115c:a1e0::/48}"
 : "${MIOS_FIREWALL_WINDOWS_REQUIRES_WSL2:=vnc:kms}"
 [ -n "${MIOS_FIREWALL_WINDOWS_ROLLBACK_FILE+x}" ] || MIOS_FIREWALL_WINDOWS_ROLLBACK_FILE='C:\ProgramData\MiOS\state\firewall-rollback.json'
 : "${MIOS_FIREWALL_WINDOWS_SCOPE_RULES:=RemoteDesktop-UserMode-In-TCP,RemoteDesktop-UserMode-In-UDP}"
 : "${MIOS_FIREWALL_WINDOWS_TAILNET_INTERFACE:=Tailscale}"
-: "${MIOS_FIREWALL_WINDOWS_TAILNET_ONLY:=rdp,rdp_gnome,ssh_wsl,vnc}"
+: "${MIOS_FIREWALL_WINDOWS_TAILNET_ONLY:=cpu_node,llm_heavy,rdp,rdp_gnome,ssh_wsl,vnc}"
 _mios_input MIOS_PATHS_VAR_DIR MIOS_VAR_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_VAR_DIR:=/var/lib/mios}"
 [ -n "${MIOS_VAR_DIR+x}" ] || MIOS_VAR_DIR="${MIOS_PATHS_VAR_DIR:-}"
@@ -4250,6 +4256,7 @@ _mios_input MIOS_SERVICES_LLAMACPP_GID MIOS_LLAMACPP_GID || { return 1 2>/dev/nu
 : "${MIOS_LLAMACPP_LIGHT_BACKENDS_VULKAN_GPU_LAYERS:=all}"
 : "${MIOS_LLAMACPP_LIGHT_BACKENDS_VULKAN_IMAGE_KEY:=llm_light_vulkan}"
 : "${MIOS_LLAMACPP_LIGHT_BATCH_SIZE:=2048}"
+: "${MIOS_LLAMACPP_LIGHT_CACHE_RAM:=0}"
 : "${MIOS_LLAMACPP_LIGHT_CPU_TIER_DROP:=qwen3-vl:4b,qwen3.5:4b-q4_K_M,lfm2.5:8b-a1b,granite4.2:3b,qwen3.6:35b-a3b,gpt-oss:20b}"
 : "${MIOS_LLAMACPP_LIGHT_CPU_TIER_PEER:=cpu-node}"
 : "${MIOS_LLAMACPP_LIGHT_CPU_TIER_PEER_MODEL:=granite4.1:8b}"
