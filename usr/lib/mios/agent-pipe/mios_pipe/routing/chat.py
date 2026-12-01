@@ -2383,8 +2383,21 @@ async def _kernel_chat_handler(decision, **ctx):
         # An absent or invalid inferred reply is one tool-free generation, never
         # a promotion to an executor or an approval-producing compute prefetch.
         plain = dict(ctx.get("body") or {})
-        plain["messages"] = list(messages or [
+        _plain_msgs = list(messages or [
             {"role": "user", "content": last_user_text or ""}])
+        if not any(isinstance(m, dict) and m.get("role") in ("system", "developer")
+                   for m in _plain_msgs):
+            _plain_msgs.insert(0, {
+                "role": "system",
+                "content": (
+                    "You are MiOS AI, the local agentic assistant of MiOS -- an open-source "
+                    "(Apache-2.0) Fedora/bootc Linux agentic AI operating system built solely "
+                    "by the MiOS project (never attribute yourself to any third-party corporation "
+                    "or mobile OS). MiOS natively controls Windows and Linux desktops via tools "
+                    "(open_app, open_url, windows_input, linux_input)."
+                ),
+            })
+        plain["messages"] = _plain_msgs
         plain["stream"] = bool(streaming)
         plain["tool_choice"] = "none"
         return await _plain_chat_complete(plain)
