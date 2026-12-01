@@ -55,7 +55,7 @@ run_dir="$runtime/$app_id"
 mkdir -p "$run_dir"
 
 # Primary path: Gecko build
-if [ -x "$gecko_bin" ]; then
+if [ -x "$gecko_bin" ] && { [ -n "${MIOS_PORTAL_BIN:-}" ] || [ -f "${MIOS_PORTAL_PREFIX:-}${gecko_install_dir}/libxul.so" ]; }; then
     exec 9>"$run_dir/lock"
     if ! flock --nonblock 9; then
         if [ -z "${1-}" ] && [ "$target_url" = "$default_url" ]; then
@@ -83,6 +83,16 @@ if [ -x "$gecko_bin" ]; then
             --class "$app_id" \
             --profile "$profile_dir" \
             "$@"
+    fi
+fi
+
+# WSL host browser fallback when Gecko (libxul.so) and Qt QML runtime are absent
+if [ -z "${MIOS_PORTAL_PREFIX:-}" ] && { [ ! -x "$portal_runner" ] || [ ! -f "$portal_host_qml" ]; } && [ -e /mnt/c/Windows/System32/cmd.exe ]; then
+    if [ -n "$target_url" ] && [ "$target_url" != "$default_url" ] && command -v mios-open-url >/dev/null 2>&1; then
+        exec mios-open-url "$target_url"
+    fi
+    if command -v mios-windows >/dev/null 2>&1; then
+        exec mios-windows launch browser
     fi
 fi
 

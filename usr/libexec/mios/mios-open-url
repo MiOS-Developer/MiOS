@@ -74,7 +74,7 @@ seen = set()
 
 # 1. Environment variable override (e.g. projected from userenv.sh / dotfiles)
 env_browser = os.environ.get("MIOS_BROWSER")
-if env_browser and env_browser not in seen:
+if env_browser and os.path.basename(env_browser) != "mios-open-url" and env_browser not in seen:
     chain.append(env_browser)
     seen.add(env_browser)
 
@@ -325,6 +325,14 @@ PYEOF
 
         _cmd_bin="$(command -v cmd.exe 2>/dev/null || true)"
         [ -n "$_cmd_bin" ] || [ ! -x "/mnt/c/Windows/System32/cmd.exe" ] || _cmd_bin="/mnt/c/Windows/System32/cmd.exe"
+        _mios_gui_path="$(command -v mios-gui 2>/dev/null || true)"
+        _mios_gui_real="$(readlink -f "$_mios_gui_path" 2>/dev/null || printf '%s' "$_mios_gui_path")"
+        # WSL live host: avoid broken mios-portal when libxul.so and Qt QML are absent
+        if [ "$TARGET" = "mios-portal" ] && [ -e /mnt/c/Windows/System32/cmd.exe ] \
+           && [ ! -f /usr/lib/mios/portal/libxul.so ] && [ ! -x /usr/lib64/qt6/bin/qml ] \
+           && [ "$_mios_gui_real" = "/usr/libexec/mios/mios-gui" ]; then
+            TARGET="cmd.exe"
+        fi
         if [ "$TARGET" = "cmd.exe" ] || [ "$TARGET" = "explorer.exe" ]; then
             echo "[mios-open-url] trying Windows handler: $TARGET '$URL'" >&2
             if _win_open_url "$URL"; then
@@ -353,6 +361,51 @@ PYEOF
 
     _LAST_TARGET="$TARGET"
     _LAST_RC="$_launch_rc"
+    if [ "$_used_windows_fallback" = "1" ] && [ "$_launch_rc" = "0" ]; then
+        python3 - "$TARGET" "$URL" <<'PYEOF'
+import json, subprocess, sys, time, urllib.parse
+
+target, url = sys.argv[1], sys.argv[2]
+parsed = urllib.parse.urlsplit(url)
+host = (parsed.hostname or "").lower()
+stem = ""
+if host:
+    parts = [p for p in host.split(".") if p and p not in ("www", "m", "com", "org", "net", "io", "dev", "ai", "gov", "edu")]
+    stem = parts[0] if parts else host.split(".")[0]
+
+nav_verified = False
+matched_title = ""
+for _ in range(4):
+    try:
+        r = subprocess.run(["mios-pc-control", "window-list"], capture_output=True, text=True, timeout=4)
+        if r.returncode == 0:
+            for line in r.stdout.splitlines()[1:]:
+                low = line.lower()
+                if stem and stem in low and any(b in low for b in ("zen", "edge", "chrome", "firefox", "brave", "browser")):
+                    nav_verified = True
+                    matched_title = line.strip()
+                    break
+    except Exception:
+        pass
+    if nav_verified:
+        break
+    time.sleep(0.5)
+
+print(json.dumps({
+    "success": True,
+    "target": target,
+    "url": url,
+    "summary": "url-opened-windows-handler",
+    "engine": "windows-handler",
+    "dispatched": True,
+    "navigation_verified": nav_verified,
+    "verified_by": "window-title" if nav_verified else "os-url-handler",
+    "matched_window": matched_title,
+    "launch_rc": 0,
+}))
+PYEOF
+        exit 0
+    fi
     if [ "$_launch_rc" = "0" ] || [ "$_launch_rc" = "3" ]; then
         # A dispatched command, a live PID, or a presented browser window does
         # not establish which URL its tab contains. Keep this outcome explicit

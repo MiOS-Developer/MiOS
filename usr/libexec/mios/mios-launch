@@ -200,6 +200,9 @@ def _is_installed(tgt):
     tl = tgt.strip().lower()
     if tl in _SERVICE_ALIASES or "://" in tl:
         return True
+    if tl == "mios-portal":
+        if not (os.path.isfile("/usr/lib/mios/portal/libxul.so") or os.path.isfile("/usr/lib64/qt6/bin/qml")):
+            return False
     if any(os.path.exists(os.path.join(p, tgt)) for p in ("/usr/libexec/mios", "/usr/local/bin")):
         return True
     w = shutil.which(tgt)
@@ -343,6 +346,21 @@ if ! _is_protocol_uri "$NAME"; then
             fi
         fi
     fi
+fi
+
+# WSL: avoid broken mios-portal when libxul.so and Qt QML runtime are absent
+if [ -e /mnt/c/Windows/System32/cmd.exe ] \
+   && [ ! -f /usr/lib/mios/portal/libxul.so ] && [ ! -x /usr/lib64/qt6/bin/qml ]; then
+    case "${NAME,,}" in
+        mios-portal)
+            NAME="browser"
+            ;;
+    esac
+    case "${_ORIG_NAME,,}" in
+        browser|web-browser|"web browser"|default-browser|"default browser")
+            NAME="browser"
+            ;;
+    esac
 fi
 
 if [ -r /etc/mios/install.env ]; then

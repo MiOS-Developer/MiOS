@@ -198,6 +198,9 @@ def _is_installed(tgt):
     tl = tgt.strip().lower()
     if tl in _SERVICE_ALIASES or "://" in tl:
         return True
+    if tl == "mios-portal":
+        if not (os.path.isfile("/usr/lib/mios/portal/libxul.so") or os.path.isfile("/usr/lib64/qt6/bin/qml")):
+            return False
     if any(os.path.exists(os.path.join(p, tgt)) for p in ("/usr/libexec/mios", "/usr/local/bin")):
         return True
     w = shutil.which(tgt)
@@ -222,6 +225,17 @@ def _is_installed(tgt):
             return True
     return False
 
+# WSL: prefer live Windows default browser when mios-portal is absent
+if is_wsl and not (os.path.isfile("/usr/lib/mios/portal/libxul.so") or os.path.isfile("/usr/lib64/qt6/bin/qml")):
+    if q in ("browser", "web browser", "web-browser", "internet", "internet browser", "default browser"):
+        for _wpath, _wname in (
+            ("/mnt/c/Program Files/Zen Twilight/zen.exe", "zen"),
+            ("/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "msedge"),
+            ("/mnt/c/Program Files/Google/Chrome/Application/chrome.exe", "chrome"),
+        ):
+            if os.path.exists(_wpath):
+                print(_wname)
+                sys.exit(0)
 norm = re.sub(r"\s+", "-", q)
 norm_stripped = re.sub(r"^(my|the|a|an)-", "", norm)
 roles = {"editor", "browser", "terminal", "file", "media"}
