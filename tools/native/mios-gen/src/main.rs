@@ -33,6 +33,7 @@ mod usb_storage;
 use render::desktop_boot;
 mod device_forwarding;
 mod global_bindings;
+mod gnome_login;
 mod image;
 mod indexes;
 mod light_tiers;
@@ -717,7 +718,7 @@ enum Commands {
     RemoteDesktop {
         #[arg(long)]
         root: Option<PathBuf>,
-        #[arg(value_parser=["transports","vnc-enabled","vnc-config","vnc-serve","vnc-stop","firewall"])]
+        #[arg(value_parser=["transports","provisioners","vnc-enabled","vnc-config","vnc-serve","vnc-stop","firewall"])]
         action: String,
         /// transports: only this session type (a [remote.sessions].order entry).
         #[arg(long)]
@@ -982,6 +983,19 @@ enum Commands {
         /// Origin to prefix, e.g. https://guacamole.<tailnet>.ts.net
         #[arg(long)]
         base: Option<String>,
+    },
+    /// GNOME remote login's RDP sign-in ([remote.gnome]): generate the GNOME Remote Desktop
+    /// handshake credentials into secrets.env when unset (root-only, never printed), show them
+    /// once on request, and keep the secret-free provisioning record.
+    #[command(name = "gnome-login")]
+    GnomeLogin {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// secrets.env to use (default: [remote.gnome].credentials_file under the root).
+        #[arg(long)]
+        secrets: Option<PathBuf>,
+        #[command(subcommand)]
+        action: GnomeLoginAction,
     },
     /// [streaming.hosts.*] firewalld services: render usr/lib/firewalld/services/<name>.xml from
     /// [ports], or with --apply open each on the tailnet only where this host holds
@@ -1301,6 +1315,25 @@ enum Commands {
         #[arg(long)]
         generate: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum GnomeLoginAction {
+    /// Generate whichever handshake credential is unset (user name from [remote.gnome].username_source, a random password).
+    Ensure,
+    /// Print the handshake credentials for the operator's RDP client: root, onto a terminal only.
+    Show {
+        /// Write them to a non-terminal stdout too.
+        #[arg(long)]
+        pipe: bool,
+    },
+    /// Record (secret-free) that GNOME Remote Desktop holds the credentials and serves this port.
+    Stamp {
+        #[arg(long)]
+        port: u16,
+    },
+    /// Remove the provisioning record.
+    Unstamp,
 }
 
 #[derive(Subcommand, Debug)]
@@ -3012,6 +3045,33 @@ fn main() -> ExitCode {
                 guacamole::TARGET,
                 guacamole::run_url(&root, &host, &session, base.as_deref())
                     .map(|url| println!("{url}"))
+                    .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::GnomeLogin {
+            root,
+            secrets,
+            action,
+        } => {
+            let root = root.unwrap_or_else(|| PathBuf::from("/"));
+            let (action, show) = match action {
+                GnomeLoginAction::Ensure => (gnome_login::Action::Ensure, false),
+                GnomeLoginAction::Show { pipe } => (gnome_login::Action::Show { pipe }, true),
+                GnomeLoginAction::Stamp { port } => (gnome_login::Action::Stamp { port }, false),
+                GnomeLoginAction::Unstamp => (gnome_login::Action::Unstamp, false),
+            };
+            (
+                "gnome-login",
+                gnome_login::TARGET,
+                gnome_login::run(&root, secrets, &action)
+                    .map(|text| {
+                        // Only `show` writes to stdout (the sign-in itself); the rest is a status line.
+                        if show {
+                            print!("{text}");
+                        } else {
+                            eprintln!("[gnome-login] {text}");
+                        }
+                    })
                     .map_err(|message| (message, 1)),
             )
         }

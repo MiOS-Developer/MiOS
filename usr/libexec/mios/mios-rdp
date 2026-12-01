@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AI-hint: [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: GNOME Remote Desktop system daemon + GDM, credentials only from secrets.env); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode "virtual") or shares a physical one (mode "mirror") through wayvnc on a UNIX socket; `enabled` gates the units.
-# AI-related: /usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop], /usr/lib/systemd/system/mios-rdp-gnome.service, /usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf, /usr/lib/systemd/system/xrdp.service.d/10-mios.conf, /usr/lib/systemd/system/xrdp-sesman.service.d/10-mios.conf, /usr/lib/systemd/system/mios-rdp-firewall.service, /usr/lib/systemd/user/mios-rdp-vnc.service, /usr/lib/systemd/user/mios-rdp-native.service, /usr/lib/systemd/system/mios-rdp-priv.socket, /usr/libexec/mios/rdp-native/mios-rdp-server, automation/58-gnome-remote-desktop.sh, automation/71-bake-rdp-server.sh
+# AI-hint: [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset via `mios-gen gnome-login`, hands them to the system daemon on stdin, records the secret-free provisioning stamp and starts the daemon with the remote-login-only GDM); `gnome credentials` shows that sign-in once (root, terminal); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode "virtual") or shares a physical one (mode "mirror") through wayvnc on a UNIX socket; `enabled` gates the units.
+# AI-related: /usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop], /usr/lib/systemd/system/mios-rdp-gnome.service, /usr/lib/systemd/system/mios-gdm-remote.service, /usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf, /usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf, /usr/lib/systemd/system/xrdp.service.d/10-mios.conf, /usr/lib/systemd/system/xrdp-sesman.service.d/10-mios.conf, /usr/lib/systemd/system/mios-rdp-firewall.service, /usr/lib/systemd/user/mios-rdp-vnc.service, /usr/lib/systemd/user/mios-rdp-native.service, /usr/lib/systemd/system/mios-rdp-priv.socket, /usr/libexec/mios/rdp-native/mios-rdp-server, tools/native/mios-gen/src/gnome_login.rs, automation/58-gnome-remote-desktop.sh, automation/71-bake-rdp-server.sh
 # AI-doc: usr/share/doc/mios/manual/automation.md
 #
 # Chain: client --TLS/RDP--> xrdp (:[ports].rdp, PAM auth via xrdp-sesman in
@@ -541,11 +541,15 @@ cmd_enabled() {
 }
 
 # ---- [remote.gnome]: GNOME remote login over RDP on [ports].rdp_gnome. The GNOME Remote Desktop
-# system daemon authenticates the client (NLA, the operator's secrets.env credentials) and hands it
-# to a GDM remote display: a greeter, then a NEW headless GNOME session for the Linux user.
+# system daemon authenticates the client (NLA, the handshake credentials in secrets.env, generated
+# there when unset) and hands it to a GDM remote display: a greeter, then a NEW headless GNOME
+# session for the Linux user.
 GNOME_SVC=mios-rdp-gnome
 GRD_DAEMON="${MIOS_GRD_DAEMON:-/usr/libexec/gnome-remote-desktop-daemon}"
 GRDCTL="${MIOS_GRDCTL:-grdctl}"
+GEN="${MIOS_GEN:-/usr/bin/mios-gen}"   # `mios-gen gnome-login`: credential generation, show, provisioning record
+# Read by the GNOME shells' user drop-in (org.gnome.Shell@.service.d/20-mios-remote-login.conf), on a WSL guest only.
+GNOME_SESSION_ENV="${MIOS_RDP_GNOME_SESSION_ENV:-/run/mios/rdp/gnome-session.env}"
 
 load_gnome_cfg() {
     local json transport key value index
@@ -571,16 +575,18 @@ if isinstance(t, dict) and "unit" in t:
 defaults = {
     "enabled": True, "state_dir": "/var/lib/gnome-remote-desktop/mios-tls", "cert_days": 3650,
     "credentials_file": "/etc/mios/secrets.env", "username_key": "MIOS_RDP_GNOME_USER",
-    "password_key": "MIOS_RDP_GNOME_PASSWORD", "grd_user": "gnome-remote-desktop",
-    "grd_service": "gnome-remote-desktop.service", "display_manager": "gdm.service",
-    "port_key": "rdp_gnome", "wsl_port_key": "",
+    "password_key": "MIOS_RDP_GNOME_PASSWORD", "generate_credentials": True,
+    "grd_user": "gnome-remote-desktop",
+    "grd_service": "gnome-remote-desktop.service", "display_manager": "mios-gdm-remote.service",
+    "console_gdm": "gdm.service", "port_key": "rdp_gnome", "wsl_port_key": "",
 }
 shape = {
     "port_key": r"[a-z][a-z0-9_]*", "wsl_port_key": r"([a-z][a-z0-9_]*)?",
     "state_dir": r"/[A-Za-z0-9._/-]+", "credentials_file": r"/[A-Za-z0-9._/-]+",
     "username_key": r"[A-Z][A-Z0-9_]*", "password_key": r"[A-Z][A-Z0-9_]*",
     "grd_user": r"[a-z_][a-z0-9_-]*", "grd_service": r"[A-Za-z0-9@._-]+\.service",
-    "display_manager": r"[A-Za-z0-9@._-]+\.service", "cert_days": r"[0-9]{1,5}",
+    "display_manager": r"[A-Za-z0-9@._-]+\.service", "console_gdm": r"[A-Za-z0-9@._-]+\.service",
+    "cert_days": r"[0-9]{1,5}", "generate_credentials": r"true|false",
 }
 out = []
 for k, dv in defaults.items():
@@ -588,8 +594,18 @@ for k, dv in defaults.items():
     v = ("true" if v else "false") if isinstance(v, bool) else str(v)
     if k in shape and not re.fullmatch(shape[k], v):
         print("invalid [remote.gnome].%s %r; using %r" % (k, v, dv), file=sys.stderr)
-        v = str(dv)
+        v = ("true" if dv else "false") if isinstance(dv, bool) else str(dv)
     out.extend(("GNOME_" + k.upper(), v))
+# wsl_session_env: KEY=value lines for the GNOME shells of a WSL guest; a pair that is not bare-safe is dropped.
+env = d.get("wsl_session_env", {})
+lines = []
+for k, v in (env.items() if isinstance(env, dict) else []):
+    v = str(v)
+    if re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and re.fullmatch(r"[A-Za-z0-9._:/-]*", v):
+        lines.append("%s=%s" % (k, v))
+    else:
+        print("invalid [remote.gnome].wsl_session_env entry %r; dropped" % (k,), file=sys.stderr)
+out.extend(("GNOME_WSL_SESSION_ENV", "\n".join(lines)))
 sys.stdout.write("\0".join(out + ["MIOS_GNOME_CONFIG_COMPLETE"]) + "\0")
 ')
     if (( ${#fields[@]} == 0 || ${#fields[@]} % 2 != 1 )) || [[ "${fields[-1]}" != MIOS_GNOME_CONFIG_COMPLETE ]]; then
@@ -637,7 +653,11 @@ gnome_ready() { # 0 when [remote.gnome] can serve here; otherwise logs why it st
     [[ "$GNOME_ENABLED" == true ]] || { log "[remote.gnome].enabled=false: GNOME remote login stays off"; return 1; }
     [[ -x "$GRD_DAEMON" ]] || { log "GNOME Remote Desktop is not installed (${GRD_DAEMON}): GNOME remote login stays off"; return 1; }
     local f="$GNOME_CREDENTIALS_FILE" mode
-    if [[ -r "$f" && -O "$f" ]]; then
+    if [[ -e "$f" || -L "$f" ]]; then
+        if [[ -L "$f" || ! -f "$f" || ! -O "$f" ]]; then
+            log "${f} is not a regular file of this caller (root): refusing its RDP credentials (Law 11)"
+            return 1
+        fi
         mode="$(stat -c %a "$f" 2>/dev/null || echo 777)"
         if (( (8#$mode & 8#077) != 0 )); then
             log "${f} is readable by group or others (mode ${mode}): refusing its RDP credentials; chmod 0600 it (Law 11)"
@@ -647,16 +667,79 @@ gnome_ready() { # 0 when [remote.gnome] can serve here; otherwise logs why it st
             return 0
         fi
     fi
-    log "GNOME remote login stays off: set ${GNOME_USERNAME_KEY} and ${GNOME_PASSWORD_KEY} in ${f} (0600, root) -- the RDP sign-in the GNOME Remote Desktop system daemon checks before the GDM greeter"
+    # Unset keys are generated by `mios-rdp gnome` (root-only, never printed) unless the operator opted out.
+    [[ "$GNOME_GENERATE_CREDENTIALS" == true ]] && return 0
+    log "GNOME remote login stays off: set ${GNOME_USERNAME_KEY} and ${GNOME_PASSWORD_KEY} in ${f} (0600, root) -- the RDP sign-in the GNOME Remote Desktop system daemon checks before the GDM greeter ([remote.gnome].generate_credentials = false)"
     return 1
+}
+
+_gnome_unstamp() { # the provisioning record claims nothing until this run provisioned the daemon again
+    "$GEN" gnome-login unstamp >/dev/null 2>&1 || true
+}
+
+# The handshake credentials, generated when unset: `mios-gen gnome-login ensure` writes secrets.env
+# atomically (0600) and prints key names only. A stale mios-gen without the verb is fatal only
+# while the keys are still unset.
+_gnome_credentials() {
+    local f="$GNOME_CREDENTIALS_FILE"
+    if [[ "$GNOME_GENERATE_CREDENTIALS" == true ]]; then
+        "$GEN" gnome-login --secrets "$f" ensure 2>&1 | sed 's/^/[mios-rdp] gnome: /' >&2 ||
+            log "gnome: mios-gen gnome-login ensure failed"
+    fi
+    _secret_value "$f" "$GNOME_USERNAME_KEY" >/dev/null && _secret_value "$f" "$GNOME_PASSWORD_KEY" >/dev/null && return 0
+    log "gnome: ${GNOME_USERNAME_KEY} / ${GNOME_PASSWORD_KEY} are still unset in ${f}: GNOME remote login stays off"
+    return 1
+}
+
+# A WSL guest's GNOME shells render surfaceless on llvmpipe ([remote.gnome].wsl_session_env); a
+# Blade's keep their GPU: there the file is removed. Failing to write it never blocks the login.
+_gnome_session_env() {
+    local f="$GNOME_SESSION_ENV"
+    if [[ "$(systemd-detect-virt 2>/dev/null || true)" == wsl && -n "$GNOME_WSL_SESSION_ENV" ]]; then
+        if install -d -m 0755 "$(dirname "$f")" 2>/dev/null &&
+            ( umask 022; printf '# Rendered by mios-rdp gnome from [remote.gnome].wsl_session_env -- do not edit.\n%s\n' \
+                "$GNOME_WSL_SESSION_ENV" > "${f}.new" ) && mv -f "${f}.new" "$f"; then
+            log "gnome: WSL guest: the GNOME shells take ${f} ($(printf '%s' "$GNOME_WSL_SESSION_ENV" | cut -d= -f1 | paste -sd' ' -))"
+        else
+            log "gnome: could not write ${f}; the GNOME shells keep the default renderer"
+        fi
+    else
+        rm -f "$f" 2>/dev/null || true
+    fi
+}
+
+# The console display manager is gdm itself (a GNOME desktop host): it serves the remote login, and
+# starting [remote.gnome].display_manager (Conflicts= it) would stop it and end the console's
+# sessions. It counts while running, starting, or queued in this boot's transaction (the unit is
+# ordered after it, so at boot it is normally running by now).
+_console_gdm_serves() {
+    [[ "$GNOME_CONSOLE_GDM" != "$GNOME_DISPLAY_MANAGER" ]] || return 1
+    case "$(systemctl is-active "$GNOME_CONSOLE_GDM" 2>/dev/null || true)" in
+        active|activating|reloading) return 0 ;;
+    esac
+    [[ -n "$(systemctl list-jobs --no-legend "$GNOME_CONSOLE_GDM" 2>/dev/null || true)" ]]
+}
+
+# Guacamole renders its connections when it starts; one already running re-reads user-mapping.xml
+# when it changes, so this host's own gnome@ connection takes the sign-in generated above without a
+# restart. Only while Guacamole's runtime directory exists (it is running); never fatal.
+GUAC_RUN_BASE="${MIOS_RDP_GUACAMOLE_RUN_BASE:-/run}"
+_guacamole_rerender() {
+    local rt
+    rt="$("$TOML_GET" guacamole runtime_dir "" 2>/dev/null || true)"
+    [[ "$rt" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ && -d "${GUAC_RUN_BASE}/${rt}" ]] || return 0
+    "$GEN" render-guacamole --root / 2>&1 | sed 's/^/[mios-rdp] gnome: /' >&2 ||
+        log "gnome: Guacamole's connections were not re-rendered; they take the sign-in when mios-guacamole restarts"
 }
 
 cmd_gnome() {
     load_cfg
     load_gnome_cfg
     [[ "$(id -u)" == 0 ]] || { log "gnome: needs root"; exit 1; }
-    gnome_ready || exit 0
+    gnome_ready || { _gnome_unstamp; exit 0; }
     getent passwd "$GNOME_GRD_USER" >/dev/null || { log "gnome: no ${GNOME_GRD_USER} account (GNOME Remote Desktop sysusers)"; exit 1; }
+    _gnome_unstamp
+    _gnome_credentials || exit 1
     local user pass
     user="$(_secret_value "$GNOME_CREDENTIALS_FILE" "$GNOME_USERNAME_KEY")"
     ensure_cert "$GNOME_STATE_DIR" "$GNOME_GRD_USER" "$GNOME_CERT_DAYS"
@@ -670,9 +753,29 @@ cmd_gnome() {
         { pass=""; log "gnome: grdctl set-credentials failed"; exit 1; }
     pass=""
     "$GRDCTL" --system rdp enable >/dev/null 2>&1 || { log "gnome: grdctl rdp enable failed"; exit 1; }
-    systemctl start --no-block "$GNOME_DISPLAY_MANAGER" "$GNOME_GRD_SERVICE" ||
-        { log "gnome: could not start ${GNOME_DISPLAY_MANAGER} / ${GNOME_GRD_SERVICE}"; exit 1; }
-    log "GNOME remote login on ${GNOME_PORT}/tcp: ${GNOME_GRD_SERVICE} + ${GNOME_DISPLAY_MANAGER}; RDP sign-in from ${GNOME_CREDENTIALS_FILE} (${GNOME_USERNAME_KEY}), then the GDM greeter"
+    # The daemon now holds the sign-in: the secret-free record the availability report reads.
+    "$GEN" gnome-login stamp --port "$GNOME_PORT" 2>&1 | sed 's/^/[mios-rdp] gnome: /' >&2 ||
+        log "gnome: the provisioning record was not written; the session selector shows GNOME as not provisioned"
+    _guacamole_rerender
+    _gnome_session_env
+    local dm="$GNOME_DISPLAY_MANAGER" units=("$GNOME_DISPLAY_MANAGER" "$GNOME_GRD_SERVICE")
+    if _console_gdm_serves; then
+        dm="${GNOME_CONSOLE_GDM} (the console's own display manager)"; units=("$GNOME_GRD_SERVICE")
+    fi
+    systemctl start --no-block "${units[@]}" ||
+        { log "gnome: could not start ${units[*]}"; exit 1; }
+    log "GNOME remote login on ${GNOME_PORT}/tcp: ${GNOME_GRD_SERVICE} + ${dm}; RDP sign-in from ${GNOME_CREDENTIALS_FILE} (${GNOME_USERNAME_KEY}; \`mios-rdp gnome credentials\` shows it), then the GDM greeter"
+}
+
+# The handshake sign-in, once, for the operator's RDP client (Windows App): root only, onto a
+# terminal unless --pipe. Never logged: mios-gen prints it to stdout and nothing else.
+cmd_gnome_credentials() {
+    load_cfg
+    load_gnome_cfg
+    [[ "$(id -u)" == 0 ]] || { log "gnome credentials: needs root (sudo mios-rdp gnome credentials)"; exit 1; }
+    local a
+    for a in "$@"; do [[ "$a" == --pipe ]] || { log "gnome credentials: unknown argument '${a}' (--pipe)"; exit 2; }; done
+    exec "$GEN" gnome-login --secrets "$GNOME_CREDENTIALS_FILE" show "$@"
 }
 
 # native.json for mios-rdp-server ($VNC_DIR, atomic): the merged [remote.rdp] table (also the display
@@ -1078,7 +1181,7 @@ case "${1:-}" in
               load_cfg; VNC_DIR="${2:?usage: mios-rdp bridge-config DIR}"; VNC_SOCK="$VNC_DIR/wayvnc.sock"
               FRONT_SOCK="$VNC_DIR/rfb.sock"; _bridge_json "$VNC_DIR" "$VNC_DIR/wayvnc.config" ;;
     enabled)  cmd_enabled "${2:-}" ;;
-    gnome)    cmd_gnome ;;
+    gnome)    if [[ "${2:-}" == credentials ]]; then shift 2; cmd_gnome_credentials "$@"; else cmd_gnome; fi ;;
     windows-sessions) shift; cmd_windows_sessions "$@" ;;
     native)   cmd_native ;;
     native-failed) cmd_native_failed "${2:-}" ;;
@@ -1088,5 +1191,5 @@ case "${1:-}" in
     status)   cmd_status ;;
     backend)  load_cfg; backend ;;
     rdp-file) cmd_rdp_file ;;
-    *) echo "usage: mios-rdp {render|cert|firewall|services-firewall|vnc|native|gnome|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
+    *) echo "usage: mios-rdp {render|cert|firewall|services-firewall|vnc|native|gnome|gnome credentials [--pipe]|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
 esac

@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# AI-hint: Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs.
+# AI-hint: Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs. The one other start: a remote-login provisioner (`mios-gen remote-desktop provisioners`, e.g. mios-rdp-gnome.service on a Blade and on MiOS-DEV) is preset and started the first boot it is seen, since a git-root host updated by mios-pull never replays presets.
 # AI-related: /usr/lib/mios/paths.sh, /usr/lib/mios/blade.sh, /usr/lib/bootc/kargs.d/05-mios-blade.toml, /etc/mios/role.conf, /etc/mios/blade.d/, usr/libexec/mios/mios-blade, usr/share/mios/mios.toml, usr/share/doc/mios/adr/0016-blade-node-topology.md
 # AI-functions: log, warn
 set -euo pipefail
@@ -18,6 +18,32 @@ mkdir -p "$BLADE_D"
 
 log()  { printf '[mios-role] %s\n' "$*"; }
 warn() { printf '[mios-role] WARN: %s\n' "$*" >&2; }
+
+# Remote-login provisioners ([remote.transports.<name>].provisioner, e.g. mios-rdp-gnome.service)
+# of the session types this host can run: a Blade and MiOS-DEV both run GNOME remote login's
+# (`mios-gen remote-desktop provisioners`). An image presets them at build; a git-root host
+# updated by mios-pull (MiOS-DEV) never replays presets, so each is preset here the first time
+# role-apply sees it, and started in that boot. The marker keeps a later operator `systemctl
+# disable`: a unit is preset once, never again. Under --no-start it is only preset (it starts at
+# the next boot).
+_remote_provisioners() { # gen marker_dir start(1|0)
+    local gen="$1" dir="$2" start="${3:-1}" unit
+    [[ -x "$gen" ]] || return 0
+    mkdir -p "$dir" 2>/dev/null || return 0
+    while read -r unit; do
+        [[ "$unit" =~ ^[A-Za-z0-9@._-]+\.service$ ]] || continue
+        [[ -e "$dir/$unit" ]] && continue
+        systemctl preset "$unit" >/dev/null 2>&1 || { warn "preset $unit failed"; continue; }
+        : > "$dir/$unit"
+        if [[ "$start" == 1 ]] && systemctl -q is-enabled "$unit" 2>/dev/null; then
+            systemctl start --no-block "$unit" 2>/dev/null || warn "start $unit failed"
+            log "Remote login provisioner $unit preset (first seen) and started"
+        else
+            log "Remote login provisioner $unit preset (first seen)"
+        fi
+    done < <("$gen" remote-desktop provisioners --root / 2>/dev/null)
+    return 0
+}
 
 # --no-start re-resolves the blade on a running system without activating it:
 # markers, blade.env, set-default and role.active are written, and a changed
@@ -265,6 +291,8 @@ case "$(_target_action "$PREV_TARGET" "$TARGET" "$START_ON_CHANGE")" in
         [[ -z "$TARGET" ]] || log "Role unchanged; $TARGET is already the default -- starting nothing"
         ;;
 esac
+
+[[ -z "$ROLE" ]] || _remote_provisioners /usr/bin/mios-gen "${STATE_DIR}/presets" "$START_ON_CHANGE"
 
 cat > "$STATE_DIR/role.active" <<EOF
 ROLE=$ROLE
