@@ -44,12 +44,8 @@ search:
     - html
     - json    # required for the agent web_search tool surface
 
-# Outgoing-request resilience. The default Google /
-# DuckDuckGo scrape paths CAPTCHA / 403 / 429 a self-hosted instance
-# (SearxEngineTooManyRequests / AccessDenied / CAPTCHA in the logs), which
-# zeroed result sets and made the agent fall back to geo-IP'd data. More
-# time + one retry keeps a slow engine from emptying the results; the cap
-# stops one dead engine stalling the whole query.
+# Outgoing-request resilience. More time + one retry keeps a slow engine from
+# emptying the results; the cap stops one dead engine stalling the whole query.
 outgoing:
   request_timeout: 8.0
   max_request_timeout: 12.0
@@ -59,11 +55,17 @@ outgoing:
 
 # Engine curation. use_default_settings:true means this list PATCHES the
 # upstream defaults by name (it does not replace them). Disable the chronic
-# blockers (Google scrape endpoints -- 403 / IndexError / CAPTCHA from a
-# self-hosted IP) and lean on engines that serve a self-hosted instance
-# reliably WITHOUT an API key. SearXNG auto-suspends any engine that errors,
-# so the remaining set fills in; DuckDuckGo is kept (it recovers from its
-# transient CAPTCHA) but is no longer load-bearing.
+# blockers and broken parsers observed on self-hosted Blades:
+#   - google / mojeek / startpage / karmasearch: 403 / CAPTCHA / access-denied
+#   - duckduckgo / duckduckgo news: chronic CAPTCHA on self-hosted IP
+#   - bing (general): returns unrelated breaking-news homepages (CTV/CNN/CBC/
+#     HuffPost) for queries starting with "latest ...", poisoning top results
+#   - brave / brave.news: emits broken hostless relative URLs (http:///go/v1/...)
+#     and immediately trips 429 too-many-requests suspension
+#   - reuters: chronic HTTP error
+# Lean on verified no-API-key engines that return direct HTTPS article URLs
+# cleanly on both Blades: google cse + yahoo (+ bing news for news category,
+# wikipedia/wikidata for encyclopedic reference).
 engines:
   - name: google
     disabled: true
@@ -73,27 +75,30 @@ engines:
     disabled: true
   - name: google images
     disabled: true
-  # Chronic self-hosted blockers (observed access-denied / CAPTCHA
-  # on EVERY query). Disable so they neither add failed requests nor surface a
-  # junk fallback when the good engines are momentarily rate-limited (that's
-  # how "Sword Art Online" came back as weapon-swords + "why" as dictionary
-  # definitions -- the only engine that answered was a weak one).
   - name: mojeek
     disabled: true
   - name: startpage
     disabled: true
   - name: karmasearch
     disabled: true
-  # Reliable no-API-key workhorses for a self-hosted instance.
   - name: bing
-    disabled: false
-  - name: duckduckgo
-    disabled: false
-    timeout: 5.0
-  # brave returns good results but rate-limits ("too many requests") under a
-  # query BURST -- kept, since the fan-out/concurrency is tamed (agent-pipe)
-  # so it stays healthy; SearXNG auto-suspends it briefly if it does trip.
+    disabled: true
   - name: brave
+    disabled: true
+  - name: brave.news
+    disabled: true
+  - name: duckduckgo
+    disabled: true
+  - name: duckduckgo news
+    disabled: true
+  - name: reuters
+    disabled: true
+  # Verified reliable no-API-key workhorses for self-hosted MiOS Blades.
+  - name: google cse
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: bing news
     disabled: false
   - name: wikipedia
     disabled: false

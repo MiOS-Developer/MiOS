@@ -14,10 +14,12 @@ import sys
 import urllib.request
 
 _DROP = re.compile(r"(?is)<(script|style|head|nav|footer|aside|svg|noscript|form|button|select|dialog|iframe|template)\b[^>]*>.*?</\1>")
-_MAIN = re.compile(r"(?is)<(?:article|main)\b[^>]*>(.*?)</(?:article|main)>")
+_MAIN_TAG = re.compile(r"(?is)<main\b[^>]*>(.*?)</main>")
 _ARTICLE = re.compile(r"(?is)<article\b[^>]*>(.*?)</article>")
+_HEADING = re.compile(r"(?is)<h[12]\b[^>]*>(.*?)</h[12]>")
 _PARAGRAPH = re.compile(r"(?is)<p\b[^>]*>(.*?)</p>")
 _TAGS = re.compile(r"(?s)<[^>]+>")
+
 
 def _readable(raw: str) -> str:
     text = _html.unescape(_TAGS.sub(" ", _DROP.sub(" ", raw)))
@@ -88,7 +90,7 @@ def article_metadata(raw: str, url: str, limit: int) -> dict:
     typed = bool(article) or (not articles and page.meta.get("og:type") == "article")
     published = article.get("datePublished") or page.meta.get("article:published_time") or page.meta.get("datepublished") or page.dates.get("datePublished")
     modified = article.get("dateModified") or page.meta.get("article:modified_time") or page.meta.get("datemodified") or page.dates.get("dateModified")
-    scope = max(_ARTICLE.findall(raw) or _MAIN.findall(raw) or [raw], key=len)
+    scope = max(_ARTICLE.findall(raw) or _MAIN_TAG.findall(raw) or [raw], key=len)
     paragraphs = []
     for paragraph in _PARAGRAPH.findall(_DROP.sub(" ", scope)):
         text = _readable(paragraph)
@@ -113,6 +115,45 @@ def article_metadata(raw: str, url: str, limit: int) -> dict:
     }
 
 
+def _extract_primary_text(cleaned: str) -> str:
+    """Choose the primary readable region from _DROP-stripped HTML.
+
+    Matches <main>...</main> separately from <article>...</article> so a nested
+    <article> never truncates <main>, and joins all <article> blocks on
+    multi-card listing pages (e.g. WordPress archives) instead of dropping 23
+    of 24 entries.
+    """
+    mains = _MAIN_TAG.findall(cleaned)
+    if mains:
+        best_main = _readable(max(mains, key=len))
+        if len(best_main) >= 200:
+            return best_main
+
+    articles = _ARTICLE.findall(cleaned)
+    if len(articles) > 1:
+        parts: list[str] = []
+        seen: set[str] = set()
+        for h in _HEADING.findall(cleaned)[:2]:
+            ht = _readable(h)
+            if ht and ht not in seen:
+                seen.add(ht)
+                parts.append(ht)
+        for art in articles:
+            at = _readable(art)
+            if at and at not in seen:
+                seen.add(at)
+                parts.append(at)
+        joined = "\n\n".join(parts)
+        if len(joined) >= 200:
+            return joined
+    elif len(articles) == 1:
+        single = _readable(articles[0])
+        if len(single) >= 200:
+            return single
+
+    return _readable(cleaned)
+
+
 def extract_document(url: str, limit: int, timeout: float) -> dict:
     req = urllib.request.Request(
         url, headers={"User-Agent": "mios-web-extract/1 (+local MiOS)",
@@ -122,10 +163,7 @@ def extract_document(url: str, limit: int, timeout: float) -> dict:
         resolved = response.geturl() if hasattr(response, "geturl") else url
     metadata = article_metadata(raw, resolved, limit)
     cleaned = _DROP.sub(" ", raw)
-    mains = _MAIN.findall(cleaned)
-    if mains and len(max(mains, key=len)) > 500:
-        cleaned = max(mains, key=len)
-    content = _readable(cleaned)[:limit]
+    content = _extract_primary_text(cleaned)[:limit]
     return {"success": bool(content), "url": url, "resolved_url": resolved,
             "chars": len(content), "content": content, **metadata,
             "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}

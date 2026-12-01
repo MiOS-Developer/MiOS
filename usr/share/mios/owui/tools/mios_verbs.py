@@ -41,6 +41,7 @@ requirements:
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import os
 import re
@@ -67,7 +68,7 @@ LAUNCHER_SOCKET = os.environ.get(
     "MIOS_LAUNCHER_SOCK", "/run/mios-launcher/launcher.sock"
 )
 
-def _broker_send(line: str, timeout: float, capture: bool) -> dict:
+def _broker_send(line: str, timeout: float, capture: bool, max_stdout: int = 12000) -> dict:
     """Talk to the operator-side launcher broker. Returns a dict the
     model can reason over deterministically. Never raises."""
     if not line.strip():
@@ -116,18 +117,19 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
         if not isinstance(j, dict) or not j:
             if timed_out:
                 return {"success": False, "exit_code": -1,
-                        "stdout": raw[:12000],
+                        "stdout": raw[:max_stdout] if max_stdout > 0 else raw,
                         "stderr": f"broker timed out after {timeout}s with incomplete reply"}
             if raw.startswith("ERROR:"):
                 return {"success": False, "exit_code": -1,
                         "stdout": "", "stderr": raw}
             return {"success": True, "exit_code": 0,
-                    "stdout": raw[:12000], "stderr": ""}
+                    "stdout": raw[:max_stdout] if max_stdout > 0 else raw, "stderr": ""}
         exit_code = int(j.get("exit_code", -1))
+        stdout_val = j.get("stdout") or ""
         return {
             "success": exit_code == 0,
             "exit_code": exit_code,
-            "stdout": (j.get("stdout") or "")[:12000],
+            "stdout": stdout_val[:max_stdout] if max_stdout > 0 else stdout_val,
             "stderr": (j.get("stderr") or "")[:4000],
         }
     if raw.startswith("OK"):
@@ -140,13 +142,13 @@ def _broker_send(line: str, timeout: float, capture: bool) -> dict:
             "stdout": "", "stderr": raw or "broker returned no reply"}
 
 
-async def _broker_send_async(line: str, timeout: float, capture: bool) -> dict:
+async def _broker_send_async(line: str, timeout: float, capture: bool, max_stdout: int = 12000) -> dict:
     """Run blocking broker socket I/O off the Open WebUI asyncio event loop.
 
     Prevents starving UI SSE heartbeats and avoids self-call deadlocks when a
     brokered CLI (such as mios-knowledge-search) queries Open WebUI's HTTP API.
     """
-    return await asyncio.to_thread(_broker_send, line, timeout, capture)
+    return await asyncio.to_thread(_broker_send, line, timeout, capture, max_stdout)
 
 
 # Open WebUI holds a spec list for this tool that mios-owui-install-tools DERIVES from
@@ -273,11 +275,58 @@ def _format_launch_result(result: dict) -> dict:
 
 _MD_IMG_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _EMPTY_LINK_RE = re.compile(r"\[\s*\]\([^)]*\)")
-_NAV_BULLET_RE = re.compile(r"(?m)^\s*[\*\-+]\s*\[[^\]]*\]\([^)]*\)\s*$")
+_NAV_BULLET_RE = re.compile(r"(?m)^\s*[\*\-+]\s*(?:__\s*)?\[[^\]]*\]\([^)]*\)\s*$")
+_NAV_DROPDOWN_RE = re.compile(r"(?m)^\s*[\*\-+]\s*(?:__\s*)?[^\n]{1,60}[▼▲]\s*$")
 _INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?|ftp|mailto|javascript)[^)]*\)")
 _DATA_URI_RE = re.compile(r"\(data:[^)]*\)")
-_EMPTY_BULLET_RE = re.compile(r"(?m)^\s*[\*\-+]\s*[)\]\s]*$")
+_EMPTY_BULLET_RE = re.compile(r"(?m)^\s*[\*\-+]\s*[)_\]\s]*$")
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
+_H1_RE = re.compile(r"(?m)^#\s+\S+")
+
+_INTERSTITIAL_MARKERS = (
+    "performing security verification",
+    "enable javascript and cookies to continue",
+    "checking your browser before accessing",
+    "verify you are human",
+    "attention required! | cloudflare",
+    "just a moment...",
+)
+
+
+def _parse_json_stdout(raw: str) -> Optional[dict]:
+    """Parse structured JSON object from broker stdout, tolerating stray log
+    lines before or after the JSON payload."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except (json.JSONDecodeError, ValueError):
+        pass
+    for line in reversed(text.splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (json.JSONDecodeError, ValueError):
+                continue
+    return None
+
+
+def _is_bot_interstitial(text: str) -> bool:
+    """Detect short anti-bot / security-verification interstitial pages so
+    fetch_page never mistakes a challenge screen for real article content."""
+    low = (text or "").strip().lower()
+    if not low or len(low) > 2500:
+        return False
+    hits = sum(1 for m in _INTERSTITIAL_MARKERS if m in low)
+    if hits >= 2:
+        return True
+    return hits == 1 and ("ray id" in low or "cloudflare" in low or len(low) < 600)
 
 
 def _clean_page_text(text: str) -> str:
@@ -288,9 +337,22 @@ def _clean_page_text(text: str) -> str:
     s = _MD_IMG_RE.sub("", text)
     s = _EMPTY_LINK_RE.sub("", s)
     s = _NAV_BULLET_RE.sub("", s)
+    s = _NAV_DROPDOWN_RE.sub("", s)
     s = _INLINE_LINK_RE.sub(r"\1", s)
     s = _DATA_URI_RE.sub("", s)
     s = _EMPTY_BULLET_RE.sub("", s)
+    # If a large leading nav header precedes the first H1 heading, skip straight
+    # to the article heading so the char budget starts with real content.
+    m_h1 = _H1_RE.search(s)
+    if m_h1 and m_h1.start() >= 200:
+        prefix_lines = [ln.strip() for ln in s[:m_h1.start()].splitlines() if ln.strip()]
+        if prefix_lines:
+            nav_like = sum(
+                1 for ln in prefix_lines
+                if len(ln) < 60 and not any(ch in ln for ch in ".!?")
+            )
+            if nav_like / len(prefix_lines) >= 0.55:
+                s = s[m_h1.start():]
     # Drop short link-menu chrome lines (single bare menu words before real paragraphs)
     lines = [ln.rstrip() for ln in s.splitlines()]
     kept: list[str] = []
@@ -301,7 +363,9 @@ def _clean_page_text(text: str) -> str:
             if seen_substantive:
                 kept.append("")
             continue
-        if not seen_substantive and len(stripped) < 28 and not any(ch in stripped for ch in ".!?:0123456789"):
+        if stripped in ("__", "Back", "__Back __"):
+            continue
+        if not seen_substantive and not stripped.startswith("#") and len(stripped) < 28 and not any(ch in stripped for ch in ".!?:0123456789"):
             continue
         seen_substantive = True
         kept.append(ln)
@@ -499,24 +563,34 @@ class Tools:
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
         cmd = f"mios-web-search -n {int(limit)} {shlex.quote(query)}"
-        result = await _broker_send_async(cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
+        result = await _broker_send_async(
+            cmd,
+            timeout=max(self.valves.SEARCH_TIMEOUT_S, 20),
+            capture=True,
+            max_stdout=65536,
+        )
         out = (result.get("stdout") or "").strip()
-        try:
-            parsed = json.loads(out)
-            if isinstance(parsed, dict) and parsed.get("results"):
+        parsed = _parse_json_stdout(out)
+        if isinstance(parsed, dict):
+            today = datetime.date.today()
+            parsed["current_date"] = today.isoformat()
+            parsed["current_year"] = today.year
+            if parsed.get("results"):
                 parsed["grounding_rule"] = (
-                    "Report ONLY titles, facts, dates, versions, and URLs actually present in results[] above. "
-                    "If snippets are truncated or mention a list/compilation without listing specific items, "
-                    "call fetch_page(url) on the top article URL to read the actual page before answering. "
-                    "NEVER invent or pad extra titles or facts from training memory."
+                    f"Today is {today.isoformat()} (current year {today.year}). "
+                    "Report ONLY titles, models, facts, dates, versions, and URLs actually present in results[] above "
+                    "or read via fetch_page(). Cite clickable [Title](URL) sources from actual tool results. "
+                    f"If snippets are truncated or mention a list/compilation without listing specific items, "
+                    f"call fetch_page(url) on a relevant {today.year} article URL before answering (if one URL fails, "
+                    f"try another URL from results[] or refine web_search with {today.year}). "
+                    "NEVER invent, pad, or fabricate items from pre-2025 training memory."
                 )
             return json.dumps(parsed)
-        except Exception:
-            return json.dumps({
-                "success": False,
-                "raw": out[:2000],
-                "stderr": result.get("stderr", ""),
-            })
+        return json.dumps({
+            "success": False,
+            "raw": out[:2000],
+            "stderr": result.get("stderr", ""),
+        })
 
     async def fetch_page(
         self,
@@ -526,7 +600,7 @@ class Tools:
     ) -> str:
         """Fetch and extract the actual readable content of ONE web page URL
         (fast HTML extraction with automatic Crawl4AI Chrome-CDP / Camoufox
-        fallback for JS-rendered pages).
+        and self-hosted Firecrawl fallback for JS-rendered pages).
 
         USE THIS right after `web_search` whenever a search snippet is
         truncated, refers to a list/article/release notes without showing the
@@ -537,7 +611,7 @@ class Tools:
         :param max_chars: Maximum characters of extracted text/markdown to
             return (default 4000, capped at 12000).
         :return: JSON {success, url, title, published_date, engine, content,
-            grounding_rule, stderr}.
+            current_date, grounding_rule, stderr}.
         """
         if not self.valves.ENABLED:
             return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
@@ -550,62 +624,137 @@ class Tools:
             })
         cap = max(500, min(12000, int(max_chars or 4000)))
         raw_cap = max(cap * 4, 16000)
-        ext_cmd = f"mios-web-extract -n {raw_cap} {shlex.quote(clean_url)}"
-        ext_res = await _broker_send_async(ext_cmd, timeout=max(self.valves.SEARCH_TIMEOUT_S, 20), capture=True)
+        crawl_cap = max(cap * 6, 64000)
+        broker_cap = 262144
+
         title = ""
         published_date = ""
         content = ""
         engine = "web_extract"
-        try:
-            ext_json = json.loads((ext_res.get("stdout") or "").strip())
-            if isinstance(ext_json, dict) and ext_json.get("success"):
-                title = str(ext_json.get("title") or "").strip()
-                published_date = str(ext_json.get("published_date") or "").strip()
-                content = _clean_page_text(
+        tried: list[str] = []
+        tier_errors: list[str] = []
+
+        # Tier 1: fast HTML extractor
+        tried.append("web_extract")
+        ext_cmd = f"mios-web-extract -n {raw_cap} {shlex.quote(clean_url)}"
+        ext_res = await _broker_send_async(
+            ext_cmd,
+            timeout=max(self.valves.SEARCH_TIMEOUT_S, 20),
+            capture=True,
+            max_stdout=broker_cap,
+        )
+        ext_json = _parse_json_stdout(ext_res.get("stdout") or "")
+        if isinstance(ext_json, dict):
+            title = str(ext_json.get("title") or "").strip()
+            published_date = str(
+                ext_json.get("published_date") or ext_json.get("modified_date") or ""
+            ).strip()
+            if ext_json.get("success"):
+                cand = _clean_page_text(
                     str(ext_json.get("article_text") or ext_json.get("content") or "").strip()
                 )
-        except (json.JSONDecodeError, ValueError):
-            pass
+                if cand and not _is_bot_interstitial(cand):
+                    content = cand
+                elif cand:
+                    tier_errors.append("web_extract: blocked by site verification interstitial")
+            elif ext_json.get("error"):
+                tier_errors.append(f"web_extract: {str(ext_json.get('error'))[:160]}")
+        elif ext_res.get("stderr"):
+            tier_errors.append(f"web_extract: {str(ext_res.get('stderr'))[:160]}")
 
+        # Tier 2a: Crawl4AI (Chrome CDP -> automatic Camoufox inside service)
+        crawl_engine = ""
         if len(content) < 250:
+            tried.append("crawl4ai")
             crawl_cmd = (
-                f"mios-crawl --json --max-chars {raw_cap} --timeout 25 {shlex.quote(clean_url)}"
+                f"mios-crawl --json --max-chars {crawl_cap} --timeout 25 {shlex.quote(clean_url)}"
             )
-            crawl_res = await _broker_send_async(crawl_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
-            try:
-                crawl_json = json.loads((crawl_res.get("stdout") or "").strip())
-                if isinstance(crawl_json, dict) and crawl_json.get("success"):
+            crawl_res = await _broker_send_async(
+                crawl_cmd,
+                timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35),
+                capture=True,
+                max_stdout=broker_cap,
+            )
+            crawl_json = _parse_json_stdout(crawl_res.get("stdout") or "")
+            if isinstance(crawl_json, dict):
+                crawl_engine = str(crawl_json.get("engine") or "")
+                if crawl_json.get("success"):
                     c_md = _clean_page_text(str(crawl_json.get("markdown") or "").strip())
-                    if len(c_md) > len(content):
+                    if c_md and not _is_bot_interstitial(c_md) and len(c_md) > len(content):
                         content = c_md
                         title = str(crawl_json.get("title") or title).strip()
-                        engine = str(crawl_json.get("engine") or "crawl4ai")
-            except (json.JSONDecodeError, ValueError):
-                pass
+                        engine = crawl_engine or "crawl4ai"
+                    elif c_md and _is_bot_interstitial(c_md):
+                        tier_errors.append(f"{crawl_engine or 'crawl4ai'}: site verification interstitial")
+                elif crawl_json.get("error"):
+                    tier_errors.append(f"crawl4ai: {str(crawl_json.get('error'))[:160]}")
+            elif crawl_res.get("stderr"):
+                tier_errors.append(f"crawl4ai: {str(crawl_res.get('stderr'))[:160]}")
 
-        if len(content) < 250:
-            fc_cmd = (
-                f"mios-firecrawl --json --max-chars {raw_cap} --timeout 25 {shlex.quote(clean_url)}"
+        # Tier 2b: explicit Camoufox retry if Chrome CDP returned thin/empty content
+        if len(content) < 250 and "camoufox" not in crawl_engine.lower():
+            tried.append("camoufox")
+            cam_cmd = (
+                f"mios-crawl --camoufox --json --max-chars {crawl_cap} --timeout 35 {shlex.quote(clean_url)}"
             )
-            fc_res = await _broker_send_async(fc_cmd, timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35), capture=True)
-            try:
-                fc_json = json.loads((fc_res.get("stdout") or "").strip())
-                if isinstance(fc_json, dict) and fc_json.get("success"):
-                    f_md = _clean_page_text(str(fc_json.get("markdown") or "").strip())
-                    if len(f_md) > len(content):
-                        content = f_md
-                        title = str(fc_json.get("title") or title).strip()
-                        engine = str(fc_json.get("engine") or "firecrawl")
-            except (json.JSONDecodeError, ValueError):
-                pass
+            cam_res = await _broker_send_async(
+                cam_cmd,
+                timeout=max(self.valves.LAUNCH_TIMEOUT_S, 45),
+                capture=True,
+                max_stdout=broker_cap,
+            )
+            cam_json = _parse_json_stdout(cam_res.get("stdout") or "")
+            if isinstance(cam_json, dict) and cam_json.get("success"):
+                cam_md = _clean_page_text(str(cam_json.get("markdown") or "").strip())
+                if cam_md and not _is_bot_interstitial(cam_md) and len(cam_md) > len(content):
+                    content = cam_md
+                    title = str(cam_json.get("title") or title).strip()
+                    engine = str(cam_json.get("engine") or "camoufox")
+                elif cam_md and _is_bot_interstitial(cam_md):
+                    tier_errors.append("camoufox: site verification interstitial")
+            elif isinstance(cam_json, dict) and cam_json.get("error"):
+                tier_errors.append(f"camoufox: {str(cam_json.get('error'))[:160]}")
+            elif cam_res.get("stderr"):
+                tier_errors.append(f"camoufox: {str(cam_res.get('stderr'))[:160]}")
+
+        # Tier 3: self-hosted Firecrawl fallback
+        if len(content) < 250:
+            tried.append("firecrawl")
+            fc_cmd = (
+                f"mios-firecrawl --json --max-chars {crawl_cap} --timeout 25 {shlex.quote(clean_url)}"
+            )
+            fc_res = await _broker_send_async(
+                fc_cmd,
+                timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35),
+                capture=True,
+                max_stdout=broker_cap,
+            )
+            fc_json = _parse_json_stdout(fc_res.get("stdout") or "")
+            if isinstance(fc_json, dict) and fc_json.get("success"):
+                f_md = _clean_page_text(str(fc_json.get("markdown") or "").strip())
+                if f_md and not _is_bot_interstitial(f_md) and len(f_md) > len(content):
+                    content = f_md
+                    title = str(fc_json.get("title") or title).strip()
+                    engine = str(fc_json.get("engine") or "firecrawl")
+                elif f_md and _is_bot_interstitial(f_md):
+                    tier_errors.append("firecrawl: site verification interstitial")
+            elif isinstance(fc_json, dict) and fc_json.get("error"):
+                tier_errors.append(f"firecrawl: {str(fc_json.get('error'))[:160]}")
+            elif fc_res.get("stderr"):
+                tier_errors.append(f"firecrawl: {str(fc_res.get('stderr'))[:160]}")
 
         if not content:
+            err_msg = "; ".join(tier_errors) or "Page returned no extractable content."
             return json.dumps({
                 "success": False,
                 "url": clean_url,
-                "engine": engine,
-                "stderr": (ext_res.get("stderr") or "Page returned no extractable content.")[:400],
+                "engine": tried[-1] if tried else engine,
+                "tried_engines": tried,
+                "stderr": (
+                    f"{err_msg[:360]} Try a different URL from web_search results instead of retrying this URL."
+                )[:460],
             })
+        today = datetime.date.today()
         return json.dumps({
             "success": True,
             "url": clean_url,
@@ -614,9 +763,12 @@ class Tools:
             "engine": engine,
             "chars": len(content[:cap]),
             "content": content[:cap],
+            "current_date": today.isoformat(),
             "grounding_rule": (
-                "Summarize ONLY facts, titles, dates, and versions actually present in content above. "
-                "Do NOT invent or pad details from training memory."
+                f"Today is {today.isoformat()} (current year {today.year}). "
+                f"Summarize ONLY facts, models, titles, dates, and versions actually present in content above, "
+                f"and cite [{title or clean_url}]({clean_url}). "
+                "Do NOT invent or pad details from pre-2025 training memory."
             ),
         })
 
