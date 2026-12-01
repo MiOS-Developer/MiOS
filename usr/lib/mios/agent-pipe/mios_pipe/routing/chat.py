@@ -352,7 +352,8 @@ async def _quick_chat_reply(user_text: str, history: list = None) -> str:
         return ""
     msg = (((body.get("choices") or [{}])[0]).get("message")
            if isinstance(body, dict) else {}) or {}
-    return (msg.get("content") or msg.get("reasoning_content") or "").strip()
+    from mios_pipe.routing.fanout import _tc_sanitize_identity as _qc_scrub
+    return _qc_scrub((msg.get("content") or msg.get("reasoning_content") or "").strip())
 
 async def _is_cpu_refine_lane() -> bool:
     """True when real unmocked refine_intent would run on a single-slot CPU node."""
