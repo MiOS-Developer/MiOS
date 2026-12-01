@@ -7514,6 +7514,10 @@ env_dir = "/run/mios/model-tier"
 # drop-in directory, like the light lane's backend projection.
 heavy_dropin = "/etc/containers/systemd/mios-llm-heavy.container.d/30-mios-heavy-engine.conf"
 nvidia_smi = ["/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi"]
+# CPU node thread scaling: each [[llamacpp.tiers.cpu_node]] row carries threads_fraction
+# (of detected online CPUs), clamped to [cpu_min_threads, cpus - cpu_reserve_threads].
+cpu_reserve_threads = 2
+cpu_min_threads = 2
 
 # Empty = automatic. A row name pins that row on this host (a host-tier choice).
 [llamacpp.tier_pin]
@@ -7527,7 +7531,7 @@ keys = { model_file = "llamacpp.heavy_model_file", context = "llamacpp.heavy_con
 engines = { llamacpp = "cuda", llamacpp-vulkan = "vulkan", auto = "detect" }
 
 [llamacpp.tier_lanes.cpu_node]
-keys = { model_file = "llamacpp.cpu_node_model_file", context = "llamacpp.cpu_node_context", cache_type = "llamacpp.cpu_node_cache_type" }
+keys = { model_file = "llamacpp.cpu_node_model_file", context = "llamacpp.cpu_node_context", cache_type = "llamacpp.cpu_node_cache_type", threads = "llamacpp.cpu_node_threads" }
 
 [[llamacpp.tiers.heavy]]
 name = "gpu-6g"          # 8 GB dGPU (~6.2 GiB usable) or a 13.6 GiB console APU
@@ -7560,12 +7564,14 @@ model_file = "LFM3-1.7B-Q8_0.gguf"
 context = 32768
 cache_type = "q8_0"
 need_mib = 2273
+threads_fraction = 0.50
 [[llamacpp.tiers.cpu_node]]
 name = "ram-6g"
 model_file = "granite-4.2-3b-Q8_0.gguf"
 context = 32768
 cache_type = "q8_0"
 need_mib = 5482
+threads_fraction = 0.60
 [[llamacpp.tiers.cpu_node]]
 name = "ram-12g"         # 14G CPU-only Blade (the PS5 before its GPU lane)
 model_file = "granite-4.2-3b-Q8_0.gguf"
@@ -7573,6 +7579,7 @@ context = 65536
 cache_type = "q8_0"
 need_mib = 6945
 min_ram_mib = 12288
+threads_fraction = 0.70
 [[llamacpp.tiers.cpu_node]]
 name = "ram-16g"         # a 16 GB spec with no Qwen heavy lane: dense 4B reasoning at 128k
 model_file = "Qwen3.5-4B-Q8_0.gguf"
@@ -7580,6 +7587,7 @@ context = 131072
 cache_type = "q8_0"
 need_mib = 7318
 min_ram_mib = 14336
+threads_fraction = 0.75
 [[llamacpp.tiers.cpu_node]]
 name = "ram-20g-dense"   # the vendor brain at q8_0 KV; needs more than a 16 GB spec
 model_file = "granite-4.1-8b.gguf"
@@ -7587,6 +7595,7 @@ context = 32768
 cache_type = "q8_0"
 need_mib = 9482
 min_ram_mib = 16384
+threads_fraction = 0.80
 [[llamacpp.tiers.cpu_node]]
 name = "ram-20g"         # MoE, 1.5B active: ~1/5 the bytes per token of a dense 8B
 model_file = "LFM2.5-8B-A1B-Q8_0.gguf"
@@ -7594,6 +7603,7 @@ context = 65536
 cache_type = "q8_0"
 need_mib = 9514
 min_ram_mib = 16384
+threads_fraction = 0.80
 [[llamacpp.tiers.cpu_node]]
 name = "ram-32g"         # native MXFP4; Harmony parser, round-trip reasoning_content
 model_file = "gpt-oss-20b-MXFP4.gguf"
@@ -7601,6 +7611,7 @@ context = 65536
 cache_type = "q8_0"
 need_mib = 13288
 min_ram_mib = 28672
+threads_fraction = 0.85
 [[llamacpp.tiers.cpu_node]]
 name = "ram-64g"         # 3B active is caution territory: Q8_0 only
 model_file = "Qwen3.6-35B-A3B-Q8_0.gguf"
@@ -7608,7 +7619,7 @@ context = 65536
 cache_type = "q8_0"
 need_mib = 36859
 min_ram_mib = 57344
-
+threads_fraction = 0.90
 # The light lane's helpers are llama-swap map entries every host serves on demand,
 # so their rows are declared for the floor check and sizing, not swapped per host.
 [[llamacpp.tiers.micro]]
@@ -11680,7 +11691,7 @@ non_addressable = [
 # Left as ${NAME} for systemd to expand at start, never baked at render: the model
 # tier rewrites them per host in <[llamacpp.tier_policy].env_dir>/<lane>.env.
 placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FEDORA",
-  "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE",
+  "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS",
   "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE",
   "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE",
   "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB",
@@ -16538,7 +16549,7 @@ HealthRetries = "3"
 # Model, context and KV are [generator].placeholders, expanded by systemd at start from
 # install.env and then the lane's model-tier env file, so one image serves the GGUF
 # each host's tier picks ([[llamacpp.tiers.cpu_node]]); systemd has no ${X:-default}.
-Exec = "--model /models/${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE} --host 0.0.0.0 --port ${MIOS_PORTS_CPU_NODE:-8510} --ctx-size ${MIOS_LLAMACPP_CPU_NODE_CONTEXT} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --parallel 1 --threads ${MIOS_LLAMACPP_CPU_NODE_THREADS:-14} --n-gpu-layers 0 --jinja --alias ${MIOS_NODES_LOCAL_CPU_MODEL} --slot-save-path ${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}"
+Exec = "--model /models/${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE} --host 0.0.0.0 --port ${MIOS_PORTS_CPU_NODE:-8510} --ctx-size ${MIOS_LLAMACPP_CPU_NODE_CONTEXT} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE} --parallel 1 --threads ${MIOS_LLAMACPP_CPU_NODE_THREADS} --threads-batch ${MIOS_LLAMACPP_CPU_NODE_THREADS} --n-gpu-layers 0 --jinja --alias ${MIOS_NODES_LOCAL_CPU_MODEL} --slot-save-path ${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}"
 Group = "${MIOS_SERVICES_LLAMACPP_GID:-827}"
 Image = "${MIOS_LLM_LIGHT_CPU_IMAGE}"
 Label = "org.opencontainers.image.title=mios-cpu-node"

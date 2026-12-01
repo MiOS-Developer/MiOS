@@ -3111,7 +3111,7 @@ _mios_input MIOS_PORTS_SEARXNG MIOS_PORT_SEARXNG MIOS_SEARXNG_PORT || { return 1
 : "${MIOS_GATEWAY_SKILL_CATALOG_STATIC_PATH:=/var/lib/mios/skills/catalog.json}"
 : "${MIOS_GATEWAY_SKILL_REFRESH_SECONDS:=300}"
 : "${MIOS_GATEWAY_TOOL_LOOP_ENGINE:=smolagents}"
-: "${MIOS_GENERATOR_PLACEHOLDERS:=FEDORA_VERSION,MIOS_VERSION,MIOS_VERSIONS_FEDORA,MIOS_LLAMACPP_CPU_NODE_MODEL_FILE,MIOS_LLAMACPP_CPU_NODE_CONTEXT,MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE,MIOS_LLAMACPP_HEAVY_MODEL_FILE,MIOS_LLAMACPP_HEAVY_CONTEXT,MIOS_LLAMACPP_HEAVY_CACHE_TYPE,MIOS_LLAMACPP_HEAVY_DEVICE,MIOS_LLAMACPP_HEAVY_DEVICE_GID,MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE,MIOS_LLAMACPP_HEAVY_GPU_LAYERS,MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB,MIOS_PORTS_SUNSHINE,MIOS_PORTS_SUNSHINE_WEB}"
+: "${MIOS_GENERATOR_PLACEHOLDERS:=FEDORA_VERSION,MIOS_VERSION,MIOS_VERSIONS_FEDORA,MIOS_LLAMACPP_CPU_NODE_MODEL_FILE,MIOS_LLAMACPP_CPU_NODE_CONTEXT,MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE,MIOS_LLAMACPP_CPU_NODE_THREADS,MIOS_LLAMACPP_HEAVY_MODEL_FILE,MIOS_LLAMACPP_HEAVY_CONTEXT,MIOS_LLAMACPP_HEAVY_CACHE_TYPE,MIOS_LLAMACPP_HEAVY_DEVICE,MIOS_LLAMACPP_HEAVY_DEVICE_GID,MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE,MIOS_LLAMACPP_HEAVY_GPU_LAYERS,MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB,MIOS_PORTS_SUNSHINE,MIOS_PORTS_SUNSHINE_WEB}"
 : "${MIOS_GITCONFIG_ALIAS_BR:=branch}"
 : "${MIOS_GITCONFIG_ALIAS_CI:=commit}"
 : "${MIOS_GITCONFIG_ALIAS_CO:=checkout}"
@@ -4176,13 +4176,14 @@ _mios_input MIOS_SERVICES_LLAMACPP_GID MIOS_LLAMACPP_GID || { return 1 2>/dev/nu
 : "${MIOS_LLAMACPP_LIGHT_UBATCH_SIZE:=512}"
 : "${MIOS_LLAMACPP_MODELS_DIR:=/usr/share/mios/llamacpp/models}"
 : "${MIOS_LLAMACPP_SLOT_DIR:=/var/lib/mios/llamacpp/slots}"
-[ -n "${MIOS_LLAMACPP_TIERS_CPU_NODE+x}" ] || MIOS_LLAMACPP_TIERS_CPU_NODE='{ cache_type = "q8_0", context = 32768, model_file = "LFM3-1.7B-Q8_0.gguf", name = "ram-floor", need_mib = 2273 },{ cache_type = "q8_0", context = 32768, model_file = "granite-4.2-3b-Q8_0.gguf", name = "ram-6g", need_mib = 5482 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 12288, model_file = "granite-4.2-3b-Q8_0.gguf", name = "ram-12g", need_mib = 6945 },{ cache_type = "q8_0", context = 131072, min_ram_mib = 14336, model_file = "Qwen3.5-4B-Q8_0.gguf", name = "ram-16g", need_mib = 7318 },{ cache_type = "q8_0", context = 32768, min_ram_mib = 16384, model_file = "granite-4.1-8b.gguf", name = "ram-20g-dense", need_mib = 9482 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 16384, model_file = "LFM2.5-8B-A1B-Q8_0.gguf", name = "ram-20g", need_mib = 9514 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 28672, model_file = "gpt-oss-20b-MXFP4.gguf", name = "ram-32g", need_mib = 13288 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 57344, model_file = "Qwen3.6-35B-A3B-Q8_0.gguf", name = "ram-64g", need_mib = 36859 }'
+[ -n "${MIOS_LLAMACPP_TIERS_CPU_NODE+x}" ] || MIOS_LLAMACPP_TIERS_CPU_NODE='{ cache_type = "q8_0", context = 32768, model_file = "LFM3-1.7B-Q8_0.gguf", name = "ram-floor", need_mib = 2273, threads_fraction = 0.5 },{ cache_type = "q8_0", context = 32768, model_file = "granite-4.2-3b-Q8_0.gguf", name = "ram-6g", need_mib = 5482, threads_fraction = 0.6 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 12288, model_file = "granite-4.2-3b-Q8_0.gguf", name = "ram-12g", need_mib = 6945, threads_fraction = 0.7 },{ cache_type = "q8_0", context = 131072, min_ram_mib = 14336, model_file = "Qwen3.5-4B-Q8_0.gguf", name = "ram-16g", need_mib = 7318, threads_fraction = 0.75 },{ cache_type = "q8_0", context = 32768, min_ram_mib = 16384, model_file = "granite-4.1-8b.gguf", name = "ram-20g-dense", need_mib = 9482, threads_fraction = 0.8 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 16384, model_file = "LFM2.5-8B-A1B-Q8_0.gguf", name = "ram-20g", need_mib = 9514, threads_fraction = 0.8 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 28672, model_file = "gpt-oss-20b-MXFP4.gguf", name = "ram-32g", need_mib = 13288, threads_fraction = 0.85 },{ cache_type = "q8_0", context = 65536, min_ram_mib = 57344, model_file = "Qwen3.6-35B-A3B-Q8_0.gguf", name = "ram-64g", need_mib = 36859, threads_fraction = 0.9 }'
 [ -n "${MIOS_LLAMACPP_TIERS_EMBED+x}" ] || MIOS_LLAMACPP_TIERS_EMBED='{ cache_type = "f16", context = 8192, model_file = "embeddinggemma-300m-qat-q8_0.gguf", name = "embed-floor", need_mib = 570 },{ cache_type = "f16", context = 8192, model_file = "embeddinggemma-2-Q8_0.gguf", name = "embed-gemma2", need_mib = 552 }'
 [ -n "${MIOS_LLAMACPP_TIERS_HEAVY+x}" ] || MIOS_LLAMACPP_TIERS_HEAVY='{ cache_type = "q8_0", context = 65536, model_file = "Qwen3.5-4B-Q4_K_M.gguf", name = "gpu-6g", need_mib = 4847 },{ cache_type = "q8_0", context = 131072, model_file = "Qwen3.5-4B-Q8_0.gguf", name = "gpu-10g", need_mib = 7318 },{ cache_type = "q8_0", context = 65536, model_file = "gpt-oss-20b-MXFP4.gguf", name = "gpu-16g", need_mib = 13185 },{ cache_type = "q8_0", context = 131072, model_file = "gpt-oss-20b-MXFP4.gguf", name = "gpu-24g", need_mib = 14104 }'
 [ -n "${MIOS_LLAMACPP_TIERS_MICRO+x}" ] || MIOS_LLAMACPP_TIERS_MICRO='{ cache_type = "q8_0", context = 32768, model_file = "lfm2-700m.gguf", name = "micro-floor", need_mib = 1165 },{ cache_type = "q8_0", context = 8192, model_file = "qwen2.5-coder-1.5b-instruct-q8_0.gguf", name = "micro-json", need_mib = 2226 },{ cache_type = "q8_0", context = 32768, model_file = "LFM3-1.7B-Q8_0.gguf", name = "micro-lfm3", need_mib = 2273 }'
 : "${MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_CACHE_TYPE:=llamacpp.cpu_node_cache_type}"
 : "${MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_CONTEXT:=llamacpp.cpu_node_context}"
 : "${MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_MODEL_FILE:=llamacpp.cpu_node_model_file}"
+: "${MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_THREADS:=llamacpp.cpu_node_threads}"
 : "${MIOS_LLAMACPP_TIER_LANES_HEAVY_ENGINES_AUTO:=detect}"
 : "${MIOS_LLAMACPP_TIER_LANES_HEAVY_ENGINES_LLAMACPP:=cuda}"
 : "${MIOS_LLAMACPP_TIER_LANES_HEAVY_ENGINES_LLAMACPP_VULKAN:=vulkan}"
@@ -4196,6 +4197,8 @@ _mios_input MIOS_SERVICES_LLAMACPP_GID MIOS_LLAMACPP_GID || { return 1 2>/dev/nu
 : "${MIOS_LLAMACPP_TIER_LANES_HEAVY_KEYS_MODEL_FILE:=llamacpp.heavy_model_file}"
 : "${MIOS_LLAMACPP_TIER_POLICY_APU_GPU_RAM_FRACTION:=0.4}"
 : "${MIOS_LLAMACPP_TIER_POLICY_APU_MAX_VRAM_MIB:=4096}"
+: "${MIOS_LLAMACPP_TIER_POLICY_CPU_MIN_THREADS:=2}"
+: "${MIOS_LLAMACPP_TIER_POLICY_CPU_RESERVE_THREADS:=2}"
 : "${MIOS_LLAMACPP_TIER_POLICY_ENV_DIR:=/run/mios/model-tier}"
 : "${MIOS_LLAMACPP_TIER_POLICY_HEAVY_DROPIN:=/etc/containers/systemd/mios-llm-heavy.container.d/30-mios-heavy-engine.conf}"
 : "${MIOS_LLAMACPP_TIER_POLICY_HOST_RESERVE_MIB:=2560}"

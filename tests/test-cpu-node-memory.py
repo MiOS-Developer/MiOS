@@ -53,9 +53,14 @@ class CpuNodeMemory(unittest.TestCase):
         argv = self._exec()
         self.assertEqual(argv[argv.index("--model") + 1], "/models/${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE}")
         self.assertEqual(argv[argv.index("--ctx-size") + 1], "${MIOS_LLAMACPP_CPU_NODE_CONTEXT}")
+        self.assertEqual(argv[argv.index("--threads") + 1], "${MIOS_LLAMACPP_CPU_NODE_THREADS}")
+        self.assertEqual(argv[argv.index("--threads-batch") + 1], "${MIOS_LLAMACPP_CPU_NODE_THREADS}")
         for name in ("MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT",
-                     "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE"):
+                     "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS"):
             self.assertIn(name, self.ssot["generator"]["placeholders"])
+        fracs = [row["threads_fraction"] for row in self.cfg["tiers"]["cpu_node"]]
+        self.assertTrue(all(0.0 < f <= 1.0 for f in fracs), fracs)
+        self.assertEqual(fracs, sorted(fracs), "threads_fraction must scale non-decreasingly with tier")
         cond = [l.split("=", 1)[1] for l in self.text.splitlines() if l.startswith("ConditionPathExists=")]
         self.assertEqual(cond, [f"{self.cfg['models_dir']}/.ready"])
 
