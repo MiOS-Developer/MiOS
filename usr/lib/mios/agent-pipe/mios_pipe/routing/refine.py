@@ -1027,13 +1027,19 @@ async def _refine_intent(user_text: str,
             parsed["web"] = False
             parsed["news"] = False
     _ground_system_read_plan(parsed)
+    _leak_keys = ("developed by ibm", "created by ibm", "ibm-developed",
+                  "international business machines", "cannot directly open applications",
+                  "cannot open notepad")
     _rt = str(parsed.get("refined_text") or "").strip()
     _rt_low = _rt.lower()
     if _rt and (_rt_low.startswith(("i am granite", "i am a large language model", "as an ai"))
-                or any(k in _rt_low for k in (
-                    "developed by ibm", "created by ibm", "international business machines",
-                    "cannot directly open applications", "cannot open notepad"))):
+                or any(k in _rt_low for k in _leak_keys)):
         parsed["refined_text"] = user_text
+    _rep = str(parsed.get("reply") or "").strip()
+    _rep_low = _rep.lower()
+    if _rep and ("i am granite" in _rep_low or "ibm" in _rep_low
+                 or any(k in _rep_low for k in _leak_keys)):
+        parsed.pop("reply", None)
     _db_fire(_db_post(_db_create("event", {
         "source": "mios-agent-pipe",
         "kind": "refine",
