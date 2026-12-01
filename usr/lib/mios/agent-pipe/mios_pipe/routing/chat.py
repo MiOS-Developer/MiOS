@@ -111,6 +111,7 @@ from mios_web_research import _web_research_enrich
 # resolves these names here, so tests that patch chat.<name> keep working.
 from mios_pipe.routing.chat_history import (  # noqa: F401 -- re-exported
     _drop_stale_tool_results, _summarize_evicted_messages,
+    _cap_tool_outputs, _safe_keep_recent,
     _get_gateway_session, _save_gateway_session,
 )
 
@@ -1358,13 +1359,16 @@ async def chat_completions_logic(request: Request) -> Any:
             import mios_tokenize
             import os
             memory_cfg = _toml_section("memory") or {}
-            n_ctx = int(os.environ.get("MIOS_MEMORY_N_CTX") or memory_cfg.get("n_ctx", 8000))
+            messages = _cap_tool_outputs(messages)
+            body["messages"] = messages
+            n_ctx = max(int(os.environ.get("MIOS_MEMORY_N_CTX") or memory_cfg.get("n_ctx", 24576)), 24576 if body.get("tools") else 8000)
             compaction_interval = int(os.environ.get("MIOS_MEMORY_COMPACTION_INTERVAL") or memory_cfg.get("compaction_interval", 20))
             tool_result_ttl_turns = int(os.environ.get("MIOS_MEMORY_TOOL_RESULT_TTL_TURNS") or memory_cfg.get("tool_result_ttl_turns", 5))
             compaction_threshold_pct = float(os.environ.get("MIOS_MEMORY_COMPACTION_THRESHOLD_PCT") or memory_cfg.get("compaction_threshold_pct", 80)) / 100.0
 
             session_id = _conv_key_var.get() or "default"
             total_turns = sum(1 for m in messages if m.get("role") == "assistant")
+            user_turns = sum(1 for m in messages if m.get("role") == "user")
             if total_turns >= compaction_interval:
                 messages = _drop_stale_tool_results(messages, tool_result_ttl_turns)
                 body["messages"] = messages
@@ -1372,12 +1376,12 @@ async def chat_completions_logic(request: Request) -> Any:
             tok_count = mios_tokenize.count_messages(messages, tools=body.get("tools"))
             fill = tok_count / n_ctx
 
-            if fill >= compaction_threshold_pct:
+            if user_turns >= 2 and fill >= compaction_threshold_pct:
                 log.info("Native context fill >= %d%% (%d/%d tokens). Evicting oldest turns and summarizing.", int(compaction_threshold_pct * 100), tok_count, n_ctx)
 
                 import mios_compact
                 budget = int(n_ctx * 0.5)
-                plan = mios_compact.plan_compaction(messages, budget=budget, keep_recent=4, keep_system=True)
+                plan = mios_compact.plan_compaction(messages, budget=budget, keep_recent=_safe_keep_recent(messages, 4), keep_system=True)
 
                 if plan.needed and plan.to_summarize:
                     summary = await _summarize_evicted_messages(plan.to_summarize)
@@ -1460,7 +1464,7 @@ async def chat_completions_logic(request: Request) -> Any:
                         except Exception:
                             pass
 
-            elif fill >= 0.7:
+            elif user_turns >= 2 and fill >= 0.7:
                 log.info("Native context fill >= 70%% (%d/%d tokens). Warning agent.", tok_count, n_ctx)
                 if _db_write is not None:
                     try:

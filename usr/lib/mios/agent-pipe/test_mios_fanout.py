@@ -232,6 +232,236 @@ def t_route_event():
         f.ROUTE_ON_CARD_SKILLS = False
         f._db_create = f._db_post = f._db_fire = None
 
+
+
+
+
+
+
+# ── client-tools mesh council (tools_council / tools_council_complete) ─────────
+TC_REG = {
+    "node:local-cpu":  {"lane": "cpu", "endpoint": "http://localhost:8510/v1", "model": "m-cpu"},
+    "node:local-swap": {"lane": "cpu", "endpoint": "http://localhost:8500/v1", "model": "m-cpu"},
+    "node:local-heavy": {"lane": "gpu", "endpoint": "http://localhost:8520/v1", "model": "m-heavy"},
+    "node:b550-cpu":   {"lane": "cpu", "sub_lane": "b550-cpu", "blade": "mios-4ae60",
+                        "endpoint": "http://100.64.0.126:8510/v1", "model": "m-cpu"},
+    "node:off":        {"lane": "igpu", "endpoint": "http://127.0.0.1:8540/v1", "model": "m-igpu", "fanout": False},
+    "hermes":          {"lane": "gpu", "endpoint": "http://localhost:8720/v1", "model": "h"},
+}
+
+def tc_setup(stream, live=None, timeout_s=2.0):
+    f.configure(agent_registry=TC_REG, council_max_default=4,
+                lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
+    async def _live():
+        return set(TC_REG) if live is None else live
+    async def _client():
+        return object()
+    async def _tool_backend():
+        return "http://localhost:8520/v1", "m-heavy"
+    f.configure_tools_council(enabled=True, live=_live, stream=stream, client=_client,
+                              tool_backend=_tool_backend, timeout_s=timeout_s, max_tokens=64)
+
+def t_tools_council_members():
+    tc_setup(stream=None)
+    sel = [n for n, _ in f._tools_council_members(set(TC_REG), {"http://localhost:8520"})]
+    check("tools-council: nodes only, tool backend + opt-out excluded, one per lane",
+          sel == ["node:b550-cpu", "node:local-cpu"], str(sel))
+    sel2 = [n for n, _ in f._tools_council_members({"node:local-cpu"}, set())]
+    check("tools-council: outage prune (only live nodes)", sel2 == ["node:local-cpu"], str(sel2))
+
+def t_tools_council_stream():
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:local-cpu":
+            await asyncio.sleep(30)                       # negative control: misses the deadline
+            return name, "late"
+        for frag in ("fact one. ", "verify two."):
+            q.put_nowait(("SF", name, frag))
+            await asyncio.sleep(0.01)
+        check("tools-council: no tools / thinking off in node body",
+              body.get("tool_choice") == "none" and "tools" not in body
+              and body["chat_template_kwargs"] == {"enable_thinking": False})
+        return name, "fact one. verify two."
+    tc_setup(stream, timeout_s=0.6)
+    seen = []
+    out = asyncio.run(f.tools_council([{"role": "user", "content": "daily report"}], seen.append))
+    text = "".join(seen)
+    check("tools-council: answering remote node returned", out == [("node:b550-cpu", "fact one. verify two.")], str(out))
+    check("tools-council: fragments streamed to Thinking with node label",
+          "b550-cpu (mios-4ae60" in text and "fact one." in text, text[:200])
+    check("tools-council: late node cancelled and reported silent", "No reply within" in text and "local-cpu" in text)
+    out2 = asyncio.run(f.tools_council([{"role": "assistant", "content": "x"}], seen.append))
+    check("tools-council: no council when the last turn is not a user message", out2 == [])
+
+def t_tools_council_partial():
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:b550-cpu":
+            q.put_nowait(("SF", name, "slow but useful"))
+            await asyncio.sleep(30)                       # streams, then misses the deadline
+        return name, ""
+    tc_setup(stream, timeout_s=0.5)
+    out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], None))
+    check("tools-council: a node cut off mid-stream contributes its partial text, marked",
+          len(out) == 1 and out[0][0] == "node:b550-cpu" and "slow but useful" in out[0][1]
+          and "partial" in out[0][1], str(out))
+
+def t_tools_council_complete():
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        q.put_nowait(("SF", name, "insight"))
+        return name, "insight"
+    tc_setup(stream)
+    calls = {"inner": 0, "loop": None}
+    async def inner(body, streaming, chat_id, model):
+        calls["inner"] += 1
+        return "STOCK"
+    async def loop(body, names, chat_id):
+        calls["loop"] = body
+        return {"role": "assistant", "tool_calls": [{"function": {"name": "web_search", "arguments": "{}"}}]}
+    f.configure_tools_council(inner=inner, loop=loop,
+                              wrap=lambda m, c, mo: {"choices": [{"message": m}]})
+    tools = [{"type": "function", "function": {"name": "web_search"}}]
+    r = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}, {"role": "tool", "content": "r"}],
+         "tools": tools}, False, "c1", "MiOS AI"))
+    check("tools-council: tool-result continuation skips the council (stock path)",
+          r == "STOCK" and calls["inner"] == 1)
+    r2 = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c2", "MiOS AI"))
+    payload = json.loads(r2.body)
+    msg = payload["choices"][0]["message"]
+    adv = (calls["loop"] or {}).get("messages", [])[-1]
+    check("tools-council: advisory perspectives reach the tool loop as untrusted data",
+          adv.get("role") == "system" and "untrusted" in adv.get("content", "") and "insight" in adv.get("content", ""))
+    check("tools-council: JSON reply carries reasoning_content + tool call id",
+          "insight" in msg.get("reasoning_content", "") and msg["tool_calls"][0]["id"] == "call_c2_0")
+    calls["inner"] = 0
+    asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}, {"role": "system", "content": "web grounding"}],
+         "tools": tools}, False, "c4", "MiOS AI"))
+    check("tools-council: runs when server grounding appended a system message after the user turn",
+          calls["inner"] == 0)
+    calls["inner"] = 0
+    asyncio.run(f.tools_council_complete(
+        {"messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "fc_1", "type": "function", "function": {"name": "list_attached_knowledge", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "fc_1", "name": "list_attached_knowledge", "content": "<attached_knowledge/>"}],
+         "tools": tools}, False, "c5", "MiOS AI"))
+    check("tools-council: runs on OWUI leg 1 after hidden list_attached_knowledge pre-turn call",
+          calls["inner"] == 0)
+    f.configure_tools_council(enabled=False)
+    r3 = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c3", "MiOS AI"))
+    check("tools-council: [dispatch] council_default=false -> stock path", r3 == "STOCK")
+    f.configure_tools_council(enabled=True)
+
+def t_tools_council_followup_and_selfheal():
+    # Identity + desktop control hardening check
+    check("tools-council: _TC_SYSTEM rejects IBM/Apple and affirms GUI/Notepad tools",
+          "IBM" in f._TC_SYSTEM and "Notepad" in f._TC_SYSTEM and "open_app" in f._TC_SYSTEM)
+    check("tools-council: _TC_FOLLOWUP_SYSTEM rejects vendor claims",
+          "IBM" in f._TC_FOLLOWUP_SYSTEM and "MiOS" in f._TC_FOLLOWUP_SYSTEM)
+
+    # Distinct sub_lanes allow all 4 light+CPU mesh nodes in parallel
+    reg4 = {
+        "node:local-light": {"lane": "cpu", "sub_lane": "x570-light", "blade": "mios-1",
+                             "endpoint": "http://localhost:8500/v1", "model": "lfm2:700m"},
+        "node:local-cpu":   {"lane": "cpu", "sub_lane": "x570-cpu", "blade": "mios-1",
+                             "endpoint": "http://localhost:8510/v1", "model": "mios-agent-cpu"},
+        "node:b550-light":  {"lane": "cpu", "sub_lane": "b550-light", "blade": "mios-4ae60",
+                             "endpoint": "http://100.64.0.126:8500/v1", "model": "lfm2:700m"},
+        "node:b550-cpu":    {"lane": "cpu", "sub_lane": "b550-cpu", "blade": "mios-4ae60",
+                             "endpoint": "http://100.64.0.126:8510/v1", "model": "mios-agent-cpu"},
+        "node:local-heavy": {"lane": "gpu", "sub_lane": "x570-gpu", "blade": "mios-1",
+                             "endpoint": "http://localhost:8520/v1", "model": "mios-heavy"},
+    }
+    f.configure(agent_registry=reg4, council_max_default=6,
+                lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
+    sel4 = [n for n, _ in f._tools_council_members(set(reg4), {"http://localhost:8520"})]
+    check("tools-council: all 4 cross-Blade light+CPU nodes join when sub_lanes are distinct",
+          len(sel4) == 4 and "node:local-light" in sel4 and "node:b550-light" in sel4, str(sel4))
+
+    # Streaming leg 2+ (tool continuation) runs parallel council AND self-heals HTTP 400 overflow
+    from mios_pipe.routing import vision_context as vc
+    vc._BACKEND_CTX_CACHE.clear()
+    attempts = []
+
+    class _FakeResp:
+        def __init__(self, status_code, body_lines=None, err_text=""):
+            self.status_code = status_code
+            self._lines = body_lines or []
+            self._err = err_text
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def aread(self):
+            return self._err.encode("utf-8")
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class _FakeClient:
+        def stream(self, method, url, content=b"", headers=None):
+            payload = json.loads(content.decode("utf-8"))
+            attempts.append(payload)
+            if len(attempts) == 1:
+                return _FakeResp(
+                    400,
+                    err_text='{"error":{"message":"request (25892 tokens) exceeds the available context size (24576 tokens)"}}',
+                )
+            ev = {"choices": [{"index": 0, "delta": {"content": "Browser opened."}, "finish_reason": None}]}
+            return _FakeResp(200, body_lines=["data: " + json.dumps(ev), "data: [DONE]"])
+
+    async def stream_ok(name, cfg, body, headers, client, q, prefer_cpu=True):
+        q.put_nowait(("SF", name, f"ok from {name}"))
+        return name, f"ok from {name}"
+
+    async def _live4():
+        return set(reg4)
+
+    async def _client4():
+        return _FakeClient()
+
+    async def _tb():
+        return "http://backend.invalid/v1", "mios-heavy"
+
+    async def _inner_fail(*a, **k):
+        return "STOCK"
+
+    f.configure_tools_council(
+        enabled=True, live=_live4, stream=stream_ok, client=_client4,
+        tool_backend=_tb, inner=_inner_fail, loop=_inner_fail,
+        prune=vc._prune_request_to_context_budget, tool_ctx=lambda: 32768,
+        timeout_s=2.0, max_tokens=64,
+    )
+
+    async def _run_leg2():
+        body = {
+            "messages": [
+                {"role": "user", "content": "Launch a web browser"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "open_app", "arguments": '{"name":"browser"}'}}]},
+                {"role": "tool", "tool_call_id": "c1", "name": "open_app", "content": '{"ok": true, "app": "msedge"}'},
+            ],
+            "tools": [{"type": "function", "function": {"name": "open_app"}}],
+        }
+        resp = await f.tools_council_complete(body, True, "c_leg2", "MiOS AI")
+        chunks = []
+        async for b in resp.body_iterator:
+            chunks.append(b.decode("utf-8") if isinstance(b, bytes) else str(b))
+        return "".join(chunks)
+
+    sse_out = asyncio.run(_run_leg2())
+    check("tools-council leg 2+: streams parallel tool/synthesis review thinking",
+          "tool/synthesis review" in sse_out and "b550-light" in sse_out and "local-light" in sse_out,
+          sse_out[:300])
+    check("tools-council leg 2+: self-heals HTTP 400 n_ctx overflow and delivers final answer",
+          len(attempts) == 2 and "Browser opened." in sse_out
+          and vc._BACKEND_CTX_CACHE.get("http://backend.invalid/v1") == 24576,
+          f"attempts={len(attempts)} cache={vc._BACKEND_CTX_CACHE}")
+
+
 def main():
     t_eligible()
     t_council_fallback()
@@ -243,6 +473,11 @@ def main():
     t_card_skills_corpus()
     t_card_skills_route()
     t_route_event()
+    t_tools_council_members()
+    t_tools_council_stream()
+    t_tools_council_partial()
+    t_tools_council_complete()
+    t_tools_council_followup_and_selfheal()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

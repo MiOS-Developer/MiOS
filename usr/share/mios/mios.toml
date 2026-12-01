@@ -21390,6 +21390,7 @@ unit = [
     "tests/test-route-reload.py",
     "tests/test-tension-ledger.py",
     "tests/test-memory-compaction.py",
+    "tests/test-context-and-grounding.py",
     "tests/test-rag-rerank.py",
     "tests/test-temporal-decay.py",
     "tests/test-knowledge-graph.py",

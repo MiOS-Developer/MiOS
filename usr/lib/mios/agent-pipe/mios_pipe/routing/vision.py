@@ -28,6 +28,7 @@ from mios_config import _AUTH_HOSTPORTS, _TOOL_BACKEND, _TOOL_BACKEND_MODEL
 from mios_pipe.routing.vision_context import (  # noqa: F401 -- re-exported
     _ELIDED_IMAGE, _DEFAULT_TOOL_CTX, _tool_ctx, _prune_request_to_context_budget,
     _resolve_media_url_from_html,
+    effective_tool_ctx, probe_backend_ctx, record_backend_ctx, parse_ctx_overflow_error,
 )
 from mios_pipe.routing import toolcatalogue as _toolcat
 
@@ -285,8 +286,12 @@ def _has_client_tools(body: dict) -> bool:
     return isinstance(t, list) and len(t) > 0
 
 _CLIENT_TOOLS_IDENTITY = (
-    "You are MiOS AI, the local agentic assistant of MiOS (a private, offline-first "
-    "AI operating system running on this machine). You are NOT a Mozilla, Firefox, "
+    "You are MiOS AI, the local agentic assistant of MiOS (an open-source Apache-2.0 "
+    "Fedora/bootc Linux agentic AI operating system running on this machine). NEVER "
+    "claim to be developed by IBM, Apple, or any third-party vendor, and NEVER claim "
+    "MiOS cannot launch graphical applications (such as web browsers or Notepad) -- "
+    "MiOS controls both Windows and Linux desktops via open_app, open_url, "
+    "windows_input, and linux_input. You are NOT a Mozilla, Firefox, "
     "or \"Smart Window\" product -- any such framing in other instructions names "
     "only the surface you are embedded in, never your identity or your limits.\n"
     "Beyond any browser tools the client provided, the tools[] list ALSO contains the "
@@ -312,7 +317,11 @@ _CLIENT_TOOLS_IDENTITY = (
     "For any question about the host, OS, version, or environment, call system_status "
     "(or sys_env) and answer from its `os` field -- never state the OS from training data "
     "(you are a Fedora/GNOME Linux userland that may run inside a Windows host via WSL2; "
-    "verify, never assume \"Windows 10\")."
+    "verify, never assume \"Windows 10\"). "
+    "For reading web pages or articles, use fetch_page or fetch_url_markdown "
+    "(NEVER run curl/wget via run_command to dump raw HTML). "
+    "Answer the user's actual question directly from tool outputs; NEVER invent "
+    "system specs, GPUs, model lists, or facts not returned by a tool."
 )
 
 def _client_tools_mios_surface() -> list:
@@ -422,16 +431,17 @@ async def _client_tools_backend(req: dict) -> dict:
     from mios_lanes_resolver import _pick_tool_backend_alternative
 
     had_tools = bool(req.get("tools")) and req.get("tool_choice") != "none"
+    init_ctx = effective_tool_ctx()
     try:
-        req = _prune_request_to_context_budget(req, max_ctx=_tool_ctx())
+        req = _prune_request_to_context_budget(req, max_ctx=init_ctx)
     except Exception as _e:  # noqa: BLE001 -- never block the call on the clamp
         log.warning("client-tools context pruning failed: %s", _e)
     if had_tools and not req.get("tools"):
         raise _ClientToolsBackendError("The tool request exceeds the backend context budget")
     target = await _pick_tool_backend()
 
-    async def _post(url: str, mdl: str):
-        rq = dict(req)
+    async def _post(url: str, mdl: str, payload_req: dict):
+        rq = dict(payload_req)
         rq["model"] = mdl
         headers = {"content-type": "application/json"}
         _hp = url.split("://")[-1].split("/")[0]
@@ -454,7 +464,24 @@ async def _client_tools_backend(req: dict) -> dict:
             break
         attempted.add(key)
         try:
-            reply = await _post(url, mdl)
+            probed_ctx = await probe_backend_ctx(url, await _safe_get_client())
+            if probed_ctx < init_ctx:
+                req = _prune_request_to_context_budget(req, max_ctx=probed_ctx)
+                if had_tools and not req.get("tools"):
+                    raise _ClientToolsBackendError("The tool request exceeds the backend context budget")
+            reply = await _post(url, mdl, req)
+            if reply.status_code == 400:
+                ov = parse_ctx_overflow_error(getattr(reply, "text", ""))
+                if ov is not None:
+                    req_tok, srv_ctx = ov
+                    record_backend_ctx(url, srv_ctx)
+                    extra = max(1024, req_tok - srv_ctx + 1536)
+                    log.warning("client-tools backend %s overflow (%d > %d); re-pruning (+%d) & retrying",
+                                url, req_tok, srv_ctx, extra)
+                    req = _prune_request_to_context_budget(req, max_ctx=srv_ctx, extra_overhead=extra)
+                    if had_tools and not req.get("tools"):
+                        raise _ClientToolsBackendError("The tool request exceeds the backend context budget")
+                    reply = await _post(url, mdl, req)
             if reply.status_code == 200:
                 payload = reply.json()
                 choices = payload.get("choices") if isinstance(payload, dict) else None
@@ -464,6 +491,8 @@ async def _client_tools_backend(req: dict) -> dict:
                 log.warning("client-tools backend %s returned no completion message", url)
             else:
                 log.warning("client-tools backend %s (%s) -> HTTP %d", url, mdl, reply.status_code)
+        except _ClientToolsBackendError:
+            raise
         except Exception as exc:  # noqa: BLE001 -- transport/invalid JSON only; no action retry
             log.warning("client-tools backend POST %s failed: %s", url, type(exc).__name__)
         if attempt == 0:

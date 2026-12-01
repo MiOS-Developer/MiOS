@@ -82,3 +82,36 @@ async def _save_gateway_session(session_id: str, messages: list[dict]) -> None:
         await _mios_pg.execute(sql, {"session_id": session_id, "messages": json.dumps(messages)})
     except Exception as e:
         log.warning("Database error saving gateway session %s: %s", session_id, e)
+
+
+def _cap_tool_outputs(messages: list, max_chars: int = 8000) -> list:
+    """Truncate oversized role='tool'/'function' payloads (e.g. raw curl HTML)
+    so one huge tool dump cannot blow past the local model's context window."""
+    if not isinstance(messages, list) or max_chars <= 0:
+        return messages
+    head_n = int(max_chars * 0.75)
+    tail_n = max(200, max_chars - head_n)
+    out = []
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") in ("tool", "function"):
+            c = m.get("content")
+            if isinstance(c, str) and len(c) > max_chars:
+                dropped = len(c) - head_n - tail_n
+                m = dict(m)
+                m["content"] = (
+                    c[:head_n]
+                    + f"\n[... truncated {dropped} chars to preserve context window ...]\n"
+                    + c[-tail_n:]
+                )
+        out.append(m)
+    return out
+
+
+def _safe_keep_recent(messages: list, min_keep: int = 4) -> int:
+    """Ensure compaction never evicts the latest user prompt or its active tool leg."""
+    nonsys = [m for m in (messages or [])
+              if isinstance(m, dict) and m.get("role") not in ("system", "developer")]
+    for idx in range(len(nonsys) - 1, -1, -1):
+        if nonsys[idx].get("role") == "user":
+            return max(min_keep, len(nonsys) - idx)
+    return min_keep
