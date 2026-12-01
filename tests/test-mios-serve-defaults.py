@@ -45,6 +45,17 @@ class TestServeDefaults(unittest.TestCase):
             code = [l for l in self._read(script).splitlines() if not l.lstrip().startswith("#")]
             self.assertFalse([l for l in code if re.search(r"tailscale(\.exe)?['\"]?\s+serve", l)], script)
 
+    def test_windows_mesh_inference_lanes_are_tailnet_only(self):
+        fw = SSOT["firewall"]["windows"]
+        ports = SSOT["ports"]
+        self.assertEqual(ports["cpu_node"], 8510)
+        self.assertEqual(ports["llm_heavy"], 8520)
+        for key in ("cpu_node", "llm_heavy"):
+            self.assertIn(key, fw["expose"])
+            self.assertIn(key, fw["tailnet_only"])
+        for private_key in ("pgvector", "searxng"):
+            self.assertNotIn(private_key, fw["expose"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
