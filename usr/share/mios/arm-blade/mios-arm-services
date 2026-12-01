@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# AI-hint: PRoot-compatible service supervisor for mios-agent-pipe and sshd on headless ARM Blades (no systemd PID 1).
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
+set -euo pipefail
+
+PIDFILE="${MIOS_ARM_PIPE_PIDFILE:-/var/run/mios-agent-pipe.pid}"
+SSHD_PIDFILE="${MIOS_ARM_SSHD_PIDFILE:-/tmp/sshd.pid}"
+LOGFILE="${MIOS_ARM_PIPE_LOGFILE:-/var/log/mios/agent-pipe.log}"
+WORKDIR="${MIOS_ARM_PIPE_WORKDIR:-/var/lib/mios/agent-pipe}"
+VENV_PY="${MIOS_ARM_VENV_PY:-/usr/lib/mios/agents/.venv/bin/python3}"
+SERVER_PY="${MIOS_ARM_SERVER_PY:-/usr/lib/mios/agent-pipe/server.py}"
+ENV_FILE="${MIOS_ARM_ENV_FILE:-/etc/mios/arm-blade.env}"
+DROPIN_SRC="${MIOS_ARM_SSHD_DROPIN_SRC:-/usr/share/mios/arm-blade/01-mios-arm-blade.conf}"
+DROPIN_DST="${MIOS_ARM_SSHD_DROPIN_DST:-/etc/ssh/sshd_config.d/01-mios-arm-blade.conf}"
+
+[ -r "$ENV_FILE" ] && . "$ENV_FILE"
+
+if [ -z "${MIOS_PORTS_AGENT_PIPE:-}" ] && command -v mios-toml-get >/dev/null 2>&1; then
+    MIOS_PORTS_AGENT_PIPE="$(mios-toml-get ports agent_pipe 2>/dev/null || true)"
+fi
+PORT="${MIOS_PORTS_AGENT_PIPE:-8700}"
+
+is_running() {
+    local pf="${1:-$PIDFILE}"
+    if [ -f "$pf" ]; then
+        local pid
+        pid="$(cat "$pf" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+do_install_ssh_dropin() {
+    install -d -m 0700 /etc/ssh/sshd_config.d
+    install -m 0600 "$DROPIN_SRC" "$DROPIN_DST"
+    /usr/sbin/sshd -t
+    echo "installed and validated $DROPIN_DST"
+}
+
+do_sshd_start() {
+    /usr/sbin/sshd -t
+    if is_running "$SSHD_PIDFILE"; then
+        echo "sshd already running (pid $(cat "$SSHD_PIDFILE"))"
+        return 0
+    fi
+    /usr/sbin/sshd -f /etc/ssh/sshd_config
+    sleep 0.5
+    if is_running "$SSHD_PIDFILE"; then
+        echo "sshd started (pid $(cat "$SSHD_PIDFILE"))"
+    else
+        echo "sshd failed to start" >&2
+        return 1
+    fi
+}
+
+do_sshd_restart() {
+    /usr/sbin/sshd -t
+    local old_pid=""
+    [ -f "$SSHD_PIDFILE" ] && old_pid="$(cat "$SSHD_PIDFILE" 2>/dev/null || true)"
+    nohup bash -c "[ -n '$old_pid' ] && kill '$old_pid' 2>/dev/null || true; sleep 0.6; /usr/sbin/sshd -f /etc/ssh/sshd_config" >/tmp/sshd-restart.log 2>&1 </dev/null &
+    echo "sshd atomic restart scheduled (old_pid=${old_pid:-none})"
+}
+
+do_start() {
+    mkdir -p /var/log/mios /var/run "$WORKDIR" /run/mios-agent-pipe /var/lib/mios/ai
+    do_sshd_start || true
+    if is_running "$PIDFILE"; then
+        echo "mios-agent-pipe already running (pid $(cat "$PIDFILE"))"
+        return 0
+    fi
+    export PYTHONPATH="/usr/lib/mios:/usr/lib/mios/agent-pipe"
+    export MIOS_PORTS_AGENT_PIPE="$PORT"
+    export MIOS_PGVECTOR_ENABLE="${MIOS_PGVECTOR_ENABLE:-0}"
+    export MIOS_AGENT_MEMORY_RECALL="${MIOS_AGENT_MEMORY_RECALL:-0}"
+    export MIOS_AGENT_PIPE_SOCKET="${MIOS_AGENT_PIPE_SOCKET:-/run/mios-agent-pipe/agent-pipe.sock}"
+    export MIOS_REFINE_TIMEOUT_SECONDS="${MIOS_REFINE_TIMEOUT_SECONDS:-45}"
+    export MIOS_POLISH_TIMEOUT_SECONDS="${MIOS_POLISH_TIMEOUT_SECONDS:-45}"
+    export MIOS_REFINE_MAX_TOKENS="${MIOS_REFINE_MAX_TOKENS:-1200}"
+
+    cd "$WORKDIR"
+    nohup "$VENV_PY" -u "$SERVER_PY" >>"$LOGFILE" 2>&1 </dev/null &
+    local pid=$!
+    echo "$pid" >"$PIDFILE"
+    for _ in $(seq 1 30); do
+        if curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+            echo "mios-agent-pipe started (pid $pid, http://127.0.0.1:${PORT})"
+            return 0
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "mios-agent-pipe exited early; last log lines:" >&2
+            tail -n 30 "$LOGFILE" >&2
+            return 1
+        fi
+        sleep 0.5
+    done
+    echo "mios-agent-pipe did not become healthy within 15s" >&2
+    tail -n 30 "$LOGFILE" >&2
+    return 1
+}
+
+do_stop() {
+    if is_running "$PIDFILE"; then
+        local pid
+        pid="$(cat "$PIDFILE")"
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 1 15); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -9 "$pid" 2>/dev/null || true
+        rm -f "$PIDFILE"
+        echo "mios-agent-pipe stopped (pid $pid)"
+    else
+        rm -f "$PIDFILE"
+        echo "mios-agent-pipe not running"
+    fi
+}
+
+do_status() {
+    if is_running "$SSHD_PIDFILE"; then
+        echo "sshd: running (pid $(cat "$SSHD_PIDFILE"))"
+    else
+        echo "sshd: pidfile missing"
+    fi
+    if is_running "$PIDFILE"; then
+        local pid
+        pid="$(cat "$PIDFILE")"
+        echo "mios-agent-pipe: running (pid $pid)"
+        curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" && echo
+    else
+        echo "mios-agent-pipe: stopped"
+        return 1
+    fi
+}
+
+case "${1:-status}" in
+    start)              do_start ;;
+    stop)               do_stop ;;
+    restart)            do_stop; do_start ;;
+    sshd-restart)       do_sshd_restart ;;
+    install-ssh-dropin) do_install_ssh_dropin ;;
+    status)             do_status ;;
+    logs)               tail -n "${2:-50}" "$LOGFILE" ;;
+    *)                  echo "Usage: mios-arm-services {start|stop|restart|sshd-restart|install-ssh-dropin|status|logs [N]}" >&2; exit 2 ;;
+esac

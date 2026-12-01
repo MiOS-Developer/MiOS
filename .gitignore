@@ -1350,3 +1350,9 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/systemd/system/nvidia-persistenced.service.d/20-mios-device-present.conf
 !/usr/lib/systemd/system/systemd-repart.service.d/20-mios-image-boot.conf
 !/usr/lib/systemd/system/mios-rdp-firewall.service.d/20-mios-config-writable.conf
+# ARM Blade (Rocky 10 / PRoot) ServerBox-safe SSH drop-in, supervisor, ps wrapper, and tests.
+!/usr/share/mios/arm-blade/
+!/usr/share/mios/arm-blade/01-mios-arm-blade.conf
+!/usr/share/mios/arm-blade/mios-arm-services
+!/usr/share/mios/arm-blade/mios-proot-ps
+!/tests/test-arm-blade-ssh-proot.py
