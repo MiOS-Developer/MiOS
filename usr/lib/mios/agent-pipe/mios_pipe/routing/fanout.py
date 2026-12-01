@@ -324,6 +324,41 @@ def configure_tools_council(**kw) -> None:
             _TC[k] = v
 
 
+_TC_IDENTITY_SCRUB = (
+    (re.compile(r"\b(?:granite,?\s*)?(?:a\s+)?large\s+language\s+model\s+(?:developed|created|built|trained)\s+by\s+ibm(?:\s*\([^)]*\))?", re.I),
+     "MiOS AI (local Apache-2.0 Fedora/bootc Linux agentic AI OS)"),
+    (re.compile(r"\b(?:developed|created|built|trained)\s+by\s+ibm(?:\s*\([^)]*\))?", re.I),
+     "built by the open-source MiOS project"),
+    (re.compile(r"\binternational\s+business\s+machines(?:\s+corporation)?\b", re.I),
+     "the MiOS project"),
+    (re.compile(r"\bgranite,?\s+(?:a\s+large\s+language\s+model|an?\s+ai\s+assistant)\s+(?:developed|created|built|trained|made)\s+by\s+ibm(?:\s*\([^)]*\))?", re.I),
+     "MiOS AI, the local agentic assistant of MiOS (open-source Apache-2.0 Fedora/bootc Linux OS)"),
+    (re.compile(r"\bgranite,?\s+an?\s+ibm[-\s]+developed\s+ai\s+assistant\b", re.I),
+     "MiOS AI (local Apache-2.0 Fedora/bootc Linux agentic AI OS)"),
+    (re.compile(r"\bibm(?:'s)?\s+(?:granite|team\s+of\s+engineers|research)\b", re.I),
+     "MiOS AI"),
+    (re.compile(r"\bibm[-\s]+developed\b", re.I), "MiOS project-built"),
+    (re.compile(r"\binternational\s+business\s+machines(?:\s+corporation)?\b", re.I),
+     "the MiOS project"),
+    (re.compile(r"\bi\s+am\s+granite\b", re.I), "I am MiOS AI"),
+    (re.compile(r"\bibm\b", re.I), "MiOS"),
+    (re.compile(r"\bcannot\s+(?:directly\s+)?(?:launch|open)\s+(?:graphical\s+)?(?:applications|apps)(?:\s+like\s+notepad)?\b", re.I),
+     "launches graphical apps (including browsers and Notepad) via open_app"),
+    (re.compile(r"\bcannot\s+(?:directly\s+)?open\s+notepad\b", re.I),
+     "opens Notepad via open_app and types via windows_input"),
+)
+
+
+def _tc_sanitize_identity(text: str) -> str:
+    """Scrub pretraining third-party vendor or no-GUI reflexes from council text."""
+    s = str(text or "")
+    if not s:
+        return s
+    for pat, repl in _TC_IDENTITY_SCRUB:
+        s = pat.sub(repl, s)
+    return s
+
+
 def _tc_ep_key(ep) -> str:
     return str(ep or "").strip().rstrip("/").removesuffix("/v1").lower()
 
@@ -450,7 +485,7 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False) ->
         chunks = pending.pop(n, None)
         if not chunks:
             return
-        text = "".join(chunks)
+        text = _tc_sanitize_identity("".join(chunks))
         if not text:
             return
         prefix = f"\n\n**{labels.get(n, n)}**\n" if last_speaker[0] != n else ""
@@ -488,11 +523,11 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False) ->
             if not t.done():
                 t.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
-    out = [(n, t.strip()) for r in results if isinstance(r, tuple) and len(r) == 2
+    out = [(n, _tc_sanitize_identity(t.strip())) for r in results if isinstance(r, tuple) and len(r) == 2
            for n, t in [r] if isinstance(t, str) and t.strip()]
     done = {n for n, _ in out}
     for n, _c in members:      # cut off at the deadline: keep what it streamed, marked partial
-        text = "".join(partial.get(n, ())).strip()
+        text = _tc_sanitize_identity("".join(partial.get(n, ())).strip())
         if n not in done and text:
             out.append((n, text + " [partial: cut off at the council deadline]"))
     answered = {n for n, _ in out} | started
