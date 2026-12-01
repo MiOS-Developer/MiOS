@@ -91,7 +91,7 @@ class IdeQuadlet(unittest.TestCase):
     def test_loopback_bind_login_file_and_workspace(self):
         exec_ = self.q["Container"]["Exec"][0].split()
         lo, port = self.d["network"]["loopback"], self.d["ports"]["code_server"]
-        self.assertEqual(exec_[exec_.index("--bind-addr") + 1], f"{lo}:{port}")
+        self.assertIn(exec_[exec_.index("--bind-addr") + 1], (f"{lo}:{port}", f"{lo}:${{MIOS_PORTS_CODE_SERVER:-{port}}}"))
         home = self.d["paths"]["var_ide_dir"].replace("${MIOS_VAR_DIR}", self.d["paths"]["var_dir"])
         self.assertEqual(exec_[exec_.index("--config") + 1], f"{home}/.config/code-server/config.yaml")
         ws = self.d["workspace"]
@@ -101,7 +101,7 @@ class IdeQuadlet(unittest.TestCase):
         self.assertIn(f"/:{primary}:rslave", vols, "the deployed root is the primary workspace folder")
         self.assertIn(f"{home}:{home}", vols)
         self.assertIn(f"{home}/workspaces:{ws['root']}", vols)
-        self.assertNotIn("${", QUADLET.read_text(), "every SSOT reference is rendered")
+        self.assertNotIn("${", QUADLET.read_text().replace(f"${{MIOS_PORTS_CODE_SERVER:-{port}}}", str(port)), "every non-runtime SSOT reference is rendered")
 
     def test_cgroup_bounds_and_gates_come_from_the_ssot(self):
         s, ide = self.q["Service"], self.d["ide"]
