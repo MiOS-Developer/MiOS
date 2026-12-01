@@ -3675,7 +3675,8 @@ pub fn pair_on_host(args: &crate::stream_pair::PairArgs, host: &str) -> Result<S
         };
         return crate::stream_pair::pair_here(&here);
     }
-    let discovered = discover_tailnet(&c, Instant::now() + TAILSCALE_DEADLINE);
+    let timeout = c.tailnet.as_ref().map(|s| s.timeout).unwrap_or(LOCAL_DEADLINE);
+    let discovered = discover_tailnet(&c, Instant::now() + timeout);
     let view = self_view_of(&discovered);
     if host.eq_ignore_ascii_case(&view.dns_name)
         || host.eq_ignore_ascii_case(&view.host_name)
