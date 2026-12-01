@@ -6138,29 +6138,30 @@ src/mios-rs/miosd/src/ide.rs	59	59	1	10	2a5b426dbf6f	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/ide.rs	88	88	1	14	5649d4bd1b14	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/ide.rs	118	118	1	12	55aa63b324b3	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/ide.rs	130	130	1	5	d338d7478de3	STAY	inline-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	162	162	1	1	c25131dec31c	STAY	inline-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	207	207	1	10	9c0ef9ee69ca	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	212	212	1	11	2f3991d727bf	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	218	218	1	17	e5363d341d7d	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	239	239	1	12	e99b63e4786b	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	241	241	1	6	61a1ffb6a03c	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	245	245	1	14	2d995fc9d5e8	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	276	277	2	32	0911f02bae21	MIGRATE	fat-inline-narrative	note	0				0
-src/mios-rs/miosd/src/ide.rs	307	307	1	15	368b8eb1da77	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	336	339	4	43	1914133a5a93	STAY	midsize-why		0				0
-src/mios-rs/miosd/src/ide.rs	355	355	1	11	6c58efa14186	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	376	376	1	16	6fcc45a902f3	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	394	396	3	41	7ffbaad68752	STAY	midsize-why		0				0
-src/mios-rs/miosd/src/ide.rs	419	419	1	15	543d85a445b4	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	438	439	2	31	2dbb602519ac	MIGRATE	fat-inline-narrative	note	0				0
-src/mios-rs/miosd/src/ide.rs	452	452	1	6	61a1ffb6a03c	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	476	476	1	10	7c0bdb53a6d2	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	525	525	1	10	25a64f7f4bc5	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	530	530	1	12	9cda0d13ebf2	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	628	628	1	1	ed78a1d22fdc	STAY	inline-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	629	629	1	1	7ef22af971cc	STAY	inline-scoped		0				0
-src/mios-rs/miosd/src/ide.rs	733	733	1	3	93c6f5686873	DROP	commented-out-code		0				0
-src/mios-rs/miosd/src/ide.rs	833	833	1	3	c500330cdbb8	DROP	banner		0				0
+src/mios-rs/miosd/src/ide.rs	163	163	1	1	c25131dec31c	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	208	208	1	10	9c0ef9ee69ca	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	213	213	1	11	2f3991d727bf	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	219	219	1	17	e5363d341d7d	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	240	240	1	12	e99b63e4786b	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	242	242	1	6	61a1ffb6a03c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	246	246	1	14	2d995fc9d5e8	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	277	278	2	32	0911f02bae21	MIGRATE	fat-inline-narrative	note	0				0
+src/mios-rs/miosd/src/ide.rs	308	308	1	15	368b8eb1da77	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	337	340	4	43	1914133a5a93	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/ide.rs	356	356	1	11	6c58efa14186	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	377	377	1	16	6fcc45a902f3	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	395	397	3	41	7ffbaad68752	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/ide.rs	420	420	1	15	543d85a445b4	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	439	440	2	31	2dbb602519ac	MIGRATE	fat-inline-narrative	note	0				0
+src/mios-rs/miosd/src/ide.rs	453	453	1	6	61a1ffb6a03c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	477	477	1	10	7c0bdb53a6d2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	526	526	1	10	25a64f7f4bc5	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	531	531	1	12	9cda0d13ebf2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	629	629	1	1	ed78a1d22fdc	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	630	630	1	1	7ef22af971cc	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/ide.rs	696	696	1	1	2da4e3181ebb	DROP	banner		0				0
+src/mios-rs/miosd/src/ide.rs	741	741	1	3	93c6f5686873	DROP	commented-out-code		0				0
+src/mios-rs/miosd/src/ide.rs	841	841	1	3	c500330cdbb8	DROP	banner		0				0
 src/mios-rs/miosd/src/launcher.rs	1	9	9	190	88486fa37397	MIGRATE_HEADER	overlong-hint		0				0
 src/mios-rs/miosd/src/launcher.rs	33	33	1	7	fc9cc2aa7ab5	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/launcher.rs	37	37	1	12	83fbb957b5b0	STAY	local-scoped		0				0
@@ -11916,8 +11917,8 @@ tests/test-ide-container.py	1	4	4	89	2678ecf622d2	MIGRATE_HEADER	overlong-hint		
 tests/test-ide-container.py	19	19	1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 tests/test-ide-container.py	28	28	1	7	c8a5451a3c55	STAY	local-scoped		0				0
 tests/test-ide-container.py	47	47	1	15	3c83c44f074c	STAY	local-scoped		0				0
-tests/test-ide-container.py	136	136	1	12	abfba8d20dff	STAY	local-scoped		0				0
-tests/test-ide-container.py	140	140	1	7	d7b4205d8a21	STAY	local-scoped		0				0
+tests/test-ide-container.py	138	138	1	12	abfba8d20dff	STAY	local-scoped		0				0
+tests/test-ide-container.py	142	142	1	7	d7b4205d8a21	STAY	local-scoped		0				0
 tests/test-igpu-rpc-rust-e2e.py	1	4	4	32	9d7f103a3926	STAY	ai-header		0				0
 tests/test-igpu-rpc-rust-e2e.py	5	13	8	53	4d9375571593	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tests.md	mios-src:4d9375571593	53	0
 tests/test-igpu-rpc-rust-e2e.py	37	37	1	1	504dbd7ea99e	DROP	banner		0				0
