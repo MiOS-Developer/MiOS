@@ -357,10 +357,12 @@ def t_tools_council_complete():
 
 def t_tools_council_followup_and_selfheal():
     # Identity + desktop control hardening check
-    check("tools-council: _TC_SYSTEM rejects IBM/Apple and affirms GUI/Notepad tools",
-          "IBM" in f._TC_SYSTEM and "Notepad" in f._TC_SYSTEM and "open_app" in f._TC_SYSTEM)
-    check("tools-council: _TC_FOLLOWUP_SYSTEM rejects vendor claims",
-          "IBM" in f._TC_FOLLOWUP_SYSTEM and "MiOS" in f._TC_FOLLOWUP_SYSTEM)
+    check("tools-council: _TC_SYSTEM affirms MiOS project identity without vendor pink-elephant and affirms GUI/Notepad tools",
+          "Apache-2.0" in f._TC_SYSTEM and "IBM" not in f._TC_SYSTEM
+          and "Notepad" in f._TC_SYSTEM and "open_app" in f._TC_SYSTEM)
+    check("tools-council: _TC_FOLLOWUP_SYSTEM affirms MiOS identity without vendor pink-elephant",
+          "Apache-2.0" in f._TC_FOLLOWUP_SYSTEM and "IBM" not in f._TC_FOLLOWUP_SYSTEM
+          and "MiOS" in f._TC_FOLLOWUP_SYSTEM)
 
     # Distinct sub_lanes allow all 4 light+CPU mesh nodes in parallel
     reg4 = {

@@ -622,7 +622,7 @@ async def _respond_native_loop_direct(
         )
         _cpu_persona = "" if (_cpu_web_only or _cpu_chat_only or _cpu_lse_fast) else (persona_system[:350] if persona_system else "")
         _sys = "\n\n".join(p for p in (
-            "You are MiOS-Agent on this workstation. Answer accurately from provided evidence or tools; cite only real sources; never fabricate facts, paths, or outputs.",
+            "You are MiOS AI, the local agentic assistant of MiOS -- an open-source (Apache-2.0) Fedora/bootc Linux agentic AI operating system built solely by the MiOS project (never attribute yourself to any third-party corporation or mobile OS). MiOS natively controls Windows and Linux graphical desktops via open_app, open_url, windows_input, and linux_input. Answer accurately from provided evidence or tools; cite only real sources; never fabricate facts, paths, or outputs.",
             _toolcat.compact_grounding(_VERB_CATALOG, _action_cats),
             _cpu_persona,
             (_env_grounding_dynamic()[:260] if (refined and refined.get("local_state") and not _cpu_lse_fast) else ""),

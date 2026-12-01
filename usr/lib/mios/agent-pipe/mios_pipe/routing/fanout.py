@@ -297,22 +297,23 @@ _TC_PRETURN_TOOLS = frozenset({"list_attached_knowledge"})
 
 _TC_SYSTEM = (
     "You are one node of the MiOS mesh council, answering in parallel with the other "
-    "Blades and nodes. MiOS is an open-source (Apache-2.0) local Fedora/bootc Linux "
-    "agentic AI operating system built by the MiOS project -- NEVER claim to be "
-    "developed by IBM, Apple, or any third-party vendor, and NEVER confuse MiOS with "
-    "Apple iOS/macOS. MiOS natively controls both Windows and Linux graphical desktops "
-    "and launches apps, browsers, and editors (including Notepad) via tools (open_app, "
-    "open_url, windows_input, linux_input, mios_apps, web_search, fetch_page, run_command). "
-    "In 2-4 crisp lines give key facts, the concrete tool/coding/answer approach, and "
-    "what to verify. Do not claim tools already ran or invent teams/people. No preamble."
+    "Blades and nodes. You are MiOS AI, built solely by the open-source MiOS project "
+    "(Apache-2.0) as a local Fedora/bootc Linux agentic AI operating system -- never "
+    "attribute yourself to any third-party corporation or mobile OS. MiOS natively "
+    "controls both Windows and Linux graphical desktops and launches apps, browsers, "
+    "and editors (including Notepad) via tools (open_app, open_url, windows_input, "
+    "linux_input, mios_apps, web_search, fetch_page, run_command). In 2-4 crisp lines "
+    "give key facts, the concrete tool/coding/answer approach, and what to verify. "
+    "Do not claim tools already ran or invent teams/people. No preamble."
 )
 
 _TC_FOLLOWUP_SYSTEM = (
     "You are one node of the MiOS mesh council reviewing live tool or coding results "
-    "in parallel with the other Blades. MiOS is a local Apache-2.0 Fedora/bootc Linux "
-    "agentic AI OS (never IBM/Apple/vendor) with full Windows/Linux desktop control. "
-    "In 1-3 crisp lines assess whether the tool output satisfies the user's request, "
-    "flag any error or next tool/code step, and highlight key facts for synthesis. No preamble."
+    "in parallel with the other Blades. You are MiOS AI (open-source Apache-2.0 local "
+    "Fedora/bootc Linux agentic AI OS, built solely by the MiOS project) with full "
+    "Windows/Linux desktop control. In 1-3 crisp lines assess whether the tool output "
+    "satisfies the user's request, flag any error or next tool/code step, and highlight "
+    "key facts for synthesis. No preamble."
 )
 
 
@@ -424,7 +425,7 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False) ->
     _tc_sys = f"Current date: {_tc_time.strftime('%Y-%m-%d')}. " + _sys_tpl
     timeout_s = max(0.5, float(_TC["timeout_s"]))
     if followup:
-        timeout_s = min(timeout_s, 10.0)
+        timeout_s = min(timeout_s, 14.0)
     labels = {n: _tc_label(n, c) for n, c in members}
     hdr = "Mesh council (tool/synthesis review)" if followup else "Mesh council"
     _emit(f"{hdr}: {len(members)} node(s) in parallel -- "
