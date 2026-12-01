@@ -604,6 +604,35 @@ fn popup_dimensions(
 
 /// Native floating-pane positions are numeric window cells; tmux does not
 /// accept display-popup's C token for new-pane -X/-Y.
+/// Whether a tmux `#{version}` ("3.8", "3.8a", "next-3.9", "3.6a-win32") is at least major.minor.
+fn version_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(a), Some(b)) => (a, b) >= (major, minor),
+        _ => false,
+    }
+}
+
+/// tmux 3.8 reads a bordered float's `new-pane -x/-y/-X/-Y` as its outer box, border included
+/// (layout_floating_args_parse); earlier releases read the content box. MiOS computes the
+/// content box, so on 3.8 it asks for one more cell on every bordered side.
+fn float_box(content: (u16, u16, u16, u16), version: &str, lines: &str) -> (u16, u16, u16, u16) {
+    let (w, h, x, y) = content;
+    if lines == "none" || !version_at_least(version, 3, 8) {
+        return content;
+    }
+    (
+        w.saturating_add(2),
+        h.saturating_add(2),
+        x.saturating_sub(1),
+        y.saturating_sub(1),
+    )
+}
+
 fn native_float_geometry(
     merged: &Value,
     client: &str,
@@ -785,18 +814,24 @@ fn float(merged: &Value, a: &Args) -> Result<String, String> {
                     .filter(|n| (1..=100).contains(n))
                     .ok_or_else(|| format!("[keybindings.tmux.float].{k} must be a percentage"))
             };
-            let (w, h, x, y) =
-                if let Some((w, h, x, y)) = native_float_geometry(merged, &client, &pane)? {
-                    (w.to_string(), h.to_string(), x.to_string(), y.to_string())
-                } else {
-                    let (w, h) = (pct("pane_width")?, pct("pane_height")?);
-                    (
-                        format!("{w}%"),
-                        format!("{h}%"),
-                        format!("{}%", (100 - w) / 2),
-                        format!("{}%", (100 - h) / 2),
-                    )
-                };
+            let (w, h, x, y) = if let Some(content) = native_float_geometry(merged, &client, &pane)?
+            {
+                let server = info(&client, &pane, "#{version}\t#{pane-border-lines}")?;
+                let (w, h, x, y) = float_box(
+                    content,
+                    server.first().map_or("", String::as_str),
+                    server.get(1).map_or("", String::as_str),
+                );
+                (w.to_string(), h.to_string(), x.to_string(), y.to_string())
+            } else {
+                let (w, h) = (pct("pane_width")?, pct("pane_height")?);
+                (
+                    format!("{w}%"),
+                    format!("{h}%"),
+                    format!("{}%", (100 - w) / 2),
+                    format!("{}%", (100 - h) / 2),
+                )
+            };
             Err(exec_tmux(&[
                 "new-pane".into(),
                 "-t".into(),
@@ -1089,18 +1124,24 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
                     .filter(|n| (1..=100).contains(n))
                     .ok_or_else(|| format!("[keybindings.tmux.float].{k} must be a percentage"))
             };
-            let (w, h, x, y) =
-                if let Some((w, h, x, y)) = native_float_geometry(merged, &client, &pane)? {
-                    (w.to_string(), h.to_string(), x.to_string(), y.to_string())
-                } else {
-                    let (w, h) = (pct("pane_width")?, pct("pane_height")?);
-                    (
-                        format!("{w}%"),
-                        format!("{h}%"),
-                        format!("{}%", (100 - w) / 2),
-                        format!("{}%", (100 - h) / 2),
-                    )
-                };
+            let (w, h, x, y) = if let Some(content) = native_float_geometry(merged, &client, &pane)?
+            {
+                let server = info(&client, &pane, "#{version}\t#{pane-border-lines}")?;
+                let (w, h, x, y) = float_box(
+                    content,
+                    server.first().map_or("", String::as_str),
+                    server.get(1).map_or("", String::as_str),
+                );
+                (w.to_string(), h.to_string(), x.to_string(), y.to_string())
+            } else {
+                let (w, h) = (pct("pane_width")?, pct("pane_height")?);
+                (
+                    format!("{w}%"),
+                    format!("{h}%"),
+                    format!("{}%", (100 - w) / 2),
+                    format!("{}%", (100 - h) / 2),
+                )
+            };
             vec![
                 "new-pane".into(),
                 "-t".into(),
@@ -1178,6 +1219,19 @@ pub fn run(root: &Path, argv: &[String]) -> Result<u8, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_bordered_float_asks_tmux_3_8_for_its_outer_box_and_older_releases_for_its_content() {
+        let content = (94, 33, 73, 17);
+        assert_eq!(float_box(content, "3.8", "single"), (96, 35, 72, 16));
+        assert_eq!(float_box(content, "3.8a", "rounded"), (96, 35, 72, 16));
+        assert_eq!(float_box(content, "next-3.9", "heavy"), (96, 35, 72, 16));
+        assert_eq!(float_box(content, "3.7c", "single"), content);
+        assert_eq!(float_box(content, "3.6a-win32", "single"), content);
+        assert_eq!(float_box(content, "3.8", "none"), content);
+        assert_eq!(float_box(content, "", "single"), content);
+        assert_eq!(float_box((10, 5, 0, 0), "3.8", "single"), (12, 7, 0, 0));
+        assert!(version_at_least("10.0", 3, 8) && !version_at_least("3.10", 3, 11));
+    }
 
     fn ssot() -> Value {
         include_str!("../../../../usr/share/mios/mios.toml")

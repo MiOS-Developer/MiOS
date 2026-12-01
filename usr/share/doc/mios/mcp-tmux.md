@@ -368,6 +368,13 @@ toolchain and runtime-library provenance accompany the artifact. Replacing a
 backend file leaves an existing server's loaded executable unchanged; deployment
 therefore verifies the running server after a checkpointed, scoped reload.
 
+Three tmux 3.8 changes affect MiOS-Tmux. Menus belong to the window, so every
+attached client draws an open menu and any of their keys reach it. A lone Escape
+waits up to 500 ms while the terminal has not answered tmux's colour queries.
+A terminal that never answers keeps that delay for five seconds after each query.
+A window shrink clamps floats inside the window. The MiOS patch returns a clamped
+float to its own geometry once the window has room for it again.
+
 The checkpoint in
 `.devloop/handoff/mios-tui-desktop.json` distinguishes completed private/native
 checks from final combined validation, publication and live recovery. Its

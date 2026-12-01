@@ -577,6 +577,9 @@ enabled = false
         self.assertIn("MiOS pane", h.shot(), "a quick right-click (or touch long-press) leaves the menu open")
         self.assertIn("Go to top", h.shot(delay=0.1), "copy mode adds its own items")
         h.keys("view", "Escape")
+        # tmux 3.8 menus belong to the window, so an open menu takes every attached client's keys. 3.8 also holds a
+        # lone Escape up to 500 ms while the terminal has not answered its colour queries (OSC 10/11).
+        self.assertTrue(wait(lambda: "MiOS pane" not in h.shot(delay=0.1)), "Escape closes the pane menu")
         h.I("send-keys", "-t", "main", "-X", "cancel", check=False)
         # Linux console client: single borders, named colours, ASCII status; both status lines non-empty.
         vt = h.view("vt", term="linux", w=80, h=20)
@@ -584,7 +587,9 @@ enabled = false
         vshot = h.shot("vt")
         self.assertIn("┌", vshot)
         self.assertNotIn("╭", vshot)
+        self.assertIn("Detach", vshot, "the console client's own key opens its root menu")
         h.keys("vt", "Escape")
+        self.assertTrue(wait(lambda: "┌" not in h.shot("vt", delay=0.1)), "Escape closes the console menu")
         self.assertTrue(h.I("display", "-p", "-c", vt, "#{T:status-left}").strip())
         self.assertTrue(h.I("display", "-p", "-c", c, "#{T:status-left}").strip())
         self.assertNotIn("#[fg=#", h.I("display", "-p", "-c", vt, "#{T:status-left}"))
@@ -754,11 +759,13 @@ enabled = false
     def test_t8_workspace_resize_keeps_floating_panes_floating(self):
         h = self.harness("t8", f'\n[mcp.agents]\nbinary = "{RELAY}"\n')
         h.start()
-        # Negative control: a plain layout preset turns a float into a tiled pane.
+        # Control: before tmux 3.8 a plain layout preset turned a float into a tiled pane (the
+        # reason the relay never applies one over a float); 3.8 layouts keep floating panes.
         h.I("split-window", "-d", "-t", "main", "sleep 300")
         f0 = h.I("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", "main", "-x", "30", "-y", "8", "-X", "2", "-Y", "2", "sleep 300")
         h.I("select-layout", "-t", "main", "tiled")
-        self.assertEqual(h.I("display", "-p", "-t", f0, "#{pane_floating_flag}"), "0")
+        major, minor = (int(n) for n in re.findall(r"\d+", h.I("display", "-p", "#{version}"))[:2])
+        self.assertEqual(h.I("display", "-p", "-t", f0, "#{pane_floating_flag}"), "1" if (major, minor) >= (3, 8) else "0")
         saved = {k: os.environ.get(k) for k in ("MIOS_TOML", "MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_RESOLVER_NATIVE", "TMUX", "TMUX_PANE")}
         try:
             os.environ.update({"MIOS_TOML": str(VENDOR), "MIOS_VENDOR_TOML": str(VENDOR), "MIOS_HOST_TOML": str(h.host), "MIOS_USER_TOML": h.env["MIOS_USER_TOML"], "MIOS_RESOLVER_NATIVE": "0"})
@@ -1381,7 +1388,7 @@ argv = [{stub!r}, "desktop-panel"]
         self.assertRegex(first["session"], r"^\$[0-9]+$")
         self.assertRegex(first["window"], r"^@[0-9]+$")
         self.assertRegex(first["canvas"], r"^%[0-9]+$")
-        runtime_receipt = h.dir / "mios-desktop-1000" / h.inner / "reservation.json"
+        runtime_receipt = h.dir / f"mios-desktop-{os.getuid()}" / h.inner / "reservation.json"
         details = __import__("json").loads(runtime_receipt.read_text())
         self.assertIsNone(details["login"], "this is maintenance acceptance, not a fabricated login")
         roles = {"canvas": {"pane": details["canvas"], "pid": details["canvas_pid"], "start": details["canvas_start"]}}
