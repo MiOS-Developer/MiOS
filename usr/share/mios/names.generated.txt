@@ -3427,6 +3427,8 @@ llamacpp.tier_policy.apu_max_vram_mib  MIOS_LLAMACPP_TIER_POLICY_APU_MAX_VRAM_MI
 llamacpp.tier_policy.env_dir  MIOS_LLAMACPP_TIER_POLICY_ENV_DIR
 llamacpp.tier_policy.heavy_dropin  MIOS_LLAMACPP_TIER_POLICY_HEAVY_DROPIN
 llamacpp.tier_policy.nvidia_smi  MIOS_LLAMACPP_TIER_POLICY_NVIDIA_SMI
+llamacpp.tier_policy.cpu_reserve_threads  MIOS_LLAMACPP_TIER_POLICY_CPU_RESERVE_THREADS
+llamacpp.tier_policy.cpu_min_threads  MIOS_LLAMACPP_TIER_POLICY_CPU_MIN_THREADS
 llamacpp.tier_pin.heavy  MIOS_LLAMACPP_TIER_PIN_HEAVY
 llamacpp.tier_pin.cpu_node  MIOS_LLAMACPP_TIER_PIN_CPU_NODE
 llamacpp.tier_lanes.heavy.keys.model_file  MIOS_LLAMACPP_TIER_LANES_HEAVY_KEYS_MODEL_FILE
@@ -3443,6 +3445,7 @@ llamacpp.tier_lanes.heavy.engines.auto  MIOS_LLAMACPP_TIER_LANES_HEAVY_ENGINES_A
 llamacpp.tier_lanes.cpu_node.keys.model_file  MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_MODEL_FILE
 llamacpp.tier_lanes.cpu_node.keys.context  MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_CONTEXT
 llamacpp.tier_lanes.cpu_node.keys.cache_type  MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_CACHE_TYPE
+llamacpp.tier_lanes.cpu_node.keys.threads  MIOS_LLAMACPP_TIER_LANES_CPU_NODE_KEYS_THREADS
 llamacpp.tiers.heavy  MIOS_LLAMACPP_TIERS_HEAVY
 llamacpp.tiers.cpu_node  MIOS_LLAMACPP_TIERS_CPU_NODE
 llamacpp.tiers.micro  MIOS_LLAMACPP_TIERS_MICRO
