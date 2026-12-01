@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-hint: Resolve the [keybindings.tmux.desktop.source] release (version "latest" floats to the newest upstream tmux release, proven by GitHub's published asset digest; a concrete version is proven by its pinned sha256), build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which re-verifies the digest, the patch and an admitted build context), install the binary with its build receipt under an install root, and record the resolved release as build output. The image bake (59-tools.sh) and CI's drift-gate job both run it.
+# AI-hint: Resolve the [keybindings.tmux.desktop.source] release (latest, digest-verified, or pinned), build the patched MiOS desktop tmux via `mios-gen build-tmux-desktop`, install it with its receipt and record the release.
 # AI-related: usr/share/mios/mios.toml [keybindings.tmux.desktop.source], tools/native/mios-gen/src/tmux_desktop_build.rs, automation/lib/upstream-latest.sh, automation/59-tools.sh, .github/workflows/mios-ci.yml
 # AI-functions: main
 
