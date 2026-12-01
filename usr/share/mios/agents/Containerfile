@@ -1,12 +1,7 @@
-# AI-hint: MiOS configuration and runtime asset for Containerfile.
-# AI-related: /usr/share/mios/agents, mios-a2o, mios-frontier, mios-frontier-sync, mios-agents, mios-root, mios-agents-path
+# AI-hint: The mios-agents A2O war-room image: the tmux war room, the agent CLIs and the mios-a2o muxer on the MiOS base. It serves no editor: the ONE IDE (code-server in the full MiOS devcontainer image) is mios-ide ([ide], /usr/share/mios/ide/Containerfile).
+# AI-related: /usr/share/mios/agents, mios-a2o, mios-frontier, mios-frontier-sync, mios-agents, mios-root, mios-agents-path, mios-ide
 
-# Both builders resolve these through mios-toml-get: [image.sidecars].code_server tag, [theme.edge] px.
-ARG MIOS_CODE_SERVER_VERSION
-FROM ghcr.io/coder/code-server:${MIOS_CODE_SERVER_VERSION} AS editor
 FROM localhost/mios-base:latest
-ARG CODE_SERVER_SCROLLBAR_PX
-ARG CODE_SERVER_PERIMETER_PX
 
 USER root
 RUN dnf5 install -y --setopt=install_weak_deps=0 \
@@ -15,25 +10,10 @@ RUN dnf5 install -y --setopt=install_weak_deps=0 \
       gcc gcc-c++ make less procps-ng openssh-clients tar gzip \
  && dnf5 clean all \
  && groupadd -g 1000 coder && useradd -m -u 1000 -g coder coder
-COPY --from=editor /usr/lib/code-server/ /usr/lib/code-server/
-RUN ln -s /usr/lib/code-server/bin/code-server /usr/bin/code-server
-
-COPY --from=mios /usr/libexec/mios/mios-vscode-custom-css /usr/libexec/mios/mios-vscode-custom-css
-COPY --from=mios /usr/share/mios/themes/code-server-terminal.css /usr/share/mios/themes/code-server-terminal.css
-RUN set -eu; \
-    wb=/usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html; \
-    test -f "$wb"; \
-    set -- --target "$wb" --css /usr/share/mios/themes/code-server-terminal.css \
-        --scrollbar-px "${CODE_SERVER_SCROLLBAR_PX:?}" --perimeter-px "${CODE_SERVER_PERIMETER_PX:?}"; \
-    python3 /usr/libexec/mios/mios-vscode-custom-css patch "$@"; \
-    python3 /usr/libexec/mios/mios-vscode-custom-css verify "$@"
 
 USER coder
 WORKDIR /home/coder
 RUN claude --version && agy --version && codex --version
-RUN code-server --install-extension be5invis.vscode-custom-css --install-extension redhat.vscode-podman --install-extension rust-lang.rust-analyzer --install-extension tamasfe.even-better-toml --install-extension ms-python.python || true
-COPY code-server-mobile-settings.json /home/coder/.local/share/code-server/User/settings.json
-COPY --from=mios /usr/share/mios/keybindings/vscode-keybindings.json /home/coder/.local/share/code-server/User/keybindings.json
 USER root
 
 COPY mios-a2o /usr/local/bin/mios-a2o
@@ -61,8 +41,10 @@ ENV PATH=/mnt/mios-root/usr/share/mios/agents:/mnt/mios-root/usr/bin:/mnt/mios-r
     MIOS_A2O_ENGINE=agy \
     MIOS_A2O_WORK=/mnt/mios-root
 
-# mios-agents.service passes only code-server flags (--bind-addr ... /home/coder).
-# Without an entrypoint podman execs the first flag itself (exit 127) instead of
-# the editor; the base image's CMD (/sbin/init) must not leak in either.
-ENTRYPOINT ["/usr/bin/code-server"]
+# mios-agents.service passes nothing after the image name. The main process is the
+# war room's tmux server in the foreground (-D: no daemon, the server outlives its
+# last session), which `podman exec mios-agents mios-a2o ...` and `tmux attach`
+# reach on coder's default socket; the unit's --init reaps what an exec leaves.
+# The base image's CMD (/sbin/init) must not leak in.
+ENTRYPOINT ["/usr/bin/tmux", "-D"]
 CMD []

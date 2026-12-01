@@ -1,16 +1,34 @@
-<!-- AI-hint: MiOS architectural documentation: mios-agents — Architect→Operator (A2O) super-container.
-     AI-related: /etc/mios/install.env, /usr/libexec/mios/mios-agents-firstboot.sh, mios-agents, mios-a2o, mios-agents-dev, mios-forge-mirror, mios-code-server, mios-agents-firstboot, mios-root, mios-sync-env -->
+<!-- AI-hint: MiOS architectural documentation: mios-agents — the Architect→Operator (A2O) war room, and its split from the IDE (mios-ide).
+     AI-related: /etc/mios/install.env, /usr/libexec/mios/mios-agents-firstboot.sh, mios-agents, mios-a2o, mios-agents-dev, mios-forge-mirror, mios-code-server, mios-agents-firstboot, mios-root, mios-sync-env, mios-ide, /usr/share/mios/ide/Containerfile -->
 
-# mios-agents — Architect→Operator (A2O) super-container
+# mios-agents — Architect→Operator (A2O) war room
 
-One image = **code-server** (browser IDE / glass wall) + **tmux** war room +
-**Claude Code CLI** + **agy** (Antigravity CLI → Gemini) + the **`mios-a2o`**
-muxer. Claude scaffolds; an operator engine finishes the last 20% inside a tmux
-session; humans watch/steer via the code-server terminal (same container, same
-tmux socket). Credentials are **mounted/entered at runtime — never baked**.
+The image = **tmux** war room + the agent CLIs + the **`mios-a2o`** muxer. One
+engine scaffolds; an operator engine finishes the last 20% inside a tmux
+session. Credentials are **mounted/entered at runtime — never baked**.
+
+## The split: the war room here, the IDE in mios-ide
+
+`mios-agents` no longer serves code-server. The ONE IDE is **`mios-ide`**
+(`mios.toml [ide]`): code-server in the **full MiOS devcontainer image**
+(`.devcontainer/Containerfile` FROM `[image].ref`, plus the IDE layer
+`/usr/share/mios/ide/Containerfile` with the pinned, bake-patched code-server),
+run ROOTLESS as the operator (`UserNS=keep-id`) by a user Quadlet, on the same
+loopback `[ports].code_server`. Why: the devcontainer image grants its account
+passwordless sudo, which a rootful container would turn into host root; in the
+operator's user namespace it stays the operator's.
+
+What moved, and how nothing was lost:
+
+| Before (mios-agents) | After |
+|---|---|
+| code-server on `127.0.0.1:[ports].code_server` | `mios-ide` on the same bind and port |
+| login: `/var/lib/mios/agents/.config/code-server/config.yaml` | `/var/lib/mios/ide/.config/code-server/config.yaml` (`[paths].var_ide_dir`); a generated login while the operator credential is the published default (`sudo mios ide credentials --show`) |
+| code-server settings, keybindings, snippets, extensions under `/var/lib/mios/agents/.local/share/code-server` | imported ONCE, copy-only, into the IDE home at its first start (`miosd ide prepare`); the old copy is left in place |
+| the war room (tmux, the agent CLIs, mios-a2o) | unchanged in `mios-agents`, whose main process is now the war room's tmux server (`tmux -D`); the full devcontainer image carries the same CLIs, so the IDE terminal runs them too |
 
 Files in this dir:
-- `Containerfile` — the image source (base = code-server; adds tmux/Claude/agy/harness).
+- `Containerfile` — the war-room image source (MiOS base + tmux, the agent CLIs and the harness).
 - `mios-a2o` — the engine-aware war-room muxer (`dispatch|status|tail|capture|send|repl|doctor|selftest`).
 - `mios-agents-dev.sh` — DEV build+run helper (rootless podman, IDE on `:8801`).
 - `mios-forge-mirror.sh` — Forgejo pull-mirror of the GitHub repo (owner/port from SSOT).
@@ -23,8 +41,10 @@ podman exec -it mios-agents-dev agy                    # sign in the Gemini oper
 # IDE: http://localhost:8801 (pw = mios) → terminal runs `mios-a2o`
 ```
 
-## Phase B — what shipped
+## Phase B — what shipped (before the IDE split above)
 
+> The code-server parts below (its port, `--bind-addr`, the config.yaml login, the
+> settings seeding) describe the unit before the split; they are `mios-ide`'s now.
 > Not a Quadlet — `mios-agents` is a hand-written systemd unit (like
 > `mios-code-server` before it), not `[containers.*]` SSOT + generated Quadlet.
 > This section describes the ACTUAL wiring, not a proposal.

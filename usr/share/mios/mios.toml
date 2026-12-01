@@ -281,8 +281,8 @@ NoNewPrivileges = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
 comment2 = "# No ProtectHome=: the operator's ~/.config/mios/mios.toml IS the input, and systemd ranks a\n# ProtectHome= mount above a ReadWritePaths= entry for the same path, so the inbox merge (which\n# drops to the operator's uid before it writes) could never write it. ProtectSystem=strict keeps\n# every home read-only except through ReadWritePaths=."
-comment3 = "# /run: the Portal's credstore, the inbox, rootful `podman exec`; /var/lib/mios/credential-apply:\n# the HMAC ledger; /var/lib/mios/agents: code-server config.yaml (written as its owner);\n# /etc: chpasswd (the Linux login) and /etc/mios (secrets.env scrub, the Open WebUI receipt);\n# /.git: stripping userinfo from the deployed root's origin URL."
-ReadWritePaths = "/run /var/lib/mios/credential-apply -/var/lib/mios/agents -/var/lib/mios/open-webui /var/lib/containers /etc -/var/home -/home -/.git"
+comment3 = "# /run: the Portal's credstore, the inbox, rootful `podman exec`; /var/lib/mios/credential-apply:\n# the HMAC ledger; /var/lib/mios/ide: code-server config.yaml (written as its owner);\n# /etc: chpasswd (the Linux login) and /etc/mios (secrets.env scrub, the Open WebUI receipt);\n# /.git: stripping userinfo from the deployed root's origin URL."
+ReadWritePaths = "/run /var/lib/mios/credential-apply -/var/lib/mios/ide -/var/lib/mios/open-webui /var/lib/containers /etc -/var/home -/home -/.git"
 
 [units."mios-credential-apply.service".Install]
 WantedBy = "multi-user.target"
@@ -8311,6 +8311,18 @@ session_files = ["tmux-console.desktop"]
 compositor    = ""
 transports    = ["ssh", "ttyd"]
 
+# [remote.apps] -- browser applications a host serves beside its desktop sessions. They are not
+# session types (no selector entry, no Guacamole connection): each names one [remote.transports]
+# entry, judged per host by the same availability report (its `apps`), so the Portal and the
+# selector can show an honest row for it.
+[remote.apps]
+order = ["ide"]
+
+# The ONE IDE ([ide]): code-server in the full MiOS devcontainer image, in a browser or Blink Code.
+[remote.apps.ide]
+label     = "MiOS IDE (code-server in the full MiOS devcontainer image)"
+transport = "code-server"
+
 # [remote.transports.<name>] -- how a client reaches a session: protocol, the [ports]
 # key it listens on, the unit serving it (scope system|user) and the SSOT table whose
 # `enabled` gates it (provided_by; "" = provisioned outside this map). What makes it
@@ -8381,15 +8393,15 @@ scope       = "system"
 provided_by = ""
 binaries    = ["/usr/bin/ttyd"]
 
-# The IDE ([remote.sessions].web_apps): code-server inside the A2O super-container, bound to
-# [network].loopback; the tailnet reaches it through [tailscale.serve.routes.code_server] or an
-# ssh port forward. unit = [units].code_server (tests/test-remote-session-catalogue.py).
+# The IDE: the operator's user Quadlet mios-ide (its unit counts as installed once its .container
+# ships), gated by [blade.requires].mios-ide and [ide].enabled; loopback, reached from the tailnet
+# through [tailscale.serve.routes.code_server] (on a WSL guest, the Windows host's forward).
 [remote.transports.code-server]
 protocol    = "http"
 port        = "code_server"
-unit        = "mios-agents.service"
-scope       = "system"
-provided_by = ""
+unit        = "mios-ide.service"
+scope       = "user"
+provided_by = "ide"
 
 # ----------------------------------------------------------------------------
 # [remote.sessions] catalogue half -- the session selector's launch targets
@@ -11949,7 +11961,7 @@ hermes             = "mios-hermes.service"
 open_webui         = "mios-open-webui.service"
 open_terminal      = "mios-open-terminal.service"
 hermes_firstboot   = "mios-hermes-firstboot.service"
-code_server        = "mios-agents.service"   # the ONE IDE (code-server inside mios-agents); mios-code-server is retired
+code_server        = "mios-ide.service"      # the ONE IDE ([ide]): a user unit of the operator (the mios-ide user Quadlet); mios-code-server is retired
 ttyd_bash          = "mios-ttyd-bash.service"
 ttyd_powershell    = "mios-ttyd-powershell.service"
 firstboot_target   = "mios-firstboot.target"
@@ -12356,7 +12368,8 @@ codemode_workspace_root = "/var/lib/mios/codemode"          # WS-2 Code Mode gen
 # MIOS_OPERATOR_PASSWORD lives in <etc_dir>/secrets.env (Law 11, 0600 root).
 var_credential_apply_dir = "${MIOS_VAR_DIR}/credential-apply"
 run_credential_inbox_dir = "/run/mios/credential-inbox"
-var_agents_dir           = "${MIOS_VAR_DIR}/agents"            # mios-agents IDE home (/home/coder); code-server config.yaml lives under it
+var_agents_dir           = "${MIOS_VAR_DIR}/agents"            # mios-agents war-room home (/home/coder): agent CLI credentials + war-room state
+var_ide_dir              = "${MIOS_VAR_DIR}/ide"               # the IDE home ([ide]): code-server config.yaml (the login), user data, extensions, [workspace] checkouts
 var_tailscale_sync_dir   = "${MIOS_VAR_DIR}/tailscale-sync"    # [tailscale.serve] owned-route ledger (serve-owned.json)
 run_operator_toggles     = "/run/mios/operator-toggles.json"   # root's view of the [security.operator_tier] toggles, for the Portal (0644, booleans only)
 srv_agent_share_dir      = "/srv/mios/share"                   # inter-agent share, served read-only by mios-agent-share.service
@@ -12722,7 +12735,7 @@ core = [
   "quay.io/poseidon/matchbox:latest"
 ]
 groups = ["sys", "cuda", "heavy", "extra"]
-firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro"]
+firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro", "mios-ide"]
 
 [build.bake.firstboot_justifications]
 "sglang" = "Heavy GPU inference image (~20GB)"
@@ -12730,6 +12743,7 @@ firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro"]
 "crawl4ai" = "Webtools heavy crawl runtime deferred from Day-0 bake"
 "firecrawl" = "Webtools heavy crawl runtime deferred from Day-0 bake"
 "mios-micro" = "Resident miniature model OCI artifact deferred to firstboot"
+"mios-ide" = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound"
 
 [build.bake.group_members]
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
@@ -13001,8 +13015,11 @@ enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
 
+# The IDE ([ide]) on the host's own MagicDNS name, behind code-server's login (never the published
+# default: the reconciler generates one, `sudo mios ide credentials --show`). svc:code-server stays
+# off by default: each host's IDE is its own (per-host) and the service needs the operator's ACL.
 [tailscale.serve.routes.code_server]
-enabled = false
+enabled = true
 proto = "https"
 path = "/"
 upstream = "code_server"
@@ -14660,7 +14677,7 @@ wt-backend               = { reach = "full", why = "field/lib/Get-MiOS-Backend.p
 wt-projection            = { reach = "full", why = "Law 8 projection of the same keys, gated by mios-dotfiles-render check", artifact = "usr/share/mios/theme/fixtures/windows-terminal-settings.expected.json", registry = "windows-terminal" }
 wt-profile-inject        = { reach = "partial", why = "the image ships the WSL terminal profile template wt_profile_inject.py renders (padding/scrollbarState from edge_insets()) and etc/wsl-distribution.conf names it, but WSL documents [windowsterminal].profileTemplate only for the .wsl/tar install while every MiOS installer runs wsl --import, so no install path is shown to apply it", artifact = "usr/share/mios/wsl/terminal-profile.json" }
 code-server-devcontainer = { reach = "partial", why = "stylesheet gutter 0; scrollbar reserve and 4px card perimeter removed by fail-loud bake patches; compact density; residual 1px transparent card border per edge; terminal-editor inset unverified", artifact = "usr/share/mios/themes/code-server-terminal.css", registry = "code-server-terminal" }
-code-server-agents       = { reach = "partial", why = "the same bake in the mios-agents image, which serves production code-server", artifact = "usr/share/mios/themes/code-server-terminal.css" }
+code-server-ide          = { reach = "partial", why = "the same bake, kept from the full image or laid from the pin, in the IDE layer (usr/share/mios/ide/Containerfile), which serves production code-server", artifact = "usr/share/mios/themes/code-server-terminal.css" }
 code-server-quadlet      = { reach = "n/a", why = "mios-code-server is retired and disabled (90-mios.preset); its def is inert" }
 vscode-settings          = { reach = "full", why = "window.density.layout compact with modernUI in every settings projection, gated by mios-gen sync-dotfiles --check", artifact = ".dotfiles/code-server/settings.json" }
 vscode-desktop           = { reach = "partial", why = "stylesheet only through the desktop custom-css extension; a client install gets no bundle patch, so the 10px ModernUI scrollbar reserve stays" }
@@ -15917,7 +15934,7 @@ total_timeout_sec   = 120
 # Units mios-gen pod-quadlets writes under users/ (podman's user Quadlet
 # search path) instead of the system directory: they run rootless under each
 # login user's systemd. Everything not listed is a system unit.
-user = ["mios-sunshine"]
+user = ["mios-sunshine", "mios-ide"]
 
 [quadlets.enable]
 mios-ceph             = true
@@ -16928,6 +16945,59 @@ TimeoutStartSec = "600s"
 After = "network-online.target mios-forge.service"
 Description = "'MiOS' code-server (VS Code in a browser)"
 Documentation = "https://github.com/coder/code-server"
+Wants = "network-online.target"
+
+# The ONE IDE ([ide]): code-server in the FULL MiOS devcontainer image, ROOTLESS as the operator
+# under the operator's user manager ([quadlets.scope].user): the image's passwordless sudo stays
+# inside the user namespace. keep-id maps the operator's uid onto the image's own account (UID
+# 1000, .devcontainer/Containerfile), so files keep their owner. The deployed root is the primary
+# [workspace] folder (rslave, never relabelled: label separation is off for that host bind, as a
+# toolbox's is); [paths].var_ide_dir holds the login, the user data and extensions, and the other
+# [workspace].repos checkouts. ExecCondition (`miosd ide allowed`) skips it for any other account
+# and on a role without [blade.requires].mios-ide; the cgroup bounds keep the AI lanes serving.
+[containers.mios-ide.Container]
+ContainerName = "mios-ide"
+Image = "${MIOS_IDE_IMAGE}"
+Pull = "never"
+Network = "host"
+User = "%U"
+Group = "%G"
+UserNS = "keep-id"
+SecurityLabelDisable = true
+Environment = ["MIOS_IDE=1"]
+Exec = "--bind-addr ${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER} --config ${MIOS_PATHS_VAR_IDE_DIR}/.config/code-server/config.yaml --user-data-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server --extensions-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server/extensions --disable-telemetry --disable-update-check ${MIOS_IDE_OPEN}"
+HealthCmd = "curl -fsS --max-time 5 http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER}/healthz >/dev/null"
+HealthInterval = "60s"
+HealthRetries = 3
+HealthStartPeriod = "60s"
+HealthTimeout = "10s"
+Label = ["org.opencontainers.image.title=mios-ide"]
+Volume = [
+  "${MIOS_PATHS_VAR_IDE_DIR}:${MIOS_PATHS_VAR_IDE_DIR}",
+  "${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}",
+  "/:${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}:rslave",
+]
+
+[containers.mios-ide.Install]
+WantedBy = "default.target"
+
+[containers.mios-ide.Service]
+Delegate = "yes"
+ExecCondition = "/usr/bin/miosd ide allowed"
+ExecStartPre = ["/usr/bin/miosd ide prepare", "/usr/bin/miosd build-if-missing ide"]
+TimeoutStartSec = "${MIOS_IDE_BUILD_TIMEOUT}"
+Restart = "on-failure"
+RestartSec = "30s"
+MemoryHigh = "${MIOS_IDE_MEMORY_HIGH}"
+MemoryMax = "${MIOS_IDE_MEMORY_MAX}"
+CPUWeight = "${MIOS_IDE_CPU_WEIGHT}"
+IOWeight = "${MIOS_IDE_IO_WEIGHT}"
+
+[containers.mios-ide.Unit]
+After = "network-online.target"
+ConditionUser = "!@system"
+Description = "'MiOS' IDE: code-server in the full MiOS devcontainer image (rootless, the operator)"
+Documentation = "file:///usr/share/doc/mios/guides/ide.md"
 Wants = "network-online.target"
 
 [containers.mios-cpu-node.Container]
@@ -18463,6 +18533,7 @@ mios-account-sync              = ["service-plane"]
 mios-agent-share               = ["service-plane"]   # the inter-agent share: work-side, a seat offloads it
 mios-ssh-ca                    = ["service-plane"]   # the user SSH CA signer: the CA key lives on a blade, never a seat
 mios-agents                    = ["service-plane"]
+mios-ide                       = ["service-plane"]   # the IDE (a user Quadlet): every Blade, node and MiOS-DEV whose role grants the service plane; a seat offloads it
 mios-cron-director             = ["service-plane"]
 mios-daemon                    = ["service-plane"]
 mios-finetune-serve            = ["service-plane"]
@@ -18826,6 +18897,46 @@ repos = [
   { name = "-dev-loop",      url = "https://github.com/mios-developer/-dev-loop.git",      label = "-dev-loop (engineering loop)" },
   { name = "mios-micro",     url = "https://github.com/mios-developer/mios-micro.git",     label = "mios-micro" },
 ]
+
+# ----------------------------------------------------------------------------
+# [ide] -- the ONE IDE: code-server serving the FULL MiOS devcontainer image
+# ([build.images.devcontainer]: .devcontainer/Containerfile FROM [image].ref, tagged
+# [image].dev_local_tag) plus the IDE layer (containerfile: code-server at the
+# [image.sidecars].code_server pin with both [theme.edge] workbench bake patches, kept
+# from the full image when it verifies, else laid from the pinned release). It runs as
+# the operator's rootless user Quadlet mios-ide ([containers.mios-ide]) on loopback
+# [ports].code_server; the tailnet reaches it through [tailscale.serve.routes.code_server].
+# Every Blade, node and MiOS-DEV whose role grants [blade.requires].mios-ide serves it.
+# The workspace is [workspace]: the deployed root is <root>/<primary>, the other repos are
+# checkouts under workspaces_dir, and `open` is the multi-root workspace code-server opens.
+# mios-agents keeps the A2O war room (the agent CLIs, tmux, mios-a2o) and serves no editor;
+# its code-server data is imported once, copy-only, from migrate_from.
+# Login: [security.credential_apply] surface code_server -- the operator's mios.html login,
+# or while that is still the published vendor default a generated one kept 0600 root
+# (`sudo mios ide credentials --show`; nothing prints it by default).
+# Consumers: src/mios-rs/miosd/src/ide.rs (`miosd ide`, `mios ide`), miosd build-if-missing
+# ide, usr/lib/mios/mios_credentials.py, tools/native/mios-service-core/src/remote_avail.rs.
+# ----------------------------------------------------------------------------
+[ide]
+enabled         = true
+unit            = "mios-ide.service"
+image           = "localhost/mios-ide:latest"
+containerfile   = "/usr/share/mios/ide/Containerfile"
+workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
+open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+# The SSOT code-server settings and keybindings, relative to the deployed root, the first
+# present wins: the .dotfiles source on a checkout root, its byte copy in the image's skel.
+# Missing keys are merged in at every start; the operator's own values are never replaced.
+settings        = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
+keybindings     = ["etc/skel/.local/share/code-server/User/keybindings.json"]
+migrate_from    = "${MIOS_PATHS_VAR_AGENTS_DIR}"
+clone_timeout_s = 600
+build_timeout   = "7200s"         # the first start pulls [image].ref (~23 GB) and builds both layers
+# cgroup bounds of the unit (systemd percentages of RAM): the AI lanes keep serving.
+memory_high     = "30%"
+memory_max      = "40%"
+cpu_weight      = 50              # below the default 100 every lane runs at
+io_weight       = 50
 
 [dotfiles.devcontainer]
 forward_port_keys  = ["code_server", "agent_pipe", "llm_light", "pgvector"]
@@ -21315,6 +21426,7 @@ unit = [
     "tests/test-chrony-ptp-dropin.sh",
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
+    "tests/test-ide-container.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
@@ -24494,33 +24606,31 @@ ExecStart = '/usr/libexec/mios/mios-adguard-firstboot'
 WantedBy = 'multi-user.target'
 
 [units."mios-agents.service".Unit]
-comment = "# AI-hint: Runs the mios-agents A2O super-container (code-server IDE + tmux war room + Claude CLI + agy/Gemini + the mios-a2o muxer) as a systemd-managed container.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' A2O agents super-container (Claude + agy/Gemini + tmux war room + code-server)"
+comment = "# AI-hint: Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)"
 Documentation = 'https://github.com/mios-dev/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md'
-After = 'network-online.target podman.socket mios-credential-apply.service'
+After = 'network-online.target podman.socket'
 Wants = 'network-online.target'
 ConditionPathExists = '/usr/share/mios/agents/Containerfile'
 
 [units."mios-agents.service".Service]
 Type = 'simple'
-comment_1 = "# systemd does NOT expand bash ${VAR:-default} in ExecStart -- it resolves to\n# empty (code-server then dies \"Invalid URL\"). Set the defaults here; install.env\n# (the mios.toml -> env SSOT bridge) overrides them when present. ExecStart uses\n# plain ${VAR}."
-Environment = ['MIOS_PORTS_CODE_SERVER=8900', 'MIOS_NETWORK_LOOPBACK=127.0.0.1']
 comment_2 = "# install.env is bare KEY=value; these four values carry a space, parentheses\n# or a {} placeholder, so they never reach it. ExecStart references each one\n# bare and the renderer leaves a bare ref for systemd, which expands an unset\n# name to empty. Declaring them here is the supply (task_3362)."
-"Environment#2" = ['"MIOS_FRONTIER_LANE_B_MODEL=Gemini 3.5 Flash (High)"', '"MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=--effort {e}"', '"MIOS_A2O_AGY_EFFORT_FLAG="', '"MIOS_A2O_GEMINI_EFFORT_FLAG="']
+Environment = ['"MIOS_FRONTIER_LANE_B_MODEL=Gemini 3.5 Flash (High)"', '"MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=--effort {e}"', '"MIOS_A2O_AGY_EFFORT_FLAG="', '"MIOS_A2O_GEMINI_EFFORT_FLAG="']
 EnvironmentFile = '-/etc/mios/install.env'
 TimeoutStartSec = '1200s'
-comment_3 = "# Build the local super-container image on first deploy (idempotent no-op after),\n# then refuse to start without the SSOT code-server login (no password env: code-server\n# would otherwise generate its own random one)."
-ExecStartPre = ['/usr/libexec/mios/mios-agents-firstboot.sh', '/usr/libexec/mios/mios-credential apply --no-restart code_server']
-comment_4 = "# Run it in the foreground under systemd (auto-restart + auto-start every boot).\n# --network=host + MIOS_PORTS_CODE_SERVER mirrors the MiOS host-net service convention;\n# / is bind-mounted as the workspace; /var/lib/mios/agents persists /home/coder\n# (agy/claude credentials + war-room state) across restarts."
-ExecStart = "/usr/sbin/podman run --replace --name mios-agents \\\n  --network=host \\\n  --env MIOS_A2O_ENGINE=agy \\\n  --env MIOS_A2O_WORK=/mnt/mios-root \\\n  --env MIOS_FRONTIER_ORCH_ENGINE=${MIOS_FRONTIER_ORCH_ENGINE} \\\n  --env MIOS_FRONTIER_ORCH_MODEL=${MIOS_FRONTIER_ORCH_MODEL} \\\n  --env MIOS_FRONTIER_ORCH_EFFORT=${MIOS_FRONTIER_ORCH_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_A_ENGINE=${MIOS_FRONTIER_LANE_A_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_A_MODEL=${MIOS_FRONTIER_LANE_A_MODEL} \\\n  --env MIOS_FRONTIER_LANE_A_EFFORT=${MIOS_FRONTIER_LANE_A_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_B_ENGINE=${MIOS_FRONTIER_LANE_B_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_B_MODEL=${MIOS_FRONTIER_LANE_B_MODEL} \\\n  --env MIOS_FRONTIER_LANE_B_EFFORT=${MIOS_FRONTIER_LANE_B_EFFORT} \\\n  --env MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=${MIOS_FRONTIER_CLAUDE_EFFORT_FLAG} \\\n  --env MIOS_A2O_AGY_EFFORT_FLAG=${MIOS_A2O_AGY_EFFORT_FLAG} \\\n  --env MIOS_A2O_GEMINI_EFFORT_FLAG=${MIOS_A2O_GEMINI_EFFORT_FLAG} \\\n  --volume /var/lib/mios/agents:/home/coder:rw \\\n  localhost/mios-agents:latest \\\n  --bind-addr ${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER} /home/coder"
+comment_3 = "# Build the local war-room image on first deploy (idempotent no-op after). The IDE and\n# its login are mios-ide's ([ide]): this container serves no editor and no port."
+ExecStartPre = '/usr/libexec/mios/mios-agents-firstboot.sh'
+comment_4 = "# Run it in the foreground under systemd (auto-restart + auto-start every boot). Its main\n# process is the war room's tmux server (tmux -D); --init reaps what `podman exec` leaves.\n# --network=host keeps the agents on the host's loopback lanes; /var/lib/mios/agents\n# persists /home/coder (agent CLI credentials + war-room state) across restarts."
+ExecStart = "/usr/sbin/podman run --replace --init --name mios-agents \\\n  --network=host \\\n  --env MIOS_A2O_ENGINE=agy \\\n  --env MIOS_A2O_WORK=/mnt/mios-root \\\n  --env MIOS_FRONTIER_ORCH_ENGINE=${MIOS_FRONTIER_ORCH_ENGINE} \\\n  --env MIOS_FRONTIER_ORCH_MODEL=${MIOS_FRONTIER_ORCH_MODEL} \\\n  --env MIOS_FRONTIER_ORCH_EFFORT=${MIOS_FRONTIER_ORCH_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_A_ENGINE=${MIOS_FRONTIER_LANE_A_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_A_MODEL=${MIOS_FRONTIER_LANE_A_MODEL} \\\n  --env MIOS_FRONTIER_LANE_A_EFFORT=${MIOS_FRONTIER_LANE_A_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_B_ENGINE=${MIOS_FRONTIER_LANE_B_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_B_MODEL=${MIOS_FRONTIER_LANE_B_MODEL} \\\n  --env MIOS_FRONTIER_LANE_B_EFFORT=${MIOS_FRONTIER_LANE_B_EFFORT} \\\n  --env MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=${MIOS_FRONTIER_CLAUDE_EFFORT_FLAG} \\\n  --env MIOS_A2O_AGY_EFFORT_FLAG=${MIOS_A2O_AGY_EFFORT_FLAG} \\\n  --env MIOS_A2O_GEMINI_EFFORT_FLAG=${MIOS_A2O_GEMINI_EFFORT_FLAG} \\\n  --volume /var/lib/mios/agents:/home/coder:rw \\\n  localhost/mios-agents:latest"
 ExecStop = '/usr/sbin/podman stop -t 10 mios-agents'
 Restart = 'on-failure'
 RestartSec = '10s'
 NoNewPrivileges = 'true'
 ProtectSystem = 'strict'
 PrivateTmp = 'true'
-comment_5 = "# ProtectSystem=strict makes /var read-only, so every path the firstboot script\n# and podman write is listed here. /var/lib/mios/agents is NOT a StateDirectory=:\n# this unit runs as root, and StateDirectory= would recursively chown the\n# coder home to root on every start. Its owner and mode belong to\n# usr/lib/tmpfiles.d/mios-agents.conf alone (task_3432). /var/lib/mios/credential-apply:\n# the ExecStartPre's `mios-credential apply` takes its lock and writes its HMAC ledger there."
-ReadWritePaths = '/var/lib/mios/agents /var/lib/containers /run /var/lib/mios/credential-apply'
+comment_5 = "# ProtectSystem=strict makes /var read-only, so every path the firstboot script\n# and podman write is listed here. /var/lib/mios/agents is NOT a StateDirectory=:\n# this unit runs as root, and StateDirectory= would recursively chown the\n# coder home to root on every start. Its owner and mode belong to\n# usr/lib/tmpfiles.d/mios-agents.conf alone (task_3432)."
+ReadWritePaths = '/var/lib/mios/agents /var/lib/containers /run'
 
 [units."mios-agents.service".Install]
 WantedBy = 'multi-user.target default.target'

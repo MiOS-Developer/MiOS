@@ -16,6 +16,8 @@ mod framerate;
 #[cfg(target_os = "linux")]
 mod headless;
 #[cfg(target_os = "linux")]
+mod ide;
+#[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
@@ -578,6 +580,12 @@ enum Commands {
     /// Internal greetd PAM session ownership handoff for the controlling Linux VT
     #[cfg(target_os = "linux")]
     ConsoleSession,
+    /// The ONE IDE ([ide]): the mios-ide ExecCondition and ExecStartPre, its status, its login report
+    #[cfg(target_os = "linux")]
+    Ide {
+        #[command(subcommand)]
+        action: ide::Action,
+    },
     /// Headless-Blade toggle ([blade.headless]): on, off, toggle (asks first), status.
     /// From a WSL guest it toggles the Windows host (mios-launch --headless) unless --platform linux.
     #[cfg(target_os = "linux")]
@@ -948,7 +956,7 @@ enum Commands {
     },
     /// Idempotent container image build-if-missing provisioner
     BuildIfMissing {
-        /// Spec name (e.g. agents, forgejo-runner, webtools)
+        /// Spec name (e.g. agents, forgejo-runner, webtools, ide)
         spec: String,
     },
     /// Symlink security services into multi-user.target.wants and fix config perms
@@ -2073,6 +2081,8 @@ async fn main() {
             }
         }
         #[cfg(target_os = "linux")]
+        Commands::Ide { action } => std::process::exit(ide::run(action)),
+        #[cfg(target_os = "linux")]
         Commands::ConsoleSession => {
             if let Err(error) = console_session::run() {
                 eprintln!("[miosd] console session: {error}");
@@ -3152,13 +3162,18 @@ fn pinned_tag(img: &str) -> Option<&str> {
     (!tag.is_empty() && tag != "latest" && !tag.contains('/')).then_some(tag)
 }
 
-/// Build args of the agents image; same reads and build-context as mios-agents-firstboot.sh.
-fn agents_build_args() -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let img = toml_get("image.sidecars", "code_server")?;
+/// One layered SSOT read (`toml_get`, or a fixture's map in tests).
+type SsotGet<'a> = &'a dyn Fn(&str, &str) -> Result<String, Box<dyn std::error::Error>>;
+
+/// Build args of the code-server bake (the IDE layer, usr/share/mios/ide/Containerfile): the
+/// [image.sidecars].code_server pin and both [theme.edge] px, each a layered-loader read; the
+/// patcher and the stylesheet come from the `mios=/` build context.
+fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let img = get("image.sidecars", "code_server")?;
     let tag = pinned_tag(&img)
         .ok_or_else(|| format!("[image.sidecars].code_server '{img}' has no pinned tag"))?;
-    let sb = toml_get("theme.edge", "code_server_scrollbar_px")?;
-    let pm = toml_get("theme.edge", "code_server_perimeter_px")?;
+    let sb = get("theme.edge", "code_server_scrollbar_px")?;
+    let pm = get("theme.edge", "code_server_perimeter_px")?;
     Ok(vec![
         "--build-arg".into(),
         format!("MIOS_CODE_SERVER_VERSION={tag}"),
@@ -3171,15 +3186,71 @@ fn agents_build_args() -> Result<Vec<String>, Box<dyn std::error::Error>> {
     ])
 }
 
-/// Sources whose mtime newer than the image triggers a rebuild (the Containerfile always counts).
-fn build_sources(spec: &str) -> &'static [&'static str] {
-    match spec {
-        "agents" => &[
-            "/usr/share/mios/themes/code-server-terminal.css",
-            "/usr/libexec/mios/mios-vscode-custom-css",
-        ],
-        _ => &[],
-    }
+/// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
+const CODE_SERVER_BAKE_SOURCES: [&str; 2] = [
+    "/usr/share/mios/themes/code-server-terminal.css",
+    "/usr/libexec/mios/mios-vscode-custom-css",
+];
+
+fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {
+    std::path::Path::new(recipe)
+        .parent()
+        .filter(|p| p.is_absolute())
+        .map(|p| p.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{recipe} is not an absolute recipe path").into())
+}
+
+/// The IDE's two local images, in order ([ide]): the devcontainer -- the deployed tree's
+/// [build.images.devcontainer] recipe FROM [image].ref (the FULL MiOS image), tagged as that
+/// target's tag_key names -- and the IDE layer ([ide].containerfile) FROM it, rebuilt whenever
+/// the devcontainer is newer. Both are required: a host that cannot build them reports why.
+fn ide_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
+    let recipe = format!(
+        "/{}",
+        get("build.images.devcontainer", "containerfile")?.trim_start_matches('/')
+    );
+    let tag_key = get("build.images.devcontainer", "tag_key")?;
+    let (section, key) = tag_key.rsplit_once('.').ok_or_else(|| {
+        format!("[build.images.devcontainer].tag_key '{tag_key}' is not a dotted key")
+    })?;
+    let base = get(section, key)?;
+    let user = get("identity", "username")?;
+    let layer = get("ide", "containerfile")?;
+    let mut layer_args = vec![
+        "--build-arg".into(),
+        format!("MIOS_IDE_BASE={base}"),
+        "--build-arg".into(),
+        format!("MIOS_IDENTITY_USERNAME={user}"),
+    ];
+    layer_args.extend(code_server_bake_args(get)?);
+    Ok(vec![
+        LocalImageBuild {
+            image: base.clone(),
+            context: parent_dir(&recipe)?,
+            recipe,
+            required: true,
+            args: vec![
+                "--build-arg".into(),
+                format!("MIOS_IMAGE_REF={}", get("image", "ref")?),
+                "--build-arg".into(),
+                format!("MIOS_IDENTITY_USERNAME={user}"),
+            ],
+            sources: Vec::new(),
+            base: None,
+        },
+        LocalImageBuild {
+            image: get("ide", "image")?,
+            context: parent_dir(&layer)?,
+            recipe: layer,
+            required: true,
+            args: layer_args,
+            sources: CODE_SERVER_BAKE_SOURCES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            base: Some(base),
+        },
+    ])
 }
 
 fn image_created_epoch(podman: &std::path::Path, img: &str) -> u64 {
@@ -3274,6 +3345,12 @@ struct LocalImageBuild {
     /// [containers.mios-forgejo-runner] and ships no local recipe, and its
     /// firstboot wrapper runs this under `set -e`.
     required: bool,
+    /// `podman build` arguments (build args, build contexts) beside the tag and recipe.
+    args: Vec<String>,
+    /// Files besides the recipe whose mtime newer than the image triggers a rebuild.
+    sources: Vec<String>,
+    /// The local image this one is built FROM: newer than this one, it triggers a rebuild.
+    base: Option<String>,
 }
 
 /// The two webtools consumers' images, read from their layered SSOT Quadlet
@@ -3317,6 +3394,9 @@ fn webtools_builds_from(
             context: context.into(),
             recipe: format!("{context}/{recipe}"),
             required: true,
+            args: Vec::new(),
+            sources: Vec::new(),
+            base: None,
         })
     })
     .collect()
@@ -3324,18 +3404,26 @@ fn webtools_builds_from(
 
 fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
     let builds = match spec {
+        // The war room only: code-server and its bake are the IDE's ("ide").
         "agents" => vec![LocalImageBuild {
             image: "localhost/mios-agents:latest".into(),
             context: "/usr/share/mios/agents".into(),
             recipe: "/usr/share/mios/agents/Containerfile".into(),
             required: false,
+            args: Vec::new(),
+            sources: Vec::new(),
+            base: None,
         }],
         "forgejo-runner" => vec![LocalImageBuild {
             image: "localhost/mios-forgejo-runner:latest".into(),
             context: "/usr/share/mios/forgejo-runner".into(),
             recipe: "/usr/share/mios/forgejo-runner/Containerfile".into(),
             required: false,
+            args: Vec::new(),
+            sources: Vec::new(),
+            base: None,
         }],
+        "ide" => ide_builds(&toml_get)?,
         "webtools" => {
             let config = mios_resolver::resolve_merged(None, false)?;
             let mut exports = mios_resolver::emit::build_exports_map(
@@ -3394,25 +3482,28 @@ fn build_local_image(
     let stale = if present {
         let img_epoch = image_created_epoch(podman, img);
         std::iter::once(cf)
-            .chain(build_sources(spec).iter().copied())
+            .chain(build.sources.iter().map(String::as_str))
             .find(|p| img_epoch > 0 && mtime_epoch(p) > img_epoch)
+            .map(str::to_owned)
+            .or_else(|| {
+                build
+                    .base
+                    .as_deref()
+                    .filter(|b| img_epoch > 0 && image_created_epoch(podman, b) > img_epoch)
+                    .map(|b| format!("base image {b}"))
+            })
     } else {
         None
     };
-    if let Some(path) = stale {
+    if let Some(path) = &stale {
         println!("[miosd] {path} newer than {img} -> rebuild");
     }
     if !present || stale.is_some() {
-        let extra = if spec == "agents" {
-            agents_build_args()?
-        } else {
-            Vec::new()
-        };
         println!("[miosd] building {img} from {cf}...");
         let status = std::process::Command::new(podman)
             .arg("build")
             .arg("--network=host")
-            .args(&extra)
+            .args(&build.args)
             .arg("-t")
             .arg(img)
             .arg("-f")
@@ -3500,6 +3591,9 @@ fi
                     .to_string_lossy()
                     .into(),
                 required: true,
+                args: Vec::new(),
+                sources: Vec::new(),
+                base: None,
             }
         }
 
@@ -3518,6 +3612,113 @@ fi
 
     fn vendor_builds() -> Vec<LocalImageBuild> {
         webtools_builds_from(&vendor_doc(), &Default::default()).unwrap()
+    }
+
+    /// A layered read served from the vendor SSOT (plain dotted lookup, scalars only).
+    fn vendor_get(section: &str, key: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let doc = vendor_doc();
+        let v = section
+            .split('.')
+            .chain(std::iter::once(key))
+            .try_fold(&doc, |v, k| v.get(k))
+            .ok_or_else(|| format!("[{section}].{key} unresolved"))?;
+        Ok(match v {
+            toml::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+    }
+
+    #[test]
+    fn ide_builds_the_devcontainer_then_the_layer_from_ssot_reads() {
+        let builds = ide_builds(&vendor_get).unwrap();
+        let doc = vendor_doc();
+        let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        assert_eq!(builds.len(), 2);
+        let (dev, layer) = (&builds[0], &builds[1]);
+        assert_eq!(dev.image, doc["image"]["dev_local_tag"].as_str().unwrap());
+        assert_eq!(dev.recipe, "/.devcontainer/Containerfile");
+        assert_eq!(dev.context, "/.devcontainer");
+        let image_ref = format!("MIOS_IMAGE_REF={}", doc["image"]["ref"].as_str().unwrap());
+        assert!(dev.args.contains(&image_ref), "{dev:?}");
+        assert_eq!(layer.image, doc["ide"]["image"].as_str().unwrap());
+        assert_eq!(layer.base.as_deref(), Some(dev.image.as_str()));
+        assert!(layer.args.contains(&format!("MIOS_IDE_BASE={}", dev.image)));
+        let pin = doc["image"]["sidecars"]["code_server"].as_str().unwrap();
+        let tag = pin.rsplit_once(':').unwrap().1;
+        assert!(layer
+            .args
+            .contains(&format!("MIOS_CODE_SERVER_VERSION={tag}")));
+        assert!(layer
+            .args
+            .windows(2)
+            .any(|w| w == ["--build-context", "mios=/"]));
+        assert!(layer
+            .sources
+            .iter()
+            .any(|s| s.ends_with("code-server-terminal.css")));
+        for b in &builds {
+            assert!(b.required, "{b:?}");
+            assert!(
+                tree.join(b.recipe.trim_start_matches('/')).is_file(),
+                "{} ships",
+                b.recipe
+            );
+        }
+    }
+
+    #[test]
+    fn ide_refuses_an_unpinned_code_server() {
+        for img in [
+            "ghcr.io/coder/code-server:latest",
+            "ghcr.io/coder/code-server",
+            "localhost:5000/code-server",
+        ] {
+            let get = |s: &str, k: &str| -> Result<String, Box<dyn std::error::Error>> {
+                if (s, k) == ("image.sidecars", "code_server") {
+                    Ok(img.to_string())
+                } else {
+                    vendor_get(s, k)
+                }
+            };
+            let err = ide_builds(&get).unwrap_err().to_string();
+            assert!(err.contains(&format!("'{img}' has no pinned tag")), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_newer_base_image_rebuilds_the_layer() {
+        let f = Fixture::new();
+        std::fs::write(f.root.path().join("cache"), "localhost/mios-test:latest\n").unwrap();
+        // Both present; the base is newer than the layer, the recipe older than both.
+        let runtime = f.root.path().join("podman-epochs");
+        std::fs::write(
+            &runtime,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{root}/calls\"\n\
+                 case \"$1 $2\" in\n\
+                 'image exists') exit 0 ;;\n\
+                 'image inspect') case \"$5\" in *base*) echo 4102444900 ;; *) echo 4102444800 ;; esac ;;\n\
+                 'build '*) exit 0 ;;\n\
+                 *) exit 64 ;;\n\
+                 esac\n",
+                root = f.root.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut build = f.build("localhost/mios-test:latest");
+        build_local_image("ide", &build, &runtime).unwrap();
+        assert!(
+            !f.calls().lines().any(|l| l.starts_with("build ")),
+            "no base: current"
+        );
+        build.base = Some("localhost/mios-base-test:latest".into());
+        build.args = vec!["--build-arg".into(), "MIOS_IDE_BASE=x".into()];
+        build_local_image("ide", &build, &runtime).unwrap();
+        let calls = f.calls();
+        let built: Vec<&str> = calls.lines().filter(|l| l.starts_with("build ")).collect();
+        assert_eq!(built.len(), 1, "{calls}");
+        assert!(built[0].contains("--build-arg MIOS_IDE_BASE=x"), "{calls}");
     }
 
     #[test]
