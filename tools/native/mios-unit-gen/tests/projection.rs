@@ -374,6 +374,83 @@ fn corrupt_uki_dropin_fails_check_mode() {
 }
 
 #[test]
+fn uki_cmdline_rejects_contradictory_lockdown_and_iommu_modes() {
+    let mitigations = r#"
+    "randomize_kstack_offset=on", "pti=on", "vsyscall=none", "spectre_v2=on",
+    "spectre_bhi=on", "spec_store_bypass_disable=on", "l1tf=full,force",
+    "gather_data_sampling=force", "tsx=off", "kvm.nx_huge_pages=force"
+    "#;
+
+    // Negative 1: contradictory lockdown= values fail closed and do not overwrite cmdline.
+    let temp_lock = tempfile::tempdir().unwrap();
+    write_fixture(temp_lock.path(), UKI_CMDLINE, "known-good\n");
+    write_fixture(
+        temp_lock.path(),
+        "usr/lib/bootc/kargs.d/01-base.toml",
+        &format!("kargs = [{mitigations}, \"lockdown=integrity\"]\n"),
+    );
+    write_fixture(
+        temp_lock.path(),
+        "usr/lib/bootc/kargs.d/30-sec.toml",
+        "kargs = [\"lockdown=confidentiality\"]\n",
+    );
+    let err = project_deployment(temp_lock.path(), DeploymentKind::UkiCmdline, false, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("lockdown"), "{err}");
+    assert_eq!(
+        fs::read_to_string(temp_lock.path().join(UKI_CMDLINE)).unwrap(),
+        "known-good\n"
+    );
+
+    // Negative 2: iommu=pt alongside iommu=force or iommu.passthrough=0 fails closed.
+    let temp_iommu = tempfile::tempdir().unwrap();
+    write_fixture(temp_iommu.path(), UKI_CMDLINE, "known-good\n");
+    write_fixture(
+        temp_iommu.path(),
+        "usr/lib/bootc/kargs.d/01-vfio.toml",
+        &format!("kargs = [{mitigations}, \"iommu=pt\"]\n"),
+    );
+    write_fixture(
+        temp_iommu.path(),
+        "usr/lib/bootc/kargs.d/31-ext.toml",
+        "kargs = [\"iommu=force\", \"iommu.passthrough=0\"]\n",
+    );
+    let err = render_uki_cmdline(temp_iommu.path()).unwrap_err().to_string();
+    assert!(err.contains("IOMMU"), "{err}");
+    // Check mode also detects conflict already written on disk.
+    write_fixture(
+        temp_iommu.path(),
+        "usr/lib/bootc/kargs.d/31-ext.toml",
+        "kargs = [\"page_poison=1\"]\n",
+    );
+    write_fixture(
+        temp_iommu.path(),
+        UKI_CMDLINE,
+        "randomize_kstack_offset=on pti=on vsyscall=none spectre_v2=on spectre_bhi=on spec_store_bypass_disable=on l1tf=full,force gather_data_sampling=force tsx=off kvm.nx_huge_pages=force iommu=pt iommu.passthrough=0\n",
+    );
+    let check_err = project_deployment(temp_iommu.path(), DeploymentKind::UkiCmdline, true, None)
+        .unwrap_err()
+        .to_string();
+    assert!(check_err.contains("IOMMU"), "{check_err}");
+
+    // Positive: non-contradictory lockdown=integrity + iommu=pt passes render & check.
+    let temp_ok = tempfile::tempdir().unwrap();
+    write_fixture(
+        temp_ok.path(),
+        "usr/lib/bootc/kargs.d/01-vfio.toml",
+        &format!("kargs = [{mitigations}, \"iommu=pt\"]\n"),
+    );
+    write_fixture(
+        temp_ok.path(),
+        "usr/lib/bootc/kargs.d/30-sec.toml",
+        "kargs = [\"lockdown=integrity\"]\n",
+    );
+    project_deployment(temp_ok.path(), DeploymentKind::UkiCmdline, false, None).unwrap();
+    project_deployment(temp_ok.path(), DeploymentKind::UkiCmdline, true, None).unwrap();
+}
+
+#[test]
 fn missing_cpu_mitigations_fail_check_mode() {
     let temp = tempfile::tempdir().unwrap();
     let hardening = r#"kargs = [

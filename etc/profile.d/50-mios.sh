@@ -74,7 +74,8 @@ _mios_profile_step
 _mios_profile_step() {
 # AI-hint: Configures shell environment aliases for grep, egrep, and fgrep to enable automatic color output for terminal-based text searching and filtering.
 
-/usr/libexec/grepconf.sh -c || return
+[ -x /usr/libexec/grepconf.sh ] || return 0
+/usr/libexec/grepconf.sh -c || return 0
 
 alias grep='grep --color=auto' 2>/dev/null
 alias egrep='grep -E --color=auto' 2>/dev/null
@@ -111,7 +112,7 @@ if [ -z "$USER_LS_COLORS" ]; then
   [ -z "$COLORS" ] && [ -e "/etc/DIR_COLORS" ] && \
   COLORS="/etc/DIR_COLORS"
 
-  [ -n "$COLORS" ] || return
+  [ -n "$COLORS" ] || return 0
 
   if [ -e "$INCLUDE" ];
   then
@@ -144,7 +145,8 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Defines shell aliases for xzgrep, xzegrep, and xzfgrep with automatic color highlighting to ensure consistent, readable output when searching compressed files.
-/usr/libexec/grepconf.sh -c || return
+[ -x /usr/libexec/grepconf.sh ] || return 0
+/usr/libexec/grepconf.sh -c || return 0
 alias xzgrep='xzgrep --color=auto' 2>/dev/null
 alias xzegrep='xzegrep --color=auto' 2>/dev/null
 alias xzfgrep='xzfgrep --color=auto' 2>/dev/null
@@ -156,9 +158,8 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Configures shell aliases for zgrep, zfgrep, and zegrep to enable automatic color output, ensuring consistent visual highlighting for compressed file searches in the terminal.
-[ -f /usr/libexec/grepconf.sh ] || return
-
-/usr/libexec/grepconf.sh -c || return
+[ -x /usr/libexec/grepconf.sh ] || return 0
+/usr/libexec/grepconf.sh -c || return 0
 alias zgrep='zgrep --color=auto' 2>/dev/null
 alias zfgrep='zfgrep --color=auto' 2>/dev/null
 alias zegrep='zegrep --color=auto' 2>/dev/null
@@ -210,11 +211,13 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Shell script that detects the systemd PID to determine if running in a native environment versus WSL, executing the /enterns utility and displaying the motd if a non-standard systemd PID is detected.
-SYSDPID=`ps -eo cmd,pid | grep -m 1 ^/lib/systemd/systemd | awk '{print $2}'`
-if [ ! -z "$SYSDPID" ] && [ "$SYSDPID" != "1" ]; then
-    cat /etc/wslmotd
-	/usr/local/bin/enterns
+command -v ps >/dev/null 2>&1 || return 0
+SYSDPID=$(ps -eo cmd,pid 2>/dev/null | grep -m 1 '^/lib/systemd/systemd' | awk '{print $2}')
+if [ -n "$SYSDPID" ] && [ "$SYSDPID" != "1" ]; then
+    [ -r /etc/wslmotd ] && cat /etc/wslmotd
+    [ -x /usr/local/bin/enterns ] && /usr/local/bin/enterns
 fi
+return 0
 }
 _mios_profile_step
 
@@ -553,7 +556,7 @@ _mios_profile_step
 # Snippet: mios-colors.sh
 # ============================================================================
 _mios_profile_step() {
-[ -r /usr/share/mios/theme/mios-colors.sh ] && . /usr/share/mios/theme/mios-colors.sh
+if [ -r /usr/share/mios/theme/mios-colors.sh ]; then . /usr/share/mios/theme/mios-colors.sh; fi
 }
 _mios_profile_step
 
@@ -572,7 +575,8 @@ esac
 
 # Native layered SSOT reads (mios-toml-get), no interpreter: every interactive shell, including each new tmux pane,
 # runs this block.
-_mios_cursor_env=$(/usr/bin/mios-toml-get --dump theme.cursor_linux theme size) || return 1
+[ -x /usr/bin/mios-toml-get ] || return 0
+_mios_cursor_env=$(/usr/bin/mios-toml-get --dump theme.cursor_linux theme size 2>/dev/null) || return 0
 while IFS='=' read -r _mios_k _mios_v; do
     case "$_mios_k" in
         theme) export XCURSOR_THEME="$_mios_v" ;;
@@ -581,7 +585,7 @@ while IFS='=' read -r _mios_k _mios_v; do
 done <<eof_mios_profile_cursor_settings
 $_mios_cursor_env
 eof_mios_profile_cursor_settings
-_mios_cursor_env=$(/usr/bin/mios-toml-get graphics xcursor_path) || return 1
+_mios_cursor_env=$(/usr/bin/mios-toml-get graphics xcursor_path 2>/dev/null) || return 0
 _mios_xcursor_path=""
 _mios_rest="$_mios_cursor_env:"
 while [ -n "$_mios_rest" ]; do
@@ -820,7 +824,7 @@ if [ "${MIOS_THEME_PROJECTED:-}" != 1 ] && [ -x /usr/libexec/mios/mios-unit-gen 
         # Refresh only the MiOS human server ([terminal].socket_root/tmux-UID/[keybindings].socket_name), and
         # only when its loaded conf digest differs from this render: foreign tmux servers never get MiOS keys,
         # and an unchanged conf is never re-sourced on every new pane.
-        if [ -n "${TMUX:-}" ]; then
+        if [ -n "${TMUX:-}" ] && [ -x /usr/bin/mios-toml-get ]; then
             _mios_human="$(/usr/bin/mios-toml-get terminal socket_root 2>/dev/null)/tmux-$(id -u)/$(/usr/bin/mios-toml-get keybindings socket_name 2>/dev/null)"
             _mios_digest="$(sed -n 's/^set -g @mios-conf-digest //p' "$_mios_projection/tmux.conf" 2>/dev/null)"
             if [ "${TMUX%%,*}" = "$_mios_human" ] && [ -n "$_mios_digest" ] \
@@ -1378,7 +1382,9 @@ if [ -n "${TMUX:-}" ]; then
     # The native single-flight workspace hook ([mcp.agents].binary), never an interpreter per pane: it exits after
     # one tmux query when the window is already laid out for its size.
     local _mios_relay
-    _mios_relay="$(/usr/bin/mios-toml-get mcp.agents binary)" || return 1
+    [ -x /usr/bin/mios-toml-get ] || return 0
+    _mios_relay="$(/usr/bin/mios-toml-get mcp.agents binary 2>/dev/null)" || return 0
+    [ -n "$_mios_relay" ] && [ -x "$_mios_relay" ] || return 0
     "$_mios_relay" --workspace-hook ensure
 else
     # Re-entry guard: auto-exec once per login. The exported flag reaches every
@@ -1388,7 +1394,8 @@ else
     [ -z "${MIOS_MOTD_SHOWN:-}" ] || return 0
     MIOS_MOTD_SHOWN=1
     export MIOS_MOTD_SHOWN
-    if [ "$(/usr/bin/mios-toml-get terminal.startup auto_attach)" = true ]; then
+    [ -x /usr/bin/mios-toml-get ] || return 0
+    if [ "$(/usr/bin/mios-toml-get terminal.startup auto_attach 2>/dev/null)" = true ] && [ -x /usr/libexec/mios/mios-terminal ]; then
         exec /usr/libexec/mios/mios-terminal
     fi
 fi

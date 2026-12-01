@@ -70,4 +70,35 @@ if ( source "$PC" && mios_postcheck_expired_password "$fix/bad_pw" ) >"$fix/out_
 fi
 grep -qE 'lastchg|expired|chage' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7: failure does not name lastchg/expired"; }
 
+log "Case 8: shipped kargs.d and usr/lib/kernel/cmdline carry conflict-free lockdown=integrity and iommu=pt"
+CMDLINE_SRC="$ROOT/usr/lib/kernel/cmdline"
+[ -r "$CMDLINE_SRC" ] || die "missing $CMDLINE_SRC"
+python3 - "$KARGS_SRC" "$CMDLINE_SRC" << 'PYEOF'
+import pathlib, sys, tomllib
+
+kargs_dir = pathlib.Path(sys.argv[1])
+cmdline_path = pathlib.Path(sys.argv[2])
+
+toml_tokens = []
+for p in sorted(kargs_dir.glob("*.toml")):
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    toml_tokens.extend(data.get("kargs") or [])
+
+for label, toks in (
+    ("kargs.d/*.toml", toml_tokens),
+    ("usr/lib/kernel/cmdline", cmdline_path.read_text(encoding="utf-8").split()),
+):
+    lockdowns = [t for t in toks if t.startswith("lockdown=")]
+    if lockdowns != ["lockdown=integrity"]:
+        raise SystemExit(f"{label}: expected single ['lockdown=integrity'], got {lockdowns}")
+    if "lockdown=confidentiality" in toks:
+        raise SystemExit(f"{label}: forbidden lockdown=confidentiality present")
+    iommu_modes = [t for t in toks if t.startswith("iommu=")]
+    if not iommu_modes or set(iommu_modes) != {"iommu=pt"}:
+        raise SystemExit(f"{label}: expected only iommu=pt, got {iommu_modes}")
+    for bad in ("iommu=force", "iommu.passthrough=0", "iommu.strict=1"):
+        if bad in toks:
+            raise SystemExit(f"{label}: forbidden conflicting IOMMU token {bad}")
+PYEOF
+
 log "PASS"

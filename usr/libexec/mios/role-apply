@@ -9,6 +9,7 @@ else
     source "$(dirname "$0")/../../lib/mios/paths.sh"
 fi
 
+# shellcheck disable=SC2034
 ROLE_CONF="${MIOS_ETC_DIR}/role.conf"
 STATE_DIR="${MIOS_VAR_DIR}"
 BLADE_D="${MIOS_ETC_DIR}/blade.d"
@@ -266,8 +267,12 @@ CUR_DEFAULT="$(systemctl get-default 2>/dev/null || echo "")"
 # on; `miosd boot-target` answers which. Only the boot default moves: the role, its markers and
 # role.active stay the role's. Any failure keeps the role's own target.
 BOOT_TARGET="$TARGET"
-if [[ -n "$TARGET" && -x /usr/bin/miosd ]]; then
-    BOOT_TARGET="$(/usr/bin/miosd boot-target --role-target "$TARGET" 2>/dev/null)" || BOOT_TARGET="$TARGET"
+if [[ -n "$TARGET" ]]; then
+    if [[ -x /usr/bin/miosd ]]; then
+        BOOT_TARGET="$(/usr/bin/miosd boot-target --role-target "$TARGET" 2>/dev/null)" || BOOT_TARGET="$TARGET"
+    elif [[ -x /usr/libexec/mios/miosd ]]; then
+        BOOT_TARGET="$(/usr/libexec/mios/miosd boot-target --role-target "$TARGET" 2>/dev/null)" || BOOT_TARGET="$TARGET"
+    fi
     [[ "$BOOT_TARGET" =~ ^[A-Za-z0-9@._-]+\.target$ ]] || BOOT_TARGET="$TARGET"
     [[ "$BOOT_TARGET" == "$TARGET" ]] || log "Boot default held at $BOOT_TARGET by the Blade toggle (role target $TARGET)"
 fi
@@ -292,7 +297,9 @@ case "$(_target_action "$PREV_TARGET" "$TARGET" "$START_ON_CHANGE")" in
         ;;
 esac
 
-[[ -z "$ROLE" ]] || _remote_provisioners /usr/bin/mios-gen "${STATE_DIR}/presets" "$START_ON_CHANGE"
+_mios_gen="/usr/bin/mios-gen"
+[[ -x "$_mios_gen" ]] || _mios_gen="/usr/libexec/mios/mios-gen"
+[[ -z "$ROLE" ]] || _remote_provisioners "$_mios_gen" "${STATE_DIR}/presets" "$START_ON_CHANGE"
 
 cat > "$STATE_DIR/role.active" <<EOF
 ROLE=$ROLE

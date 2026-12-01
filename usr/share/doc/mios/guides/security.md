@@ -56,11 +56,9 @@ conflicting values across files — see the lockdown note below).
 | `page_poison=1`, `slub_debug=FZ` | 31 | Poison freed pages / SLUB red-zoning | Remove |
 | `debugfs=off`, `oops=panic` | 31 | Disable debugfs; panic on oops | Remove |
 | `itlb_multihit=flush,force`, `tsx_async_abort=full,force`, `mds=full,force` | 31 | iTLB-multihit / TAA / MDS mitigations | Remove |
-| `iommu=force`, `iommu.strict=1`, `iommu.passthrough=0` | 31 | Strict IOMMU enforcement | Relax for perf |
+| `iommu=pt` / `intel_iommu=on` / `amd_iommu=on` | 01-mios-vfio | IOMMU passthrough for host DMA perf + VFIO passthrough (31 omits `iommu=force` / `iommu.passthrough=0` so it never conflicts) | Required for GPU passthrough |
 | `random.trust_bootloader=off`, `random.trust_cpu=off` | 31 | Don't trust bootloader/CPU RNG seed | Remove |
 | `efi=disable_early_pci_dma` | 31 | Block early-boot PCI DMA | Remove |
-| `iommu=pt` / `amd_iommu=on` | 00 | IOMMU passthrough for VFIO | Required for GPU passthrough |
-| `intel_iommu=on` | 01-mios-vfio / 20-vfio | Enable Intel IOMMU | Required for VFIO |
 | `nvidia-drm.modeset=1` | 10-mios / 10-nvidia | NVIDIA DRM modesetting (Wayland) | Required for GNOME Wayland |
 
 The `lockdown=integrity` in `30-security.toml` deliberately overrides

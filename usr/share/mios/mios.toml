@@ -18292,6 +18292,7 @@ seat_side = [
   "mios-hermes-tail",           # journal tail into the UI
   "mios-ttyd-bash",             # browser pty
   "mios-ttyd-powershell",       # browser pty
+  "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -18483,7 +18484,13 @@ ha  = "ha-node"
 # usr/lib/mios/blade.sh (_hw_withheld):
 #   gpu-encoder -- bare metal (systemd-detect-virt: none) with a DRM render node
 #                  whose PCI vendor is one of [streaming.encoder].vendors.
+#   gpu-vram    -- merged SSOT vram_budget_mb > 0 (when set) AND either a verified
+#                  WSL CUDA transport, a CUDA control node, a non-vfio-pci NVIDIA
+#                  PCI GPU, or a non-virtual DRM render node whose VRAM exceeds
+#                  [llamacpp.tier_policy].apu_max_vram_mib (or explicit
+#                  [blades.<node>].vram_budget_mb > 0).
 [blade.hardware_caps]
+gpu-serving = "gpu-vram"
 stream-host = "gpu-encoder"
 
 [blade.requires]

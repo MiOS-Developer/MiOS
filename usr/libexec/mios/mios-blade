@@ -21,7 +21,17 @@ elif [[ -r "$_BLADE_LIB" ]]; then
 fi
 
 SSOT_TYPE=""; SSOT_ARCHETYPES=""; SSOT_CAPS_LEGAL=""; SSOT_ALIASES=""
-SSOT_FALLBACK=""; SSOT_WSL_GPU_FALLBACK=""; SSOT_HW_CAPS=""; SSOT_ENCODER_VENDORS=""
+SSOT_FALLBACK=""; SSOT_WSL_GPU_FALLBACK=""; SSOT_HW_CAPS=""
+# shellcheck disable=SC2034
+SSOT_ENCODER_VENDORS=""
+# shellcheck disable=SC2034
+SSOT_BLADE_VRAM_BUDGET_MB=""
+# shellcheck disable=SC2034
+SSOT_BLADE_VRAM_EXPLICIT="0"
+# shellcheck disable=SC2034
+SSOT_APU_MAX_VRAM_MIB="4096"
+# shellcheck disable=SC2034
+SSOT_CUDA_NODES="/dev/nvidiactl"
 _load_ssot() {
     declare -F _ssot_query >/dev/null || return 0
     while read -r _line || [[ -n "$_line" ]]; do
@@ -60,6 +70,7 @@ _require_capability() {
     # [blade.hardware_caps]: role-apply would withhold the marker at the next run,
     # so refuse it now instead of touching one this box cannot hold.
     declare -F _hw_withheld >/dev/null || return 0
+    # shellcheck disable=SC2034
     VIRT="$(systemd-detect-virt 2>/dev/null)" || true
     why="$(_hw_withheld "$cap")"
     [[ -z "$why" ]] || die "'$cap' needs hardware this box cannot prove: ${why}"

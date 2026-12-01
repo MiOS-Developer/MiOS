@@ -13,14 +13,10 @@ import sys
 import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or "/"
+_ROOT = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or os.path.normpath(os.path.join(_HERE, ".."))
 _PROFILE_SCRIPT = os.path.join(_ROOT, "etc/profile.d/50-mios.sh")
 if not os.path.isfile(_PROFILE_SCRIPT):
-    candidate = os.path.normpath(os.path.join(_HERE, "..", "etc/profile.d/50-mios.sh"))
-    if os.path.isfile(candidate):
-        _PROFILE_SCRIPT = candidate
-    else:
-        _PROFILE_SCRIPT = "/etc/profile.d/50-mios.sh"
+    _PROFILE_SCRIPT = "/etc/profile.d/50-mios.sh"
 
 
 def run_profile_test(
@@ -141,10 +137,74 @@ def test_obsolete_recursive_exports_are_removed_without_changing_settings() -> N
     assert bad.returncode != 0, "Negative control failed to detect inherited recursive aliases"
 
 
+def test_minimal_rocky_host_missing_helpers_clean_exit() -> None:
+    """Verify sourcing 50-mios.sh exits 0 with empty stderr when optional helpers/files are absent."""
+    with open(_PROFILE_SCRIPT, "r", encoding="utf-8") as fh:
+        content = fh.read()
+
+    def run_isolated_missing(
+        interactive: bool,
+        env_extra: dict[str, str],
+        script_text: str = content,
+    ) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="mios-profile-min-") as tmpdir:
+            isolated = script_text
+            for real, repl in (
+                ("/etc/mios", os.path.join(tmpdir, "no-etc-mios")),
+                ("/usr/lib/mios", os.path.join(tmpdir, "no-lib-mios")),
+                ("/usr/share/mios", os.path.join(tmpdir, "no-share-mios")),
+                ("/usr/libexec/grepconf.sh", os.path.join(tmpdir, "no-grepconf.sh")),
+                ("/etc/DIR_COLORS", os.path.join(tmpdir, "no-DIR_COLORS")),
+                ("/etc/wslmotd", os.path.join(tmpdir, "no-wslmotd")),
+                ("/usr/local/bin/enterns", os.path.join(tmpdir, "no-enterns")),
+                ("/usr/bin/mios-toml-get", os.path.join(tmpdir, "no-mios-toml-get")),
+                ("/usr/libexec/mios/mios-terminal", os.path.join(tmpdir, "no-mios-terminal")),
+                ("/usr/libexec/mios/mios-unit-gen", os.path.join(tmpdir, "no-mios-unit-gen")),
+                ("/usr/libexec/mios/mios-gen", os.path.join(tmpdir, "no-mios-gen")),
+            ):
+                isolated = isolated.replace(real, repl)
+            script_path = os.path.join(tmpdir, "50-mios.sh")
+            with open(script_path, "w", encoding="utf-8") as fh:
+                fh.write(isolated)
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": tmpdir,
+                "TERM": "xterm-256color",
+            }
+            env.update(env_extra)
+            args = ["bash", "--norc", "--noprofile"]
+            if interactive:
+                args.append("-i")
+            args.extend(["-c", f'. "{script_path}"'])
+            return subprocess.run(args, env=env, capture_output=True, text=True)
+
+    # Positive controls: interactive non-TMUX, interactive TMUX, and non-interactive shells
+    for label, interactive, extra in (
+        ("interactive non-TMUX", True, {}),
+        ("interactive TMUX", True, {"TMUX": "/tmp/missing-tmux-sock,1,0"}),
+        ("non-interactive", False, {}),
+    ):
+        res = run_isolated_missing(interactive, extra)
+        assert res.returncode == 0, f"{label} returned {res.returncode}: stderr={res.stderr!r}"
+        assert res.stderr.strip() == "", f"{label} emitted unexpected stderr: {res.stderr!r}"
+
+    # Negative control: an unguarded helper call returns non-zero and/or emits stderr
+    broken = content.replace(
+        "[ -x /usr/libexec/grepconf.sh ] || return 0\n/usr/libexec/grepconf.sh -c || return 0",
+        "/usr/libexec/grepconf.sh -c || return",
+        1,
+    )
+    res_bad = run_isolated_missing(True, {}, script_text=broken)
+    assert res_bad.returncode != 0 or res_bad.stderr.strip() != "", (
+        "Negative control failed: unguarded grepconf.sh call succeeded silently"
+    )
+
+
 def main() -> int:
     print("[test-profile-gateway-model] Running positive controls (model fallback and unset check)...")
     test_positive_control_model_fallback()
     test_obsolete_recursive_exports_are_removed_without_changing_settings()
+    test_minimal_rocky_host_missing_helpers_clean_exit()
     print("[test-profile-gateway-model] Running negative controls...")
     test_negative_control_empty_string_rejection()
     print("[test-profile-gateway-model] PASS: Gateway model profile rules verified.")

@@ -2,7 +2,6 @@
 # 'MiOS' v0.3.0 -- VFIO / PCI Passthrough generic hooks
 match-architectures = ["x86_64"]
 kargs = [
-    "intel_iommu=on",
     "kvm.ignore_msrs=1",
     "vfio_pci.ids="
 ]

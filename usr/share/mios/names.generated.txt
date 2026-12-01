@@ -12924,6 +12924,7 @@ blade.archetypes.k3s-master  MIOS_BLADE_ARCHETYPES_K3S_MASTER
 blade.archetypes.ha-node  MIOS_BLADE_ARCHETYPES_HA_NODE
 blade.role_aliases.k3s  MIOS_BLADE_ROLE_ALIASES_K3S
 blade.role_aliases.ha  MIOS_BLADE_ROLE_ALIASES_HA
+blade.hardware_caps.gpu-serving  MIOS_BLADE_HARDWARE_CAPS_GPU_SERVING
 blade.hardware_caps.stream-host  MIOS_BLADE_HARDWARE_CAPS_STREAM_HOST
 blade.requires.mios-llm-heavy  MIOS_BLADE_REQUIRES_MIOS_LLM_HEAVY
 blade.requires.mios-llm-worker@  MIOS_BLADE_REQUIRES_MIOS_LLM_WORKER_

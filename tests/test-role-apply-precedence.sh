@@ -330,9 +330,110 @@ PY
 while IFS= read -r _line; do
     grep -qxF -- "$_line" <<<"$_q" || die "the SSOT query does not emit '${_line}' from [llamacpp.heavy_wsl]/[blade]/[streaming]"
 done <<<"$_want"
-grep -qx 'SSOT_HW_CAPS=stream-host=gpu-encoder' <<<"$_q" \
-    || die "the shipped SSOT must gate stream-host on the gpu-encoder proof"
-ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, [blade].wsl_gpu_fallback reaches it, and [blade.hardware_caps] + [streaming.encoder] reach the encoder proof"
+grep -qxF "SSOT_HW_CAPS='gpu-serving=gpu-vram stream-host=gpu-encoder'" <<<"$_q" \
+    || die "the shipped SSOT must gate gpu-serving on gpu-vram and stream-host on gpu-encoder"
+grep -q '^SSOT_BLADE_VRAM_BUDGET_MB=' <<<"$_q" || die "the SSOT query must export SSOT_BLADE_VRAM_BUDGET_MB"
+grep -q '^SSOT_APU_MAX_VRAM_MIB=' <<<"$_q" || die "the SSOT query must export SSOT_APU_MAX_VRAM_MIB"
+grep -q '^SSOT_CUDA_NODES=' <<<"$_q" || die "the SSOT query must export SSOT_CUDA_NODES"
+ok "the sniff's proof keys are [llamacpp.heavy_wsl]'s, [blade].wsl_gpu_fallback reaches it, and [blade.hardware_caps] + [streaming.encoder] reach both hardware proofs"
+
+# --- Rocky 10 / minimal blade binary fallbacks & shellcheck compliance -------
+grep -qF '/usr/libexec/mios/miosd boot-target --role-target "$TARGET"' "$SCRIPT" \
+    || die "role-apply must fall back to /usr/libexec/mios/miosd for boot-target"
+grep -qF '/usr/libexec/mios/mios-gen' "$SCRIPT" \
+    || die "role-apply must fall back to /usr/libexec/mios/mios-gen for provisioners"
+if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck --severity=warning --format=gcc "$SCRIPT" >/dev/null \
+        || die "role-apply failed shellcheck --severity=warning"
+fi
+ok "role-apply provides /usr/libexec/mios fallbacks and passes shellcheck --severity=warning"
+
+# --- [blade.hardware_caps]: gpu-serving = gpu-vram proof --------------------
+VRAM="${FIXTURE}/vram"
+vram_reset() {
+    rm -rf "$VRAM"
+    mkdir -p "${VRAM}/dev" "${VRAM}/proc" "${VRAM}/sys/class/drm" "${VRAM}/sys/bus/pci/devices"
+}
+export HW_ROOT="$VRAM"
+export SSOT_HW_CAPS="gpu-serving=gpu-vram stream-host=gpu-encoder"
+export SSOT_ENCODER_VENDORS="0x1002 0x8086 0x10de"
+export SSOT_APU_MAX_VRAM_MIB="4096"
+export SSOT_CUDA_NODES="/dev/nvidiactl"
+export SSOT_BLADE_VRAM_BUDGET_MB="11000"
+export SSOT_BLADE_VRAM_EXPLICIT="0"
+
+# 1. Bare-metal 512 MiB Cezanne iGPU (B550 shape): withholds gpu-serving, keeps stream-host & service-plane
+vram_reset
+mkdir -p "${VRAM}/sys/class/drm/renderD128/device"
+printf '0x1002\n' > "${VRAM}/sys/class/drm/renderD128/device/vendor"
+printf '536870912\n' > "${VRAM}/sys/class/drm/renderD128/device/mem_info_vram_total"
+[[ "$(VIRT=none _proven_caps gpu-serving service-plane stream-host 2>/dev/null)" == "service-plane stream-host" ]] \
+    || die "bare-metal 512 MiB iGPU must withhold gpu-serving while keeping stream-host & service-plane"
+ok "bare-metal 512 MiB iGPU withholds gpu-serving and keeps stream-host"
+
+# 2. Bare-metal 8 GiB dGPU keeps gpu-serving, unless vram_budget_mb=0
+printf '8589934592\n' > "${VRAM}/sys/class/drm/renderD128/device/mem_info_vram_total"
+[[ "$(VIRT=none _proven_caps gpu-serving service-plane stream-host 2>/dev/null)" == "gpu-serving service-plane stream-host" ]] \
+    || die "bare-metal 8 GiB dGPU must keep gpu-serving"
+[[ "$(VIRT=none SSOT_BLADE_VRAM_BUDGET_MB=0 _proven_caps gpu-serving service-plane stream-host 2>/dev/null)" == "service-plane stream-host" ]] \
+    || die "vram_budget_mb=0 must withhold gpu-serving even with an 8 GiB dGPU"
+ok "bare-metal dGPU keeps gpu-serving unless SSOT vram_budget_mb=0"
+
+# 3. PCI NVIDIA GPU bound to vfio-pci does not count for host gpu-serving; unbound/nvidia PCI does
+vram_reset
+mkdir -p "${VRAM}/sys/bus/pci/devices/0000:01:00.0" "${VRAM}/sys/bus/pci/drivers/vfio-pci" "${VRAM}/sys/bus/pci/drivers/nvidia"
+printf '0x10de\n' > "${VRAM}/sys/bus/pci/devices/0000:01:00.0/vendor"
+ln -s "${VRAM}/sys/bus/pci/drivers/vfio-pci" "${VRAM}/sys/bus/pci/devices/0000:01:00.0/driver"
+[[ "$(VIRT=none _proven_caps gpu-serving service-plane 2>/dev/null)" == "service-plane" ]] \
+    || die "NVIDIA GPU bound to vfio-pci on host must withhold host gpu-serving"
+rm -f "${VRAM}/sys/bus/pci/devices/0000:01:00.0/driver"
+ln -s "${VRAM}/sys/bus/pci/drivers/nvidia" "${VRAM}/sys/bus/pci/devices/0000:01:00.0/driver"
+[[ "$(VIRT=none _proven_caps gpu-serving service-plane 2>/dev/null)" == "gpu-serving service-plane" ]] \
+    || die "NVIDIA GPU bound to nvidia driver must keep gpu-serving"
+ok "vfio-pci-bound GPU is withheld from host gpu-serving while host-owned NVIDIA GPU keeps it"
+
+# 4. KVM guest: VFIO-passed dGPU keeps gpu-serving (loses stream-host); virtio-gpu-only loses both
+[[ "$(VIRT=kvm _proven_caps gpu-serving service-plane stream-host 2>/dev/null)" == "gpu-serving service-plane" ]] \
+    || die "KVM guest with VFIO-passed NVIDIA dGPU must keep gpu-serving and lose stream-host"
+vram_reset
+mkdir -p "${VRAM}/sys/class/drm/renderD128/device"
+printf '0x1af4\n' > "${VRAM}/sys/class/drm/renderD128/device/vendor"
+[[ "$(VIRT=kvm _proven_caps gpu-serving service-plane stream-host 2>/dev/null)" == "service-plane" ]] \
+    || die "KVM guest with only virtio-gpu must lose both gpu-serving and stream-host"
+ok "KVM guest keeps gpu-serving only with passed-through dGPU and loses stream-host"
+
+# 5. WSL guest with _wsl_gpu_handed keeps gpu-serving unless vram_budget_mb=0
+export HW_ROOT="$HW"
+export SSOT_WSL_GPU_FALLBACK="compute"
+export SSOT_WSL_GPU_NODE="/dev/dxg"
+export SSOT_WSL_GPU_LIB_DIR="/usr/lib/wsl"
+export SSOT_WSL_GPU_LIBCUDA="lib/libcuda.so.1"
+hw_reset
+[[ "$(VIRT=wsl _proven_caps gpu-serving service-plane stream-host 2>/dev/null)" == "gpu-serving service-plane" ]] \
+    || die "WSL guest handed a CUDA GPU must keep gpu-serving"
+[[ "$(VIRT=wsl SSOT_BLADE_VRAM_BUDGET_MB=0 _proven_caps gpu-serving service-plane 2>/dev/null)" == "service-plane" ]] \
+    || die "WSL guest with vram_budget_mb=0 must withhold gpu-serving"
+ok "WSL CUDA-handed guest keeps gpu-serving unless vram_budget_mb=0"
+
+# 6. Drop-in [blades.<node>].vram_budget_mb=0 via MIOS_HOST_TOML_D overrides [dispatch]
+mkdir -p "${FIXTURE}/host.d"
+cat > "${FIXTURE}/host.d/68-mesh.toml" <<'EOF'
+[blades.b550-test]
+vram_budget_mb = 0
+EOF
+_q_b550="$(MIOS_BLADE_NAME="b550-test" MIOS_USR_DIR="${ROOT}/usr/lib/mios" MIOS_TOML_ROOT="$ROOT" \
+    MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_HOST_TOML="${FIXTURE}/none.toml" \
+    MIOS_HOST_TOML_D="${FIXTURE}/host.d" MIOS_USER_TOML="${FIXTURE}/none.toml" \
+    MIOS_USER_TOML_D="${FIXTURE}/none.d" XDG_CONFIG_HOME="${FIXTURE}/xdg" _ssot_query)"
+grep -qxF 'SSOT_BLADE_VRAM_BUDGET_MB=0' <<<"$_q_b550" \
+    || die "host drop-in [blades.b550-test].vram_budget_mb=0 must export SSOT_BLADE_VRAM_BUDGET_MB=0, got: $_q_b550"
+grep -qxF 'SSOT_BLADE_VRAM_EXPLICIT=1' <<<"$_q_b550" \
+    || die "host drop-in must mark SSOT_BLADE_VRAM_EXPLICIT=1"
+ok "host drop-in [blades.<node>].vram_budget_mb=0 overrides [dispatch].vram_budget_mb"
+
+unset HW_ROOT SSOT_HW_CAPS SSOT_ENCODER_VENDORS SSOT_APU_MAX_VRAM_MIB SSOT_CUDA_NODES \
+      SSOT_BLADE_VRAM_BUDGET_MB SSOT_BLADE_VRAM_EXPLICIT SSOT_WSL_GPU_FALLBACK \
+      SSOT_WSL_GPU_NODE SSOT_WSL_GPU_LIB_DIR SSOT_WSL_GPU_LIBCUDA
 
 # --- WSL hostname tag ignores randomized MAC, bare metal incorporates MAC ----
 eval "$(sed -n '/^_hostname_tag()/,/^}/p' "$SCRIPT")"
@@ -357,4 +458,4 @@ _kvm_tag_a="$(_hostname_tag "$_mach" "aa:bb:cc:dd:ee:01" "kvm")"
     || die "non-WSL hostname tag failed to incorporate MAC: a='$_bm_tag_a' b='$_bm_tag_b' kvm='$_kvm_tag_a'"
 ok "bare-metal and non-WSL guests incorporate MAC into the hostname tag"
 
-log "PASS: ${PASS}/30 assertions"
+log "PASS: ${PASS}/37 assertions"

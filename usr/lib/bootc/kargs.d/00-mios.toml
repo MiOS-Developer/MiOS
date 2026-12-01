@@ -1,9 +1,7 @@
-# AI-hint: Defines core kernel boot arguments for MiOS, including IOMMU settings, Nouveau driver blacklisting, and serial console configurations for x86_64 systems.
+# AI-hint: Defines core kernel boot arguments for MiOS, including Nouveau driver blacklisting and serial console configurations for x86_64 systems (IOMMU tokens live in 01-mios-vfio.toml).
 # AI-doc: usr/share/doc/mios/manual/kargs.d.md
 
 kargs = [
-    "iommu=pt",
-    "amd_iommu=on",
     "rd.driver.blacklist=nouveau",
     "modprobe.blacklist=nouveau",
     "systemd.show-status=true",

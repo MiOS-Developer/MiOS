@@ -8,6 +8,10 @@
 # Prefix for the hardware the sniff reads (/dev, /sys, /proc, the WSL driver
 # store). Empty on a host; a fixture tree in the tests.
 : "${HW_ROOT:=}"
+: "${SSOT_BLADE_VRAM_BUDGET_MB:=}"
+: "${SSOT_BLADE_VRAM_EXPLICIT:=0}"
+: "${SSOT_APU_MAX_VRAM_MIB:=4096}"
+: "${SSOT_CUDA_NODES:=/dev/nvidiactl}"
 
 # Last `key=value` token on the kernel command line wins: bootc concatenates
 # kargs.d in file order.
@@ -39,6 +43,7 @@ _ssot_query() {
     python3 - <<'PY' 2>/dev/null || true
 import os
 import shlex
+import socket
 import sys
 
 sys.path.insert(0, os.environ.get("MIOS_USR_DIR", "/usr/lib/mios"))
@@ -53,15 +58,50 @@ wsl = ((merged.get("llamacpp") or {}).get("heavy_wsl") or {})
 # Hardware-proven capabilities, and the encoder vendors the gpu-encoder proof reads.
 hw_caps = blade.get("hardware_caps") or {}
 encoder = ((merged.get("streaming") or {}).get("encoder") or {})
+blades = (merged.get("blades") or {})
+dispatch = (merged.get("dispatch") or {})
+tier_policy = ((merged.get("llamacpp") or {}).get("tier_policy") or {})
+heavy_auto = ((merged.get("llamacpp") or {}).get("heavy_auto") or {})
 
 def flat(value):
     return [value] if isinstance(value, str) else list(value or [])
+
+host = socket.gethostname()
+candidates = []
+for c in (
+    os.environ.get("MIOS_BLADE_NAME"),
+    os.environ.get("MIOS_IDENTITY_HOSTNAME"),
+    host,
+    host.split(".", 1)[0] if host else "",
+    (merged.get("identity") or {}).get("hostname"),
+):
+    c = str(c or "").strip()
+    if c and c not in candidates:
+        candidates.append(c)
+
+vram_budget = ""
+vram_explicit = "0"
+for cand in candidates:
+    cfg = blades.get(cand)
+    if isinstance(cfg, dict) and "vram_budget_mb" in cfg and cfg["vram_budget_mb"] is not None:
+        vram_budget = str(int(cfg["vram_budget_mb"]))
+        vram_explicit = "1"
+        break
+if not vram_budget and "vram_budget_mb" in dispatch and dispatch["vram_budget_mb"] is not None:
+    vram_budget = str(int(dispatch["vram_budget_mb"]))
+
+apu_max_vram_mib = str(int(tier_policy.get("apu_max_vram_mib") or 4096))
+cuda_nodes = " ".join(str(p).strip() for p in flat(heavy_auto.get("cuda_nodes") or ["/dev/nvidiactl"]) if str(p).strip())
 
 legal = sorted({c for caps in arche.values() for c in flat(caps) if c})
 print("SSOT_HW_CAPS=%s" % shlex.quote(" ".join(
     "%s=%s" % (k, v) for k, v in sorted(hw_caps.items()) if isinstance(v, str) and v)))
 print("SSOT_ENCODER_VENDORS=%s" % shlex.quote(" ".join(
     str(v).strip().lower() for v in flat(encoder.get("vendors")) if str(v).strip())))
+print("SSOT_BLADE_VRAM_BUDGET_MB=%s" % shlex.quote(vram_budget))
+print("SSOT_BLADE_VRAM_EXPLICIT=%s" % shlex.quote(vram_explicit))
+print("SSOT_APU_MAX_VRAM_MIB=%s" % shlex.quote(apu_max_vram_mib))
+print("SSOT_CUDA_NODES=%s" % shlex.quote(cuda_nodes))
 print("SSOT_TYPE=%s" % shlex.quote(str(blade.get("type") or "")))
 print("SSOT_FALLBACK=%s" % shlex.quote(str(blade.get("fallback") or "")))
 print("SSOT_WSL_GPU_FALLBACK=%s" % shlex.quote(str(blade.get("wsl_gpu_fallback") or "")))
@@ -225,6 +265,66 @@ _gpu_encoder_owned() {
     return 1
 }
 
+# Does this box own a dedicated GPU or sufficient VRAM to serve heavy GPU lanes?
+# Respects merged SSOT vram_budget_mb <= 0, verified WSL CUDA transport, CUDA
+# control nodes, non-vfio-pci NVIDIA PCI GPUs, and non-virtual DRM render nodes
+# with VRAM > [llamacpp.tier_policy].apu_max_vram_mib (or explicit
+# [blades.<node>].vram_budget_mb > 0).
+_gpu_vram_capable() {
+    if [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" && "${SSOT_BLADE_VRAM_BUDGET_MB}" =~ ^-?[0-9]+$ ]] \
+       && (( SSOT_BLADE_VRAM_BUDGET_MB <= 0 )); then
+        return 1
+    fi
+    if [[ "${VIRT:-}" == "wsl" || ( -n "${SSOT_WSL_GPU_NODE:-}" && -e "${HW_ROOT}${SSOT_WSL_GPU_NODE}" ) ]]; then
+        _wsl_gpu_handed
+        return $?
+    fi
+    local p
+    for p in ${SSOT_CUDA_NODES:-/dev/nvidiactl}; do
+        [[ -c "${HW_ROOT}${p}" || -e "${HW_ROOT}${p}" ]] && return 0
+    done
+    local node vendor drv bytes vram_mib apu_max="${SSOT_APU_MAX_VRAM_MIB:-4096}"
+    [[ "$apu_max" =~ ^[0-9]+$ ]] || apu_max=4096
+    for node in "${HW_ROOT}"/sys/class/drm/renderD[0-9]*; do
+        [[ -r "${node}/device/vendor" ]] || continue
+        vendor="$(tr '[:upper:]' '[:lower:]' < "${node}/device/vendor")"
+        case "$vendor" in
+            0x10de|0x1002|0x8086) ;;
+            *) continue ;;
+        esac
+        if [[ -L "${node}/device/driver" ]]; then
+            drv="$(basename "$(readlink "${node}/device/driver" 2>/dev/null || true)")"
+            [[ "$drv" != "vfio-pci" ]] || continue
+        fi
+        if [[ -r "${node}/device/mem_info_vram_total" ]]; then
+            bytes="$(tr -d '[:space:]' < "${node}/device/mem_info_vram_total")"
+            if [[ "$bytes" =~ ^[0-9]+$ ]]; then
+                vram_mib=$(( bytes / 1048576 ))
+                if (( vram_mib > apu_max )) || {
+                    [[ "${SSOT_BLADE_VRAM_EXPLICIT:-0}" == "1" && "${SSOT_BLADE_VRAM_BUDGET_MB:-}" =~ ^-?[0-9]+$ ]] \
+                    && (( SSOT_BLADE_VRAM_BUDGET_MB > 0 ))
+                }; then
+                    return 0
+                fi
+                continue
+            fi
+        fi
+        return 0
+    done
+    local dev
+    for dev in "${HW_ROOT}"/sys/bus/pci/devices/*; do
+        [[ -r "${dev}/vendor" ]] || continue
+        vendor="$(tr '[:upper:]' '[:lower:]' < "${dev}/vendor")"
+        [[ "$vendor" == "0x10de" ]] || continue
+        if [[ -L "${dev}/driver" ]]; then
+            drv="$(basename "$(readlink "${dev}/driver" 2>/dev/null || true)")"
+            [[ "$drv" != "vfio-pci" ]] || continue
+        fi
+        return 0
+    done
+    return 1
+}
+
 # Why this box may not hold a capability, or nothing when it may. Only the
 # capabilities [blade.hardware_caps] names are ever withheld. Callers set VIRT.
 _hw_withheld() {
@@ -237,6 +337,18 @@ _hw_withheld() {
                 printf 'a hosted guest (virtualization: %s) owns no GPU encoder' "${VIRT:-unknown}"
             elif ! _gpu_encoder_owned; then
                 printf 'no DRM render node of an encoder vendor (%s)' "${SSOT_ENCODER_VENDORS:-none declared}"
+            fi
+            ;;
+        gpu-vram)
+            if [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" && "${SSOT_BLADE_VRAM_BUDGET_MB}" =~ ^-?[0-9]+$ ]] \
+               && (( SSOT_BLADE_VRAM_BUDGET_MB <= 0 )); then
+                printf 'SSOT vram_budget_mb is %s (GPU serving disabled)' "${SSOT_BLADE_VRAM_BUDGET_MB}"
+            elif [[ "${VIRT:-}" == "wsl" || ( -n "${SSOT_WSL_GPU_NODE:-}" && -e "${HW_ROOT}${SSOT_WSL_GPU_NODE}" ) ]]; then
+                if ! _wsl_gpu_handed; then
+                    printf 'WSL guest has no verified CUDA GPU transport'
+                fi
+            elif ! _gpu_vram_capable; then
+                printf 'no dedicated GPU / sufficient VRAM detected (vram_budget_mb=%s)' "${SSOT_BLADE_VRAM_BUDGET_MB:-unset}"
             fi
             ;;
         *) printf 'unknown hardware proof %s' "$proof" ;;
