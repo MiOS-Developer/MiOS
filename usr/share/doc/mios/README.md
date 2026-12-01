@@ -154,6 +154,7 @@ they are correct by construction rather than by maintenance.
 | `usr/share/doc/mios/guides/guacamole-connections.md` | Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the... |
 | `usr/share/doc/mios/guides/hud.md` | The MiOS HUD's information architecture: the dock (localhost and sessions: apps, windows, sessions, VMs, moving windows between them) and the topbar (inbound, external, notifications, systems). What... |
 | `usr/share/doc/mios/guides/hummingbird-distroless.md` | MiOS architectural documentation: Hummingbird: Distroless Agent-Pipe Service. |
+| `usr/share/doc/mios/guides/ide-agents.md` | How the code-server IDE carries the MiOS agent catalog: the [ide.agents] selection, the Day-N prefix and `mios agents --update`, the [ide.extensions] list and the rows that stay terminal-only, the... |
 | `usr/share/doc/mios/guides/inference-consolidation.md` | MiOS architectural documentation: Inference consolidation (WS-CONV-07). |
 | `usr/share/doc/mios/guides/install.md` | Documentation for ingesting the 'MiOS' knowledge base into any OpenAI-API-compatible runtime; procedures for local inference (mios-llm-light, port key `llm_light`), pgvector RAG ingestion, and evals... |
 | `usr/share/doc/mios/guides/memory-tiering.md` | MiOS architectural documentation: Memory Tiering Guide (WS-CONV-11). |
@@ -161,7 +162,7 @@ they are correct by construction rather than by maintenance.
 | `usr/share/doc/mios/guides/security.md` | Documentation of MiOS security hardening posture, mapping kernel boot parameters, sysctl values, SELinux modules/booleans, firewalld ports, and supply-chain controls to the exact files that enforce... |
 | `usr/share/doc/mios/guides/self-build.md` | Documentation for the MiOS self-build lifecycle, detailing the build chain, CI/CD workflows, and local build modes (Bootstrap, CI/CD, Windows, Linux/Justfile, in-place self-build, Ignition appliance)... |
 
-<!-- derived from the AI-hint headers of 16 file(s) matching usr/share/doc/mios/guides/*.md -->
+<!-- derived from the AI-hint headers of 17 file(s) matching usr/share/doc/mios/guides/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/guides/*.md -->
 
 ## upstream
