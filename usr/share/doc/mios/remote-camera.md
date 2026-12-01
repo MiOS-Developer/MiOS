@@ -1,5 +1,5 @@
 <!-- AI-hint: Native RDPECAM camera forwarding, client consent, which consumers see a remote camera (PipeWire, OBS, camera portal pickers, V4L2 via mios-camera-v4l2), lifecycle, exclusive capture, provider restarts and reproducible synthetic verification. -->
-<!-- AI-related: src/mios-rdp-server/crates/mios-rdp-server/src/remote_camera.rs, src/mios-rdp-server/prepare.rs, usr/share/mios/mios.toml, usr/bin/mios-camera-v4l2, tests/fixtures/mios-rdp/camera.py, tests/fixtures/mios-rdp/obs.py -->
+<!-- AI-related: src/mios-rdp-server/crates/mios-rdp-server/src/remote_camera.rs, src/mios-rdp-server/prepare.rs, usr/share/mios/mios.toml, usr/bin/mios-camera-v4l2, tests/fixtures/mios-rdp/camera.py, tests/fixtures/mios-rdp/obs.py, tests/fixtures/mios-rdp/camlab.sh -->
 
 # Remote cameras
 
@@ -84,7 +84,7 @@ A server update takes effect after the native RDP listener restarts. Existing co
 
 ## Verification
 
-`tests/fixtures/mios-rdp/camera.py` runs an opt-in compiled Rust fixture as the desktop operator against a private lab PipeWire, never the operator's session graph. Pass `--test-binary` (the isolated builder's Rust unit-test executable) and `--pipewire-runtime` (the lab runtime directory with its own PipeWire and WirePlumber). Set `MIOS_RDP_CAMERA_LIVE=1` and choose a new `--report` path. Optional consumers:
+`tests/fixtures/mios-rdp/camera.py` runs an opt-in compiled Rust fixture as the desktop operator against a private lab PipeWire, never the operator's session graph. Pass `--test-binary` (the isolated builder's Rust unit-test executable) and `--pipewire-runtime` (the lab runtime directory with its own PipeWire and WirePlumber). `tests/fixtures/mios-rdp/camlab.sh up R` starts that lab inside one live nested session runtime R (`/run/user/<uid>/mios-nested-desktop-<pid>`, from `mios-gen nested-session`): its own D-Bus bus, PipeWire, a WirePlumber with every hardware monitor disabled and xdg-desktop-portal, each with an explicit environment that never names the operator's runtime directory. `camlab.sh env R COMMAND...` runs a consumer inside it, and `camlab.sh down R` stops only the lab's own processes. The helper refuses any other directory. Set `MIOS_RDP_CAMERA_LIVE=1` and choose a new `--report` path. Optional consumers:
 
 - `--v4l2-command` and `--v4l2-off-command` add an `ffmpeg -f v4l2` consumer. Each is a JSON argv prefix, for example a `bwrap --dev /dev` sandbox around `mios-camera-v4l2`, so no physical `/dev/video*` is reachable. The second prefix uses an SSOT layer with `camera_v4l2 = false`.
 - `--picker-command` adds the picker check: a JSON argv printing the camera portal's `IsCameraPresent`, from a portal on a private bus.

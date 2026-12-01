@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-# AI-hint: Tests for the native RDP server path (rdp-native-design.md 13): the display service of usr/libexec/mios/mios-rdp-rfb-bridge (--display-service JSON-lines protocol against a stateful fake Hyprland: attach creates the headless output with the [desktop.scaling] scale, layout follows DISP resizes/rotations, device_rule maps uinput devices to the remote output only, pace/refresh never touch HDMI-A-1, detach hands the cursor back and lingers/removes the output; negatives: bad device names, layout before attach, mirror refuses resizes), mios-rdp's backend selection (enabled xrdp|native truth table: [remote.rdp].server, missing native binary, crash-loop fallback marker, runtime override; legacy `enabled` unchanged) and native.json (priv TLS/auth, [::]:[ports].rdp, stats path, sub-tables), the SSOT == code defaults rule for [remote.rdp.native|redirect|naming] (mios-rdp-server --print-defaults), and opt-in live end-to-end checks with a private server on 127.0.0.1:18301 + FreeRDP in Xvfb + HEADLESS-MIOS-SCALETEST (MIOS_RDP_NATIVE_LIVE=1; harness in tests/fixtures/mios-rdp/): G1 AVC420 negotiated and acked / no-EGFX client gets bitmaps and no H.264, G6 colour bars dE2000, A1/A3/A4/A6 auth and TLS, D1 resize. MIOS_RDP_BRIDGE / MIOS_RDP / MIOS_RDP_SERVER_BIN point the suite at other copies.
+# AI-hint: Tests for the native RDP server path (rdp-native-design.md 13): the display service of usr/libexec/mios/mios-rdp-rfb-bridge (--display-service JSON-lines protocol against a stateful fake Hyprland: attach creates the headless output with the [desktop.scaling] scale, layout follows DISP resizes/rotations, device_rule maps uinput devices to the remote output only, pace/refresh never touch HDMI-A-1, detach hands the cursor back and lingers/removes the output; negatives: bad device names, layout before attach, mirror refuses resizes), mios-rdp's backend selection (enabled xrdp|native truth table: [remote.rdp].server, missing native binary, crash-loop fallback marker, runtime override; legacy `enabled` unchanged) and native.json (priv TLS/auth, [::]:[ports].rdp, stats path, sub-tables), the SSOT == code defaults rule for [remote.rdp.native|redirect|naming] (mios-rdp-server --print-defaults), and opt-in live end-to-end checks with a private server on 127.0.0.1:18301 + FreeRDP in Xvfb + HEADLESS-MIOS-SCALETEST (MIOS_RDP_NATIVE_LIVE=1; harness in tests/fixtures/mios-rdp/; the camera lab helper camlab.sh refuses every runtime but a live nested one, with a planted-guard negative control): G1 AVC420 negotiated and acked / no-EGFX client gets bitmaps and no H.264, G6 colour bars dE2000, A1/A3/A4/A6 auth and TLS, D1 resize. MIOS_RDP_BRIDGE / MIOS_RDP / MIOS_RDP_SERVER_BIN point the suite at other copies.
 # AI-related: usr/libexec/mios/mios-rdp, usr/libexec/mios/mios-rdp-rfb-bridge, src/mios-rdp-server/, usr/share/mios/mios.toml [remote.rdp], tests/fixtures/mios-rdp/
 import asyncio
 import importlib.machinery
@@ -465,6 +465,55 @@ class TestBackendSelection(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(out, "native.json")).st_mode & 0o777, 0o600)
         for sub in ("native", "redirect", "naming"):
             self.assertIsInstance(d[sub], dict)
+
+
+class TestCameraLabHelper(unittest.TestCase):
+    """tests/fixtures/mios-rdp/camlab.sh builds the private lab camera.py needs. It must refuse every runtime
+    directory but a live nested session one before it starts or stops anything. Only `env ... true` is driven,
+    so even a broken guard runs nothing but true."""
+    LAB = os.path.join(_FIX, "camlab.sh")
+    GUARD = '[[ $R == /run/user/$(id -u)/mios-nested-desktop-* && -d $R ]] || { echo "not a nested runtime: $R" >&2; exit 2; }'
+
+    def _run(self, script, *args):
+        env = {"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir(), "LANG": "C.UTF-8"}
+        return subprocess.run(["bash", script, *args], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_usage_without_a_command_and_runtime(self):
+        for args in ((), ("env",)):
+            r = self._run(self.LAB, *args)
+            self.assertEqual(r.returncode, 2, (args, r.stderr))
+            self.assertIn("Usage: camlab.sh up R", r.stderr)
+
+    def test_refuses_runtimes_that_are_not_a_live_nested_session(self):
+        uid = os.getuid()
+        with tempfile.TemporaryDirectory() as scratch:
+            for runtime in (scratch, f"/run/user/{uid}", f"/run/user/{uid}/mios-nested-desktop-0-absent"):
+                r = self._run(self.LAB, "env", runtime, "true")
+                self.assertEqual(r.returncode, 2, (runtime, r.stdout, r.stderr))
+                self.assertIn("not a nested runtime", r.stderr)
+            self.assertEqual(os.listdir(scratch), [], "a refused runtime gets no lab state")
+
+    def test_lab_environment_is_explicit_and_hardware_free(self):
+        with open(self.LAB, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(os.access(self.LAB, os.X_OK))
+        self.assertIn("set -euo pipefail", text)
+        self.assertEqual(text.count(self.GUARD), 1)
+        self.assertIn('LAB=(env -i "HOME=$state/home"', text)
+        for var in ('"XDG_RUNTIME_DIR=$R"', '"PIPEWIRE_RUNTIME_DIR=$R"', '"DBUS_SESSION_BUS_ADDRESS=unix:path=$R/camlab-bus"'):
+            self.assertIn(var, text)
+        for monitor in ("alsa", "alsa-midi", "bluez", "v4l2", "libcamera"):
+            self.assertRegex(text, rf"monitor\.{re.escape(monitor)} = disabled")
+
+    def test_negative_control_a_removed_guard_accepts_a_scratch_directory(self):
+        with open(self.LAB, encoding="utf-8") as fh:
+            text = fh.read()
+        with tempfile.TemporaryDirectory() as scratch:
+            planted = os.path.join(scratch, "camlab.sh")
+            with open(planted, "w", encoding="utf-8") as fh:
+                fh.write(text.replace(self.GUARD, ":"))
+            r = self._run(planted, "env", scratch, "true")
+            self.assertEqual(r.returncode, 0, "the guard test must fail against a helper without the guard: " + r.stderr)
 
 
 class TestSsotDefaults(unittest.TestCase):
