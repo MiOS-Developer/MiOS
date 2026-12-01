@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4514,
-  "total_metadata_entries": 3662,
-  "total_hints": 3655,
-  "total_functions_indexed": 2667,
-  "total_related_links": 7709,
+  "total_files_scanned": 4515,
+  "total_metadata_entries": 3663,
+  "total_hints": 3656,
+  "total_functions_indexed": 2692,
+  "total_related_links": 7725,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2425,30 +2425,14 @@
     },
     {
       "path": "automation/lib/tmux-desktop.sh",
-      "hint": "Resolve the [keybindings.tmux.desktop.source] release (version \"latest\" floats to the newest upstream tmux release, proven by GitHub's published asset digest; a concrete version is proven by its pinned sha256), build the patched MiOS desktop tmux through `mios-gen build-tmux-desktop` (which re-verifies the digest, the patch and an admitted build context), install the binary with its build receipt under an install root, and record the resolved release as build output. The image bake (59-tools.sh) and CI's drift-gate job both run it.",
+      "hint": "Resolve the [keybindings.tmux.desktop.source] release (latest, digest-verified, or pinned) and build MiOS-Tmux via `mios-gen build-tmux-desktop`: the Linux binary, or with --target windows tmux.exe; install it with its receipt.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
+        "usr/share/mios/mios.toml [build.native.windows]",
         "tools/native/mios-gen/src/tmux_desktop_build.rs",
         "automation/lib/upstream-latest.sh",
         "automation/59-tools.sh",
         ".github/workflows/mios-ci.yml"
-      ],
-      "functions": [
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "automation/lib/tmux-windows.sh",
-      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in MiOS-DEV: resolve the floating [keybindings.tmux.desktop.source] release and the libevent release of its .windows table (each proven by GitHub's published asset digest, or by a pinned sha256), then run `mios-gen build-tmux-desktop --target windows` (which re-verifies both, applies the desktop and Windows patches with --fuzz=0, builds with the [build.native.windows] toolchain and audits the DLL imports) and install tmux.exe with its build receipt under an install root.",
-      "related": [
-        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows]",
-        "usr/share/mios/mios.toml [build.native.windows]",
-        "tools/native/mios-gen/src/tmux_windows_build.rs",
-        "automation/lib/upstream-latest.sh",
-        "automation/lib/tmux-desktop.sh"
       ],
       "functions": [
         "main"
@@ -14378,7 +14362,8 @@
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
         "usr/share/doc/mios/guides/guacamole-connections.md",
-        "tools/native/mios-service-core/src/remote_avail.rs"
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-service-core/src/tailnet.rs"
       ],
       "functions": [
         "label",
@@ -14387,9 +14372,12 @@
         "client_path",
         "settings",
         "hosts",
+        "hosts_seen",
         "plan",
         "gate",
         "render",
+        "origin",
+        "origin_seen",
         "run_render",
         "run_url"
       ],
@@ -14587,9 +14575,10 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability (`transports`), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
         "tools/native/mios-service-core/src/remote_avail.rs",
+        "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
         "usr/lib/systemd/user/mios-vnc.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
@@ -14745,11 +14734,14 @@
     },
     {
       "path": "tools/native/mios-gen/src/tmux_desktop_build.rs",
-      "hint": "Build verified upstream MiOS-Tmux source (the newest release resolved at bake, or a pinned one) inside an admitted build context, then atomically stage its binary and digest receipt.",
+      "hint": "Build verified upstream MiOS-Tmux source (the newest release resolved at bake, or a pinned one) in an admitted build context and atomically stage its binary and digest receipt; `windows` cross-builds tmux.exe.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.tmux.desktop.source]",
+        "usr/share/mios/mios.toml [build.native.windows]",
         "tools/patches/tmux-desktop.patch",
+        "tools/patches/tmux-windows.patch",
         "tools/native/mios-gen/src/main.rs",
+        "automation/lib/tmux-desktop.sh",
         "automation/lib/upstream-latest.sh"
       ],
       "functions": [
@@ -14757,7 +14749,10 @@
         "source_plan",
         "container_name",
         "fresh_build_directory",
-        "stage"
+        "stage",
+        "libevent_plan",
+        "audit_image",
+        "strings"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -14777,26 +14772,6 @@
         "menu_argv",
         "tui_spec",
         "client_arg"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-gen/src/tmux_windows_build.rs",
-      "hint": "Cross-build the native Windows MiOS-Tmux (tmux.exe) in an admitted MiOS-DEV context: the floating tmux release with the desktop and Windows patches (--fuzz=0), a verified libevent release, clang-cl/lld-link against the cargo-xwin CRT/SDK with a static CRT, then audit the PE image and its DLL imports against [build.native.windows] and stage it with a digest receipt.",
-      "related": [
-        "usr/share/mios/mios.toml [keybindings.tmux.desktop.source.windows]",
-        "usr/share/mios/mios.toml [build.native.windows]",
-        "tools/patches/tmux-windows.patch",
-        "tools/native/mios-gen/src/tmux_desktop_build.rs",
-        "automation/lib/tmux-windows.sh"
-      ],
-      "functions": [
-        "run",
-        "libevent_plan",
-        "audit_image",
-        "strings"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -16346,6 +16321,7 @@
       "hint": "Per-host availability of the remote sessions, shared by `mios-gen remote-desktop transports`, `mios-gen render-guacamole` and the session selector (`miosd sessions`): host facts (WSL guest, KMS, render node), the [remote.sessions] type map with every [remote.transports.*] resolved for one host (the port a client reaches it on, unit, binary, provider switch, secrets.env keys, the provisioner's secret-free record that the server holds its sign-in, [firewall.windows].expose on a WSL guest) and -- probed on the host itself -- what is live now (a listening socket, the operator's live Hyprland session); the [streaming.hosts.*] launch hints with the capability marker that gates them; a Windows host's judgement ([windows.remote] probe: its inventory's local-account facts and a bounded TCP probe of windows_rdp and the Sunshine ports from the selector's host); and Guacamole's stable connection ids and client URLs.",
       "related": [
         "usr/share/mios/mios.toml",
+        "tools/native/mios-service-core/src/tailnet.rs",
         "tools/native/mios-gen/src/remote_desktop.rs",
         "tools/native/mios-gen/src/guacamole.rs",
         "tools/native/mios-gen/src/gnome_login.rs",
@@ -16384,6 +16360,35 @@
         "connection_id",
         "client_identifier",
         "client_path"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-service-core/src/tailnet.rs",
+      "hint": "This host's view of the tailnet (`tailscale status --json`), shared by the session selector (miosd sessions and its web terminal logon), mios-gen render-guacamole and the availability report: this node's own tailscaled, or -- on a WSL guest such as MiOS-DEV, which runs none -- its Windows host's tailscale.exe through WSL interop, run as [os_control].windows_interop_user and bounded by [tailscale.status].timeout_ms. That status's Self is then the Windows host: the mesh host whose port forward ([firewall.windows].expose) reaches the guest. A call that gives no view says which piece is missing (interop, the Windows tailscale, the interop account).",
+      "related": [
+        "usr/share/mios/mios.toml [tailscale.status] [os_control]",
+        "tools/native/mios-service-core/src/remote_avail.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/mios/mios_oscontrol_client.py"
+      ],
+      "functions": [
+        "Settings::from_doc",
+        "invocation",
+        "run_bounded",
+        "View::discover",
+        "View::discover_until",
+        "View::from_run",
+        "View::from_status",
+        "View::peers",
+        "View::own",
+        "View::windows_host",
+        "View::reach",
+        "ipv4",
+        "guest_alias"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -16526,11 +16531,12 @@
     },
     {
       "path": "tools/native/mios-ssh-ca/Cargo.toml",
-      "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance).",
+      "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance) and the mesh SSH trust provisioner (mesh-identity).",
       "related": [
         "tools/native/Cargo.toml",
-        "usr/share/mios/mios.toml [ssh.ca]",
-        "usr/lib/systemd/system/mios-ssh-ca.service"
+        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
+        "usr/lib/systemd/system/mios-ssh-ca.service",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
       ],
       "functions": [],
       "doc": null,
@@ -16568,11 +16574,13 @@
     },
     {
       "path": "tools/native/mios-ssh-ca/src/main.rs",
-      "hint": "MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes.",
+      "hint": "MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes; `mesh-identity` provisions this node's mesh SSH identity, the Guacamole SSH key and a WSL guest's own host-key trust (mesh.rs).",
       "related": [
         "tools/native/mios-ssh-ca/src/lib.rs",
-        "usr/share/mios/mios.toml [ssh.ca]",
+        "tools/native/mios-ssh-ca/src/mesh.rs",
+        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
         "usr/lib/systemd/system/mios-ssh-ca.service",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
         "usr/lib/mios/mios_credentials.py"
       ],
       "functions": [
@@ -16580,6 +16588,7 @@
         "run",
         "init",
         "generate_key",
+        "generate_typed_key",
         "pubkey",
         "serve",
         "handle",
@@ -16587,7 +16596,34 @@
         "accepted_key",
         "sign",
         "respond",
+        "mesh_identity",
+        "mesh_login",
         "DeadlineReader"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-ssh-ca/src/mesh.rs",
+      "hint": "`mios-ssh-ca mesh-identity` provisions this node's mesh SSH trust (root, at boot, idempotent): every SSH Guacamole session's private key in secrets.env when unset ([guacamole.sessions.*].private_key_key; ssh-keygen [ssh.mesh].key_type, base64, root 0600), the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made by `mesh-login` running as that login), both public keys authorized for the login's sshd in its own marked authorized_keys block, and -- on a WSL guest seen through its Windows host -- the guest's own host keys trusted under its name in [terminal.sessions].known_hosts_file, the web terminal hop's HostKeyAlias. No key material is ever printed.",
+      "related": [
+        "tools/native/mios-ssh-ca/src/main.rs",
+        "usr/share/mios/mios.toml [ssh.mesh] [terminal.sessions] [guacamole.sessions] [tailscale.status]",
+        "tools/native/mios-service-core/src/tailnet.rs",
+        "src/mios-rs/miosd/src/sessions.rs",
+        "tools/native/mios-gen/src/guacamole.rs",
+        "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
+      ],
+      "functions": [
+        "Plan::from_doc",
+        "managed",
+        "secret_value",
+        "with_secret",
+        "guest_host_key_lines",
+        "Account::lookup",
+        "root_step",
+        "login_step"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -26019,6 +26055,20 @@
         "/usr/lib/systemd/system/mios-ssh-host-cert.timer",
         "/usr/lib/systemd/system/mios-ssh-host-cert.service",
         "/usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
+      "hint": "Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.",
+      "related": [
+        "/usr/libexec/mios/mios-ssh-ca",
+        "/usr/share/mios/mios.toml",
+        "mios-guacamole.service",
+        "sshd.service"
       ],
       "functions": [],
       "doc": null,
@@ -37972,7 +38022,8 @@
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-guacamole.container",
-        "tools/native/mios-gen/src/guacamole.rs"
+        "tools/native/mios-gen/src/guacamole.rs",
+        "tools/native/mios-service-core/src/tailnet.rs"
       ],
       "functions": [],
       "doc": null,
