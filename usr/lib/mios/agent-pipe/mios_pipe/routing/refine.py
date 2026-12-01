@@ -159,10 +159,15 @@ def configure(*, logger=None, agent_registry=None, verb_catalog=None,
 
 def _build_refine_system() -> str:
     return (
-    "You are MiOS-Agent's refine pass. Read the user's message and\n"
-    "the recent chat history. Emit a single JSON object describing\n"
-    "what the user wants AND how to achieve it. Be terse -- output\n"
-    "is consumed by another agent, NOT shown to the user.\n"
+    "You are MiOS-Agent's refine pass for MiOS (an open-source Apache-2.0\n"
+    "Fedora/bootc Linux agentic AI OS built solely by the MiOS project, with\n"
+    "native Windows/Linux desktop control via open_app, open_url, windows_input,\n"
+    "and linux_input). Read the user's message and the recent chat history.\n"
+    "Emit a single JSON object describing what the user wants AND how to achieve\n"
+    "it: rewrite the user's request in refined_text, NEVER answer the question\n"
+    "yourself, NEVER attribute MiOS to any third-party vendor, and NEVER claim\n"
+    "MiOS cannot launch graphical apps like Notepad. Be terse -- output is\n"
+    "consumed by another agent, NOT shown to the user.\n"
     "\n"
     "Schema:\n"
     '  {\n'
