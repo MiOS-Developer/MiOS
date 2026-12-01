@@ -56,10 +56,34 @@ The session selector probes its own node the same way when it starts. Every
 other MiOS node answers the selector's `miosd sessions --list --local` with its
 own probe (the node's `availability`), so a peer's rows say what that peer can
 serve now. A node that sends none (an older miosd) is judged on its role's
-hardware alone: a `dev` host as a WSL guest, a `blade` host as bare metal. A
-Windows host's rows are not judged. A row the report rules out stays in the
-selector, dimmed, with the reason; `miosd remote-session resolve` judges the
-host it is given on its roles the same way.
+hardware alone: a `dev` host as a WSL guest, a `blade` host as bare metal. A row
+the report rules out stays in the selector, dimmed, with the reason;
+`miosd remote-session resolve` judges the host it is given on its roles the same
+way.
+
+A Windows host (a `windows-interop` or `native-windows` peer) is judged too, on
+two kinds of facts (`[windows.remote]` `probe_*`, the `WindowsJudge` of
+`remote_avail.rs`):
+
+- **Its own, read-only.** Its inventory listing prints one marked facts line
+  before the tmux sessions: the console user and the `PrincipalSource` of each
+  MiOS account (`Get-LocalUser`, no elevation, nothing changed). An RDP row
+  that signs in as an account linked to a Microsoft account, Azure AD or Active
+  Directory, or one the host does not have, is ruled out. Windows RDP signs in
+  with local MiOS accounts only, so NLA refuses a Microsoft-linked `.\user`.
+  The reason is `[windows.remote].microsoft_account_reason`: switch the account
+  in Windows yourself (Settings > Accounts > Your info > Sign in with a local
+  account instead). MiOS never converts it, because that takes the account's
+  own password in Windows' UI. Until then the Sunshine stream row, which signs
+  nobody in, is the way in. The Guacamole browser row of a Windows session
+  dials RDP as well, so it shares the RDP row's verdict.
+- **What the selector's host reaches.** While the inventory runs, the selector
+  dials `[ports].windows_rdp` and the TCP ports of `[streaming.hosts.mios-sunshine]`
+  on the host's tailnet address, each within `probe_timeout_ms`. A refused port
+  (nothing listens) rules its rows out. A silent port does so only when the
+  selector's host has a tailnet address of its own. A NAT guest such as MiOS-DEV
+  is filtered by Windows' tailnet-only rules, where a tailnet client is not.
+  Steam's fixed band is not dialled.
 
 | Session type | Compositor | Transports (first available is the default) |
 |---|---|---|

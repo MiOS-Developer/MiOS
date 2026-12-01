@@ -820,6 +820,29 @@ impl Catalogue {
             .unwrap_or(id)
     }
 
+    /// The local accounts the entries sign in as (account_key and console_key values): what a
+    /// Windows host's inventory reports the PrincipalSource of.
+    pub fn windows_accounts(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for entry in &self.entries {
+            for key in [&entry.account_key, &entry.console_key] {
+                if let Some(name) = self.values.get(key).filter(|_| !key.is_empty()) {
+                    if !out.contains(name) {
+                        out.push(name.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a host with these roles offers a Moonlight stream (the row a PIN pairs).
+    pub fn pairs_moonlight(&self, roles: &[String]) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| self.offered(entry, Some(Kind::Sunshine), roles))
+    }
+
     /// Delivery choices of the options entry, its first the default.
     pub fn delivery_choices(&self) -> Vec<Delivery> {
         self.entries
@@ -938,8 +961,11 @@ impl Catalogue {
     /// behind the row cannot answer there; Ok(Some(port)) = the port a client app reaches that
     /// server on there. The server is the type map's transport on the row's [ports] key (a
     /// browser row: the key its Guacamole connection dials), or the stream's [streaming.hosts]
-    /// surface. A host with no availability, or a row the type map does not describe (a Windows
-    /// host's, a relayed browser stream), is not judged here.
+    /// surface. A Windows host's report judges its RDP rows -- and the browser rows its
+    /// Guacamole connection dials over RDP -- on the port the selector's host reached there and
+    /// on the account they sign in as (a local MiOS account, never a Microsoft one); its streams
+    /// on their ports. A host with no availability, or a row nothing describes (a MiOS host's
+    /// relayed browser stream), is not judged here.
     fn served(
         &self,
         entry: &Entry,
@@ -950,6 +976,27 @@ impl Catalogue {
         let Some(report) = &host.availability else {
             return Ok(None);
         };
+        if report.windows.is_some() && matches!(kind, Kind::Rdp | Kind::GuacamoleBrowser) {
+            let key = match kind {
+                Kind::Rdp if !transport.port.is_empty() => {
+                    entry.port.clone().unwrap_or_else(|| transport.port.clone())
+                }
+                Kind::GuacamoleBrowser => self
+                    .guacamole_ports
+                    .get(&entry.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let account = self
+                .values
+                .get(&entry.account_key)
+                .filter(|_| !entry.account_key.is_empty());
+            return match report.windows_blocker(account.map(String::as_str), &key) {
+                Some(reason) => Err(reason),
+                None => Ok(None),
+            };
+        }
         let key = match kind {
             Kind::Sunshine | Kind::Steam => {
                 return match report.stream(&transport.stream_host) {
@@ -2490,5 +2537,120 @@ delivery = ["both", "app", "browser"]
             .is_err());
         let error = broken("reach_via = [\"windows\"]", "reach_via = [\"dev\"]");
         assert!(error.contains("reach_via"), "{error}");
+    }
+
+    #[test]
+    fn a_windows_hosts_rows_are_judged_on_its_ports_and_local_accounts() {
+        use mios_service_core::remote_avail::{Reach, WindowsFacts, WindowsJudge};
+        let text = fixture()
+            .replacen(
+                "sunshine = 47989",
+                "sunshine = 47989\nsunshine_https = 47984\nsunshine_rtsp = 48010\nwindows_rdp = 3389",
+                1,
+            )
+            .replacen(
+                "launch_port = \"sunshine\"",
+                "launch_port = \"sunshine\"\nshort = \"MiOS Sunshine\"\ntcp = [\"sunshine_https\", \"sunshine\", \"sunshine_rtsp\"]",
+                1,
+            )
+            .replacen(
+                "port = \"\"\naccount_key = \"identity.username\"",
+                "port = \"windows_rdp\"\naccount_key = \"identity.username\"",
+                1,
+            )
+            + "\n[guacamole.sessions.windows]\nport_key = \"windows_rdp\"\n\n[windows.remote]\nprobe_keys = [\"windows_rdp\"]\nprobe_streams = [\"mios-sunshine\"]\nmicrosoft_account_reason = \"{account} on {host} is linked to a Microsoft account: switch it to a local one; the Sunshine stream needs no sign-in.\"\n";
+        let d = doc(&text);
+        let c = Catalogue::from_doc(&d).unwrap().unwrap();
+        assert_eq!(c.windows_accounts(), ["user", "admin"]);
+        assert!(c.pairs_moonlight(&["windows".to_owned()]));
+        assert!(!c.pairs_moonlight(&["dev".to_owned()]));
+        let judge = WindowsJudge::from_doc(&d).unwrap().unwrap();
+        let all = |answer: Reach| -> BTreeMap<String, Reach> {
+            judge
+                .ports
+                .iter()
+                .map(|(k, _)| (k.clone(), answer))
+                .collect()
+        };
+        let facts = |source: &str| WindowsFacts {
+            console_user: "MIOS-1\\user".into(),
+            accounts: [
+                ("user".to_owned(), source.to_owned()),
+                ("admin".to_owned(), "Local".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let windows = |report: Report| Host {
+            availability: Some(report),
+            ..host("mios-1", &["windows"])
+        };
+        let gateway = host("mios-b550", &["blade"]);
+        let mesh = Mesh {
+            gateway: Some(&gateway),
+            hosts: &[],
+        };
+        // Everything answers and the accounts are local: every row resolves.
+        let ok =
+            windows(judge.report("mios-1", Some(&facts("Local")), &all(Reach::Answered), true));
+        for kind in [
+            Kind::Sunshine,
+            Kind::Steam,
+            Kind::GuacamoleBrowser,
+            Kind::Rdp,
+        ] {
+            assert!(
+                c.resolve("windows", Some(kind), &ok, &mesh).is_ok(),
+                "{kind:?}"
+            );
+        }
+        // A Microsoft-linked console user: RDP, and the browser row Guacamole dials over RDP, are
+        // out with the fix; the stream, which signs nobody in, stays.
+        let msa = windows(judge.report(
+            "mios-1",
+            Some(&facts("MicrosoftAccount")),
+            &all(Reach::Answered),
+            true,
+        ));
+        let why = c
+            .resolve("windows", Some(Kind::Rdp), &msa, &mesh)
+            .unwrap_err();
+        assert_eq!(
+            why,
+            "user on mios-1 is linked to a Microsoft account: switch it to a local one; the Sunshine stream needs no sign-in."
+        );
+        assert_eq!(
+            c.resolve("windows", Some(Kind::GuacamoleBrowser), &msa, &mesh)
+                .unwrap_err(),
+            why
+        );
+        assert!(c
+            .resolve("windows", Some(Kind::Sunshine), &msa, &mesh)
+            .is_ok());
+        // Another user's RDP signs in as admin, a local account: still offered.
+        assert!(c
+            .resolve("windows-admin", Some(Kind::Rdp), &msa, &mesh)
+            .is_ok());
+        // Refused ports rule out RDP and the Sunshine stream, each with its reason.
+        let down =
+            windows(judge.report("mios-1", Some(&facts("Local")), &all(Reach::Refused), true));
+        assert!(c
+            .resolve("windows", Some(Kind::Rdp), &down, &mesh)
+            .unwrap_err()
+            .contains("mios-1:3389"));
+        assert!(c
+            .resolve("windows", Some(Kind::Sunshine), &down, &mesh)
+            .unwrap_err()
+            .starts_with("MiOS Sunshine is not serving on mios-1"));
+        // Steam's band is not dialled: not judged.
+        assert!(c
+            .resolve("windows", Some(Kind::Steam), &down, &mesh)
+            .is_ok());
+        // A silent port seen from a NAT guest says nothing.
+        let nat = windows(judge.report("mios-1", None, &all(Reach::Silent), false));
+        assert!(c.resolve("windows", Some(Kind::Rdp), &nat, &mesh).is_ok());
+        assert!(c
+            .resolve("windows", Some(Kind::Sunshine), &nat, &mesh)
+            .is_ok());
     }
 }

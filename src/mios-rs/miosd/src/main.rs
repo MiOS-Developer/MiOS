@@ -28,6 +28,8 @@ mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
 #[cfg(target_os = "linux")]
+mod stream_pair;
+#[cfg(target_os = "linux")]
 mod wsl_login;
 use miosd::fhs_sync;
 use miosd::native_generator;
@@ -565,6 +567,13 @@ enum Commands {
     RemoteSession {
         #[command(subcommand)]
         action: remote_sessions::Action,
+    },
+    /// Sunshine streams ([remote.sunshine]): pair a Moonlight client by its PIN, or claim
+    /// Sunshine's API login, without Sunshine's web UI
+    #[cfg(target_os = "linux")]
+    Stream {
+        #[command(subcommand)]
+        action: stream_pair::Action,
     },
     /// Internal greetd PAM session ownership handoff for the controlling Linux VT
     #[cfg(target_os = "linux")]
@@ -2050,6 +2059,16 @@ async fn main() {
         Commands::RemoteSession { action } => {
             if let Err(error) = remote_sessions::run(action.clone()) {
                 eprintln!("[miosd] remote session: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Stream { action } => {
+            if let Err(error) = stream_pair::run(action.clone()) {
+                // A re-run as root (sudo) or on a peer (ssh) already printed its own reason.
+                if error != stream_pair::REPORTED {
+                    eprintln!("[miosd] stream: {error}");
+                }
                 std::process::exit(1);
             }
         }

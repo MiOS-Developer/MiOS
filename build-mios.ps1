@@ -9002,10 +9002,12 @@ exit 0
     Start-Phase 7
     $MiosLlamacppBakeModels = $aiDefaults.LlamacppBakeModels
     $MiosVllmBakeModel       = $aiDefaults.VllmBakeModel
+    # secrets.env also holds what MiOS-DEV generated itself (the Sunshine API logins of [remote.sunshine]):
+    # only the password-hash line is replaced, atomically and 0600, never the whole file.
     $identBash = @"
 mkdir -p /etc/mios
 touch /etc/mios/install.env
-if [ -n '$MiosHash' ]; then printf "MIOS_USER_PASSWORD_HASH='%s'\n" '$MiosHash' > /etc/mios/secrets.env; chmod 0600 /etc/mios/secrets.env; fi
+if [ -n '$MiosHash' ]; then umask 077; t=`$(mktemp /etc/mios/.secrets.env.XXXXXX) && { if [ -f /etc/mios/secrets.env ]; then grep -v '^MIOS_USER_PASSWORD_HASH=' /etc/mios/secrets.env; fi; printf "MIOS_USER_PASSWORD_HASH='%s'\n" '$MiosHash'; } > "`$t" && chmod 0600 "`$t" && mv -f "`$t" /etc/mios/secrets.env; fi
 for p in "MIOS_IDENTITY_USERNAME=$MiosUser" "MIOS_IDENTITY_HOSTNAME=$MiosHostname" "MIOS_AI_MODEL=$MiosAiModel" "MIOS_AI_EMBED_MODEL=$MiosAiEmbedModel" "MIOS_LLAMACPP_BAKE_MODELS=$MiosLlamacppBakeModels" "MIOS_VLLM_BAKE_MODEL=$MiosVllmBakeModel"; do
     k="`${p%%=*}"; v="`${p#*=}"
     grep -q "^`${k}=" /etc/mios/install.env && sed -i "s|^`${k}=.*|`${k}=`${v}|" /etc/mios/install.env || printf '%s=%s\n' "`$k" "`$v" >> /etc/mios/install.env
@@ -9041,6 +9043,13 @@ chmod 0640 /etc/mios/install.env
 
     if ($written) { Log-Ok "/etc/mios/install.env updated and secrets.env secured" } `
     else { Log-Warn "install.env write failed (non-fatal -- firstboot will use default identity; set MIOS_* vars manually)" }
+    # The Windows host's Sunshine ([remote.sunshine.windows]) gets MiOS's API login now, from MiOS-DEV's root
+    # through interop: a login generated into MiOS-DEV's secrets.env (0600, never printed) claims a Sunshine
+    # that has none, so Moonlight pairs with `miosd stream pair` and never through Sunshine's web UI. A
+    # Sunshine someone else gave a login is left alone. mios-sunshine-login.timer retries what fails here.
+    $_sunLogin = @(& wsl.exe -d $BuilderDistro --user root --exec /usr/bin/miosd stream login --windows 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -eq 0) { foreach ($_l in $_sunLogin) { if ($_l.Trim()) { Log-Ok "Sunshine: $($_l.Trim())" } } }
+    else { Log-Warn "Sunshine login not claimed yet ($(@($_sunLogin)[-1])); mios-sunshine-login.timer in MiOS-DEV retries it" }
     End-Phase 7
 
     # -- App registration + Start Menu -----------------------------------------

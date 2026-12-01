@@ -6576,7 +6576,7 @@ function Get-MiosWindowsRemotePlan {
     # changed. Sunshine streams the live console; its rules admit the tailnet alone, on the tailnet adapter.
     $plan = [pscustomobject]@{
         RdpUsersSid = ''; RdpTcpKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
-        Accounts = @(); AddToGroup = @(); Missing = @(); MicrosoftLinked = @(); SetNla = $false
+        Accounts = @(); AddToGroup = @(); Missing = @(); MicrosoftLinked = @(); ConsoleUser = ''; SetNla = $false
         Sunshine = $null; RulePrefix = ''; Rules = @(); Refused = @()
     }
     $plan.RdpUsersSid = [string](Get-MiosTomlValue -Section 'windows.remote' -Key 'rdp_users_sid' -Default 'S-1-5-32-555' -VendorOnly)
@@ -6598,6 +6598,16 @@ function Get-MiosWindowsRemotePlan {
         $plan.Accounts += $name
         if ([string]$user.PrincipalSource -eq 'MicrosoftAccount') { $plan.MicrosoftLinked += $name }
         if ($members -notcontains $sid) { $plan.AddToGroup += $name }
+    }
+    # The console user too (read-only, Win32_ComputerSystem): RDP as the console user is what the session
+    # selector offers first after the stream, so a Microsoft-linked console account is named even when
+    # [identity] calls it something else. Only its PrincipalSource is read; nothing is changed.
+    $plan.ConsoleUser = ''
+    try { $plan.ConsoleUser = ([string](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName -split '\\')[-1] } catch { $plan.ConsoleUser = '' }
+    if ($plan.ConsoleUser -and -not @($plan.Accounts + $plan.Missing | Where-Object { $_ -ieq $plan.ConsoleUser }).Count) {
+        $console = $null
+        try { $console = Get-LocalUser -Name $plan.ConsoleUser -ErrorAction Stop } catch { $console = $null }
+        if ($console -and [string]$console.PrincipalSource -eq 'MicrosoftAccount') { $plan.MicrosoftLinked += $plan.ConsoleUser }
     }
     if ((Get-MiosTomlValue -Section 'windows.remote' -Key 'require_nla' -Default $true -VendorOnly) -eq $true) {
         $nla = $null
@@ -6650,8 +6660,14 @@ function Set-MiosWindowsRemoteAccess {
     foreach ($n in $plan.Missing) {
         Write-Host "  [!] WINDOWS-RDP-ACCOUNT-MISSING: no local account '$n'. MiOS never creates accounts or sets passwords: create it yourself, then re-run." -ForegroundColor Yellow
     }
+    # The reason and the fix are the SSOT's ([windows.remote].microsoft_account_reason), the same text the
+    # session selector shows on that host's RDP rows. MiOS never converts the account: that takes its own
+    # password, in Windows' own UI.
+    $msaReason = [string](Get-MiosTomlValue -Section 'windows.remote' -Key 'microsoft_account_reason' -Default '' -VendorOnly)
     foreach ($n in $plan.MicrosoftLinked) {
-        Write-Host "  [!] WINDOWS-RDP-MICROSOFT-ACCOUNT: '$n' is linked to a Microsoft account, so RDP as .\$n fails NLA. Switch it to a local account yourself (Settings > Accounts > Your info)." -ForegroundColor Yellow
+        $why = if ($msaReason) { $msaReason.Replace('{account}', $n).Replace('{host}', $env:COMPUTERNAME) } `
+               else { "'$n' is linked to a Microsoft account, so RDP as .\$n fails NLA. Switch it to a local account yourself (Settings > Accounts > Your info > Sign in with a local account instead)." }
+        Write-Host "  [!] WINDOWS-RDP-MICROSOFT-ACCOUNT: $why" -ForegroundColor Yellow
     }
     foreach ($n in $plan.AddToGroup) {
         Add-LocalGroupMember -SID $plan.RdpUsersSid -Member $n -ErrorAction Stop
@@ -6666,8 +6682,13 @@ function Set-MiosWindowsRemoteAccess {
         & winget install --id $plan.Sunshine.WingetId --exact --version $plan.Sunshine.Version --scope machine --silent `
             --accept-package-agreements --accept-source-agreements --source winget 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Host "  [!] Sunshine $($plan.Sunshine.Version) did not install (winget exit $LASTEXITCODE)" -ForegroundColor Yellow }
-        else { Write-Host "  [+] Sunshine $($plan.Sunshine.Version) installed; pair Moonlight from its web UI on this console" -ForegroundColor Green }
+        else { Write-Host "  [+] Sunshine $($plan.Sunshine.Version) installed" -ForegroundColor Green }
     }
+    # Pairing never needs Sunshine's web UI: MiOS-DEV's root claims its API login with one it generates
+    # (`miosd stream login --windows`, then mios-sunshine-login.timer; root-only, never printed), and a
+    # Moonlight client pairs by the PIN it shows: `miosd stream pair --host <this host> --pin <PIN>`, or the
+    # session selector's Options > Pair a Moonlight client.
+    Write-Host "  [i] Pair Moonlight from MiOS: start pairing in Moonlight, then run miosd stream pair --host $env:COMPUTERNAME --pin <PIN> (or the session selector's Options)" -ForegroundColor Cyan
     # Sunshine's installer opens its program to every network; MiOS owns its exposure, so those rules are disabled and
     # only the tailnet-scoped rules below admit clients.
     if ($plan.Sunshine.Exe) {

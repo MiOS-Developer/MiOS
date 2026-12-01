@@ -161,7 +161,7 @@ requires the `stream-host` capability (`[streaming].capability`):
 |---|---|---|---|
 | `sunshine_https` | 47984 | TCP | yes |
 | `sunshine` (Sunshine's base `port`) | 47989 | TCP | yes |
-| `sunshine_web` (web UI, pairing PIN) | 47990 | TCP | **no**, `local_only` |
+| `sunshine_web` (web UI and API; MiOS pairs through it on the host) | 47990 | TCP | **no**, `local_only` |
 | `sunshine_video` / `sunshine_control` / `sunshine_audio` | 47998 / 47999 / 48000 | UDP | yes |
 | `sunshine_rtsp` | 48010 | TCP and UDP | yes |
 | `steam_stream_udp` .. `steam_remote_play` | 27031-27036 | UDP | yes, where `[packages.steam].enable` |
@@ -191,10 +191,56 @@ the Windows bootstrap's, not this unit's.
 
 #### Pairing
 
-Pairing stays with the operator. The web UI port is `local_only`: enter the
-Moonlight PIN at `https://localhost:<[ports].sunshine_web>` on the Blade itself
-(or through an SSH tunnel to it). Sunshine keeps the paired clients in the
-user's `%h/.config/sunshine`.
+Pairing is one MiOS step. Nobody opens Sunshine's web UI, whose port stays
+`local_only`. Start pairing in Moonlight: add the host if it is not listed, then
+select it. Moonlight shows a 4-digit PIN. Give that PIN to MiOS in any of these
+ways:
+
+- `miosd stream pair --host <host> --pin <PIN> [--name <client>]` on any MiOS
+  node. `--host` is the host's selector name, MagicDNS name or address. With no
+  `--host` it pairs this host, and `--windows` pairs this WSL guest's Windows
+  host.
+- The session selector: Options > **Pair a Moonlight client** asks for the host
+  and the PIN. A Sunshine row's instructions also ask for the PIN right after the
+  host and application they print.
+
+The verb submits the PIN to Sunshine's local API on the host that runs Sunshine.
+It reaches a Blade over the mesh SSH path of `[terminal.sessions]` and a Windows
+host through its WSL guest (a `windows-interop` peer). There it runs as root
+(`sudo -n`; MiOS's wheel policy needs no password), because the API login lives
+in root's secrets.env. The calls, as the latest Sunshine release documents them:
+
+| Call | Body | Answer |
+|---|---|---|
+| `GET /api/pin` | (none) | `{"pairings":[{"id","name","address"}]}`, the clients waiting to pair |
+| `POST /api/pin` | `{"pairing_id","pin","name"}` | `{"status":true}` paired, `false` for a wrong PIN, a cancel or a timeout |
+| `POST /api/password` | `{"newUsername","newPassword","confirmNewPassword"}` | accepted without a login only while Sunshine has none |
+
+Every call uses HTTP basic auth over TLS to `localhost` on the web port: on a
+Blade `[ports].sunshine_web`, on Windows `[ports].sunshine` plus
+`[remote.sunshine].web_offset`. A request with no Origin or Referer is not a
+browser's, so it needs no CSRF token. With one waiting client the PIN answers
+it. With several, the verb lists them and takes `--pairing-id`. A release
+without the pending list takes `{"pin","name"}`. The API client is curl, or
+Windows' own `curl.exe` through interop. It reads each request (URL, login,
+body) from stdin, `--config -`, so no credential reaches an argv, a log or a
+URL.
+
+**The API login.** `miosd stream login` claims a Sunshine that has no login yet.
+It saves a login it generates to `<[paths].etc_dir>/secrets.env` (0600 root,
+`[remote.sunshine]` `username_key`/`password_key`; the Windows host's under
+`[remote.sunshine.windows]` in its guest's secrets.env), then sets it. The value
+is never printed. `mios-sunshine-login.timer` runs `miosd stream login --auto`
+until the user-scope Sunshine (or the Windows host's) answers. The Windows
+bootstrap also claims the Windows host's right after MiOS-DEV is provisioned. A
+Sunshine whose login someone else set is never overwritten: put that login
+under the keys instead. Retrieval is an explicit local root command, `sudo miosd
+stream login --show`. Sunshine keeps the paired clients in the user's
+`%h/.config/sunshine` (Windows: its own config directory).
+
+The Portal shows the same `launch_help` with a Sunshine row. The Portal runs
+unprivileged and reaches neither the mesh SSH identity nor secrets.env, so it
+offers no PIN form. It points to the selector or the verb.
 
 #### Launch hints (the session selector's contract)
 

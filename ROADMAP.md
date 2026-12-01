@@ -47,7 +47,7 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | Tracked size | 704 MB | Two vendored assets are most of it. |
 | Shell / Python / PowerShell / Rust | 73k / 380k / 43k / 368k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
 | Drift checks | 250 | Falsifiability audited per check, not assumed. |
-| Units reproducing from SSOT | 312 faithful of 312 | Every shipped unit and drop-in, system and session, renders from [units.*] / [user_units.*]; `mios-unit-gen --check` fails a hand edit. |
+| Units reproducing from SSOT | 314 faithful of 314 | Every shipped unit and drop-in, system and session, renders from [units.*] / [user_units.*]; `mios-unit-gen --check` fails a hand edit. |
 <!-- ROADMAP_METRICS_END -->
 
 ### The four open campaigns

@@ -216,7 +216,7 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.match(rdp.actions[0].href, /^rdp:\/\/full%20address=s:mios-1\.tail1234\.ts\.net:8300/);
   assert.equal(rdp.actions[1].filename, "mios-1-mios.rdp");
   assert.equal(view.options[1].actions[0].href, "moonlight://mios-1.tail1234.ts.net:47989/Desktop");
-  assert.match(view.options[1].note, /pair it/);
+  assert.match(view.options[1].note, /start pairing it, then enter the PIN Moonlight shows/);
   assert.equal(view.options[2].actions[0].label, "Steam");
   assert.match(view.options[2].note, /Remote Play/);
   assert.equal(view.options[3].actions[0].kind, "browser");

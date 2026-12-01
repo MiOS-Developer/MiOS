@@ -1,0 +1,11 @@
+# AI-hint: Re-runs mios-sunshine-login.service until the user-scope Sunshine (or the Windows host's) answers and holds MiOS's API login.
+# AI-related: usr/share/mios/mios.toml, mios-sunshine-login.service, src/mios-rs/miosd/src/stream_pair.rs
+[Unit]
+Description=MiOS Sunshine login: retry the claim while Sunshine is not answering
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
