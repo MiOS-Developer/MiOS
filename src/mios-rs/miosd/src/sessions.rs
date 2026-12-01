@@ -96,6 +96,9 @@ struct Config {
     /// Where the tailnet view comes from ([tailscale.status]): this node's tailscaled, or a WSL
     /// guest's Windows host. Err = an invalid table, which costs only the tailnet rows.
     tailnet: Result<tailnet::Settings, String>,
+    /// The account's mesh SSH identity ([terminal.sessions].mesh_identity_file, "~/" = $HOME)
+    /// when it exists: a peer that names no identity_file, and the web terminal hop, use it.
+    mesh_identity: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -478,6 +481,7 @@ fn config(root: &Path) -> Result<Config, String> {
             .unwrap_or_default()
             .to_owned(),
         tailnet: tailnet::Settings::from_doc(&v, host.wsl),
+        mesh_identity: mesh_identity(&v, std::env::var_os("HOME").as_deref()),
         root: root.to_path_buf(),
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
             as u64,
@@ -573,6 +577,22 @@ fn config(root: &Path) -> Result<Config, String> {
         remote,
         remote_error,
     })
+}
+
+/// [terminal.sessions].mesh_identity_file for this caller ("~/" = its `home`), when the file
+/// exists (`mios-ssh-ca mesh-identity` makes it).
+fn mesh_identity(v: &Value, home: Option<&std::ffi::OsStr>) -> Option<String> {
+    let file = v
+        .get("terminal")?
+        .get("sessions")?
+        .get("mesh_identity_file")?
+        .as_str()?;
+    let path = match file.strip_prefix("~/") {
+        Some(rest) => Path::new(home?).join(rest),
+        None => PathBuf::from(file),
+    };
+    let text = path.to_str()?.to_owned();
+    (path.is_absolute() && path.is_file() && !text.chars().any(char::is_control)).then_some(text)
 }
 
 /// systemd-detect-virt prints "none" on bare metal (exiting 1); an absent tool is unknown.
@@ -769,6 +789,9 @@ fn ssh_args_with(
             "-o".into(),
             "IdentitiesOnly=yes".into(),
         ]);
+    } else if let Some(path) = c.mesh_identity.as_deref() {
+        // Beside ssh's own default keys (no IdentitiesOnly): a key a peer already trusts still works.
+        args.extend(["-i".into(), path.into()]);
     }
     if let Some(path) = c.known_hosts_file.as_deref().filter(|p| !p.is_empty()) {
         args.extend(["-o".into(), format!("GlobalKnownHostsFile={path}")]);
@@ -4699,6 +4722,7 @@ mod tests {
             from_tailnet: false,
             windows_host_probe: String::new(),
             tailnet: Ok(tailnet::Settings::default()),
+            mesh_identity: None,
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
@@ -6209,6 +6233,45 @@ mod tests {
         assert!(!hop.args.iter().any(|a| a.starts_with("HostKeyAlias=")));
         let none = web_hop(&c, &own_view(b"{}"), "blade-a").unwrap_err();
         assert!(none.contains("has no tailnet address"), "{none}");
+    }
+
+    /// The account's mesh SSH identity signs every ssh call whose peer names no identity_file
+    /// (the web terminal hop included), beside ssh's own defaults; a peer's own identity wins.
+    #[test]
+    fn ssh_calls_offer_the_mesh_identity_where_a_peer_names_none() {
+        let mut c = cfg(3);
+        let none = ssh_args(&c, "100.64.0.11", "blade-a");
+        assert!(!none.iter().any(|a| a == "-i"));
+        c.mesh_identity = Some("/home/fixture/.ssh/mios_mesh_ed25519".into());
+        let args = ssh_args(&c, "100.64.0.11", "blade-a");
+        assert_eq!(
+            at_of(&args, "-i").as_deref(),
+            Some("/home/fixture/.ssh/mios_mesh_ed25519")
+        );
+        assert!(!args.iter().any(|a| a == "IdentitiesOnly=yes"));
+        c.peers = vec![PeerConfig {
+            node: "blade-a".into(),
+            identity_file: Some("/home/fixture/.ssh/peer_key".into()),
+            ..PeerConfig::default()
+        }];
+        let own = ssh_args(&c, "100.64.0.11", "blade-a");
+        assert_eq!(at_of(&own, "-i").as_deref(), Some("/home/fixture/.ssh/peer_key"));
+        assert_eq!(own.iter().filter(|a| *a == "-i").count(), 1);
+        assert!(own.iter().any(|a| a == "IdentitiesOnly=yes"));
+        // The SSOT path: "~/" is the caller's home, and only an existing file is offered.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        let doc: Value = toml::from_str(
+            "[terminal.sessions]\nmesh_identity_file = \"~/.ssh/mios_mesh_ed25519\"\n",
+        )
+        .unwrap();
+        assert_eq!(mesh_identity(&doc, Some(home.path().as_os_str())), None);
+        std::fs::write(home.path().join(".ssh/mios_mesh_ed25519"), "fixture\n").unwrap();
+        assert_eq!(
+            mesh_identity(&doc, Some(home.path().as_os_str())).map(PathBuf::from),
+            Some(home.path().join(".ssh/mios_mesh_ed25519"))
+        );
+        assert_eq!(mesh_identity(&doc, None), None, "no home, no ~/ identity");
     }
 
     fn at_of(args: &[String], flag: &str) -> Option<String> {

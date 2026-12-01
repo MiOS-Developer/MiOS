@@ -373,6 +373,37 @@ OnUnitActiveSec = "12h"
 [units."mios-ssh-host-cert.timer".Install]
 WantedBy = "timers.target"
 
+[units."mios-ssh-mesh-identity.service".Unit]
+comment = "# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service"
+Description = "'MiOS' mesh SSH identity and Guacamole SSH key provisioning"
+Documentation = "file:///usr/libexec/mios/mios-ssh-ca"
+After = ["local-fs.target", "sshd-keygen.target"]
+Before = ["mios-guacamole.service"]
+
+[units."mios-ssh-mesh-identity.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-ssh-ca mesh-identity --quiet"
+MemoryMax = "64M"
+UMask = "0077"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+PrivateDevices = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+comment1 = "# AF_UNIX: getent resolves the login through NSS (sssd's socket)."
+RestrictAddressFamilies = "AF_UNIX"
+RestrictNamespaces = "yes"
+RestrictRealtime = "yes"
+LockPersonality = "yes"
+comment2 = "# Root writes only secrets.env and the known_hosts file; the login's half (mesh-login) drops to\n# the login (CAP_SETUID/CAP_SETGID) and writes its own home, so no root write follows a link there."
+CapabilityBoundingSet = "CAP_SETUID CAP_SETGID"
+ReadWritePaths = ["/etc/mios", "/etc/ssh", "-/home", "-/var/home"]
+
+[units."mios-ssh-mesh-identity.service".Install]
+WantedBy = "multi-user.target"
+
 [units."mios-agent-share.service".Unit]
 comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_tailscale_sync.py, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
 Description = "'MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)"
@@ -13555,6 +13586,11 @@ ssh_user           = ""          # empty = the local login user (owner of the re
 ssh_port           = 8100
 ssh_timeout_s      = 3
 known_hosts_file   = "/etc/ssh/ssh_known_hosts"
+# The account's mesh SSH identity ("~/" = its home): the key the peer queries and the web
+# terminal logon's hop sign in with where a peer names no identity_file. `mios-ssh-ca
+# mesh-identity` ([ssh.mesh]) makes it when absent (0600, as the login) and authorizes it for
+# this node's sshd; authorize its .pub on another node to reach that node with it.
+mesh_identity_file = "~/.ssh/mios_mesh_ed25519"
 require_node_probe = true
 # Internal sessions the selector, choose-tree pickers and session cycling never list. Must include
 # [keybindings.tmux.float].session_prefix; "mios-workspace-" (agent worker parking) is always hidden as well.
@@ -18928,10 +18964,21 @@ max_body_bytes    = 16384
 read_timeout_s    = 10
 
 # Fleet-projected SSH host trust anchors ([ssh.mesh].hosts entries come from host/fleet SSOT).
+# `mios-ssh-ca mesh-identity` (mios-ssh-mesh-identity.service: root, every boot, idempotent)
+# provisions this node's own mesh SSH trust: each SSH Guacamole session's private_key_key in
+# secrets.env when unset (a new key_type key, base64, root 0600), the login_source account's
+# [terminal.sessions].mesh_identity_file (made by that account, never by root), both public
+# keys in that account's authorized_keys (its own marked block; restrict,pty), and -- on a WSL
+# guest seen through its Windows host ([tailscale.status]) -- the guest's own sshd host keys
+# under its hostname in [terminal.sessions].known_hosts_file: the web terminal logon's hop
+# reaches that sshd through the Windows host's port forward and checks it by that name
+# (HostKeyAlias). No key material is ever printed; root reads secrets.env to retrieve one.
 [ssh.mesh]
 known_hosts_file  = "/etc/ssh/ssh_known_hosts"
 ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
 hosts             = []
+key_type          = "ed25519"             # ssh-keygen -t: ed25519 | ecdsa | rsa
+login_source      = "identity.username"   # dotted SSOT path of the login the keys are authorized for
 
 
 # Windows uses the same [ports].ssh value as the Linux service.
