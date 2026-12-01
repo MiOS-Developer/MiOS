@@ -27,7 +27,10 @@ ip link set lo up
 mkdir -p "$T/src/registries.d"
 cp "$ROOT/usr/share/mios/mios.toml" "$T/src/mios.toml"
 cp "$ROOT"/usr/lib/containers/registries.d/*.yaml "$T/src/registries.d/"
-for d in /etc/containers /usr/lib/containers /usr/share/pki; do mount -t tmpfs tmpfs "$d"; done
+for d in /etc/containers /usr/lib/containers /usr/share/pki; do
+    [[ -d "$d" ]] || mkdir -p "$d"
+    mount -t tmpfs tmpfs "$d"
+done
 mkdir -p /usr/share/pki/containers /etc/containers/registries.d "$T"/{bin,home,run,keys}
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" TMPDIR="$T"
 unset CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST CONTAINERS_POLICY_JSON
