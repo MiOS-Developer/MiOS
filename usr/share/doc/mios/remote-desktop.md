@@ -34,11 +34,17 @@ with the first of these reasons that applies:
 3. its provider's switch is off (`provided_by`, e.g. `[remote.vnc].enabled`);
 4. none of its `binaries` is installed;
 5. a secrets.env key it signs in with is unset (`secrets`; checked only where
-   secrets.env is readable, that is as root);
-6. on a WSL guest, the Windows host does not forward its port
+   secrets.env is readable, that is as root). The reason names the
+   `provisioner` unit that generates it;
+6. its server does not hold the sign-in yet: the provisioner's secret-free record
+   (`stamp`, a world-readable JSON file naming the port and the key names) is
+   missing, invalid, or names another port. The record is read on the host
+   itself only, so the selector (running as the operator) knows the sign-in is
+   set without reading secrets.env;
+7. on a WSL guest, the Windows host does not forward its port
    (`[firewall.windows].expose`). A transport with `wsl_port` is reached on that
    key there: MiOS-DEV's sshd is `[ports].ssh_wsl`, not `[ports].ssh`;
-7. probed on the host itself: the operator's live session is not running
+8. probed on the host itself: the operator's live session is not running
    (`live_session`), or nothing listens on the port.
 
 `transports` probes the host it runs on (`/proc/net/tcp*`, the operator's
@@ -67,6 +73,45 @@ server, both capturing through wayvnc on UNIX sockets) and plain VNC through
 `[remote.vnc]`. The GNOME entry only points the session type at the GNOME Remote
 Desktop remote login on `[ports].rdp_gnome`. That server, its TLS, its
 credentials and GDM are provisioned by `[remote.gnome]` (`mios-rdp gnome`).
+
+## GNOME remote login
+
+`mios-rdp-gnome.service` provisions it at every boot, on a Blade and in the
+MiOS-DEV WSL guest alike, with no manual step:
+
+1. The RDP handshake credentials GNOME Remote Desktop checks before the GDM
+   greeter (`username_key`, `password_key`) are generated into the root-only
+   secrets.env when unset: the user name from `username_source`
+   (`[identity].username`), a password of `password_bytes` random bytes.
+   `mios-gen gnome-login ensure` writes them atomically (0600) and prints key
+   names only. A key the operator set is kept. `generate_credentials = false`
+   leaves both to the operator; GNOME remote login stays off until they are set.
+2. The host TLS certificate, the port and the credentials go to the system
+   daemon (`grdctl --system`); the password travels on stdin only.
+3. Once the daemon holds them, `mios-gen gnome-login stamp` writes the
+   secret-free record `stamp_file` that the availability report reads.
+4. GDM starts for remote login only (`mios-gdm-remote.service`): logind's seat
+   records are hidden from it, so it never opens a greeter on a console seat (a
+   Blade's belongs to the MiOS greeter, a WSL guest has none), and it does not
+   conflict with the Blade console login on `getty@tty1`. On a host whose own
+   `gdm.service` runs (a GNOME desktop console), that one serves the remote
+   login instead.
+5. On a WSL guest the remote login's headless GNOME shells render surfaceless
+   on llvmpipe and run without Xwayland: `wsl_session_env` is written to
+   `/run/mios/rdp/gnome-session.env`, which the shells' user drop-in reads, and
+   mutter ignores vgem (`62-mios-vgem-mutter.rules`). Without it Mesa renders
+   through d3d12 on `/dev/dxg`, and mutter aborts at start because WSLg mounts
+   `/tmp/.X11-unix` read-only, so Xwayland cannot create its socket. X11-only
+   applications therefore do not run in a GNOME remote session on MiOS-DEV;
+   Wayland applications do. Elsewhere the file is absent and the shell keeps its
+   GPU and Xwayland.
+
+To sign in from the Windows App, `sudo mios-rdp gnome credentials` prints the
+user name and password once, onto a terminal (`--pipe` to write them
+elsewhere). The GDM greeter then asks for the Linux account's own login.
+Guacamole's `gnome@<this host>` connection reads the same keys server-side
+(`credentials_scope = "host"`), so the browser path asks for nothing; a peer's
+`gnome@<peer>` connection asks, because each host generates its own.
 
 ## VNC into the MiOS session
 
@@ -159,15 +204,20 @@ What follows for each session type:
   `vnc`: wayvnc shares only a live Hyprland session, which cannot start here, so
   a Windows forward would be a tailnet port nothing can ever answer. Add `vnc`
   (and to `tailnet_only`) once one of the changes below makes Hyprland run.
-- **Headless GNOME runs in MiOS-DEV.** `gnome-shell --headless
+- **Headless GNOME runs in MiOS-DEV.** `gnome-shell --headless --no-x11
   --virtual-monitor 1280x720` starts on vgem ("Created gbm renderer for
-  /dev/dri/renderD128"), adds the virtual monitor `Meta-0` and exports
+  /dev/dri/renderD128"), or with no render node at all ("Created surfaceless
+  renderer without GPU", the remote login's path here); without `--no-x11` it
+  aborts ("Failed to start X Wayland: Directory "/tmp/.X11-unix" is not
+  writable"). It adds the virtual monitor `Meta-0` and exports
   `org.gnome.Mutter.RemoteDesktop`, all without a seat or a display. This is the
   session the GNOME Remote Desktop remote login creates: the RDP client signs in
   at a headless GDM greeter, and GDM starts a seatless headless GNOME session,
   which is the logind shape MiOS-DEV already supports. `transports` reports
-  `gnome` available with `grd-remote-login` as its default, once
-  `gnome-remote-desktop.service` is installed.
+  `gnome` available with `grd-remote-login` as its default once
+  `mios-rdp-gnome.service` has provisioned it (the record exists) and the
+  daemon listens on `[ports].rdp_gnome`. The remote login's shells render
+  surfaceless on llvmpipe here (see GNOME remote login above).
 - **MiOS-Tmux** needs no compositor and is always available.
 - **Reaching MiOS-DEV.** The tailnet ends on the Windows host. Its portproxy
   forwards each exposed port to the guest's eth0 address, so the connection
@@ -199,5 +249,7 @@ Neither is shipped. The Hyprland build lives in
 | `[remote.sessions].order`, `[remote.sessions.<type>]` | session types and their transports |
 | `[remote.transports.<name>]` | protocol, `[ports]` key, unit, scope, gating table |
 | `[remote.clients].<protocol>` | the clients of every transport of that protocol (`rdp`, `vnc`, `ssh`, `http`), listed once |
-| `[remote.transports.<name>].binaries`, `secrets`, `live_session`, `wsl_port` | what the availability report checks before a row is offered |
+| `[remote.transports.<name>].binaries`, `secrets`, `stamp`, `provisioner`, `live_session`, `wsl_port` | what the availability report checks before a row is offered |
+| `[remote.gnome].generate_credentials`, `username_source`, `password_bytes`, `stamp_file` | GNOME remote login's generated sign-in and its provisioning record |
+| `[remote.gnome].display_manager`, `console_gdm`, `wsl_session_env` | the remote-login-only GDM, the console GDM it yields to, a WSL guest's shell renderer |
 | `[remote.sessions.<type>].wsl_hint` | how a WSL guest serves a session type it cannot run |

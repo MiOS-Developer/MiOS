@@ -2144,6 +2144,47 @@ warning = "disconnects the console session"
             .any(|n| n.starts_with("mios@x570-dev: skipped -- ")));
     }
 
+    /// The shipped GNOME session signs in with the handshake credentials mios-rdp gnome generates
+    /// ([remote.gnome]'s own keys, one copy), as each host's own: the operator types nothing.
+    #[test]
+    fn the_shipped_gnome_session_signs_in_with_the_generated_credentials() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let st = settings(&data).unwrap();
+        let g = &st.sessions["gnome"];
+        assert_eq!(
+            g.username_key,
+            text(get(&data, "remote.gnome.username_key"))
+        );
+        assert_eq!(
+            g.password_key,
+            text(get(&data, "remote.gnome.password_key"))
+        );
+        assert!(
+            g.host_credentials,
+            "each host generates its own GNOME sign-in"
+        );
+        // One copy of the key names: the session takes its transport's instead of repeating them.
+        let shipped = get(&data, "guacamole.sessions.gnome").unwrap();
+        assert_eq!(
+            shipped
+                .get("transport_credentials")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert!(shipped.get("username_key").is_none() && shipped.get("password_key").is_none());
+        assert_eq!(
+            get(&data, "remote.gnome.generate_credentials").and_then(Value::as_bool),
+            Some(true)
+        );
+        // The generated user name is the account Guacamole names for a peer's connection.
+        assert_eq!(
+            text(get(&data, "remote.gnome.username_source")),
+            "identity.username"
+        );
+        assert_eq!(g.username, text(get(&data, "identity.username")));
+    }
+
     /// Each shipped Linux session dials the port and protocol of the server that serves it
     /// ([remote.transports.*]): MiOS the wayvnc listener, GNOME the GRD remote login, tmux-os sshd.
     #[test]
