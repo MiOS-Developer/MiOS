@@ -43,14 +43,14 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.4 Function Calling (strict mode)
 
-- Local contract: `usr/share/doc/mios/reference/api.md#function-calling`
+- Local contract: `usr/share/doc/mios/reference/api.md#chat-completions`
 - Strict-mode rules: `strict: true` requires (a) every property listed in `required`, (b) `additionalProperties: false` on every nested object, (c) optional fields modeled as `["type", "null"]` unions (not "missing key")
 - Structured Outputs JSON Schema reference: https://deepwiki.com/openai/openai-dotnet/5.3-structured-outputs
 
 ### 1.5 Batch API
 
-- Local contract: `usr/share/doc/mios/reference/api.md#batch` (`usr/share/mios/api/batch.requests.jsonl`)
-- Create batch: `usr/share/doc/mios/reference/api.md#batch`
+- Local contract: `usr/share/doc/mios/reference/api.md#batches` (`usr/share/mios/api/batch.requests.jsonl`)
+- Create batch: `usr/share/doc/mios/reference/api.md#batches`
 - Input format: JSONL with `{custom_id, method: "POST", url: "/v1/responses"|"/v1/chat/completions"|"/v1/embeddings", body}`
 - Limits: ≤ 50,000 requests, ≤ 200 MB per file
 - Cost: 50% discount on completion within 24h
@@ -58,7 +58,7 @@ The 'MiOS' KB is authored against these specifications. Each link is the
 
 ### 1.6 Evals API
 
-- Local contract: `usr/share/doc/mios/reference/api.md#evals` (`etc/mios/eval-criteria.json`)
+- Local contract: `usr/share/doc/mios/reference/api.md` (`etc/mios/eval-criteria.json`)
 - Tutorial: https://www.leanware.co/insights/openai-evals-api-guide
 - Definition shape: `POST /v1/evals` with `data_source_config: {type: "custom", item_schema, include_sample_schema: true}` and `testing_criteria: [...]`
 - Grader types: `string_check`, `text_similarity`, `label_model`, `score_model`, `python`

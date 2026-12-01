@@ -737,13 +737,16 @@ gce_ignition() {
         cat <<'SH'
 log() { echo "[mios-gce] $*"; }
 if [[ -n "$PULL_SECRET" && ! -s "$AUTH_FILE" ]]; then
-    # The registry credential comes from Secret Manager via this VM's service-account
-    # identity; it is never in instance metadata, a log, or a command line.
+    # The registry credential comes from Secret Manager with this VM's service-account
+    # token; it is never in instance metadata, a log or a command line.
     md=http://metadata.google.internal/computeMetadata/v1
+    token="$(curl -fsS -H 'Metadata-Flavor: Google' "$md/instance/service-accounts/default/token" | jq -r .access_token)"
     project="$(curl -fsS -H 'Metadata-Flavor: Google' "$md/project/project-id")"
     install -d -m 0700 "$(dirname "$AUTH_FILE")"
     umask 077
-    gcloud secrets versions access latest --secret="$PULL_SECRET" --project="$project" > "$AUTH_FILE.new"
+    curl -fsS -H @- "https://secretmanager.googleapis.com/v1/projects/$project/secrets/$PULL_SECRET/versions/latest:access" \
+        <<<"Authorization: Bearer $token" | jq -er .payload.data | base64 -d > "$AUTH_FILE.new"
+    unset token
     chmod 0600 "$AUTH_FILE.new"
     mv -f "$AUTH_FILE.new" "$AUTH_FILE"
     log "registry credential for $REF fetched from Secret Manager secret $PULL_SECRET"

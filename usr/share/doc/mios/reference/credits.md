@@ -17,7 +17,7 @@
 > listed there is treated as acknowledgment of this attribution
 > registry, the Apache-2.0 main license at
 > [`LICENSE`](../../../../../LICENSE), and the bundled-component licenses inventoried
-> in [`usr/share/doc/mios/reference/licenses.md`](usr/share/doc/mios/reference/licenses.md).
+> in [`usr/share/doc/mios/reference/licenses.md`](licenses.md).
 >
 > **Scope of this file:** *attribution* (what we use and where it came
 > from). License terms live in `usr/share/doc/mios/reference/licenses.md`. Citation/source-of-truth
@@ -131,19 +131,19 @@ subset and serves as the canonical local spec anchor for each named surface.
 | Models catalog | [`usr/share/doc/mios/reference/api.md#models`](api.md#models) |
 | Responses API | [`usr/share/doc/mios/reference/api.md#responses`](api.md#responses) |
 | Chat Completions | [`usr/share/doc/mios/reference/api.md#chat-completions`](api.md#chat-completions) |
-| Function calling / tools | [`usr/share/doc/mios/reference/api.md#function-calling`](api.md#function-calling) |
-| Structured outputs | [`usr/share/doc/mios/reference/api.md#structured-outputs`](api.md#structured-outputs) |
+| Function calling / tools | [`usr/share/doc/mios/reference/api.md#chat-completions`](api.md#chat-completions) |
+| Structured outputs | [`usr/share/doc/mios/reference/api.md#chat-completions`](api.md#chat-completions) |
 | Embeddings | [`usr/share/doc/mios/reference/api.md#embeddings`](api.md#embeddings) |
 | Vector Stores / File Search | [`usr/share/doc/mios/reference/api.md#vector-stores`](api.md#vector-stores) |
-| Batch API | [`usr/share/doc/mios/reference/api.md#batch`](api.md#batch) |
-| Evals API | [`usr/share/doc/mios/reference/api.md#evals`](api.md#evals) |
-| Fine-tuning (SFT) | [`usr/share/doc/mios/cookbooks/finetune-flow.md`](../../mios/cookbooks/finetune-flow.md) |
-| Direct Preference Optimization | [`usr/share/doc/mios/cookbooks/finetune-flow.md`](../../mios/cookbooks/finetune-flow.md) |
+| Batch API | [`usr/share/doc/mios/reference/api.md#batches`](api.md#batches) |
+| Evals API | [`usr/share/doc/mios/reference/api.md`](api.md) |
+| Fine-tuning (SFT) | [`usr/share/mios/cookbooks/finetune-flow.md`](../../../mios/cookbooks/finetune-flow.md) |
+| Direct Preference Optimization | [`usr/share/mios/cookbooks/finetune-flow.md`](../../../mios/cookbooks/finetune-flow.md) |
 | Realtime / streaming | [`usr/share/doc/mios/reference/api.md#realtime`](api.md#realtime) |
 | Audio (TTS / STT) | [`usr/share/doc/mios/reference/api.md#audio`](api.md#audio) |
 | Images | [`usr/share/doc/mios/reference/api.md#images`](api.md#images) |
-| Moderation | [`usr/share/doc/mios/reference/api.md#moderation`](api.md#moderation) |
-| OpenAI Cookbook (MiOS recipes) | [`usr/share/doc/mios/cookbooks/finetune-flow.md`](../../mios/cookbooks/finetune-flow.md) |
+| Moderation | [`usr/share/doc/mios/reference/api.md#moderations`](api.md#moderations) |
+| OpenAI Cookbook (MiOS recipes) | [`usr/share/mios/cookbooks/finetune-flow.md`](../../../mios/cookbooks/finetune-flow.md) |
 | OpenAI Python SDK | <https://github.com/openai/openai-python> |
 | OpenAI Node SDK | <https://github.com/openai/openai-node> |
 | `tiktoken` (tokenizers) | <https://github.com/openai/tiktoken> |

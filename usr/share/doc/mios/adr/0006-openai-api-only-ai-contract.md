@@ -187,8 +187,8 @@ Negative / honest costs & DONE-vs-PLANNED:
 - OpenAI Responses API (agentic/stateful, MCP tool transport):
   `usr/share/doc/mios/reference/api.md#responses`
 - OpenAI Embeddings: `usr/share/doc/mios/reference/api.md#embeddings`
-- OpenAI function/tool calling: `usr/share/doc/mios/reference/api.md#function-calling`
-- OpenAI structured outputs: `usr/share/doc/mios/reference/api.md#structured-outputs`
+- OpenAI function/tool calling: `usr/share/doc/mios/reference/api.md#chat-completions`
+- OpenAI structured outputs: `usr/share/doc/mios/reference/api.md#chat-completions`
 - Model Context Protocol (MCP): <https://modelcontextprotocol.io/>
 - OpenAI-compatible local servers: llama.cpp
   (<https://github.com/ggml-org/llama.cpp>), vLLM

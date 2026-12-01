@@ -203,7 +203,7 @@ subset. Every URL below is the source-of-truth for the named surface.
 * **Structured outputs**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#structured-outputs`
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#chat-completions`
 
 * **Embeddings**
 
@@ -213,12 +213,12 @@ subset. Every URL below is the source-of-truth for the named surface.
 * **Batch API**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#batch`
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#batches`
 
 * **Evals API**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#evals`
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md`
 
 * **Fine-tuning (SFT)**
 
@@ -248,7 +248,7 @@ subset. Every URL below is the source-of-truth for the named surface.
 * **Moderation**
 
   * *Role in MiOS:*
-  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#moderation`
+  * *Official Homepage/Repository:* `usr/share/doc/mios/reference/api.md#moderations`
 
 * **OpenAI Cookbook**
 
