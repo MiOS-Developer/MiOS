@@ -3929,10 +3929,10 @@ if not ok then
  end
  if not state.hooks then
   hl.on("hyprland.start", function()
-   hl.exec_cmd("if [ "${MIOS_HEADLESS_REMOTE_SESSION:-0}" = 1 ]; then systemctl --user set-environment "MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY" "MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE" && systemctl --user start mios-desktop.target; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && systemctl --user start mios-desktop.target; fi")
+   hl.exec_cmd([==[if [ "${MIOS_HEADLESS_REMOTE_SESSION:-0}" = 1 ]; then systemctl --user set-environment "MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY" "MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE" && systemctl --user start mios-desktop.target; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && systemctl --user start mios-desktop.target; fi]==])
   end)
   hl.on("hyprland.shutdown", function()
-   hl.exec_cmd("if [ "${MIOS_HEADLESS_REMOTE_SESSION:-0}" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi")
+   hl.exec_cmd([==[if [ "${MIOS_HEADLESS_REMOTE_SESSION:-0}" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi]==])
   end)
  end
 end
@@ -8371,6 +8371,14 @@ end
             assert!(!ok, "JSON-escaped chunk unexpectedly parsed");
         }
 
+        /// Exec'd commands that start mios-desktop.target. One command may carry both the headless
+        /// and the desktop branch, so count exec lines, not substring hits.
+        fn desktop_starts(out: &str) -> usize {
+            out.lines()
+                .filter(|l| l.starts_with("exec ") && l.contains("start mios-desktop.target"))
+                .count()
+        }
+
         /// Runs the session entry (LOADER) under a stub `hl` with the projection command replaced
         /// by `cmd`; reports binds, hook registrations and the commands the start hooks run.
         fn run_session(cmd: &str, fail_plugin: bool) -> String {
@@ -8421,11 +8429,7 @@ for _, c in ipairs(execs) do print("exec " .. c) end
             let good = run_session(&format!("cat '{}'", chunk.display()), false);
             assert!(good.contains("bind CTRL + ALT + SHIFT + t"), "{good}");
             assert_eq!(good.matches("on hyprland.start").count(), 1, "{good}");
-            assert_eq!(
-                good.matches("start mios-desktop.target").count(),
-                1,
-                "{good}"
-            );
+            assert_eq!(desktop_starts(&good), 1, "{good}");
             assert!(
                 !good.contains("minimal session") && !good.contains("hyprctl notify"),
                 "{good}"
@@ -8448,7 +8452,7 @@ for _, c in ipairs(execs) do print("exec " .. c) end
                 assert!(bad.contains(key), "missing {key}: {bad}");
             }
             assert!(bad.contains("on hyprland.shutdown"), "{bad}");
-            assert_eq!(bad.matches("start mios-desktop.target").count(), 1, "{bad}");
+            assert_eq!(desktop_starts(&bad), 1, "{bad}");
             assert!(bad.contains("exec hyprctl notify 3"), "{bad}");
             assert!(
                 bad.contains("scale must be a number"),
@@ -8481,7 +8485,7 @@ for _, c in ipairs(execs) do print("exec " .. c) end
             let out = run_session(&format!("cat '{}'", chunk.display()), true);
             // Full SSOT binds, not the fallback: the chunk itself survived the plugin failures.
             assert!(out.contains("bind CTRL + ALT + SHIFT + t"), "{out}");
-            assert_eq!(out.matches("start mios-desktop.target").count(), 1, "{out}");
+            assert_eq!(desktop_starts(&out), 1, "{out}");
             assert!(
                 out.contains("hyprglass section failed") && out.contains("cannot load"),
                 "{out}"
