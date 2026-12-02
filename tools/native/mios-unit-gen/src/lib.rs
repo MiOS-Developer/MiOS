@@ -826,6 +826,7 @@ fn collect_kargs_conflicts(tokens: &[String]) -> Vec<String> {
     let mut lockdown_vals: Vec<&str> = Vec::new();
     let mut iommu_vals: Vec<&str> = Vec::new();
     let mut iommu_passthrough_vals: Vec<&str> = Vec::new();
+    let mut iommu_strict_vals: Vec<&str> = Vec::new();
     for tok in tokens {
         if let Some((k, v)) = tok.split_once('=') {
             match k {
@@ -833,6 +834,9 @@ fn collect_kargs_conflicts(tokens: &[String]) -> Vec<String> {
                 "iommu" if !iommu_vals.contains(&v) => iommu_vals.push(v),
                 "iommu.passthrough" if !iommu_passthrough_vals.contains(&v) => {
                     iommu_passthrough_vals.push(v)
+                }
+                "iommu.strict" if !iommu_strict_vals.contains(&v) => {
+                    iommu_strict_vals.push(v)
                 }
                 _ => {}
             }
@@ -861,6 +865,11 @@ fn collect_kargs_conflicts(tokens: &[String]) -> Vec<String> {
     if iommu_vals.contains(&"pt") && iommu_passthrough_vals.contains(&"0") {
         conflicts.push(
             "contradictory IOMMU arguments: iommu=pt alongside iommu.passthrough=0".to_owned(),
+        );
+    }
+    if iommu_vals.contains(&"pt") && iommu_strict_vals.contains(&"1") {
+        conflicts.push(
+            "contradictory IOMMU arguments: iommu=pt alongside iommu.strict=1".to_owned(),
         );
     }
     conflicts

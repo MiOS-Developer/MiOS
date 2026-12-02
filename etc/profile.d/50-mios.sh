@@ -29,7 +29,13 @@ fi
 _mios_profile_step() {
 # AI-hint: Pre-bootc-switch MiOS terminal-experience bridge and locale normalization profile script.
 for _var in LANG LC_ALL LC_CTYPE LC_COLLATE LC_MESSAGES LC_NUMERIC LC_TIME LC_MONETARY LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION; do
-    _val="$(eval echo "\"\${${_var}:-}\"" 2>/dev/null | tr -d '"\\')"
+    if command -v tr >/dev/null 2>&1; then
+        _val="$(eval echo "\"\${${_var}:-}\"" 2>/dev/null | tr -d '"\\')"
+    elif [ -x /usr/bin/tr ]; then
+        _val="$(eval echo "\"\${${_var}:-}\"" 2>/dev/null | /usr/bin/tr -d '"\\')"
+    else
+        _val="$(eval echo "\"\${${_var}:-}\"" 2>/dev/null)"
+    fi
     if [ -n "$_val" ]; then
         case "$_val" in
             "C.UTF-8"|"C.utf8"|"c.utf8"|"en_US.UTF-8"|"en_US.utf8") export "${_var}=C.utf8" ;;
@@ -53,12 +59,12 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Configures interactive bash shell completion by sourcing system and user-defined completion scripts to enable tab-completion for MiOS commands and standard utilities.
-if [ "x${BASH_VERSION-}" != x -a "x${PS1-}" != x -a "x${BASH_COMPLETION_VERSINFO-}" = x ]; then
+if [ "x${BASH_VERSION-}" != x -a "x${PS1-}" != x -a "x${BASH_COMPLETION_VERSINFO-}" = x ] && command -v grep >/dev/null 2>&1; then
 
     if [ "${BASH_VERSINFO[0]}" -gt 4 ] ||
         [ "${BASH_VERSINFO[0]}" -eq 4 -a "${BASH_VERSINFO[1]}" -ge 2 ]; then
-        [ -r "${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion" ] &&
-            . "${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion"
+        [ -r "${XDG_CONFIG_HOME:-${HOME:-}/.config}/bash_completion" ] &&
+            . "${XDG_CONFIG_HOME:-${HOME:-}/.config}/bash_completion"
         if shopt -q progcomp && [ -r /usr/share/bash-completion/bash_completion ]; then
             . /usr/share/bash-completion/bash_completion
         fi
@@ -74,6 +80,7 @@ _mios_profile_step
 _mios_profile_step() {
 # AI-hint: Configures shell environment aliases for grep, egrep, and fgrep to enable automatic color output for terminal-based text searching and filtering.
 
+command -v grep >/dev/null 2>&1 || return 0
 [ -x /usr/libexec/grepconf.sh ] || return 0
 /usr/libexec/grepconf.sh -c || return 0
 
@@ -91,7 +98,10 @@ _mios_profile_step() {
 
 [ ! -t 0 ] && return
 
-if [ -z "$USER_LS_COLORS" ]; then
+if [ -z "${USER_LS_COLORS:-}" ]; then
+
+  [ -x /usr/bin/cat ] && [ -x /usr/bin/grep ] && [ -x /usr/bin/cut ] \
+      && [ -x /usr/bin/dircolors ] && [ -x /usr/bin/mktemp ] && [ -x /usr/bin/rm ] || return 0
 
   alias ll='ls -l' 2>/dev/null
   alias l.='ls -d .*' 2>/dev/null
@@ -99,15 +109,15 @@ if [ -z "$USER_LS_COLORS" ]; then
   INCLUDE=
   COLORS=
 
-  for colors in "$HOME/.dir_colors.$TERM" "$HOME/.dircolors.$TERM" \
-      "$HOME/.dir_colors" "$HOME/.dircolors"; do
+  for colors in "${HOME:-}/.dir_colors.${TERM:-}" "${HOME:-}/.dircolors.${TERM:-}" \
+      "${HOME:-}/.dir_colors" "${HOME:-}/.dircolors"; do
     [ -e "$colors" ] && COLORS="$colors" && \
     INCLUDE="`/usr/bin/cat "$COLORS" | /usr/bin/grep '^INCLUDE' | /usr/bin/cut -d ' ' -f2-`" && \
     break
   done
 
-  [ -z "$COLORS" ] && [ -e "/etc/DIR_COLORS.$TERM" ] && \
-  COLORS="/etc/DIR_COLORS.$TERM"
+  [ -z "$COLORS" ] && [ -e "/etc/DIR_COLORS.${TERM:-}" ] && \
+  COLORS="/etc/DIR_COLORS.${TERM:-}"
 
   [ -z "$COLORS" ] && [ -e "/etc/DIR_COLORS" ] && \
   COLORS="/etc/DIR_COLORS"
@@ -128,7 +138,7 @@ if [ -z "$USER_LS_COLORS" ]; then
     eval "`/usr/bin/dircolors --sh $COLORS 2>/dev/null`"
   fi
 
-  [ -z "$LS_COLORS" ] && return
+  [ -z "${LS_COLORS:-}" ] && return
   /usr/bin/grep -qi "^COLOR.*none" $COLORS >/dev/null 2>/dev/null && return
 fi
 
@@ -145,6 +155,7 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Defines shell aliases for xzgrep, xzegrep, and xzfgrep with automatic color highlighting to ensure consistent, readable output when searching compressed files.
+command -v grep >/dev/null 2>&1 || return 0
 [ -x /usr/libexec/grepconf.sh ] || return 0
 /usr/libexec/grepconf.sh -c || return 0
 alias xzgrep='xzgrep --color=auto' 2>/dev/null
@@ -158,6 +169,7 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Configures shell aliases for zgrep, zfgrep, and zegrep to enable automatic color output, ensuring consistent visual highlighting for compressed file searches in the terminal.
+command -v grep >/dev/null 2>&1 || return 0
 [ -x /usr/libexec/grepconf.sh ] || return 0
 /usr/libexec/grepconf.sh -c || return 0
 alias zgrep='zgrep --color=auto' 2>/dev/null
@@ -173,14 +185,14 @@ _mios_profile_step() {
 # AI-hint: Configures the DEBUGINFOD_URLS and DEBUGINFOD_IMA_CERT_PATH environment variables by scanning /etc/debuginfod for .urls and .certpath files to enable remote debug information retrieval.
 
 prefix="/usr"
-if [ -z "$DEBUGINFOD_URLS" ]; then
+if [ -z "${DEBUGINFOD_URLS:-}" ] && command -v find >/dev/null 2>&1 && command -v xargs >/dev/null 2>&1 && command -v cat >/dev/null 2>&1 && command -v tr >/dev/null 2>&1; then
     DEBUGINFOD_URLS=$(find "/etc/debuginfod" -name "*.urls" -print0 2>/dev/null | xargs -0 cat 2>/dev/null | tr '\n' ' ' || :)
-    [ -n "$DEBUGINFOD_URLS" ] && export DEBUGINFOD_URLS || unset DEBUGINFOD_URLS
+    [ -n "${DEBUGINFOD_URLS:-}" ] && export DEBUGINFOD_URLS || unset DEBUGINFOD_URLS
 fi
 
-if [ -z "$DEBUGINFOD_IMA_CERT_PATH" ]; then
+if [ -z "${DEBUGINFOD_IMA_CERT_PATH:-}" ] && command -v find >/dev/null 2>&1 && command -v xargs >/dev/null 2>&1 && command -v cat >/dev/null 2>&1 && command -v tr >/dev/null 2>&1; then
     DEBUGINFOD_IMA_CERT_PATH=$(find "/etc/debuginfod" -name "*.certpath" -print0 2>/dev/null | xargs -0 cat 2>/dev/null | tr '\n' ':' || :)
-    [ -n "$DEBUGINFOD_IMA_CERT_PATH" ] && export DEBUGINFOD_IMA_CERT_PATH || unset DEBUGINFOD_IMA_CERT_PATH
+    [ -n "${DEBUGINFOD_IMA_CERT_PATH:-}" ] && export DEBUGINFOD_IMA_CERT_PATH || unset DEBUGINFOD_IMA_CERT_PATH
 fi
 unset prefix
 }
@@ -211,7 +223,7 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Shell script that detects the systemd PID to determine if running in a native environment versus WSL, executing the /enterns utility and displaying the motd if a non-standard systemd PID is detected.
-command -v ps >/dev/null 2>&1 || return 0
+command -v ps >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 && command -v awk >/dev/null 2>&1 || return 0
 SYSDPID=$(ps -eo cmd,pid 2>/dev/null | grep -m 1 '^/lib/systemd/systemd' | awk '{print $2}')
 if [ -n "$SYSDPID" ] && [ "$SYSDPID" != "1" ]; then
     [ -r /etc/wslmotd ] && cat /etc/wslmotd
@@ -231,14 +243,14 @@ if command -v flatpak > /dev/null; then
     new_dirs=$(
         (
             unset G_MESSAGES_DEBUG
-            echo "${XDG_DATA_HOME:-"$HOME/.local/share"}/flatpak"
+            echo "${XDG_DATA_HOME:-"${HOME:-}/.local/share"}/flatpak"
             GIO_USE_VFS=local flatpak --installations
         ) | (
             new_dirs=
             while read -r install_path
             do
                 share_path=$install_path/exports/share
-                case ":$XDG_DATA_DIRS:" in
+                case ":${XDG_DATA_DIRS:-}:" in
                     (*":$share_path:"*) :;;
                     (*":$share_path/:"*) :;;
                     (*) new_dirs=${new_dirs:+${new_dirs}:}$share_path;;
@@ -301,7 +313,7 @@ _mios_profile_step
 # ============================================================================
 _mios_profile_step() {
 # AI-hint: Configures the GPG_TTY environment variable for interactive shells to ensure GPG prompts and agents function correctly in non-interactive or multiplexed terminal sessions.
-if [[ $- == *i* ]]; then
+if [[ $- == *i* ]] && command -v tty >/dev/null 2>&1; then
     export GPG_TTY=$(tty)
 fi
 }
@@ -328,8 +340,8 @@ _mios_profile_step() {
 
 unset LANG_backup
 
-if [ -n "$(/usr/bin/locale 2>&1 1>/dev/null)" ]; then
-    [ -z "$LANG" ] || LANG=C.utf8
+if [ -x /usr/bin/locale ] && [ -n "$(/usr/bin/locale 2>&1 1>/dev/null)" ]; then
+    [ -z "${LANG:-}" ] || LANG=C.utf8
     unset LC_ALL
     LC_CTYPE="C.utf8"
     LC_NUMERIC="C.utf8"
@@ -344,10 +356,10 @@ if [ -n "$(/usr/bin/locale 2>&1 1>/dev/null)" ]; then
     LC_MEASUREMENT="C.utf8"
     LC_IDENTIFICATION="C.utf8"
 else
-    LANG_backup="${LANG}"
+    LANG_backup="${LANG:-}"
 fi
 
-for config in /etc/locale.conf "${HOME}/.i18n"; do
+for config in /etc/locale.conf "${HOME:-}/.i18n"; do
     if [ -f "${config}" ]; then
         if [ -x /usr/bin/sed ]; then
             eval $(/usr/bin/sed -r -e 's/^[[:blank:]]*([[:upper:]_]+)=([[:print:][:digit:]\._-]+|"[[:print:][:digit:]\._-]+")/export \1=\2/;t;d' ${config})
@@ -357,21 +369,21 @@ for config in /etc/locale.conf "${HOME}/.i18n"; do
     fi
 done
 
-if [ -n "${LANG_backup}" ]; then
+if [ -n "${LANG_backup:-}" ]; then
     LANG="${LANG_backup}"
 fi
 
 unset LANG_backup config
 
-if [ -n "${LC_ALL}" ]; then
-    if [ "${LC_ALL}" != "${LANG}" -a -n "${LANG}" ]; then
+if [ -n "${LC_ALL:-}" ]; then
+    if [ "${LC_ALL}" != "${LANG:-}" -a -n "${LANG:-}" ]; then
         export LC_ALL
     else
         unset LC_ALL
     fi
 fi
 
-if [ -n "${LANG}" ] && [ "${TERM}" = 'linux' ] && /usr/bin/tty | /usr/bin/grep --quiet -e '/dev/tty'; then
+if [ -n "${LANG:-}" ] && [ "${TERM:-}" = 'linux' ] && [ -x /usr/bin/tty ] && [ -x /usr/bin/grep ] && /usr/bin/tty | /usr/bin/grep --quiet -e '/dev/tty'; then
     if /usr/bin/grep --quiet -E -i -e '^.+\.utf-?8$' <<< "${LANG}"; then
         case ${LANG} in
             ja*)    LANG=en_US.UTF-8 ;;
@@ -408,7 +420,7 @@ _mios_profile_step
 _mios_profile_step() {
 # AI-hint: Configures the LESSOPEN environment variable to pipe input through lesspipe.sh, enabling interactive viewing of remote or dynamic content via the less pager.
 
-if [ -z "$LESSOPEN" ] && [ -x /usr/bin/lesspipe.sh ]; then
+if [ -z "${LESSOPEN:-}" ] && [ -x /usr/bin/lesspipe.sh ]; then
     export LESSOPEN="||/usr/bin/lesspipe.sh %s"
 fi
 }
@@ -441,9 +453,9 @@ _mios_profile_step() {
 # AI-hint: Configures shell environment for MiOS agents by injecting @-prefix command dispatching, setting MIOS_AGENT_DEFAULT, and providing the mios_repo_use helper...
 # AI-doc: usr/share/doc/mios/manual/profile.d.md
 
-case ":${PATH}:" in
+case ":${PATH:-}:" in
     *":/usr/bin:"*) ;;
-    *) PATH="/usr/bin:${PATH}"; export PATH ;;
+    *) PATH="/usr/bin:${PATH:-}"; export PATH ;;
 esac
 
 case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
@@ -598,7 +610,8 @@ export XCURSOR_PATH="$_mios_xcursor_path"
 unset _mios_cursor_env _mios_k _mios_v _mios_rest _mios_xcursor_path
 
 if command -v mios-cursor-ensure >/dev/null 2>&1 \
-   && [ ! -d "$HOME/.local/share/icons/${XCURSOR_THEME}/cursors" ]; then
+   && [ -n "${XCURSOR_THEME:-}" ] \
+   && [ ! -d "${HOME:-}/.local/share/icons/${XCURSOR_THEME}/cursors" ]; then
     (mios-cursor-ensure >/dev/null 2>&1 &) 2>/dev/null || true
 fi
 
@@ -1120,9 +1133,9 @@ _mios_profile_step() {
 # shellcheck shell=bash
 
 [ "${BASH_VERSION:-}" != "" ] || [ "${ZSH_VERSION:-}" != "" ] || return 0
-[ "$PS1" != "" ] || return 0
+[ "${PS1:-}" != "" ] || return 0
 
-toolbox_config="$HOME/.config/toolbox"
+toolbox_config="${HOME:-}/.config/toolbox"
 host_welcome_stub="$toolbox_config/host-welcome-shown"
 toolbox_welcome_stub="$toolbox_config/toolbox-welcome-shown"
 
@@ -1133,18 +1146,18 @@ eval "$(
               . /usr/lib/os-release
           fi
 
-          echo ID="$ID"
-          echo PRETTY_NAME="\"$PRETTY_NAME\""
-          echo VARIANT_ID="$VARIANT_ID"
+          echo ID="${ID:-}"
+          echo PRETTY_NAME="\"${PRETTY_NAME:-}\""
+          echo VARIANT_ID="${VARIANT_ID:-}"
       )"
 
 if [ -f /run/ostree-booted ] \
    && ! [ -f "$host_welcome_stub" ] \
-   && [ "${ID}" = "fedora" ] \
-   && { [ "${VARIANT_ID}" = "workstation" ] \
-        || [ "${VARIANT_ID}" = "silverblue" ] \
-        || [ "${VARIANT_ID}" = "kinoite" ] \
-        || [ "${VARIANT_ID}" = "sericea" ]; }; then
+   && [ "${ID:-}" = "fedora" ] \
+   && { [ "${VARIANT_ID:-}" = "workstation" ] \
+        || [ "${VARIANT_ID:-}" = "silverblue" ] \
+        || [ "${VARIANT_ID:-}" = "kinoite" ] \
+        || [ "${VARIANT_ID:-}" = "sericea" ]; }; then
     echo ""
     echo "Welcome to ${PRETTY_NAME:-Linux}"
     echo ""
@@ -1189,24 +1202,24 @@ if [ -f /run/.containerenv ] \
         touch "$toolbox_welcome_stub"
     fi
 
-    if ! [ -f /etc/profile.d/vte.sh ] && [ -z "$PROMPT_COMMAND" ] && [ "${VTE_VERSION:-0}" -ge 3405 ]; then
-        case "$TERM" in
+    if ! [ -f /etc/profile.d/vte.sh ] && [ -z "${PROMPT_COMMAND:-}" ] && [ "${VTE_VERSION:-0}" -ge 3405 ]; then
+        case "${TERM:-}" in
             xterm*|vte*)
                 [ -n "${BASH_VERSION:-}" ] && PROMPT_COMMAND=" "
                 ;;
         esac
     fi
 
-    if [ "$TERM" != "" ]; then
+    if [ "${TERM:-}" != "" ]; then
         error_message="Error: terminfo entry not found for $TERM"
         term_without_first_character="${TERM#?}"
         term_just_first_character="${TERM%"$term_without_first_character"}"
         terminfo_sub_directory="$term_just_first_character/$TERM"
 
-        if [ "$TERMINFO" = "" ]; then
+        if [ "${TERMINFO:-}" = "" ]; then
           ! [ -e "/usr/share/terminfo/$terminfo_sub_directory" ] \
             && ! [ -e "/lib/terminfo/$terminfo_sub_directory" ] \
-            && ! [ -e "$HOME/.terminfo/$terminfo_sub_directory" ] \
+            && ! [ -e "${HOME:-}/.terminfo/$terminfo_sub_directory" ] \
             && echo "$error_message" >&2
         else
           ! [ -e "$TERMINFO/$terminfo_sub_directory" ] \
@@ -1252,7 +1265,7 @@ _mios_profile_step() {
 
 [ "${VTE_VERSION:-0}" -ge 3405 ] || return 0
 
-case "$TERM" in
+case "${TERM:-}" in
     xterm*|vte*|gnome*) :;;
     *) return 0 ;;
 esac
@@ -1311,9 +1324,9 @@ if [[ -n "${BASH_VERSION:-}" ]]; then
     fi
     PS0=$(__vte_termprop_signal "vte.shell.preexec")
 
-    if [[ "$PS1" != *\]133\;* ]]; then
+    if [[ "${PS1:-}" != *\]133\;* ]]; then
 
-        PS1='\[\e]133;D;$?\e\\\e]133;A\e\\\]'"$PS1"'\[\e]133;B\e\\\]'
+        PS1='\[\e]133;D;$?\e\\\e]133;A\e\\\]'"${PS1:-}"'\[\e]133;B\e\\\]'
 
         PS0='\e]133;C\e\\\r'"${PS0:-}"
     fi
@@ -1322,9 +1335,9 @@ elif [[ -n "${ZSH_VERSION:-}" ]]; then
     precmd_functions+=(__vte_osc7)
     precmd_functions+=(__vte_precmd)
 
-    if [[ "$PS1" != *\]133\;* ]]; then
+    if [[ "${PS1:-}" != *\]133\;* ]]; then
 
-        PS1=$'%{\e]133;D;%?\e\\\e]133;A\e\\%}'"$PS1"$'%{\e]133;B\e\\%}'
+        PS1=$'%{\e]133;D;%?\e\\\e]133;A\e\\%}'"${PS1:-}"$'%{\e]133;B\e\\%}'
 
         __vte_preexec() {
             local errsv="$?"
@@ -1332,7 +1345,7 @@ elif [[ -n "${ZSH_VERSION:-}" ]]; then
             return $errsv
         }
         # shellcheck disable=SC2206,SC2154  # zsh branch: zsh does not word-split, quoting would add an empty hook, and preexec is zsh-set
-        preexec_functions=(__vte_preexec $preexec $preexec_functions)
+        preexec_functions=(__vte_preexec ${preexec:-} ${preexec_functions:-})
         unset preexec
     fi
 

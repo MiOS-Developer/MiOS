@@ -324,14 +324,14 @@ fi
 
 # 3.3 Positive Control 2: confidentiality also satisfies integrity minimum when explicitly mocked
 set +e
-probe_conf_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode confidentiality --require-mode confidentiality --json 2>&1)"
+probe_conf_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode confidentiality --require-mode integrity --json 2>&1)"
 probe_conf_rc=$?
 set -e
 
 if [[ $probe_conf_rc -eq 0 ]] && grep -q '"compliant": true' <<< "$probe_conf_out"; then
-    ok "Lockdown probe satisfies explicit confidentiality mode when requested (compliant: true)"
+    ok "Lockdown probe satisfies integrity minimum under explicit confidentiality mode (compliant: true)"
 else
-    fail "Lockdown probe failed in explicit confidentiality mode (rc=$probe_conf_rc): $probe_conf_out"
+    fail "Lockdown probe failed integrity minimum under explicit confidentiality mode (rc=$probe_conf_rc): $probe_conf_out"
 fi
 
 # 3.4 Negative Control: mode 'none' fails when 'integrity' is required

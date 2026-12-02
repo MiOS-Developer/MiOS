@@ -200,11 +200,93 @@ def test_minimal_rocky_host_missing_helpers_clean_exit() -> None:
     )
 
 
+def test_nounset_and_empty_path_clean_exit() -> None:
+    """Verify sourcing 50-mios.sh under set -u and PATH='' exits 0 with zero stderr."""
+    with open(_PROFILE_SCRIPT, "r", encoding="utf-8") as fh:
+        content = fh.read()
+
+    def run_shell(
+        shell_args: list[str],
+        path_val: str,
+        script_text: str = content,
+    ) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="mios-profile-strict-") as tmpdir:
+            isolated = script_text
+            for real, repl in (
+                ("/etc/mios", os.path.join(tmpdir, "no-etc-mios")),
+                ("/usr/lib/mios", os.path.join(tmpdir, "no-lib-mios")),
+                ("/usr/share/mios", os.path.join(tmpdir, "no-share-mios")),
+                ("/usr/libexec/mios/mios-terminal", os.path.join(tmpdir, "no-mios-terminal")),
+                ("/usr/libexec/mios/mios-unit-gen", os.path.join(tmpdir, "no-mios-unit-gen")),
+                ("/usr/libexec/mios/mios-gen", os.path.join(tmpdir, "no-mios-gen")),
+                ("/usr/bin/mios-toml-get", os.path.join(tmpdir, "no-mios-toml-get")),
+            ):
+                isolated = isolated.replace(real, repl)
+            script_path = os.path.join(tmpdir, "50-mios.sh")
+            with open(script_path, "w", encoding="utf-8") as fh:
+                fh.write(isolated)
+            env = {
+                "PATH": path_val,
+                "HOME": tmpdir,
+                "TERM": "xterm-256color",
+                "MIOS_SKIP_MOTD": "1",
+                "MIOS_THEME_PROJECTED": "1",
+            }
+            return subprocess.run(
+                shell_args + [f'. "{script_path}"'],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
+
+    shells: list[tuple[str, list[str]]] = [
+        ("bash -uc", ["/usr/bin/bash", "--norc", "--noprofile", "-uc"]),
+        ("bash -iuc", ["/usr/bin/bash", "--norc", "--noprofile", "-iuc"]),
+        ("bash -c", ["/usr/bin/bash", "--norc", "--noprofile", "-c"]),
+        ("bash -ic", ["/usr/bin/bash", "--norc", "--noprofile", "-ic"]),
+        ("sh -uc", ["/usr/bin/sh", "-uc"]),
+    ]
+    if os.path.exists("/usr/bin/zsh"):
+        shells.append(("zsh -uc", ["/usr/bin/zsh", "-uc"]))
+
+    for label, args in shells:
+        for path_label, path_val in (("normal PATH", "/usr/bin:/bin"), ("empty PATH", "")):
+            res = run_shell(args, path_val)
+            assert res.returncode == 0, f"{label} ({path_label}) returned {res.returncode}: stderr={res.stderr!r}"
+            assert res.stderr.strip() == "", f"{label} ({path_label}) emitted stderr: {res.stderr!r}"
+
+    # Negative controls: bare $DEBUGINFOD_URLS under set -u and bare tr under PATH=""
+    broken_nounset = content.replace('if [ -z "${DEBUGINFOD_URLS:-}" ]', 'if [ -z "$DEBUGINFOD_URLS" ]', 1)
+    res_bad_u = run_shell(["/usr/bin/bash", "--norc", "--noprofile", "-uc"], "/usr/bin:/bin", script_text=broken_nounset)
+    assert res_bad_u.returncode != 0 or "unbound variable" in res_bad_u.stderr, (
+        "Negative control failed: unguarded DEBUGINFOD_URLS under set -u did not fail"
+    )
+
+    old_tr = (
+        '    if command -v tr >/dev/null 2>&1; then\n'
+        '        _val="$(eval echo "\\"\\${${_var}:-}\\"" 2>/dev/null | tr -d \'"\\\\\')"\n'
+        '    elif [ -x /usr/bin/tr ]; then\n'
+        '        _val="$(eval echo "\\"\\${${_var}:-}\\"" 2>/dev/null | /usr/bin/tr -d \'"\\\\\')"\n'
+        '    else\n'
+        '        _val="$(eval echo "\\"\\${${_var}:-}\\"" 2>/dev/null)"\n'
+        '    fi'
+    )
+    new_tr = '    _val="$(eval echo "\\"\\${${_var}:-}\\"" 2>/dev/null | tr -d \'"\\\\\')"'
+    assert old_tr in content, "Expected guarded tr block in 50-mios.sh"
+    broken_tr = content.replace(old_tr, new_tr, 1)
+    res_bad_path = run_shell(["/usr/bin/bash", "--norc", "--noprofile", "-c"], "", script_text=broken_tr)
+    assert "tr: command not found" in res_bad_path.stderr, (
+        f"Negative control failed: unguarded tr with PATH='' did not emit stderr: {res_bad_path.stderr!r}"
+    )
+
+
 def main() -> int:
     print("[test-profile-gateway-model] Running positive controls (model fallback and unset check)...")
     test_positive_control_model_fallback()
     test_obsolete_recursive_exports_are_removed_without_changing_settings()
     test_minimal_rocky_host_missing_helpers_clean_exit()
+    test_nounset_and_empty_path_clean_exit()
     print("[test-profile-gateway-model] Running negative controls...")
     test_negative_control_empty_string_rejection()
     print("[test-profile-gateway-model] PASS: Gateway model profile rules verified.")

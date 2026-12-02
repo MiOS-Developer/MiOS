@@ -79,18 +79,30 @@ for c in (
     if c and c not in candidates:
         candidates.append(c)
 
+def parse_vram_budget(raw):
+    if isinstance(raw, bool):
+        return "invalid:%s" % raw
+    try:
+        return str(int(raw))
+    except (TypeError, ValueError):
+        return "invalid:%s" % raw
+
 vram_budget = ""
 vram_explicit = "0"
 for cand in candidates:
     cfg = blades.get(cand)
     if isinstance(cfg, dict) and "vram_budget_mb" in cfg and cfg["vram_budget_mb"] is not None:
-        vram_budget = str(int(cfg["vram_budget_mb"]))
+        vram_budget = parse_vram_budget(cfg["vram_budget_mb"])
         vram_explicit = "1"
         break
 if not vram_budget and "vram_budget_mb" in dispatch and dispatch["vram_budget_mb"] is not None:
-    vram_budget = str(int(dispatch["vram_budget_mb"]))
+    vram_budget = parse_vram_budget(dispatch["vram_budget_mb"])
 
-apu_max_vram_mib = str(int(tier_policy.get("apu_max_vram_mib") or 4096))
+raw_apu = tier_policy.get("apu_max_vram_mib")
+try:
+    apu_max_vram_mib = str(4096 if raw_apu is None or isinstance(raw_apu, bool) else int(raw_apu))
+except (TypeError, ValueError):
+    apu_max_vram_mib = "4096"
 cuda_nodes = " ".join(str(p).strip() for p in flat(heavy_auto.get("cuda_nodes") or ["/dev/nvidiactl"]) if str(p).strip())
 
 legal = sorted({c for caps in arche.values() for c in flat(caps) if c})
@@ -271,9 +283,10 @@ _gpu_encoder_owned() {
 # with VRAM > [llamacpp.tier_policy].apu_max_vram_mib (or explicit
 # [blades.<node>].vram_budget_mb > 0).
 _gpu_vram_capable() {
-    if [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" && "${SSOT_BLADE_VRAM_BUDGET_MB}" =~ ^-?[0-9]+$ ]] \
-       && (( SSOT_BLADE_VRAM_BUDGET_MB <= 0 )); then
-        return 1
+    if [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" ]]; then
+        if [[ ! "${SSOT_BLADE_VRAM_BUDGET_MB}" =~ ^-?[0-9]+$ ]] || (( SSOT_BLADE_VRAM_BUDGET_MB <= 0 )); then
+            return 1
+        fi
     fi
     if [[ "${VIRT:-}" == "wsl" || ( -n "${SSOT_WSL_GPU_NODE:-}" && -e "${HW_ROOT}${SSOT_WSL_GPU_NODE}" ) ]]; then
         _wsl_gpu_handed
@@ -309,13 +322,21 @@ _gpu_vram_capable() {
                 continue
             fi
         fi
-        return 0
+        if [[ "$vendor" == "0x10de" ]]; then
+            return 0
+        fi
+        if [[ "${SSOT_BLADE_VRAM_EXPLICIT:-0}" == "1" && "${SSOT_BLADE_VRAM_BUDGET_MB:-}" =~ ^-?[0-9]+$ ]] \
+           && (( SSOT_BLADE_VRAM_BUDGET_MB > 0 )); then
+            return 0
+        fi
     done
-    local dev
+    local dev cls
     for dev in "${HW_ROOT}"/sys/bus/pci/devices/*; do
-        [[ -r "${dev}/vendor" ]] || continue
-        vendor="$(tr '[:upper:]' '[:lower:]' < "${dev}/vendor")"
+        [[ -r "${dev}/vendor" && -r "${dev}/class" ]] || continue
+        vendor="$(tr '[:upper:]' '[:lower:]' < "${dev}/vendor" | tr -d '[:space:]')"
         [[ "$vendor" == "0x10de" ]] || continue
+        cls="$(tr '[:upper:]' '[:lower:]' < "${dev}/class" | tr -d '[:space:]')"
+        [[ "$cls" == 0x03* ]] || continue
         if [[ -L "${dev}/driver" ]]; then
             drv="$(basename "$(readlink "${dev}/driver" 2>/dev/null || true)")"
             [[ "$drv" != "vfio-pci" ]] || continue
@@ -340,8 +361,9 @@ _hw_withheld() {
             fi
             ;;
         gpu-vram)
-            if [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" && "${SSOT_BLADE_VRAM_BUDGET_MB}" =~ ^-?[0-9]+$ ]] \
-               && (( SSOT_BLADE_VRAM_BUDGET_MB <= 0 )); then
+            if [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" && ! "${SSOT_BLADE_VRAM_BUDGET_MB}" =~ ^-?[0-9]+$ ]]; then
+                printf "SSOT vram_budget_mb is invalid ('%s'; GPU serving disabled)" "${SSOT_BLADE_VRAM_BUDGET_MB}"
+            elif [[ -n "${SSOT_BLADE_VRAM_BUDGET_MB:-}" ]] && (( SSOT_BLADE_VRAM_BUDGET_MB <= 0 )); then
                 printf 'SSOT vram_budget_mb is %s (GPU serving disabled)' "${SSOT_BLADE_VRAM_BUDGET_MB}"
             elif [[ "${VIRT:-}" == "wsl" || ( -n "${SSOT_WSL_GPU_NODE:-}" && -e "${HW_ROOT}${SSOT_WSL_GPU_NODE}" ) ]]; then
                 if ! _wsl_gpu_handed; then

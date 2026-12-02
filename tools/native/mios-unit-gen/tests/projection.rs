@@ -434,6 +434,52 @@ fn uki_cmdline_rejects_contradictory_lockdown_and_iommu_modes() {
         .to_string();
     assert!(check_err.contains("IOMMU"), "{check_err}");
 
+    // Negative 3: iommu=pt alongside iommu.strict=1 fails closed in both render and --check
+    // without touching the destination file.
+    let temp_strict = tempfile::tempdir().unwrap();
+    write_fixture(temp_strict.path(), UKI_CMDLINE, "known-good\n");
+    write_fixture(
+        temp_strict.path(),
+        "usr/lib/bootc/kargs.d/01-vfio.toml",
+        &format!("kargs = [{mitigations}, \"iommu=pt\"]\n"),
+    );
+    write_fixture(
+        temp_strict.path(),
+        "usr/lib/bootc/kargs.d/31-ext.toml",
+        "kargs = [\"iommu.strict=1\"]\n",
+    );
+    let strict_err = project_deployment(temp_strict.path(), DeploymentKind::UkiCmdline, false, None)
+        .unwrap_err()
+        .to_string();
+    assert!(strict_err.contains("iommu.strict=1"), "{strict_err}");
+    assert_eq!(
+        fs::read_to_string(temp_strict.path().join(UKI_CMDLINE)).unwrap(),
+        "known-good\n"
+    );
+    write_fixture(
+        temp_strict.path(),
+        "usr/lib/bootc/kargs.d/31-ext.toml",
+        "kargs = [\"page_poison=1\"]\n",
+    );
+    write_fixture(
+        temp_strict.path(),
+        UKI_CMDLINE,
+        "randomize_kstack_offset=on pti=on vsyscall=none spectre_v2=on spectre_bhi=on spec_store_bypass_disable=on l1tf=full,force gather_data_sampling=force tsx=off kvm.nx_huge_pages=force iommu=pt iommu.strict=1\n",
+    );
+    let strict_check_err =
+        project_deployment(temp_strict.path(), DeploymentKind::UkiCmdline, true, None)
+            .unwrap_err()
+            .to_string();
+    assert!(
+        strict_check_err.contains("iommu.strict=1"),
+        "{strict_check_err}"
+    );
+    assert!(
+        fs::read_to_string(temp_strict.path().join(UKI_CMDLINE))
+            .unwrap()
+            .contains("iommu.strict=1")
+    );
+
     // Positive: non-contradictory lockdown=integrity + iommu=pt passes render & check.
     let temp_ok = tempfile::tempdir().unwrap();
     write_fixture(

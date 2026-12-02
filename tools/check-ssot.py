@@ -1288,10 +1288,14 @@ def rs_check_no_hardcoded_roles(data: dict, root: str) -> list:
                 continue
             code = line.split("#", 1)[0]
             for name in names:
-                # A token after `.` is a member/key access, and `remote-desktop`
-                # is the `mios-gen remote-desktop` subcommand, not a bare role
-                # or `mios-<role>.target` literal.
-                if re.search(r"(?<!\.)(?<!remote-)\b%s\b" % re.escape(name), code):
+                # A token after `.` is a member/key access, and standalone
+                # `remote-desktop` is the `mios-gen remote-desktop` subcommand,
+                # not a bare role, `mios-<role>.target`, or `remote-<other>` literal.
+                if name == "desktop":
+                    pat = r"(?<!\.)(?<!remote-)\bdesktop\b|(?<!\.)[A-Za-z0-9_]-remote-desktop\b"
+                else:
+                    pat = r"(?<!\.)\b%s\b" % re.escape(name)
+                if re.search(pat, code):
                     viol.append("%s:%d spells the archetype '%s' as a literal -- "
                                 "the archetype table is [blade.archetypes], not "
                                 "code (Law 7)" % (rel, num, name))
