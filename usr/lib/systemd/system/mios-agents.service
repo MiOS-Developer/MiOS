@@ -47,7 +47,8 @@ ExecStart=/usr/sbin/podman run --replace --init --name mios-agents \
 ExecStop=/usr/sbin/podman stop -t 10 mios-agents
 Restart=on-failure
 RestartSec=10s
-NoNewPrivileges=true
+# No NoNewPrivileges: it blocks podman's SELinux transition (init_t -> container_runtime_t), so podman
+# is denied /run/libpod/alive.lck and exits 125. The container itself runs with no-new-privileges.
 ProtectSystem=strict
 PrivateTmp=true
 # ProtectSystem=strict makes /var read-only, so every path the firstboot script
