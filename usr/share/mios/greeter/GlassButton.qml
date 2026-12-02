@@ -12,13 +12,25 @@ Rectangle {
     signal activated()
 
     activeFocusOnTab: true
-    implicitWidth: row.implicitWidth + 36
+    readonly property real hairlinePx: (theme.design && theme.design.hairline_px) ? theme.design.hairline_px : 1
+    readonly property real padPx: (theme.design && theme.design.panel_pad_px) ? theme.design.panel_pad_px : 14
+    readonly property real gapPx: (theme.design && theme.design.gap_px) ? theme.design.gap_px : theme.edgeMargin
+    implicitWidth: row.implicitWidth + padPx * 2
     implicitHeight: Math.round(theme.fontSize * 3.0)
-    radius: height / 2
+    radius: Math.min(theme.radius, height / 2)
     readonly property string tint: danger ? theme.error : (primary ? theme.accent : theme.bg)
     color: theme.withAlpha(tint, activeFocus || mouse.containsMouse ? 0.92 : (primary ? 0.78 : 0.45))
-    border.width: activeFocus ? 2 : 1
+    border.width: activeFocus ? hairlinePx * 2 : hairlinePx
     border.color: activeFocus ? theme.cursor : theme.outlineColor
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: button.hairlinePx
+        visible: button.radius > button.hairlinePx
+        radius: Math.max(0, button.radius - button.hairlinePx)
+        color: "transparent"
+        border.width: button.hairlinePx
+        border.color: button.theme.withAlpha(button.theme.fg, 0.16)
+    }
     Behavior on color { ColorAnimation { duration: 120 } }
 
     Keys.onReturnPressed: activated()
@@ -28,7 +40,7 @@ Rectangle {
     Row {
         id: row
         anchors.centerIn: parent
-        spacing: 8
+        spacing: button.gapPx
         Text {
             text: button.text
             color: button.theme.fg

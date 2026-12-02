@@ -322,7 +322,7 @@ ShellRoot {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
                 anchors.topMargin: parent.height * 0.08
-                spacing: 2
+                spacing: (theme.design && theme.design.hairline_px ? theme.design.hairline_px : 1) * 2
                 Text {
                     id: clockText
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -363,22 +363,25 @@ ShellRoot {
                 }
             }
 
-            // Glass card
+            // Glass card (unified SSOT shape/size/padding tokens + concentric specular highlight)
             Rectangle {
                 id: card
+                readonly property real hairlinePx: (theme.design && theme.design.hairline_px) ? theme.design.hairline_px : 1
+                readonly property real padPx: (theme.design && theme.design.panel_pad_px) ? theme.design.panel_pad_px : 14
+                readonly property real gapPx: (theme.design && theme.design.gap_px) ? theme.design.gap_px : theme.edgeMargin
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: parent.height * 0.06
-                width: Math.min(parent.width - 48, 460)
-                height: form.implicitHeight + 64
-                radius: Math.min(theme.radius, 28)
+                width: Math.min(parent.width - padPx * 3, 460)
+                height: form.implicitHeight + padPx * 4
+                radius: Math.min(theme.radius, width / 2, height / 2)
                 color: theme.withAlpha(theme.bg, Math.max(theme.notificationOpacity - 0.25, 0.55))
-                border.width: 1
+                border.width: hairlinePx
                 border.color: theme.outlineColor
-                // Frost highlight along the top edge.
+                // Concentric frost highlight along the top edge.
                 Rectangle {
                     anchors.fill: parent
-                    anchors.margins: 1
-                    radius: parent.radius
+                    anchors.margins: card.hairlinePx
+                    radius: Math.max(0, parent.radius - card.hairlinePx)
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: theme.withAlpha(theme.fg, 0.10) }
                         GradientStop { position: 0.35; color: theme.withAlpha(theme.fg, 0.02) }
@@ -389,8 +392,8 @@ ShellRoot {
                 Column {
                     id: form
                     anchors.fill: parent
-                    anchors.margins: 32
-                    spacing: 16
+                    anchors.margins: card.padPx * 2
+                    spacing: card.gapPx * 2
 
                     Text {
                         text: "Sign in to MiOS"
@@ -450,7 +453,7 @@ ShellRoot {
                         radius: Math.min(theme.radius, height / 2)
                         activeFocusOnTab: true
                         color: theme.withAlpha(theme.bg, activeFocus ? 0.72 : 0.4)
-                        border.width: activeFocus ? 2 : 1
+                        border.width: activeFocus ? card.hairlinePx * 2 : card.hairlinePx
                         border.color: activeFocus ? theme.cursor : theme.outlineColor
                         visible: login.phase !== "prompt"
                         KeyNavigation.tab: loginButton
@@ -460,7 +463,7 @@ ShellRoot {
                         Keys.onReturnPressed: login.submit()
                         Keys.onEnterPressed: login.submit()
                         Text {
-                            anchors.left: parent.left; anchors.leftMargin: 18
+                            anchors.left: parent.left; anchors.leftMargin: card.padPx
                             anchors.verticalCenter: parent.verticalCenter
                             text: "‹"
                             color: sessionRow.activeFocus ? theme.cursor : theme.muted
@@ -485,7 +488,7 @@ ShellRoot {
                             }
                         }
                         Text {
-                            anchors.right: parent.right; anchors.rightMargin: 18
+                            anchors.right: parent.right; anchors.rightMargin: card.padPx
                             anchors.verticalCenter: parent.verticalCenter
                             text: "›"
                             color: sessionRow.activeFocus ? theme.cursor : theme.muted
@@ -523,7 +526,7 @@ ShellRoot {
             Row {
                 anchors.left: parent.left
                 anchors.bottom: parent.bottom
-                anchors.margins: 24
+                anchors.margins: card.padPx
                 Text {
                     color: theme.withAlpha(theme.fg, 0.7)
                     font.family: theme.fontFamily
@@ -535,8 +538,8 @@ ShellRoot {
             Row {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                anchors.margins: 18
-                spacing: 10
+                anchors.margins: card.padPx
+                spacing: card.gapPx
                 GlassButton {
                     id: textLoginButton
                     theme: theme

@@ -119,7 +119,7 @@ Item {
                 required property int index
                 width: listView.width
                 implicitHeight: cardCol.implicitHeight + 2 * Glass.inset
-                radius: Glass.radius
+                radius: Glass.inner(Glass.radius, Glass.panelPad)
                 specular: true
                 color: Glass.fill
 

@@ -13,7 +13,10 @@ FocusScope {
     property alias input: input
     signal accepted()
 
-    implicitHeight: caption.implicitHeight + box.height + 6
+    readonly property real hairlinePx: (theme.design && theme.design.hairline_px) ? theme.design.hairline_px : 1
+    readonly property real insetPx: (theme.design && theme.design.inset_px) ? theme.design.inset_px : 6
+    readonly property real padPx: (theme.design && theme.design.panel_pad_px) ? theme.design.panel_pad_px : 14
+    implicitHeight: caption.implicitHeight + box.height + insetPx
     implicitWidth: 360
 
     Text {
@@ -37,20 +40,20 @@ FocusScope {
     Rectangle {
         id: box
         anchors.top: caption.bottom
-        anchors.topMargin: 6
+        anchors.topMargin: field.insetPx
         width: parent.width
         height: Math.round(field.theme.fontSize * 3.4)
         radius: Math.min(field.theme.radius, height / 2)
         color: field.theme.withAlpha(field.theme.bg, field.activeFocus ? 0.72 : 0.5)
-        border.width: field.activeFocus ? 2 : 1
+        border.width: field.activeFocus ? field.hairlinePx * 2 : field.hairlinePx
         border.color: field.activeFocus ? field.theme.cursor : field.theme.outlineColor
         Behavior on border.color { ColorAnimation { duration: 120 } }
 
         TextInput {
             id: input
             anchors.fill: parent
-            anchors.leftMargin: box.radius * 0.6 + 8
-            anchors.rightMargin: box.radius * 0.6 + 8
+            anchors.leftMargin: field.padPx
+            anchors.rightMargin: field.padPx
             verticalAlignment: TextInput.AlignVCenter
             focus: true
             clip: true

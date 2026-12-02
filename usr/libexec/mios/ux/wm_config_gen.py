@@ -69,6 +69,11 @@ class WmConfigGenEngine:
         self.launcher = launcher
         self.mock = mock
         self.dry_run = dry_run
+        dec = mios_toml.section(data, "desktop.hyprland.config.decoration")
+        rounding = dec.get("rounding", mios_toml.section(data, "theme.shell").get("radius_px", 28))
+        if isinstance(rounding, bool) or not isinstance(rounding, int) or rounding < 0:
+            raise ValueError(f"[desktop.hyprland.config.decoration].rounding: {rounding!r} is not a non-negative integer")
+        self.rounding = rounding
         self.palette = mios_toml.colors(data)
         self.data = data
 
@@ -113,7 +118,7 @@ render {{
 {env_lines}
 
 decoration {{
-    rounding = 12
+    rounding = {self.rounding}
     active_opacity = 1.0
     inactive_opacity = 0.93
     fullscreen_opacity = 1.0
