@@ -76,7 +76,7 @@ if [[ "$CURRENT_HEAD" == "$INCOMING" ]]; then
 else
     say "would update / ${CURRENT_HEAD} -> ${INCOMING}"
     say "diffstat (top 12 paths):"
-    git -C / diff --stat "$CURRENT_HEAD..FETCH_HEAD" 2>/dev/null | head -12 | sed "s/^/  ${C_GRY}/" | sed "s/$/${C_R}/"
+    git -C / diff --stat "$CURRENT_HEAD..FETCH_HEAD" 2>/dev/null | head -12 | sed "s/^/  ${C_GRY}/" | sed "s/$/${C_R}/" || true
 fi
 
 if [[ "$MODE" == "check" ]]; then
