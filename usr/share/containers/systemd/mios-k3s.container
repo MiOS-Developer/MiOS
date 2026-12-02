@@ -28,3 +28,4 @@ WantedBy=multi-user.target
 [Service]
 Delegate=yes
 Restart=always
+RestartSec=10s
