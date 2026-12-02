@@ -821,6 +821,60 @@ pub fn render_blade_karg(ssot: &str) -> Result<String, UnitGenError> {
     ))
 }
 
+fn collect_kargs_conflicts(tokens: &[String]) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    let mut lockdown_vals: Vec<&str> = Vec::new();
+    let mut iommu_vals: Vec<&str> = Vec::new();
+    let mut iommu_passthrough_vals: Vec<&str> = Vec::new();
+    let mut iommu_strict_vals: Vec<&str> = Vec::new();
+    for tok in tokens {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k {
+                "lockdown" if !lockdown_vals.contains(&v) => lockdown_vals.push(v),
+                "iommu" if !iommu_vals.contains(&v) => iommu_vals.push(v),
+                "iommu.passthrough" if !iommu_passthrough_vals.contains(&v) => {
+                    iommu_passthrough_vals.push(v)
+                }
+                "iommu.strict" if !iommu_strict_vals.contains(&v) => {
+                    iommu_strict_vals.push(v)
+                }
+                _ => {}
+            }
+        }
+    }
+    if lockdown_vals.len() > 1 {
+        conflicts.push(format!(
+            "contradictory kernel lockdown values: {}",
+            lockdown_vals
+                .iter()
+                .map(|v| format!("lockdown={v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if iommu_vals.len() > 1 {
+        conflicts.push(format!(
+            "contradictory IOMMU mode values: {}",
+            iommu_vals
+                .iter()
+                .map(|v| format!("iommu={v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if iommu_vals.contains(&"pt") && iommu_passthrough_vals.contains(&"0") {
+        conflicts.push(
+            "contradictory IOMMU arguments: iommu=pt alongside iommu.passthrough=0".to_owned(),
+        );
+    }
+    if iommu_vals.contains(&"pt") && iommu_strict_vals.contains(&"1") {
+        conflicts.push(
+            "contradictory IOMMU arguments: iommu=pt alongside iommu.strict=1".to_owned(),
+        );
+    }
+    conflicts
+}
+
 /// Preserve drop-in filename ordering and each file's token ordering. A bad
 /// drop-in aborts the projection before the existing command line is written.
 pub fn render_uki_cmdline(root: &Path) -> Result<String, UnitGenError> {
@@ -891,6 +945,10 @@ pub fn render_uki_cmdline_with_toml(
             }
             _ => {}
         }
+    }
+    let conflicts = collect_kargs_conflicts(&tokens);
+    if !conflicts.is_empty() {
+        return Err(UnitGenError::GoldenMaster(conflicts.join("; ")));
     }
     Ok(tokens.join(" ").trim().to_owned() + "\n")
 }
@@ -972,6 +1030,11 @@ pub fn project_deployment(
                                     _ => {}
                                 }
                             }
+                        }
+                        let disk_tokens: Vec<String> =
+                            tokens.iter().map(|t| (*t).to_owned()).collect();
+                        for conflict in collect_kargs_conflicts(&disk_tokens) {
+                            drift.push(format!("{relative}: {conflict}"));
                         }
                     }
                     if have != *body {

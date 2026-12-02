@@ -35,7 +35,8 @@ class StreamHostCapability(unittest.TestCase):
         self.assertEqual(caps(arche["endpoint"]), [], "a seat must grant nothing")
 
     def test_it_is_held_only_where_the_encoder_is_proven(self):
-        self.assertEqual(self.blade["hardware_caps"], {CAP: "gpu-encoder"})
+        self.assertEqual(self.blade["hardware_caps"].get(CAP), "gpu-encoder")
+        self.assertEqual(self.blade["hardware_caps"].get("gpu-serving"), "gpu-vram")
         self.assertEqual(self.d["streaming"]["capability"], CAP)
         vendors = self.d["streaming"]["encoder"]["vendors"]
         for v in vendors:
@@ -69,6 +70,7 @@ class StreamHostCapability(unittest.TestCase):
         lib = (ROOT / "usr/lib/mios/blade.sh").read_text()
         self.assertIn('hw_caps = blade.get("hardware_caps")', lib)
         self.assertIn("_hw_withheld()", lib)
+        self.assertIn("gpu-vram)", lib)
         verb = (ROOT / "usr/libexec/mios/mios-blade").read_text()
         self.assertIn('why="$(_hw_withheld "$cap")"', verb)
 

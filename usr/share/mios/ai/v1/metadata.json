@@ -1878,7 +1878,7 @@
     },
     {
       "path": "automation/78-greenboot.sh",
-      "hint": "Enables and symlinks core greenboot systemd services (health checks, grub2 status, and auto-reboot) and sets execution...",
+      "hint": "Enables and symlinks core greenboot systemd services (health checks, bootc/systemd-boot rollback trigger, and auto-reboot) and sets execution...",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -3618,7 +3618,7 @@
     },
     {
       "path": "etc/cmdline.d/02-security.conf",
-      "hint": "Kernel security command-line parameters enforcing module signature verification and confidentiality lockdown mode in UKI bootchain (task_860, task_861).",
+      "hint": "Kernel security command-line parameters enforcing module signature verification and integrity lockdown mode in UKI bootchain (allows MOK-enrolled signed GPU/VFIO modules).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/kargs.d.md",
@@ -18229,7 +18229,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/00-mios.toml",
-      "hint": "Defines core kernel boot arguments for MiOS, including IOMMU settings, Nouveau driver blacklisting, and serial console configurations for x86_64 systems.",
+      "hint": "Defines core kernel boot arguments for MiOS, including Nouveau driver blacklisting and serial console configurations for x86_64 systems (IOMMU tokens live in 01-mios-vfio.toml).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/kargs.d.md",
@@ -18296,7 +18296,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/10-mios.toml",
-      "hint": "Defines bootc kernel arguments for x86_64 systems, enforcing integrity lockdown, disabling memory randomization, and configuring NVIDIA driver behavior and ...",
+      "hint": "Defines bootc kernel arguments for x86_64 systems, disabling memory randomization and configuring NVIDIA driver behavior; lockdown=integrity lives solely in 30-security.toml.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/kargs.d.md",
@@ -18350,7 +18350,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/30-security.toml",
-      "hint": "Defines boot-time kernel arguments for security hardening, specifically enforcing slab_nomerge, module.sig_enforce=1, and lockdown=confidentiality (task_860, task_861).",
+      "hint": "Defines boot-time kernel arguments for security hardening, specifically enforcing slab_nomerge, module.sig_enforce=1, and lockdown=integrity (NVIDIA-safe; allows MOK-enrolled signed GPU/VFIO modules).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/kargs.d.md",
@@ -18359,7 +18359,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/31-secureblue-extended.toml",
-      "hint": "Defines kernel arguments for the MiOS bootloader to enforce SecureBlue-derived hardening, including memory protections, IOMMU strictness, and...",
+      "hint": "Defines kernel arguments for the MiOS bootloader to enforce SecureBlue-derived hardening, including memory protections and CPU mitigations while preserving 01-mios-vfio.toml iommu=pt.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/kargs.d.md",

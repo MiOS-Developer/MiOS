@@ -1,14 +1,13 @@
-# AI-hint: Defines kernel arguments for the MiOS bootloader to enforce SecureBlue-derived hardening, including memory protections, IOMMU strictness, and...
+# AI-hint: Defines kernel arguments for the MiOS bootloader to enforce SecureBlue-derived hardening, including memory protections and CPU mitigations while preserving 01-mios-vfio.toml iommu=pt.
 # AI-doc: usr/share/doc/mios/manual/kargs.d.md
 match-architectures = ["x86_64"]
+# IOMMU passthrough mode (iommu=pt) is projected by 01-mios-vfio.toml from [kargs].iommu
+# for host DMA performance and VFIO GPU passthrough; do not set iommu=force or iommu.passthrough=0 here.
 kargs = [
     "page_poison=1",
     "slub_debug=FZ",
     "debugfs=off",
     "oops=panic",
-    "iommu=force",
-    "iommu.strict=1",
-    "iommu.passthrough=0",
     "random.trust_bootloader=off",
     "random.trust_cpu=off",
     "efi=disable_early_pci_dma",

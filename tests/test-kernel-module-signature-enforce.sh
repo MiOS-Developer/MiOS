@@ -43,10 +43,10 @@ AUTOMATION_SCRIPT="${ROOT}/automation/76-uki-render.sh"
 
 # 1.1 Positive Control: 30-security.toml
 if [[ -f "$KARGS_TOML" ]]; then
-    if grep -q "module.sig_enforce=1" "$KARGS_TOML" && grep -q "lockdown=confidentiality" "$KARGS_TOML"; then
-        ok "usr/lib/bootc/kargs.d/30-security.toml specifies module.sig_enforce=1 and lockdown=confidentiality"
+    if grep -q "module.sig_enforce=1" "$KARGS_TOML" && grep -q "lockdown=integrity" "$KARGS_TOML" && ! grep -q "lockdown=confidentiality" "$KARGS_TOML"; then
+        ok "usr/lib/bootc/kargs.d/30-security.toml specifies module.sig_enforce=1 and lockdown=integrity"
     else
-        fail "usr/lib/bootc/kargs.d/30-security.toml missing required kargs"
+        fail "usr/lib/bootc/kargs.d/30-security.toml missing required kargs or has conflicting lockdown"
     fi
 else
     fail "usr/lib/bootc/kargs.d/30-security.toml not found"
@@ -54,10 +54,10 @@ fi
 
 # 1.2 Positive Control: etc/cmdline.d/02-security.conf
 if [[ -f "$CMDLINE_CONF" ]]; then
-    if grep -q "module.sig_enforce=1" "$CMDLINE_CONF" && grep -q "lockdown=confidentiality" "$CMDLINE_CONF"; then
-        ok "etc/cmdline.d/02-security.conf specifies module.sig_enforce=1 and lockdown=confidentiality"
+    if grep -q "module.sig_enforce=1" "$CMDLINE_CONF" && grep -q "lockdown=integrity" "$CMDLINE_CONF" && ! grep -q "lockdown=confidentiality" "$CMDLINE_CONF"; then
+        ok "etc/cmdline.d/02-security.conf specifies module.sig_enforce=1 and lockdown=integrity"
     else
-        fail "etc/cmdline.d/02-security.conf missing required parameters"
+        fail "etc/cmdline.d/02-security.conf missing required parameters or has conflicting lockdown"
     fi
 else
     fail "etc/cmdline.d/02-security.conf not found"
@@ -65,7 +65,7 @@ fi
 
 # 1.3 Positive Control: automation/76-uki-render.sh materializes the drop-in
 if [[ -f "$AUTOMATION_SCRIPT" ]]; then
-    if grep -q "module.sig_enforce=1" "$AUTOMATION_SCRIPT" && grep -q "lockdown=confidentiality" "$AUTOMATION_SCRIPT"         && grep -q "etc/cmdline.d/02-security.conf" "$AUTOMATION_SCRIPT"; then
+    if grep -q "module.sig_enforce=1" "$AUTOMATION_SCRIPT" && grep -q "lockdown=integrity" "$AUTOMATION_SCRIPT" && ! grep -q "lockdown=confidentiality" "$AUTOMATION_SCRIPT" && grep -q "etc/cmdline.d/02-security.conf" "$AUTOMATION_SCRIPT"; then
         ok "automation/76-uki-render.sh configures bootloader security parameters"
     else
         fail "automation/76-uki-render.sh missing required configuration logic"
@@ -76,23 +76,24 @@ fi
 
 # 1.4 Negative Control: Perturbed configuration detection
 "$PYTHON_BIN" - << 'PYEOF'
-import sys, re
+import sys
 
-# Synthetic perturbed TOML missing sig_enforce
+# Synthetic perturbed TOML missing sig_enforce and using confidentiality instead of integrity
 bad_toml = """
 kargs = [
   "slab_nomerge",
-  "lockdown=integrity",
+  "lockdown=confidentiality",
 ]
 """
 has_sig = "module.sig_enforce=1" in bad_toml
+has_integ = "lockdown=integrity" in bad_toml
 has_conf = "lockdown=confidentiality" in bad_toml
-if has_sig or has_conf:
+if (has_sig and has_integ) or not has_conf:
     sys.exit(1)
 sys.exit(0)
 PYEOF
 if [[ $? -eq 0 ]]; then
-    ok "Negative control: perturbed configuration lacking sig_enforce/confidentiality correctly detected"
+    ok "Negative control: perturbed configuration lacking sig_enforce/integrity (or carrying confidentiality) correctly detected"
 else
     fail "Negative control: perturbed configuration check failed"
 fi
@@ -309,50 +310,50 @@ case "$devmem_result" in
     *) fail "Error testing /dev/mem access (rc=$devmem_result): $devmem_out" ;;
 esac
 
-# 3.2 Positive Control: lockdown_probe in mock mode with confidentiality
+# 3.2 Positive Control: lockdown_probe in mock mode with integrity (canonical MiOS mode)
 set +e
-probe_conf_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode confidentiality --require-mode confidentiality --json 2>&1)"
+probe_integ_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode integrity --require-mode integrity --json 2>&1)"
+probe_integ_rc=$?
+set -e
+
+if [[ $probe_integ_rc -eq 0 ]] && grep -q '"compliant": true' <<< "$probe_integ_out"; then
+    ok "Lockdown probe satisfies required integrity mode (compliant: true)"
+else
+    fail "Lockdown probe failed in integrity mock mode (rc=$probe_integ_rc): $probe_integ_out"
+fi
+
+# 3.3 Positive Control 2: confidentiality also satisfies integrity minimum when explicitly mocked
+set +e
+probe_conf_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode confidentiality --require-mode integrity --json 2>&1)"
 probe_conf_rc=$?
 set -e
 
 if [[ $probe_conf_rc -eq 0 ]] && grep -q '"compliant": true' <<< "$probe_conf_out"; then
-    ok "Lockdown probe satisfies required confidentiality mode (compliant: true)"
+    ok "Lockdown probe satisfies integrity minimum under explicit confidentiality mode (compliant: true)"
 else
-    fail "Lockdown probe failed in confidentiality mock mode (rc=$probe_conf_rc): $probe_conf_out"
+    fail "Lockdown probe failed integrity minimum under explicit confidentiality mode (rc=$probe_conf_rc): $probe_conf_out"
 fi
 
-# 3.3 Negative Control 1: mode 'integrity' fails when 'confidentiality' is required
+# 3.4 Negative Control: mode 'none' fails when 'integrity' is required
 set +e
-probe_integ_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode integrity --require-mode confidentiality --json 2>&1)"
-probe_integ_rc=$?
-set -e
-
-if [[ $probe_integ_rc -ne 0 ]] && grep -q '"compliant": false' <<< "$probe_integ_out"; then
-    ok "Negative control: 'integrity' mode rejected when 'confidentiality' is required (compliant: false)"
-else
-    fail "Negative control failed: 'integrity' mode was accepted when confidentiality was required (rc=$probe_integ_rc)"
-fi
-
-# 3.4 Negative Control 2: mode 'none' fails when 'confidentiality' is required
-set +e
-probe_none_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode none --require-mode confidentiality --json 2>&1)"
+probe_none_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode none --require-mode integrity --json 2>&1)"
 probe_none_rc=$?
 set -e
 
 if [[ $probe_none_rc -ne 0 ]] && grep -q '"compliant": false' <<< "$probe_none_out"; then
-    ok "Negative control: 'none' mode rejected when 'confidentiality' is required (compliant: false)"
+    ok "Negative control: 'none' mode rejected when 'integrity' is required (compliant: false)"
 else
-    fail "Negative control failed: 'none' mode was accepted when confidentiality was required (rc=$probe_none_rc)"
+    fail "Negative control failed: 'none' mode was accepted when integrity was required (rc=$probe_none_rc)"
 fi
 
 # 3.5 Live host lockdown status if available
 if [[ -r /sys/kernel/security/lockdown ]]; then
     active_mode="$(cat /sys/kernel/security/lockdown 2>/dev/null || true)"
     log "Live kernel /sys/kernel/security/lockdown: $active_mode"
-    if grep -q "\[confidentiality\]" <<< "$active_mode"; then
-        ok "Live kernel lockdown mode is [confidentiality]"
-    elif grep -q "\[integrity\]" <<< "$active_mode"; then
-        log "Live kernel lockdown mode is [integrity]"
+    if grep -q "\[integrity\]" <<< "$active_mode"; then
+        ok "Live kernel lockdown mode is [integrity]"
+    elif grep -q "\[confidentiality\]" <<< "$active_mode"; then
+        log "Live kernel lockdown mode is [confidentiality]"
     fi
 fi
 

@@ -12,7 +12,10 @@ log() { printf '[mios-blade] %s\n' "$*"; }
 die() { printf '[mios-blade] ERROR: %s\n' "$*" >&2; exit 1; }
 
 _BLADE_LIB="$(dirname "$0")/../../lib/mios/blade.sh"
-if [[ -r "/usr/lib/mios/blade.sh" ]]; then
+if [[ -n "${MIOS_USR_DIR:-}" && -r "${MIOS_USR_DIR}/blade.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${MIOS_USR_DIR}/blade.sh"
+elif [[ -r "/usr/lib/mios/blade.sh" ]]; then
     # shellcheck source=/dev/null
     source /usr/lib/mios/blade.sh
 elif [[ -r "$_BLADE_LIB" ]]; then
@@ -21,7 +24,17 @@ elif [[ -r "$_BLADE_LIB" ]]; then
 fi
 
 SSOT_TYPE=""; SSOT_ARCHETYPES=""; SSOT_CAPS_LEGAL=""; SSOT_ALIASES=""
-SSOT_FALLBACK=""; SSOT_WSL_GPU_FALLBACK=""; SSOT_HW_CAPS=""; SSOT_ENCODER_VENDORS=""
+SSOT_FALLBACK=""; SSOT_WSL_GPU_FALLBACK=""; SSOT_HW_CAPS=""
+# shellcheck disable=SC2034
+SSOT_ENCODER_VENDORS=""
+# shellcheck disable=SC2034
+SSOT_BLADE_VRAM_BUDGET_MB=""
+# shellcheck disable=SC2034
+SSOT_BLADE_VRAM_EXPLICIT="0"
+# shellcheck disable=SC2034
+SSOT_APU_MAX_VRAM_MIB="4096"
+# shellcheck disable=SC2034
+SSOT_CUDA_NODES="/dev/nvidiactl"
 _load_ssot() {
     declare -F _ssot_query >/dev/null || return 0
     while read -r _line || [[ -n "$_line" ]]; do
@@ -37,12 +50,25 @@ _load_ssot() {
     done < <(_ssot_query)
 }
 
+_has_ssot_toml() {
+    local p
+    for p in "${MIOS_TOML:-}" "${MIOS_VENDOR_TOML:-}" "${MIOS_HOST_TOML:-}" "${MIOS_USER_TOML:-}" \
+             "${MIOS_TOML_ROOT:+${MIOS_TOML_ROOT}/usr/share/mios/mios.toml}" \
+             /usr/share/mios/mios.toml /etc/mios/mios.toml; do
+        [[ -n "$p" && -e "$p" ]] && return 0
+    done
+    return 1
+}
+
 # An unvalidated archetype resolves to zero capabilities, so the blade comes up
 # with its target active and its whole service plane condition-skipped -- the
 # failure looks like "nothing works" with one WARN in the journal.
 _require_archetype() {
     local want="$1" canon
-    [[ -n "${SSOT_ARCHETYPES:-}" ]] || return 0
+    if [[ -z "${SSOT_ARCHETYPES:-}" ]]; then
+        ! _has_ssot_toml || die "cannot read [blade.archetypes] from the SSOT"
+        return 0
+    fi
     canon="$(_canon_role "$want")"
     if [[ " $SSOT_ARCHETYPES " != *" $canon "* ]]; then
         die "'$want' is not a blade archetype. Legal: ${SSOT_ARCHETYPES// /, }$(
@@ -54,12 +80,16 @@ _require_archetype() {
 # ConditionPathExists ever asks for is dead weight; a typo used to create one.
 _require_capability() {
     local cap="$1" why
-    [[ -n "${SSOT_CAPS_LEGAL:-}" ]] || return 0
+    if [[ -z "${SSOT_CAPS_LEGAL:-}" ]]; then
+        ! _has_ssot_toml || die "cannot read blade capabilities from the SSOT"
+        return 0
+    fi
     _is_legal_cap "$cap" \
         || die "'$cap' is not a blade capability. Legal: ${SSOT_CAPS_LEGAL// /, }"
     # [blade.hardware_caps]: role-apply would withhold the marker at the next run,
     # so refuse it now instead of touching one this box cannot hold.
     declare -F _hw_withheld >/dev/null || return 0
+    # shellcheck disable=SC2034
     VIRT="$(systemd-detect-virt 2>/dev/null)" || true
     why="$(_hw_withheld "$cap")"
     [[ -z "$why" ]] || die "'$cap' needs hardware this box cannot prove: ${why}"

@@ -4046,6 +4046,40 @@ esac
     }
 
     #[test]
+    fn tty_returns_pts_path_for_openpty_slave() {
+        let (_master, slave) = input_boundary_test_pty();
+        let path = tty(slave.as_raw_fd()).expect("openpty slave fd should resolve a PTY path");
+        let path_str = path.to_string_lossy();
+        assert!(
+            path_str.starts_with("/dev/pts/"),
+            "expected /dev/pts/... path, got {path_str}"
+        );
+        let meta = fs::metadata(&path).expect("resolved PTY path should exist");
+        assert!(meta.file_type().is_char_device(), "expected char device");
+    }
+
+    #[test]
+    fn tty_rejects_non_tty_and_invalid_fd() {
+        let dev_null = File::open("/dev/null").unwrap();
+        assert!(tty(dev_null.as_raw_fd()).is_err());
+        assert!(tty(-1).is_err());
+    }
+
+    #[test]
+    fn c_char_buffer_decodes_nul_terminated_path() {
+        let mut buf = [0 as libc::c_char; 64];
+        let sample = b"/dev/pts/42\0";
+        for (dst, src) in buf.iter_mut().zip(sample.iter()) {
+            *dst = *src as libc::c_char;
+        }
+        // SAFETY: buf is NUL-terminated at sample.len() - 1.
+        let decoded = unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(decoded, "/dev/pts/42");
+    }
+
+    #[test]
     fn remote_state_search_mode_survives_restrictive_child_umask() {
         const CHILD: &str = "MIOS_REMOTE_LOGIN_MODE_TEST_CHILD";
         if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {

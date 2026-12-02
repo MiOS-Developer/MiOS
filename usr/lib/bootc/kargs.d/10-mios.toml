@@ -1,8 +1,7 @@
-# AI-hint: Defines bootc kernel arguments for x86_64 systems, enforcing integrity lockdown, disabling memory randomization, and configuring NVIDIA driver behavior and ...
+# AI-hint: Defines bootc kernel arguments for x86_64 systems, disabling memory randomization and configuring NVIDIA driver behavior; lockdown=integrity lives solely in 30-security.toml.
 # AI-doc: usr/share/doc/mios/manual/kargs.d.md
 
 kargs = [
-  "lockdown=integrity",
   "init_on_alloc=0",
   "init_on_free=0",
   "page_alloc.shuffle=0",

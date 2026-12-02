@@ -49,7 +49,7 @@ in `usr/lib/sysctl.d/99-mios-hardening.conf`.
 | `lockdown=integrity` | ✅ (SecureBlue prefers `confidentiality`; MiOS chose `integrity` so MOK-enrolled signed NVIDIA modules can still load) | `30-security.toml` |
 | Spectre/Meltdown/L1TF/GDS/MDS mitigations (full set: `spectre_v2`, `spectre_bhi`, `spec_store_bypass_disable`, `l1tf=full,force`, `gather_data_sampling=force`, `tsx=off`, `mds=full,force`, `tsx_async_abort=full,force`, `itlb_multihit=flush,force`) | ✅ | `01-mios-hardening.toml` + `31-secureblue-extended.toml` |
 | Extended kargs: `page_poison=1`, `slub_debug=FZ`, `debugfs=off`, `oops=panic`, `random.trust_{bootloader,cpu}=off`, `efi=disable_early_pci_dma` | ✅ | `31-secureblue-extended.toml` |
-| Strict IOMMU: `iommu.strict=1`, `iommu.passthrough=0` | ✅ | `31-secureblue-extended.toml` |
+| Strict IOMMU: `iommu=force`, `iommu.strict=1`, `iommu.passthrough=0` | **❌ omitted** — conflicts with `01-mios-vfio.toml` `iommu=pt` needed for host DMA perf & VFIO GPU passthrough | `01-mios-vfio.toml` (`iommu=pt`) |
 | `kernel.kptr_restrict=2`, `kernel.dmesg_restrict=1` | ✅ | `99-mios-hardening.conf` |
 | `kernel.unprivileged_bpf_disabled=1`, `net.core.bpf_jit_harden=2` | ✅ | `99-mios-hardening.conf` |
 | `kernel.yama.ptrace_scope=2`, `kernel.sysrq=0`, `kernel.printk=3 3 3 3` | ✅ | `99-mios-hardening.conf` |

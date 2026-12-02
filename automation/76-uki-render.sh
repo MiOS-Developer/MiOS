@@ -23,7 +23,7 @@ install -d -m 0755 /usr/lib/kernel
 
 # Folded from 02-uki-bootloader.sh (task_3454): ensure 02-security.conf cmdline drop-in exists
 install -d -m 0755 "${ROOT}/etc/cmdline.d"
-[[ -f "${ROOT}/etc/cmdline.d/02-security.conf" ]] || echo "module.sig_enforce=1 lockdown=confidentiality" > "${ROOT}/etc/cmdline.d/02-security.conf"
+[[ -f "${ROOT}/etc/cmdline.d/02-security.conf" ]] || echo "module.sig_enforce=1 lockdown=integrity" > "${ROOT}/etc/cmdline.d/02-security.conf"
 
 # Absolute path, never `command -v`: miosd installs to /usr/libexec/mios, which
 # nothing puts on PATH at bake time, so the lookup this replaced could never

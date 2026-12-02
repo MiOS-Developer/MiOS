@@ -1206,6 +1206,34 @@ class trs_TestKeyAccessIsNotAnArchetype(unittest.TestCase):
         # `-` is NOT excluded: mios-endpoint.target restates the archetype.
         self.assertTrue(self._scan('systemctl start mios-endpoint.target\n'))
 
+    def test_remote_desktop_subcommand_is_not_flagged(self):
+        trs_data = {"blade": {"archetypes": {"desktop": ["service-plane"], "endpoint": []}}}
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, "usr/lib/mios/blade.sh")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write('"$gen" remote-desktop provisioners --root /\n')
+        self.assertEqual(trs_mod.rs_check_no_hardcoded_roles(trs_data, root), [])
+
+    def test_remote_non_desktop_and_prefixed_remote_desktop_are_flagged(self):
+        trs_data = {"blade": {"archetypes": {"desktop": ["service-plane"], "endpoint": [], "hybrid": ["service-plane"]}}}
+        for snippet in (
+            'echo remote-endpoint\n',
+            'echo remote-hybrid\n',
+            'echo foo-remote-desktop\n',
+        ):
+            root = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, root, True)
+            path = os.path.join(root, "usr/lib/mios/blade.sh")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(snippet)
+            self.assertTrue(
+                trs_mod.rs_check_no_hardcoded_roles(trs_data, root),
+                f"expected violation for {snippet!r}",
+            )
+
 
 """Tests for the fan-out pool gate."""
 
