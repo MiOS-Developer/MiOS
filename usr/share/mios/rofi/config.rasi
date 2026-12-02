@@ -13,7 +13,11 @@ configuration {
 window {
     border: 1px;
     border-radius: 28px;
-    padding: 8px;
+    padding: 14px;
+}
+element {
+    border-radius: 14px;
+    padding: 6px 8px;
 }
 mainbox, inputbar, listview, element, element-text, element-icon {
     background-color: transparent;

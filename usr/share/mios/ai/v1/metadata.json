@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4537,
-  "total_metadata_entries": 3685,
-  "total_hints": 3678,
-  "total_functions_indexed": 2732,
-  "total_related_links": 7783,
+  "total_files_scanned": 4538,
+  "total_metadata_entries": 3686,
+  "total_hints": 3679,
+  "total_functions_indexed": 2739,
+  "total_related_links": 7786,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -12484,6 +12484,27 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch84-vision-redaction.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-visual-glass-uniformity.py",
+      "hint": "Cross-surface visual shape, size, radius, and Glass-preservation contract test across Hyprland,",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/ux/wm_config_gen.py",
+        "usr/share/mios/hyprland/hyprland.conf"
+      ],
+      "functions": [
+        "load_ssot",
+        "check_hyprland_rounding",
+        "check_glass_preservation",
+        "check_greeter_uniformity",
+        "check_displays_uniformity",
+        "check_notification_concentric",
+        "check_rofi_concentric"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },

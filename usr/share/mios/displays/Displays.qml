@@ -198,6 +198,12 @@ QS.ShellRoot {
 
     // ---- widgets --------------------------------------------------------------------------
 
+    readonly property real hairlinePx: (theme.design && theme.design.hairline_px) ? theme.design.hairline_px : 1
+    readonly property real panelPadPx: (theme.design && theme.design.panel_pad_px) ? theme.design.panel_pad_px : 14
+    readonly property real gapPx: (theme.design && theme.design.gap_px) ? theme.design.gap_px : theme.edgeMargin
+    function cornerFor(h) { return Math.min(theme.radius, Math.max(0, h) / 2) }
+    function innerRadius(outer, by) { return Math.max(0, outer - by) }
+
     component Label: Text {
         color: theme.fg
         font.family: theme.fontFamily
@@ -212,11 +218,11 @@ QS.ShellRoot {
         signal clicked()
         implicitWidth: pillLabel.implicitWidth + theme.edgeMargin * 4
         implicitHeight: theme.searchRowHeight - theme.edgeMargin
-        radius: height / 2
+        radius: root.cornerFor(height)
         opacity: enabled ? 1 : 0.4
         color: primaryAction ? theme.withAlpha(theme.accent, pillMouse.containsMouse ? 1 : theme.selectionOpacity)
                              : theme.withAlpha(theme.subtle, pillMouse.containsMouse ? theme.hoverOpacity / 2 : 0.08)
-        border.width: 1
+        border.width: root.hairlinePx
         border.color: theme.outlineColor
         Label { id: pillLabel; anchors.centerIn: parent; text: pill.text }
         MouseArea {
@@ -236,9 +242,9 @@ QS.ShellRoot {
         signal chosen(var value)
         Layout.fillWidth: true
         implicitHeight: theme.searchRowHeight - theme.edgeMargin
-        radius: theme.edgeMargin
+        radius: root.cornerFor(height)
         color: theme.withAlpha(theme.subtle, chooserMouse.containsMouse ? theme.hoverOpacity / 2 : 0.08)
-        border.width: 1
+        border.width: root.hairlinePx
         border.color: theme.outlineColor
         readonly property var currentOption: options.find(o => String(o.value) === String(current))
         Label {
@@ -271,15 +277,15 @@ QS.ShellRoot {
 
         Rectangle {
             anchors.fill: parent
-            radius: theme.radius
+            radius: root.cornerFor(Math.min(width, height))
             // A settings form needs a readable pane: [desktop.displays].fill_opacity_pct over the shell glass.
             color: theme.withAlpha(theme.bg, Math.max(theme.panelOpacity, (root.settings.fill_opacity_pct || 88) / 100))
-            border.width: 1
+            border.width: root.hairlinePx
             border.color: theme.outlineColor
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: theme.edgeMargin * 3
+                anchors.margins: root.panelPadPx
                 spacing: theme.edgeMargin * 1.5
 
                 RowLayout {
@@ -306,9 +312,9 @@ QS.ShellRoot {
                     id: canvas
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.settings.canvas_height_px || 220
-                    radius: theme.edgeMargin * 2
+                    radius: root.innerRadius(theme.radius, root.panelPadPx)
                     color: theme.withAlpha(theme.bg, 0.35)
-                    border.width: 1
+                    border.width: root.hairlinePx
                     border.color: theme.outlineColor
                     clip: true
 
@@ -339,10 +345,10 @@ QS.ShellRoot {
                             y: canvas.oy + (modelData.y - canvas.minY) * canvas.k
                             width: modelData.w * canvas.k
                             height: modelData.h * canvas.k
-                            radius: theme.edgeMargin
+                            radius: Math.min(root.innerRadius(canvas.radius, root.gapPx / 2), Math.min(width, height) / 2)
                             color: theme.withAlpha(modelData.name === root.selected ? theme.accent : theme.subtle,
                                                    modelData.name === root.selected ? theme.selectionOpacity : 0.18)
-                            border.width: modelData.name === root.primary ? 2 : 1
+                            border.width: modelData.name === root.primary ? root.hairlinePx * 2 : root.hairlinePx
                             border.color: modelData.name === root.primary ? theme.cursor : theme.outlineColor
                             Column {
                                 anchors.centerIn: parent
@@ -468,9 +474,9 @@ QS.ShellRoot {
                     Layout.fillWidth: true
                     implicitHeight: theme.searchRowHeight + theme.edgeMargin
                     visible: root.pending
-                    radius: theme.edgeMargin * 2
+                    radius: root.cornerFor(height)
                     color: theme.withAlpha(theme.warning, 0.25)
-                    border.width: 1
+                    border.width: root.hairlinePx
                     border.color: theme.withAlpha(theme.warning, 0.6)
                     RowLayout {
                         anchors.fill: parent
@@ -514,29 +520,30 @@ QS.ShellRoot {
                 visible: false
                 anchors.fill: parent
                 color: theme.withAlpha(theme.bg, 0.5)
-                radius: theme.radius
+                radius: root.cornerFor(Math.min(width, height))
                 MouseArea { anchors.fill: parent; onClicked: overlay.visible = false }
                 Rectangle {
+                    id: optionPopup
                     readonly property point at: overlay.owner ? overlay.owner.mapToItem(overlay, 0, overlay.owner.height) : Qt.point(0, 0)
                     x: at.x
-                    y: Math.min(at.y, overlay.height - height - theme.edgeMargin)
+                    y: Math.min(at.y, overlay.height - height - root.gapPx)
                     width: overlay.owner ? overlay.owner.width : 0
-                    height: Math.min(optionList.contentHeight + theme.edgeMargin, overlay.height * 0.6)
-                    radius: theme.edgeMargin
+                    height: Math.min(optionList.contentHeight + root.panelPadPx * 2, overlay.height * 0.6)
+                    radius: root.cornerFor(Math.min(width, height))
                     color: theme.bg
-                    border.width: 1
+                    border.width: root.hairlinePx
                     border.color: theme.outlineColor
                     ListView {
                         id: optionList
                         anchors.fill: parent
-                        anchors.margins: theme.edgeMargin / 2
+                        anchors.margins: root.panelPadPx
                         clip: true
                         model: overlay.owner ? overlay.owner.options : []
                         delegate: Rectangle {
                             required property var modelData
                             width: optionList.width
-                            height: theme.searchRowHeight - theme.edgeMargin
-                            radius: theme.edgeMargin / 2
+                            height: theme.searchRowHeight - root.gapPx
+                            radius: root.innerRadius(optionPopup.radius, root.panelPadPx)
                             readonly property bool isCurrent: overlay.owner && String(modelData.value) === String(overlay.owner.current)
                             color: optMouse.containsMouse ? theme.withAlpha(theme.accent, theme.selectionOpacity)
                                  : isCurrent ? theme.withAlpha(theme.subtle, 0.15) : "transparent"
