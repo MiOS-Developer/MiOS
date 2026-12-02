@@ -65,7 +65,7 @@ fi
 
 mkdir -p "$CHRONY_D"
 TMP_FILE="${DROPIN_FILE}.tmp"
-printf '%s\nrefclock PHC %s poll 3 dpoll -2 offset 0 minsamples 4 prefer trust\n' \
+printf '%s\nrefclock PHC %s poll 3 dpoll -2 offset 0 minsamples 4 prefer trust\n# The hypervisor clock does coarse sync; never step the guest.\nmakestep 0 0\n' \
     "$OWNER_MARK" "$hv_dev" > "$TMP_FILE"
 
 if [[ -f "$DROPIN_FILE" ]] && cmp -s "$DROPIN_FILE" "$TMP_FILE"; then

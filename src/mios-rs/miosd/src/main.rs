@@ -4692,8 +4692,9 @@ fn run_render_chrony(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std:
     body.push_str("\n# Record the rate at which the system clock gains/losses time.\n");
     body.push_str("driftfile /var/lib/chrony/drift\n\n");
     body.push_str("# Allow the system clock to be stepped in the first three updates\n");
-    body.push_str("# if its offset is larger than 1 second. (Disabled in WSL2 where Hyper-V handles coarse sync)\n");
-    body.push_str("makestep 0 0\n");
+    body.push_str("# if its offset is larger than 1 second, then slew only (no step-backs after boot).\n");
+    body.push_str("# Hypervisor guests (WSL2/KVM) get makestep 0 0 from the 10-ptp.conf drop-in.\n");
+    body.push_str("makestep 1.0 3\n");
     body.push_str("maxslewrate 500\n\n");
     body.push_str("# Runtime drop-ins: mios-chrony-ptp-dropin writes 10-ptp.conf with a PHC\n");
     body.push_str("# refclock only when a Hyper-V PTP clock is present (WSL2 / Hyper-V guest).\n");

@@ -149,8 +149,9 @@ fn test_golden_chrony_render_42() {
         "    'driftfile /var/lib/chrony/drift',\n",
         "    '',\n",
         "    '# Allow the system clock to be stepped in the first three updates',\n",
-        "    '# if its offset is larger than 1 second. (Disabled in WSL2 where Hyper-V handles coarse sync)',\n",
-        "    'makestep 0 0',\n",
+        "    '# if its offset is larger than 1 second, then slew only (no step-backs after boot).',\n",
+        "    '# Hypervisor guests (WSL2/KVM) get makestep 0 0 from the 10-ptp.conf drop-in.',\n",
+        "    'makestep 1.0 3',\n",
         "    'maxslewrate 500',\n",
         "    '',\n",
         "    '# Runtime drop-ins: mios-chrony-ptp-dropin writes 10-ptp.conf with a PHC',\n",
@@ -193,8 +194,9 @@ fn test_golden_chrony_render_42() {
     driftfile /var/lib/chrony/drift
 
     # Allow the system clock to be stepped in the first three updates
-    # if its offset is larger than 1 second. (Disabled in WSL2 where Hyper-V handles coarse sync)
-    makestep 0 0
+    # if its offset is larger than 1 second, then slew only (no step-backs after boot).
+    # Hypervisor guests (WSL2/KVM) get makestep 0 0 from the 10-ptp.conf drop-in.
+    makestep 1.0 3
     maxslewrate 500
 
     # Runtime drop-ins: mios-chrony-ptp-dropin writes 10-ptp.conf with a PHC
