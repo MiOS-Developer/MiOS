@@ -83,3 +83,28 @@ unmodified retry reproduced the constructor failure; its new failed loop was
 stopped as approved, and no credential bytes were changed. Other nodes require
 their own live policy/state proof before any repair; do not replay the lead
 port/address/PID constants.
+
+## Greenboot AI health loader
+
+The supported dependency-target retry verified the settled role, watchdog,
+Podman and DNS checks, then the AI check exited before any probe. Its matching
+context line-only diagnostic stopped at blade.env line4: that runtime endpoint
+contains a port reference absent from the system manager but present in the
+later install.env. Bash nounset aborts during that expansion despite `|| true`;
+the stderr redirect concealed it. The legacy snapshot also omitted the health
+catalogue, so merely reordering it would silently skip the intended checks.
+
+The checker now consumes the existing native resolver JSON (`merged` and
+resolved `exports`), requires a typed health catalogue, and imports only health
+and port fields. It parses the two applied role-posture fields as data and
+expands references from resolved SSOT values; it never executes bridge text.
+Missing config, invalid references and missing probe ports fail clearly. An
+explicitly empty SSOT catalogue remains distinct from an absent catalogue.
+
+The existing registered blade suite passes its15 prior assertions plus six
+full-checker loader cases: actual probe from the unresolved role reference,
+old-order fatal-exit control, absent catalogue refusal, unknown reference
+refusal, command-substitution data refusal without execution, and explicit
+empty catalogue. Shell syntax/diff checks pass. Live installation/trust and
+another real supported-target check require coordinator serialization with
+the current source rollout. No live script was replaced by this source edit.

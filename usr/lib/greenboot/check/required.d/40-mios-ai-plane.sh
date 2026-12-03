@@ -7,25 +7,75 @@ TIMEOUT=60          # max seconds to wait per service before declaring it down
 POLL=3              # seconds between probe attempts
 PROBE_TIMEOUT=3     # per-attempt connection timeout
 HOST=127.0.0.1      # core AI services bind loopback (host-net / localhost)
-ENV_FILE=/etc/mios/install.env
+RESOLVER=/usr/libexec/mios/mios-resolver
+BLADE_ENV=/run/mios/blade.env
 
 log()  { echo "[mios-greenboot] $*"; }
 fail() { echo "[mios-greenboot] $*" >&2; }
 
-# /run/mios/blade.env carries MIOS_BLADE_CAPS, written by role-apply.
-if [[ -r /run/mios/blade.env ]]; then
-    # shellcheck disable=SC1091
-    . /run/mios/blade.env 2>/dev/null || true
-fi
+# Read the resolved SSOT, not a possibly stale install.env snapshot. role-apply
+# can leave ${MIOS_PORTS_*} references in blade.env; sourcing that file first
+# under nounset fatally exits before any probe (even with `|| true`). Decode its
+# two runtime posture fields as data and expand only already-resolved names.
+_load_health_environment() {
+    local health key value
+    if ! health="$("$RESOLVER" --emit=json | python3 -I -c '
+import json, pathlib, re, shlex, sys
+try:
+    document = json.load(sys.stdin)
+    exports = document["exports"]
+    critical = document["merged"]["greenboot"]["critical_services"]
+    if not isinstance(exports, dict) or not isinstance(critical, list):
+        raise ValueError("invalid health catalogue shape")
+    if any(not isinstance(x, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", x) for x in critical):
+        raise ValueError("invalid critical service name")
+    selected = {}
+    for name, value in exports.items():
+        if re.fullmatch(r"MIOS_[A-Z0-9_]+", name) and name.startswith(("MIOS_GREENBOOT_", "MIOS_PORTS_", "MIOS_PORT_")):
+            if not isinstance(value, (str, int, bool)) or "\0" in str(value):
+                raise ValueError("invalid health export")
+            selected[name] = str(value)
+    selected["MIOS_GREENBOOT_CRITICAL_SERVICES"] = ",".join(critical)
+    runtime = pathlib.Path(sys.argv[1])
+    if runtime.exists():
+        for line in runtime.read_text().splitlines():
+            fields = shlex.split(line, comments=True)
+            if not fields:
+                continue
+            name = fields[0].split("=", 1)[0]
+            if name not in ("MIOS_BLADE_AUTH_POSTURE", "MIOS_BLADE_AI_ENDPOINT"):
+                continue
+            if len(fields) != 1 or "=" not in fields[0]:
+                raise ValueError("invalid runtime posture field")
+            value = fields[0].split("=", 1)[1]
+            def expand(match):
+                result = exports.get(match.group(1))
+                if result is None:
+                    raise ValueError("unresolved runtime posture reference")
+                return str(result)
+            value = re.sub(r"\$\{(MIOS_[A-Z0-9_]+)\}", expand, value)
+            if "$" in value or "`" in value or "\0" in value:
+                raise ValueError("unresolved runtime posture expression")
+            selected[name] = value
+    print(json.dumps(selected))
+except (KeyError, OSError, TypeError, ValueError) as error:
+    print("greenboot health configuration invalid: " + type(error).__name__, file=sys.stderr)
+    sys.exit(1)
+' "$BLADE_ENV")"; then
+        fail "FAIL: cannot resolve the SSOT health catalogue and runtime posture"
+        return 1
+    fi
+    while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+        printf -v "$key" '%s' "$value"
+        export "$key"
+    done < <(printf '%s' "$health" | python3 -I -c '
+import json, sys
+for name, value in json.load(sys.stdin).items():
+    sys.stdout.write(name + "\0" + value + "\0")
+')
+}
 
-if [[ -r "$ENV_FILE" ]]; then
-    _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
-    set +u; set -a
-    # shellcheck disable=SC1090  # runtime SSOT bridge; absent on a fresh boot
-    source "$ENV_FILE" 2>/dev/null || true
-    set +a
-    [ "$_mios_had_u" = 1 ] && set -u
-fi
+_load_health_environment || exit 1
 
 _tcp_up() {
     local host="$1" port="$2"
@@ -112,8 +162,8 @@ check_service() {
         return 0
     fi
     if [[ -z "$port" ]]; then
-        log "${unit}: port unresolved from ${ENV_FILE}"
-        return 0
+        fail "FAIL: ${unit}: port unresolved from the SSOT"
+        return 1
     fi
 
     probe_desc="${kind} ${HOST}:${port}${path}"
@@ -145,7 +195,7 @@ _var() { eval "printf '%s' \"\${$1:-}\""; }
 rc=0
 _svcs="$(printf '%s' "${MIOS_GREENBOOT_CRITICAL_SERVICES:-}" | tr ',' ' ')"
 if [[ -z "$_svcs" ]]; then
-    log "[greenboot].critical_services unresolved -- nothing to probe"
+    log "[greenboot].critical_services is explicitly empty"
 fi
 for _svc in $_svcs; do
     _U="$(printf '%s' "$_svc" | tr '[:lower:]-' '[:upper:]_')"

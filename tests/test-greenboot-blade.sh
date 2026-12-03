@@ -192,4 +192,76 @@ MIOS_BLADE_AUTH_POSTURE="" MIOS_BLADE_AI_ENDPOINT="" _blade_reachable \
     || die "with no endpoint recorded the check must degrade open"
 ok "no recorded endpoint degrades open"
 
-log "PASS: ${PASS}/15 assertions"
+# Exercise the entire shipped checker, including its loader, with the exact
+# unresolved role endpoint that ended the live boot check before any probe.
+python3 - "$SCRIPT" "$WORK" <<'PY'
+import copy, json, os, pathlib, shlex, subprocess, sys
+original = pathlib.Path(sys.argv[1]).read_text()
+root = pathlib.Path(sys.argv[2]) / 'health-loader'
+root.mkdir()
+binary = root / 'bin'
+binary.mkdir()
+data = root / 'resolved.json'
+blade = root / 'blade.env'
+calls = root / 'calls'
+resolver = binary / 'resolver'
+resolver.write_text('#!/bin/sh\ncat ' + shlex.quote(str(data)) + '\n')
+for name, body in [('curl', '#!/bin/sh\nprintf "probe\\n" >> ' + shlex.quote(str(calls)) + '\nprintf 200\n'),
+                   ('systemctl', '#!/bin/sh\nexit 0\n')]:
+    path = binary / name
+    path.write_text(body)
+    path.chmod(0o755)
+resolver.chmod(0o755)
+script = original.replace('RESOLVER=/usr/libexec/mios/mios-resolver', 'RESOLVER=' + shlex.quote(str(resolver)))
+script = script.replace('BLADE_ENV=/run/mios/blade.env', 'BLADE_ENV=' + shlex.quote(str(blade)))
+script = script.replace('/usr/lib/systemd/system/', str(root / 'units') + '/')
+script = script.replace('/etc/mios/blade.d', str(root / 'markers'))
+fixture = {
+    'merged': {'greenboot': {'critical_services': ['agent-pipe']}},
+    'exports': {'MIOS_PORTS_AGENT_PIPE': '14567',
+                'MIOS_GREENBOOT_PROBE_AGENT_PIPE_KIND': 'http',
+                'MIOS_GREENBOOT_PROBE_AGENT_PIPE_PATH': '/health'},
+}
+env = {'PATH': str(binary) + ':/usr/bin:/bin', 'HOME': str(root), 'LANG': 'C'}
+role = 'MIOS_BLADE_AUTH_POSTURE="local"\nMIOS_BLADE_AI_ENDPOINT="http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1"\n'
+
+def run(document, runtime=role, source=script):
+    data.write_text(json.dumps(document))
+    blade.write_text(runtime)
+    calls.unlink(missing_ok=True)
+    path = root / 'check.sh'
+    path.write_text(source)
+    result = subprocess.run(['bash', '-C', str(path)], env=env,
+                            text=True, capture_output=True, timeout=15)
+    return result, calls.read_text().splitlines() if calls.exists() else []
+
+result, probes = run(fixture)
+assert result.returncode == 0 and probes == ['probe'], result.stderr
+assert '14567/health' in result.stdout and 'AI plane healthy' in result.stdout
+
+legacy = script.replace('_load_health_environment || exit 1',
+                        '. "$BLADE_ENV" 2>/dev/null || true\n_load_health_environment || exit 1')
+result, probes = run(fixture, source=legacy)
+assert result.returncode != 0 and not probes, 'old ordering did not reproduce the live failure'
+
+missing = copy.deepcopy(fixture)
+del missing['merged']['greenboot']['critical_services']
+result, probes = run(missing)
+assert result.returncode != 0 and not probes, 'missing catalogue became an empty-success result'
+
+result, probes = run(fixture, role.replace('MIOS_PORTS_AGENT_PIPE', 'MIOS_PORTS_UNKNOWN'))
+assert result.returncode != 0 and not probes
+
+marker = root / 'must-not-execute'
+result, probes = run(fixture, 'MIOS_BLADE_AI_ENDPOINT="$(touch ' + str(marker) + ')"\n')
+assert result.returncode != 0 and not probes and not marker.exists()
+
+empty = copy.deepcopy(fixture)
+empty['merged']['greenboot']['critical_services'] = []
+result, probes = run(empty)
+assert result.returncode == 0 and not probes and 'explicitly empty' in result.stdout
+print('PASS: six full-checker loader cases, including exact old-order and missing-catalogue negative controls')
+PY
+ok "full checker resolves role references from SSOT and never executes bridge data"
+
+log "PASS: ${PASS} assertions"
