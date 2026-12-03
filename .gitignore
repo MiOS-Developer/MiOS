@@ -1356,3 +1356,10 @@ usr/share/mios/virtio/*.iso
 !/usr/share/mios/arm-blade/mios-arm-services
 !/usr/share/mios/arm-blade/mios-proot-ps
 !/tests/test-arm-blade-ssh-proot.py
+
+# rpm macros MiOS ships: the MiOS-owned paths rpm must never overwrite (netshared).
+!/usr/lib/rpm/
+/usr/lib/rpm/*
+!/usr/lib/rpm/macros.d/
+/usr/lib/rpm/macros.d/*
+!/usr/lib/rpm/macros.d/macros.mios-owned-files
