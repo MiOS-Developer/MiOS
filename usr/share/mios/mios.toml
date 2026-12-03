@@ -22020,6 +22020,7 @@ unit = [
     "tests/test-owui-preload-context.py",
     "tests/test-ai-tool-catalogue.py",
     "tests/test-arm-blade-ssh-proot.py",
+    "tests/test-desktop-session-features.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
