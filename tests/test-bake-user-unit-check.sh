@@ -115,7 +115,7 @@ text = pathlib.Path(sys.argv[1]).read_text()
 assert text.index('_check_user_units "$_rpm_source_root"') < text.index('while IFS= read -r _unit; do')
 PY
 
-log "Case 9: successful compositor production builds both enabled desktop plugins"
+log "Case 9: successful compositor production builds every enabled desktop plugin"
 python3 - "$PHASE" "$fix/plugins-block" <<'PY'
 import pathlib, sys
 text = pathlib.Path(sys.argv[1]).read_text()
@@ -139,7 +139,7 @@ run_plugin_block() (
     _hl_rc="$1" _hl_rpms="$fix/plugin-rpms" bash -eu "$fix/plugins-block"
 )
 run_plugin_block 0
-for plugin in hyprbars windowshade; do
+for plugin in hyprbars windowshade mios-wobbly hypr3d mios-pacing mios-appmenu; do
     grep -q -- "build-hyprland-plugin --root / --name $plugin --srpm $fix/plugin-rpms/source/matching.src.rpm" "$fix/plugin-calls" \
         || die "case 9: $plugin did not use the matching compositor SDK"
 done

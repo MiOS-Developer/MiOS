@@ -5,7 +5,7 @@
 # AI-related: usr/share/mios/hyprland/plugins/mios-wobbly/main.cpp, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp, usr/share/mios/hyprland/plugins/mios-wobbly/wobble_model.hpp, usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp, usr/share/mios/hyprland/plugins/mios-wobbly/tests/model_test.cpp, usr/share/mios/hyprland/plugins/mios-wobbly/tests/lamp_test.cpp
 
 ifeq ($(CXX),g++)
-    EXTRA_FLAGS = --no-gnu-unique
+    EXTRA_FLAGS = -fno-gnu-unique
 else
     EXTRA_FLAGS =
 endif

@@ -158,7 +158,7 @@ mios_section("screenshot", function()
  hl.layer_rule({["match"] = {["namespace"] = "^(selection)$"}, ["no_anim"] = true})
 end)
 mios_section("shaderglass", function()
- hl.window_rule({["name"] = "mios-shaderglass", ["match"] = {["class"] = "^(shaderglass\\.exe)$", ["title"] = "^ShaderGlass( \\(.*\\))?$"}, ["float"] = true, ["pin"] = true, ["no_initial_focus"] = true, ["focus_on_activate"] = false, ["suppress_event"] = "fullscreen maximize activate activatefocus", ["tag"] = "+mios-shaderglass", ["hyprbars:no_bar"] = true, ["no_anim"] = true})
+ hl.window_rule({["name"] = "mios-shaderglass", ["match"] = {["class"] = "^(shaderglass\\.exe)$", ["title"] = "^ShaderGlass( \\(.*\\))?$"}, ["float"] = true, ["pin"] = true, ["no_initial_focus"] = true, ["focus_on_activate"] = false, ["suppress_event"] = "fullscreen maximize activate activatefocus", ["tag"] = "+mios-shaderglass", ["no_anim"] = true})
  hl.window_rule({["name"] = "mios-shaderglass-glass", ["match"] = {["class"] = "^(shaderglass\\.exe)$", ["title"] = "^ShaderGlass( \\(.*\\))?$"}, ["tag"] = "+hyprglass_preset_mios"})
  hl.window_rule({["name"] = "mios-shaderglass-passthrough", ["match"] = {["tag"] = "mios-shaderglass-passthrough"}, ["no_focus"] = true})
  hl.window_rule({["name"] = "mios-shaderglass-tools", ["match"] = {["class"] = "^(shaderglass\\.exe)$", ["title"] = "^(Choose Shader|Shader Parameters(: .*)?)$"}, ["float"] = true, ["center"] = true, ["pin"] = true})
@@ -205,14 +205,18 @@ end
 end)
 mios_section("hyprbars", function()
 hl.plugin.load("/usr/lib64/mios/hyprbars.so")
-if hl.plugin.hyprbars then
+mios_state.hyprbars_loaded = type(hl.plugin.hyprbars) == "table"
+if mios_state.hyprbars_loaded then
  hl.config({["plugin"] = {["hyprbars"] = {["bar_overlay"] = true, ["bar_height"] = 28, ["bar_color"] = "rgba(00000000)", ["bar_title_enabled"] = false, ["bar_buttons_alignment"] = "left", ["bar_padding"] = 48, ["bar_button_padding"] = 6, ["bar_part_of_window"] = true, ["icon_on_hover"] = true, ["reveal_on"] = "focus+proximity", ["reveal_radius"] = 8, ["pill_padding"] = 6, ["pill_enabled"] = true, ["pill_blur"] = true, ["pill_bevel_color"] = "rgba(E7DFD3FF)", ["pill_rim_color"] = "rgba(B7C9D7FF)", ["pill_glass_tint"] = "rgba(28226214)", ["pill_merge"] = 6, ["pill_shadow_comp"] = true, ["tab_yield"] = true, ["yield_layers"] = "mios-topbar,mios-dock", ["pill_color"] = "rgba(28226238)", ["pill_blur_sigma"] = 1.414, ["pill_sheen"] = 25, ["pill_edge"] = 12, ["pill_fresnel"] = 18, ["pill_dim"] = 10, ["pill_brightness"] = 1, ["pill_contrast"] = 1, ["pill_saturation"] = 1, ["pill_vibrancy"] = 0.15, ["pill_bevel_size"] = 10, ["pill_edge_thickness"] = 0.12}}})
+ hl.window_rule({["name"] = "mios-shaderglass-bars", ["match"] = {["class"] = "^(shaderglass\\.exe)$", ["title"] = "^ShaderGlass( \\(.*\\))?$"}, ["hyprbars:no_bar"] = true})
  hl.plugin.hyprbars.add_button({["bg_color"] = "rgb(DC271B)", ["fg_color"] = "rgb(282262)", ["size"] = 16, ["icon"] = "✕", ["action"] = "hyprctl dispatch 'hl.dsp.window.close()'"})
  hl.plugin.hyprbars.add_button({["bg_color"] = "rgb(F35C15)", ["fg_color"] = "rgb(282262)", ["size"] = 16, ["icon"] = "–", ["action"] = "hyprctl dispatch '(hl.plugin.mios_lamp and hl.plugin.mios_lamp.minimize() or hl.dsp.window.move({workspace = \"special:minimized\", follow = false}))'"})
  hl.plugin.hyprbars.add_button({["bg_color"] = "rgb(3E7765)", ["fg_color"] = "rgb(282262)", ["size"] = 16, ["icon"] = "+", ["action"] = "hyprctl dispatch 'hl.dsp.window.fullscreen({mode = \"maximized\", action = \"toggle\"})'"})
  local mios_ok, mios_err = pcall(hl.config, {["plugin"] = {["hyprbars"] = {["glass_plugin"] = "/usr/lib64/mios/hyprglass.so", ["button_glass"] = 0.8, ["mobile_touch_target"] = 44, ["mobile_close_button"] = 0, ["mobile_menu_color"] = "rgba(B7C9D7FF)", ["mobile_menu_icon_color"] = "rgba(282262FF)", ["mobile_menu_icon"] = "☰", ["mobile_menu_action"] = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call mobile toggleControls"}}})
  mios_state.hyprbars_mobile = mios_ok
  if not mios_ok then error("MiOS hyprbars keys (glass tab, mobile tabs): " .. tostring(mios_err)) end
+else
+ error("enabled hyprbars feature unavailable: plugin did not load")
 end
 end)
 hl.curve("miosGlassIn", {["type"] = "bezier", ["points"] = {{0.75, 0}, {0.9, 0.2}}})
@@ -222,6 +226,8 @@ hl.animation({["leaf"] = "fadeIn", ["enabled"] = true, ["speed"] = 4.5, ["bezier
 hl.animation({["leaf"] = "fadeOut", ["enabled"] = true, ["speed"] = 7, ["bezier"] = "linear"})
 mios_section("windowshade", function()
 hl.plugin.load("/usr/lib64/mios/windowshade.so")
+mios_state.windowshade_loaded = type(hl.plugin.HyprWindowShade) == "table"
+if not mios_state.windowshade_loaded then error("enabled windowshade feature unavailable: plugin did not load") end
 local mios_fx = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/mios-shader-"
 do
  local palette = {["bg"] = "282262", ["fg"] = "E7DFD3", ["accent"] = "1A407F", ["cursor"] = "F35C15", ["success"] = "3E7765", ["warning"] = "F35C15", ["error"] = "DC271B", ["info"] = "1A407F", ["muted"] = "948E8E", ["subtle"] = "B7C9D7", ["earth"] = "734F39", ["silver"] = "E0E0E0", ["ansi_0_black"] = "282262", ["ansi_1_red"] = "DC271B", ["ansi_2_green"] = "3E7765", ["ansi_3_yellow"] = "F35C15", ["ansi_4_blue"] = "1A407F", ["ansi_5_magenta"] = "734F39", ["ansi_6_cyan"] = "B7C9D7", ["ansi_7_white"] = "E7DFD3", ["ansi_8_bright_black"] = "948E8E", ["ansi_9_bright_red"] = "FF6B5C", ["ansi_10_bright_green"] = "5FAA8E", ["ansi_11_bright_yellow"] = "FF8540", ["ansi_12_bright_blue"] = "3D6BA8", ["ansi_13_bright_magenta"] = "9D7660", ["ansi_14_bright_cyan"] = "E0E0E0", ["ansi_15_bright_white"] = "FFFFFF"}
@@ -272,7 +278,9 @@ if hl.plugin.mios_lamp then
   end
  end
  hl.window_rule({["name"] = "mios-lamp-shade", ["match"] = {["tag"] = "mios-lamp-anim"}, ["tag"] = "+shader_open:" .. fx})
- hl.window_rule({["name"] = "mios-lamp-bars", ["match"] = {["tag"] = "mios-lamp-anim"}, ["hyprbars:no_bar"] = true})
+ if type(hl.plugin.hyprbars) == "table" then
+  hl.window_rule({["name"] = "mios-lamp-bars", ["match"] = {["tag"] = "mios-lamp-anim"}, ["hyprbars:no_bar"] = true})
+ end
 end
 end)
 

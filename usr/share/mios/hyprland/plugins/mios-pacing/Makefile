@@ -5,7 +5,7 @@
 # AI-related: usr/share/mios/hyprland/plugins/mios-pacing/main.cpp, usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp, usr/share/mios/hyprland/plugins/mios-pacing/tests/pacing_test.cpp, usr/share/mios/mios.toml
 
 ifeq ($(CXX),g++)
-    EXTRA_FLAGS = --no-gnu-unique
+    EXTRA_FLAGS = -fno-gnu-unique
 else
     EXTRA_FLAGS =
 endif

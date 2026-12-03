@@ -41,14 +41,14 @@ index 0000000..68a25f4
 +    return modif.enabled && !modif.modifs.empty();
 +}
 diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
-index 218b809..ae66488 100644
+index 218b809..9475305 100644
 --- a/hyprbars/barDeco.cpp
 +++ b/hyprbars/barDeco.cpp
 @@ -25,6 +25,24 @@
  #include <hyprland/src/layout/LayoutManager.hpp>
  #include <hyprland/src/render/OpenGL.hpp>
  #include <hyprland/src/state/MonitorState.hpp>
-+#include <hyprland/src/managers/EventManager.hpp>
++#include <hyprland/src/ipc/s2/S2.hpp>
 +#include <hyprland/src/pointer/PointerManager.hpp>
 +
 +#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
@@ -317,7 +317,7 @@ index 218b809..ae66488 100644
 +        for (const auto LEVEL : {ZWLR_LAYER_SHELL_V1_LAYER_TOP, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY}) {
 +            for (auto const& lsw : PMON->m_layerSurfaceLayers[LEVEL]) {
 +                const auto ls = lsw.lock();
-+                if (!ls || !ls->m_mapped || ls->m_geometry.w <= 0 || ls->m_geometry.h <= 0)
++                if (!ls || !ls->mapped() || ls->m_geometry.w <= 0 || ls->m_geometry.h <= 0)
 +                    continue;
 +                if (std::ranges::none_of(names, [&](const std::string& n) { return n == ls->m_namespace; }))
 +                    continue;
@@ -334,7 +334,7 @@ index 218b809..ae66488 100644
 +            seenSelf = true;
 +            continue;
 +        }
-+        if (!o->m_isMapped || o->isHidden() || o->m_workspace != W->m_workspace || o->m_monitor != W->m_monitor)
++        if (!o->mapped() || o->isHidden() || o->m_workspace != W->m_workspace || o->m_monitor != W->m_monitor)
 +            continue;
 +        const bool ABOVE = W->isFloating() ? (o->isFloating() && seenSelf) : true;
 +        if (!ABOVE)
@@ -400,7 +400,7 @@ index 218b809..ae66488 100644
 +// same fadeIn curve), X,Y,W,H the tab's extent in global layout px including its fillets (GOAL geometry), INSET
 +// 1 when it hangs inside the window. Sent only on change; a closing window sends RAISED 0.
 +void CHyprBar::publishTab(bool gone) {
-+    if (!g_pGlobalState->config.barOverlay->value() || !g_pEventManager)
++    if (!g_pGlobalState->config.barOverlay->value() || !IPC::Socket2::sock())
 +        return;
 +    const auto W = m_pWindow.lock();
 +    if (!W)
@@ -432,7 +432,7 @@ index 218b809..ae66488 100644
 +    if (data == m_lastTabEvent)
 +        return;
 +    m_lastTabEvent = data;
-+    g_pEventManager->postEvent(SHyprIPCEvent{"hyprbarstab", data});
++    IPC::Socket2::sock()->postEvent({"hyprbarstab", data});
 +}
 +
  SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
@@ -822,7 +822,7 @@ index 218b809..ae66488 100644
      renderBarButtons(ctx, &textBox, pMonitor->m_scale, a);
      m_bButtonsDirty = false;
  
-@@ -670,6 +1233,825 @@ void CHyprBar::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, cons
+@@ -670,6 +1233,831 @@ void CHyprBar::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, cons
      }
  }
  
@@ -1259,11 +1259,17 @@ index 218b809..ae66488 100644
 +        static auto PSHADOWSCALE  = CConfigValue<Config::FLOAT>("decoration:shadow:scale");
 +        static auto PSHADOWOFFSET = CConfigValue<Config::VEC2>("decoration:shadow:offset");
 +        static auto PSHADOWSHARP  = CConfigValue<Config::INTEGER>("decoration:shadow:sharp");
++        // Hyprland 0.57.2 owns animated shadow gradients inside its decoration. Read its public
++        // active/inactive configuration targets rather than touching private decoration state.
++        static auto PSHADOWCOL = CConfigValue<Config::IComplexConfigValue>("decoration:shadow:color");
++        static auto PSHADOWINACTIVE = CConfigValue<Config::IComplexConfigValue>("decoration:shadow:color_inactive");
++        const auto* SHADOWCOL = static_cast<Config::CGradientValueData*>(
++            (pWindow == Desktop::focusState()->window() || !PSHADOWINACTIVE.setByUser()) ? PSHADOWCOL.ptr() : PSHADOWINACTIVE.ptr());
 +        float       shTop = 0, shRange = 1, shPower = 1, shA = 0;
 +        CHyprColor  shCol{0, 0, 0, 0};
-+        if (!T.inset && g_pGlobalState->config.pillShadowComp->value() && *PSHADOWS && !*PSHADOWSHARP && *PSHADOWSIZE > 0 && !pWindow->m_realShadowColor.m_colors.empty()) {
++        if (!T.inset && g_pGlobalState->config.pillShadowComp->value() && *PSHADOWS && !*PSHADOWSHARP && *PSHADOWSIZE > 0 && SHADOWCOL && !SHADOWCOL->m_colors.empty()) {
 +            const double S     = pMonitor->m_scale;
-+            const auto   POS   = pWindow->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - pMonitor->m_position + pWindow->m_floatingOffset;
++            const auto   POS   = pWindow->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - pMonitor->m_position + pWindow->presentation().floatingOffset();
 +            const auto   SIZE  = pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
 +            const auto   WSOFF = pWindow->m_workspace && !(pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED) ? pWindow->m_workspace->m_renderOffset->value() : Vector2D{};
 +            const double H     = SIZE.y + 2.0 * *PSHADOWSIZE;
@@ -1273,7 +1279,7 @@ index 218b809..ae66488 100644
 +            shTop              = (float)(std::round(TOPL * S) - T.box.y);
 +            shRange            = (float)(*PSHADOWSIZE * S);
 +            shPower            = (float)std::clamp(*PSHADOWPOWER, (Config::INTEGER)1, (Config::INTEGER)4);
-+            shCol              = pWindow->m_realShadowColor.m_colors.front();
++            shCol              = SHADOWCOL->m_colors.front();
 +            shA                = (float)(shCol.a * T.alpha);
 +        }
 +
@@ -1363,7 +1369,7 @@ index 218b809..ae66488 100644
 +        }
 +
 +        const auto TRANSFORM = Math::wlTransformToHyprutils(Math::invertTransform(pMonitor->m_transform));
-+        Mat3x3     matrix    = g_pHyprRenderer->projectBoxToTarget(T.box, TRANSFORM);
++        Mat3x3     matrix    = g_pHyprRenderer->projectBoxToTarget(ctx, T.box, TRANSFORM);
 +        matrix.transpose();
 +
 +        glActiveTexture(GL_TEXTURE0);
@@ -1448,7 +1454,7 @@ index 218b809..ae66488 100644
 +    // Monitor-local logical geometry. The strip is bar_height tall directly above the window; the tab's
 +    // baseline B sits 1px inside the window's top edge so the two read as one pane (no seam).
 +    // Inset (computeInset): the same tab mirrored, hanging down inside the window from its top edge.
-+    const CBox   STRIP   = assignedBoxGlobal().translate(PWINDOW->m_floatingOffset - pMonitor->m_position);
++    const CBox   STRIP   = assignedBoxGlobal().translate(PWINDOW->presentation().floatingOffset() - pMonitor->m_position);
 +    const double tabH    = tabHeight(); // the strip's height: bar_height, the touch target on mobile tabs
 +    const double EDGE    = INSET ? STRIP.y : STRIP.y + tabH; // the window's top edge
 +    const double B       = EDGE + 1;
@@ -1588,9 +1594,9 @@ index 218b809..ae66488 100644
 +                ctx.m_data.primarySurfaceUVBottomRight = Vector2D(-1, -1);
 +                if (g_pGlobalState->config.pillBlur->value() && *PENABLEBLURGLOBAL) {
 +                    // Glass: the blurred backdrop, masked to the silhouette by the texture's own alpha, under the tint.
-+                    auto blurred = g_pHyprRenderer->blurMainFramebuffer(1.F, &damage);
++                    auto blurred = g_pHyprRenderer->blurMainFramebuffer(ctx, 1.F, damage);
 +                    g_pHyprOpenGL->renderTexture(ctx, m_pTabTex, texBox,
-+                                                 {.blur = true, .blurA = 1.F, .blurredBG = blurred, .a = SHAPEA, .discardMode = DISCARD_ALPHA, .discardOpacity = 0.004F});
++                                                 {.blur = true, .blurA = 1.F, .blurredBG = blurred ? blurred->getTexture() : nullptr, .a = SHAPEA, .discardMode = DISCARD_ALPHA, .discardOpacity = 0.004F});
 +                } else
 +                    g_pHyprOpenGL->renderTexture(ctx, m_pTabTex, texBox, {.a = SHAPEA});
 +                ctx.m_data.primarySurfaceUVTopLeft     = UVTL;
@@ -1635,8 +1641,8 @@ index 218b809..ae66488 100644
 +    if (BTNA > 0.001F) {
 +        // clipped at the window edge, so melting circles vanish into it
 +        ctx.m_data.clipBox = INSET ? CBox{texBox.x, texBox.y, texBox.w, texBox.h} : CBox{texBox.x, texBox.y, texBox.w, std::round(B * S) - texBox.y};
-+        renderBarButtons(&barBox, S, BTNA);
-+        renderBarButtonsText(&barBox, S, BTNA);
++        renderBarButtons(ctx, &barBox, S, BTNA);
++        renderBarButtonsText(ctx, &barBox, S, BTNA);
 +        ctx.m_data.clipBox = OLDCLIP;
 +    }
 +
@@ -1648,7 +1654,7 @@ index 218b809..ae66488 100644
  eDecorationType CHyprBar::getDecorationType() {
      return DECORATION_CUSTOM;
  }
-@@ -688,6 +2070,17 @@ void CHyprBar::onConfigReloaded() {
+@@ -688,6 +2076,17 @@ void CHyprBar::onConfigReloaded() {
  }
  
  void CHyprBar::damageEntire() {
@@ -1657,7 +1663,7 @@ index 218b809..ae66488 100644
 +        // both strips (above and inside the top edge): the tab may have just moved between them
 +        auto box = assignedBoxGlobal();
 +        if (validMapped(m_pWindow))
-+            box.translate(m_pWindow->m_floatingOffset);
++            box.translate(m_pWindow->presentation().floatingOffset());
 +        const double H = tabHeight();
 +        box            = {box.x, m_bInset ? box.y - H : box.y, box.w, 2 * H};
 +        g_pHyprRenderer->damageBox(box.expand(std::max<double>(4.0, g_pGlobalState->config.pillMerge->value() + 4.0)));
@@ -1666,7 +1672,7 @@ index 218b809..ae66488 100644
      g_pHyprRenderer->damageBox(assignedBoxGlobal());
  }
  
-@@ -696,10 +2089,16 @@ Vector2D CHyprBar::cursorRelativeToBar() {
+@@ -696,10 +2095,16 @@ Vector2D CHyprBar::cursorRelativeToBar() {
  }
  
  eDecorationLayer CHyprBar::getDecorationLayer() {
@@ -1683,7 +1689,7 @@ index 218b809..ae66488 100644
      return DECORATION_ALLOWS_MOUSE_INPUT | (g_pGlobalState->config.barPartOfWindow->value() ? DECORATION_PART_OF_MAIN_WINDOW : 0);
  }
  
-@@ -708,7 +2107,15 @@ CBox CHyprBar::assignedBoxGlobal() {
+@@ -708,7 +2113,15 @@ CBox CHyprBar::assignedBoxGlobal() {
          return {};
  
      CBox box = m_bAssignedBox;
@@ -1700,7 +1706,7 @@ index 218b809..ae66488 100644
  
      const auto PWORKSPACE      = m_pWindow->m_workspace;
      const auto WORKSPACEOFFSET = PWORKSPACE && !(m_pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED) ? PWORKSPACE->m_renderOffset->value() : Vector2D();
-@@ -729,11 +2136,15 @@ void CHyprBar::updateRules() {
+@@ -729,11 +2142,15 @@ void CHyprBar::updateRules() {
      const auto PWINDOW              = m_pWindow.lock();
      auto       prevHidden           = m_hidden;
      auto       prevForcedTitleColor = m_bForcedTitleColor;
@@ -1716,7 +1722,7 @@ index 218b809..ae66488 100644
      if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->nobarRuleIdx))
          m_hidden = truthy(PWINDOW->m_ruleApplicator->m_otherProps.props.at(g_pGlobalState->nobarRuleIdx)->effect);
      if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->barColorRuleIdx))
-@@ -741,7 +2152,14 @@ void CHyprBar::updateRules() {
+@@ -741,7 +2158,14 @@ void CHyprBar::updateRules() {
      if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->titleColorRuleIdx))
          m_bForcedTitleColor = CHyprColor(Config::ParserUtils::parseColor(PWINDOW->m_ruleApplicator->m_otherProps.props.at(g_pGlobalState->titleColorRuleIdx)->effect).value_or(0));
  
@@ -1732,7 +1738,7 @@ index 218b809..ae66488 100644
          g_pDecorationPositioner->repositionDeco(this);
      if (prevForcedTitleColor != m_bForcedTitleColor)
          m_bTitleColorChanged = true;
-@@ -758,17 +2176,91 @@ void CHyprBar::damageOnButtonHover() {
+@@ -758,17 +2182,91 @@ void CHyprBar::damageOnButtonHover() {
  
      const auto COORDS = cursorRelativeToBar();
  
@@ -1792,7 +1798,7 @@ index 218b809..ae66488 100644
 +        return false;
 +    PHLWINDOW window;
 +    for (const auto& w : Desktop::windowState()->windows())
-+        if (w && w.get() == identity && w->m_isMapped) { window = w; break; }
++        if (w && w.get() == identity && w->mapped()) { window = w; break; }
 +    if (!window)
 +        return false;
 +    const auto& cfg = g_pGlobalState->config;
@@ -1993,7 +1999,7 @@ index 2911644..08923d0 100644
  
  inline UP<SGlobalState> g_pGlobalState;
 diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
-index 3d88b57..73d92bb 100644
+index 3d88b57..f924a8a 100644
 --- a/hyprbars/main.cpp
 +++ b/hyprbars/main.cpp
 @@ -30,6 +30,8 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
@@ -2179,14 +2185,12 @@ index 3d88b57..73d92bb 100644
  
      // add deco to existing windows
      for (auto& w : Desktop::windowState()->windows()) {
-@@ -231,18 +361,38 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -231,18 +361,35 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
          onNewWindow(w);
      }
  
 -    HyprlandAPI::reloadConfig();
-+    if (Config::mgr()->type() == Config::CONFIG_LEGACY)
-+        HyprlandAPI::reloadConfig();
- 
+-
      return {"hyprbars", "A plugin to add title bars to windows.", "Vaxry", "1.0"};
  }
  

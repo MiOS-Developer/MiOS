@@ -8616,9 +8616,13 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             ] {
                 assert!(pane.contains(kv), "pane rule lacks {kv}: {pane}");
             }
-            let bars = rule_line(&out, "mios-shaderglass-bars").expect("loaded plugin owns the separate bar rule");
+            let bars = rule_line(&out, "mios-shaderglass-bars")
+                .expect("loaded plugin owns the separate bar rule");
             assert!(bars.contains("hyprbars:no_bar=true"), "{bars}");
-            assert!(!pane.contains("hyprbars:"), "the core rule must never depend on a plugin: {pane}");
+            assert!(
+                !pane.contains("hyprbars:"),
+                "the core rule must never depend on a plugin: {pane}"
+            );
             // Click-through is the tag rule's job (miosd toggles the tag), never the static rule's; captures keep it.
             assert!(
                 !pane.contains("no_focus") && !pane.contains("no_screen_share"),
@@ -8691,10 +8695,19 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             assert!(rule_line(&out, "mios-shaderglass-tools").is_some(), "{out}");
             assert!(rule_line(&out, "mios-shaderglass-bars").is_none(), "{out}");
             assert!(rule_line(&out, "mios-lamp-bars").is_none(), "{out}");
-            assert!(out.contains("enabled hyprbars feature unavailable"), "{out}");
-            assert!(out.contains("enabled windowshade feature unavailable"), "{out}");
+            assert!(
+                out.contains("enabled hyprbars feature unavailable"),
+                "{out}"
+            );
+            assert!(
+                out.contains("enabled windowshade feature unavailable"),
+                "{out}"
+            );
             assert!(!out.contains("unknown window-rule field"), "{out}");
-            assert!(out.contains("bind SUPER + G /usr/bin/mios-shaderglass toggle"), "{out}");
+            assert!(
+                out.contains("bind SUPER + G /usr/bin/mios-shaderglass toggle"),
+                "{out}"
+            );
         }
 
         #[test]

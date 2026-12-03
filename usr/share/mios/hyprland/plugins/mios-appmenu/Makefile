@@ -5,7 +5,7 @@
 # AI-related: usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp, usr/share/mios/hyprland/plugins/mios-appmenu/appmenu.xml, usr/share/mios/mios.toml
 
 ifeq ($(CXX),g++)
-    EXTRA_FLAGS = --no-gnu-unique
+    EXTRA_FLAGS = -fno-gnu-unique
 else
     EXTRA_FLAGS =
 endif
