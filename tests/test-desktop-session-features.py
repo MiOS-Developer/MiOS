@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: What a person at a MiOS desktop has to find working: the system dconf defaults (font, cursor, window buttons)
-#          reach GTK apps. Each case runs the real install stage or program in a
+#          reach GTK apps, the default cursor theme is the MiOS one. Each case runs the real install stage or program in a
 #          private mount namespace (bubblewrap) and reads the result the way an application does.
-# AI-related: automation/10-locale-theme.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml
+# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml
 # AI-functions: Sandbox, SystemThemeDefaults
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -70,6 +71,25 @@ class SystemThemeDefaults(Sandbox):
             with self.subTest(key=key):
                 read = self.run_in(["dconf", "read", key], binds, {"XDG_CONFIG_HOME": "/tmp/none"})
                 self.assertEqual(read.stdout.strip(), f"'{value}'", read.stderr)
+
+    def test_default_cursor_theme_is_the_mios_one(self):
+        text = (ROOT / "automation/57-gnome.sh").read_text(encoding="utf-8")
+        block = re.search(r'mios_ok "Bibata cursor installed[^\n]*\n(.*?)mkdir -p /usr/share/cursors', text, re.S)
+        self.assertIsNotNone(block, "57-gnome.sh: no step after the cursor theme is installed")
+        theme = SSOT["theme"]["cursor_linux"]["theme"]
+        icons, alternatives = self.base / "icons", self.base / "alternatives"
+        (icons / theme / "cursors").mkdir(parents=True)
+        (icons / theme / "cursor.theme").write_text(f"[Icon Theme]\nName={theme}\n")
+        (icons / "default").mkdir()
+        (icons / "default/index.theme").write_text("[Icon Theme]\nInherits=Adwaita\n")  # as libXcursor ships it
+        alternatives.mkdir()
+        (self.bin / "step.sh").write_text("set -euo pipefail\nmios_ok() { :; }\n"
+                                          f"BIBATA_DIR=/usr/share/icons/{theme}\n" + block.group(1))
+        result = self.run_in(["bash", "/tmp/bin/step.sh"],
+                             {"/usr/share/icons": icons, "/etc/alternatives": alternatives,
+                              "/var/lib/alternatives": alternatives})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Inherits={theme}\n", (icons / "default/index.theme").read_text())
 
 
 if __name__ == "__main__":
