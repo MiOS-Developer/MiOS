@@ -2002,6 +2002,41 @@ async def responses_api_logic(request: Request) -> Any:
     if body.get("instructions"):
         msgs.append({"role": "system", "content": str(body["instructions"])})
 
+    def invalid_input(message):
+        return JSONResponse(status_code=400, content={"error": {
+            "message": message, "type": "invalid_request_error", "param": "input"}})
+
+    def message_content(content, *, tool_output=False):
+        if isinstance(content, str):
+            return content
+        if not isinstance(content, list):
+            raise ValueError("message content must be a string or a list")
+        parts = []
+        for part in content:
+            if not isinstance(part, dict):
+                raise ValueError("message content parts must be objects")
+            kind = part.get("type")
+            if kind in ("input_text", "output_text", "text"):
+                if not isinstance(part.get("text"), str):
+                    raise ValueError("text content must be a string")
+                parts.append({"type": "text", "text": part["text"]})
+            elif kind == "input_image" or (tool_output and kind == "image_url"):
+                image = part.get("image_url")
+                # Open WebUI retains Chat-format content in function outputs.
+                url = image.get("url") if isinstance(image, dict) and tool_output else image
+                detail = (image.get("detail", "auto") if isinstance(image, dict) and tool_output
+                          else part.get("detail", "auto"))
+                if (not isinstance(url, str) or not url.strip() or part.get("file_id")
+                        or detail not in ("auto", "low", "high")):
+                    raise ValueError("input_image requires an image_url and a valid detail")
+                parts.append({"type": "image_url", "image_url": {"url": url, "detail": detail}})
+            else:
+                # File/audio and future standard input kinds require an
+                # explicit adapter; never silently discard them.
+                raise ValueError("unsupported message content type")
+        return (parts if any(part["type"] == "image_url" for part in parts)
+                else "".join(part["text"] for part in parts))
+
     def append_call(call):
         # Responses puts parallel calls in adjacent input items. Chat expects
         # their outputs after ONE assistant turn containing all those calls.
@@ -2017,7 +2052,7 @@ async def responses_api_logic(request: Request) -> Any:
     elif isinstance(inp, list):
         for it in inp:
             if not isinstance(it, dict):
-                continue
+                return invalid_input("input items must be objects")
             itype = it.get("type")
             if itype in ("function_call", "custom_tool_call"):
                 cid = it.get("call_id") or it.get("id") or f"call_{uuid.uuid4().hex[:12]}"
@@ -2040,7 +2075,12 @@ async def responses_api_logic(request: Request) -> Any:
             elif itype in ("function_call_output", "custom_tool_call_output"):
                 cid = it.get("call_id") or it.get("id") or ""
                 out = it.get("output", "")
-                if not isinstance(out, str):
+                if isinstance(out, list):
+                    try:
+                        out = message_content(out, tool_output=True)
+                    except ValueError as error:
+                        return invalid_input(str(error))
+                elif not isinstance(out, str):
                     out = json.dumps(out)
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": out})
             elif itype == "reasoning":
@@ -2054,13 +2094,19 @@ async def responses_api_logic(request: Request) -> Any:
                         "message": "unsupported input item type",
                         "type": "invalid_request_error", "param": "input"}})
                 role = it.get("role") or "user"
+                if role not in ("user", "assistant", "system", "developer"):
+                    return invalid_input("unsupported message role")
                 c = it.get("content")
                 if isinstance(c, list):
-                    c = "".join(p.get("text", "") for p in c if isinstance(p, dict)
-                                and p.get("type") in ("input_text", "output_text", "text"))
+                    try:
+                        c = message_content(c)
+                    except ValueError as error:
+                        return invalid_input(str(error))
                 elif not isinstance(c, str):
-                    c = str(c or "")
+                    return invalid_input("message content must be a string or a list")
                 msgs.append({"role": role, "content": c})
+    elif inp is not None:
+        return invalid_input("input must be a string or a list")
 
     if not msgs:
         return JSONResponse(content={"error": {"message": "you must provide 'input'",

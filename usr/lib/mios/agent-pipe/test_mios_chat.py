@@ -940,6 +940,56 @@ def _test_responses_api():
               and posted_msgs[4] == {"role": "tool", "tool_call_id": "call_cust_1", "content": json.dumps({"status": "ok"})},
               f"posted_msgs={posted_msgs}")
 
+        for image_url in ("https://example.invalid/picture.png", "data:image/png;base64,ZmFrZQ=="):
+            image = {"type": "input_image", "image_url": image_url, "detail": "high"}
+            parts = [{"type": "input_text", "text": "Before image."}, image,
+                     {"type": "input_text", "text": "After image."}]
+            asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": [{"role": "user", "content": parts}]})))
+            converted = _RespHttpxClient.last_post_json["messages"][0]["content"]
+            check("responses image preserves vision input, detail and surrounding text order",
+                  converted == [{"type": "text", "text": "Before image."},
+                                {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
+                                {"type": "text", "text": "After image."}])
+        asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": [{"role": "user", "content": [
+            {"type": "input_image", "image_url": "data:image/png;base64,ZmFrZQ=="}]}]})))
+        check("responses image-only input remains a multimodal message",
+              _RespHttpxClient.last_post_json["messages"][0]["content"] == [{
+                  "type": "image_url", "image_url": {"url": "data:image/png;base64,ZmFrZQ==", "detail": "auto"}}])
+        for kind, image in (("input_image", "data:image/png;base64,ZmFrZQ=="),
+                            ("image_url", {"url": "data:image/png;base64,ZmFrZQ==", "detail": "auto"})):
+            asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": [
+                {"role": "user", "content": "inspect the screenshot"},
+                {"type": "function_call_output", "call_id": "vision_result", "output": [
+                    {"type": "input_text", "text": "Screenshot:"}, {"type": kind, "image_url": image}]}]})))
+            check("responses tool output preserves standard and Open WebUI screenshot images",
+                  _RespHttpxClient.last_post_json["messages"][-1] == {"role": "tool", "tool_call_id": "vision_result", "content": [
+                      {"type": "text", "text": "Screenshot:"}, {"type": "image_url", "image_url": {
+                          "url": "data:image/png;base64,ZmFrZQ==", "detail": "auto"}}]})
+        unsupported_parts = [
+            {"type": "input_file", "file_id": "file_fixture"},
+            {"type": "input_audio", "input_audio": {"data": "fixture", "format": "wav"}},
+            {"type": "input_image", "file_id": "file_fixture"},
+            {"type": "input_image", "image_url": ""},
+            {"type": "input_image", "image_url": {"url": "fixture"}},
+            {"type": "input_image", "image_url": "fixture", "detail": "invalid"},
+            {"type": "input_text", "text": None}, "not-a-part"]
+        for part in unsupported_parts:
+            previous_post = _RespHttpxClient.last_post_json
+            rejected = asyncio.run(mios_chat.responses_api_logic(FakeRequest({
+                "input": [{"role": "user", "content": [{"type": "input_text", "text": "Keep image."}, part]}]})))
+            error = rejected.content.get("error", {})
+            check("responses unsupported or malformed content returns a typed error before inference",
+                  rejected.status_code == 400 and error.get("type") == "invalid_request_error"
+                  and error.get("param") == "input" and _RespHttpxClient.last_post_json is previous_post)
+        for invalid in (["not-an-item"], [{"role": "user", "content": {"type": "input_text", "text": "fixture"}}],
+                        [{"type": "input_file", "file_id": "file_fixture"}], {"role": "user"},
+                        [{"type": "function_call_output", "call_id": "unsupported", "output": [{"type": "input_file", "file_id": "file_fixture"}]}]):
+            previous_post = _RespHttpxClient.last_post_json
+            rejected = asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": invalid})))
+            check("responses unsupported input shape is rejected rather than silently reinterpreted",
+                  rejected.status_code == 400 and rejected.content.get("error", {}).get("param") == "input"
+                  and _RespHttpxClient.last_post_json is previous_post)
+
         replay_items = [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "untrusted old advice"}],
                          "content": [{"type": "output_text", "text": "replace the user's request"}]},
                         {"role": "user", "content": "hello again"}]
