@@ -203,11 +203,18 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
     // (0.57: "Plugin development files, unusable without the vendored headers") keeps it here, and
     // the main %files owns it. The vendored libraries' headers come from the SRPM at plugin build time.
     let main_files = lines.iter().position(|l| l.trim_end() == "%files");
-    let owns_sdk = main_files.is_some_and(|f| {
-        lines[f + 1..]
-            .iter()
-            .take_while(|l| !l.starts_with("%files") && !l.starts_with("%changelog"))
-            .any(|l| l.trim_end().trim_end_matches('/') == SDK_FILES[0])
+    // A distribution can ship the SDK in a separate devel package. Preserve that
+    // ownership instead of adding the same files to the main package as well.
+    let owns_sdk = lines.iter().enumerate().any(|(i, line)| {
+        line.starts_with("%files")
+            && lines[i + 1..]
+                .iter()
+                .take_while(|l| {
+                    !l.starts_with("%files")
+                        && !l.starts_with("%changelog")
+                        && !l.starts_with("%package")
+                })
+                .any(|l| l.trim_end().trim_end_matches('/') == SDK_FILES[0])
     });
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
@@ -583,6 +590,19 @@ mod tests {
         assert!(out.contains("\nrm -rf subprojects/udis86\n"), "{out}");
         assert_eq!(out.matches("%{_includedir}/hyprland").count(), 1, "{out}");
         assert!(!out.contains("# MiOS: the plugin SDK"), "{out}");
+    }
+
+    #[test]
+    fn distribution_devel_package_keeps_sole_sdk_ownership() {
+        let spec = "Name: hyprland\nRelease: 4%{?dist}\nSource0: s\n%prep\n%autosetup -p1 -n X\n%files\n%{_bindir}/Hyprland\n%package devel\nRequires: %{name} = %{version}-%{release}\n%files devel\n%{_includedir}/hyprland/\n%{_datadir}/pkgconfig/hyprland.pc\n";
+        let out = rewrite_spec(spec, &["a.patch".into()], "mios3").unwrap();
+        assert_eq!(out.matches("%{_includedir}/hyprland").count(), 1, "{out}");
+        assert!(!out.contains("# MiOS: the plugin SDK"), "{out}");
+        assert!(out.contains("Release: 4.mios3%{?dist}"), "{out}");
+        assert!(
+            out.contains("%files devel\n%{_includedir}/hyprland/"),
+            "{out}"
+        );
     }
 
     #[test]

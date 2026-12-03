@@ -25,7 +25,7 @@ index c02a3da..b42ff23 100644
      PkgConfig::PIXMAN
      PkgConfig::LIBDRM
      PkgConfig::XKBCOMMON
-@@ -139,8 +144,35 @@ target_link_libraries(hypr3d PRIVATE
+@@ -139,8 +144,42 @@ target_link_libraries(hypr3d PRIVATE
      EGL
      dl
  )
@@ -41,14 +41,21 @@ index c02a3da..b42ff23 100644
 +# MiOS explicit generated content-type declaration
 +target_compile_options(hypr3d PRIVATE -include "${HYPRLAND_PROTOCOLS_INCLUDE}/content-type-v1.hpp")
 +
-+# Use the compositor-matched private Lua API; the system Lua may have another ABI.
++# Match the compositor provider: vendored builds need their private PIC Lua;
++# a system-SDK compositor uses the same system Lua API.
++option(HYPRLAND_USE_SYSTEM_LUA "Use the system-SDK compositor's Lua" OFF)
 +set(HYPRLAND_LUA_ROOT "" CACHE PATH "Compositor-matched Lua source containing src/lua.h and src/liblua.a")
-+if(NOT EXISTS "${HYPRLAND_LUA_ROOT}/src/lua.h" OR NOT EXISTS "${HYPRLAND_LUA_ROOT}/src/liblua.a")
-+    message(FATAL_ERROR "Pass -DHYPRLAND_LUA_ROOT with the compositor-matched PIC Lua archive")
++if(HYPRLAND_USE_SYSTEM_LUA)
++    pkg_check_modules(MIOS_LUA REQUIRED IMPORTED_TARGET lua>=5.5)
++    target_link_libraries(hypr3d PRIVATE PkgConfig::MIOS_LUA)
++else()
++    if(NOT EXISTS "${HYPRLAND_LUA_ROOT}/src/lua.h" OR NOT EXISTS "${HYPRLAND_LUA_ROOT}/src/liblua.a")
++        message(FATAL_ERROR "Pass -DHYPRLAND_LUA_ROOT with the compositor-matched PIC Lua archive")
++    endif()
++    target_include_directories(hypr3d BEFORE PRIVATE "${HYPRLAND_LUA_ROOT}/src")
++    target_link_libraries(hypr3d PRIVATE "${HYPRLAND_LUA_ROOT}/src/liblua.a")
++    target_link_options(hypr3d PRIVATE "LINKER:--exclude-libs,liblua.a")
 +endif()
-+target_include_directories(hypr3d BEFORE PRIVATE "${HYPRLAND_LUA_ROOT}/src")
-+target_link_libraries(hypr3d PRIVATE "${HYPRLAND_LUA_ROOT}/src/liblua.a")
-+target_link_options(hypr3d PRIVATE "LINKER:--exclude-libs,liblua.a")
 +
 +include(CTest)
 +if(BUILD_TESTING)

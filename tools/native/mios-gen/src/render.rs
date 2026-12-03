@@ -9631,6 +9631,66 @@ pub mod hyprglass_build {
         }
         Ok(archive)
     }
+    #[derive(Debug, PartialEq)]
+    enum SdkLayout {
+        Vendored,
+        System,
+    }
+
+    /// The source provider determines the SDK and Lua linkage. A system SDK is
+    /// accepted only when its spec explicitly builds the compositor with every
+    /// system dependency; a missing vendor archive never silently changes mode.
+    fn sdk_layout(spec: &str) -> Result<SdkLayout, String> {
+        if spec.lines().any(|line| {
+            line.split_once(':').is_some_and(|(tag, value)| {
+                tag.trim().starts_with("Source") && value.contains("lua-")
+            })
+        }) {
+            srpm_lua(spec)?;
+            return Ok(SdkLayout::Vendored);
+        }
+        let required = [
+            "aquamarine-devel",
+            "hyprutils-devel",
+            "hyprlang-devel",
+            "hyprcursor-devel",
+            "hyprgraphics-devel",
+            "hyprwire-devel",
+            "lua-devel",
+        ];
+        for dependency in required {
+            if !spec.lines().any(|line| {
+                line.strip_prefix("BuildRequires:")
+                    .is_some_and(|value| value.split_whitespace().any(|word| word == dependency))
+            }) {
+                return Err(format!("Compositor SRPM has neither a complete vendored SDK nor explicit system {dependency}"));
+            }
+        }
+        Ok(SdkLayout::System)
+    }
+
+    fn system_sdk_versions(header: &str) -> Result<Vec<(&'static str, String)>, String> {
+        let mut versions = Vec::new();
+        for (define, module) in [
+            ("AQUAMARINE_VERSION", "aquamarine"),
+            ("HYPRUTILS_VERSION", "hyprutils"),
+            ("HYPRLANG_VERSION", "hyprlang"),
+            ("HYPRCURSOR_VERSION", "hyprcursor"),
+            ("HYPRGRAPHICS_VERSION", "hyprgraphics"),
+        ] {
+            let version = header
+                .lines()
+                .find_map(|line| {
+                    let words: Vec<_> = line.split_whitespace().collect();
+                    (words.len() == 3 && words[0] == "#define" && words[1] == define)
+                        .then(|| words[2].trim_matches('"').to_owned())
+                })
+                .ok_or_else(|| format!("Compositor SDK version.h lacks {define}"))?;
+            versions.push((module, version));
+        }
+        Ok(versions)
+    }
+
     fn find(dir: &Path, prefix: &str, suffix: &str, directory: bool) -> Result<PathBuf, String> {
         let paths = fs::read_dir(dir)
             .map_err(|e| e.to_string())?
@@ -10058,8 +10118,8 @@ pub mod hyprglass_build {
     }
 
     /// Build the compositor plugin [desktop.hyprland.<plugin>] against the installed SDK.
-    /// The ABI hold (hyprland_version, build_jobs) is [desktop.hyprland.hyprglass]'s; the Lua comes from the compositor SRPM,
-    /// shared by every plugin loaded into the same compositor.
+    /// The ABI hold (hyprland_version, build_jobs) is [desktop.hyprland.hyprglass]'s.
+    /// The compositor SRPM selects its vendored or system SDK and matching Lua API.
     pub fn run_plugin(root: &Path, srpm: Option<&Path>, plugin: &str) -> Result<String, String> {
         if !Path::new("/run/.containerenv").exists() {
             return Err("Run this build inside podman-MiOS-DEV".into());
@@ -10140,14 +10200,46 @@ pub mod hyprglass_build {
             "-I/usr/include/hyprland/protocols".into(),
             "-I/usr/include/hyprland/src".into(),
         ];
-        for name in [
-            "hyprutils",
-            "hyprlang",
-            "hyprcursor",
-            "hyprgraphics",
-            "aquamarine",
-        ] {
-            let archive = find(sdk, &format!("{name}-"), ".tar.gz", false)?;
+        let spec = fs::read_to_string(find(sdk, "", ".spec", false)?).map_err(|e| e.to_string())?;
+        let layout = sdk_layout(&spec)?;
+        let jobs = h
+            .get("build_jobs")
+            .and_then(Value::as_integer)
+            .filter(|n| (1..=64).contains(n))
+            .ok_or("Invalid hyprglass.build_jobs")?;
+        let lua_dir = if layout == SdkLayout::Vendored {
+            for name in [
+                "hyprutils",
+                "hyprlang",
+                "hyprcursor",
+                "hyprgraphics",
+                "aquamarine",
+            ] {
+                let archive = find(sdk, &format!("{name}-"), ".tar.gz", false)?;
+                command(
+                    "tar",
+                    &[
+                        "-xzf".into(),
+                        archive.display().to_string(),
+                        "-C".into(),
+                        sdk.display().to_string(),
+                    ],
+                    sdk,
+                )?;
+                includes.push(format!(
+                    "-I{}",
+                    find(sdk, &format!("{name}-"), "", true)?
+                        .join("include")
+                        .display()
+                ));
+            }
+            let archive = lua_archive(sdk)?;
+            let lua_name = archive
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".tar.gz"))
+                .ok_or("Invalid Lua archive name")?
+                .to_string();
             command(
                 "tar",
                 &[
@@ -10158,46 +10250,54 @@ pub mod hyprglass_build {
                 ],
                 sdk,
             )?;
-            includes.push(format!(
-                "-I{}",
-                find(sdk, &format!("{name}-"), "", true)?
-                    .join("include")
-                    .display()
-            ));
-        }
-        let archive = lua_archive(sdk)?;
-        let lua_name = archive
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".tar.gz"))
-            .ok_or("Invalid Lua archive name")?
-            .to_string();
-        command(
-            "tar",
-            &[
-                "-xzf".into(),
-                archive.display().to_string(),
-                "-C".into(),
-                sdk.display().to_string(),
-            ],
-            sdk,
-        )?;
-        let lua_dir = sdk.join(lua_name);
-        let jobs = h
-            .get("build_jobs")
-            .and_then(Value::as_integer)
-            .filter(|n| (1..=64).contains(n))
-            .ok_or("Invalid hyprglass.build_jobs")?;
-        command(
-            "make",
-            &[
-                "MYCFLAGS=-fPIC -fvisibility=hidden".into(),
-                "linux".into(),
-                format!("-j{jobs}"),
-            ],
-            &lua_dir,
-        )?;
-        includes.push(format!("-I{}", lua_dir.join("src").display()));
+            let lua_dir = sdk.join(lua_name);
+            command(
+                "make",
+                &[
+                    "MYCFLAGS=-fPIC -fvisibility=hidden".into(),
+                    "linux".into(),
+                    format!("-j{jobs}"),
+                ],
+                &lua_dir,
+            )?;
+            includes.push(format!("-I{}", lua_dir.join("src").display()));
+            Some(lua_dir)
+        } else {
+            let header = fs::read_to_string("/usr/include/hyprland/src/version.h")
+                .map_err(|e| e.to_string())?;
+            for (module, expected) in system_sdk_versions(&header)? {
+                let actual = output("pkg-config", &["--modversion", module], sdk)?;
+                if actual != expected {
+                    return Err(format!(
+                        "System SDK {module} {actual} does not match compositor {expected}"
+                    ));
+                }
+            }
+            command(
+                "pkg-config",
+                &["--atleast-version=5.5".into(), "lua".into()],
+                sdk,
+            )?;
+            includes.extend(
+                output(
+                    "pkg-config",
+                    &[
+                        "--cflags",
+                        "aquamarine",
+                        "hyprutils",
+                        "hyprlang",
+                        "hyprcursor",
+                        "hyprgraphics",
+                        "hyprwire",
+                        "lua",
+                    ],
+                    sdk,
+                )?
+                .split_whitespace()
+                .map(str::to_owned),
+            );
+            None
+        };
         includes.extend(
             output(
                 "pkg-config",
@@ -10337,11 +10437,14 @@ pub mod hyprglass_build {
             }
             _ => repo.clone(),
         };
-        // The COPR compositor embeds hidden Lua 5.5. Linking system Lua 5.4 corrupts its state.
-        // Keep Lua private; do not bind compositor singleton symbols to plugin-local copies.
+        // Match the source provider's Lua API: private static Lua for the vendored
+        // compositor, or the same system Lua selected by the system SDK spec.
+        let lua_libs = match &lua_dir {
+            Some(directory) => format!("{} -lm -ldl", directory.join("src/liblua.a").display()),
+            None => output("pkg-config", &["--libs", "lua"], sdk)?,
+        };
         let libs = format!(
-            "{} -lm -ldl {}",
-            lua_dir.join("src/liblua.a").display(),
+            "{lua_libs} {}",
             output(
                 "pkg-config",
                 &[
@@ -10380,7 +10483,21 @@ pub mod hyprglass_build {
                         directory.display().to_string(),
                         "-DCMAKE_BUILD_TYPE=Release".into(),
                         "-DHYPRLAND_HEADERS=/usr".into(),
-                        format!("-DHYPRLAND_LUA_ROOT={}", lua_dir.display()),
+                        format!(
+                            "-DHYPRLAND_LUA_ROOT={}",
+                            lua_dir
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        ),
+                        format!(
+                            "-DHYPRLAND_USE_SYSTEM_LUA={}",
+                            if layout == SdkLayout::System {
+                                "ON"
+                            } else {
+                                "OFF"
+                            }
+                        ),
                         "-DHYPRLAND_USE_COMPOSITOR_GRAPHICS=ON".into(),
                         format!("-DCMAKE_CXX_FLAGS={}", includes.join(" ")),
                     ],
@@ -10415,9 +10532,10 @@ pub mod hyprglass_build {
             &["-d", artifact.to_str().ok_or("Invalid artifact path")?],
             sdk,
         )?;
-        if dynamic
-            .lines()
-            .any(|line| line.contains("NEEDED") && line.contains("liblua"))
+        if layout == SdkLayout::Vendored
+            && dynamic
+                .lines()
+                .any(|line| line.contains("NEEDED") && line.contains("liblua"))
         {
             return Err(format!(
                 "{plugin} must not depend on the incompatible system Lua"
@@ -10449,6 +10567,36 @@ pub mod hyprglass_build {
 
         /// The Lua lines of the 0.57.2 SRPM (ashbuk/Hyprland-Fedora hyprland-0.57.2-1, hyprland-copr.spec).
         const SPEC_057: &str = "%global hyprland_version        0.57.2\n# Lua 5.5 (Hyprland requires >= 5.5, Fedora ships 5.4)\n%global lua_ver                 5.5.1\nName: hyprland\nSource0:        https://github.com/hyprwm/Hyprland/archive/refs/tags/v%{hyprland_version}.tar.gz#/%{name}-%{hyprland_version}.tar.gz\nSource22:       https://github.com/hyprwm/hyprlang/archive/refs/tags/v%{hyprlang_ver}.tar.gz#/hyprlang-%{hyprlang_ver}.tar.gz\nSource27:       https://www.lua.org/ftp/lua-%{lua_ver}.tar.gz\nBuildRequires:  readline-devel\n%prep\npushd lua-%{lua_ver}\n";
+
+        #[test]
+        fn system_sdk_requires_the_complete_explicit_source_contract() {
+            let spec = [
+                "aquamarine-devel",
+                "hyprutils-devel",
+                "hyprlang-devel",
+                "hyprcursor-devel",
+                "hyprgraphics-devel",
+                "hyprwire-devel",
+                "lua-devel",
+            ]
+            .map(|p| format!("BuildRequires: {p}\n"))
+            .join("");
+            assert_eq!(sdk_layout(&spec).unwrap(), SdkLayout::System);
+            assert!(sdk_layout(&spec.replace("BuildRequires: lua-devel\n", "")).is_err());
+            assert_eq!(sdk_layout(SPEC_057).unwrap(), SdkLayout::Vendored);
+            assert!(sdk_layout(&(spec + "Source27: lua-%{missing}.tar.gz\n")).is_err());
+        }
+
+        #[test]
+        fn system_sdk_versions_are_bound_to_the_compositor_header() {
+            let header = "#define AQUAMARINE_VERSION \"0.16.0\"\n#define HYPRUTILS_VERSION \"0.14.4\"\n#define HYPRLANG_VERSION \"0.6.8\"\n#define HYPRCURSOR_VERSION \"0.1.14\"\n#define HYPRGRAPHICS_VERSION \"0.7.0\"\n";
+            let versions = system_sdk_versions(header).unwrap();
+            assert!(versions.contains(&("hyprgraphics", "0.7.0".into())));
+            assert!(
+                system_sdk_versions(&header.replace("HYPRGRAPHICS_VERSION", "OTHER_VERSION"))
+                    .is_err()
+            );
+        }
 
         #[test]
         fn the_057_srpm_vendors_lua_551() {
