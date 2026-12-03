@@ -32,6 +32,73 @@ SURFACES = ["portal-surfer", "portal-mozconfig-common", "portal-mozconfig-linux"
             "portal-autoconfig"]
 
 
+CHAT_PROVIDER_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const source=fs.readFileSync(input.path,'utf8');
+const match=source.match(/^function ensureMiOSChatProvider\([^\n]*\n[\s\S]*?^}/m);
+if (!match) throw new Error('missing provider registration');
+const providers=new Map(input.providers || []),errors=[];
+const GenAI={chatProviders:input.unsupported?null:providers};
+// The current active Gecko getter spreads only the registered metadata. This
+// map intentionally belongs to another realm, like a ChromeUtils module export.
+const info=()=>({iconUrl:'default',...providers.get(input.url)});
+const before=info();
+const ctx={URL,miosChatUrl:input.url,miosChatName:input.name,
+  ChromeUtils:{importESModule(uri){
+    if(uri!=='moz-src:///browser/components/genai/GenAI.sys.mjs')throw new Error('wrong module');
+    if(input.throwImport)throw new Error('fixture private import error');
+    return {GenAI};}},Cu:{reportError(value){errors.push(value);}},
+  Services:{prefs:{setStringPref(){throw new Error('selection must not change');}}}};
+vm.createContext(ctx);vm.runInContext(match[0],ctx);
+const first=vm.runInContext('ensureMiOSChatProvider()',ctx);
+const once=JSON.stringify([...providers]);
+const second=vm.runInContext('ensureMiOSChatProvider()',ctx);
+process.stdout.write(JSON.stringify({first,second,before,after:info(),providers:[...providers],
+  stable:once===JSON.stringify([...providers]),errors}));
+'''
+
+
+class TestChatProvider(unittest.TestCase):
+    def run_registration(self, **changes):
+        payload={'path':os.path.join(REPO,'usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl'),
+                 'url':'http://localhost:8200','name':'MiOS AI',
+                 'providers':[['https://operator.example/',{'id':'operator','name':'Private provider','custom':{'keep':True}}]],**changes}
+        proc=subprocess.run(['node','-e',CHAT_PROVIDER_NODE],input=json.dumps(payload),
+                            capture_output=True,text=True,check=True,timeout=15)
+        return json.loads(proc.stdout)
+
+    def test_named_iframe_provider_fixes_sidebar_label_without_changing_peers_or_selection(self):
+        result=self.run_registration()
+        self.assertNotIn('name',result['before'])
+        self.assertTrue(result['first'])
+        self.assertEqual(result['after']['name'],'MiOS AI')
+        self.assertEqual(result['providers'][0],['https://operator.example/',{'id':'operator','name':'Private provider','custom':{'keep':True}}])
+        self.assertTrue(result['second'])
+        self.assertTrue(result['stable'])
+
+    def test_existing_operator_provider_metadata_survives(self):
+        existing={'id':'custom','name':'Operator name','iconUrl':'','custom':{'keep':True}}
+        result=self.run_registration(providers=[['http://localhost:8200',existing]])
+        self.assertEqual(result['providers'],[['http://localhost:8200',existing]])
+        self.assertTrue(result['stable'])
+
+    def test_iframe_web_addresses_have_separate_configuration_controls(self):
+        with open(os.path.join(REPO,'usr/share/mios/configurator/mios.html')) as source:
+            html=source.read()
+        for key in ('browser_ai.provider_url','desktop.portal.gecko.chat_url','ai.endpoint'):
+            self.assertEqual(html.count('data-key="'+key+'"'),1)
+
+    def test_unsupported_api_or_invalid_url_cannot_mutate_provider_metadata(self):
+        for changes in ({'url':'javascript:alert(1)'},{'url':'http://u:p@localhost:8200'},
+                        {'url':'not a URL'},{'unsupported':True},{'throwImport':True}):
+            with self.subTest(changes=changes):
+                result=self.run_registration(**changes)
+                self.assertFalse(result['first'])
+                self.assertEqual(len(result['providers']),1)
+                self.assertNotIn('fixture private',str(result['errors']))
+
+
 class Root:
     """A minimal copy of the repo: SSOT, renderer, stager, gate, portal templates and product tree."""
 
@@ -121,7 +188,11 @@ class TestRender(Case):
         pol = json.loads(self.root.read(f"{TREE}/install/distribution/policies.json"))["policies"]
         self.assertIs(pol["DisableAppUpdate"], True)
         self.assertEqual(pol["Homepage"]["URL"], f"http://localhost:{port}/")
-        self.assertEqual(pol["Preferences"]["browser.ml.chat.provider"]["Value"], f"http://127.0.0.1:{port}/v1")
+        self.assertEqual(pol["Preferences"]["browser.ml.chat.provider"]["Value"],
+                         f"http://localhost:{d['ports']['open_webui']}")
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        self.assertIn(f'const miosInferenceEndpoint = "http://localhost:{port}/v1";', auto)
+        self.assertIn(f'const miosChatUrl = "http://localhost:{d["ports"]["open_webui"]}";', auto)
         for off in ("browser.smartwindow.enabled", "browser.ml.enable", "browser.ml.linkPreview.enabled"):
             self.assertIs(pol["Preferences"][off]["Value"], False, off)
         self.assertNotRegex(json.dumps(pol), r"mozilla\.(org|com|net)|firefox\.com")
@@ -188,8 +259,8 @@ class TestGate(Case):
         self.root.edit("usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
                        '"@MIOS:desktop.portal.gecko.newtab_url@"', '"http://localhost:8700/"')
         self.assertFails(self.root.gate(), "literal port")
-        self.root.edit("usr/share/mios/mios.toml", 'chat_url     = "http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}/v1"',
-                       'chat_url     = "http://127.0.0.1:8700/v1"')
+        self.root.edit("usr/share/mios/mios.toml", 'chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"',
+                       'chat_url     = "http://localhost:8200"')
         self.assertFails(self.root.gate(), "port literal")
 
     def test_negative_a_missing_gecko_exception_fails(self):

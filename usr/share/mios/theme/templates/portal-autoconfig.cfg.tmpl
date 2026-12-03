@@ -85,6 +85,8 @@ for (const [k, v] of prefsToLock) {
 const miosHomeUrl = "@MIOS:desktop.portal.gecko.home_url@";
 const miosConfigUrl = miosHomeUrl.replace(/\/?$/, "@MIOS:desktop.launchers.mios-configurator.path@");
 const miosChatUrl = "@MIOS:desktop.portal.gecko.chat_url@";
+const miosInferenceEndpoint = "@MIOS:ai.endpoint@";
+const miosChatName = "@MIOS:ai.agent_model@";
 const miosBakeModels = "@MIOS:ai.bake_models@".split(",").map(s => s.trim()).filter(Boolean);
 const miosFastModel = miosBakeModels.find(m => m.startsWith("lfm")) || "@MIOS:ai.model@";
 const miosModels = {
@@ -146,6 +148,31 @@ const miosApps = [
   }
 ];
 
+function ensureMiOSChatProvider() {
+  try {
+    const address = new URL(miosChatUrl);
+    if (!["http:", "https:"].includes(address.protocol) || address.username || address.password ||
+        typeof miosChatName !== "string" || !miosChatName.trim()) return false;
+    const { GenAI } = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
+    if (!GenAI?.chatProviders || typeof GenAI.chatProviders.get !== "function" ||
+        typeof GenAI.chatProviders.set !== "function") return false;
+    const previous = GenAI.chatProviders.get(miosChatUrl) || {};
+    // Register only this configured iframe URL. Keep operator metadata and
+    // other providers intact; do not change the current browser selection.
+    if (previous.name !== undefined && previous.id !== undefined && previous.iconUrl !== undefined) return true;
+    GenAI.chatProviders.set(miosChatUrl, {
+      ...previous,
+      id: previous.id ?? "mios",
+      name: previous.name ?? miosChatName,
+      iconUrl: previous.iconUrl ?? "chrome://global/skin/icons/highlights.svg"
+    });
+    return true;
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: configured chat provider metadata is unavailable");
+    return false;
+  }
+}
+
 function ensureMiOSSmartWindowPrefs() {
   try {
     const P = Services.prefs;
@@ -155,8 +182,8 @@ function ensureMiOSSmartWindowPrefs() {
     };
     setPref(P.setBoolPref, "layout.css.backdrop-filter.enabled", true);
     setPref(P.setBoolPref, "browser.smartwindow.enabled", true);
-    setPref(P.setStringPref, "browser.smartwindow.endpoint", miosChatUrl);
-    setPref(P.setStringPref, "browser.smartwindow.customEndpoint", miosChatUrl);
+    setPref(P.setStringPref, "browser.smartwindow.endpoint", miosInferenceEndpoint);
+    setPref(P.setStringPref, "browser.smartwindow.customEndpoint", miosInferenceEndpoint);
     setPref(P.setStringPref, "browser.smartwindow.model", miosModels["1"].model);
     setPref(P.setStringPref, "browser.smartwindow.firstrun.modelChoice", "1");
     setPref(P.setBoolPref, "browser.smartwindow.firstrun.hasCompleted", true);
@@ -171,6 +198,7 @@ function ensureMiOSSmartWindowPrefs() {
 
 let _miosSmartWindowReady = false;
 function ensureMiOSSmartWindowSubsystem() {
+  ensureMiOSChatProvider();
   ensureMiOSSmartWindowPrefs();
   if (_miosSmartWindowReady) return;
   _miosSmartWindowReady = true;
@@ -270,7 +298,7 @@ function ensureMiOSSmartWindowSubsystem() {
     openAIEngine.getFxAccountToken = async () => "mios-local";
     openAIEngine._createEngine = async function(cfg) {
       const resolveEndpoint = () => {
-        const raw = (cfg && cfg.baseURL) || Services.prefs.getStringPref("browser.smartwindow.endpoint", miosChatUrl) || miosChatUrl;
+        const raw = (cfg && cfg.baseURL) || Services.prefs.getStringPref("browser.smartwindow.endpoint", miosInferenceEndpoint) || miosInferenceEndpoint;
         return raw.replace(/\/?$/, "") + "/chat/completions";
       };
       const resolveModel = () => {
@@ -1161,7 +1189,7 @@ function syncSmartWindowElements(aiDoc, win) {
       sub.style.cssText = "display:block !important; color:@MIOS:fg@ !important; font-size:11.5px !important; opacity:0.9 !important;";
       const choice = Services.prefs.getStringPref("browser.smartwindow.firstrun.modelChoice", "1");
       const m = miosModels[choice] || miosModels["1"];
-      sub.textContent = "Local Model: " + m.shortName + " · Endpoint: " + miosChatUrl;
+      sub.textContent = "Local Model: " + m.shortName + " · Endpoint: " + miosInferenceEndpoint;
       banner.appendChild(title);
       banner.appendChild(sub);
       bc.insertBefore(banner, bc.firstChild);
@@ -1265,7 +1293,7 @@ function syncSmartWindowElements(aiDoc, win) {
               });
               const activeBanner = sr.getElementById("mios-smartwindow-active-model");
               if (activeBanner) {
-                activeBanner.textContent = "Local Model: " + activeModel.shortName + " · Endpoint: " + miosChatUrl;
+                activeBanner.textContent = "Local Model: " + activeModel.shortName + " · Endpoint: " + miosInferenceEndpoint;
               }
             } catch (e) {}
           };

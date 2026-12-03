@@ -20995,7 +20995,8 @@ phase_script = "67-bake-portal.sh"     # the image phase that installs the artif
 # cloud AI endpoint is reachable from the defaults below.
 home_url     = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 newtab_url   = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
-chat_url     = "http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}/v1"
+# The sidebar embeds the web UI; native inference uses [ai].endpoint separately.
+chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 # WebRTC camera pickers enumerate PipeWire cameras (camera portal), which includes MiOS RDP remote
 # cameras (media.role=Camera); false keeps Gecko's direct /dev/video* enumeration only.
 pipewire_camera = true                 # media.webrtc.camera.allow-pipewire
