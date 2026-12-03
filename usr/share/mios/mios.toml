@@ -18315,10 +18315,14 @@ WantedBy = "graphical-session.target"
 
 [containers.mios-sunshine.Service]
 Delegate = "yes"
-ExecStartPre = "/usr/bin/mkdir -p %h/.config/sunshine/cache"
+# The image is local: a host that was not installed from the baked system image has to build it once.
+ExecStartPre = ["/usr/bin/mkdir -p %h/.config/sunshine/cache", "-/usr/bin/miosd build-if-missing sunshine"]
 Restart = "on-failure"
 RestartSec = "5s"
-TimeoutStartSec = "120s"
+# A start that fails can be an image build without a network or disk space: try again ever more slowly.
+RestartSteps = 6
+RestartMaxDelaySec = "15min"
+TimeoutStartSec = "900s"
 
 
 # ─── Editions Matrix ─────────────────────────────────────────────────────────
