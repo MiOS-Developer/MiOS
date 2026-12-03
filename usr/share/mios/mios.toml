@@ -21682,6 +21682,7 @@ unit = [
     "tests/test-gpu-numa.py",
     "tests/test-gpu-p2p-bandwidth.sh",
     "tests/test-storage-segregate.py",
+    "tests/test-unit-boot-order.py",
     "tests/test-snapshot-transport-restore.py",
     "tests/test-wol-proxy.py",
     "tests/test-ipkvm-manager.py",
@@ -26723,7 +26724,6 @@ comment = "# AI-hint: Systemd oneshot that extracts and purges persistent pstore
 Description = 'MiOS Persistent Kernel Crash Buffer Extractor'
 Documentation = 'man:pstore(8)'
 After = 'local-fs.target'
-Before = 'basic.target'
 
 [units."mios-pstore.service".Service]
 Type = 'oneshot'
@@ -27152,7 +27152,8 @@ comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/verify-root.s
 Description = "'MiOS' Root Filesystem Verification"
 Documentation = 'file:///usr/share/doc/mios/COMPOSEFS-VERIFICATION.md'
 DefaultDependencies = 'no'
-Before = 'greenboot-healthcheck.service basic.target local-fs.target'
+comment_2 = "# Not before local-fs.target: PrivateTmp= orders the unit after systemd-tmpfiles-setup.service,\n# which waits for local-fs.target, and systemd then drops local-fs.target from the boot."
+Before = 'greenboot-healthcheck.service sysinit.target'
 After = 'ostree-remount.service'
 comment_1 = "# Already gated by /run/ostree-booted -- WSL doesn't have an ostree\n# deployment so the marker is absent and the unit no-ops naturally.\n# The previous virt-gate was redundant and silently skipped WSL even\n# when ostree-booted was somehow present (e.g. nested test setup)."
 ConditionPathExists = '/run/ostree-booted'
@@ -27179,15 +27180,15 @@ PrivateDevices = 'yes'
 BindReadOnlyPaths = '/usr /etc /run/ostree-booted'
 
 [units."mios-verify-root.service".Install]
-WantedBy = 'local-fs.target'
+WantedBy = 'sysinit.target'
 
 [units."mios-verify.service".Unit]
-comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios-verify to perform a fs-verity cryptographic integrity audit of the root filesystem during the initrd boot sequence before mounting the sysroot.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios-verify to perform a fs-verity cryptographic integrity audit of the root filesystem during the initrd boot sequence, once the sysroot is mounted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 ConditionVirtualization = '!container'
 Description = "'MiOS' Cryptographic Integrity Audit (fs-verity)"
 DefaultDependencies = 'no'
-After = 'ostree-prepare-root.service'
-Before = ['sysroot.mount', 'ostree-prepare-root.service']
+After = 'sysroot.mount'
+Before = 'ostree-prepare-root.service'
 ConditionPathExists = '/sysroot/ostree/deploy'
 
 [units."mios-verify.service".Service]
