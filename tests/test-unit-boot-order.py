@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target).
+# AI-hint: Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target), and every unit the roster enables is pulled in by something that a boot starts.
 # AI-related: usr/lib/systemd/system, usr/lib/systemd/system-preset/90-mios.preset, usr/share/mios/mios.toml [units], tests/test-install-fhs.py
 import glob
 import os
@@ -11,6 +11,11 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOST_UNITS = pathlib.Path("/usr/lib/systemd/system")
 ROLES = ("compute", "controller", "endpoint", "ha-node", "headless", "hybrid", "k3s-master")
+PULLS = ("Wants", "Requires", "BindsTo", "Upholds")
+# Enabled units that no role target pulls in, and what starts them instead.
+STARTED_ELSEWHERE = {
+    "mios-verify.service": "the initrd: initrd-root-fs.target",
+}
 
 
 def roster(unit_dir):
@@ -102,6 +107,34 @@ class BootGraph(unittest.TestCase):
                 if both:
                     wrong[path.name] = sorted(both)
         self.assertEqual(wrong, {})
+
+    def pulled_in(self):
+        """Every unit a boot into any role target starts, by Wants-type dependencies and .wants links."""
+        seen, queue = set(), ["default.target", "graphical.target"] + [f"mios-{r}.target" for r in ROLES]
+        while queue:
+            unit = queue.pop()
+            if unit in seen:
+                continue
+            seen.add(unit)
+            for base in (self.admin, self.vendor):
+                for suffix in ("wants", "requires", "upholds"):
+                    queue += os.listdir(base / f"{unit}.{suffix}") if (base / f"{unit}.{suffix}").is_dir() else []
+                files = [base / unit] + sorted((base / f"{unit}.d").glob("*.conf"))
+                for path in files:
+                    if path.is_file():
+                        d = directives(path)
+                        queue += [w for key in PULLS for w in d.get(key, ())]
+        return seen
+
+    def test_every_enabled_unit_is_started_by_a_boot(self):
+        pulled = self.pulled_in()
+        triggered = set()
+        for u in pulled:
+            stem, _, kind = u.rpartition(".")
+            if kind in ("timer", "path", "socket"):
+                triggered.add(f"{stem}.service")
+        orphans = [u for u in self.enabled if u not in pulled and u not in triggered and u not in STARTED_ELSEWHERE]
+        self.assertEqual(orphans, [], "enabled, but nothing that a boot starts pulls them in")
 
 
 if __name__ == "__main__":

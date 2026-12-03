@@ -22923,7 +22923,9 @@ comment = "# AI-hint: Oneshot unit that renders the SSOT [colors] palette for th
 Description = "MiOS SSOT Linux console palette"
 After = "systemd-vconsole-setup.service"
 Before = "getty-pre.target greetd.service display-manager.service"
+Wants = "getty-pre.target"
 ConditionPathExists = "/dev/tty0"
+ConditionVirtualization = "!container"
 [units."mios-console-theme.service".Service]
 Type = "oneshot"
 RuntimeDirectory = "mios-console-theme"
@@ -22934,7 +22936,8 @@ StandardOutput = "tty"
 TTYPath = "/dev/tty0"
 RemainAfterExit = "yes"
 [units."mios-console-theme.service".Install]
-WantedBy = "getty-pre.target"
+# Not getty-pre.target: it is passive, so nothing would start this unit.
+WantedBy = "multi-user.target"
 
 # Read-only boot display record: DRM cards/connectors, fb registration order from the kernel log, fbcon's console map
 # and whether tty1 reached the booted profile's GPU -- one JSON line per boot in the journal (the kernel log itself
