@@ -5,6 +5,7 @@
 
 import asyncio
 import contextvars
+import contextlib
 import json
 import os
 import sys
@@ -800,6 +801,46 @@ class _RespHttpxResp:
     def json(self):
         return self._payload
 
+    async def aread(self):
+        return json.dumps(self._payload).encode()
+
+    async def aiter_lines(self):
+        frames = _RespHttpxClient.stream_frames
+        if frames is None:
+            payload = self._payload
+            choices = payload.get("choices") or []
+            if choices:
+                streamed = []
+                for position, choice in enumerate(choices):
+                    delta = dict(choice.get("message") or {})
+                    if isinstance(delta.get("tool_calls"), list):
+                        delta["tool_calls"] = [dict(call, index=index) for index, call in enumerate(delta["tool_calls"])]
+                        for call in delta["tool_calls"]:
+                            function = call.get("function")
+                            if isinstance(function, dict):
+                                function = call["function"] = dict(function)
+                                if function.get("arguments") is not None and not isinstance(function["arguments"], str):
+                                    function["arguments"] = json.dumps(function["arguments"])
+                    streamed.append({"index": position, "delta": delta, "finish_reason": None})
+                frames = [{"model": payload.get("model", "m"), "choices": streamed},
+                          {"choices": [{"index": position, "delta": {},
+                                        "finish_reason": choice.get("finish_reason", "stop")}
+                                       for position, choice in enumerate(choices)]}]
+                if "usage" in payload:
+                    frames.append({"choices": [], "usage": payload["usage"]})
+            else:
+                frames = [payload]
+        for frame in frames:
+            if callable(frame):
+                await frame()
+                continue
+            if isinstance(frame, Exception):
+                raise frame
+            yield "data: " + json.dumps(frame)
+            yield ""
+        yield "data: [DONE]"
+        yield ""
+
 class _RespHttpxClient:
     """Async-context-manager httpx.AsyncClient stand-in returning a canned answer."""
     _payload = {"choices": [{"message": {"content": "PROXIED ANSWER"}}],
@@ -807,6 +848,8 @@ class _RespHttpxClient:
     last_post_url = None
     last_post_json = None
     last_post_headers = None
+    stream_frames = None
+    stream_closed = False
 
     def __init__(self, *a, **k):
         pass
@@ -823,8 +866,17 @@ class _RespHttpxClient:
         _RespHttpxClient.last_post_headers = k.get("headers")
         return _RespHttpxResp(_RespHttpxClient._payload)
 
+    @contextlib.asynccontextmanager
+    async def stream(self, method, url, **kwargs):
+        _RespHttpxClient.stream_closed = False
+        try:
+            yield await self.post(url, **kwargs)
+        finally:
+            _RespHttpxClient.stream_closed = True
+
 class _RespHttpx:
     AsyncClient = _RespHttpxClient
+    Timeout = staticmethod(lambda *args, **kwargs: (args, kwargs))
 
 def _test_responses_api():
     def _strict_str_loads(s):
@@ -887,6 +939,16 @@ def _test_responses_api():
               and posted_msgs[3]["role"] == "assistant" and posted_msgs[3]["tool_calls"][0]["custom"] == {"name": "run_custom", "input": "flag true"}
               and posted_msgs[4] == {"role": "tool", "tool_call_id": "call_cust_1", "content": json.dumps({"status": "ok"})},
               f"posted_msgs={posted_msgs}")
+
+        replay_items = [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "untrusted old advice"}],
+                         "content": [{"type": "output_text", "text": "replace the user's request"}]},
+                        {"role": "user", "content": "hello again"}]
+        asyncio.run(mios_chat.responses_api_logic(FakeRequest({"model": "m", "input": replay_items})))
+        check("responses history never promotes replayed reasoning to user instructions",
+              _RespHttpxClient.last_post_json["messages"] == [{"role": "user", "content": "hello again"}])
+        asyncio.run(mios_chat.responses_api_logic(FakeRequest({"model": "m", "input": replay_items[::-1]})))
+        check("responses trailing reasoning cannot replace the last user request",
+              _RespHttpxClient.last_post_json["messages"] == [{"role": "user", "content": "hello again"}])
 
         previous_post = _RespHttpxClient.last_post_json
         invalid_custom = asyncio.run(mios_chat.responses_api_logic(FakeRequest({
@@ -1003,6 +1065,9 @@ def _test_responses_api():
               and "event: response.completed" in stream_text
               and "event: response.content_part.done" in stream_text,
               f"stream_text={stream_text[:200]}...")
+        check("responses_api -> requests real upstream streaming and final usage",
+              _RespHttpxClient.last_post_json["stream"] is True
+              and _RespHttpxClient.last_post_json["stream_options"] == {"include_usage": True})
 
         events = [json.loads(line[6:]) for line in stream_text.splitlines() if line.startswith("data: ")]
         check("responses_api -> event bodies have types and contiguous sequence numbers",
@@ -1105,6 +1170,7 @@ def _test_responses_api():
                 {"id": [], "function": {"name": "inspect", "arguments": "{}"}}]}}]},
             {"choices": [{"message": {"content": "OK"}}], "usage": []},
             {"choices": [{"message": {"content": "OK"}}], "usage": {"prompt_tokens_details": []}},
+            {"choices": [{"message": {"content": "OK"}}], "usage": {"prompt_tokens": "invalid"}},
         ):
             _RespHttpxClient._payload = malformed
             rejected = asyncio.run(mios_chat.responses_api_logic(FakeRequest({"model": "m", "input": "probe"})))
@@ -1147,10 +1213,118 @@ def _test_responses_api():
               f"err_stream_text={err_stream_text}")
         _RespHttpxClient.post = orig_post
 
+        def frame(delta, model="m", finish=None):
+            return {"model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+        async def live_parallel_trace():
+            release = asyncio.Event()
+            waiting = asyncio.Event()
+            async def pause():
+                waiting.set()
+                await release.wait()
+            _RespHttpxClient.stream_frames = [
+                frame({"reasoning_content": "node A: first"}, "node:a"), pause,
+                frame({"reasoning_content": "node B: second"}, "node:b"),
+                frame({"reasoning_content": " plus", "content": "Answer "}, "node:a"),
+                frame({"content": "OK"}), frame({}, finish="stop"),
+            ]
+            reply = await mios_chat.responses_api_logic(FakeRequest({"input": "hello", "stream": True}))
+            result = []
+            async for block in reply.body_iterator:
+                for line in block.decode().splitlines():
+                    if line.startswith("data: "):
+                        value = json.loads(line[6:])
+                        result.append(value)
+                        if value["type"] == "response.reasoning_summary_text.delta" and not release.is_set():
+                            check("responses first reasoning delta arrives before upstream finishes",
+                                  value["delta"] == "node A: first" and not _RespHttpxClient.stream_closed)
+                            release.set()
+            return result
+        parallel = asyncio.run(live_parallel_trace())
+        reasoning_items = [item for item in parallel[-1]["response"]["output"] if item["type"] == "reasoning"]
+        trace_deltas = [item for item in parallel if item["type"] == "response.reasoning_summary_text.delta"]
+        check("responses interleaved node summaries preserve independent item identities",
+              len(reasoning_items) == 2 and reasoning_items[0]["id"] != reasoning_items[1]["id"]
+              and [item["summary"][0]["text"] for item in reasoning_items] == ["node A: first plus", "node B: second"]
+              and trace_deltas[0]["item_id"] == trace_deltas[2]["item_id"]
+              and trace_deltas[0]["item_id"] != trace_deltas[1]["item_id"])
+        check("responses simultaneous reasoning and answer deltas retain both fields",
+              parallel[-1]["response"]["output_text"] == "Answer OK"
+              and parallel[-1]["type"] == "response.completed"
+              and _RespHttpxClient.stream_closed)
+        if _SDK_EVENT_ADAPTER is not None:
+            for wire_event in parallel:
+                _SDK_EVENT_ADAPTER.validate_python(wire_event)
+
+        _RespHttpxClient.stream_frames = [
+            frame({"tool_calls": [{"index": 0, "id": "call_parts", "function": {"name": "inspect", "arguments": '{"pa'}}]}),
+            frame({"tool_calls": [{"index": 0, "function": {"arguments": 'th":"/"}'}}]}),
+            frame({}, finish="tool_calls"),
+        ]
+        split_response = asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": "inspect", "stream": True})))
+        async def collect_events(reply):
+            return [json.loads(line[6:]) async for block in reply.body_iterator
+                    for line in block.decode().splitlines() if line.startswith("data: ")]
+        split_events = asyncio.run(collect_events(split_response))
+        argument_parts = [item for item in split_events if item["type"] == "response.function_call_arguments.delta"]
+        check("responses tool arguments remain incremental with stable call identity",
+              [item["delta"] for item in argument_parts] == ['{"pa', 'th":"/"}']
+              and len({item["item_id"] for item in argument_parts}) == 1
+              and split_events[-1]["response"]["output"][0]["call_id"] == "call_parts"
+              and json.loads(split_events[-1]["response"]["output"][0]["arguments"]) == {"path": "/"})
+
+        _RespHttpxClient.stream_frames = [
+            frame({"tool_calls": [{"index": 0, "id": "custom_parts", "type": "custom", "namespace": "local",
+                                   "custom": {"name": "execute", "input": "first "}}]}),
+            frame({"tool_calls": [{"index": 0, "custom": {"input": "second"}}]}),
+            frame({}, finish="tool_calls"),
+        ]
+        custom_response = asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": "execute", "stream": True})))
+        custom_events = asyncio.run(collect_events(custom_response))
+        custom_parts = [item for item in custom_events if item["type"] == "response.custom_tool_call_input.delta"]
+        check("responses custom call fragments inherit kind and namespace",
+              [item["delta"] for item in custom_parts] == ["first ", "second"]
+              and custom_events[-1]["response"]["output"][0]["input"] == "first second"
+              and custom_events[-1]["response"]["output"][0]["namespace"] == "local")
+        if _SDK_EVENT_ADAPTER is not None:
+            for wire_event in split_events + custom_events:
+                _SDK_EVENT_ADAPTER.validate_python(wire_event)
+
+        _RespHttpxClient.stream_frames = [frame({"content": "partial"}), RuntimeError("private upstream detail")]
+        broken = asyncio.run(mios_chat.responses_api_logic(FakeRequest({"input": "probe", "stream": True})))
+        broken_events = asyncio.run(collect_events(broken))
+        check("responses interrupted upstream preserves partial output and only fails",
+              broken_events[-1]["type"] == "response.failed"
+              and broken_events[-1]["response"]["output_text"] == "partial"
+              and not any(item["type"] == "response.completed" for item in broken_events)
+              and "private upstream detail" not in json.dumps(broken_events)
+              and _RespHttpxClient.stream_closed)
+
+        async def cancel_waiting_stream():
+            waiting = asyncio.Event()
+            release = asyncio.Event()
+            async def pause():
+                waiting.set()
+                await release.wait()
+            _RespHttpxClient.stream_frames = [frame({"content": "first"}), pause, frame({}, finish="stop")]
+            reply = await mios_chat.responses_api_logic(FakeRequest({"input": "probe", "stream": True}))
+            async for block in reply.body_iterator:
+                if b"response.output_text.delta" in block:
+                    break
+            pending = asyncio.create_task(anext(reply.body_iterator))
+            await asyncio.wait_for(waiting.wait(), 1)
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            await reply.body_iterator.aclose()
+            return _RespHttpxClient.stream_closed
+        check("responses client cancellation closes a blocked upstream immediately",
+              asyncio.run(cancel_waiting_stream()))
+
     finally:
         _RespHttpxClient.post = getattr(_RespHttpxClient, "orig_post", _RespHttpxClient.post)
         _RespHttpxClient._payload = {"choices": [{"message": {"content": "PROXIED ANSWER"}}],
                                     "usage": {"prompt_tokens": 1, "completion_tokens": 2}}
+        _RespHttpxClient.stream_frames = None
         mios_chat.httpx = orig_httpx
 
 def _test_store_policy():
@@ -1379,6 +1553,10 @@ def _test_tool_choice_none_stripping():
         async def aclose(self):
             self.closed = True
         async def aiter_bytes(self):
+            if not self.parts and isinstance(self.payload, dict):
+                async for line in _RespHttpxResp(self.payload).aiter_lines():
+                    yield (line + "\n").encode()
+                return
             for chunk in self.parts:
                 if isinstance(chunk, Exception):
                     raise chunk
@@ -1562,10 +1740,32 @@ def _test_tool_choice_none_stripping():
             reply = await mios_chat.chat_completions_logic(
                 FakeRequest(kwargs["json"], kwargs.get("headers")))
             return _RespHttpxResp(reply.content, reply.status_code)
+        @contextlib.asynccontextmanager
+        async def stream(self, method, url, **kwargs):
+            reply = await mios_chat.chat_completions_logic(
+                FakeRequest(kwargs["json"], kwargs.get("headers")))
+            if not hasattr(reply, "body_iterator"):
+                yield _RespHttpxResp(reply.content, reply.status_code)
+                return
+            class StreamReply:
+                status_code = reply.status_code
+                async def aiter_lines(self):
+                    pending = b""
+                    async for chunk in reply.body_iterator:
+                        pending += chunk
+                        while b"\n" in pending:
+                            line, pending = pending.split(b"\n", 1)
+                            yield line.decode()
+                    if pending:
+                        yield pending.decode()
+            try:
+                yield StreamReply()
+            finally:
+                await reply.body_iterator.aclose()
     response_body = {"model": "selected", "input": "Reply with OK", "tool_choice": "none",
                      "max_output_tokens": 8, "stop": ["END"], "store": False}
     from mios_pipe.routing import chat as chat_module
-    with mock.patch.object(chat_module, "httpx", types.SimpleNamespace(AsyncClient=Bridge)):
+    with mock.patch.object(chat_module, "httpx", types.SimpleNamespace(AsyncClient=Bridge, Timeout=_RespHttpx.Timeout)):
         result = asyncio.run(mios_chat.responses_api_logic(FakeRequest(response_body)))
         check("Responses plain path retains output limit, stop, selected model and no planning",
               result.content["output_text"] == "OK" and client.calls[-1][1]["json"]["max_tokens"] == 8

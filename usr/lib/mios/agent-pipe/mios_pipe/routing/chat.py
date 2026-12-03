@@ -2043,7 +2043,16 @@ async def responses_api_logic(request: Request) -> Any:
                 if not isinstance(out, str):
                     out = json.dumps(out)
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": out})
+            elif itype == "reasoning":
+                # Responses clients replay output items as input. A reasoning
+                # item has no speaker role; it must never become a new user
+                # instruction when adapting that history to Chat Completions.
+                continue
             else:
+                if itype not in (None, "message"):
+                    return JSONResponse(status_code=400, content={"error": {
+                        "message": "unsupported input item type",
+                        "type": "invalid_request_error", "param": "input"}})
                 role = it.get("role") or "user"
                 c = it.get("content")
                 if isinstance(c, list):
@@ -2119,6 +2128,20 @@ async def responses_api_logic(request: Request) -> Any:
             "output_tokens_details": {"reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)},
         }
 
+    def valid_usage(value):
+        if not isinstance(value, dict):
+            return False
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            if value.get(key) is not None and (type(value[key]) is not int or value[key] < 0):
+                return False
+        for key, field in (("prompt_tokens_details", "cached_tokens"),
+                           ("completion_tokens_details", "reasoning_tokens")):
+            detail = value.get(key)
+            if detail is not None and (not isinstance(detail, dict)
+                    or (field in detail and (type(detail[field]) is not int or detail[field] < 0))):
+                return False
+        return True
+
     async def complete():
         try:
             async with httpx.AsyncClient(timeout=300.0) as client:
@@ -2146,10 +2169,7 @@ async def responses_api_logic(request: Request) -> Any:
                 return 502, {"message": "The inference backend returned malformed text content",
                              "type": "server_error", "code": "invalid_backend_response"}, None
             usage = completion.get("usage")
-            if usage is not None and (not isinstance(usage, dict) or any(
-                usage.get(key) is not None and not isinstance(usage[key], dict)
-                for key in ("prompt_tokens_details", "completion_tokens_details")
-            )):
+            if usage is not None and not valid_usage(usage):
                 return 502, {"message": "The inference backend returned malformed token usage",
                              "type": "server_error", "code": "invalid_backend_response"}, None
             calls = message.get("tool_calls") or []
@@ -2184,6 +2204,11 @@ async def responses_api_logic(request: Request) -> Any:
         answer = message.get("content") or ""
         items = []
         status, _ = completion_status(completion)
+        reasoning = message.get("reasoning_content") or message.get("reasoning")
+        if isinstance(reasoning, str) and reasoning:
+            items.append({"type": "reasoning", "id": "rs_" + uuid.uuid4().hex[:24],
+                          "status": status,
+                          "summary": [{"type": "summary_text", "text": reasoning}]})
         if answer:
             items.append({
                 "type": "message", "id": "msg_" + uuid.uuid4().hex[:24],
@@ -2256,42 +2281,243 @@ async def responses_api_logic(request: Request) -> Any:
 
         yield event("response.created", response=envelope("in_progress"))
         yield event("response.in_progress", response=envelope("in_progress"))
-        _, error, completion = await complete()
-        if error:
-            yield event("response.failed", response=envelope("failed", error=error))
-            return
-        answer, items = output_items(completion)
-        for index, item in enumerate(items):
-            initial = {**item, "status": "in_progress"}
-            if item["type"] == "message":
-                initial["content"] = []
-            elif item["type"] == "custom_tool_call":
-                initial["input"] = ""
-            else:
-                initial["arguments"] = ""
-            yield event("response.output_item.added", output_index=index, item=initial)
-            if item["type"] == "message":
+        # Consume upstream SSE directly. Awaiting a non-streaming completion
+        # here hid every council token and serialized the entire response.
+        # Iteration provides backpressure; closing this generator also closes
+        # the HTTP stream, including while upstream is waiting for inference.
+        rows = []
+        reasoning_rows = {}
+        tool_rows = {}
+        text_row = None
+        finish_reason = None
+        usage = {}
+        error = None
+
+        def add_item(item):
+            row = {"item": item, "index": len(rows), "closed": False}
+            rows.append(row)
+            return row
+
+        def location(row):
+            return {"item_id": row["item"]["id"], "output_index": row["index"]}
+
+        def close_row(row, status="completed"):
+            if row["closed"]:
+                return
+            row["closed"] = True
+            item = row["item"]
+            item["status"] = status
+            loc = location(row)
+            if item["type"] == "reasoning":
+                part = item["summary"][0]
+                yield event("response.reasoning_summary_text.done", **loc,
+                            summary_index=0, text=part["text"])
+                yield event("response.reasoning_summary_part.done", **loc,
+                            summary_index=0, part=part)
+            elif item["type"] == "message":
                 part = item["content"][0]
-                location = {"item_id": item["id"], "output_index": index, "content_index": 0}
-                yield event("response.content_part.added", **location,
-                            part={"type": "output_text", "text": "", "annotations": []})
-                yield event("response.output_text.delta", **location, delta=part["text"], logprobs=[])
-                yield event("response.output_text.done", **location, text=part["text"], logprobs=[])
-                yield event("response.content_part.done", **location, part=part)
+                yield event("response.output_text.done", **loc,
+                            content_index=0, text=part["text"], logprobs=[])
+                yield event("response.content_part.done", **loc, content_index=0, part=part)
             elif item["type"] == "custom_tool_call":
-                location = {"item_id": item["id"], "output_index": index}
-                yield event("response.custom_tool_call_input.delta", **location, delta=item["input"])
-                yield event("response.custom_tool_call_input.done", **location, input=item["input"])
+                yield event("response.custom_tool_call_input.done", **loc, input=item["input"])
             else:
-                location = {"item_id": item["id"], "output_index": index}
-                yield event("response.function_call_arguments.delta", **location, delta=item["arguments"])
-                yield event("response.function_call_arguments.done", **location,
+                yield event("response.function_call_arguments.done", **loc,
                             arguments=item["arguments"], name=item["name"])
-            yield event("response.output_item.done", output_index=index, item=item)
-        status, reason = completion_status(completion)
-        response = envelope(status, items, response_usage(completion.get("usage") or {}),
-                            incomplete_reason=reason)
-        response["output_text"] = answer
+            yield event("response.output_item.done", output_index=row["index"], item=item)
+
+        def close_reasoning():
+            for row in reasoning_rows.values():
+                yield from close_row(row)
+            reasoning_rows.clear()
+
+        def open_tool(state, final=False):
+            if state.get("row") is None:
+                if not state["name"] or (not state["call_id"] and not final):
+                    return
+                state["call_id"] = state["call_id"] or "call_" + uuid.uuid4().hex[:12]
+                custom = state["kind"] == "custom"
+                item = {"type": "custom_tool_call" if custom else "function_call",
+                        "id": ("ctc_" if custom else "fc_") + uuid.uuid4().hex[:24],
+                        "call_id": state["call_id"], "name": state["name"],
+                        "status": "in_progress", "input" if custom else "arguments": ""}
+                if state.get("namespace") is not None:
+                    item["namespace"] = state["namespace"]
+                state["row"] = add_item(item)
+                yield event("response.output_item.added", output_index=state["row"]["index"],
+                            item=dict(item))
+            row = state["row"]
+            item = row["item"]
+            item["name"] = state["name"]
+            value_key = "input" if state["kind"] == "custom" else "arguments"
+            fragment = state["value"][len(item[value_key]):]
+            if fragment:
+                item[value_key] += fragment
+                kind = "response.custom_tool_call_input.delta" if state["kind"] == "custom" else "response.function_call_arguments.delta"
+                yield event(kind, **location(row), delta=fragment)
+
+        def consume(chunk):
+            nonlocal text_row, finish_reason, usage, error
+            if not isinstance(chunk, dict):
+                raise ValueError("invalid chunk")
+            if chunk.get("error"):
+                value = chunk["error"]
+                error = value if isinstance(value, dict) and isinstance(value.get("message"), str) else {"message": "The inference stream failed"}
+                return
+            if chunk.get("usage") is not None:
+                value = chunk["usage"]
+                if not valid_usage(value):
+                    raise ValueError("invalid usage")
+                usage = value
+            choices = chunk.get("choices") or []
+            if not isinstance(choices, list):
+                raise ValueError("invalid choices")
+            for choice in choices:
+                if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+                    raise ValueError("invalid choice")
+                delta = choice.get("delta") or {}
+                if not isinstance(delta, dict):
+                    raise ValueError("invalid delta")
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                if reasoning is not None and not isinstance(reasoning, str):
+                    raise ValueError("invalid reasoning")
+                if reasoning:
+                    # Logical node/model IDs use the standard Chat chunk model
+                    # field; each participant keeps its own reasoning item.
+                    identity = chunk.get("model") or model
+                    if not isinstance(identity, str):
+                        raise ValueError("invalid reasoning identity")
+                    row = reasoning_rows.get(identity)
+                    if row is None:
+                        item = {"type": "reasoning", "id": "rs_" + uuid.uuid4().hex[:24],
+                                "status": "in_progress", "summary": []}
+                        row = reasoning_rows[identity] = add_item(item)
+                        yield event("response.output_item.added", output_index=row["index"], item=dict(item))
+                        item["summary"] = [{"type": "summary_text", "text": ""}]
+                        yield event("response.reasoning_summary_part.added", **location(row),
+                                    summary_index=0, part={"type": "summary_text", "text": ""})
+                    row["item"]["summary"][0]["text"] += reasoning
+                    yield event("response.reasoning_summary_text.delta", **location(row),
+                                summary_index=0, delta=reasoning)
+                text = delta.get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ValueError("invalid text")
+                if text:
+                    yield from close_reasoning()
+                    if text_row is None:
+                        item = {"type": "message", "id": "msg_" + uuid.uuid4().hex[:24],
+                                "status": "in_progress", "role": "assistant", "content": []}
+                        text_row = add_item(item)
+                        yield event("response.output_item.added", output_index=text_row["index"], item=dict(item))
+                        item["content"] = [{"type": "output_text", "text": "", "annotations": []}]
+                        yield event("response.content_part.added", **location(text_row), content_index=0,
+                                    part={"type": "output_text", "text": "", "annotations": []})
+                    text_row["item"]["content"][0]["text"] += text
+                    yield event("response.output_text.delta", **location(text_row), content_index=0,
+                                delta=text, logprobs=[])
+                calls = delta.get("tool_calls") or []
+                if not isinstance(calls, list):
+                    raise ValueError("invalid calls")
+                if calls:
+                    yield from close_reasoning()
+                for call in calls:
+                    if not isinstance(call, dict) or (call.get("id") is not None and not isinstance(call["id"], str)):
+                        raise ValueError("invalid call identity")
+                    index = call.get("index", 0)
+                    if not isinstance(index, int) or index < 0:
+                        raise ValueError("invalid call index")
+                    prior = tool_rows.get(index)
+                    kind = call.get("type") or (prior["kind"] if prior else "function")
+                    if kind not in ("function", "custom"):
+                        raise ValueError("invalid call kind")
+                    state = tool_rows.setdefault(index, {"kind": kind, "call_id": "", "name": "", "value": ""})
+                    if state["kind"] != kind:
+                        raise ValueError("changed call kind")
+                    if call.get("id"):
+                        if state["call_id"] and state["call_id"] != call["id"]:
+                            raise ValueError("changed call identity")
+                        state["call_id"] = call["id"]
+                    if "namespace" in call:
+                        if call["namespace"] is not None and not isinstance(call["namespace"], str):
+                            raise ValueError("invalid call namespace")
+                        state["namespace"] = call["namespace"]
+                    payload = call.get(kind) or {}
+                    if not isinstance(payload, dict):
+                        raise ValueError("invalid call payload")
+                    for key in ("name", "input" if kind == "custom" else "arguments"):
+                        if key in payload and not isinstance(payload[key], str):
+                            raise ValueError("invalid call fragment")
+                    state["name"] += payload.get("name", "")
+                    state["value"] += payload.get("input" if kind == "custom" else "arguments", "")
+                    yield from open_tool(state)
+                if choice.get("finish_reason") is not None:
+                    if not isinstance(choice["finish_reason"], str):
+                        raise ValueError("invalid finish reason")
+                    finish_reason = choice["finish_reason"]
+
+        request_body = {**cc_payload, "stream": True, "stream_options": {"include_usage": True}}
+        try:
+            timeout = httpx.Timeout(None, connect=15.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream("POST", f"http://127.0.0.1:{_port}/v1/chat/completions",
+                                         json=request_body, headers=headers) as reply:
+                    if reply.status_code >= 400:
+                        await reply.aread()
+                        try:
+                            error = reply.json()["error"]
+                            if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+                                raise ValueError("invalid error")
+                        except Exception:
+                            error = {"message": "The response backend rejected the request"}
+                    else:
+                        data_lines = []
+                        async for line in reply.aiter_lines():
+                            if line.startswith(":"):
+                                yield b": keepalive\n\n"
+                            if line.startswith("data:"):
+                                data_lines.append(line[5:].lstrip())
+                            if line or not data_lines:
+                                continue
+                            data = "\n".join(data_lines)
+                            data_lines.clear()
+                            if data.strip() == "[DONE]":
+                                break
+                            for emitted in consume(json.loads(data)):
+                                yield emitted
+                            if error:
+                                break
+                        if data_lines and not error:
+                            data = "\n".join(data_lines)
+                            if data.strip() != "[DONE]":
+                                for emitted in consume(json.loads(data)):
+                                    yield emitted
+            if not error:
+                for state in tool_rows.values():
+                    if not state["name"]:
+                        raise ValueError("missing call name")
+                    for emitted in open_tool(state, final=True):
+                        yield emitted
+                if finish_reason is None:
+                    error = {"message": "The inference stream ended without a completion",
+                             "code": "inference_unavailable"}
+                elif text_row is None and not tool_rows and finish_reason not in {"length", "content_filter"}:
+                    error = {"message": "The configured inference backend returned no output",
+                             "code": "inference_unavailable"}
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            error = {"message": "The inference stream returned invalid or unavailable output",
+                     "code": "invalid_backend_response"}
+
+        status = "failed" if error else "incomplete" if finish_reason in {"length", "content_filter"} else "completed"
+        item_status = "incomplete" if status != "completed" else "completed"
+        for row in rows:
+            for emitted in close_row(row, item_status):
+                yield emitted
+        reason = {"length": "max_output_tokens", "content_filter": "content_filter"}.get(finish_reason)
+        response = envelope(status, [row["item"] for row in rows], response_usage(usage),
+                            error=error, incomplete_reason=reason if not error else None)
+        response["output_text"] = text_row["item"]["content"][0]["text"] if text_row else ""
         yield event(f"response.{status}", response=response)
 
     return StreamingResponse(stream_events(), media_type="text/event-stream")
