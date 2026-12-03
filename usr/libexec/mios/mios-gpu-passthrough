@@ -203,7 +203,10 @@ PY_SUNSHINE
         [[ "$uid" =~ ^[0-9]+$ ]] || continue
         user="$(getent passwd "$uid" | cut -d: -f1)"
         [[ -n "$user" ]] || { log "cannot resolve active user manager $uid"; return 2; }
-        runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+        # setpriv, not runuser: no PAM session, so this also works inside the capability
+        # bounding set of nvidia-cdi-refresh.service (see its 50-mios-sunshine drop-in).
+        setpriv --reuid="$uid" --regid="$(id -g "$user")" --init-groups -- \
+            env "XDG_RUNTIME_DIR=/run/user/$uid" \
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
             systemctl --user daemon-reload || return 2
     done < <(printf '%s\n' "$managers" | sed -n 's/^user@\([0-9][0-9]*\)\.service .*/\1/p')
