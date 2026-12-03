@@ -1714,6 +1714,7 @@ pub fn run(action: Action) -> Result<(), String> {
                     os: &os,
                     backend: &backend,
                     virtualization: None,
+                    blade_markers: None,
                 })
             } else {
                 roles
@@ -2096,6 +2097,52 @@ delivery = ["both", "app", "browser"]
             "account_format = \"{account}@example.com\""
         )
         .contains("account_format"));
+    }
+
+    #[test]
+    fn blade_markers_split_bare_metal_into_blades_and_nodes_and_rank_follows_the_catalogue() {
+        let mut c = catalogue();
+        let blade = c
+            .roles
+            .iter()
+            .position(|r| r.id == "blade")
+            .expect("blade role");
+        c.roles[blade].blade_markers = Some(true);
+        let mut device = c.roles[blade].clone();
+        device.id = "device".into();
+        device.label = "MiOS Node".into();
+        device.tailscale_tag.clear();
+        device.tailscale_tags.clear();
+        device.blade_markers = Some(false);
+        c.roles.insert(blade + 1, device);
+        let metal = |markers| Facts {
+            virtualization: Some("none"),
+            blade_markers: Some(markers),
+            ..Facts::default()
+        };
+        assert_eq!(c.roles_for(&metal(true)), ["blade"]);
+        assert_eq!(c.roles_for(&metal(false)), ["device"]);
+        // A peer's markers are never known: bare-metal roles do not match on them.
+        let peer = Facts {
+            virtualization: Some("none"),
+            ..Facts::default()
+        };
+        assert!(!c
+            .roles_for(&peer)
+            .iter()
+            .any(|r| r == "blade" || r == "device"));
+        assert_eq!(c.rank(&["blade".to_owned()]), blade);
+        assert_eq!(c.rank(&["device".to_owned()]), blade + 1);
+        let node = c
+            .roles
+            .iter()
+            .position(|r| r.id == "node")
+            .expect("node role");
+        assert_eq!(
+            c.rank(&["node".to_owned(), "blade".to_owned()]),
+            blade.min(node)
+        );
+        assert_eq!(c.rank(&[]), c.roles.len());
     }
 
     #[test]

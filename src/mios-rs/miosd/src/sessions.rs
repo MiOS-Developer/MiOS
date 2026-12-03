@@ -621,7 +621,8 @@ fn local_roles(c: &Config, tags: &[String]) -> Vec<String> {
 
 /// Whether this node names a Blade capability in etc/mios/blade.d under the selector's root.
 fn blade_markers(root: &Path) -> bool {
-    std::fs::read_dir(root.join("etc/mios/blade.d")).is_ok_and(|mut entries| entries.next().is_some())
+    std::fs::read_dir(root.join("etc/mios/blade.d"))
+        .is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Internal sessions (float shells, worker parking) are never offered for attaching.
@@ -1005,11 +1006,13 @@ fn windows_peer(c: &Config, node: &Node, deadline: Instant) -> PeerInventory {
             sessions,
             availability,
             error: None,
+            roles: Vec::new(),
         },
         Err(error) => PeerInventory {
             sessions: Vec::new(),
             availability,
             error: Some(error),
+            roles: Vec::new(),
         },
     }
 }
@@ -1057,7 +1060,12 @@ fn peer_inventory(c: &Config, value: &serde_json::Value) -> Result<PeerInventory
         availability = availability
             .or_else(|| serde_json::from_value::<Report>(node["availability"].clone()).ok());
         // Its own roles: only ids this catalogue knows, so an older or newer peer cannot invent one.
-        for role in node["roles"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+        for role in node["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str())
+        {
             let known = c
                 .remote
                 .as_ref()
@@ -1693,7 +1701,11 @@ where
         .filter_map(|(node, _, keep)| keep.then_some(node))
         .collect();
     // Blades, then Nodes, then hosted nodes ([[remote.sessions.roles]] order); online first.
-    let rank = |node: &Node| c.remote.as_ref().map_or(usize::MAX, |cat| cat.rank(&node.roles));
+    let rank = |node: &Node| {
+        c.remote
+            .as_ref()
+            .map_or(usize::MAX, |cat| cat.rank(&node.roles))
+    };
     remote.sort_by(|a, b| {
         rank(a)
             .cmp(&rank(b))
@@ -4553,8 +4565,9 @@ mod tests {
             g: &ASCII,
             delivery: Delivery::Both,
         });
-        assert_eq!(table[0].0, Some(Choice::View(MenuView::Apps)));
-        assert_eq!(table[1].0, Some(Choice::View(MenuView::Systems)));
+        // Systems lead (Blades, Nodes, hosted nodes); the app catalogue follows.
+        assert_eq!(table[0].0, Some(Choice::View(MenuView::Systems)));
+        assert_eq!(table[1].0, Some(Choice::View(MenuView::Apps)));
         assert!(table.iter().any(|r| r.0
             == Some(Choice::GlobalLaunch {
                 name: "org.fixture.Any".into(),
@@ -6119,6 +6132,7 @@ mod tests {
                         true,
                     )),
                     error: Some("No live native Windows sessions".into()),
+                    roles: Vec::new(),
                 })
             },
         );
