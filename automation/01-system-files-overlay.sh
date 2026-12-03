@@ -9,6 +9,12 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 source "$(dirname "$0")/lib/common.sh"
 
+# The live installer's Phase-1 root merge has already placed the tree; this stage's /home
+# conversion and /usr/local overlay are image-build steps.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    mios_skip "live install: the root was merged by Phase-1"
+    exit 0
+fi
 CTX="${CTX:-/ctx}"
 
 # Validate the complete selected native layout before the first rootfs write.

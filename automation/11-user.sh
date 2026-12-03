@@ -8,8 +8,17 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 mios_log "'MiOS' ${MIOS_VERSION:-} user & authentication"
 
+# A live install (mios-install on a running host: MIOS_LIVE_APPLY=1) keeps that host's
+# UID-1000 login as the operator. Its account, PAM stack, password and file modes stay as
+# they are; only the MiOS groups and the container ID ranges are added.
+_live_operator=""
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    _live_operator="$(getent passwd 1000 | cut -d: -f1)"
+    [[ -z "$_live_operator" ]] || mios_log "Live install: keeping operator ${_live_operator} (UID 1000)"
+fi
+
 mios_log "Configuring PAM via authselect"
-if command -v authselect &>/dev/null; then
+if [[ -z "$_live_operator" ]] && command -v authselect &>/dev/null; then
     authselect select local --force 2>/dev/null || authselect select minimal --force 2>/dev/null || {
         mios_warn "Authselect select failed"
     }
@@ -32,7 +41,7 @@ _mios_cred() { # resolve against THIS tree's vendor SSOT (+ its etc/mios host ti
         MIOS_TOML_ROOT="$_ssot_root" python3 "$_cred_bin" "$@"
     fi
 }
-C_USER="${MIOS_IDENTITY_USERNAME:-}"
+C_USER="${_live_operator:-${MIOS_IDENTITY_USERNAME:-}}"
 if [[ -z "$C_USER" ]]; then
     C_USER="$(_mios_cred username)" || { mios_err "SSOT [identity].username unresolved -- refusing to create an account with a literal name"; exit 1; }
 fi
@@ -90,6 +99,11 @@ for path in sys.argv[2:]:
 PYTMPFILES
 }
 
+if [[ -n "$_live_operator" ]]; then
+    for g in wheel libvirt kvm video render input dialout docker mios-hermes mios-ai mios-sys; do
+        if getent group "$g" >/dev/null 2>&1; then usermod -aG "$g" "${C_USER}"; fi
+    done
+else
 mios_log "Creating user ${C_USER} via sysusers"
 if [[ "${C_USER}" != "mios" ]]; then
     rm -f /usr/lib/sysusers.d/10-mios.conf /usr/lib/sysusers.d/50-mios-users.conf /etc/sysusers.d/10-mios.conf /etc/sysusers.d/50-mios-users.conf 2>/dev/null || true
@@ -132,9 +146,11 @@ if ! getent passwd "${C_USER}" >/dev/null 2>&1; then
     done
 fi
 
+fi
+
 if getent passwd "${C_USER}" >/dev/null; then
     home=$(getent passwd "${C_USER}" | cut -d: -f6)
-    passwd -u "${C_USER}" 2>/dev/null || true
+    [[ -n "$_live_operator" ]] || passwd -u "${C_USER}" 2>/dev/null || true
 
     c_uid=$(id -u "${C_USER}" 2>/dev/null || echo 1000)
     alloc_bin="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/mios-subuid-alloc"
@@ -161,20 +177,24 @@ if getent passwd "${C_USER}" >/dev/null; then
         chmod 0644 "$subfile" 2>/dev/null || true
     done
 
-    # MIOS_USER_PASSWORD_HASH (alias MIOS_PASSWORD_HASH, the name build-mios.sh used to pass)
-    # > [auth].password_hash > sha512-crypt of [identity].default_password. Fail closed.
-    pw_hash="$(_mios_cred hash)" || { mios_err "SSOT password unresolved ([auth].password_hash / [identity].default_password) -- refusing a literal default"; exit 1; }
-    if [[ "$pw_hash" =~ ^\$6\$ ]]; then
-        echo "${C_USER}:${pw_hash}" | chpasswd -e
-        if command -v chage >/dev/null 2>&1; then
-            chage -d 0 "${C_USER}" 2>/dev/null || true
-        elif [[ -f /etc/shadow ]]; then
-            sed -i -E "s/^(${C_USER}:[^:]*):[0-9]*:(.*)/\1:0:\2/" /etc/shadow 2>/dev/null || true
-        fi
-        mios_ok "Password hash baked into /etc/shadow for ${C_USER} (expired via chage -d 0 per ruling Q5)"
+    if [[ -n "$_live_operator" ]]; then
+        mios_log "Live install: the password of ${C_USER} is left unchanged"
     else
-        mios_err "Pw_hash is not sha512crypt"
-        exit 1
+        # MIOS_USER_PASSWORD_HASH (alias MIOS_PASSWORD_HASH, the name build-mios.sh used to pass)
+        # > [auth].password_hash > sha512-crypt of [identity].default_password. Fail closed.
+        pw_hash="$(_mios_cred hash)" || { mios_err "SSOT password unresolved ([auth].password_hash / [identity].default_password) -- refusing a literal default"; exit 1; }
+        if [[ "$pw_hash" =~ ^\$6\$ ]]; then
+            echo "${C_USER}:${pw_hash}" | chpasswd -e
+            if command -v chage >/dev/null 2>&1; then
+                chage -d 0 "${C_USER}" 2>/dev/null || true
+            elif [[ -f /etc/shadow ]]; then
+                sed -i -E "s/^(${C_USER}:[^:]*):[0-9]*:(.*)/\1:0:\2/" /etc/shadow 2>/dev/null || true
+            fi
+            mios_ok "Password hash baked into /etc/shadow for ${C_USER} (expired via chage -d 0 per ruling Q5)"
+        else
+            mios_err "Pw_hash is not sha512crypt"
+            exit 1
+        fi
     fi
 else
     mios_err "failed to create user ${C_USER}"
@@ -200,9 +220,13 @@ mios_log "Fixing home directory ownership"
         if [ -d "$home" ]; then
             uid=$(id -u "$u"); gid=$(id -g "$u")
             mkdir -p "$home/.cache/oh-my-posh" "$home/.config" 2>/dev/null || true
-            chown -R "${uid}:${gid}" "$home"
-            chmod 0755 "$home" 2>/dev/null || true
-            chmod -R 0755 "$home/.cache" "$home/.config" 2>/dev/null || true
+            if [[ -n "$_live_operator" ]]; then
+                chown "${uid}:${gid}" "$home/.cache" "$home/.cache/oh-my-posh" "$home/.config" 2>/dev/null || true
+            else
+                chown -R "${uid}:${gid}" "$home"
+                chmod 0755 "$home" 2>/dev/null || true
+                chmod -R 0755 "$home/.cache" "$home/.config" 2>/dev/null || true
+            fi
         fi
     fi
 done

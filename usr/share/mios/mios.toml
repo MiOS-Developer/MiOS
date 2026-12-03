@@ -11753,6 +11753,7 @@ pkgs = [
 stack_id           = 0        # Multiplier offset: ports dynamically shift by +(stack_id * 10000)
 ssh_wsl            = 22       # MiOS-DEV's sshd on the protocol port: a Windows host forwards it ([firewall.windows]) because its own OpenSSH holds [ports].ssh
 ssh                = 8100     # host admin sshd. "mios-dev ssh should be port 2222" -- hardened off :22, off the prior :49955. firewall opens this; sshd_config Port drop-in lives at /etc/ssh/sshd_config.d/09-mios-ssh-port.conf and must match. Forgejo git-ssh moved to forge_ssh=49922 to vacate 2222.
+ssh_protocol       = 22       # also bound by the admin sshd (46-sshd-port) beside [ports].ssh, so clients on the SSH protocol port keep working; equal to [ports].ssh = that port only
 forge_http         = 8400     # Forgejo HTTP web UI
 forge_ssh          = 8410    # Forgejo git+ssh (vacated 2222 for host admin sshd). Non-22 to coexist with sshd; non-2222 to leave that as the canonical operator-SSH port.
 registry           = 8420    # mios-registry: local OCI distribution registry for image staging (task_454). LOOPBACK only.

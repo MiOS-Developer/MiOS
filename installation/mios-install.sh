@@ -1819,8 +1819,16 @@ trigger_mios_install() {
             # 5. Native catalog, then the Quadlet stages that dispatch to it. The
             # root merge put these stages at /automation; a missing one is a
             # broken merge, not an optional step.
+            # Then every stage marked MIOS_APPLY_CLASS=universal, in stage order: they apply to
+            # a live host as much as to an image. 01 is skipped (Phase-1 merged the root), and
+            # MIOS_LIVE_APPLY tells each stage it runs on a live host.
             local stage
-            for stage in 55-native-build.sh 33-generate-quadlets.sh 34-render-quadlets.sh; do
+            local -a stages=(55-native-build.sh)
+            while IFS= read -r stage; do
+                [[ "$stage" == 01-system-files-overlay.sh ]] || stages+=("$stage")
+            done < <(grep -lx '# MIOS_APPLY_CLASS=universal' /automation/[0-9][0-9]-*.sh | xargs -n1 basename | sort)
+            export MIOS_LIVE_APPLY=1
+            for stage in "${stages[@]}"; do
                 if [[ ! -f "/automation/${stage}" ]]; then
                     log_err "The merged root lacks /automation/${stage}"
                     return 1

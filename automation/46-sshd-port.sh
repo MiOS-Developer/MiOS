@@ -8,13 +8,28 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 source "$(dirname "$0")/lib/common.sh"
 
-mios_log "Pin host admin sshd to MIOS_PORTS_SSH=${MIOS_PORTS_SSH} via drop-in"
+# The admin port, plus the SSH protocol port while [ports].ssh_protocol differs from it.
+_ssh_ports=("${MIOS_PORTS_SSH}")
+if [[ -n "${MIOS_PORTS_SSH_PROTOCOL:-}" && "${MIOS_PORTS_SSH_PROTOCOL}" != "${MIOS_PORTS_SSH}" ]]; then
+    _ssh_ports+=("${MIOS_PORTS_SSH_PROTOCOL}")
+fi
+mios_log "Pin host admin sshd to ${_ssh_ports[*]} ([ports].ssh, [ports].ssh_protocol) via drop-in"
 
 install -d -m 0755 /etc/ssh/sshd_config.d
-cat > /etc/ssh/sshd_config.d/09-mios-ssh-port.conf <<EOF
-Port ${MIOS_PORTS_SSH}
-EOF
+printf 'Port %s\n' "${_ssh_ports[@]}" > /etc/ssh/sshd_config.d/09-mios-ssh-port.conf
 chmod 0644 /etc/ssh/sshd_config.d/09-mios-ssh-port.conf
+
+# SELinux confines sshd to ssh_port_t: an enforcing host refuses to bind an unlabelled port.
+if command -v semanage >/dev/null 2>&1 && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+    _labelled="$(LC_ALL=C semanage port -l | awk '$1 == "ssh_port_t" && $2 == "tcp" { $1 = $2 = ""; print }' | tr -d ',')"
+    for _p in "${_ssh_ports[@]}"; do
+        if ! grep -qw -- "$_p" <<<"$_labelled"; then
+            semanage port -a -t ssh_port_t -p tcp "$_p" 2>/dev/null \
+                || semanage port -m -t ssh_port_t -p tcp "$_p"
+            mios_ok "SELinux: tcp/${_p} labelled ssh_port_t"
+        fi
+    done
+fi
 
 # Fedora's sshd reads only /etc/ssh/sshd_config.d, so it never saw the vendor drop-ins
 # under /usr/lib/ssh/sshd_config.d (Law 1): route it there. sshd keeps the FIRST value it
@@ -50,7 +65,17 @@ else
 fi
 
 if command -v sshd >/dev/null 2>&1; then
-    sshd -t 2>/dev/null \
-        && mios_ok "Sshd config valid; admin sshd will bind ${MIOS_PORTS_SSH}" \
-        || mios_skip "drop-in written; skipped sshd -t (host keys absent at build is normal)"
+    if sshd -t 2>/dev/null; then
+        mios_ok "Sshd config valid; admin sshd will bind ${_ssh_ports[*]}"
+        # A live install applies it now; an image picks it up on first boot.
+        if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]] && systemctl is-active --quiet sshd.service; then
+            systemctl reload-or-restart sshd.service
+            mios_ok "sshd reloaded: listening on ${_ssh_ports[*]}"
+        fi
+    elif [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+        mios_err "sshd -t rejects the configuration; the running sshd is left unchanged"
+        exit 1
+    else
+        mios_skip "drop-in written; skipped sshd -t (host keys absent at build is normal)"
+    fi
 fi
