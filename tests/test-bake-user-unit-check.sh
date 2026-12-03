@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: bash Runs the user-unit projection check exactly as 65-bake-hyprland.sh invokes it: the build's source tree passes the [unit_projection].max_undeclared_user ratchet, while an image root that also holds package-shipped user units fails it, so the bake must point the check at the source tree.
+# AI-hint: bash Runs stage 65's strict user-unit gate on clean and live-root source fixtures; package units stay outside the live snapshot while tracked undeclared, drifted and missing units and current SSOT edits still fail.
 # AI-related: automation/65-bake-hyprland.sh, tools/native/mios-unit-gen/src/main.rs, usr/share/mios/mios.toml
 # AI-doc: usr/share/doc/mios/manual/tests.md
 set -euo pipefail
@@ -25,9 +25,9 @@ if [[ -z "$GEN" ]]; then
 fi
 [[ -x "$GEN" ]] || die "mios-unit-gen not found"
 
-line="$(grep -E '^/usr/libexec/mios/mios-unit-gen .*--user --check$' "$PHASE")" \
-    || die "65-bake-hyprland.sh no longer runs the user-unit check"
-[[ "$(grep -cE '^/usr/libexec/mios/mios-unit-gen .*--user --check$' "$PHASE")" == 1 ]] || die "expected one check line"
+check="$(sed -n '/^_check_user_units() (/,/^)/p' "$PHASE")"
+[[ -n "$check" ]] || die "stage 65's source gate is missing"
+check="${check//\/usr\/libexec\/mios\/mios-unit-gen/\"$GEN\"}"
 
 fix="$(mktemp -d)"
 trap 'rm -rf "$fix"' EXIT
@@ -41,9 +41,9 @@ if [[ -d "$ROOT/usr/lib/mios/mios.d" ]]; then
     mkdir -p "$src/usr/lib/mios" && cp -a "$ROOT/usr/lib/mios/mios.d" "$src/usr/lib/mios/mios.d"
 fi
 
-# Run the phase's own command line with this tree as its SCRIPT_DIR parent.
+# Run the phase's actual gate without installing anything on the host.
 run_phase_line() {
-    ( cd "$fix" && SCRIPT_DIR="$src/automation" bash -c "${line/\/usr\/libexec\/mios\/mios-unit-gen/\"$GEN\"}" ) >"$fix/out" 2>&1
+    MIOS_LIVE_APPLY="${1:-0}" bash -eu -c "$check"$'\n''_check_user_units "$1"' gate "${2:-$src}" >"$fix/out" 2>&1
 }
 
 log "Case 1: the phase's check passes on the build source tree"
@@ -61,7 +61,58 @@ if "$GEN" --root "$img" --user --check >"$fix/out" 2>&1; then
 fi
 grep -q 'CEILING' "$fix/out" || { cat "$fix/out" >&2; die "case 2: failure is not the ceiling"; }
 
-log "Case 3: the phase never points the check at the image root"
-if [[ "$line" == *"--root / "* ]]; then die "case 3: 65-bake-hyprland.sh checks the image root"; fi
+log "Case 3: live-root source excludes untracked package units"
+git -C "$img" init -q
+git -C "$img" add -- usr/share/mios/mios.toml
+while IFS= read -r -d '' path; do
+    git -C "$img" add -- "$path"
+done < <(cd "$src" && find usr/lib/systemd/user -type f -print0)
+run_phase_line 1 "$img" || { cat "$fix/out" >&2; die "case 3: live-root package units poisoned source coverage"; }
+
+log "Case 4: every tracked unit remains counted, including undeclared ones"
+extra=usr/lib/systemd/user/undeclared-tracked.service
+printf '[Service]\nExecStart=/usr/bin/true\n' > "$img/$extra"
+git -C "$img" add -- "$extra"
+if run_phase_line 1 "$img"; then die "case 4: tracked undeclared unit escaped the gate"; fi
+grep -q "UNDECLARED undeclared-tracked.service" "$fix/out" || { cat "$fix/out" >&2; die "case 4: wrong failure"; }
+git -C "$img" rm -q -f -- "$extra"
+
+log "Case 5: current working edits and missing tracked units stay visible"
+unit=usr/lib/systemd/user/mios-appmenu.service
+cp "$img/$unit" "$fix/unit"
+printf '\n[Unit]\nDescription=planted drift\n' >> "$img/$unit"
+if run_phase_line 1 "$img"; then die "case 5: snapshot masked working-tree drift"; fi
+grep -q 'DRIFT.*mios-appmenu.service' "$fix/out" || { cat "$fix/out" >&2; die "case 5: wrong drift failure"; }
+rm "$img/$unit"
+if run_phase_line 1 "$img"; then die "case 5: snapshot restored a missing tracked unit"; fi
+grep -q 'MISSING.*mios-appmenu.service' "$fix/out" || { cat "$fix/out" >&2; die "case 5: wrong missing failure"; }
+cp "$fix/unit" "$img/$unit"
+
+log "Case 6: the snapshot uses the current SSOT, not HEAD or the index"
+cat >> "$img/usr/share/mios/mios.toml" <<'EOF'
+
+[user_units."mios-planted-current-ssot.service".Service]
+ExecStart = '/usr/bin/true'
+EOF
+if run_phase_line 1 "$img"; then die "case 6: snapshot ignored the current SSOT"; fi
+grep -q 'MISSING.*mios-planted-current-ssot.service' "$fix/out" || { cat "$fix/out" >&2; die "case 6: wrong SSOT failure"; }
+cp "$src/usr/share/mios/mios.toml" "$img/usr/share/mios/mios.toml"
+run_phase_line 1 "$img" || { cat "$fix/out" >&2; die "case 6: restored fixture failed"; }
+
+log "Case 7: a live source without a Git inventory fails closed"
+mv "$img/.git" "$fix/git-inventory"
+if run_phase_line 1 "$img"; then die "case 7: live source without Git passed"; fi
+mv "$fix/git-inventory" "$img/.git"
+
+log "Case 8: clean-source coverage still counts newly authored units"
+cp "$img/usr/lib/systemd/user/package-1.service" "$src/usr/lib/systemd/user/untracked-source.service"
+if run_phase_line; then die "case 8: ordinary source coverage stopped counting"; fi
+grep -q 'UNDECLARED untracked-source.service' "$fix/out" || { cat "$fix/out" >&2; die "case 8: wrong failure"; }
+
+python3 - "$PHASE" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+assert text.index('_check_user_units "$_rpm_source_root"') < text.index('while IFS= read -r _unit; do')
+PY
 
 log "PASS"

@@ -10,6 +10,22 @@ source "${SCRIPT_DIR}/lib/packages.sh"
 _rpm_source_root="$(cd "${SCRIPT_DIR}/.." && pwd)"
 _rpm_artifacts() { /usr/libexec/mios/mios-gen rpm-artifacts --root / --source-root "$_rpm_source_root" "$@"; }
 
+_check_user_units() (
+    local source_root="$1" scope="$1" path
+    if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+        # A root Git checkout also contains RPM-owned units. Keep every tracked
+        # MiOS unit (including undeclared ones), its current edits and absences.
+        scope="$(mktemp -d)"
+        trap 'rm -rf -- "$scope"' EXIT
+        git -C "$source_root" ls-files -z -- usr/share/mios/mios.toml usr/lib/systemd/user > "$scope/paths"
+        while IFS= read -r -d '' path; do
+            [[ -e "$source_root/$path" || -L "$source_root/$path" ]] || continue
+            (cd "$source_root" && cp --parents -P -- "$path" "$scope")
+        done < "$scope/paths"
+    fi
+    /usr/libexec/mios/mios-unit-gen --root "$scope" --user --check
+)
+
 mios_log "Installing Hyprland compositor & tools"
 # Select the compositor before installation using the same ABI hold as its native rebuild/plugins.
 _hl_package="$(/usr/libexec/mios/mios-gen build-hyprland --root / --package-spec)"
@@ -138,6 +154,8 @@ rm -f -- "$_tg_before"
 rm -rf -- "$_tg_out"
 unset -f _tg_get
 /usr/libexec/mios/mios-gen render-hyprland --root /
+# Check before rendering can overwrite a drifted or missing tracked unit.
+_check_user_units "$_rpm_source_root"
 # Project the user session from the same SSOT before registering the login entry.
 while IFS= read -r _unit; do
     _rendered="$(mktemp)"
@@ -145,11 +163,6 @@ while IFS= read -r _unit; do
     install -D -m 0644 "$_rendered" "/usr/lib/systemd/user/$_unit"
     rm -f -- "$_rendered"
 done < <(/usr/libexec/mios/mios-unit-gen --root / --user --list)
-# The coverage ratchet ([unit_projection].max_undeclared_user) counts the user
-# units MiOS ships, so it reads the build's source tree. The image root also
-# holds every package's user units (ssh-agent, wireplumber, xdg-desktop-portal,
-# ...), which no [user_units.*] declaration owns, and would fail it on each bake.
-/usr/libexec/mios/mios-unit-gen --root "$(cd "${SCRIPT_DIR}/.." && pwd)" --user --check
 /usr/libexec/mios/mios-gen render-console-theme --root /
 /usr/libexec/mios/mios-sync-theme --bridge-only
 /usr/libexec/mios/mios-dotfiles-render render rofi

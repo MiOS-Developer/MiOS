@@ -2360,15 +2360,14 @@ class wcg_TestWmConfigGen(unittest.TestCase):
             bake = fh.read()
         checks = [l for l in bake.splitlines() if "mios-unit-gen" in l and "--user" in l and "--check" in l]
         self.assertEqual(len(checks), 1, checks)
-        # The check reads the source tree (SCRIPT_DIR/..), never the image root.
+        # A live root snapshots the tracked source; the check precedes rendering.
         self.assertNotRegex(checks[0], r"--root /(\s|$)")
         root_arg = re.search(r'--root (.+?) --user', checks[0]).group(1)
-        source_root = '"$(cd "${SCRIPT_DIR}/.." && pwd)"'
-        if root_arg == '"$_tg_root"':
-            self.assertIn('_tg_root=' + source_root, bake)
-            self.assertLess(bake.index("_tg_root="), bake.index(checks[0]))
-        else:
-            self.assertEqual(root_arg, source_root, checks[0])
+        self.assertEqual(root_arg, '"$scope"', checks[0])
+        call = '_check_user_units "$_rpm_source_root"'
+        self.assertIn('_rpm_source_root="$(cd "${SCRIPT_DIR}/.." && pwd)"', bake)
+        self.assertIn('git -C "$source_root" ls-files -z -- usr/share/mios/mios.toml usr/lib/systemd/user', bake)
+        self.assertLess(bake.index(call), bake.index('while IFS= read -r _unit; do'))
         # Both sides against the real gate, when it is built: the source tree holds
         # the ceiling, one undeclared distro unit on top of it breaks it.
         cands = [os.environ.get("MIOS_UNIT_GEN", ""), "/usr/libexec/mios/mios-unit-gen",
