@@ -75,6 +75,14 @@ if (-not $admin) {
 
 # ── 1. WSL distros + podman machines (the dev VM + builder) ─────────────────
 _say "`n[1/6] WSL distros + podman machines" 'Cyan'
+# The keep-alive goes first: it would start the guest again.
+$_keepAlive = Join-Path $env:LOCALAPPDATA 'MiOS\bin\mios-wsl-keepalive.ps1'
+if (Test-Path -LiteralPath $_keepAlive) {
+    _act 'MiOS-DEV keep-alive (logon entry, .wslconfig idle timeout)' {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $_keepAlive -Uninstall -FromConfig *> $null
+        if ($LASTEXITCODE) { throw "powershell exit $LASTEXITCODE" }
+    }
+}
 $wslList = @()
 if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
     try { $wslList = (& wsl.exe -l -q) 2>$null | ForEach-Object { $_.Trim([char]0, ' ') } | Where-Object { $_ } } catch { $wslList = @() }

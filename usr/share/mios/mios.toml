@@ -674,6 +674,30 @@ ExecStart = "/usr/bin/mios-gen remote-desktop firewall"
 [units."mios-vnc-firewall.service".Install]
 WantedBy = "multi-user.target"
 
+# [wsl2].keep_alive on the Windows host. WSL stops a guest 15 seconds after its last Windows client exits and nothing
+# on Windows starts it again; a guest that updates only from Linux gets the logon entry here. Such a guest never replays
+# the presets, so mios-wsl-interop-priority.service, which it has enabled already, also starts this unit.
+[units."mios-wsl-keepalive.service".Unit]
+comment = "# AI-hint: Applies [wsl2].keep_alive to the Windows host of a WSL guest at each boot: the guest starts at the Windows logon and stays open.\n# AI-related: /usr/share/mios/windows/mios-wsl-keepalive.ps1"
+Description = "MiOS WSL keep-alive: start this guest at the Windows logon and keep it open ([wsl2].keep_alive)"
+ConditionVirtualization = "wsl"
+After = "mios-operator-identity.service mios-wsl-interop-priority.service"
+Requires = "mios-operator-identity.service"
+StartLimitIntervalSec = "600"
+StartLimitBurst = "5"
+[units."mios-wsl-keepalive.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+comment = "# WSL interop and the Windows profile belong to the operator."
+User = "${MIOS_IDENTITY_USERNAME}"
+Group = "${MIOS_IDENTITY_USERNAME}"
+TimeoutStartSec = "120"
+Restart = "on-failure"
+RestartSec = "30"
+ExecStart = "/bin/bash -c 'action=-Install; [[ $(mios-toml-get wsl2 keep_alive true) == false ]] && action=-Uninstall; \"$(mios-toml-get paths powershell_exe)\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$(wslpath -w /usr/share/mios/windows/mios-wsl-keepalive.ps1)\" $action -FromConfig -Distro \"$(wslpath -m / | cut -d/ -f4)\" </dev/null'"
+[units."mios-wsl-keepalive.service".Install]
+WantedBy = "multi-user.target"
+
 # [wsl2.kernel]: the MiOS desktop's KMS device on a WSL guest. Loads the installed vkms build for the
 # running kernel (sha256-checked, root-owned) and names the card with the runtime udev alias, before
 # any user manager starts (so the operator's mios-wsl-desktop.service finds it). Skipped, with the
@@ -13683,6 +13707,7 @@ gui_applications     = true
 dns_tunneling        = true
 auto_proxy           = true
 host_address_loopback = true        # .wslconfig [experimental] hostAddressLoopback, written ONLY when the resolved mode is mirrored (Windows 11 22H2+)
+keep_alive           = true         # MiOS-DEV starts at the Windows account's logon and stays open (usr/share/mios/windows/mios-wsl-keepalive.ps1), also after `wsl --shutdown`; false removes that again
 kms                  = "vkms"       # the KMS device MiOS-DEV's MiOS (Hyprland) desktop runs on: "vkms" = the virtual KMS driver [wsl2.kernel] builds and loads | "none" = no KMS (the MiOS rows stay dimmed and [firewall.windows].requires_wsl2 holds the vnc forward)
 
 # ----------------------------------------------------------------------------
@@ -27372,7 +27397,7 @@ Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers\n# `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by\n# magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`\n# (interpreter /init), running a real Windows exe (powershell.exe, cmd.exe,\n# msrdc, the OS-control executor) launches it under WINE instead of on the real\n# Windows host -- so MiOS-Agent OS-control (window-list, launch verify, the\n# Windows executor) goes BLIND (count:0, WINE fixme noise in JSON). The WSL\n# 2.8.x upgrade re-ordered binfmt so WINE won. Operator-hit 2026-06-06.\n#\n# Fix: after systemd-binfmt registers everything, DISABLE the WINE handlers so\n# WSLInterop handles .exe. WINE apps still run via explicit `wine app.exe` (and\n# their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via\n# binfmt is dropped, which is the right trade for a WSL distro whose primary job\n# is real-Windows interop."
 ConditionVirtualization = 'wsl'
 After = 'systemd-binfmt.service'
-Wants = 'systemd-binfmt.service'
+Wants = 'systemd-binfmt.service mios-wsl-keepalive.service'
 
 [units."mios-wsl-interop-priority.service".Service]
 Type = 'oneshot'

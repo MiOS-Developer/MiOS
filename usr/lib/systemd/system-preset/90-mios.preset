@@ -227,6 +227,8 @@ enable mios-wsl-firstboot.service
 enable mios-wsl-init.service
 enable mios-wsl-runtime-dir.service
 enable mios-wsl-interop-priority.service
+# Starts this guest at the Windows logon and keeps it open ([wsl2].keep_alive).
+enable mios-wsl-keepalive.service
 # (dbus-daemon-wsl.service was removed entirely -- dbus-broker now runs
 # on WSL via 10-mios-no-audit.conf, and the legacy /usr/bin/dbus-daemon
 # binary is not shipped on Fedora CoreOS 44.)

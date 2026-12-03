@@ -6408,6 +6408,18 @@ function New-MiosIcon {
     foreach ($bmp in $bitmaps) { $bmp.Dispose() }
 }
 
+function Set-MiosGuestKeepAlive {
+    # [wsl2].keep_alive: the guest starts at this account's logon and stays open. The staged script does all of it in the
+    # account's own profile, so a standard account's install gets it too.
+    param([Parameter(Mandatory)][string]$Root)
+    $script = Join-Path $Root 'usr\share\mios\windows\mios-wsl-keepalive.ps1'.Replace('\', [string][IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $script)) { Log-Warn "MiOS-DEV keep-alive: $script is missing; WSL stops the guest when it is idle"; return }
+    $keepAlive = [bool](Get-MiosTomlValue -Section 'wsl2' -Key 'keep_alive' -Default $true)
+    $result = if ($keepAlive) { & $script -Install -FromConfig -Distro (Resolve-MiosBuilderDistribution $DevDistro) }
+              else { & $script -Uninstall -FromConfig }
+    Log-Ok "MiOS-DEV keep-alive: $($result -join ' ')"
+}
+
 function Install-MiosLauncher {
     if ($env:MIOS_SKIP_LAUNCHER -in @('1','true','TRUE','yes')) {
         Log-Warn "MIOS_SKIP_LAUNCHER set -- launcher install skipped"
@@ -7353,139 +7365,8 @@ $endMark
         Log-Warn 'User scope: MiOS wallpaper service setup deferred (requires elevation); verified per-user binary retained; existing machine service unchanged'
     }
 
-            # Register MiOS-Autostart (AtLogon trigger, RunLevel Highest, hidden).
-            # NOTE: aa5f216e replaced the enclosing mios-gui-watch `if ($_gwSrc) { try {`
-            # (which defined $_runKey/$_pwsh) with the mios-wallpaperd block above but
-            # left this block orphaned -> re-establish those vars + a standalone try/catch.
-            $_runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-            if (-not (Test-Path $_runKey)) { New-Item -Path $_runKey -Force | Out-Null }
-            $_pwsh = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
-            if (-not $_pwsh) { $_pwsh = "$env:ProgramFiles\PowerShell\7\pwsh.exe" }
-            try {
-            $_autostartEnabled = Get-MiosTomlValue -Section 'bootstrap.autostart' -Key 'enable' -Default $true
-            if ($_autostartEnabled -eq 'true') { $_autostartEnabled = $true }
-            elseif ($_autostartEnabled -eq 'false') { $_autostartEnabled = $false }
-            if ($_autostartEnabled -isnot [bool]) { $_autostartEnabled = $true }
-
-            if ($_autostartEnabled) {
-                # Ensure local ProgramData\MiOS directory exists
-                $hostProgData = Join-Path $env:ProgramData 'MiOS'
-                if (-not (Test-Path $hostProgData)) { New-Item -ItemType Directory -Path $hostProgData -Force | Out-Null }
-                $autostartScript = Join-Path $hostProgData 'mios-autostart.ps1'
-                $autostartBody = @"
-`$logPath = "C:\ProgramData\MiOS\logs\autostart.log"
-`$null = New-Item -ItemType Directory -Path (Split-Path `$logPath) -Force -ErrorAction SilentlyContinue
-`$null = New-Item -ItemType File -Path `$logPath -Force -ErrorAction SilentlyContinue
-function Log {
-    param(`$msg)
-    "`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - `$msg" | Out-File -FilePath `$logPath -Append -Encoding UTF8
-}
-Log "MiOS Autostart triggered."
-`$env:PATH = [Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH','User')
-if (Get-Command podman -ErrorAction SilentlyContinue) {
-    try {
-        `$state = & podman machine list --format "{{.Running}}" --filter "name=$BuilderDistro" 2>&1
-        Log "Current state of machine '$BuilderDistro': `$state"
-        if (`$state -notmatch "true") {
-            Log "Starting machine '$BuilderDistro'..."
-            `$startOut = & podman machine start $BuilderDistro 2>&1
-            Log "Start output: `$startOut"
-        } else {
-            Log "Machine '$BuilderDistro' is already running."
-        }
-    } catch {
-        Log "Error starting machine: `$(`$_.Exception.Message)"
-    }
-} else {
-    Log "Error: podman command not found on PATH."
-}
-"@
-                Set-Content -Path $autostartScript -Value $autostartBody -Encoding UTF8
-                Log-Ok "Staged autostart script: $autostartScript"
-
-                $registered = $false
-                $runHiddenVbs = Join-Path $hostProgData 'bin\run-hidden.vbs'
-                if (-not (Test-Path -LiteralPath $runHiddenVbs)) { $runHiddenVbs = Join-Path $hostProgData 'run-hidden.vbs' }
-                if (-not (Test-Path -LiteralPath $runHiddenVbs)) {
-                    $vbsSrc = Join-Path $PSScriptRoot 'usr\share\mios\windows\run-hidden.vbs'
-                    if (Test-Path -LiteralPath $vbsSrc) { Copy-Item -LiteralPath $vbsSrc -Destination $runHiddenVbs -Force }
-                }
-                if (-not (Test-Path -LiteralPath $runHiddenVbs)) {
-                    $vbsDir = Split-Path $runHiddenVbs -Parent
-                    if (-not (Test-Path -LiteralPath $vbsDir)) { New-Item -ItemType Directory -Path $vbsDir -Force | Out-Null }
-                    @'
-' MiOS Run-Hidden launcher: executes processes in hidden window mode without spawning console frames or Windows Terminal popups
-Option Explicit
-Dim WshShell, args, cmd, i, arg
-Set WshShell = CreateObject("WScript.Shell")
-Set args = WScript.Arguments
-If args.Count > 0 Then
-    cmd = ""
-    For i = 0 To args.Count - 1
-        arg = args(i)
-        If InStr(arg, " ") > 0 And Left(arg, 1) <> """" Then
-            arg = """" & arg & """"
-        End If
-        If cmd = "" Then
-            cmd = arg
-        Else
-            cmd = cmd & " " & arg
-        End If
-    Next
-    WshShell.Run cmd, 0, False
-End If
-'@ | Set-Content -Path $runHiddenVbs -Encoding ASCII -Force
-                }
-                $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
-                $serviceTool = Join-Path $hostProgData 'bin\MiosServiceTool.exe'
-                if (-not (Test-Path -LiteralPath $serviceTool)) {
-                    $svcSrc = Join-Path $PSScriptRoot 'usr\share\mios\windows\MiosServiceTool.exe'
-                    if (Test-Path -LiteralPath $svcSrc) { Copy-Item -LiteralPath $svcSrc -Destination $serviceTool -Force }
-                }
-                $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                if (-not (Test-Path -LiteralPath $psExe)) {
-                    $psExe = if ($_pwsh -and (Test-Path -LiteralPath $_pwsh)) { $_pwsh } else { 'powershell.exe' }
-                }
-
-                if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) {
-                    try {
-                        if (Test-Path -LiteralPath $runHiddenVbs) {
-                            $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$runHiddenVbs`" `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$autostartScript`""
-                        } elseif (Test-Path -LiteralPath $serviceTool) {
-                            $action = New-ScheduledTaskAction -Execute $serviceTool -Argument "-Run `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$autostartScript`""
-                        } else {
-                            throw "Neither run-hidden.vbs (wscript.exe) nor MiosServiceTool.exe is available to prevent console window flashing."
-                        }
-                        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-                        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-                        $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-                        $null = Register-ScheduledTask -TaskName 'MiOS-Autostart' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -ErrorAction Stop
-                        $registered = $true
-                        Log-Ok "MiOS-Autostart Scheduled Task registered (AtLogon, RunLevel Highest, hidden)."
-                    } catch {
-                        Log-Warn "Failed to register scheduled task: $($_.Exception.Message). Falling back to HKCU\Run..."
-                    }
-                } else {
-                    Log-Warn "Register-ScheduledTask cmdlet not available. Falling back to HKCU\Run..."
-                }
-
-                if (-not $registered) {
-                    if (Test-Path -LiteralPath $runHiddenVbs) {
-                        $_runValAutostart = '"{0}" //B //Nologo "{1}" "{2}" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{3}"' -f $wscriptExe, $runHiddenVbs, $psExe, $autostartScript
-                    } elseif (Test-Path -LiteralPath $serviceTool) {
-                        $_runValAutostart = '"{0}" -Run "{1}" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{2}"' -f $serviceTool, $psExe, $autostartScript
-                    } else {
-                        Log-Warn "Skipping HKCU\Run registration: no Subsystem 2 GUI runner available to prevent console window flash."
-                    }
-                    if ($_runValAutostart) {
-                        Set-ItemProperty -Path $_runKey -Name 'MiOS-Autostart' -Value $_runValAutostart -Type String -Force
-                        Log-Ok "MiOS-Autostart registered in HKCU\Run (fallback)."
-                    }
-                }
-            }
-        } catch {
-            Log-Warn "MiOS-Autostart staging failed: $($_.Exception.Message)"
-        }
+    # Register MiOS-Autostart (MiOS-DEV starts at each logon and stays open: [wsl2].keep_alive).
+    try { Set-MiosGuestKeepAlive -Root $MiosRepoDir } catch { Log-Warn "MiOS-DEV keep-alive: $($_.Exception.Message)" }
 
     # Native client setup builds the Rust Windows-subsystem launcher inside
     # MiOS-DEV before creating shortcuts. Its startup renders the runtime SSOT.
@@ -7790,6 +7671,8 @@ End If
 # MAIN -- wrapped so the window NEVER closes on error
 # =============================================================================
 $ExitCode = 0
+# While this exists, the keep-alive (mios-wsl-keepalive.ps1) does not start the guest again: the install stops, exports and replaces it.
+$_installerRunning = New-Object Threading.Mutex($false, 'Global\MiOS-Installer')
 try {
 
 Try-ResizeConsole -Cols 80 -Rows 30
@@ -9180,7 +9063,9 @@ if (-not `$Quiet) {
     if ((Read-Host "  Type 'yes' to confirm") -ne 'yes') { Write-Host '  Aborted.'; exit 0 }
 }
 
-# 1. Podman machine (every variant + global system reset)
+# 1. Podman machine (every variant + global system reset). The keep-alive goes first: it would start the guest again.
+`$KEEP = Join-Path `$env:LOCALAPPDATA 'MiOS\bin\mios-wsl-keepalive.ps1'
+if (Test-Path -LiteralPath `$KEEP) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `$KEEP -Uninstall -FromConfig }
 Write-Host '  [1/13] Stopping + removing podman machines...' -ForegroundColor Cyan
 foreach (`$mch in @(`$B, 'MiOS-DEV','MiOS-BUILDER','podman-MiOS-DEV','podman-MiOS-BUILDER')) {
     if ([string]::IsNullOrWhiteSpace(`$mch)) { continue }
@@ -9552,6 +9437,7 @@ if (`$Purge) {
     }
     Show-Dashboard -Force
 } finally {
+    $_installerRunning.Dispose()
     # Drain stdout + Install-MiosLauncher's still-flushing log lines
     # before the final summary writes -- avoids the success-box-rows-
     # racing-with-launcher-tails rendering issue.
