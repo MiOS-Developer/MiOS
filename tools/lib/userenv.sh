@@ -37,6 +37,9 @@ _mios_load_unified() {
                 return 1
             fi
             _native_exports="${_native_exports//$'\r'/}"
+            # zsh has no `export -n`: every unexported name in the login block was an error line.
+            [[ -z "${ZSH_VERSION:-}" ]] || _native_exports=$(sed -E \
+                's/; export -n ([A-Za-z_][A-Za-z0-9_]*)$/; typeset -g +x \1/' <<< "$_native_exports")
             if [[ -n "$_native_exports" ]] && eval "$_native_exports"; then
                 [[ -z "$_xt" ]] || set -x
                 return 0

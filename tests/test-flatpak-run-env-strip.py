@@ -5,8 +5,9 @@
 import json
 import os
 from pathlib import Path
-import subprocess
 import shlex
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -106,6 +107,23 @@ class RuntimeEnvironment(unittest.TestCase):
             inherited = json.loads(result.stdout)
             self.assertEqual("MIOS_BUILD_DATA_KEY6999" in inherited, not bounded)
             self.assertEqual(inherited["MIOS_CUSTOM_AGENT"], "custom agent value")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed")
+    def test_zsh_login_reads_the_login_block_without_errors(self):
+        """zsh has no `export -n`; a login printed one error line per unexported name."""
+        script = ('emulate ksh\nmios-resolver() { cat -- "$MIOS_FIXTURE_BLOCK"; }\n'
+                  'export MIOS_BUILD_DATA_KEY5=inherited\n. "$1"\n'
+                  'test "$MIOS_BUILD_DATA_KEY6999" = value6999 || exit 90\n'
+                  'exec /usr/bin/python3 -c "import json,os;print(json.dumps(dict(os.environ)))"\n')
+        result = subprocess.run(["zsh", "-f", "-c", script, "_", str(ROOT / "usr/lib/mios/userenv.sh")],
+                                env=dict(self.env, MIOS_USERENV_SCOPE="login",
+                                         MIOS_FIXTURE_BLOCK=str(self.root / "login-shell.sh")),
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        inherited = json.loads(result.stdout)
+        self.assertLess(len(inherited), 100)
+        self.assertNotIn("MIOS_BUILD_DATA_KEY5", inherited)
+        self.assertEqual(inherited["MIOS_BUILD_DATA_KEY0"], "value0")
 
     def test_missing_runtime_catalog_fails_before_application_exec(self):
         (self.root / "usr/share/mios/referenced_names.txt").unlink()
