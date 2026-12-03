@@ -140,7 +140,11 @@ Focused Rust tests cover layered host precedence and actual rendered argv,
 dual stack, idempotence, absent/empty settings with an inert OCI env control,
 the actual upstream flag contract, address/typing/injection rejection, and
 conflicting or duplicate long/short flags. Run in the admitted MiOS-DEV builder:
-`cargo test --locked -p mios-gen k3s_node_ip`.
+`cargo test --locked -p mios-gen k3s_node_ip`. This also runs the native
+integration test, which invokes `tests/fixtures/k3s/node_ip_check.py` with
+`env!("CARGO_BIN_EXE_mios-gen")`; the helper is not a standalone Python suite.
+To run only that actual CLI control, use
+`cargo test --locked -p mios-gen --test k3s_node_ip`.
 
 Native verification now passes in the real admitted MiOS-DEV container,
 UID1000, with an isolated source worktree and Cargo target. The resource-only

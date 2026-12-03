@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the real Quadlet generator entry point using private SSOT layers."""
+"""Argument-driven native integration helper; writes only private SSOT roots."""
 import argparse
 import os
 import pathlib
@@ -71,7 +71,7 @@ def main():
         assert result.returncode == 0, result.stderr
         assert "Exec=k3s server --disable=traefik\n" in unit and "--node-ip" not in unit, unit
         print("PASS: functioning unpatched generator omits the required CLI flag")
-    print("PASS: host setting reaches actual generated argv; empty and failure controls pass")
+    print("PASS: actual generated argv; host, empty, invalid, conflict and poisoned-env controls")
 
 
 if __name__ == "__main__":
