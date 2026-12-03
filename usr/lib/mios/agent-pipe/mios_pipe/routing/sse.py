@@ -314,7 +314,7 @@ def _sse_status(*, chat_id: str, model: str, emoji: str, label: str,
     _content = None
     _reason = None
     if STATUS_AS_REASONING and _has_content and not done:
-        if _DEBUG_ENABLE:
+        if _DEBUG_ENABLE and _SURFACE_DEFAULT == "inline":
             _content = (_desc + "\n")
         else:
             _reason = (_desc + "\n")

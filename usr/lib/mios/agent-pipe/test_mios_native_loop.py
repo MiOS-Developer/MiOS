@@ -726,7 +726,7 @@ def _run_progress_and_completion_contract():
     raw = json.dumps({"url": "https://example.invalid/news", "items": ["evidence"]})
     for complete in (True, False):
         _base_configure({}, [], [])
-        M._DEBUG_ENABLE = True
+        M.configure(_DEBUG_ENABLE=True)   # [observability].debug must not move progress into the answer
         M._loads_lenient = json.loads
         class NoRetry(_FakeClient):
             async def post(self, *args, **kwargs):
@@ -750,6 +750,10 @@ def _run_progress_and_completion_contract():
             return b"".join([chunk async for chunk in response.body_iterator]).decode()
         wire = asyncio.run(run())
         assert "example.invalid/news" in wire, wire
+        deltas = [json.loads(line[6:])["choices"][0]["delta"] for line in wire.splitlines()
+                  if line.startswith("data: {") and '"choices"' in line]
+        answer = "".join(d.get("content") or "" for d in deltas)
+        assert answer == (FINAL_ANSWER if complete else ""), answer
         if complete:
             assert FINAL_ANSWER in wire, wire
             assert '"finish_reason": "stop"' in wire, wire
@@ -758,7 +762,6 @@ def _run_progress_and_completion_contract():
             assert '"code": "inference_unavailable"' in wire, wire
             assert '"finish_reason": "stop"' not in wire, wire
         assert "data: [DONE]" in wire
-    M._DEBUG_ENABLE = False
     _base_configure({}, [], [])
     M._v1_secondary_tool_loop = _async_const([])
     class SpacedClient(_FakeClient):

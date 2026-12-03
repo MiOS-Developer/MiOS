@@ -266,7 +266,6 @@ NATIVE_LOOP_STREAM_TOKENS = True
 NATIVE_LOOP_STREAM_CHUNK = 0
 NATIVE_LOOP_STREAM_DELAY_MS = 0
 _ROUTING_DOMAINS = {}
-_DEBUG_ENABLE = False
 _get_agent_registry = None
 _live_agent_names = None
 _agent_lane = None
@@ -275,7 +274,7 @@ _get_client = None
 _endpoint_key = None
 
 _INJECTED = frozenset((
-    "_DEBUG_ENABLE", "_get_agent_registry", "_live_agent_names", "_agent_lane",
+    "_get_agent_registry", "_live_agent_names", "_agent_lane",
     "_call_agent_complete", "_get_client", "_endpoint_key",
     "dispatch_mios_verb", "_usage_estimate", "_identity_answer", "_agent_contract",
     "_capability_grounding", "_env_grounding", "_recall_agent_memory", "_recall_knowledge",
@@ -899,10 +898,8 @@ async def _respond_native_loop_direct(
     _nl_timeout = max(float(NATIVE_LOOP_TIMEOUT_S), 180.0) if _is_cpu_lane(_backend) else float(NATIVE_LOOP_TIMEOUT_S)
     async with httpx.AsyncClient(timeout=httpx.Timeout(_nl_timeout),
                                  headers={"Content-Type": "application/json"}) as _c:
-        if _DEBUG_ENABLE:
-            _push = (lambda s: emit({"content": str(s)})) if emit else (lambda s: None)
-        else:
-            _push = (lambda s: emit({"reasoning": str(s)})) if emit else (lambda s: None)
+        # Progress is reasoning; delta.content carries only the answer ([observability.channels]).
+        _push = (lambda s: emit({"reasoning": str(s)})) if emit else (lambda s: None)
         _refs: list = []   # (title, url-or-path) SOURCES this turn -> saved References
         _fetched_corpus = ""
         _lse = ""
@@ -1525,10 +1522,7 @@ async def _respond_local_state(
         return None
     if emit:
         try:
-            if _DEBUG_ENABLE:
-                emit({"content": grounding[:6000]})
-            else:
-                emit({"reasoning": grounding[:6000]})
+            emit({"reasoning": grounding[:6000]})
         except Exception:  # noqa: BLE001
             log.warning("Failed to emit reasoning/content", exc_info=True)
     _emit("✍️", "writing the answer")
