@@ -1,0 +1,9 @@
+{
+  "provenance": "Observed Fedora45 selinux-policy and GNOME Remote Desktop51 policy; no private host or credential data",
+  "native_state_pattern": "/var/lib/gnome-remote-desktop(/.*)?",
+  "native_state_type": "gnome_remote_desktop_var_lib_t",
+  "legacy_mios_state_type": "xdm_var_lib_t",
+  "daemon_writable_state_types": ["gnome_remote_desktop_var_lib_t"],
+  "daemon_bind_allow": "allow gnome_remote_desktop_t gnome_remote_desktop_port_t:tcp_socket name_bind;",
+  "base_port_table": "gnome_remote_desktop_port_t tcp 3389-3399\nhttp_port_t tcp 80, 443\nunreserved_port_t tcp 1024-32767\nephemeral_port_t tcp 32768-60999\n"
+}

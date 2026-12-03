@@ -1359,6 +1359,10 @@ usr/share/mios/virtio/*.iso
 
 # rpm macros MiOS ships: the MiOS-owned paths rpm must never overwrite (netshared).
 !/.devloop/handoff/mios-startup-ordering.md
+!/usr/lib/mios/selinux-rdp.sh
+!/tests/test-selinux-rdp.py
+!/tests/fixtures/selinux-rdp/
+!/tests/fixtures/selinux-rdp/native-policy.json
 
 !/usr/lib/rpm/
 /usr/lib/rpm/*

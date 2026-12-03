@@ -34,3 +34,52 @@ Sanitized evidence remains in the task workspace:
 `mios-x870e-startup-causes.json`, and `mios-x870e-startup-guards.json`.
 No secret values were emitted. Secret initialization now succeeds on this
 new boot; its historical failed state needs no secret regeneration.
+
+## GNOME Remote Desktop policy correction
+
+The same lead boot exposed two separate MiOS policy configuration defects:
+
+* `automation/38-selinux.sh` overrode the packaged native GRD state context
+  with `xdm_var_lib_t`. Fedora45's base file_contexts maps the exact subtree
+  to `gnome_remote_desktop_var_lib_t`; the daemon transitions to
+  `gnome_remote_desktop_t`, which cannot access the overridden xdm directory
+  type. Its fallback credentials constructor aborted even with correct DAC.
+* MiOS uses layered `[ports].rdp_gnome` rather than the native3389-3399
+  range. That custom port also needs the packaged
+  `gnome_remote_desktop_port_t` assignment; otherwise the daemon survives but
+  its RDP listener fails to bind.
+
+Source now removes the incorrect fcontext override. A focused shared helper
+resolves `[remote.gnome].port_key` through the existing getter, verifies the
+native daemon bind allow, and registers only an exact generic port. An
+already GRD-owned port/range is left unchanged; foreign default/local ranges
+fail closed. There is no `-m`, broad allow, permissive mode, firewall edit or
+route edit. SELinux-disabled guests are a no-op. Both stage38 and the existing
+GNOME provisioner use the same helper; the runtime call covers host overlays
+after an offline build and runs before credentials/configuration/start.
+
+Verification: seven focused real-helper tests pass against a sanitized
+native-policy fixture, including the old wrong-context negative control and
+foreign range preservation. The existing GNOME provisioner integration
+subset passes19 tests, including operator credential preservation, stdin-only
+secret transport, failed provisioning, console GDM and WSL shapes. Shell syntax
+and diff checks pass. No host compilation or broad stage38 execution occurred.
+
+Authorized live lead repair removed only the proven MiOS local fcontext
+override, restored only the no-symlink/same-filesystem state subtree, and
+registered only its freshly verified SSOT TCP port. All unrelated fcontext
+and port rules, credential/TLS bytes/modes/owners and Enforcing state were
+preserved. One scoped daemon restart produced a stable PID, zero restarts,
+the owned configured listener and a real unauthenticated RDP negotiation
+response2 with HYBRID_EX protocol8. No credentials were sent by the probe.
+This proves the endpoint handshake, not a user desktop login.
+
+Private live backups and complete receipts:
+`/var/backups/mios-grd-context-repair` and
+`/var/backups/mios-grd-port-repair` on the lead. Sanitized cloud receipts are
+`mios-x870e-grd-context-repair.json`, `mios-x870e-grd-listener-audit.json`, and
+`mios-x870e-grd-port-repair.json` under the recovery scratch root. The initial
+unmodified retry reproduced the constructor failure; its new failed loop was
+stopped as approved, and no credential bytes were changed. Other nodes require
+their own live policy/state proof before any repair; do not replay the lead
+port/address/PID constants.

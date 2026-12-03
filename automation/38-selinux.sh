@@ -38,11 +38,11 @@ fcontext -a -t boot_t '/boot/bootupd-state.json'
 fcontext -a -t accountsd_var_lib_t '/usr/share/accountsservice/interfaces(/.*)?'
 fcontext -a -t ceph_var_lib_t '/var/lib/ceph(/.*)?'
 fcontext -a -t ceph_log_t '/var/log/ceph(/.*)?'
-fcontext -a -t xdm_var_lib_t '/var/lib/gnome-remote-desktop(/.*)?'
 fcontext -a -t svirt_tmpfs_t '/dev/shm/looking-glass'
 fcontext -a -t bin_t '/usr/lib/mios/agents/\.venv/bin(/.*)?'
 port -a -t websm_port_t -p tcp 8090
 EOSEM
+    # Keep GNOME Remote Desktop's native gnome_remote_desktop_var_lib_t mapping.
     restorecon -v /boot/bootupd-state.json 2>/dev/null || true
     restorecon -R /usr/share/accountsservice 2>/dev/null || true
     restorecon -R /var/lib/gnome-remote-desktop 2>/dev/null || true
@@ -53,6 +53,22 @@ EOSEM
     # gets EACCES on the tmpfiles-created file while it carries the /dev/shm default tmpfs_t.
     restorecon /dev/shm/looking-glass 2>/dev/null || true
     mios_ok "Booleans and fcontexts applied (${_sem_failed} entries the loaded policy does not take)"
+
+    # A custom SSOT RDP port also needs the daemon's existing SELinux port type.
+    # This helper adds only an unclaimed exact port; it never retags another service.
+    _rdp_selinux_lib="$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/selinux-rdp.sh"
+    [[ -r "$_rdp_selinux_lib" ]] || _rdp_selinux_lib=/usr/lib/mios/selinux-rdp.sh
+    _rdp_get="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/mios-toml-get"
+    [[ -x "$_rdp_get" ]] || _rdp_get=/usr/libexec/mios/mios-toml-get
+    if [[ -r "$_rdp_selinux_lib" ]]; then
+        # shellcheck disable=SC1090
+        source "$_rdp_selinux_lib"
+        if ! mios_selinux_rdp_port "$_rdp_get"; then
+            mios_warn "GNOME RDP SELinux port was not applied; preserve the existing owner and inspect the reported conflict"
+        fi
+    else
+        mios_warn "GNOME RDP SELinux port helper is missing"
+    fi
 fi
 
 if command -v checkmodule &>/dev/null && command -v semodule_package &>/dev/null; then
