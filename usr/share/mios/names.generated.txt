@@ -7820,6 +7820,7 @@ units.nut-server.service.d/10-mios-condition.conf.Unit.comment  MIOS_UNITS_NUT_S
 units.nut-server.service.d/10-mios-condition.conf.Unit.ConditionFileNotEmpty  MIOS_UNITS_NUT_SERVER_SERVICE_D_10_MIOS_CONDITION_CONF_UNIT_CONDITIONFILENOTEMPTY
 units.nvidia-cdi-refresh.service.d/10-mios-akmod-guard.conf.Service.ExecCondition  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_10_MIOS_AKMOD_GUARD_CONF_SERVICE_EXECCONDITION
 units.nvidia-cdi-refresh.service.d/10-mios-ordering.conf.Unit.comment  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_10_MIOS_ORDERING_CONF_UNIT_COMMENT
+units.nvidia-cdi-refresh.service.d/10-mios-ordering.conf.Unit.ConditionVirtualization  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_10_MIOS_ORDERING_CONF_UNIT_CONDITIONVIRTUALIZATION
 units.nvidia-cdi-refresh.service.d/10-mios-ordering.conf.Unit.After  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_10_MIOS_ORDERING_CONF_UNIT_AFTER
 units.nvidia-hibernate.service.d/10-mios-akmod-guard.conf.Service.ExecCondition  MIOS_UNITS_NVIDIA_HIBERNATE_SERVICE_D_10_MIOS_AKMOD_GUARD_CONF_SERVICE_EXECCONDITION
 units.nvidia-persistenced.service.d/10-mios-akmod-guard.conf.Service.ExecCondition  MIOS_UNITS_NVIDIA_PERSISTENCED_SERVICE_D_10_MIOS_AKMOD_GUARD_CONF_SERVICE_EXECCONDITION

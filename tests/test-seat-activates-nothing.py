@@ -257,6 +257,13 @@ class TestSeatActivatesNothing(unittest.TestCase):
             self.assertIn(f"{wsl['cdi_dir']}/{written}", detect)
             self.assertIn(written, specs)
 
+    def test_a_wsl_guest_has_one_nvidia_cdi_producer(self):
+        # nvidia-cdi-refresh writes nvidia.yaml beside the WSL spec mios-cdi-detect wrote, both
+        # declaring nvidia.com/gpu=all, and podman refuses conflicting definitions.
+        path = os.path.join(_ROOT, "usr/lib/systemd/system/nvidia-cdi-refresh.service.d/10-mios-ordering.conf")
+        with open(path, encoding="utf-8") as fh:
+            self.assertIn("\nConditionVirtualization=!wsl\n", fh.read())
+
     def test_the_cuda_heavy_lane_reruns_the_cdi_producer_before_each_start(self):
         # A spec lost after boot comes back unattended: before the admission, the CUDA
         # engines re-run mios-cdi-detect when no listed spec is in /run/cdi. The step is

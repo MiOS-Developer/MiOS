@@ -27271,6 +27271,8 @@ ExecCondition = ['', '/usr/libexec/mios/mios-cdi-gen --check-nvidia-owner']
 
 [units."nvidia-cdi-refresh.service.d/10-mios-ordering.conf".Unit]
 comment = '# AI-hint: Overrides the nvidia-cdi-refresh.service ordering to break circular dependencies caused by multi-user.target, ensuring it runs after kernel modules and udev triggers instead of waiting for high-level services.'
+# A WSL guest has one CDI spec, from mios-cdi-detect: podman refuses a second definition of the same device.
+ConditionVirtualization = "!wsl"
 After = ['', 'systemd-modules-load.service systemd-udev-trigger.service']
 
 [units."nvidia-hibernate.service.d/10-mios-akmod-guard.conf".Service]
