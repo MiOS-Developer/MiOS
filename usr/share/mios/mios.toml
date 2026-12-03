@@ -24417,8 +24417,9 @@ Wants = 'network-online.target'
 
 [units."greenboot-healthcheck.service.d/10-network-online.conf".Unit]
 comment = "# AI-hint: Configuration profile for 10-network-online.conf in the MiOS operating system.\n# AI-related: network-online.target\n\n"
-After = 'network-online.target'
-Wants = 'network-online.target'
+comment_1 = '# The required 10-mios-role.sh check must observe completed role application.'
+After = ['network-online.target', 'mios-role.service']
+Wants = ['network-online.target', 'mios-role.service']
 
 [units."greenboot-success.target.d/10-mios-wsl2.conf".Unit]
 comment = '# AI-hint: Masks the greenboot-success.target failure on WSL systems by skipping the target when ConditionVirtualization is detected, preventing boot-loop logic from failing due to missing block devices.'
@@ -24491,7 +24492,7 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Systemd path unit (WS-A4 boot-ordering fix) that watches for the Hermes venv binary and (re)starts hermes-worker.service once it exists, so a worker that failed its ConditionPathExists at first boot (venv not yet built) comes up automatically when the venv lands -- instead of staying inactive until a manual restart.\n# AI-related: hermes-worker.service, hermes-worker-firstboot.service, /usr/lib/mios/agents/.venv/bin/hermes, multi-user.target, 90-mios.preset\n# /usr/lib/systemd/system/hermes-worker.path\n# WS-A4 (operator 2026-06-22): hermes-worker.service carries\n# ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes. On a fresh boot the\n# venv is not built yet -> the Condition fails -> the worker is skipped, and once\n# the venv-build/firstboot finishes systemd never retries it (so :8643 stays\n# inactive forever and the orchestrator silently runs single-agent). This .path\n# closes that gap: PathExists is satisfied the moment the venv binary EXISTS\n# (on creation AND if already present at activation), starting the worker. The\n# worker's own Condition still guards against a half-built venv; start is idempotent."
 Description = "'MiOS' watch for the Hermes venv -> (re)start hermes-worker"
 Documentation = 'file:///usr/lib/systemd/system/hermes-worker.service'
-After = 'hermes-worker-firstboot.service'
+comment_1 = '# Path units precede paths.target/basic.target. The worker, not its watcher, waits for firstboot.'
 
 [units."hermes-worker.path".Path]
 PathExists = '/usr/lib/mios/agents/.venv/bin/hermes'
