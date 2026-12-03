@@ -8,6 +8,8 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 source "$(dirname "$0")/lib/common.sh"
 
+# The image build reads the tree from /ctx; a live install's tree is the root it runs in.
+if [[ -z "${CTX:-}" && "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then CTX="$(cd "$(dirname "$0")/.." && pwd)"; fi
 CTX="${CTX:-/ctx}"
 DESTDIR="${1:-}"  # the build passes none; tests/test-adguard-dns.py stages the install under a scratch root
 MDNS_PORT=5353    # the drop-in sets MulticastDNS=yes, so resolved itself answers there (RFC 6762)
@@ -28,6 +30,6 @@ for rel in usr/lib/systemd/resolved.conf.d/10-adguard.conf etc/systemd/resolved.
             [[ "$(_dns_port "$entry")" != "$MDNS_PORT" ]] || die "${src}: '${entry}' sends unicast DNS into the local mDNS listener"
         done
     done < "$src"
-    install -D -m 0644 "$src" "${DESTDIR}/${rel}"
+    [[ "$src" -ef "${DESTDIR}/${rel}" ]] || install -D -m 0644 "$src" "${DESTDIR}/${rel}"
 done
 mios_ok "systemd-resolved drop-in installed as tracked: no unicast DNS into the mDNS port"
