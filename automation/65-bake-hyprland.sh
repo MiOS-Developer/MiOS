@@ -18,42 +18,53 @@ install_packages_strict "hyprland" "hyprland" "$_hl_package"
 # stock package (Release tagged, e.g. 2.mios1) before any plugin is built against it.
 # The build's own dependencies (rpm-build, builddep) leave the layer again: only the patched package stays.
 _hl_rpms="$(mktemp -d)"
-_hl_before="$(mktemp)"
-rpm -qa --qf '%{NAME}\n' | sort -u > "$_hl_before"
-# [build.bake_cache.units.hyprland]: the RPMs this rebuild consumes, keyed on the stock release it rebuilds.
-# The cache holds the unsigned build output only. Both paths sign the binary RPMs here, so a signature never
-# depends on cache contents, and a signing failure is fatal on either path (there is no unsigned fallback).
-# A stored RPM that fails to install is rebuilt from source like any miss.
-_bake_cache=/usr/libexec/mios/mios-bake-plan
-_hl_key="$("$_bake_cache" cache key hyprland --root "${SCRIPT_DIR}/..")" || _hl_key=""
-_hl_sign_install() {
-    _hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
-    _rpm_artifacts sign --rpm "${_hl_binary_rpms[@]}" \
-        || { mios_err "The patched compositor RPMs could not be signed"; exit 1; }
-    dnf -y install "${_hl_binary_rpms[@]}"
-}
-if ! { [[ -n "$_hl_key" ]] && "$_bake_cache" cache restore hyprland "$_hl_key" "$_hl_rpms" --root "${SCRIPT_DIR}/.." \
-        && _hl_sign_install; }; then
-    rm -rf -- "$_hl_rpms" && _hl_rpms="$(mktemp -d)"
-    /usr/libexec/mios/mios-gen build-hyprland --root / --out "$_hl_rpms"
-    # Store the build output before signing rewrites the binary RPMs in place.
-    if [[ -n "$_hl_key" ]]; then
-        _hl_keep="$(mktemp -d)"
-        mkdir -p "$_hl_keep/source"
-        cp -- "$_hl_rpms"/hyprland-[0-9]*.rpm "$_hl_keep/" && cp -- "$_hl_rpms"/source/*.src.rpm "$_hl_keep/source/" \
-            && "$_bake_cache" cache save hyprland "$_hl_key" "$_hl_keep" --root "${SCRIPT_DIR}/.." \
-            || mios_warn "Patched compositor RPMs not stored in the bake cache"
-        rm -rf -- "$_hl_keep"
+_hl_produce() {
+    _hl_before="$(mktemp)"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$_hl_before"
+    # [build.bake_cache.units.hyprland]: the RPMs this rebuild consumes, keyed on the stock release it rebuilds.
+    # The cache holds the unsigned build output only. Both paths sign the binary RPMs here, so a signature never
+    # depends on cache contents, and a signing failure is fatal on either path (there is no unsigned fallback).
+    # A stored RPM that fails to install is rebuilt from source like any miss.
+    _bake_cache=/usr/libexec/mios/mios-bake-plan
+    _hl_key="$("$_bake_cache" cache key hyprland --root "${SCRIPT_DIR}/..")" || _hl_key=""
+    _hl_sign_install() {
+        _hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
+        _rpm_artifacts sign --rpm "${_hl_binary_rpms[@]}" \
+            || { mios_err "The patched compositor RPMs could not be signed"; exit 1; }
+        dnf -y install "${_hl_binary_rpms[@]}"
+    }
+    if ! { [[ -n "$_hl_key" ]] && "$_bake_cache" cache restore hyprland "$_hl_key" "$_hl_rpms" --root "${SCRIPT_DIR}/.." \
+            && _hl_sign_install; }; then
+        find "$_hl_rpms" -mindepth 1 -delete
+        /usr/libexec/mios/mios-gen build-hyprland --root / --out "$_hl_rpms"
+        # Store the build output before signing rewrites the binary RPMs in place.
+        if [[ -n "$_hl_key" ]]; then
+            _hl_keep="$(mktemp -d)"
+            mkdir -p "$_hl_keep/source"
+            cp -- "$_hl_rpms"/hyprland-[0-9]*.rpm "$_hl_keep/" && cp -- "$_hl_rpms"/source/*.src.rpm "$_hl_keep/source/" \
+                && "$_bake_cache" cache save hyprland "$_hl_key" "$_hl_keep" --root "${SCRIPT_DIR}/.." \
+                || mios_warn "Patched compositor RPMs not stored in the bake cache"
+            rm -rf -- "$_hl_keep"
+        fi
+        _hl_sign_install
     fi
-    _hl_sign_install
+    unset -f _hl_sign_install
+    mapfile -t _hl_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_hl_before" - | grep -vx 'hyprland')
+    if ((${#_hl_added[@]})); then dnf -y remove --noautoremove "${_hl_added[@]}"; fi
+    rm -f -- "$_hl_before"
+    _hl_sources=("$_hl_rpms"/source/*.src.rpm)
+    [[ ${#_hl_sources[@]} -eq 1 && -f "${_hl_sources[0]}" ]] || { mios_err "Matching compositor SDK source is missing or ambiguous"; exit 1; }
+    _rpm_artifacts retain --producer hyprland --rpm "${_hl_binary_rpms[@]}" --source-rpm "${_hl_sources[@]}"
+}
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    # A live host that is no admitted build context and has no bake-cache hit cannot produce the
+    # patched compositor: it keeps the installed one and the plugins built against it.
+    set +e; ( set -e; _hl_produce ); _hl_rc=$?; set -e
+    (( _hl_rc == 0 )) || mios_warn "Patched compositor not rebuilt on this host; keeping the installed compositor and plugins"
+else
+    _hl_produce
+    _hl_rc=0
 fi
-unset -f _hl_sign_install
-mapfile -t _hl_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_hl_before" - | grep -vx 'hyprland')
-if ((${#_hl_added[@]})); then dnf -y remove --noautoremove "${_hl_added[@]}"; fi
-rm -f -- "$_hl_before"
-_hl_sources=("$_hl_rpms"/source/*.src.rpm)
-[[ ${#_hl_sources[@]} -eq 1 && -f "${_hl_sources[0]}" ]] || { mios_err "Matching compositor SDK source is missing or ambiguous"; exit 1; }
-_rpm_artifacts retain --producer hyprland --rpm "${_hl_binary_rpms[@]}" --source-rpm "${_hl_sources[@]}"
 install_packages_strict "console-pointer"
 # ShaderGlass overlay pane ([desktop.shaderglass]): Wine + DXVK only. The GPL-3 release itself is fetched and
 # verified on the host by `miosd shaderglass install`, never baked into the image.
@@ -64,15 +75,19 @@ systemctl enable gpm.service mios-console-theme.service mios-boot-display-report
 for _gen in ux/wm_config_gen.py desktop/gpu_terminal.py win/wt_profile_inject.py; do
     python3 "/usr/libexec/mios/${_gen}" --write-fixture /
 done
-/usr/libexec/mios/mios-gen build-hyprglass --root / --srpm "${_hl_sources[0]}"
-/usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name hypr3d --srpm "${_hl_sources[0]}"
-# Compiled CRT interface is an image-producer postcondition, not a lean source-CI assumption.
-if [[ "$(/usr/libexec/mios/mios-toml-get desktop.hyprland.hypr3d enabled)" == true ]]; then
-    _h3d_artifact="$(/usr/libexec/mios/mios-toml-get desktop.hyprland.hypr3d path)"
-    MIOS_HYPR3D_SO="$_h3d_artifact" python3 "${SCRIPT_DIR}/../tests/test-hypr3d-crt.py" TestHypr3DCrtBinary
+# The plugins build against the compositor source this run produced.
+if (( _hl_rc == 0 )); then
+    _hl_sources=("$_hl_rpms"/source/*.src.rpm)
+    /usr/libexec/mios/mios-gen build-hyprglass --root / --srpm "${_hl_sources[0]}"
+    /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name hypr3d --srpm "${_hl_sources[0]}"
+    # Compiled CRT interface is an image-producer postcondition, not a lean source-CI assumption.
+    if [[ "$(/usr/libexec/mios/mios-toml-get desktop.hyprland.hypr3d enabled)" == true ]]; then
+        _h3d_artifact="$(/usr/libexec/mios/mios-toml-get desktop.hyprland.hypr3d path)"
+        MIOS_HYPR3D_SO="$_h3d_artifact" python3 "${SCRIPT_DIR}/../tests/test-hypr3d-crt.py" TestHypr3DCrtBinary
+    fi
+    /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name mios-pacing --srpm "${_hl_sources[0]}"
+    /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name mios-appmenu --srpm "${_hl_sources[0]}"
 fi
-/usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name mios-pacing --srpm "${_hl_sources[0]}"
-/usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name mios-appmenu --srpm "${_hl_sources[0]}"
 rm -rf -- "$_hl_rpms"
 
 # The fallback and remote greeters share an owned GNU/NSS RPM. A stock distro
