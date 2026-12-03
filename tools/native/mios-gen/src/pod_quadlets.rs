@@ -991,6 +991,71 @@ pub fn apply_engine_overlays(
     Ok(())
 }
 
+/// K3s's NodeIPFlag has no K3S_NODE_IP environment binding. Project the
+/// optional layered SSOT setting into the actual server command instead.
+fn apply_k3s_node_ip(
+    containers: &mut toml::map::Map<String, toml::Value>,
+    doc: &toml::Value,
+) -> Result<(), String> {
+    let Some(value) = doc.get("k3s").and_then(|v| v.get("node_ip")) else {
+        return Ok(());
+    };
+    let value = value
+        .as_str()
+        .ok_or_else(|| "[k3s].node_ip must be a string".to_string())?
+        .trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    let addresses = value
+        .split(',')
+        .map(|v| v.trim().parse::<std::net::IpAddr>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "[k3s].node_ip must contain IP address literals".to_string())?;
+    if addresses.len() > 2
+        || addresses.iter().any(|ip| ip.is_unspecified() || ip.is_loopback() || ip.is_multicast()
+            || matches!(ip, std::net::IpAddr::V4(ip) if ip.is_broadcast()))
+        || (addresses.len() == 2 && addresses[0].is_ipv4() == addresses[1].is_ipv4())
+    {
+        return Err("[k3s].node_ip requires one unicast address, or one per IP family".to_string());
+    }
+    let node_ip = addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    let Some(container) = containers.get_mut("mios-k3s") else {
+        return Ok(());
+    };
+    let section = container
+        .get_mut("Container")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| "[containers.mios-k3s.Container] must be a table".to_string())?;
+    let exec = section
+        .get("Exec")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| "[containers.mios-k3s.Container].Exec must be a string".to_string())?;
+    let words = shlex_split(exec);
+    if words.first().map(String::as_str) != Some("k3s")
+        || !matches!(words.get(1).map(String::as_str), Some("server" | "agent"))
+    {
+        return Err("[k3s].node_ip requires a k3s server or agent Exec".to_string());
+    }
+    let mut explicit = Vec::new();
+    for (i, word) in words.iter().enumerate().skip(2) {
+        if matches!(word.as_str(), "--node-ip" | "-i") {
+            explicit.push(words.get(i + 1).map(String::as_str).unwrap_or(""));
+        } else if let Some(value) = word.strip_prefix("--node-ip=").or_else(|| word.strip_prefix("-i="))
+            .or_else(|| word.strip_prefix("-i").filter(|v| !v.is_empty())) {
+            explicit.push(value);
+        }
+    }
+    if !explicit.is_empty() {
+        if explicit != [node_ip.as_str()] {
+            return Err("[k3s].node_ip conflicts with the existing Exec node-ip flag".to_string());
+        }
+        return Ok(());
+    }
+    section.insert("Exec".to_string(), toml::Value::String(format!("{exec} --node-ip={node_ip}")));
+    Ok(())
+}
+
 fn canonical_host_group_gid(root: &Path, group: &str) -> Result<String, String> {
     if group.is_empty()
         || !group
@@ -1291,6 +1356,7 @@ pub fn run_pod_quadlets(
     ] {
         apply_engine_overlays(specs, &doc, kind)?;
     }
+    apply_k3s_node_ip(&mut containers, &doc)?;
     apply_host_group_add(&mut containers, root)?;
 
     for name in enabled_map.keys() {
@@ -1571,6 +1637,78 @@ pub fn run_pod_quadlets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const K3S_EXEC: &str = "k3s server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs";
+
+    fn k3s_node_ip_doc(value: toml::Value, exec: &str) -> toml::Value {
+        let mut doc: toml::Value = "[k3s]\nnode_ip = ''\n[containers.mios-k3s.Container]\nExec = ''\nEnvironment = ['K3S_NODE_IP=198.51.100.7']\n".parse().unwrap();
+        doc["k3s"]["node_ip"] = value;
+        doc["containers"]["mios-k3s"]["Container"]["Exec"] = toml::Value::String(exec.to_string());
+        doc
+    }
+
+    #[test]
+    fn k3s_node_ip_projects_the_layered_host_value_into_the_actual_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let vendor = root.path().join("vendor.toml");
+        let host = root.path().join("host.toml");
+        fs::write(&vendor, toml::to_string(&k3s_node_ip_doc(toml::Value::String(String::new()), K3S_EXEC)).unwrap()).unwrap();
+        fs::write(&host, "[k3s]\nnode_ip = ' 198.51.100.8 , 2001:db8::8 '\n").unwrap();
+        let doc = mios_resolver::layers::merge_layer_files(&[vendor, host]).unwrap();
+        let mut containers = doc["containers"].as_table().unwrap().clone();
+        apply_k3s_node_ip(&mut containers, &doc).unwrap();
+        let rendered = render_nested_quadlet(
+            "mios-k3s", &containers["mios-k3s"], "container",
+            &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(),
+            &BTreeMap::new(), &BTreeMap::new(),
+        ).unwrap();
+        assert!(rendered.contains(&format!("Exec={K3S_EXEC} --node-ip=198.51.100.8,2001:db8::8\n")));
+        // Reapplying never adds a duplicate and keeps unrelated options intact.
+        let first = containers.clone();
+        apply_k3s_node_ip(&mut containers, &doc).unwrap();
+        assert_eq!(containers, first);
+    }
+
+    #[test]
+    fn k3s_node_ip_does_not_rely_on_the_unsupported_oci_environment() {
+        let fixture = include_str!("../../../../tests/fixtures/k3s/node-ip-flag.go");
+        let declaration = fixture.split("NodeIPFlag =").nth(1).unwrap();
+        assert!(declaration.contains("Name:        \"node-ip\""));
+        assert!(declaration.contains("Destination: &AgentConfig.NodeIP"));
+        assert!(!declaration.contains("EnvVars:"));
+        for configured in [false, true] {
+            let mut doc = k3s_node_ip_doc(toml::Value::String("".to_string()), K3S_EXEC);
+            if !configured { doc.as_table_mut().unwrap().remove("k3s"); }
+            let mut containers = doc["containers"].as_table().unwrap().clone();
+            let before = containers.clone();
+            apply_k3s_node_ip(&mut containers, &doc).unwrap();
+            assert_eq!(containers, before);
+        }
+    }
+
+    #[test]
+    fn k3s_node_ip_rejects_invalid_addresses_and_conflicting_flags() {
+        for bad in ["hostname.example", "${K3S_NODE_IP}", "0.0.0.0", "::", "127.0.0.1", "224.0.0.1", "255.255.255.255", "198.51.100.1,198.51.100.2", "198.51.100.1,", "198.51.100.1;touch /tmp/unwanted"] {
+            let doc = k3s_node_ip_doc(toml::Value::String(bad.to_string()), K3S_EXEC);
+            let mut containers = doc["containers"].as_table().unwrap().clone();
+            assert!(apply_k3s_node_ip(&mut containers, &doc).is_err(), "accepted {bad:?}");
+        }
+        let doc = k3s_node_ip_doc(toml::Value::Integer(42), K3S_EXEC);
+        let mut containers = doc["containers"].as_table().unwrap().clone();
+        assert!(apply_k3s_node_ip(&mut containers, &doc).is_err());
+        for flag in ["--node-ip=198.51.100.9", "--node-ip 198.51.100.9", "-i 198.51.100.9", "-i=198.51.100.9", "-i198.51.100.9", "--node-ip", "--node-ip=198.51.100.8 --node-ip=198.51.100.8"] {
+            let doc = k3s_node_ip_doc(toml::Value::String("198.51.100.8".to_string()), &format!("{K3S_EXEC} {flag}"));
+            let mut containers = doc["containers"].as_table().unwrap().clone();
+            assert!(apply_k3s_node_ip(&mut containers, &doc).is_err(), "accepted conflict {flag:?}");
+        }
+        for flag in ["--node-ip=198.51.100.8", "--node-ip 198.51.100.8", "-i 198.51.100.8", "-i=198.51.100.8", "-i198.51.100.8"] {
+            let doc = k3s_node_ip_doc(toml::Value::String("198.51.100.8".to_string()), &format!("{K3S_EXEC} {flag}"));
+            let mut containers = doc["containers"].as_table().unwrap().clone();
+            let before = containers.clone();
+            apply_k3s_node_ip(&mut containers, &doc).unwrap();
+            assert_eq!(containers, before);
+        }
+    }
 
     #[test]
     fn a_port_named_in_generator_placeholders_stays_a_reference() {

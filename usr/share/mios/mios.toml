@@ -1854,6 +1854,13 @@ allow_ssh              = true
 allow_cockpit          = true   # opens 9090/tcp
 allow_libvirt_bridge   = true   # for VM networking
 
+# K3s advertises this host's address via its explicit --node-ip CLI flag.
+# Empty retains upstream detection. Set a node's mesh address in its host
+# overlay; never derive it from the machine building the image. A dual-stack
+# value is one IPv4 and one IPv6 address, separated by a comma.
+[k3s]
+node_ip = ""
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is

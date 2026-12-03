@@ -1364,6 +1364,10 @@ usr/share/mios/virtio/*.iso
 !/tests/test-selinux-rdp.py
 !/tests/fixtures/selinux-rdp/
 !/tests/fixtures/selinux-rdp/native-policy.json
+!/tests/fixtures/k3s/
+!/tests/fixtures/k3s/node-ip-flag.go
+!/tests/test-k3s-node-ip.py
+!/.devloop/handoff/mios-k3s-node-address.md
 
 !/usr/lib/rpm/
 /usr/lib/rpm/*
