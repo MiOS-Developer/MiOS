@@ -142,7 +142,27 @@ the actual upstream flag contract, address/typing/injection rejection, and
 conflicting or duplicate long/short flags. Run in the admitted MiOS-DEV builder:
 `cargo test --locked -p mios-gen k3s_node_ip`.
 
-At source preparation, `git diff --check` passes; native compilation/tests and
-formatting are awaiting the serialized existing MiOS-DEV builder job. No host
-build was run. The coordinator must update this verification record with the
-actual receipt before publishing.
+Native verification now passes in the real admitted MiOS-DEV container,
+UID1000, with an isolated source worktree and Cargo target. The resource-only
+entrypoint recorded30909MiB host availability against the unchanged12288MiB
+floor and the16GiB container limit; it used no custom build lock. Rustfmt ran
+on the owned file. All three focused Rust tests pass, and the actual compiled
+CLI integration passes layered host projection, absent/empty/inert-env and
+invalid/conflicting controls. A functioning unpatched generator successfully
+runs the same fixture but omits the required flag, proving the negative
+consumer control. No host build or live K3s action was run.
+
+The first native test run correctly rejected an incomplete render fixture
+under Law6. The fixture now declares the same root User/Group and explicit
+privileged roster as the actual K3s spec; the security guard was preserved.
+Both the final native test and real CLI fixture use that valid declaration.
+
+Actual receipts: `/var/tmp/mios-native-builder/receipts/mios-k3s-node-address-fixture`
+on the lead, and `mios-x870e-startup-parallel-observe.json` under the cloud
+recovery scratch root. The final formatted Rust source SHA256 is
+`27ac5ae2253e0695cf0080586ecfdc3c9a12b9a4dd3e5de7fe51ec8d29f49368`;
+the CLI fixture SHA256 is
+`2f09cb9ce4ad663e12520c90bf8792a49ebc30bd9f716bb86d9cbacc89678756`.
+The pre-format source checkpoint db772f109 remains reachable through the
+private `refs/mios/build-k3s-node-address` ref; preserve that worktree/ref and
+its artifact target during later fleet convergence.

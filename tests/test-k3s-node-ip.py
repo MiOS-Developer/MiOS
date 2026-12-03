@@ -8,9 +8,13 @@ import tempfile
 
 VENDOR = """[k3s]
 node_ip = ""
+[security.privileged_quadlets]
+root = ["mios-k3s"]
 [containers.mios-k3s.Container]
 Exec = "k3s server --disable=traefik"
 Image = "example.invalid/k3s:fixture"
+User = "root"
+Group = "root"
 Environment = ["K3S_NODE_IP=198.51.100.7"]
 """
 

@@ -940,7 +940,7 @@ pub fn apply_engine_overlays(
             _ => {
                 return Err(format!(
                     "[{at}].select must name the SSOT key that selects the engine"
-                ))
+                ));
             }
         };
         // Sorted: the table's key order depends on toml's preserve_order feature.
@@ -954,12 +954,12 @@ pub fn apply_engine_overlays(
             Some(other) => {
                 return Err(format!(
                     "[{at}].select = {select:?}: the SSOT value {other} is not an engine name"
-                ))
+                ));
             }
             None => {
                 return Err(format!(
                     "[{at}].select = {select:?}: that SSOT key is not declared"
-                ))
+                ));
             }
         };
         let overlay = engines.get(&chosen).and_then(toml::Value::as_table).ok_or_else(|| {
@@ -1013,13 +1013,21 @@ fn apply_k3s_node_ip(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "[k3s].node_ip must contain IP address literals".to_string())?;
     if addresses.len() > 2
-        || addresses.iter().any(|ip| ip.is_unspecified() || ip.is_loopback() || ip.is_multicast()
-            || matches!(ip, std::net::IpAddr::V4(ip) if ip.is_broadcast()))
+        || addresses.iter().any(|ip| {
+            ip.is_unspecified()
+                || ip.is_loopback()
+                || ip.is_multicast()
+                || matches!(ip, std::net::IpAddr::V4(ip) if ip.is_broadcast())
+        })
         || (addresses.len() == 2 && addresses[0].is_ipv4() == addresses[1].is_ipv4())
     {
         return Err("[k3s].node_ip requires one unicast address, or one per IP family".to_string());
     }
-    let node_ip = addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    let node_ip = addresses
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     let Some(container) = containers.get_mut("mios-k3s") else {
         return Ok(());
     };
@@ -1041,8 +1049,11 @@ fn apply_k3s_node_ip(
     for (i, word) in words.iter().enumerate().skip(2) {
         if matches!(word.as_str(), "--node-ip" | "-i") {
             explicit.push(words.get(i + 1).map(String::as_str).unwrap_or(""));
-        } else if let Some(value) = word.strip_prefix("--node-ip=").or_else(|| word.strip_prefix("-i="))
-            .or_else(|| word.strip_prefix("-i").filter(|v| !v.is_empty())) {
+        } else if let Some(value) = word
+            .strip_prefix("--node-ip=")
+            .or_else(|| word.strip_prefix("-i="))
+            .or_else(|| word.strip_prefix("-i").filter(|v| !v.is_empty()))
+        {
             explicit.push(value);
         }
     }
@@ -1052,7 +1063,10 @@ fn apply_k3s_node_ip(
         }
         return Ok(());
     }
-    section.insert("Exec".to_string(), toml::Value::String(format!("{exec} --node-ip={node_ip}")));
+    section.insert(
+        "Exec".to_string(),
+        toml::Value::String(format!("{exec} --node-ip={node_ip}")),
+    );
     Ok(())
 }
 
@@ -1139,7 +1153,9 @@ fn apply_host_group_add(
                 .iter()
                 .any(|v| v.as_str().is_some_and(|s| s.starts_with("host:")));
             if has_host && items.iter().any(|v| v.as_str() == Some("keep-groups")) {
-                return Err(format!("[containers.{name}.Container].GroupAdd cannot combine host groups with keep-groups"));
+                return Err(format!(
+                    "[containers.{name}.Container].GroupAdd cannot combine host groups with keep-groups"
+                ));
             }
             for item in items {
                 resolve(item)?;
@@ -1166,7 +1182,7 @@ pub fn apply_bound_image_store(
         None => "",
         Some(toml::Value::String(s)) => s.as_str(),
         Some(_) => {
-            return Err("[build.bake].additional_image_store must be an absolute path".to_string())
+            return Err("[build.bake].additional_image_store must be an absolute path".to_string());
         }
     };
     if store.is_empty() {
@@ -1184,7 +1200,7 @@ pub fn apply_bound_image_store(
                     None => {
                         return Err(
                             "[build.bake].firstboot_tokens must be a string array".to_string()
-                        )
+                        );
                     }
                 }
             }
@@ -1221,7 +1237,7 @@ pub fn apply_bound_image_store(
                             None => {
                                 return Err(format!(
                                     "{name}: GlobalArgs must be a string or string array"
-                                ))
+                                ));
                             }
                         }
                     }
@@ -1229,7 +1245,7 @@ pub fn apply_bound_image_store(
                 _ => {
                     return Err(format!(
                         "{name}: GlobalArgs must be a string or string array"
-                    ))
+                    ));
                 }
             }
         }
@@ -1641,7 +1657,7 @@ mod tests {
     const K3S_EXEC: &str = "k3s server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs";
 
     fn k3s_node_ip_doc(value: toml::Value, exec: &str) -> toml::Value {
-        let mut doc: toml::Value = "[k3s]\nnode_ip = ''\n[containers.mios-k3s.Container]\nExec = ''\nEnvironment = ['K3S_NODE_IP=198.51.100.7']\n".parse().unwrap();
+        let mut doc: toml::Value = "[k3s]\nnode_ip = ''\n[security.privileged_quadlets]\nroot = ['mios-k3s']\n[containers.mios-k3s.Container]\nExec = ''\nUser = 'root'\nGroup = 'root'\nEnvironment = ['K3S_NODE_IP=198.51.100.7']\n".parse().unwrap();
         doc["k3s"]["node_ip"] = value;
         doc["containers"]["mios-k3s"]["Container"]["Exec"] = toml::Value::String(exec.to_string());
         doc
@@ -1652,17 +1668,34 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let vendor = root.path().join("vendor.toml");
         let host = root.path().join("host.toml");
-        fs::write(&vendor, toml::to_string(&k3s_node_ip_doc(toml::Value::String(String::new()), K3S_EXEC)).unwrap()).unwrap();
+        fs::write(
+            &vendor,
+            toml::to_string(&k3s_node_ip_doc(
+                toml::Value::String(String::new()),
+                K3S_EXEC,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
         fs::write(&host, "[k3s]\nnode_ip = ' 198.51.100.8 , 2001:db8::8 '\n").unwrap();
         let doc = mios_resolver::layers::merge_layer_files(&[vendor, host]).unwrap();
         let mut containers = doc["containers"].as_table().unwrap().clone();
         apply_k3s_node_ip(&mut containers, &doc).unwrap();
         let rendered = render_nested_quadlet(
-            "mios-k3s", &containers["mios-k3s"], "container",
-            &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(),
-            &BTreeMap::new(), &BTreeMap::new(),
-        ).unwrap();
-        assert!(rendered.contains(&format!("Exec={K3S_EXEC} --node-ip=198.51.100.8,2001:db8::8\n")));
+            "mios-k3s",
+            &containers["mios-k3s"],
+            "container",
+            &load_privileged_root(&doc),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(rendered.contains(&format!(
+            "Exec={K3S_EXEC} --node-ip=198.51.100.8,2001:db8::8\n"
+        )));
         // Reapplying never adds a duplicate and keeps unrelated options intact.
         let first = containers.clone();
         apply_k3s_node_ip(&mut containers, &doc).unwrap();
@@ -1678,7 +1711,9 @@ mod tests {
         assert!(!declaration.contains("EnvVars:"));
         for configured in [false, true] {
             let mut doc = k3s_node_ip_doc(toml::Value::String("".to_string()), K3S_EXEC);
-            if !configured { doc.as_table_mut().unwrap().remove("k3s"); }
+            if !configured {
+                doc.as_table_mut().unwrap().remove("k3s");
+            }
             let mut containers = doc["containers"].as_table().unwrap().clone();
             let before = containers.clone();
             apply_k3s_node_ip(&mut containers, &doc).unwrap();
@@ -1688,21 +1723,58 @@ mod tests {
 
     #[test]
     fn k3s_node_ip_rejects_invalid_addresses_and_conflicting_flags() {
-        for bad in ["hostname.example", "${K3S_NODE_IP}", "0.0.0.0", "::", "127.0.0.1", "224.0.0.1", "255.255.255.255", "198.51.100.1,198.51.100.2", "198.51.100.1,", "198.51.100.1;touch /tmp/unwanted"] {
+        for bad in [
+            "hostname.example",
+            "${K3S_NODE_IP}",
+            "0.0.0.0",
+            "::",
+            "127.0.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "198.51.100.1,198.51.100.2",
+            "198.51.100.1,",
+            "198.51.100.1;touch /tmp/unwanted",
+        ] {
             let doc = k3s_node_ip_doc(toml::Value::String(bad.to_string()), K3S_EXEC);
             let mut containers = doc["containers"].as_table().unwrap().clone();
-            assert!(apply_k3s_node_ip(&mut containers, &doc).is_err(), "accepted {bad:?}");
+            assert!(
+                apply_k3s_node_ip(&mut containers, &doc).is_err(),
+                "accepted {bad:?}"
+            );
         }
         let doc = k3s_node_ip_doc(toml::Value::Integer(42), K3S_EXEC);
         let mut containers = doc["containers"].as_table().unwrap().clone();
         assert!(apply_k3s_node_ip(&mut containers, &doc).is_err());
-        for flag in ["--node-ip=198.51.100.9", "--node-ip 198.51.100.9", "-i 198.51.100.9", "-i=198.51.100.9", "-i198.51.100.9", "--node-ip", "--node-ip=198.51.100.8 --node-ip=198.51.100.8"] {
-            let doc = k3s_node_ip_doc(toml::Value::String("198.51.100.8".to_string()), &format!("{K3S_EXEC} {flag}"));
+        for flag in [
+            "--node-ip=198.51.100.9",
+            "--node-ip 198.51.100.9",
+            "-i 198.51.100.9",
+            "-i=198.51.100.9",
+            "-i198.51.100.9",
+            "--node-ip",
+            "--node-ip=198.51.100.8 --node-ip=198.51.100.8",
+        ] {
+            let doc = k3s_node_ip_doc(
+                toml::Value::String("198.51.100.8".to_string()),
+                &format!("{K3S_EXEC} {flag}"),
+            );
             let mut containers = doc["containers"].as_table().unwrap().clone();
-            assert!(apply_k3s_node_ip(&mut containers, &doc).is_err(), "accepted conflict {flag:?}");
+            assert!(
+                apply_k3s_node_ip(&mut containers, &doc).is_err(),
+                "accepted conflict {flag:?}"
+            );
         }
-        for flag in ["--node-ip=198.51.100.8", "--node-ip 198.51.100.8", "-i 198.51.100.8", "-i=198.51.100.8", "-i198.51.100.8"] {
-            let doc = k3s_node_ip_doc(toml::Value::String("198.51.100.8".to_string()), &format!("{K3S_EXEC} {flag}"));
+        for flag in [
+            "--node-ip=198.51.100.8",
+            "--node-ip 198.51.100.8",
+            "-i 198.51.100.8",
+            "-i=198.51.100.8",
+            "-i198.51.100.8",
+        ] {
+            let doc = k3s_node_ip_doc(
+                toml::Value::String("198.51.100.8".to_string()),
+                &format!("{K3S_EXEC} {flag}"),
+            );
             let mut containers = doc["containers"].as_table().unwrap().clone();
             let before = containers.clone();
             apply_k3s_node_ip(&mut containers, &doc).unwrap();
@@ -1958,13 +2030,15 @@ mod tests {
             "${MIOS_PORTS_TEST:-19001}"
         );
         exports.clear();
-        assert!(expand_str(
-            "${MIOS_PORTS_MISSING:-8510}",
-            &placeholders,
-            &exports,
-            &sidecars
-        )
-        .is_err());
+        assert!(
+            expand_str(
+                "${MIOS_PORTS_MISSING:-8510}",
+                &placeholders,
+                &exports,
+                &sidecars
+            )
+            .is_err()
+        );
         let placeholders = BTreeSet::from(["FEDORA_VERSION".into()]);
         assert_eq!(
             expand_str("${FEDORA_VERSION:-44}", &placeholders, &exports, &sidecars).unwrap(),
@@ -2307,9 +2381,11 @@ mod tests {
             &sidecars,
         );
         assert!(gf_out.is_ok(), "Grandfathered credential must pass");
-        assert!(gf_out
-            .unwrap()
-            .contains("Environment=POSTGRES_PASSWORD=mios"));
+        assert!(
+            gf_out
+                .unwrap()
+                .contains("Environment=POSTGRES_PASSWORD=mios")
+        );
 
         // Positive Control: secret reference via EnvironmentFile passes
         let ref_spec: toml::Value = toml::from_str(
@@ -2337,9 +2413,11 @@ mod tests {
             ref_out.is_ok(),
             "Secret reference via EnvironmentFile must pass"
         );
-        assert!(ref_out
-            .unwrap()
-            .contains("EnvironmentFile=/etc/mios/secrets.env"));
+        assert!(
+            ref_out
+                .unwrap()
+                .contains("EnvironmentFile=/etc/mios/secrets.env")
+        );
 
         // Negative Control: Non-placeholder password literal in Environment is rejected
         let secret_spec: toml::Value = toml::from_str(
