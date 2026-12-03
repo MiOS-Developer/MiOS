@@ -85,7 +85,7 @@ for raw in "${REFS[@]}"; do
             ;;
     esac
 
-    if ! flatpak remote-list --system --columns=name | grep -Fxq -- "$remote"; then
+    if ! flatpak remote-list --system --show-disabled --columns=name | grep -Fxq -- "$remote"; then
         case "$remote" in
             flathub)
                 flatpak remote-add --system --if-not-exists flathub \
@@ -104,6 +104,8 @@ for raw in "${REFS[@]}"; do
                 exit 1 ;;
         esac
     fi
+    # A remote the SSOT names is used even where the host shipped it disabled (WSL's fedora).
+    flatpak remote-modify --system --enable -- "$remote"
 
     local_flatpak=""
     if [ -f "${MIOS_SHARE_DIR}/vendored/${app}.flatpak" ]; then
