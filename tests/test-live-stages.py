@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Run install stages from a relocated fixture root as a live install does (MIOS_LIVE_APPLY=1): a stage must not remove or downgrade what a working machine already has.
-# AI-related: automation/10-locale-theme.sh, installation/mios-install.sh
+# AI-related: automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, installation/mios-install.sh
 # AI-doc: usr/share/doc/mios/manual/tests.md
 """Live-host behaviour of the install stages.
 
@@ -51,6 +51,47 @@ class StageFixture(unittest.TestCase):
             ["bash", "-c", harness, "bash"], capture_output=True, text=True, cwd=self.root, timeout=60,
             env={"PATH": os.environ["PATH"], "HOME": str(self.root), "CALLS": str(self.calls),
                  "MIOS_LIVE_APPLY": "1" if live else "0", **env})
+
+
+class ReposTests(StageFixture):
+    stubs = """
+DNF_BIN=dnf; DNF_SETOPT=()
+dnf() { printf 'dnf %s\\n' "$*" >> "$CALLS"; }
+rpm() { printf '45\\n'; }
+install_packages_strict() { printf 'install %s\\n' "$1" >> "$CALLS"; }
+"""
+
+    def repos(self, live):
+        conf = self.path("usr/lib/dnf/dnf.conf")
+        if not conf.exists():
+            self.put("usr/lib/dnf/dnf.conf", "[main]\ninstall_weak_deps=False\nInstall_weak_deps=False\n")
+        self.put("usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64")
+        result = self.run_stage("05-repos", self.stubs, live=live, MIOS_VERSIONS_FEDORA="45",
+                                MIOS_MIOSD_BIN="/usr/bin/true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.calls.read_text(), conf.read_text()
+
+    def test_live_host_keeps_its_installed_packages(self):
+        """On B550 the distro-sync would have downgraded the patched compositor to the stock build."""
+        calls, _ = self.repos(live=True)
+        self.assertNotRegex(calls, r"upgrade|distro-sync")
+        self.assertIn("install build-toolchain", calls)
+        calls, _ = self.repos(live=False)
+        self.assertIn("distro-sync", calls)
+
+    def test_weak_dependency_setting_is_valid_and_not_repeated(self):
+        for _ in range(2):
+            _, conf = self.repos(live=True)
+        self.assertEqual(conf, "[main]\ninstall_weak_deps=False\n")
+
+
+class VmGatingTests(StageFixture):
+    def test_hv_sock_is_listed_once_by_its_module_name(self):
+        modules = self.put("usr/lib/modules-load.d/mios.conf", "ntsync\n")
+        for _ in range(2):
+            result = self.run_stage("27-vm-gating", "systemctl() { :; }\n")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(modules.read_text(), "ntsync\nhv_sock\n")
 
 
 class LocaleThemeTests(StageFixture):

@@ -12,8 +12,8 @@ mios_log "Set install_weak_deps=False globally"
 DNF_CONF="/usr/lib/dnf/dnf.conf"
 [[ -f "$DNF_CONF" ]] || DNF_CONF="/etc/dnf/dnf.conf"
 if [[ -f "$DNF_CONF" ]]; then
-    sed -i '/^install_weak_deps=/d' "$DNF_CONF" 2>/dev/null || true
-    echo "Install_weak_deps=False" >> "$DNF_CONF"
+    sed -i '/^install_weak_deps=/Id' "$DNF_CONF" 2>/dev/null || true
+    echo "install_weak_deps=False" >> "$DNF_CONF"
 fi
 
 mios_log "Elevate base repos to priority 98"
@@ -89,33 +89,40 @@ fi
 "$_miosd" render-repos --fedora-version "$_fver" "${_online_flag[@]}"
 mios_ok "Rendered fedora-${_fver}.repo via miosd"
 
-mios_step "Phase 1: pre-upgrade core systemd/filesystem"
-$DNF_BIN "${DNF_SETOPT[@]}" upgrade -y --allowerasing --skip-unavailable \
-    dnf rpm fedora-release fedora-repos filesystem systemd glibc dbus-broker 2>&1 || {
-    mios_warn "Dnf upgrade of systemd/glibc/dbus-broker/filesystem returned non-zero; continuing"
-}
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    # distro-sync would replace locally built packages (the patched compositor) with the repository
+    # release, and new driver userspace would not match the running kernel's module. A live host
+    # takes upgrades through its own update path.
+    mios_skip "installed packages are not upgraded on a live host"
+else
+    mios_step "Phase 1: pre-upgrade core systemd/filesystem"
+    $DNF_BIN "${DNF_SETOPT[@]}" upgrade -y --allowerasing --skip-unavailable \
+        dnf rpm fedora-release fedora-repos filesystem systemd glibc dbus-broker 2>&1 || {
+        mios_warn "Dnf upgrade of systemd/glibc/dbus-broker/filesystem returned non-zero; continuing"
+    }
 
-_THIRD_PARTY_EXCLUDES="shim-*,kernel*,tailscale*,crowdsec*,crowdsec-firewall-bouncer*"
+    _THIRD_PARTY_EXCLUDES="shim-*,kernel*,tailscale*,crowdsec*,crowdsec-firewall-bouncer*"
 
-mios_step "Phase 2: distro-upgrade and userspace alignment"
-$DNF_BIN "${DNF_SETOPT[@]}" \
-    --setopt=excludepkgs="${_THIRD_PARTY_EXCLUDES}" \
-    upgrade --refresh -y --skip-unavailable || {
-    mios_warn "Upgrade"
-}
-_dsync_ok=0
-for _attempt in 1 2; do
-    if $DNF_BIN "${DNF_SETOPT[@]}" \
-            --setopt=excludepkgs="${_THIRD_PARTY_EXCLUDES}" \
-            distro-sync -y --allowerasing --skip-unavailable; then
-        _dsync_ok=1; break
+    mios_step "Phase 2: distro-upgrade and userspace alignment"
+    $DNF_BIN "${DNF_SETOPT[@]}" \
+        --setopt=excludepkgs="${_THIRD_PARTY_EXCLUDES}" \
+        upgrade --refresh -y --skip-unavailable || {
+        mios_warn "Upgrade"
+    }
+    _dsync_ok=0
+    for _attempt in 1 2; do
+        if $DNF_BIN "${DNF_SETOPT[@]}" \
+                --setopt=excludepkgs="${_THIRD_PARTY_EXCLUDES}" \
+                distro-sync -y --allowerasing --skip-unavailable; then
+            _dsync_ok=1; break
+        fi
+        mios_warn "Distro-sync attempt $_attempt failed"
+        $DNF_BIN clean metadata 2>/dev/null || true
+    done
+    if [[ $_dsync_ok -eq 0 ]]; then
+        mios_warn "Distro-sync failed after 2 attempts"
+        mios_log "Continuing; individual package installs will use available repos"
     fi
-    mios_warn "Distro-sync attempt $_attempt failed"
-    $DNF_BIN clean metadata 2>/dev/null || true
-done
-if [[ $_dsync_ok -eq 0 ]]; then
-    mios_warn "Distro-sync failed after 2 attempts"
-    mios_log "Continuing; individual package installs will use available repos"
 fi
 
 $DNF_BIN clean metadata 2>/dev/null || true
