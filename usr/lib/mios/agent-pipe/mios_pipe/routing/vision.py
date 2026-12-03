@@ -1390,7 +1390,11 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
         # Low default temperature stabilizes local JSON tool calling and curbs
         # speculative prose when the caller leaves temperature unspecified.
         base_req["temperature"] = 0.15
-    base_req["chat_template_kwargs"] = {"enable_thinking": False}
+    # Preserve backend/model defaults when the caller did not select a supported
+    # thinking mode. Never coerce strings or forward arbitrary template options.
+    template = body.get("chat_template_kwargs")
+    if isinstance(template, dict) and isinstance(template.get("enable_thinking"), bool):
+        base_req["chat_template_kwargs"] = {"enable_thinking": template["enable_thinking"]}
     _seen: set = set()
     _guardrail_retries = 0
     _max_iters = max(1, max_iters)

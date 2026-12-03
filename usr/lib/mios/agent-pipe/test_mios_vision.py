@@ -104,7 +104,9 @@ def test_client_tools_handback_shape() -> None:
                                 "function": {"name": "browser_back",
                                              "arguments": "{}"}}]}
 
+    requests = []
     async def _stub_backend(req):
+        requests.append(req)
         return {"choices": [{"message": handback}]}
 
     orig = mios_vision._client_tools_backend
@@ -115,6 +117,15 @@ def test_client_tools_handback_shape() -> None:
                            "function": {"name": "browser_back"}}]}
         msg = asyncio.run(mios_vision._client_tools_loop(
             body, {"browser_back"}, "chatcmpl-ct"))
+        assert "chat_template_kwargs" not in requests[-1], requests[-1]
+        for value in (True, False):
+            selected = {**body, "chat_template_kwargs": {"enable_thinking": value, "unsupported_budget": 9000}}
+            asyncio.run(mios_vision._client_tools_loop(selected, {"browser_back"}, "chatcmpl-thinking"))
+            assert requests[-1]["chat_template_kwargs"] == {"enable_thinking": value}, requests[-1]
+        for invalid in ("true", {"enable_thinking": "true"}, {"enable_thinking": 1}, [True]):
+            asyncio.run(mios_vision._client_tools_loop({**body, "chat_template_kwargs": invalid},
+                {"browser_back"}, "chatcmpl-invalid-thinking"))
+            assert "chat_template_kwargs" not in requests[-1], requests[-1]
     finally:
         mios_vision._client_tools_backend = orig
 
@@ -125,7 +136,7 @@ def test_client_tools_handback_shape() -> None:
     assert wrapped["object"] == "chat.completion"
     assert wrapped["choices"][0]["finish_reason"] == "tool_calls", wrapped
     assert wrapped["choices"][0]["message"] is msg
-    print("ok: client-tools client tool_call handed back, wrap shape correct")
+    print("ok: client-tools handback preserves supported thinking selection and backend defaults")
 
 def test_client_tools_is_mios_gate() -> None:
     mios_vision.configure(verb_catalog={"open_app": {}},
