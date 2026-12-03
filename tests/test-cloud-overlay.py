@@ -208,7 +208,7 @@ class TestOverlayRender(Harness):
         self.assertEqual("true", self.get("desktop", "runtime_installs", "x"))
         self.assertEqual("hybrid", self.get("blade", "type", "x"))
         self.assertEqual("kernel", self.get("tailscale", "mode", "x"))
-        self.assertEqual("false", self.get("tailscale", "advertise_exit_node", "x"))
+        self.assertEqual("true", self.get("tailscale", "advertise_exit_node", "x"))
         self.assertEqual("", self.get("tailscale", "socks5_server", "x"))
         self.apply_overlay()
         self.assertEqual("false", self.get("ai", "firstboot_pulls", "x"))

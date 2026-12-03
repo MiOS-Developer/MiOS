@@ -12994,12 +12994,15 @@ exit_node_allow_lan_access = true
 # Enrollment launch parameters. mios-tailscale-sync enrolls a logged-out node with
 # `tailscale up --auth-key=file:<key>` when a pre-auth key is available (the file
 # below, else the MIOS_TAILSCALE_AUTHKEY / TS_AUTHKEY environment), never with the
-# key on a command line. Empty hostname = the OS hostname (the tailnet suffixes
-# duplicates). advertise_exit_node and shields_up are only ever asserted, never
+# key on a command line. hostname = "hardware" names the node after its mainboard
+# (mios-x870e, mios-b550; a device-tree machine after its model) and "" after the OS
+# hostname; the tailnet numbers duplicates. Every MiOS machine offers itself as an exit
+# node; one that has to route through another node (exit_nodes) withdraws its offer for
+# that time, because a node cannot do both. shields_up is only ever asserted, never
 # cleared: false leaves a hand-set value alone. socks5_server is the loopback
 # listener tailscaled opens in userspace mode ("" = none).
-hostname = ""
-advertise_exit_node = false
+hostname = "hardware"
+advertise_exit_node = true
 shields_up = false
 auth_key_file = ""
 socks5_server = ""

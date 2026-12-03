@@ -14,8 +14,8 @@ Derives Tailscale connection settings from layered mios.toml SSOT:
   advertise_routes = ""
   exit_nodes = []               # ordered peer names/IPs; [] = leave exit node alone
   exit_node_allow_lan_access = true
-  hostname = ""                 # enrollment/node name; "" = the OS hostname
-  advertise_exit_node = false   # asserted when true, never cleared
+  hostname = "hardware"         # node name from the mainboard; "" = the OS hostname
+  advertise_exit_node = true    # withdrawn only while this node uses an exit node
   shields_up = false            # asserted when true, never cleared
   auth_key_file = ""            # pre-auth key file; else MIOS_TAILSCALE_AUTHKEY/TS_AUTHKEY
   socks5_server = ""            # userspace-mode loopback listener (started by the caller)
@@ -172,6 +172,21 @@ def _load_data() -> dict:
     return mios_toml.operator_view()[0]
 
 
+def hardware_name(dmi: str = "/sys/class/dmi/id", device_tree: str = "/proc/device-tree/model") -> str:
+    """`mios-<mainboard>`: the board's chipset model (X870E, B550), else the device-tree
+    model. "" when the machine names neither, and the OS hostname then stands."""
+    def read(path: str) -> str:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read().strip("\x00 \n")
+        except OSError:
+            return ""
+    model = re.search(r"\b[A-Z]{1,3}\d{2,4}[A-Z]?\b", read(os.path.join(dmi, "board_name")).upper())
+    name = model.group(0) if model else read(device_tree)
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:50].rstrip("-")
+    return f"mios-{slug}" if slug else ""
+
+
 def _load_config(data: dict | None = None) -> dict:
     data = _load_data() if data is None else data
     ts = data.get("tailscale", {})
@@ -186,7 +201,7 @@ def _load_config(data: dict | None = None) -> dict:
         "advertise_routes": str(ts.get("advertise_routes", "")),
         "exit_nodes": _as_list(ts.get("exit_nodes", [])),
         "exit_node_allow_lan_access": bool(ts.get("exit_node_allow_lan_access", True)),
-        "hostname": str(ts.get("hostname", "") or ""),
+        "hostname": hardware_name() if ts.get("hostname") == "hardware" else str(ts.get("hostname", "") or ""),
         "advertise_exit_node": bool(ts.get("advertise_exit_node", False)),
         "shields_up": bool(ts.get("shields_up", False)),
         "auth_key_file": str(ts.get("auth_key_file", "") or ""),
@@ -257,7 +272,7 @@ def select_exit_node(status: dict, wanted: list[str],
 
 def _node_flags(cfg: dict) -> list[str]:
     """The SSOT parameters shared by enrollment (`up`) and sync (`set`).
-    advertise_exit_node and shields_up are asserted only when true."""
+    shields_up is asserted only when true."""
     flags = [f"--accept-routes={str(cfg['accept_routes']).lower()}",
              f"--accept-dns={str(cfg['accept_dns']).lower()}",
              f"--advertise-routes={cfg['advertise_routes']}"]
@@ -271,9 +286,12 @@ def _node_flags(cfg: dict) -> list[str]:
 
 
 def build_set_cmd(ts_bin: str, cfg: dict, exit_ip: str) -> list[str]:
-    cmd = _ts(ts_bin, "set", *_node_flags(cfg))
-    # A node that offers itself as an exit node cannot use one.
-    if cfg["exit_nodes"] and not cfg.get("advertise_exit_node"):
+    # A node that offers itself as an exit node cannot use one: withdraw the offer while it does.
+    using = bool(cfg["exit_nodes"] and exit_ip)
+    cmd = _ts(ts_bin, "set", *_node_flags({**cfg, "advertise_exit_node": cfg.get("advertise_exit_node") and not using}))
+    if using and cfg.get("advertise_exit_node"):
+        cmd.append("--advertise-exit-node=false")
+    if cfg["exit_nodes"]:
         cmd.append(f"--exit-node={exit_ip}")
         cmd.append(f"--exit-node-allow-lan-access={str(cfg['exit_node_allow_lan_access']).lower()}")
     return cmd
