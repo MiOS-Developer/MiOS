@@ -726,6 +726,67 @@ class TestHermesDashboardArtifact(unittest.TestCase):
         self.assertNotIn("git clone", self.function("_BUILD_SPA"))
         self.assertTrue((self.destination / "mios-dashboard-artifact.json").is_file())
 
+    def prebuilt(self):
+        self.assertEqual(self.publish().returncode, 0)
+        archive = self.root / "paired-spa.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for path in sorted(self.destination.rglob("*")):
+                tar.add(path, arcname=str(path.relative_to(self.destination)), recursive=False)
+        return archive
+
+    def install_prebuilt(self, archive, digest=None):
+        code = self.function("_install_hermes_dashboard_dist") + "\n" + self.function("_install_prebuilt_hermes_dashboard_dist")
+        code += '\n_install_prebuilt_hermes_dashboard_dist "$SOURCE" "$ARCHIVE" "$DIGEST" "$DEST"'
+        return self.run_shell(code, SOURCE=str(self.source), ARCHIVE=str(archive),
+                              DIGEST=digest or _sha(archive), DEST=str(self.destination))
+
+    def test_prebuilt_installs_real_paired_artifact_without_node_or_npm(self):
+        archive = self.prebuilt()
+        original = (self.destination / "mios-dashboard-artifact.json").read_bytes()
+        (self.destination / "obsolete").write_text("old")
+        result = self.install_prebuilt(archive)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.destination / "mios-dashboard-artifact.json").read_bytes(), original)
+        self.assertFalse((self.destination / "obsolete").exists())
+        self.assertNotIn("npm", self.function("_install_prebuilt_hermes_dashboard_dist"))
+
+    def test_prebuilt_wrong_digest_backend_and_assets_preserve_existing(self):
+        archive = self.prebuilt()
+        sentinel = self.destination / "operator-artifact"
+        sentinel.write_text("keep")
+        self.assertNotEqual(self.install_prebuilt(archive, "0" * 64).returncode, 0)
+        backend = self.source / "hermes_cli/web_server.py"
+        old = backend.read_bytes()
+        backend.write_text("# changed backend\n")
+        self.assertNotEqual(self.install_prebuilt(archive).returncode, 0)
+        backend.write_bytes(old)
+        with tarfile.open(archive) as tar:
+            members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
+        with tarfile.open(archive, "w:gz") as tar:
+            for member, body in members:
+                if member.name == "assets/index.js":
+                    body = b"tampered asset"
+                    member.size = len(body)
+                tar.addfile(member, io.BytesIO(body) if body is not None else None)
+        self.assertNotEqual(self.install_prebuilt(archive).returncode, 0)
+        self.assertEqual(sentinel.read_text(), "keep")
+
+    def test_prebuilt_rejects_traversal_links_and_incomplete_inventory(self):
+        archive = self.prebuilt()
+        sentinel = self.destination / "operator-artifact"
+        sentinel.write_text("keep")
+        for name, kind in (("../escaped", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE),
+                           ("assets/link", tarfile.SYMTYPE), ("assets/link", tarfile.LNKTYPE)):
+            with self.subTest(name=name, kind=kind):
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                member.linkname = "../../outside"
+                with tarfile.open(archive, "w:gz") as tar:
+                    tar.addfile(member, io.BytesIO(b""))
+                self.assertNotEqual(self.install_prebuilt(archive).returncode, 0)
+                self.assertEqual(sentinel.read_text(), "keep")
+        self.assertFalse((self.root / "escaped").exists())
+
 
 class TestDevImageWiring(unittest.TestCase):
     """The dev container IS [image].ref: its Containerfile adds wiring only, so every

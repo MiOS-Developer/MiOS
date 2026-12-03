@@ -442,7 +442,76 @@ _BUILD_SPA() {
     mios_ok "Hermes dashboard real SPA installed at $destination"
 }
 
-_BUILD_SPA || { mios_err "Hermes dashboard real SPA was not built; refusing a stub substitution"; exit 1; }
+_install_prebuilt_hermes_dashboard_dist() {
+    local staged result
+    staged="$(mktemp -d)" || return 1
+    if ! python3 - "$1" "$2" "$3" "$staged" <<'PY'
+from pathlib import Path, PurePosixPath
+import hashlib, json, re, sys, tarfile
+source, archive, expected, staged = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+if not re.fullmatch(r"[0-9a-f]{64}", expected) or sha(archive) != expected:
+    sys.exit("Hermes dashboard prebuilt archive digest differs from SSOT")
+with tarfile.open(archive) as tar:
+    members = tar.getmembers()
+    if len(members) > 4096 or sum(m.size for m in members) > 32 * 1024 * 1024:
+        sys.exit("Hermes dashboard prebuilt archive exceeds its bounded artifact size")
+    names = set()
+    for item in members:
+        path = PurePosixPath(item.name)
+        if path.is_absolute() or ".." in path.parts or item.name in names or not (item.isfile() or item.isdir()):
+            sys.exit("Hermes dashboard prebuilt archive has an unsafe member")
+        names.add(item.name)
+    tar.extractall(staged, filter="data")
+receipt = staged / "mios-dashboard-artifact.json"
+metadata = json.loads(receipt.read_text())
+inputs = ("hermes_cli/main.py", "hermes_cli/web_server.py", "web/package.json", "package-lock.json")
+if metadata.get("schema") != 1 or set(metadata.get("source_inputs_sha256", {})) != set(inputs):
+    sys.exit("Hermes dashboard prebuilt artifact has no complete paired-source receipt")
+if any(metadata["source_inputs_sha256"][rel] != sha(source / rel) for rel in inputs):
+    sys.exit("Hermes dashboard prebuilt artifact does not match the installed backend and lockfile")
+files = {str(p.relative_to(staged)): p for p in staged.rglob("*") if p.is_file() and p != receipt}
+if set(files) != set(metadata.get("assets", {})):
+    sys.exit("Hermes dashboard prebuilt artifact file inventory differs from its receipt")
+for rel, p in files.items():
+    if metadata["assets"][rel] != {"bytes": p.stat().st_size, "sha256": sha(p)}:
+        sys.exit("Hermes dashboard prebuilt artifact asset differs from its receipt")
+# The normal publisher revalidates real index/assets and writes a fresh receipt
+# from the persistent installed source, without including the receipt in itself.
+receipt.unlink()
+PY
+    then
+        rm -rf -- "$staged"
+        return 1
+    fi
+    if _install_hermes_dashboard_dist "$1" "$staged" "$4"; then result=0; else result=$?; fi
+    rm -rf -- "$staged"
+    return "$result"
+}
+
+_PREPARE_SPA() {
+    local settings artifact digest destination
+    settings="$(MIOS_TOML_ROOT="$STAGE_ROOT" "${MIOS_TOML_GET:-$STAGE_ROOT/usr/libexec/mios/mios-toml-get}" --vendor --section ai | python3 -c '
+import json, pathlib, re, sys
+ai = json.load(sys.stdin)
+path = ai.get("hermes_dashboard_artifact", "")
+digest = ai.get("hermes_dashboard_artifact_sha256", "")
+if not isinstance(path, str) or not pathlib.Path(path).is_absolute() or not re.fullmatch(r"[0-9a-f]{64}", digest):
+    sys.exit("Hermes dashboard requires its SSOT prebuilt artifact path and SHA256")
+print(path + "\n" + digest)')" || return 1
+    artifact="${settings%%$'\n'*}"
+    digest="${settings#*$'\n'}"
+    if [[ -f "$artifact" ]]; then
+        destination="$(_hermes_dashboard_dist_root)" || return 1
+        _install_prebuilt_hermes_dashboard_dist "$VENV_ROOT" "$artifact" "$digest" "$destination"
+    else
+        # Source-only image/DEV builds may create the artifact; a live host is
+        # rejected by the existing natural-context guard before npm can run.
+        _BUILD_SPA
+    fi
+}
+
+_PREPARE_SPA || { mios_err "Hermes dashboard real SPA was not installed; refusing a stub substitution"; exit 1; }
 
 _VENDOR_OPENUI="${BASH_SOURCE[0]%/*}/support/mios-vendor-openui.sh"
 if [[ -x "$_VENDOR_OPENUI" || -f "$_VENDOR_OPENUI" ]]; then

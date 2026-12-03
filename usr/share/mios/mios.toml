@@ -8958,6 +8958,10 @@ hermes_agent_repo   = "https://github.com/NousResearch/hermes-agent.git"
 # The build + mios-hermes-firstboot run `pip install git+<repo>@<ref>`, so every fresh
 # build/boot picks up the newest Hermes automatically. Do NOT pin to a tag/SHA.
 hermes_agent_ref    = "main"
+# Compiled in admitted MiOS-DEV from the exact vendored backend and lockfile.
+# The publisher receipt rejects a backend update until its real SPA is rebuilt.
+hermes_dashboard_artifact = "/usr/share/mios/vendored/wheels/hermes_dashboard.tar.gz"
+hermes_dashboard_artifact_sha256 = "93a48440acc3f334b02fe7106aa44f4f6c017b710bdde1ec8abc1ac51ed723a3"
 
 opencode_install_url = "https://opencode.ai/install"
 opencode_version    = "latest"           # or pin to a tag
