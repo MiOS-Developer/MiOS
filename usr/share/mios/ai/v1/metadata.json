@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4543,
+  "total_files_scanned": 4544,
   "total_metadata_entries": 3688,
   "total_hints": 3681,
-  "total_functions_indexed": 2742,
+  "total_functions_indexed": 2743,
   "total_related_links": 7784,
   "entries": [
     {
@@ -7996,7 +7996,8 @@
         "TestOsImageProvides",
         "TestIdeContainerfile",
         "TestBuilders",
-        "TestHermesInstallSafety"
+        "TestHermesInstallSafety",
+        "TestHermesDashboardArtifact"
       ],
       "doc": null,
       "comment_style": "hash",

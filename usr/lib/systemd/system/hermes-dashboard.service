@@ -23,19 +23,14 @@ ConditionPathExists=/usr/lib/mios/agents/.venv/bin/fastapi
 Type=simple
 User=mios-ai
 Group=mios-ai
-ExecCondition=/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(name) is not None for name in ('hermes_cli','gateway')) else 1)"
+ExecCondition=/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import hashlib,importlib.util,json,os,pathlib,sys; mods={n:importlib.util.find_spec(n) for n in ('hermes_cli','gateway')}; r=pathlib.Path(mods['hermes_cli'].origin).parent.parent if mods['hermes_cli'] and mods['hermes_cli'].origin else pathlib.Path('/'); d=pathlib.Path(os.environ.get('HERMES_WEB_DIST','')); i=d/'index.html'; receipt=d/'mios-dashboard-artifact.json'; m=json.loads(receipt.read_text()) if receipt.is_file() else {}; ok=d.is_absolute() and i.is_file() and i.stat().st_size>0 and any(p.is_file() and p.stat().st_size>0 and ('assets/'+p.name) in i.read_text(encoding='utf-8') for p in (d/'assets').glob('*.js')) and all(mods.values()) and all((r/p).is_file() and m.get('source_inputs_sha256',{}).get(p)==hashlib.sha256((r/p).read_bytes()).hexdigest() for p in ('hermes_cli/main.py','hermes_cli/web_server.py')); print('Hermes dashboard requires a real built SPA paired with this backend at HERMES_WEB_DIST; build it in MiOS-DEV',file=sys.stderr) if not ok else None; sys.exit(0 if ok else 1)"
 
 # HERMES_HOME points at the dashboard's data root (kanban.db lives here)
 Environment=HERMES_HOME=/var/lib/mios/hermes
-# Image-build (automation/72-hermes-agent.sh) installs the patched,
-# self-hosted React SPA into the venv's hermes_cli/web_dist. That's
-# where `hermes dashboard` looks by default, so no HERMES_WEB_DIST
-# override is needed in the happy path. If the SPA build was skipped
-# (no node/npm, network blocked, etc.), the dashboard exits early --
-# /usr/share/mios/hermes-agent/web_dist_stub holds the curl-recipes
-# fallback page; set the env var below to switch to backend-only mode:
-#   Environment=HERMES_WEB_DIST=/usr/share/mios/hermes-agent/web_dist_stub
-# Don't try to launch a browser in a headless service context.
+# The real SPA is built from the backend's same locked vendor tree. Its explicit
+# FHS path works with persistent editable installs and disables upstream's
+# missing-dist recovery npm build. ExecCondition skips incomplete artifacts.
+Environment=HERMES_WEB_DIST=/usr/share/mios/hermes-agent/web_dist
 Environment=HERMES_DASHBOARD_NO_OPEN=1
 
 # Enable the /chat tab (xterm.js + /api/pty WebSocket). Upstream

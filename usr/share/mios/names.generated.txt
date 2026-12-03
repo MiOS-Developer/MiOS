@@ -3931,6 +3931,8 @@ ai.heavy_engine  MIOS_AI_HEAVY_ENGINE
 ai.remote_escalation  MIOS_AI_REMOTE_ESCALATION
 ai.hermes_agent_repo  MIOS_AI_HERMES_AGENT_REPO
 ai.hermes_agent_ref  MIOS_AI_HERMES_AGENT_REF
+ai.hermes_dashboard_artifact  MIOS_AI_HERMES_DASHBOARD_ARTIFACT
+ai.hermes_dashboard_artifact_sha256  MIOS_AI_HERMES_DASHBOARD_ARTIFACT_SHA256
 ai.opencode_install_url  MIOS_AI_OPENCODE_INSTALL_URL
 ai.opencode_version  MIOS_AI_OPENCODE_VERSION
 ai.opencode_model  MIOS_AI_OPENCODE_MODEL
@@ -5028,6 +5030,7 @@ units.mios-tailscale-sync.service.Unit.Description  MIOS_UNITS_MIOS_TAILSCALE_SY
 units.mios-tailscale-sync.service.Unit.After  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_AFTER
 units.mios-tailscale-sync.service.Unit.Wants  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_WANTS
 units.mios-tailscale-sync.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_CONDITIONPATHEXISTS
+units.mios-tailscale-sync.service.Unit.ConditionVirtualization  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_UNIT_CONDITIONVIRTUALIZATION
 units.mios-tailscale-sync.service.Service.Type  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_TYPE
 units.mios-tailscale-sync.service.Service.ExecStart  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_EXECSTART
 units.mios-tailscale-sync.service.Service.RuntimeDirectory  MIOS_UNITS_MIOS_TAILSCALE_SYNC_SERVICE_SERVICE_RUNTIMEDIRECTORY
@@ -5852,6 +5855,7 @@ units.hermes-dashboard.service.Service.ExecCondition  MIOS_UNITS_HERMES_DASHBOAR
 units.hermes-dashboard.service.Service.comment_1  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_COMMENT_1
 units.hermes-dashboard.service.Service.Environment  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_ENVIRONMENT
 units.hermes-dashboard.service.Service.comment_2  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_COMMENT_2
+units.hermes-dashboard.service.Service.Environment#4  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_ENVIRONMENT_4
 units.hermes-dashboard.service.Service.Environment#2  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_ENVIRONMENT_2
 units.hermes-dashboard.service.Service.comment_3  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_COMMENT_3
 units.hermes-dashboard.service.Service.Environment#3  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_ENVIRONMENT_3
