@@ -105,6 +105,7 @@ import mios_chat  # noqa: E402 -- after stubs so the import succeeds on a bare c
 _REAL_PLAIN_CHAT_COMPLETE = mios_chat._plain_chat_complete
 _REAL_BUDGET_ADMIT = mios_chat._budget_admit
 _REAL_BUDGET_RELEASE = mios_chat._budget_release_inflight
+_REAL_NEEDS_EXTERNAL_KNOWLEDGE = mios_chat._needs_external_knowledge
 
 CALLS: list = []
 
@@ -181,6 +182,7 @@ def _wire_common(**over):
         _budget_admit=_ahandler("budget_admit", (True, "")),  # returns (ok, reason)
         _recall_agent_memory=_ahandler("recall", ""),
         _is_memory_question=_ahandler("memq", False),
+        _needs_external_knowledge=_ahandler("knowledge_gap", False),
         _quick_chat_reply=_ahandler("quick_chat", ""),
         _write_skill_md_fire=lambda *a, **k: None,
         _messages_have_image=lambda msgs: False,
@@ -764,7 +766,11 @@ def main():
 
     _test_stream_route_preflight_and_early_headers()
 
-    _test_refine_preserves_constraints_and_tool_free_chat()
+    with mock.patch.object(mios_chat.httpx, "AsyncClient", side_effect=AssertionError(
+            "routing unit fixture must not open a classifier HTTP client")) as classifier_clients:
+        _test_refine_preserves_constraints_and_tool_free_chat()
+    check("routing unit fixture never attempts classifier HTTP even when failures would be swallowed",
+          classifier_clients.call_count == 0, str(classifier_clients.call_count))
 
     _test_real_refine_conversation_chain()
 
@@ -1531,14 +1537,29 @@ def _test_refine_orchestration():
           mc._shadow_queue_tasks("not-a-list", None) == [])
 
     check("kgap: empty input short-circuits to False",
-          asyncio.run(mc._needs_external_knowledge("   ")) is False)
+          asyncio.run(_REAL_NEEDS_EXTERNAL_KNOWLEDGE("   ")) is False)
     orig_httpx = mc.httpx
     mc.httpx = _BoomHttpx
     try:
         check("kgap: degrades to False on a micro-lane error",
-              asyncio.run(mc._needs_external_knowledge("zxq-token")) is False)
+              asyncio.run(_REAL_NEEDS_EXTERNAL_KNOWLEDGE("zxq-token")) is False)
     finally:
         mc.httpx = orig_httpx
+    for expected in (False, True):
+        class ClassifierClient:
+            def __init__(self, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, url, **kwargs):
+                assert url == "http://classifier.invalid/v1/chat/completions", url
+                return types.SimpleNamespace(status_code=200, json=lambda: {"choices": [{
+                    "message": {"content": json.dumps({"needs_external": expected})}}]})
+        from mios_pipe.routing import chat as implementation
+        with mock.patch.object(mc.httpx, "AsyncClient", ClassifierClient), mock.patch.multiple(
+                implementation, _pick_inference_backend=_ahandler("pick", ("http://classifier.invalid/v1", "fixture")),
+                _inference_headers=lambda endpoint: {}):
+            check(f"kgap: actual judge preserves explicit classifier result {expected}",
+                  asyncio.run(_REAL_NEEDS_EXTERNAL_KNOWLEDGE("zxq-token")) is expected)
 
 def _test_developer_role():
     from mios_pipe.routing.provider_translate import oai_msgs_to_gemini, oai_msgs_to_anthropic
