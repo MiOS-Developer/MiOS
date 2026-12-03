@@ -975,6 +975,15 @@ print(" ".join(k for k in d.get("open_ports", []) if isinstance(k, str) and k.re
         [[ "$port" =~ ^[0-9]+$ ]] || { log "[ports].${key} has no numeric value -- skipped"; continue; }
         specs+=("${port}/tcp")
     done
+    # [firewall].open_udp_ports: UDP keys on the same tailnet-only service (the mios-node edge daemon).
+    for key in $(printf '%s' "$json" | python3 -I -c 'import json,sys
+d = json.loads(sys.stdin.read() or "{}")
+print(" ".join(k for k in d.get("open_udp_ports", []) if isinstance(k, str) and k.replace("_", "").isalnum()))'); do
+        var="MIOS_PORTS_${key^^}"
+        port="${!var:-$("$TOML_GET" ports "$key" "" 2>/dev/null || true)}"
+        [[ "$port" =~ ^[0-9]+$ ]] || { log "[ports].${key} has no numeric value -- skipped"; continue; }
+        specs+=("${port}/udp")
+    done
     ((${#specs[@]})) || { log "[firewall].open_ports is empty or unreadable -- opening nothing"; exit 0; }
     # [firewall].tailnet_services: whole firewalld services (ssh, the shares, the HCI lanes) opened the same way.
     mapfile -t svcs < <(printf '%s' "$json" | python3 -I -c 'import json, re, sys

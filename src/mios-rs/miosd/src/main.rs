@@ -4409,6 +4409,19 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Vec<Vec<String>>
             ]);
         }
     }
+    // [firewall].open_udp_ports: the same tailnet-only service, over UDP (the mios-node edge daemon).
+    for key in list("MIOS_FIREWALL_OPEN_UDP_PORTS") {
+        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            continue;
+        }
+        if let Some(port) = env(&format!("MIOS_PORTS_{}", key.to_ascii_uppercase())).filter(digits)
+        {
+            plan.push(vec![
+                format!("--service={SVC}"),
+                format!("--add-port={port}/udp"),
+            ]);
+        }
+    }
     let mut services = vec![SVC.to_owned()];
     for name in list("MIOS_FIREWALL_TAILNET_SERVICES") {
         let ok = name
@@ -4487,6 +4500,8 @@ mod firewall_ports_tests {
             ("MIOS_PORTS_SSH", "8100"),
             ("MIOS_PORTS_COCKPIT", "8110"),
             ("MIOS_PORTS_GUACAMOLE_WEB", "8220"),
+            ("MIOS_FIREWALL_OPEN_UDP_PORTS", "node,bad;key"),
+            ("MIOS_PORTS_NODE", "8650"),
             (
                 "MIOS_FIREWALL_TAILNET_SERVICES",
                 "ssh,samba,high-availability,kubelet,mios-evil,Bad",
@@ -4511,6 +4526,10 @@ mod firewall_ports_tests {
                 "{port}"
             );
         }
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=8650/udp".to_owned()
+        ]));
         let plain: Vec<&Vec<String>> = p
             .iter()
             .filter(|a| {

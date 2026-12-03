@@ -97,6 +97,7 @@ open_ports = [
   "k3s_api",
   "ceph_dashboard",
 ]
+open_udp_ports = ["node"]   # UDP [ports] keys opened the same way, tailnet only: the mios-node edge daemon the session selector probes
 # firewalld services opened the same way, tailnet only: admin SSH, the file shares, and the HCI lanes the
 # Blade invariant runs over the mesh (Pacemaker/corosync as high-availability, the k3s kubelet, libvirt
 # migration). mdns, dhcpv6-client and mios-pxe stay on the LAN: discovery, the DHCP client and PXE boot.

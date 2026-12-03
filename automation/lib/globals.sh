@@ -3031,6 +3031,7 @@ _mios_input MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE MIOS_FIREWALLD_ZONE || { return 
 : "${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:=drop}"
 [ -n "${MIOS_FIREWALLD_ZONE+x}" ] || MIOS_FIREWALLD_ZONE="${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:-}"
 : "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,hermes,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,ssh_ca,agent_pipe,ai_legacy,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
+: "${MIOS_FIREWALL_OPEN_UDP_PORTS:=node}"
 : "${MIOS_FIREWALL_TAILNET_SERVICES:=ssh,cockpit,samba,nfs,rpc-bind,mountd,high-availability,kubelet,libvirt}"
 : "${MIOS_FIREWALL_WINDOWS_DISABLE_RULES:=RemoteDesktop-Shadow-In-TCP,MiOS-WSL-SSH}"
 : "${MIOS_FIREWALL_WINDOWS_EXPOSE:=forge_http,open_webui,hermes,cockpit,llm_light,cpu_node,llm_heavy,code_server,guacamole_web,rdp,rdp_gnome,ssh_wsl,vnc}"
@@ -5503,7 +5504,7 @@ _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES 
 : "${MIOS_REMOTE_SESSIONS_MIOS_TRANSPORTS:=rdp-live,vnc}"
 : "${MIOS_REMOTE_SESSIONS_MIOS_WSL_HINT:=Until then the MiOS terminal desktop (miosd desktop, opened through the root -> runuser -l logind hand-off that gives it a Class=user session) serves the MiOS session over the tmux-os row, and the graphical MiOS desktop streams from a Blade}"
 : "${MIOS_REMOTE_SESSIONS_ORDER:=mios,gnome,tmux-os}"
-[ -n "${MIOS_REMOTE_SESSIONS_ROLES+x}" ] || MIOS_REMOTE_SESSIONS_ROLES='{ id = "blade", label = "MiOS Blade", owns_display = true, tailscale_tag = "tag:mios-blade", tailscale_tags = ["tag:mios-full"], virtualization = ["none"] },{ id = "dev", label = "MiOS-DEV", reach_via = ["windows"], tailscale_tag = "tag:mios-dev", virtualization = ["wsl"] },{ default = true, id = "node", label = "Hosted node" },{ id = "windows", label = "Windows host", owns_display = true, peer_backends = ["windows-interop", "native-windows"], tailscale_os = ["windows"] }'
+[ -n "${MIOS_REMOTE_SESSIONS_ROLES+x}" ] || MIOS_REMOTE_SESSIONS_ROLES='{ blade_markers = true, id = "blade", label = "MiOS Blade", owns_display = true, tailscale_tag = "tag:mios-blade", tailscale_tags = ["tag:mios-full"], virtualization = ["none"] },{ blade_markers = false, id = "device", label = "MiOS Node", virtualization = ["none"] },{ id = "dev", label = "MiOS-DEV", reach_via = ["windows"], tailscale_tag = "tag:mios-dev", virtualization = ["wsl"] },{ default = true, id = "node", label = "Hosted node" },{ id = "windows", label = "Windows host", owns_display = true, peer_backends = ["windows-interop", "native-windows"], tailscale_os = ["windows"] }'
 : "${MIOS_REMOTE_SESSIONS_TITLE:=Remote sessions}"
 : "${MIOS_REMOTE_SESSIONS_TMUX_OS_LABEL:=MiOS-Tmux console (tmux-os sessions, apps and TUIs)}"
 : "${MIOS_REMOTE_SESSIONS_TMUX_OS_SESSION_FILES:=tmux-console.desktop}"
@@ -6634,7 +6635,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TERMINAL_SESSIONS_MENU_LAUNCH_PROGRAM:=/usr/libexec/mios/mios-launch}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_PROBE_PROGRAM:=/usr/libexec/mios/mios-computer-use}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_SYSTEMS_TITLE:=Systems and sessions}"
-: "${MIOS_TERMINAL_SESSIONS_MENU_TABS:=Apps,Systems,All}"
+: "${MIOS_TERMINAL_SESSIONS_MENU_TABS:=Systems,Apps,All}"
 : "${MIOS_TERMINAL_SESSIONS_MENU_TITLE:=MiOS Session Selector}"
 : "${MIOS_TERMINAL_SESSIONS_MESH_IDENTITY_FILE:=~/.ssh/mios_mesh_ed25519}"
 : "${MIOS_TERMINAL_SESSIONS_NEW_SESSION_NAME:=tmux-os}"
