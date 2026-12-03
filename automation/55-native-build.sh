@@ -46,6 +46,18 @@ if [[ -n "${MIOS_NATIVE_DEST_DIR:-}" ]]; then
     echo '[55-native-build] Use MIOS_NATIVE_INSTALL_ROOT for an SSOT FHS installation root.' >&2
     exit 1
 fi
+# Build with the provisioned SSOT toolchain ([build.toolchain]) unless the caller chose one: a
+# live install runs this stage from a service whose environment has no HOME and no rustup.
+if [[ -z "${CARGO_HOME:-}" ]]; then
+    _tc_get="${MIOS_TOML_GET:-$ROOT_DIR/usr/libexec/mios/mios-toml-get}"
+    if [[ -x "$_tc_get" ]]; then
+        _tc_rustup="$(MIOS_TOML_ROOT="$ROOT_DIR" "$_tc_get" --vendor build.toolchain rustup_home 2>/dev/null || true)"
+        _tc_cargo="$(MIOS_TOML_ROOT="$ROOT_DIR" "$_tc_get" --vendor build.toolchain cargo_home 2>/dev/null || true)"
+        if [[ "$_tc_rustup" == /* && "$_tc_cargo" == /* && -x "$_tc_cargo/bin/rustup" ]]; then
+            export RUSTUP_HOME="$_tc_rustup" CARGO_HOME="$_tc_cargo" PATH="$_tc_cargo/bin:$PATH"
+        fi
+    fi
+fi
 target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/tools/native/target}"
 mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
