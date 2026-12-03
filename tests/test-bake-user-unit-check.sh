@@ -115,4 +115,43 @@ text = pathlib.Path(sys.argv[1]).read_text()
 assert text.index('_check_user_units "$_rpm_source_root"') < text.index('while IFS= read -r _unit; do')
 PY
 
+log "Case 9: successful compositor production builds both enabled desktop plugins"
+python3 - "$PHASE" "$fix/plugins-block" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+start = text.index('if (( _hl_rc == 0 )); then', text.index('# The plugins build against'))
+end = text.index('\nfi', start) + len('\nfi')
+block = text[start:end].replace('/usr/libexec/mios/mios-gen', 'plugin_gen')
+block = block.replace('/usr/libexec/mios/mios-toml-get', 'plugin_setting')
+pathlib.Path(sys.argv[2]).write_text(block)
+PY
+mkdir -p "$fix/plugin-rpms/source"
+touch "$fix/plugin-rpms/source/matching.src.rpm"
+run_plugin_block() (
+    export MIOS_TEST_PLUGIN_LOG="$fix/plugin-calls" MIOS_TEST_FAIL_PLUGIN="${2:-}"
+    : > "$MIOS_TEST_PLUGIN_LOG"
+    plugin_gen() {
+        printf '%s\n' "$*" >> "$MIOS_TEST_PLUGIN_LOG"
+        [[ -z "$MIOS_TEST_FAIL_PLUGIN" || "$*" != *"--name $MIOS_TEST_FAIL_PLUGIN "* ]]
+    }
+    plugin_setting() { printf 'false\n'; }
+    export -f plugin_gen plugin_setting
+    _hl_rc="$1" _hl_rpms="$fix/plugin-rpms" bash -eu "$fix/plugins-block"
+)
+run_plugin_block 0
+for plugin in hyprbars windowshade; do
+    grep -q -- "build-hyprland-plugin --root / --name $plugin --srpm $fix/plugin-rpms/source/matching.src.rpm" "$fix/plugin-calls" \
+        || die "case 9: $plugin did not use the matching compositor SDK"
+done
+
+log "Case 10: an unavailable compositor build preserves installed plugins"
+run_plugin_block 1
+[[ ! -s "$fix/plugin-calls" ]] || die "case 10: failed compositor production still built plugins"
+
+log "Case 11: a failed mandatory plugin build is not reported as successful production"
+if run_plugin_block 0 hyprbars; then die "case 11: failed hyprbars production passed"; fi
+if grep -q -- '--name windowshade ' "$fix/plugin-calls"; then
+    die "case 11: production continued after a failed enabled plugin"
+fi
+
 log "PASS"

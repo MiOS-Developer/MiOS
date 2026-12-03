@@ -3591,7 +3591,6 @@ pub mod render_hyprland {
         pane.insert("focus_on_activate".into(), Value::Boolean(false));
         pane.insert("suppress_event".into(), str_v(&words.join(" ")));
         pane.insert("tag".into(), str_v(&format!("+{pane_tag}")));
-        pane.insert("hyprbars:no_bar".into(), Value::Boolean(true));
         if no_anim {
             pane.insert("no_anim".into(), Value::Boolean(true));
         }
@@ -4519,9 +4518,24 @@ end
             let mut plugin = toml::map::Map::new();
             plugin.insert("plugin".into(), Value::Table(table));
             out += &format!(
-                "mios_section(\"hyprbars\", function()\nhl.plugin.load({path})\nif hl.plugin.hyprbars then\n hl.config({})\n",
+                "mios_section(\"hyprbars\", function()\nhl.plugin.load({path})\nmios_state.hyprbars_loaded = type(hl.plugin.hyprbars) == \"table\"\nif mios_state.hyprbars_loaded then\n hl.config({})\n",
                 lua(&Value::Table(plugin))?
             );
+            // Core ShaderGlass rules run before plugin loading. Register its
+            // plugin-owned effect here only after hyprbars actually exported
+            // its Lua surface; enabled intent alone does not register a field.
+            if let Some(sg) = data
+                .get("desktop")
+                .and_then(|d| d.get("shaderglass"))
+                .filter(|v| v.get("enabled").and_then(Value::as_bool) == Some(true))
+            {
+                let w = at(sg, "window")?;
+                out += &format!(
+                    " hl.window_rule({{[\"name\"] = \"mios-shaderglass-bars\", [\"match\"] = {{[\"class\"] = {}, [\"title\"] = {}}}, [\"hyprbars:no_bar\"] = true}})\n",
+                    string(w, "class")?,
+                    string(w, "title")?
+                );
+            }
             let rgb = |key: &str| -> Result<Value, String> {
                 let color = at(data, &format!("colors.{key}"))?
                     .as_str()
@@ -4566,7 +4580,7 @@ end
                     lua(&Value::Table(plugin))?
                 );
             }
-            out += "end\nend)\n";
+            out += "else\n error(\"enabled hyprbars feature unavailable: plugin did not load\")\nend\nend)\n";
         }
         // Named bezier curves ([desktop.hyprland].curves) the animation leaves below may reference.
         for curve in h
@@ -4689,7 +4703,7 @@ end
                 }
             }
             out += &format!(
-                "mios_section(\"windowshade\", function()\nhl.plugin.load({})\nlocal mios_fx = (os.getenv(\"XDG_RUNTIME_DIR\") or \"/tmp\") .. \"/mios-shader-\"\ndo\n local palette = {}\n local src = {} .. \"/\"\n for _, name in ipairs({}) do\n  local i = io.open(src .. name .. \".glsl\", \"r\")\n  if i then\n   local s = i:read(\"a\")\n   i:close()\n   s = s:gsub(\"vec3%b()(;%s*// @palette ([%w_]+))\", function(rest, key)\n    local h = palette[key]\n    if not h then return nil end\n    return string.format(\"vec3(%.4f, %.4f, %.4f)%s\", tonumber(h:sub(1, 2), 16) / 255, tonumber(h:sub(3, 4), 16) / 255, tonumber(h:sub(5, 6), 16) / 255, rest)\n   end)\n   local o = io.open(mios_fx .. name .. \".glsl\", \"w\")\n   if o then o:write(s) o:close() end\n  end\n end\nend\n",
+                "mios_section(\"windowshade\", function()\nhl.plugin.load({})\nmios_state.windowshade_loaded = type(hl.plugin.HyprWindowShade) == \"table\"\nif not mios_state.windowshade_loaded then error(\"enabled windowshade feature unavailable: plugin did not load\") end\nlocal mios_fx = (os.getenv(\"XDG_RUNTIME_DIR\") or \"/tmp\") .. \"/mios-shader-\"\ndo\n local palette = {}\n local src = {} .. \"/\"\n for _, name in ipairs({}) do\n  local i = io.open(src .. name .. \".glsl\", \"r\")\n  if i then\n   local s = i:read(\"a\")\n   i:close()\n   s = s:gsub(\"vec3%b()(;%s*// @palette ([%w_]+))\", function(rest, key)\n    local h = palette[key]\n    if not h then return nil end\n    return string.format(\"vec3(%.4f, %.4f, %.4f)%s\", tonumber(h:sub(1, 2), 16) / 255, tonumber(h:sub(3, 4), 16) / 255, tonumber(h:sub(5, 6), 16) / 255, rest)\n   end)\n   local o = io.open(mios_fx .. name .. \".glsl\", \"w\")\n   if o then o:write(s) o:close() end\n  end\n end\nend\n",
                 string(fx, "path")?,
                 lua(&Value::Table(palette))?,
                 string(fx, "shader_dir")?,
@@ -6324,7 +6338,7 @@ report("again")
             );
         }
         if hide_bars && on("hyprbars") {
-            out += &format!(" hl.window_rule({{[\"name\"] = \"mios-lamp-bars\", [\"match\"] = {{[\"tag\"] = {}}}, [\"hyprbars:no_bar\"] = true}})\n", lua(&Value::String(tag.into()))?);
+            out += &format!(" if type(hl.plugin.hyprbars) == \"table\" then\n  hl.window_rule({{[\"name\"] = \"mios-lamp-bars\", [\"match\"] = {{[\"tag\"] = {}}}, [\"hyprbars:no_bar\"] = true}})\n end\n", lua(&Value::String(tag.into()))?);
         }
         out += "end\nend)\n";
         Ok(out)
@@ -8497,12 +8511,17 @@ for _, c in ipairs(execs) do print("exec " .. c) end
         /// Runs a full projection under a stub `hl` that records every window rule (sorted key=value list, nested
         /// tables in braces) and every exec bind (key + command), plus any mios_section error.
         fn record_rules(data: &Value) -> String {
+            record_rules_with_plugins(data, true)
+        }
+
+        fn record_rules_with_plugins(data: &Value, available: bool) -> String {
             const STUB: &str = r#"
 local function auto()
  return setmetatable({}, { __index = function(t, k) local v = auto() rawset(t, k, v) return v end, __call = function() return auto() end })
 end
 MIOS_SESSION = {}
 hl = auto()
+@@PLUGIN_AVAILABILITY@@
 local out = {}
 local function flat(t)
  local keys = {}
@@ -8515,7 +8534,11 @@ local function flat(t)
  end
  return table.concat(parts, ",")
 end
-hl.window_rule = function(r) table.insert(out, "rule " .. tostring(r.name) .. " " .. flat(r)) return { set_enabled = function() end } end
+hl.window_rule = function(r)
+ if r["hyprbars:no_bar"] and type(hl.plugin.hyprbars) ~= "table" then error("unknown window-rule field hyprbars:no_bar") end
+ table.insert(out, "rule " .. tostring(r.name) .. " " .. flat(r))
+ return { set_enabled = function() end }
+end
 hl.dsp.exec_cmd = function(cmd) return { cmd = cmd } end
 hl.bind = function(key, d) if type(d) == "table" and rawget(d, "cmd") then table.insert(out, "bind " .. key .. " " .. d.cmd) end end
 dofile(os.getenv("CHUNK"))
@@ -8527,7 +8550,10 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("chunk.lua");
             fs::write(&path, &chunk).unwrap();
-            let (ok, out) = run_lua(STUB, &[("CHUNK", path.to_str().unwrap())]);
+            let stub = STUB.replace("@@PLUGIN_AVAILABILITY@@", if available { "" } else {
+                "hl.plugin = {load = function() end, mios_lamp = auto(), hyprbars = true, HyprWindowShade = true}"
+            });
+            let (ok, out) = run_lua(&stub, &[("CHUNK", path.to_str().unwrap())]);
             assert!(ok, "projection raised under the stub: {out}");
             out
         }
@@ -8585,12 +8611,14 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                 "focus_on_activate=false",
                 "no_anim=true",
                 "tag=+mios-shaderglass",
-                "hyprbars:no_bar=true",
                 "suppress_event=fullscreen maximize activate activatefocus",
                 "match={class=^(shaderglass\\.exe)$,title=^ShaderGlass( \\(.*\\))?$}",
             ] {
                 assert!(pane.contains(kv), "pane rule lacks {kv}: {pane}");
             }
+            let bars = rule_line(&out, "mios-shaderglass-bars").expect("loaded plugin owns the separate bar rule");
+            assert!(bars.contains("hyprbars:no_bar=true"), "{bars}");
+            assert!(!pane.contains("hyprbars:"), "the core rule must never depend on a plugin: {pane}");
             // Click-through is the tag rule's job (miosd toggles the tag), never the static rule's; captures keep it.
             assert!(
                 !pane.contains("no_focus") && !pane.contains("no_screen_share"),
@@ -8653,6 +8681,20 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                 rule_line(&out, "mios-shaderglass-passthrough").is_some(),
                 "{out}"
             );
+        }
+
+        #[test]
+        fn absent_optional_plugins_keep_core_rules_and_report_missing_features() {
+            let on = shaderglass_enabled(real_ssot());
+            let out = record_rules_with_plugins(&on, false);
+            assert!(rule_line(&out, "mios-shaderglass").is_some(), "{out}");
+            assert!(rule_line(&out, "mios-shaderglass-tools").is_some(), "{out}");
+            assert!(rule_line(&out, "mios-shaderglass-bars").is_none(), "{out}");
+            assert!(rule_line(&out, "mios-lamp-bars").is_none(), "{out}");
+            assert!(out.contains("enabled hyprbars feature unavailable"), "{out}");
+            assert!(out.contains("enabled windowshade feature unavailable"), "{out}");
+            assert!(!out.contains("unknown window-rule field"), "{out}");
+            assert!(out.contains("bind SUPER + G /usr/bin/mios-shaderglass toggle"), "{out}");
         }
 
         #[test]

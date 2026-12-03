@@ -95,6 +95,8 @@ done
 if (( _hl_rc == 0 )); then
     _hl_sources=("$_hl_rpms"/source/*.src.rpm)
     /usr/libexec/mios/mios-gen build-hyprglass --root / --srpm "${_hl_sources[0]}"
+    /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name hyprbars --srpm "${_hl_sources[0]}"
+    /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name windowshade --srpm "${_hl_sources[0]}"
     /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name hypr3d --srpm "${_hl_sources[0]}"
     # Compiled CRT interface is an image-producer postcondition, not a lean source-CI assumption.
     if [[ "$(/usr/libexec/mios/mios-toml-get desktop.hyprland.hypr3d enabled)" == true ]]; then

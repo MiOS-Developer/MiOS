@@ -1,7 +1,8 @@
 diff --git a/hyprbars/BarPassElement.cpp b/hyprbars/BarPassElement.cpp
+index 8871609..d62340f 100644
 --- a/hyprbars/BarPassElement.cpp
 +++ b/hyprbars/BarPassElement.cpp
-@@ -21,7 +21,7 @@
+@@ -21,7 +21,7 @@ bool CBarPassElement::needsLiveBlur(Render::CRenderContext&) {
      color.a *= data.a;
      const bool SHOULDBLUR = g_pGlobalState->config.barBlur->value() && *PENABLEBLURGLOBAL && color.a < 1.F;
  
@@ -9,9 +10,23 @@ diff --git a/hyprbars/BarPassElement.cpp b/hyprbars/BarPassElement.cpp
 +    return SHOULDBLUR || data.deco->overlayNeedsBlur();
  }
  
- std::optional<CBox> CBarPassElement::boundingBox() {
+ std::optional<CBox> CBarPassElement::boundingBox(Render::CRenderContext& ctx) {
+diff --git a/hyprbars/Makefile b/hyprbars/Makefile
+index 59c7a93..5ef101a 100644
+--- a/hyprbars/Makefile
++++ b/hyprbars/Makefile
+@@ -1,6 +1,7 @@
+ # Else exist specifically for clang
+ ifeq ($(CXX),g++)
+-    EXTRA_FLAGS = --no-gnu-unique
++    # MiOS: GCC spells this as a compiler option; GNU-unique objects pin a plugin in memory.
++    EXTRA_FLAGS = -fno-gnu-unique
+ else
+     EXTRA_FLAGS =
+ endif
 diff --git a/hyprbars/RenderGate.hpp b/hyprbars/RenderGate.hpp
 new file mode 100644
+index 0000000..68a25f4
 --- /dev/null
 +++ b/hyprbars/RenderGate.hpp
 @@ -0,0 +1,10 @@
@@ -26,9 +41,10 @@ new file mode 100644
 +    return modif.enabled && !modif.modifs.empty();
 +}
 diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
+index 218b809..ae66488 100644
 --- a/hyprbars/barDeco.cpp
 +++ b/hyprbars/barDeco.cpp
-@@ -22,6 +22,24 @@
+@@ -25,6 +25,24 @@
  #include <hyprland/src/layout/LayoutManager.hpp>
  #include <hyprland/src/render/OpenGL.hpp>
  #include <hyprland/src/state/MonitorState.hpp>
@@ -53,7 +69,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
  
  #include "globals.hpp"
  #include "BarPassElement.hpp"
-@@ -48,14 +66,366 @@
+@@ -51,16 +69,368 @@ CHyprBar::CHyprBar(PHLWINDOW pWindow) : IHyprWindowDecoration(pWindow) {
      // move events
      m_pTouchMoveCallback = Event::bus()->m_events.input.touch.motion.listen([&](ITouch::SMotionEvent e, Event::SCallbackInfo& info) { onTouchMove(info, e); });
      m_pMouseMoveCallback = Event::bus()->m_events.input.mouse.move.listen([&](Vector2D c, Event::SCallbackInfo& info) { onMouseMove(c); });
@@ -141,7 +157,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    if (!validMapped(m_pWindow))
 +        return false;
 +    const double H      = tabHeight();
-+    const auto   TABS     = mobileTabs(assignedBoxGlobal().w, m_pWindow->rounding());
++    const auto   TABS     = mobileTabs(assignedBoxGlobal().w, m_pWindow->presentation().rounding());
 +    const double TARGET   = std::max(H, (double)std::max<Config::INTEGER>(0, g_pGlobalState->config.mobileTouchTarget->value()));
 +    const double PAD      = g_pGlobalState->config.pillPadding->value();
 +    const double TARGET_W = std::max((double)g_pGlobalState->config.mobileTouchTarget->value(), mobileButtonSize() + 2.0 * PAD);
@@ -164,13 +180,13 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        }
 +    }
 +    if (!cmd.empty())
-+        g_pKeybindManager->m_dispatchers["exec"](cmd);
++        Config::Supplementary::executor()->spawn(cmd);
 +    return true; // a tap on a tab never reaches the client under it
 +}
 +
 +// One tab's button: drawn as renderBarButtons / renderBarButtonsText draw theirs (a circle of the button's size in
 +// its colour, its icon in "sans" at size x 0.62), centred in the tab. which: 0 = menu (left), 1 = close (right).
-+void CHyprBar::renderMobileButton(const CBox& tabBox, int which, float scale, float a, bool icons) {
++void CHyprBar::renderMobileButton(Render::CRenderContext& ctx, const CBox& tabBox, int which, float scale, float a, bool icons) {
 +    const auto&      B             = g_pGlobalState->buttons;
 +    const auto       IDX           = g_pGlobalState->config.mobileCloseButton->value();
 +    const auto       INACTIVECOLOR = g_pGlobalState->config.inactiveButtonColor->value();
@@ -198,7 +214,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    bb.round();
 +    // MiOS: the same tinted glass orb as the desktop buttons
 +    if (!drawGlassButton(m_pWindow.lock(), (uintptr_t)this + 2 + (which ? 1 : 0), bb, GLASSCOLOR, m_fButtonGlassA))
-+        g_pHyprOpenGL->renderRect(bb, bg, {.round = static_cast<int>(std::round(S / 2.0)), .roundingPower = 2.F});
++        g_pHyprOpenGL->renderRect(ctx, bb, bg, {.round = static_cast<int>(std::round(S / 2.0)), .roundingPower = 2.F});
 +
 +    if (!icons || icon.empty())
 +        return;
@@ -211,7 +227,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    if (!T || T->m_texID == 0)
 +        return;
 +    CBox pos = {bb.x + bb.w / 2.0 - T->m_size.x / 2.0, bb.y + bb.h / 2.0 - T->m_size.y / 2.0, T->m_size.x, T->m_size.y};
-+    g_pHyprOpenGL->renderTexture(T, pos, {.a = a});
++    g_pHyprOpenGL->renderTexture(ctx, T, pos, {.a = a});
 +}
 +
 +// Cursor within reveal_radius of the tab (bar coordinates: the strip of bar_height above the window's top edge).
@@ -246,7 +262,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    const auto  GPOS    = m_pWindow->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
 +    const auto  GSIZE   = m_pWindow->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
 +    const auto  PWS     = m_pWindow->m_workspace;
-+    const auto  WSOFF   = PWS && !m_pWindow->m_pinned ? PWS->m_renderOffset->goal() : Vector2D{};
++    const auto  WSOFF   = PWS && !(m_pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED) ? PWS->m_renderOffset->goal() : Vector2D{};
 +    const float X0      = RIGHT ? GSIZE.x - BARPAD - BUTTONS - PAD : BARPAD - PAD;
 +    const float X1      = X0 + BUTTONS + 2 * PAD;
 +    // Use the compositor pointer position: controller cursor mode moves it independently of the
@@ -287,7 +303,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    const double BTNS   = buttonsWidth();
 +    const auto   GPOS   = W->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
 +    const auto   GSIZE  = W->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
-+    const double FILLET = std::min((double)std::max(0.F, W->rounding()), HEIGHT) / 2.0;
++    const double FILLET = std::min((double)std::max(0.F, W->presentation().rounding()), HEIGHT) / 2.0;
 +    const double X0     = GPOS.x + (RIGHT ? GSIZE.x - BARPAD - BTNS - PAD : BARPAD - PAD) - FILLET;
 +    const CBox   TAB    = {X0, GPOS.y - HEIGHT, BTNS + 2 * PAD + 2 * FILLET, HEIGHT};
 +
@@ -320,7 +336,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        }
 +        if (!o->m_isMapped || o->isHidden() || o->m_workspace != W->m_workspace || o->m_monitor != W->m_monitor)
 +            continue;
-+        const bool ABOVE = W->m_isFloating ? (o->m_isFloating && seenSelf) : true;
++        const bool ABOVE = W->isFloating() ? (o->isFloating() && seenSelf) : true;
 +        if (!ABOVE)
 +            continue;
 +        const CBox OBOX = {o->position(Desktop::View::IGeometric::GEOMETRIC_GOAL), o->size(Desktop::View::IGeometric::GEOMETRIC_GOAL)};
@@ -357,7 +373,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +            target = FOCUSED && cursorNearTab() ? 1.F : 0.F;
 +    }
 +    if (m_fReveal->goal() != target) {
-+        Log::logger->log(Log::DEBUG, "[hyprbars] tab {:x} {} (mode {})", (uintptr_t)PWINDOW.get(), target > 0.F ? "rises" : "melts", revealMode());
++        LOG(Log::DEBUG, "[hyprbars] tab {:x} {} (mode {})", (uintptr_t)PWINDOW.get(), target > 0.F ? "rises" : "melts", revealMode());
 +        *m_fReveal = target;
 +    }
 +
@@ -376,8 +392,8 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        hyprglassRelease((uintptr_t)this + slot);
 +    publishTab(true);
      std::erase(g_pGlobalState->bars, m_self);
-+}
-+
+ }
+ 
 +// Socket2 event for the shell (the top-bar app-menu pills step aside only while a tab is actually up):
 +//   hyprbarstab>>ADDRESS,RAISED,X,Y,W,H,INSET
 +// RAISED is the reveal goal (1 as the tab starts to rise, 0 as it starts to melt; the shell animates over the
@@ -400,13 +416,13 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        const double BTNS   = buttonsWidth();
 +        const auto   GPOS   = W->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
 +        const auto   GSIZE  = W->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
-+        const double FILLET = std::min((double)std::max(0.F, W->rounding()), HEIGHT) / 2.0;
++        const double FILLET = std::min((double)std::max(0.F, W->presentation().rounding()), HEIGHT) / 2.0;
 +        const double X0     = GPOS.x + (RIGHT ? GSIZE.x - BARPAD - BTNS - PAD : BARPAD - PAD) - FILLET;
 +        if (mobileMode()) {
 +            // mobile: the left (menu) tab, at the touch height
 +            const double MH = tabHeight();
-+            const double MF = std::min((double)std::max(0.F, W->rounding()) / 2.0, MH / 2.0);
-+            const auto   L  = mobileTabs(GSIZE.x, W->rounding())[0];
++            const double MF = std::min((double)std::max(0.F, W->presentation().rounding()) / 2.0, MH / 2.0);
++            const auto   L  = mobileTabs(GSIZE.x, W->presentation().rounding())[0];
 +            data = std::format("{:x},{},{},{},{},{},{}", (uintptr_t)W.get(), m_fReveal->goal() > 0.F ? 1 : 0, (int)std::floor(GPOS.x + L.x - MF),
 +                               (int)std::floor(m_bInset ? GPOS.y : GPOS.y - MH), (int)std::ceil(L.w + 2 * MF), (int)std::ceil(MH), m_bInset ? 1 : 0);
 +        } else
@@ -417,13 +433,15 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        return;
 +    m_lastTabEvent = data;
 +    g_pEventManager->postEvent(SHyprIPCEvent{"hyprbarstab", data});
- }
- 
++}
++
  SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
-@@ -69,6 +439,16 @@
+     const auto                 HEIGHT     = g_pGlobalState->config.barHeight->value();
+     const auto                 ENABLED    = g_pGlobalState->config.enabled->value();
+@@ -72,6 +442,16 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
      info.priority       = PRECEDENCE ? 10005 : 5000;
      info.reserved       = true;
-     info.desiredExtents = {{0, m_hidden || !ENABLED ? 0 : HEIGHT}, {0, 0}};
+     info.desiredExtents = {{0, sc<int>(m_hidden || !ENABLED ? 0 : HEIGHT)}, {0, 0}};
 +    if (g_pGlobalState->config.barOverlay->value()) {
 +        // Overlay: the window keeps its full geometry (nothing reserved); the controls tab protrudes above
 +        // its top edge, so the extents cover that strip for damage, culling and (while raised) input.
@@ -432,12 +450,12 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        const double EXTENT = mobileMode() ?
 +            tabHeight() + std::max(0.0, (g_pGlobalState->config.mobileTouchTarget->value() - tabHeight()) / 2.0) :
 +            tabHeight();
-+        info.desiredExtents = {{0.0, m_hidden || !ENABLED ? 0.0 : EXTENT + 8.0}, {0.0, 0.0}};
++        info.desiredExtents = {{0, sc<int>(m_hidden || !ENABLED ? 0.0 : std::ceil(EXTENT + 8.0))}, {0, 0}};
 +    }
      return info;
  }
  
-@@ -111,7 +491,8 @@
+@@ -116,7 +496,8 @@ bool CHyprBar::inputIsValid() {
  
      // Check Top Layer
      hitTester.layerSurfaceAt(MOUSE, &PMONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP], &surfaceCoords, &foundSurface);
@@ -447,7 +465,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
          return false;
  
      // Check Overlay Layer
-@@ -131,7 +512,7 @@
+@@ -136,7 +517,7 @@ void CHyprBar::onMouseButton(Event::SCallbackInfo& info, IPointer::SButtonEvent
          return;
      }
  
@@ -456,7 +474,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
  }
  
  void CHyprBar::onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e) {
-@@ -139,7 +520,7 @@
+@@ -144,7 +525,7 @@ void CHyprBar::onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e) {
      if (!inputIsValid() || e.touchID != 0)
          return;
  
@@ -465,7 +483,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
  }
  
  void CHyprBar::onTouchUp(Event::SCallbackInfo& info, ITouch::SUpEvent e) {
-@@ -150,6 +531,8 @@
+@@ -158,6 +539,8 @@ void CHyprBar::onTouchUp(Event::SCallbackInfo& info, ITouch::SUpEvent e) {
  }
  
  void CHyprBar::onMouseMove(Vector2D coords) {
@@ -474,8 +492,8 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      // ensure proper redraws of button icons on hover when using hardware cursors
      if (g_pGlobalState->config.iconOnHover->value())
          damageOnButtonHover();
-@@ -180,7 +563,7 @@
-     m_bDraggingThis = true;
+@@ -196,7 +579,7 @@ void CHyprBar::onTouchMove(Event::SCallbackInfo& info, ITouch::SMotionEvent e) {
+     }
  }
  
 -void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch::SDownEvent> touchEvent) {
@@ -483,7 +501,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      m_bTouchEv = touchEvent.has_value();
      if (m_bTouchEv)
          m_touchId = touchEvent.value().touchID;
-@@ -201,15 +584,17 @@
+@@ -217,21 +600,23 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
          COORDS   = Vector2D(PMONITOR->m_position.x + e.pos.x * PMONITOR->m_size.x, PMONITOR->m_position.y + e.pos.y * PMONITOR->m_size.y) - assignedBoxGlobal().pos();
      }
  
@@ -496,18 +514,24 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      const auto ON_DOUBLE_CLICK  = g_pGlobalState->config.onDoubleClick->value();
  
 -    const bool BUTTONSRIGHT = ALIGNBUTTONS != "left";
--
--    if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1)) {
 +    const bool   BUTTONSRIGHT = ALIGNBUTTONS != "left";
 +    const double VSLOP        = g_pGlobalState->config.barOverlay->value() ? 8.0 : 0.0;
-+
+ 
+     // Hyprland measures its border resize band from the window's content, so for
+     // a titled window the band sits under the bar and the edge above the bar
+     // never resizes. A press in the band above the bar starts that resize here.
+-    if (!m_bTouchEv && startTopEdgeResize(info, PWINDOW, COORDS))
++    if (!g_pGlobalState->config.barOverlay->value() && !m_bTouchEv && startTopEdgeResize(info, PWINDOW, COORDS))
+         return;
+ 
+-    if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1)) {
 +    if (!VECINRECT(COORDS, 0, -VSLOP, assignedBoxGlobal().w, HEIGHT + VSLOP - (VSLOP > 0.0 ? 0.0 : 1.0))) {
  
          if (m_bDraggingThis) {
              if (m_bTouchEv)
-@@ -224,6 +609,65 @@
+@@ -250,6 +635,65 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
+     if (PWINDOW->hasPopupAt(COORDS + assignedBoxGlobal().pos()))
          return;
-     }
  
 +    if (g_pGlobalState->config.barOverlay->value()) {
 +        // Overlay: only the buttons belong to the bar; everything else under it is the client's.
@@ -532,7 +556,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        // Tab pill body click outside buttons
 +        bool inPill = false;
 +        if (mobileMode()) {
-+            const auto TABS = mobileTabs(assignedBoxGlobal().w, PWINDOW->rounding());
++            const auto TABS = mobileTabs(assignedBoxGlobal().w, PWINDOW->presentation().rounding());
 +            inPill = (COORDS.x >= TABS[0].x - 8.0 && COORDS.x <= TABS[0].x + TABS[0].w + 8.0) ||
 +                     (COORDS.x >= TABS[1].x - 8.0 && COORDS.x <= TABS[1].x + TABS[1].w + 8.0);
 +        } else {
@@ -554,7 +578,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        info.cancelled   = true;
 +        m_bCancelledDown = true;
 +
-+        if (PWINDOW->m_isFloating)
++        if (PWINDOW->isFloating())
 +            Desktop::windowState()->raise(PWINDOW);
 +
 +        if (!ON_DOUBLE_CLICK.empty() &&
@@ -571,7 +595,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      if (Desktop::focusState()->window() != PWINDOW)
          Desktop::focusState()->fullWindowFocus(PWINDOW, Desktop::FOCUS_REASON_CLICK);
  
-@@ -233,7 +677,10 @@
+@@ -259,7 +703,10 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
      info.cancelled   = true;
      m_bCancelledDown = true;
  
@@ -583,7 +607,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
          return;
  
      if (!ON_DOUBLE_CLICK.empty() &&
-@@ -269,24 +716,102 @@
+@@ -325,24 +772,103 @@ void CHyprBar::handleUpEvent(Event::SCallbackInfo& info) {
      m_touchId      = 0;
  }
  
@@ -603,6 +627,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +}
 +
  void CHyprBar::handleMovement() {
+-    g_layoutManager->beginDragTarget(m_pWindow.lock()->layoutTarget(), MBIND_MOVE);
 +    const auto PWINDOW = m_pWindow.lock();
 +    if (PWINDOW) {
 +        const auto fsMode = Fullscreen::controller()->getFullscreenModes(PWINDOW).internal;
@@ -611,9 +636,10 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +            restoreWindowFloatBox(PWINDOW, m_preMaxBox);
 +        }
 +    }
-     g_pKeybindManager->changeMouseBindMode(MBIND_MOVE);
++    if (PWINDOW)
++        g_layoutManager->beginDragTarget(PWINDOW->layoutTarget(), MBIND_MOVE);
      m_bDraggingThis = true;
-     Log::logger->log(Log::DEBUG, "[hyprbars] Dragging initiated on {:x}", (uintptr_t)m_pWindow.lock().get());
+     LOG(Log::DEBUG, "[hyprbars] Dragging initiated on {:x}", (uintptr_t)m_pWindow.lock().get());
      return;
  }
  
@@ -623,12 +649,12 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 -    float offset = barPadding;
 -
 -    for (auto& b : g_pGlobalState->buttons) {
--        const auto BARBUF     = Vector2D{(int)assignedBoxGlobal().w, barHeight};
+-        const auto BARBUF     = Vector2D{assignedBoxGlobal().w, sc<double>(barHeight)};
 -        Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - barButtonPadding - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 -
 -        if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
 -            // hit on close
--            g_pKeybindManager->m_dispatchers["exec"](b.cmd);
+-            Config::Supplementary::executor()->spawn(b.cmd);
 +    float        offset   = barPadding;
 +    const double halfGap  = barButtonPadding * 0.5;
 +    const double outerPad = g_pGlobalState->config.barOverlay->value() ? std::max<double>(halfGap, g_pGlobalState->config.pillPadding->value()) : halfGap;
@@ -638,14 +664,14 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +
 +    for (size_t i = 0; i < count; ++i) {
 +        auto&        b        = g_pGlobalState->buttons[i];
-+        const auto   BARBUF   = Vector2D{(int)assignedBoxGlobal().w, barHeight};
++        const auto   BARBUF   = Vector2D{assignedBoxGlobal().w, sc<double>(barHeight)};
 +        const double btnX     = std::floor(BUTTONSRIGHT ? BARBUF.x - offset - b.size : offset);
 +        const double padLeft  = BUTTONSRIGHT ? (i + 1 == count ? outerPad : halfGap) : (i == 0 ? outerPad : halfGap);
 +        const double padRight = BUTTONSRIGHT ? (i == 0 ? outerPad : halfGap) : (i + 1 == count ? outerPad : halfGap);
 +
 +        if (VECINRECT(COORDS, btnX - padLeft, -vSlop, btnX + b.size + padRight, barHeight + vSlop)) {
 +            if (!PWINDOW) {
-+                g_pKeybindManager->m_dispatchers["exec"](b.cmd);
++                Config::Supplementary::executor()->spawn(b.cmd);
 +                return true;
 +            }
 +            if (i == 0 || b.icon == "✕" || b.icon == "x" || b.icon == "X") {
@@ -669,9 +695,9 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +                const auto curPos       = PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
 +                const auto curSize      = PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
 +                const auto fsMode       = Fullscreen::controller()->getFullscreenModes(PWINDOW).internal;
-+                const bool isLargeFloat = PWINDOW->m_isFloating && PMON && curSize.x >= PMON->m_size.x * 0.88 && curSize.y >= PMON->m_size.y * 0.80;
++                const bool isLargeFloat = PWINDOW->isFloating() && PMON && curSize.x >= PMON->m_size.x * 0.88 && curSize.y >= PMON->m_size.y * 0.80;
 +
-+                if (PWINDOW->m_isFloating && fsMode == Fullscreen::FSMODE_NONE && !isLargeFloat)
++                if (PWINDOW->isFloating() && fsMode == Fullscreen::FSMODE_NONE && !isLargeFloat)
 +                    m_preMaxBox = CBox{curPos, curSize};
 +
 +                if (fsMode != Fullscreen::FSMODE_NONE) {
@@ -691,12 +717,12 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +                    (void)Config::Actions::fullscreenWindow(Fullscreen::FSMODE_MAXIMIZED, true, PWINDOW);
 +                }
 +            } else {
-+                g_pKeybindManager->m_dispatchers["exec"](b.cmd);
++                Config::Supplementary::executor()->spawn(b.cmd);
 +            }
              return true;
          }
  
-@@ -364,13 +889,16 @@
+@@ -423,13 +949,16 @@ void CHyprBar::renderBarButtons(Render::CRenderContext& ctx, CBox* barBox, const
                  button.iconTex = nullptr;
          }
  
@@ -707,14 +733,14 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
                            scaledButtonSize};
          buttonBox.round();
  
--        g_pHyprOpenGL->renderRect(buttonBox, color, {.round = static_cast<int>(std::round(scaledButtonSize / 2.0)), .roundingPower = 2.F});
+-        g_pHyprOpenGL->renderRect(ctx, buttonBox, color, {.round = sc<int>(std::round(scaledButtonSize / 2.0)), .roundingPower = 2.F});
 +        // MiOS: a glass orb tinted with the button's colour (hyprglass, the window's preset); flat dot otherwise
 +        if (!drawGlassButton(m_pWindow.lock(), (uintptr_t)this + 2 + std::min<size_t>(i, 5), buttonBox, GLASSCOLOR, m_fButtonGlassA))
-+            g_pHyprOpenGL->renderRect(buttonBox, color, {.round = static_cast<int>(std::round(scaledButtonSize / 2.0)), .roundingPower = 2.F});
++            g_pHyprOpenGL->renderRect(ctx, buttonBox, color, {.round = static_cast<int>(std::round(scaledButtonSize / 2.0)), .roundingPower = 2.F});
  
          offset += scaledButtonsPad + scaledButtonSize;
      }
-@@ -383,9 +911,12 @@
+@@ -445,9 +974,12 @@ void CHyprBar::renderBarButtonsText(Render::CRenderContext& ctx, CBox* barBox, c
      const auto ALIGNBUTTONS     = g_pGlobalState->config.barButtonsAlignment->value();
      const auto ICONONHOVER      = g_pGlobalState->config.iconOnHover->value();
  
@@ -730,26 +756,26 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
  
      int        offset        = BARPADDING * scale;
      float      noScaleOffset = BARPADDING;
-@@ -396,9 +927,11 @@
+@@ -458,9 +990,11 @@ void CHyprBar::renderBarButtonsText(Render::CRenderContext& ctx, CBox* barBox, c
          const auto scaledButtonsPad = BARBUTTONPADDING * scale;
  
          // check if hovering here
--        const auto BARBUF     = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
+-        const auto BARBUF     = Vector2D{assignedBoxGlobal().w, sc<double>(HEIGHT)};
 -        Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - BARBUTTONPADDING - button.size - noScaleOffset : noScaleOffset), (BARBUF.y - button.size) / 2.0}.floor();
 -        bool       hovering   = VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + button.size + BARBUTTONPADDING, currentPos.y + button.size);
-+        const auto   BARBUF   = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
++        const auto   BARBUF   = Vector2D{assignedBoxGlobal().w, sc<double>(HEIGHT)};
 +        const double btnX     = std::floor(BUTTONSRIGHT ? BARBUF.x - noScaleOffset - button.size : noScaleOffset);
 +        const double padLeft  = BUTTONSRIGHT ? (i + 1 == visibleCount ? outerPad : halfGap) : (i == 0 ? outerPad : halfGap);
 +        const double padRight = BUTTONSRIGHT ? (i == 0 ? outerPad : halfGap) : (i + 1 == visibleCount ? outerPad : halfGap);
 +        bool         hovering = VECINRECT(COORDS, btnX - padLeft, -vSlop, btnX + button.size + padRight, HEIGHT + vSlop);
          noScaleOffset += BARBUTTONPADDING + button.size;
  
-         if ((!button.iconTex || button.iconTex->m_texID == 0) && !button.icon.empty()) {
-@@ -448,7 +981,30 @@
-     g_pHyprRenderer->m_renderPass.add(makeUnique<CBarPassElement>(data));
+         const bool NEEDICON = !button.icon.empty() &&
+@@ -515,7 +1049,30 @@ void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float
+     Render::IHyprRenderer::addPassElement(ctx, makeUnique<CBarPassElement>(data));
  }
  
-+void CHyprBar::drawFullscreen(PHLMONITOR pMonitor) {
++void CHyprBar::drawFullscreen(Render::CRenderContext& ctx, PHLMONITOR pMonitor) {
 +    if (m_bFsQueued || m_hidden || !validMapped(m_pWindow) || !g_pGlobalState->config.enabled->value())
 +        return;
 +    const auto PWINDOW = m_pWindow.lock();
@@ -760,43 +786,43 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    m_bFsQueued = true;
 +    m_bInset    = true;
 +    // fade (open/close, workspace switch) only; the colour layer applies the window's opacity itself
-+    const float A = PWINDOW->alphaValue(Desktop::View::WINDOW_ALPHA_FADE) * PWINDOW->alphaValue(Desktop::View::WINDOW_ALPHA_FULLSCREEN) *
-+        PWINDOW->alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
++    const float A = PWINDOW->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_FADE) * PWINDOW->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_FULLSCREEN) *
++        PWINDOW->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
 +    auto data = CBarPassElement::SBarData{this, A};
-+    g_pHyprRenderer->m_renderPass.add(makeUnique<CBarPassElement>(data));
++    Render::IHyprRenderer::addPassElement(ctx, makeUnique<CBarPassElement>(data));
 +}
 +
- void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
+ void CHyprBar::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, const float& a) {
 +    // Skip only foreign renders that carry a render modifier (Hypr3D's snapshot passes push an identity translate),
 +    // the same test as hyprglass' RenderGuards::isForeignRender. SRenderModifData::enabled alone defaults to true,
 +    // so testing it alone skipped every normal frame and no tab or button was ever drawn.
-+    if (isForeignModifRender(g_pHyprRenderer->m_renderData.renderModif))
++    if (isForeignModifRender(ctx.m_data.renderModif))
 +        return;
 +
      const auto  PWINDOW = m_pWindow.lock();
  
      static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
-@@ -490,6 +1046,11 @@
+@@ -557,6 +1114,11 @@ void CHyprBar::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, cons
  
      const auto scaledRounding = ROUNDING > 0 ? ROUNDING * pMonitor->m_scale - 2 /* idk why but otherwise it looks bad due to the gaps */ : 0;
  
 +    if (g_pGlobalState->config.barOverlay->value()) {
-+        renderOverlay(pMonitor, a);
++        renderOverlay(ctx, pMonitor, a);
 +        return;
 +    }
 +
-     m_seExtents = {{0, HEIGHT}, {}};
+     m_seExtents = {{0, sc<int>(HEIGHT)}, {}};
  
      const auto DECOBOX = assignedBoxGlobal();
-@@ -575,6 +1136,7 @@
-         g_pHyprOpenGL->renderTexture(m_pTextTex, titleBox, {.a = a});
+@@ -653,6 +1215,7 @@ void CHyprBar::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, cons
+         g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
      }
  
 +    m_fButtonGlassA = 0.F; // the classic (non-overlay) bar keeps flat buttons
-     renderBarButtons(&textBox, pMonitor->m_scale, a);
+     renderBarButtons(ctx, &textBox, pMonitor->m_scale, a);
      m_bButtonsDirty = false;
  
-@@ -592,6 +1154,825 @@
+@@ -670,6 +1233,825 @@ void CHyprBar::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, cons
      }
  }
  
@@ -1112,7 +1138,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        G.tried  = true;
 +        G.shader = makeShared<CShader>();
 +        if (!G.shader->createProgram(g_pHyprOpenGL->m_shaders->TEXVERTSRC, GLASS_FRAG, true)) {
-+            Log::logger->log(Log::ERR, "[hyprbars] glass tab shader failed to compile; using the CPU fallback");
++            LOG(Log::ERR, "[hyprbars] glass tab shader failed to compile; using the CPU fallback");
 +            G.shader.reset();
 +            return false;
 +        }
@@ -1138,7 +1164,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +
 +        G.hblur = makeShared<CShader>();
 +        if (!G.hblur->createProgram(g_pHyprOpenGL->m_shaders->TEXVERTSRC, GLASS_HBLUR_FRAG, true)) {
-+            Log::logger->log(Log::ERR, "[hyprbars] glass tab blur shader failed to compile; using the CPU fallback");
++            LOG(Log::ERR, "[hyprbars] glass tab blur shader failed to compile; using the CPU fallback");
 +            G.hblur.reset();
 +            G.shader.reset();
 +            return false;
@@ -1166,17 +1192,17 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +
 +    // Draws the tab into the current framebuffer. False when the GL path is unavailable (caller falls back).
 +    // key: the tab's sample-framebuffer key in hyprglass (MiOS path).
-+    bool drawGlassTab(PHLMONITOR pMonitor, PHLWINDOW pWindow, const SGlassTab& T, uintptr_t key) {
++    bool drawGlassTab(Render::CRenderContext& ctx, PHLMONITOR pMonitor, PHLWINDOW pWindow, const SGlassTab& T, uintptr_t key) {
 +        if (!pMonitor || !ensureGlassShader())
 +            return false;
 +        auto&      G      = g_pGlobalState->glass;
-+        const auto SOURCE = g_pHyprRenderer->m_renderData.currentFB;
++        const auto SOURCE = ctx.m_data.currentFB;
 +        if (!SOURCE || !glFBID(SOURCE))
 +            return false;
 +        if (pMonitor->m_transform != WL_OUTPUT_TRANSFORM_NORMAL)
 +            return false; // the sample copy below assumes an untransformed output
 +
-+        CRegion damage{g_pHyprRenderer->m_renderData.damage};
++        CRegion damage{ctx.m_data.damage};
 +        damage.intersect(T.box);
 +        if (damage.empty())
 +            return true;
@@ -1239,7 +1265,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +            const double S     = pMonitor->m_scale;
 +            const auto   POS   = pWindow->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - pMonitor->m_position + pWindow->m_floatingOffset;
 +            const auto   SIZE  = pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
-+            const auto   WSOFF = pWindow->m_workspace && !pWindow->m_pinned ? pWindow->m_workspace->m_renderOffset->value() : Vector2D{};
++            const auto   WSOFF = pWindow->m_workspace && !(pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED) ? pWindow->m_workspace->m_renderOffset->value() : Vector2D{};
 +            const double H     = SIZE.y + 2.0 * *PSHADOWSIZE;
 +            const double CY    = POS.y + WSOFF.y + SIZE.y / 2.0;
 +            const double SCALE = std::clamp((double)*PSHADOWSCALE, 0.0, 1.0);
@@ -1371,10 +1397,10 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +
 +        g_pHyprRenderer->blend(true);
 +        for (auto& r : damage.getRects()) {
-+            g_pHyprOpenGL->scissor(&r);
++            g_pHyprOpenGL->scissor(ctx, &r);
 +            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 +        }
-+        g_pHyprOpenGL->scissor(nullptr);
++        g_pHyprOpenGL->scissor(ctx, nullptr);
 +        glBindVertexArray(0);
 +        return true;
 +    }
@@ -1386,7 +1412,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    return g_pGlobalState->config.barOverlay->value() && g_pGlobalState->config.pillEnabled->value() && m_fReveal->value() > 0.001F;
 +}
 +
-+void CHyprBar::renderOverlay(PHLMONITOR pMonitor, const float& a) {
++void CHyprBar::renderOverlay(Render::CRenderContext& ctx, PHLMONITOR pMonitor, const float& a) {
 +    const auto  PWINDOW = m_pWindow.lock();
 +    static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
 +    const auto  HEIGHT            = g_pGlobalState->config.barHeight->value();
@@ -1415,7 +1441,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    // 1 - opacity (15% at decoration:active_opacity 0.85), so the frost read as no blur at any sigma.
 +    // The window's opacity applies to its colour layer over the glass instead (SGlassTab::winA), as Hyprland
 +    // applies it to the window's surface over hyprglass' pane.
-+    const float ACTIVEA = PWINDOW->alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
++    const float ACTIVEA = PWINDOW->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
 +    const float GLASSA  = ACTIVEA > 0.001F ? std::clamp(a / ACTIVEA, 0.F, 1.F) : a;
 +    const bool  INSET   = m_bInset;
 +
@@ -1426,7 +1452,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    const double tabH    = tabHeight(); // the strip's height: bar_height, the touch target on mobile tabs
 +    const double EDGE    = INSET ? STRIP.y : STRIP.y + tabH; // the window's top edge
 +    const double B       = EDGE + 1;
-+    const double ROUND   = std::max(0.F, PWINDOW->rounding());
++    const double ROUND   = std::max(0.F, PWINDOW->presentation().rounding());
 +    const double fillet  = std::min(ROUND / 2.0, tabH / 2.0);
 +    const double corner  = std::min(ROUND, tabH) / 2.0;
 +    const double BUTTONS = buttonsWidth();
@@ -1480,7 +1506,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +            // hyprglass edge zone: edge_thickness x the window's short side
 +            T.bezelPx = std::max(4.0, (double)g_pGlobalState->config.pillEdgeThickness->value() * std::min(WSIZE.x, WSIZE.y) * S);
 +            T.alpha   = std::min(1.F, 1.15F * REVEAL) * GLASSA;
-+            drawn     = hT > 0.0 && drawGlassTab(pMonitor, PWINDOW, T, (uintptr_t)this + (uintptr_t)(tL > STRIP.x + STRIP.w / 2.0 ? 1 : 0));
++            drawn     = hT > 0.0 && drawGlassTab(ctx, pMonitor, PWINDOW, T, (uintptr_t)this + (uintptr_t)(tL > STRIP.x + STRIP.w / 2.0 ? 1 : 0));
 +            if (!drawn && hT <= 0.0)
 +                drawn = true; // nothing to draw this frame
 +        }
@@ -1553,22 +1579,22 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +            }
 +
 +            const float SHAPEA = std::min(1.F, 1.15F * REVEAL) * GLASSA;
-+            CRegion     damage{g_pHyprRenderer->m_renderData.damage};
++            CRegion     damage{ctx.m_data.damage};
 +            damage.intersect(texBox);
 +            if (!damage.empty() && m_pTabTex) {
-+                const auto UVTL = g_pHyprRenderer->m_renderData.primarySurfaceUVTopLeft;
-+                const auto UVBR = g_pHyprRenderer->m_renderData.primarySurfaceUVBottomRight;
-+                g_pHyprRenderer->m_renderData.primarySurfaceUVTopLeft     = Vector2D(-1, -1);
-+                g_pHyprRenderer->m_renderData.primarySurfaceUVBottomRight = Vector2D(-1, -1);
++                const auto UVTL = ctx.m_data.primarySurfaceUVTopLeft;
++                const auto UVBR = ctx.m_data.primarySurfaceUVBottomRight;
++                ctx.m_data.primarySurfaceUVTopLeft     = Vector2D(-1, -1);
++                ctx.m_data.primarySurfaceUVBottomRight = Vector2D(-1, -1);
 +                if (g_pGlobalState->config.pillBlur->value() && *PENABLEBLURGLOBAL) {
 +                    // Glass: the blurred backdrop, masked to the silhouette by the texture's own alpha, under the tint.
 +                    auto blurred = g_pHyprRenderer->blurMainFramebuffer(1.F, &damage);
-+                    g_pHyprOpenGL->renderTexture(m_pTabTex, texBox,
++                    g_pHyprOpenGL->renderTexture(ctx, m_pTabTex, texBox,
 +                                                 {.blur = true, .blurA = 1.F, .blurredBG = blurred, .a = SHAPEA, .discardMode = DISCARD_ALPHA, .discardOpacity = 0.004F});
 +                } else
-+                    g_pHyprOpenGL->renderTexture(m_pTabTex, texBox, {.a = SHAPEA});
-+                g_pHyprRenderer->m_renderData.primarySurfaceUVTopLeft     = UVTL;
-+                g_pHyprRenderer->m_renderData.primarySurfaceUVBottomRight = UVBR;
++                    g_pHyprOpenGL->renderTexture(ctx, m_pTabTex, texBox, {.a = SHAPEA});
++                ctx.m_data.primarySurfaceUVTopLeft     = UVTL;
++                ctx.m_data.primarySurfaceUVBottomRight = UVBR;
 +            }
 +        }
 +
@@ -1577,7 +1603,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +
 +    const float BTNA    = std::max(0.F, 1.F - 2.F * MELT) * a;
 +    m_fButtonGlassA     = std::max(0.F, 1.F - 2.F * MELT) * GLASSA; // MiOS: glass buttons follow the fade, not the opacity
-+    const auto  OLDCLIP = g_pHyprRenderer->m_renderData.clipBox;
++    const auto  OLDCLIP = ctx.m_data.clipBox;
 +    if (mobileMode()) {
 +        // two tabs, each with its one button centred; icons follow icon_on_hover over either tab
 +        const auto TABS  = mobileTabs(STRIP.w, ROUND);
@@ -1588,9 +1614,9 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +                continue;
 +            const double X   = (STRIP.x + TABS[i].x) * S;
 +            CBox         tab = INSET ? CBox{X, (EDGE - MELT * tabH) * S, TABS[i].w * S, tabH * S} : CBox{X, (B - tabH + MELT * tabH) * S, TABS[i].w * S, tabH * S};
-+            g_pHyprRenderer->m_renderData.clipBox = INSET ? CBox{texBox.x, texBox.y, texBox.w, texBox.h} : CBox{texBox.x, texBox.y, texBox.w, std::round(B * S) - texBox.y};
-+            renderMobileButton(tab, i, S, BTNA, ICONS);
-+            g_pHyprRenderer->m_renderData.clipBox = OLDCLIP;
++            ctx.m_data.clipBox = INSET ? CBox{texBox.x, texBox.y, texBox.w, texBox.h} : CBox{texBox.x, texBox.y, texBox.w, std::round(B * S) - texBox.y};
++            renderMobileButton(ctx, tab, i, S, BTNA, ICONS);
++            ctx.m_data.clipBox = OLDCLIP;
 +        }
 +        m_bWindowSizeChanged = false;
 +        m_bTitleColorChanged = false;
@@ -1608,10 +1634,10 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +                                  CBox{std::round(STRIP.x * S), std::round((B - tabH + MELT * tabH) * S), std::round(STRIP.w * S), std::round(tabH * S)};
 +    if (BTNA > 0.001F) {
 +        // clipped at the window edge, so melting circles vanish into it
-+        g_pHyprRenderer->m_renderData.clipBox = INSET ? CBox{texBox.x, texBox.y, texBox.w, texBox.h} : CBox{texBox.x, texBox.y, texBox.w, std::round(B * S) - texBox.y};
++        ctx.m_data.clipBox = INSET ? CBox{texBox.x, texBox.y, texBox.w, texBox.h} : CBox{texBox.x, texBox.y, texBox.w, std::round(B * S) - texBox.y};
 +        renderBarButtons(&barBox, S, BTNA);
 +        renderBarButtonsText(&barBox, S, BTNA);
-+        g_pHyprRenderer->m_renderData.clipBox = OLDCLIP;
++        ctx.m_data.clipBox = OLDCLIP;
 +    }
 +
 +    m_bWindowSizeChanged = false;
@@ -1622,7 +1648,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
  eDecorationType CHyprBar::getDecorationType() {
      return DECORATION_CUSTOM;
  }
-@@ -610,6 +1991,17 @@
+@@ -688,6 +2070,17 @@ void CHyprBar::onConfigReloaded() {
  }
  
  void CHyprBar::damageEntire() {
@@ -1640,7 +1666,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      g_pHyprRenderer->damageBox(assignedBoxGlobal());
  }
  
-@@ -618,10 +2010,16 @@
+@@ -696,10 +2089,16 @@ Vector2D CHyprBar::cursorRelativeToBar() {
  }
  
  eDecorationLayer CHyprBar::getDecorationLayer() {
@@ -1657,7 +1683,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      return DECORATION_ALLOWS_MOUSE_INPUT | (g_pGlobalState->config.barPartOfWindow->value() ? DECORATION_PART_OF_MAIN_WINDOW : 0);
  }
  
-@@ -630,7 +2028,15 @@
+@@ -708,7 +2107,15 @@ CBox CHyprBar::assignedBoxGlobal() {
          return {};
  
      CBox box = m_bAssignedBox;
@@ -1673,8 +1699,8 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        box.translate(g_pDecorationPositioner->getEdgeDefinedPoint(DECORATION_EDGE_TOP, m_pWindow.lock()));
  
      const auto PWORKSPACE      = m_pWindow->m_workspace;
-     const auto WORKSPACEOFFSET = PWORKSPACE && !m_pWindow->m_pinned ? PWORKSPACE->m_renderOffset->value() : Vector2D();
-@@ -646,11 +2052,15 @@
+     const auto WORKSPACEOFFSET = PWORKSPACE && !(m_pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED) ? PWORKSPACE->m_renderOffset->value() : Vector2D();
+@@ -729,11 +2136,15 @@ void CHyprBar::updateRules() {
      const auto PWINDOW              = m_pWindow.lock();
      auto       prevHidden           = m_hidden;
      auto       prevForcedTitleColor = m_bForcedTitleColor;
@@ -1683,15 +1709,14 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
      m_bForcedBarColor   = std::nullopt;
      m_bForcedTitleColor = std::nullopt;
      m_hidden            = false;
--
 +    m_bMobile           = false;
-+
+ 
 +    if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->mobileRuleIdx))
 +        m_bMobile = truthy(PWINDOW->m_ruleApplicator->m_otherProps.props.at(g_pGlobalState->mobileRuleIdx)->effect);
      if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->nobarRuleIdx))
          m_hidden = truthy(PWINDOW->m_ruleApplicator->m_otherProps.props.at(g_pGlobalState->nobarRuleIdx)->effect);
      if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->barColorRuleIdx))
-@@ -658,7 +2068,14 @@
+@@ -741,7 +2152,14 @@ void CHyprBar::updateRules() {
      if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pGlobalState->titleColorRuleIdx))
          m_bForcedTitleColor = CHyprColor(Config::ParserUtils::parseColor(PWINDOW->m_ruleApplicator->m_otherProps.props.at(g_pGlobalState->titleColorRuleIdx)->effect).value_or(0));
  
@@ -1707,12 +1732,12 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
          g_pDecorationPositioner->repositionDeco(this);
      if (prevForcedTitleColor != m_bForcedTitleColor)
          m_bTitleColorChanged = true;
-@@ -675,17 +2092,91 @@
+@@ -758,17 +2176,91 @@ void CHyprBar::damageOnButtonHover() {
  
      const auto COORDS = cursorRelativeToBar();
  
 -    for (auto& b : g_pGlobalState->buttons) {
--        const auto BARBUF     = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
+-        const auto BARBUF     = Vector2D{assignedBoxGlobal().w, sc<double>(HEIGHT)};
 -        Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - BARBUTTONPADDING - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 -
 -        bool       hover = VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + BARBUTTONPADDING, currentPos.y + b.size);
@@ -1720,7 +1745,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 -        if (hover != m_bButtonHovered) {
 -            m_bButtonHovered = hover;
 +    if (mobileMode() && validMapped(m_pWindow)) {
-+        const auto   TABS  = mobileTabs(assignedBoxGlobal().w, m_pWindow->rounding());
++        const auto   TABS  = mobileTabs(assignedBoxGlobal().w, m_pWindow->presentation().rounding());
 +        const double H     = tabHeight();
 +        const double PADY  = std::max(8.0, (std::max(H, (double)std::max<Config::INTEGER>(0, g_pGlobalState->config.mobileTouchTarget->value())) - H) / 2.0);
 +        const bool   HOVER = COORDS.y >= -PADY && COORDS.y <= H + PADY &&
@@ -1740,7 +1765,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +
 +    for (size_t i = 0; i < count; ++i) {
 +        auto&        b        = g_pGlobalState->buttons[i];
-+        const auto   BARBUF   = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
++        const auto   BARBUF   = Vector2D{assignedBoxGlobal().w, sc<double>(HEIGHT)};
 +        const double btnX     = std::floor(BUTTONSRIGHT ? BARBUF.x - offset - b.size : offset);
 +        const double padLeft  = BUTTONSRIGHT ? (i + 1 == count ? outerPad : halfGap) : (i == 0 ? outerPad : halfGap);
 +        const double padRight = BUTTONSRIGHT ? (i == 0 ? outerPad : halfGap) : (i + 1 == count ? outerPad : halfGap);
@@ -1750,7 +1775,6 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
  
          offset += BARBUTTONPADDING + b.size;
      }
--}
 +
 +    if (anyHover != m_bButtonHovered) {
 +        m_bButtonHovered = anyHover;
@@ -1778,7 +1802,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    const float inset = static_cast<float>(cfg.barPadding->value());
 +    const bool right = cfg.barButtonsAlignment->value() != "left";
 +    const float width = window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x;
-+    const float r = std::max(0.F, window->rounding());
++    const float r = std::max(0.F, window->presentation().rounding());
 +    float buttonWidth = gap * 2.F;
 +    for (const auto& b : g_pGlobalState->buttons) buttonWidth += b.size;
 +    const float left = right ? width - inset - buttonWidth - pad : inset - pad;
@@ -1793,7 +1817,7 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +    data[7] = cfg.iconOnHover->value() ? 0.F : 1.F;
 +    const auto fill = configColor(cfg.pillColor->value());
 +    data[8]=fill.r; data[9]=fill.g; data[10]=fill.b;
-+    data[11]=fill.a * window->alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
++    data[11]=fill.a * window->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
 +    float offset=inset;
 +    for (size_t i=0;i<3;++i) {
 +        const auto& b=g_pGlobalState->buttons[i];
@@ -1807,17 +1831,19 @@ diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
 +        offset+=b.size+gap;
 +    }
 +    return true;
-+}
+ }
 diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
+index 5b6a35e..fe651fa 100644
 --- a/hyprbars/barDeco.hpp
 +++ b/hyprbars/barDeco.hpp
-@@ -1,4 +1,6 @@
+@@ -1,5 +1,7 @@
  #pragma once
-+
-+#include "RenderGate.hpp"
  
++#include "RenderGate.hpp"
++
  #define WLR_USE_UNSTABLE
  
+ #include <hyprland/src/render/decorations/IHyprWindowDecoration.hpp>
 @@ -12,6 +14,7 @@
  #include <hyprland/src/helpers/time/Time.hpp>
  #include <hyprland/src/helpers/signal/Signal.hpp>
@@ -1826,17 +1852,17 @@ diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
  
  #define private public
  #include <hyprland/src/managers/input/InputManager.hpp>
-@@ -50,6 +53,9 @@
- 
+@@ -51,6 +54,9 @@ class CHyprBar : public IHyprWindowDecoration {
      void                               updateRules();
+     void                               setTitle(std::optional<std::string> title);
      void                               onConfigReloaded();
 +    // fullscreen windows get no decoration pass: the tab is queued from the render-stage hook (once per frame)
-+    void                               drawFullscreen(PHLMONITOR);
++    void                               drawFullscreen(Render::CRenderContext& ctx, PHLMONITOR);
 +    bool                               m_bFsQueued = false;
  
      WP<CHyprBar>                       m_self;
  
-@@ -74,6 +80,22 @@
+@@ -77,6 +83,22 @@ class CHyprBar : public IHyprWindowDecoration {
      Time::steady_tp            m_lastMouseDown = Time::steadyNow();
  
      PHLANIMVAR<CHyprColor>     m_cRealBarColor;
@@ -1859,7 +1885,7 @@ diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
  
      Vector2D                   cursorRelativeToBar();
  
-@@ -88,14 +110,31 @@
+@@ -91,15 +113,32 @@ class CHyprBar : public IHyprWindowDecoration {
      void onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e);
      void onTouchUp(Event::SCallbackInfo& info, ITouch::SUpEvent e);
      void onMouseMove(Vector2D coords);
@@ -1876,14 +1902,15 @@ diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
 +    double      mobileButtonSize();
 +    std::array<SMobileTab, 2> mobileTabs(double windowWidth, double rounding);
 +    bool        doMobilePress(const Vector2D& coords);
-+    void        renderMobileButton(const CBox& tabBox, int which, float scale, float a, bool icons);
-+    void        renderOverlay(PHLMONITOR pMonitor, const float& a);
++    void        renderMobileButton(Render::CRenderContext& ctx, const CBox& tabBox, int which, float scale, float a, bool icons);
++    void        renderOverlay(Render::CRenderContext& ctx, PHLMONITOR pMonitor, const float& a);
 +    bool        overlayNeedsBlur();
      void onTouchMove(Event::SCallbackInfo& info, ITouch::SMotionEvent e);
  
 -    void handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch::SDownEvent> touchEvent);
 +    void handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch::SDownEvent> touchEvent, uint32_t button = 0x110);
      void handleUpEvent(Event::SCallbackInfo& info);
+     bool startTopEdgeResize(Event::SCallbackInfo& info, PHLWINDOW window, const Vector2D& coords);
      void handleMovement();
 -    bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
 +    bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT, uint32_t button = 0x110);
@@ -1894,15 +1921,16 @@ diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
  
      CHyprSignalListener m_pMouseButtonCallback;
      CHyprSignalListener m_pTouchDownCallback;
-@@ -103,6 +142,7 @@
+@@ -107,6 +146,7 @@ class CHyprBar : public IHyprWindowDecoration {
  
      CHyprSignalListener m_pTouchMoveCallback;
      CHyprSignalListener m_pMouseMoveCallback;
 +    CHyprSignalListener m_pActiveWindowCallback;
  
      std::string         m_szLastTitle;
- 
+     int                 m_iLastScaledTextSize = 0;
 diff --git a/hyprbars/globals.hpp b/hyprbars/globals.hpp
+index 2911644..08923d0 100644
 --- a/hyprbars/globals.hpp
 +++ b/hyprbars/globals.hpp
 @@ -7,6 +7,10 @@
@@ -1914,9 +1942,9 @@ diff --git a/hyprbars/globals.hpp b/hyprbars/globals.hpp
 +#include <hyprland/src/render/Shader.hpp>
 +#include <hyprland/src/render/Framebuffer.hpp>
  
- inline HANDLE PHANDLE = nullptr;
+ #include <optional>
  
-@@ -28,17 +32,44 @@
+@@ -31,17 +35,44 @@ struct SGlobalState {
      uint32_t                  nobarRuleIdx      = 0;
      uint32_t                  barColorRuleIdx   = 0;
      uint32_t                  titleColorRuleIdx = 0;
@@ -1943,9 +1971,9 @@ diff --git a/hyprbars/globals.hpp b/hyprbars/globals.hpp
          SP<Config::Values::CFontWeightValue> barTextWeight;
          SP<Config::Values::CIntValue>        barPadding;
          SP<Config::Values::CIntValue>        barButtonPadding;
--        SP<Config::Values::CBoolValue>       barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
+-        SP<Config::Values::CBoolValue>       barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, buttonsOnHover;
 -        SP<Config::Values::CStringValue>     barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick;
-+        SP<Config::Values::CBoolValue>       barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, barOverlay, pillEnabled, pillBlur, proximityReveal;
++        SP<Config::Values::CBoolValue>       barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, buttonsOnHover, barOverlay, pillEnabled, pillBlur, proximityReveal;
 +        SP<Config::Values::CStringValue>     barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, revealOn;
      } config;
 +
@@ -1965,37 +1993,19 @@ diff --git a/hyprbars/globals.hpp b/hyprbars/globals.hpp
  
  inline UP<SGlobalState> g_pGlobalState;
 diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
+index 3d88b57..73d92bb 100644
 --- a/hyprbars/main.cpp
 +++ b/hyprbars/main.cpp
-@@ -32,6 +32,8 @@
+@@ -30,6 +30,8 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
      return HYPRLAND_API_VERSION;
  }
  
 +static CHyprSignalListener g_PListener, g_P3Listener, g_P4Listener, g_P5Listener, g_P6Listener;
 +
  static void onNewWindow(PHLWINDOW window) {
-     if (!window->m_X11DoesntWantBorders) {
-         if (std::ranges::any_of(window->m_windowDecorations, [](const auto& d) { return d->getDisplayName() == "Hyprbar"; }))
-@@ -107,7 +109,17 @@
-         return result;
-     }
- 
--    g_pGlobalState->buttons.push_back(SHyprButton{vars[3], userfg, *fgcolor, *bgcolor, size, vars[2]});
-+    SHyprButton btn{vars[3], userfg, *fgcolor, *bgcolor, size, vars[2]};
-+    bool        updated = false;
-+    for (auto& existing : g_pGlobalState->buttons) {
-+        if (!btn.icon.empty() && existing.icon == btn.icon) {
-+            existing = std::move(btn);
-+            updated  = true;
-+            break;
-+        }
-+    }
-+    if (!updated && g_pGlobalState->buttons.size() < 3)
-+        g_pGlobalState->buttons.push_back(std::move(btn));
- 
-     for (auto& b : g_pGlobalState->bars) {
-         b->m_bButtonsDirty = true;
-@@ -182,7 +194,16 @@
+     if (true) {
+         if (std::ranges::any_of(window->presentation().decorations(), [](const auto& d) { return d->getDisplayName() == "Hyprbar"; }))
+@@ -131,7 +133,16 @@ int newLuaButton(lua_State* L) {
          button.cmd = lua_tostring(L, -1);
      }
  
@@ -2013,23 +2023,22 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
  
      for (auto& b : g_pGlobalState->bars) {
          b->m_bButtonsDirty = true;
-@@ -207,9 +228,12 @@
+@@ -169,9 +180,12 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
      g_pGlobalState->nobarRuleIdx      = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
      g_pGlobalState->barColorRuleIdx   = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
      g_pGlobalState->titleColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:title_color");
--
--    static auto P  = Event::bus()->m_events.window.open.listen([&](PHLWINDOW w) { onNewWindow(w); });
--    static auto P3 = Event::bus()->m_events.window.updateRules.listen([&](PHLWINDOW w) { onUpdateWindowRules(w); });
 +    // MiOS: hyprbars:mobile = true splits the window's controls into two always-raised touch tabs (menu left,
 +    // close right) around the status pill; the MiOS projection sets it on windows of mobile outputs.
 +    g_pGlobalState->mobileRuleIdx     = Desktop::Rule::windowEffects()->registerEffect("hyprbars:mobile");
-+
+ 
+-    static auto P  = Event::bus()->m_events.window.open.listen([&](PHLWINDOW w) { onNewWindow(w); });
+-    static auto P3 = Event::bus()->m_events.window.updateRules.listen([&](PHLWINDOW w) { onUpdateWindowRules(w); });
 +    g_PListener = Event::bus()->m_events.window.open.listen([&](PHLWINDOW w) { onNewWindow(w); });
 +    g_P3Listener = Event::bus()->m_events.window.updateRules.listen([&](PHLWINDOW w) { onUpdateWindowRules(w); });
  
      g_pGlobalState->config.barColor            = makeShared<Config::Values::CColorValue>("plugin:hyprbars:bar_color", "Change the bar color", 0x88333333);
      g_pGlobalState->config.textColor           = makeShared<Config::Values::CColorValue>("plugin:hyprbars:col.text", "Change the text color", 0xffffffff);
-@@ -224,6 +248,60 @@
+@@ -186,6 +200,60 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
      g_pGlobalState->config.barTextAlign    = makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_text_align", "Bar's text alignment", "center");
      g_pGlobalState->config.barPartOfWindow =
          makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_part_of_window", "Whether the bar is a part of the window (reserves space)", true);
@@ -2090,7 +2099,7 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
      g_pGlobalState->config.barPrecedenceOverBorder =
          makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_precedence_over_border", "Whether the bar is before, or after the border", false);
      g_pGlobalState->config.barButtonsAlignment = makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_buttons_alignment", "Alignment of the bar buttons", "right");
-@@ -244,6 +322,42 @@
+@@ -208,6 +276,42 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
      HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barTextFont);
      HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barTextAlign);
      HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barPartOfWindow);
@@ -2133,17 +2142,18 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
      HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barPrecedenceOverBorder);
      HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barButtonsAlignment);
      HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barPadding);
-@@ -256,8 +370,30 @@
-         HyprlandAPI::addConfigKeyword(PHANDLE, "plugin:hyprbars:hyprbars-button", onNewButton, Hyprlang::SHandlerOptions{});
-     else
-         HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "add_button", ::newLuaButton);
+@@ -220,8 +324,34 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+     HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "add_button", ::newLuaButton);
+     HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "set_title", ::setLuaTitle);
+ 
 -    static auto P4 = Event::bus()->m_events.config.preReload.listen([&] { onPreConfigReload(); });
 -    static auto P5 = Event::bus()->m_events.config.reloaded.listen([&] { onConfigReloaded(); });
 +    g_P4Listener = Event::bus()->m_events.config.preReload.listen([&] { onPreConfigReload(); });
 +    g_P5Listener = Event::bus()->m_events.config.reloaded.listen([&] { onConfigReloaded(); });
 +    // Hyprland draws no decorations on a fullscreen window; its controls tab drops down inside it instead,
 +    // queued right after the window's own surfaces.
-+    g_P6Listener = Event::bus()->m_events.render.stage.listen([&](eRenderStage stage) {
++    g_P6Listener = Event::bus()->m_events.render.stage.listen([&](const Event::SRenderStageEvent& ev) {
++        const auto stage = ev.stage;
 +        if (stage == RENDER_BEGIN) {
 +            for (auto& b : g_pGlobalState->bars)
 +                if (b)
@@ -2152,13 +2162,16 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
 +        }
 +        if (stage != RENDER_POST_WINDOW)
 +            return;
-+        const auto W = g_pHyprRenderer->m_renderData.currentWindow.lock();
-+        const auto M = g_pHyprRenderer->m_renderData.pMonitor.lock();
++        if (!ev.context)
++            return;
++        auto& ctx = ev.context->get();
++        const auto W = ctx.m_data.currentWindow.lock();
++        const auto M = ctx.m_data.pMonitor.lock();
 +        if (!W || !M || !g_pGlobalState->config.barOverlay->value())
 +            return;
 +        for (auto& b : g_pGlobalState->bars) {
 +            if (b && b->getOwner() == W) {
-+                b->drawFullscreen(M);
++                b->drawFullscreen(ctx, M);
 +                break;
 +            }
 +        }
@@ -2166,7 +2179,7 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
  
      // add deco to existing windows
      for (auto& w : Desktop::windowState()->windows()) {
-@@ -267,18 +403,38 @@
+@@ -231,18 +361,38 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
          onNewWindow(w);
      }
  
@@ -2187,8 +2200,8 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
      for (auto& m : State::monitorState()->monitors())
          m->m_scheduledRecalc = true;
  
-     g_pHyprRenderer->m_renderPass.removeAllOfType("CBarPassElement");
-+
+     g_pHyprRenderer->context().m_pass.removeAllOfType("CBarPassElement");
+ 
 +    // the glass tab's GL objects belong to this library; release them while it is still mapped
 +    if (g_pGlobalState->glass.shader)
 +        g_pGlobalState->glass.shader->destroy();
@@ -2200,10 +2213,9 @@ diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
 +    g_pGlobalState->glass.blurH.reset();
 +    g_pGlobalState->glass.tried = false;
 +    g_pGlobalState->glass.ok    = false;
- 
++
      Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->barColorRuleIdx);
      Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->titleColorRuleIdx);
      Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->nobarRuleIdx);
--}
 +    Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->mobileRuleIdx);
-+}
+ }
