@@ -24516,6 +24516,9 @@ comment = "# AI-hint: Configuration profile for 10-network-online.conf in the Mi
 comment_1 = '# The required 10-mios-role.sh check must observe completed role application.'
 After = ['network-online.target', 'mios-role.service']
 Wants = ['network-online.target', 'mios-role.service']
+comment_2 = "# A failed required check reboots the machine so the boot loader can fall back to the previous\n# image. A package-mode host has no previous image: it would only reboot, again and again."
+ConditionPathExists = '|/run/ostree-booted'
+ConditionKernelCommandLine = '|composefs'
 
 [units."greenboot-success.target.d/10-mios-wsl2.conf".Unit]
 comment = '# AI-hint: Masks the greenboot-success.target failure on WSL systems by skipping the target when ConditionVirtualization is detected, preventing boot-loop logic from failing due to missing block devices.'

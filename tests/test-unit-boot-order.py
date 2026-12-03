@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target), and every unit the roster enables is pulled in by something that a boot starts.
+# AI-hint: Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target), and every unit the roster enables is pulled in by something that a boot starts. greenboot's health check, which reboots on a failure, runs only on an image boot.
 # AI-related: usr/lib/systemd/system, usr/lib/systemd/system-preset/90-mios.preset, usr/share/mios/mios.toml [units], tests/test-install-fhs.py
 import glob
 import os
@@ -135,6 +135,21 @@ class BootGraph(unittest.TestCase):
                 triggered.add(f"{stem}.service")
         orphans = [u for u in self.enabled if u not in pulled and u not in triggered and u not in STARTED_ELSEWHERE]
         self.assertEqual(orphans, [], "enabled, but nothing that a boot starts pulls them in")
+
+
+class BootHealthCheck(unittest.TestCase):
+    """greenboot reboots on a failed required check so the boot loader can fall back to the previous
+    image: only an image boot has one."""
+
+    def test_a_package_mode_host_is_never_rebooted_by_a_failed_check(self):
+        conditions = []
+        for path in sorted((ROOT / "usr/lib/systemd/system/greenboot-healthcheck.service.d").glob("*.conf")):
+            conditions += [line for line in path.read_text().splitlines() if line.startswith("Condition")]
+        self.assertTrue(conditions, "greenboot-healthcheck.service runs, and reboots, on every host")
+        cmdline = pathlib.Path("/proc/cmdline").read_text().split()
+        image = os.path.exists("/run/ostree-booted") or any(w.split("=")[0] == "composefs" for w in cmdline)
+        done = subprocess.run(["systemd-analyze", "condition", *conditions], capture_output=True, text=True)
+        self.assertEqual(done.returncode == 0, image, done.stderr)
 
 
 if __name__ == "__main__":
