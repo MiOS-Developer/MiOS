@@ -4586,6 +4586,7 @@ sys.modules["mios_fanout"].configure_tools_council(
     enabled=COUNCIL_DEFAULT, live=_live_agent_names, stream=_call_agent_stream,
     client=_get_client, tool_backend=_pick_tool_backend, inner=_client_tools_complete,
     loop=_client_tools_loop, sse=_client_tools_sse, wrap=_client_tools_wrap,
+    binding=_agent_binding,
     inject_identity=_client_tools_inject_identity,
     prune=getattr(sys.modules["mios_vision"], "_prune_request_to_context_budget", None),
     tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),

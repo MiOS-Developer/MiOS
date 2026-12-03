@@ -153,6 +153,37 @@ def t_health_gate_via_registry():
           reg._AGENT_AUTH_BY_HOSTPORT.get("10.1.2.3:9000") == "Authorization: Bearer tok123",
           str(dict(reg._AGENT_AUTH_BY_HOSTPORT)))
 
+
+def t_node_model_metadata_to_council():
+    from mios_pipe.routing import fanout
+    saved = reg._toml_section
+    nodes = {
+        "a": {"endpoint": "http://shared.invalid/v1", "model": "model-a", "lane": "cpu", "kind": "Blade",
+              "model_kind": "chat", "chat_template_kwargs": {"enable_thinking": True, "unreviewed": "ignored"}},
+        "b": {"endpoint": "http://shared.invalid/v1", "model": "model-b", "lane": "cpu", "kind": "Node"},
+        "embed": {"endpoint": "http://embed.invalid/v1", "model": "embed", "model_kind": "embedding"},
+        "asr": {"endpoint": "http://asr.invalid/v1", "model": "asr", "kind": "asr"},
+        "invalid": {"endpoint": "http://invalid.invalid/v1", "model": "text", "kind": ["embedding"],
+                    "model_kind": {"kind": "asr"}, "chat_template_kwargs": {"enable_thinking": "true"}},
+    }
+    reg._toml_section = lambda section: nodes if section == "nodes" else {}
+    try:
+        registry = {}
+        reg._load_node_pool(registry)
+    finally:
+        reg._toml_section = saved
+    fanout.configure(agent_registry=registry, council_max_default=8)
+    selected = dict(fanout._tools_council_members(set(registry), set()))
+    check("nodes: real loader preserves two text models sharing endpoint/lane despite hardware-role kind",
+          "node:a" in selected and "node:b" in selected, str(list(selected)))
+    check("nodes: actual loader metadata excludes embedding and ASR from the text council",
+          "node:embed" not in selected and "node:asr" not in selected)
+    check("nodes: supported thinking boolean survives loading without arbitrary template kwargs",
+          selected["node:a"]["chat_template_kwargs"] == {"enable_thinking": True})
+    check("nodes: malformed kind/template values are not stringified into capability or thinking policy",
+          all(key not in registry["node:invalid"] for key in ("kind", "model_kind", "chat_template_kwargs")))
+
+
 # Ports are ALLOCATED from [ports.categories], so a hardcoded literal here goes
 # stale the moment a category base moves. Read the same env the module reads.
 _LIGHT_PORT = os.environ.get("MIOS_PORTS_LLM_LIGHT", "8500")
@@ -229,6 +260,7 @@ def main():
     t_load_agent_registry(None)
     t_load_node_pool()
     t_health_gate_via_registry()
+    t_node_model_metadata_to_council()
     t_agent_lane()
     t_render_agent_catalog()
     t_role_system()

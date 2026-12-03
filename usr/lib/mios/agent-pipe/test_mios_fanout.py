@@ -250,6 +250,7 @@ TC_REG = {
 }
 
 def tc_setup(stream, live=None, timeout_s=2.0):
+    f._TC["binding"] = None
     f.configure(agent_registry=TC_REG, council_max_default=4,
                 lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
     async def _live():
@@ -264,10 +265,25 @@ def tc_setup(stream, live=None, timeout_s=2.0):
 def t_tools_council_members():
     tc_setup(stream=None)
     sel = [n for n, _ in f._tools_council_members(set(TC_REG), {"http://localhost:8520"})]
-    check("tools-council: nodes only, tool backend + opt-out excluded, one per lane",
-          sel == ["node:b550-cpu", "node:local-cpu"], str(sel))
+    check("tools-council: nodes only, tool backend + opt-out excluded, distinct targets retained",
+          sel == ["node:b550-cpu", "node:local-cpu", "node:local-swap"], str(sel))
     sel2 = [n for n, _ in f._tools_council_members({"node:local-cpu"}, set())]
     check("tools-council: outage prune (only live nodes)", sel2 == ["node:local-cpu"], str(sel2))
+    shared = {f"node:{name}": {"lane": "cpu", "endpoint": "http://shared.invalid/v1", "model": model}
+              for name, model in (("a", "model-a"), ("b", "model-b"), ("alias", "friendly-a"))}
+    shared["node:embedding"] = {"endpoint": "http://embed.invalid/v1", "model": "embedding", "model_kind": "embedding"}
+    f.configure(agent_registry=shared)
+    f.configure_tools_council(binding=lambda cfg, engine: (
+        cfg["endpoint"], "model-a" if cfg["model"] == "friendly-a" else cfg["model"]))
+    try:
+        selected = f._tools_council_members(set(shared), set())
+        check("two actual models sharing one endpoint and lane remain selected, verified aliases deduplicate",
+              [(n, cfg["model"]) for n, cfg in selected] == [("node:a", "model-a"), ("node:b", "model-b")], str(selected))
+        excluded = f._tools_council_members(set(shared), {("http://shared.invalid", "model-a")})
+        check("excluding the tool model preserves another model on the same backend endpoint",
+              [n for n, _ in excluded] == ["node:b"], str(excluded))
+    finally:
+        f._TC["binding"] = None
 
 def t_tools_council_stream():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
@@ -277,15 +293,17 @@ def t_tools_council_stream():
         for frag in ("fact one. ", "verify two."):
             q.put_nowait(("SF", name, frag))
             await asyncio.sleep(0.01)
-        check("tools-council: no tools / thinking off in node body",
+        check("tools-council: no executor tools / model thinking defaults preserved",
               body.get("tool_choice") == "none" and "tools" not in body
-              and body["chat_template_kwargs"] == {"enable_thinking": False})
+              and body["chat_template_kwargs"] == {})
         return name, "fact one. verify two."
     tc_setup(stream, timeout_s=0.6)
     seen = []
     out = asyncio.run(f.tools_council([{"role": "user", "content": "daily report"}], seen.append))
     text = "".join(seen)
-    check("tools-council: answering remote node returned", out == [("node:b550-cpu", "fact one. verify two.")], str(out))
+    check("tools-council: answering remote node returned", dict(out).get("node:b550-cpu") == "fact one. verify two.", str(out))
+    check("tools-council: missing node has explicit cancellation evidence",
+          "cancelled" in dict(out).get("node:local-cpu", ""), str(out))
     check("tools-council: fragments streamed to Thinking with node label",
           "b550-cpu (mios-4ae60" in text and "fact one." in text, text[:200])
     check("tools-council: late node cancelled and reported silent", "No reply within" in text and "local-cpu" in text)
@@ -301,8 +319,8 @@ def t_tools_council_partial():
     tc_setup(stream, timeout_s=0.5)
     out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], None))
     check("tools-council: a node cut off mid-stream contributes its partial text, marked",
-          len(out) == 1 and out[0][0] == "node:b550-cpu" and "slow but useful" in out[0][1]
-          and "partial" in out[0][1], str(out))
+          "slow but useful" in dict(out).get("node:b550-cpu", "")
+          and "partial" in dict(out).get("node:b550-cpu", ""), str(out))
 
 def t_tools_council_complete():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
@@ -328,7 +346,8 @@ def t_tools_council_complete():
         {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c2", "MiOS AI"))
     payload = json.loads(r2.body)
     msg = payload["choices"][0]["message"]
-    adv = (calls["loop"] or {}).get("messages", [])[-1]
+    adv = next((m for m in (calls["loop"] or {}).get("messages", [])
+                if m.get("role") == "system" and "advisory perspectives" in m.get("content", "")), {})
     check("tools-council: advisory perspectives reach the tool loop as untrusted data",
           adv.get("role") == "system" and "untrusted" in adv.get("content", "") and "insight" in adv.get("content", ""))
     check("tools-council: JSON reply carries reasoning_content + tool call id",
@@ -570,6 +589,257 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
           "node:local-heavy" not in {n for n, _ in out_nogpu}, str(out_nogpu))
 
 
+def t_council_goal_and_failure_policy():
+    from mios_pipe.routing import fanout_guards as guards
+    greeting = {"role": "user", "content": "hey there lil guy! what's up today? what's new!?"}
+    note = "Ask the user to complete the advisory perspectives. " + "actual received advice " * 180
+    original = {"messages": [{"role": "system", "content": "identity"}, greeting], "tools": []}
+    advised = f._tc_advise(original, [("node:peer", note)])
+    check("council keeps the real greeting as the last user task, not internal advice",
+          advised["messages"][-1] is greeting and original["messages"][-1] is greeting)
+    check("council passes complete received advice as explicitly untrusted internal data",
+          note in advised["messages"][-2]["content"]
+          and "internal model observations" in advised["messages"][-2]["content"])
+    check("council prompts do not mandate a search or endless query refinement for a greeting",
+          "does not require a news search" in guards._TC_SYSTEM
+          and "do not keep retrying" in guards._TC_FOLLOWUP_SYSTEM)
+    preturn = [greeting,
+        {"role": "assistant", "tool_calls": [{"id": "m", "function": {"name": "recall_memories"}}]},
+        {"role": "tool", "tool_call_id": "m", "content": "context"}]
+    check("hidden memory context remains the initial user leg", guards._tc_is_first_leg(preturn))
+
+    messages = _failed_history(3)
+    tools = [{"type": "function", "function": {"name": "web_search"}}]
+    limited = guards._tc_budget_failed_tools({"messages": messages, "tools": tools})
+    check("client-owned distinct failed queries exhaust the existing SSOT failure bound",
+          limited.get("tool_choice") == "none" and limited.get("tools") == [])
+    records = guards._tc_failed_records(messages)
+    call = {"function": {"name": "web_search", "arguments": json.dumps({"__labels__": {"running": "changed"}, "query": "query-0"})}}
+    kept, blocked = guards._tc_filter_calls([call], {"messages": messages, "tools": tools})
+    check("failed-call signatures ignore display labels and JSON formatting", blocked and not kept and len(records) == 3)
+    succeeded = _failed_history(1)
+    succeeded[-1] = {**succeeded[-1], "content": '{"success":true,"content":"a page mentioning HTTP 404 and success:false"}'}
+    check("successful evidence containing error prose is not classified as tool failure",
+          guards._tc_failed_records(succeeded) == [])
+    check("a fresh user turn resets the failure budget",
+          guards._tc_failed_records(messages + [{"role": "user", "content": "new task"}]) == [])
+    recovered = messages + [
+        {"role": "assistant", "tool_calls": [{"id": "recovered", "function": {
+            "name": "web_search", "arguments": '{"query":"query-2"}'}}]},
+        {"role": "tool", "tool_call_id": "recovered", "content": '{"success":true,"raw":"evidence"}'}]
+    check("a typed successful outcome resets consecutive failure admission",
+          guards._tc_budget_failed_tools({"messages": recovered, "tools": tools}).get("tools") == tools
+          and len(guards._tc_failed_records(recovered)) == 2)
+
+
+def _failed_history(count):
+    history = [{"role": "user", "content": "Hello there, how are you?"}]
+    for i in range(count):
+        history.extend([
+            {"role": "assistant", "tool_calls": [{"id": str(i), "type": "function",
+             "function": {"name": "web_search", "arguments": json.dumps({"query": f"query-{i}"})}}]},
+            {"role": "tool", "tool_call_id": str(i), "name": "web_search",
+             "content": '{"success":false,"raw":"","stderr":"broker returned empty reply"}'}])
+    return history
+
+
+class _CouncilStreamClient:
+    def __init__(self, responses):
+        self.responses = responses
+        self.requests = []
+
+    def stream(self, method, url, content, headers=None):
+        self.requests.append(json.loads(content))
+        events = self.responses[min(len(self.requests) - 1, len(self.responses) - 1)]
+        class Response:
+            status_code = 200
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def aiter_lines(self):
+                for event in events:
+                    if isinstance(event, Exception):
+                        raise event
+                    yield "data: " + json.dumps({"choices": [{"index": 0, **event}]})
+                yield "data: [DONE]"
+        return Response()
+
+
+def _tool_event(arguments='{"query":"query-0"}'):
+    return {"delta": {"tool_calls": [{"index": 0, "id": "repeated", "type": "function",
+             "function": {"name": "web_search", "arguments": arguments}}]}, "finish_reason": "tool_calls"}
+
+
+def t_council_stream_failure_guard():
+    async def run(history, responses):
+        client = _CouncilStreamClient(responses)
+        async def get_client(): return client
+        async def backend(): return "http://guard.invalid/v1", "tool-model"
+        f.configure_tools_council(client=get_client, tool_backend=backend)
+        f._TC["prune"] = None
+        body = {"messages": history, "tools": [{"type": "function", "function": {"name": "web_search"}}]}
+        output = [chunk async for chunk in f._tc_stream_backend(body, "guard", "MiOS AI")]
+        return client.requests, b"".join(output).decode()
+
+    final = [{"delta": {"content": "Hello friend!"}, "finish_reason": "stop"}]
+    requests, output = asyncio.run(run(_failed_history(1), [[_tool_event()], final]))
+    check("streamed harness never exposes an identical failed call for client execution",
+          '"tool_calls"' not in output and "Hello friend!" in output, output)
+    check("a blocked streamed call has exactly one tool-free final retry preserving the user",
+          len(requests) == 2 and requests[1].get("tools") == []
+          and requests[1].get("tool_choice") == "none"
+          and requests[1]["messages"][0]["content"] == "Hello there, how are you?")
+    requests, output = asyncio.run(run(_failed_history(3), [final]))
+    check("failure budget prevents a fourth client call before inference, even with new arguments",
+          len(requests) == 1 and requests[0].get("tools") == [] and "Hello friend!" in output)
+    requests, output = asyncio.run(run(_failed_history(1), [[_tool_event()], [_tool_event()]]))
+    check("a backend ignoring tool_choice cannot create an infinite guarded retry loop",
+          len(requests) == 2 and '"tool_calls"' not in output and "blocked before execution" in output)
+
+
+def t_council_live_node_deltas():
+    async def scenario():
+        registry = {
+            "node:a": {"lane": "cpu", "sub_lane": "a", "endpoint": "http://a.invalid/v1", "model": "a"},
+            "node:b": {"lane": "cpu", "sub_lane": "b", "endpoint": "http://b.invalid/v1", "model": "b",
+                       "chat_template_kwargs": {"enable_thinking": True}},
+            "node:embed": {"lane": "cpu", "sub_lane": "e", "endpoint": "http://e.invalid/v1", "model": "e", "kind": "embedding"}}
+        release = asyncio.Event()
+        starts = set()
+        seen = []
+        advice = "complete available advice " * 100 + "TAIL-SENTINEL"
+        async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
+            starts.add(name)
+            check("configured council token budget is honored beyond the old hidden caps", body["max_tokens"] == 512)
+            if name == "node:a":
+                q.put_nowait(("SF", name, "A begins "))
+                await release.wait()
+                q.put_nowait(("SF", name, "A ends"))
+                return name, "A begins A ends"
+            check("configured model thinking is honored", body["chat_template_kwargs"] == {"enable_thinking": True})
+            q.put_nowait(("SF", name, advice))
+            return name, advice
+        def emit_node(name, text):
+            seen.append((name, text))
+            if name == "node:b" and "TAIL-SENTINEL" in text:
+                release.set()
+        f.configure(agent_registry=registry, council_max_default=0, lane_sem_key=lambda c: c["sub_lane"])
+        async def live(): return set(registry)
+        async def client(): return object()
+        async def backend(): return "http://tool.invalid/v1", "tool"
+        f.configure_tools_council(enabled=True, live=live, client=client, tool_backend=backend,
+                                  stream=stream, timeout_s=0.6, max_tokens=512)
+        notes = await f.tools_council([{"role": "user", "content": "hello"}], emit_node=emit_node)
+        return starts, seen, dict(notes), advice
+    starts, seen, notes, advice = asyncio.run(scenario())
+    check("text models start concurrently and non-generative models are excluded", starts == {"node:a", "node:b"})
+    check("a second model's live delta is visible before the first model finishes",
+          next(i for i, x in enumerate(seen) if x[0] == "node:b" and "TAIL-SENTINEL" in x[1])
+          < next(i for i, x in enumerate(seen) if x[0] == "node:a" and "A ends" in x[1]))
+    check("all actual received advice reaches synthesis without excerpt clipping", notes["node:b"] == advice)
+
+
+def t_council_configured_deadline_and_failure_status():
+    async def scenario():
+        from types import SimpleNamespace
+        original_loop = asyncio.get_running_loop
+        real_loop = original_loop()
+        advance = [0]
+        ready = asyncio.Event()
+        async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
+            if name == "node:local-cpu":
+                q.put_nowait(("SF", name, "before deadline"))
+                await ready.wait()
+                q.put_nowait(("SF", name, " after fourteen seconds"))
+                return name, "before deadline after fourteen seconds"
+            q.put_nowait(("SF", name, "useful text before failure"))
+            raise RuntimeError("fake provider disconnected")
+        def emit(name, text):
+            if name == "node:local-cpu" and "before deadline" in text:
+                advance[0] = 14.5
+                ready.set()
+        tc_setup(stream, timeout_s=15)
+        asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: real_loop.time() + advance[0])
+        try:
+            notes = await f.tools_council(_failed_history(1), followup=True, emit_node=emit)
+        finally:
+            asyncio.get_running_loop = original_loop
+        return dict(notes)
+    notes = asyncio.run(scenario())
+    check("followup council honors the configured fifteen-second budget instead of a hidden fourteen-second cap",
+          notes["node:local-cpu"] == "before deadline after fourteen seconds", str(notes))
+    check("partial provider failure remains useful evidence with its real failure state",
+          "useful text before failure" in notes["node:b550-cpu"]
+          and "failed (RuntimeError)" in notes["node:b550-cpu"]
+          and "deadline" not in notes["node:b550-cpu"], str(notes))
+
+
+def t_council_buffered_failure_guard():
+    async def scenario():
+        requests = []
+        async def loop(body, names, chat_id):
+            requests.append(body)
+            return {"role": "assistant", "tool_calls": [{"id": "retry", "function": {
+                "name": "web_search", "arguments": '{"query":"query-0"}'}}]}
+        f.configure_tools_council(loop=loop)
+        message = await f._tc_guarded_complete({"messages": _failed_history(1), "tools": [
+            {"type": "function", "function": {"name": "web_search"}}]}, {"web_search"}, "buffered")
+        return requests, message
+    requests, message = asyncio.run(scenario())
+    check("buffered client path also bounds failed calls and never exposes them to execution",
+          len(requests) == 2 and requests[1]["tool_choice"] == "none"
+          and not message.get("tool_calls") and "blocked before execution" in message["content"])
+
+
+def t_council_interrupted_stream_no_replay():
+    async def scenario():
+        client = _CouncilStreamClient([[_tool_event('{"query":"new valid query"}'),
+                                       RuntimeError("fake stream reset")]])
+        async def get_client(): return client
+        async def backend(): return "http://guard.invalid/v1", "tool"
+        async def live(): return set()
+        replay = []
+        async def loop(body, names, chat_id):
+            replay.append(True)
+            return {"role": "assistant", "content": "replayed"}
+        f.configure_tools_council(enabled=True, client=get_client, tool_backend=backend, live=live, loop=loop)
+        f._TC["prune"] = None
+        body = {"messages": _failed_history(1), "tools": [
+            {"type": "function", "function": {"name": "web_search"}}]}
+        response = await f.tools_council_complete(body, True, "interrupted", "MiOS AI")
+        output = b"".join([chunk async for chunk in response.body_iterator]).decode()
+        return client.requests, replay, output
+    requests, replay, output = asyncio.run(scenario())
+    check("a visible streamed tool call is never replayed through a fallback completion after a disconnect",
+          len(requests) == 1 and not replay and output.count('"arguments"') == 1
+          and "stream ended" in output and output.endswith("data: [DONE]\n\n"), output)
+
+
+def t_council_disconnect_cleanup():
+    async def scenario():
+        cancelled = asyncio.Event()
+        async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
+            try:
+                q.put_nowait(("SF", name, "model started"))
+                await asyncio.sleep(30)
+            finally:
+                cancelled.set()
+        tc_setup(stream, timeout_s=2)
+        response = await f.tools_council_complete({"messages": [{"role": "user", "content": "hello"}],
+            "tools": [{"type": "function", "function": {"name": "web_search"}}]}, True, "disconnect", "MiOS AI")
+        iterator = response.body_iterator
+        models = []
+        async for chunk in iterator:
+            event = json.loads(chunk.decode().removeprefix("data: ").strip())
+            if str(event.get("model", "")).startswith("node:"):
+                models.append(event["model"])
+                break
+        await iterator.aclose()
+        return models, cancelled.is_set()
+    models, cancelled = asyncio.run(scenario())
+    check("reasoning chunks expose per-node identity through the standard model field", bool(models))
+    check("disconnect cancels admitted child streams rather than leaving detached inference", cancelled)
+
+
 def main():
     t_eligible()
     t_council_fallback()
@@ -587,6 +857,13 @@ def main():
     t_tools_council_complete()
     t_tools_council_followup_and_selfheal()
     t_tools_council_parallel_gpu_sticky_and_guards()
+    t_council_goal_and_failure_policy()
+    t_council_stream_failure_guard()
+    t_council_live_node_deltas()
+    t_council_configured_deadline_and_failure_status()
+    t_council_buffered_failure_guard()
+    t_council_interrupted_stream_no_replay()
+    t_council_disconnect_cleanup()
     from mios_pipe.routing.fanout import _tc_sanitize_identity
     _bad = _tc_sanitize_identity(
         "I am Granite, a large language model developed by IBM (International Business Machines Corporation). "

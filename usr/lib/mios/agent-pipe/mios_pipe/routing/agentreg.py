@@ -186,6 +186,15 @@ def _load_node_pool(registry: dict[str, dict]) -> int:
                                                 or []) if str(s).strip()],
             "research_only": bool(cfg.get("research_only", NODES_RESEARCH_ONLY)),
         }
+        # Model capability and template settings must survive the raw node
+        # projection. `kind` may describe a hardware/transport role; consumers
+        # prefer explicit `model_kind` when deciding generative capability.
+        for field in ("kind", "model_kind"):
+            if isinstance(cfg.get(field), str) and cfg[field].strip():
+                entry[field] = cfg[field].strip().lower()
+        template = cfg.get("chat_template_kwargs")
+        if isinstance(template, dict) and isinstance(template.get("enable_thinking"), bool):
+            entry["chat_template_kwargs"] = {"enable_thinking": template["enable_thinking"]}
         entry["engines"] = _build_agent_engines(cfg, entry)
         registry[f"node:{name}"] = entry
         n += 1
