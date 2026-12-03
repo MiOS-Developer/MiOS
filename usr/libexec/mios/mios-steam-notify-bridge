@@ -107,8 +107,10 @@ def handle_event(line: str, dry_run: bool = False) -> dict | None:
         # Close the intercepted raw window cleanly
         try:
             clean_addr = address if address.startswith("0x") else f"0x{address}"
+            if not re.fullmatch(r"0x[0-9a-fA-F]+", clean_addr):
+                raise ValueError(f"not a window address: {address!r}")
             subprocess.run(
-                ["hyprctl", "dispatch", "closewindow", f"address:{clean_addr}"],
+                ["hyprctl", "dispatch", f'hl.dsp.window.close({{window = "address:{clean_addr}"}})'],
                 capture_output=True,
                 check=False,
             )

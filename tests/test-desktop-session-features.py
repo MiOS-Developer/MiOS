@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: What a person at a MiOS desktop has to find working: the system dconf defaults (font, cursor, window buttons)
-#          reach GTK apps, the default cursor theme is the MiOS one. Each case runs the real install stage or program in a
-#          private mount namespace (bubblewrap) and reads the result the way an application does.
-# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml
-# AI-functions: Sandbox, SystemThemeDefaults
+#          reach GTK apps, the default cursor theme is the MiOS one, Steam's
+#          pop-ups become MiOS notifications, and the desktop target starts every service that belongs to it. Each case
+#          runs the real install stage or program in private and reads the result the way an application does.
+# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications
+import importlib.machinery
+import importlib.util
 import os
 import pathlib
 import re
@@ -12,6 +15,7 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
@@ -29,9 +33,7 @@ class Sandbox(unittest.TestCase):
 
     def stub(self, *names: str) -> None:
         for name in names:
-            path = self.bin / name
-            path.write_text("#!/bin/sh\nexit 0\n")
-            path.chmod(0o755)
+            (self.bin / name).symlink_to("/usr/bin/true")
 
     def run_in(self, argv: list[str], binds: dict[str, pathlib.Path], env: dict[str, str] | None = None):
         command = ["bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--ro-bind", "/", "/", "--dev", "/dev",
@@ -90,6 +92,28 @@ class SystemThemeDefaults(Sandbox):
                               "/var/lib/alternatives": alternatives})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Inherits={theme}\n", (icons / "default/index.theme").read_text())
+
+
+class SteamNotifications(unittest.TestCase):
+    """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""
+
+    def test_the_steam_popup_is_closed_with_a_dispatch_the_compositor_accepts(self):
+        path = str(ROOT / "usr/libexec/mios/mios-steam-notify-bridge")
+        spec = importlib.util.spec_from_loader("steam_bridge", importlib.machinery.SourceFileLoader("steam_bridge", path))
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        sent = []
+
+        def record(argv, **_):
+            sent.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+        with unittest.mock.patch.object(bridge.subprocess, "run", record):
+            bridge.handle_event("openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop")
+            bridge.handle_event('openwindow>>1"})os.exit(),1,steam,notificationtoasts_48_desktop')
+        self.assertEqual([argv[2:] for argv in sent if argv[:2] == ["hyprctl", "dispatch"]],
+                         [['hl.dsp.window.close({window = "address:0x55a8e1b20"})']])
+        self.assertIn(["notify-send", "-a", "Steam"], [argv[:3] for argv in sent])
 
 
 if __name__ == "__main__":
