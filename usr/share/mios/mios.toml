@@ -12798,7 +12798,9 @@ directory = "/usr/share/mios/artifacts/rpm"
 public_key = "/usr/share/mios/pki/mios-local-fleet-rpm.asc"
 fingerprint = "E5B8385CD6A025201853C747FF2E42DEC89D62B1"
 secret_name = "mios_rpm_signing_key"
-packages = ["hyprland", "hyprland-devel", "mios-tuigreet"]
+packages = ["hyprland", "mios-tuigreet"]
+# A provider may ship the compositor SDK in a separate exact-version RPM.
+optional_packages = ["hyprland-devel"]
 authority = "MiOS Local Fleet Build (RPM signing authority)"
 created_epoch = 1795723169
 expires_epoch = 1890331169

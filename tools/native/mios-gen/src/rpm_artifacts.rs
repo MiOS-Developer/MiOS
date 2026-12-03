@@ -1,6 +1,6 @@
 // AI-hint: Sign, retain and seal exact custom RPMs for verified mutable fleet transactions.
 // AI-related: automation/65-bake-hyprland.sh, tools/native/mios-install, usr/share/mios/mios.toml
-// AI-functions: run, policy, checked_signature, validate_manifest, copy_unique, mkdir
+// AI-functions: run, policy, checked_signature, validate_manifest, complete_package_scope, copy_unique, mkdir
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +27,12 @@ struct Policy {
     fingerprint: String,
     secret: PathBuf,
     packages: BTreeSet<String>,
+    optional_packages: BTreeSet<String>,
+}
+impl Policy {
+    fn accepts(&self, name: &str) -> bool {
+        self.packages.contains(name) || self.optional_packages.contains(name)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,13 +142,27 @@ fn policy(root: &Path, data: &Value) -> Result<Policy, String> {
                 .map(str::to_owned)
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
+    let optional_packages = match p.get("optional_packages") {
+        None => BTreeSet::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or("optional package scope must be a list")?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or("invalid optional custom package")
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?,
+    };
     if packages.is_empty()
-        || packages.iter().any(|p| {
+        || packages.iter().chain(&optional_packages).any(|p| {
             p.is_empty()
                 || !p
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"+._-".contains(&b))
         })
+        || !packages.is_disjoint(&optional_packages)
     {
         return Err("invalid exact custom package scope".into());
     }
@@ -152,6 +172,7 @@ fn policy(root: &Path, data: &Value) -> Result<Policy, String> {
         fingerprint,
         secret: rooted(root, &format!("/run/secrets/{secret_name}"))?,
         packages,
+        optional_packages,
     })
 }
 
@@ -685,7 +706,7 @@ fn query(rpm: &Path, binary: bool) -> Result<(String, String, String), String> {
 fn package(rpm: &Path, p: &Policy) -> Result<Package, String> {
     let (digest, bytes) = sha_len(rpm, MAX_RPM)?;
     let (name, arch, evr) = query(rpm, true)?;
-    if !p.packages.contains(&name) || arch == "src" || !safe_token(&arch) {
+    if !p.accepts(&name) || arch == "src" || !safe_token(&arch) {
         return Err(format!(
             "{}: RPM is outside the exact custom package scope",
             rpm.display()
@@ -789,7 +810,7 @@ fn validate_manifest(m: &Manifest, p: &Policy, revision: &str) -> Result<(), Str
             sha256: pkg.sha256.clone(),
             bytes: pkg.bytes,
         };
-        if !p.packages.contains(&pkg.name)
+        if !p.accepts(&pkg.name)
             || !identities.insert((&pkg.name, &pkg.arch))
             || !files.insert(&pkg.file)
             || !validate_record(&record, "packages", ".rpm")
@@ -824,6 +845,11 @@ fn validate_manifest(m: &Manifest, p: &Policy, revision: &str) -> Result<(), Str
         }
     }
     Ok(())
+}
+/// Providers with an SDK in the main package need only the required cohort;
+/// providers with a split SDK may additionally retain that explicitly scoped RPM.
+fn complete_package_scope(names: &BTreeSet<String>, policy: &Policy) -> bool {
+    policy.packages.is_subset(names) && names.iter().all(|name| policy.accepts(name))
 }
 fn receipt_path(rpm: &Path) -> PathBuf {
     PathBuf::from(format!("{}.mios-signature.json", rpm.display()))
@@ -1002,7 +1028,7 @@ pub fn run(
         .iter()
         .map(|p| p.name.clone())
         .collect::<BTreeSet<_>>();
-    if names != p.packages {
+    if !complete_package_scope(&names, &p) {
         return Err("complete custom RPM set is required before repository sealing".into());
     }
     let keys = Keys::new(&p, true)?;
@@ -1043,7 +1069,7 @@ pub fn run(
     let repo = format!(
         "[mios-local-fleet-custom]\nname=MiOS local fleet exact custom RPMs\nbaseurl=file:///{dir}/packages\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=file:///{dir}/mios-release.asc\nincludepkgs={pkgs}\n",
         dir = installed_dir.display(),
-        pkgs = p.packages.iter().cloned().collect::<Vec<_>>().join(" ")
+        pkgs = names.iter().cloned().collect::<Vec<_>>().join(" ")
     );
     write(&p.directory.join("mios-custom.repo"), repo.as_bytes())?;
     Ok(format!(
@@ -1119,14 +1145,23 @@ mod tests {
         let p = policy(Path::new("/"), &d).unwrap();
         assert_eq!(
             p.packages,
-            BTreeSet::from([
-                "hyprland".into(),
-                "hyprland-devel".into(),
-                "mios-tuigreet".into()
-            ])
+            BTreeSet::from(["hyprland".into(), "mios-tuigreet".into()])
+        );
+        assert_eq!(
+            p.optional_packages,
+            BTreeSet::from(["hyprland-devel".into()])
         );
         assert_eq!(p.directory, Path::new("/usr/share/mios/artifacts/rpm"));
         assert_eq!(p.secret, Path::new("/run/secrets/mios_rpm_signing_key"));
+        let mut optional_bad = d.clone();
+        optional_bad["build"]["rpm_artifacts"]["optional_packages"] =
+            Value::String("hyprland-devel".into());
+        assert!(policy(Path::new("/"), &optional_bad).is_err());
+        for invalid in ["../foreign", "hyprland"] {
+            optional_bad["build"]["rpm_artifacts"]["optional_packages"] =
+                Value::Array(vec![Value::String(invalid.into())]);
+            assert!(policy(Path::new("/"), &optional_bad).is_err());
+        }
         let mut bad = d.clone();
         bad["build"]["rpm_artifacts"]["fingerprint"] = Value::String("short".into());
         assert!(policy(Path::new("/"), &bad).is_err());
@@ -1181,6 +1216,32 @@ mod tests {
         policy: Policy,
         manifest: Manifest,
     }
+    #[test]
+    fn required_cohort_accepts_both_sdk_providers_without_weakening_scope() {
+        let fixture = manifest_fixture();
+        let names = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
+        assert!(complete_package_scope(
+            &names(&["hyprland", "mios-tuigreet"]),
+            &fixture.policy
+        ));
+        assert!(complete_package_scope(
+            &names(&["hyprland", "mios-tuigreet", "hyprland-devel"]),
+            &fixture.policy
+        ));
+        assert!(!complete_package_scope(
+            &names(&["hyprland", "hyprland-devel"]),
+            &fixture.policy
+        ));
+        assert!(!complete_package_scope(
+            &names(&["hyprland-devel"]),
+            &fixture.policy
+        ));
+        assert!(!complete_package_scope(
+            &names(&["hyprland", "mios-tuigreet", "foreign"]),
+            &fixture.policy
+        ));
+    }
+
     fn manifest_fixture() -> ManifestFixture {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("release.asc");
@@ -1190,11 +1251,8 @@ mod tests {
             public_key: key.clone(),
             fingerprint: FPR.into(),
             secret: dir.path().join("secret"),
-            packages: BTreeSet::from([
-                "hyprland".into(),
-                "hyprland-devel".into(),
-                "mios-tuigreet".into(),
-            ]),
+            packages: BTreeSet::from(["hyprland".into(), "mios-tuigreet".into()]),
+            optional_packages: BTreeSet::from(["hyprland-devel".into()]),
         };
         let source = FileRecord {
             file: "sources/hyprland-0.1-1.src.rpm".into(),
