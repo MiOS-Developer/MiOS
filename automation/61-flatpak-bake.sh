@@ -49,6 +49,36 @@ if [[ "${1:-}" != --mios-flatpak-session ]]; then
 fi
 shift
 
+_oci_authenticator_pid=""
+_user_sysctl_bound=0
+_flatpak_bake_cleanup() {
+    if [[ -n "$_oci_authenticator_pid" ]]; then
+        kill "$_oci_authenticator_pid" 2>/dev/null || true
+        wait "$_oci_authenticator_pid" 2>/dev/null || true
+    fi
+    if (( _user_sysctl_bound )); then
+        umount /proc/sys/user
+    fi
+}
+trap _flatpak_bake_cleanup EXIT
+
+_start_oci_authenticator() {
+    [[ -n "$_oci_authenticator_pid" ]] && return 0
+    # D-Bus activation crosses the daemon's SELinux domain on live hosts;
+    # AT_SECURE then hides the private bus address. A sibling keeps our domain.
+    [[ -x /usr/libexec/flatpak-oci-authenticator ]] && command -v gdbus >/dev/null 2>&1 || {
+        mios_err "OCI Flatpaks require flatpak-oci-authenticator and gdbus"
+        return 1
+    }
+    /usr/libexec/flatpak-oci-authenticator --no-idle-exit &
+    _oci_authenticator_pid=$!
+    if ! gdbus wait --session --timeout 15 org.flatpak.Authenticator.Oci ||
+        ! kill -0 "$_oci_authenticator_pid" 2>/dev/null; then
+        mios_err "OCI authenticator did not register on the private session bus"
+        return 1
+    fi
+}
+
 # Bubblewrap disables further user namespaces inside apply_extra's sandbox.
 # OCI builders mount /proc/sys read-only, which prevents that sandbox-local
 # setting. Give this build process a writable bind mount of only the user
@@ -56,7 +86,7 @@ shift
 # Restore the original mount when this script finishes.
 if findmnt -T /proc/sys/user -n -o VFS-OPTIONS | grep -Eq '(^|,)ro(,|$)'; then
     mount --bind /proc/sys/user /proc/sys/user
-    trap 'umount /proc/sys/user' EXIT
+    _user_sysctl_bound=1
     mount -o remount,bind,rw /proc/sys/user
 fi
 
@@ -110,6 +140,14 @@ for raw in "${REFS[@]}"; do
     local_flatpak=""
     if [ -f "${MIOS_SHARE_DIR}/vendored/${app}.flatpak" ]; then
         local_flatpak="${MIOS_SHARE_DIR}/vendored/${app}.flatpak"
+    fi
+
+    if [[ -z "$local_flatpak" ]]; then
+        remote_url=$(flatpak remote-list --system --show-disabled --columns=name,url |
+            awk -v remote="$remote" '$1 == remote { print $2 }')
+        if [[ "$remote_url" == oci+* ]]; then
+            _start_oci_authenticator
+        fi
     fi
 
     mios_log "Installing ${app}"

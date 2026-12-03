@@ -51,11 +51,24 @@ cat > "$TMP/bin/flatpak" <<'EOF'
 set -euo pipefail
 printf '%s\n' "$*" >> "$MIOS_TEST_FLATPAK_LOG"
 case "$1" in
-    remote-list) printf 'flathub\nfedora\n'; exit 0 ;;
+    remote-list)
+        if [[ "$*" == *'--columns=name,url'* ]]; then
+            printf 'flathub\thttps://example.invalid/flathub\nfedora\toci+https://example.invalid/fedora\n'
+        else
+            printf 'flathub\nfedora\n'
+        fi
+        exit 0 ;;
+    remote-modify) exit 0 ;;
     remote-add) exit "${MIOS_TEST_REMOTE_RC:-0}" ;;
     install)
         # The real daemon must answer without DISPLAY; a dummy address is insufficient.
         dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null
+        if [[ "$*" == *'fedora org.gnome.Epiphany'* ]] &&
+            ! gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+                --method org.freedesktop.DBus.NameHasOwner org.flatpak.Authenticator.Oci | grep -q true; then
+            echo 'OCI authenticator absent from private session bus'
+            exit 1
+        fi
         if [[ "$*" == *"${MIOS_TEST_FAILED_APP:-never-fail}"* ]]; then
             echo 'bsdtar: planted extraction diagnostic'
             echo 'Error: apply_extra script failed, exit status 256'
@@ -67,7 +80,34 @@ case "$1" in
     *) exit 1 ;;
 esac
 EOF
-chmod +x "$TMP/bin/flatpak"
+# Own the real D-Bus name in a real child process; the install fixture checks
+# presence, while the stage must wait for readiness and clean up its own child.
+cat > "$TMP/bin/flatpak-oci-authenticator" <<'PYOCI'
+#!/usr/bin/env python3
+import ctypes
+import os
+from pathlib import Path
+Path(os.environ["MIOS_TEST_OCI_PID"]).write_text(str(os.getpid()))
+gio = ctypes.CDLL("libgio-2.0.so.0")
+glib = ctypes.CDLL("libglib-2.0.so.0")
+gio.g_bus_own_name.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int] + [ctypes.c_void_p] * 5
+gio.g_bus_own_name.restype = ctypes.c_uint
+glib.g_main_loop_new.argtypes = [ctypes.c_void_p, ctypes.c_int]
+glib.g_main_loop_new.restype = ctypes.c_void_p
+glib.g_main_loop_run.argtypes = [ctypes.c_void_p]
+if not os.environ.get("MIOS_TEST_OCI_NO_NAME"):
+    gio.g_bus_own_name(2, b"org.flatpak.Authenticator.Oci", 0, None, None, None, None, None)
+glib.g_main_loop_run(glib.g_main_loop_new(None, 0))
+PYOCI
+chmod +x "$TMP/bin/flatpak" "$TMP/bin/flatpak-oci-authenticator"
+python3 - "$TMP" <<'PYOCI'
+from pathlib import Path
+import sys
+scratch = Path(sys.argv[1])
+stage = scratch / "automation/61-flatpak-bake.sh"
+stage.write_text(stage.read_text().replace("/usr/libexec/flatpak-oci-authenticator", str(scratch / "bin/flatpak-oci-authenticator")))
+PYOCI
+export MIOS_TEST_OCI_PID="$TMP/oci-pid"
 export PATH="$TMP/bin:$PATH" MIOS_TEST_FLATPAK_LOG="$TMP/calls"
 export MIOS_USR_DIR="$TMP/lib" MIOS_SHARE_DIR="$TMP/share"
 export MIOS_DESKTOP_FLATPAKS='fedora:org.gnome.Epiphany,com.google.ChromeDev'
@@ -75,7 +115,31 @@ unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/success" 2>&1
 grep -q 'OK 2 refs installed, 0 failed' "$TMP/success"
 grep -q 'MIOS_FLATPAK_BAKE_INSTALLED=2' "$TMP/lib/state/flatpak-bake.env"
-echo 'PASS headless Fedora and Chrome installs use a real session bus'
+! kill -0 "$(cat "$MIOS_TEST_OCI_PID")" 2>/dev/null
+echo 'PASS headless Fedora and Chrome installs use a real session bus and reap the owned OCI helper'
+# Omit the sibling start in an isolated source fixture. The same install check
+# must fail on actual missing name ownership, rather than a source-string test.
+cp "$TMP/automation/61-flatpak-bake.sh" "$TMP/automation/61-flatpak-mutated.sh"
+sed -i 's/^            _start_oci_authenticator$/            :/' "$TMP/automation/61-flatpak-mutated.sh"
+if bash "$TMP/automation/61-flatpak-mutated.sh" > "$TMP/oci-mutation" 2>&1; then
+    echo 'FAIL missing OCI sibling returned success' >&2; exit 1
+fi
+grep -q 'OCI authenticator absent from private session bus' "$TMP/oci-mutation"
+echo 'PASS omitted OCI sibling fails the actual bus-ownership install check'
+chmod -x "$TMP/bin/flatpak-oci-authenticator"
+if bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/oci-unavailable" 2>&1; then
+    echo 'FAIL unavailable OCI helper returned success' >&2; exit 1
+fi
+grep -q 'OCI Flatpaks require flatpak-oci-authenticator and gdbus' "$TMP/oci-unavailable"
+chmod +x "$TMP/bin/flatpak-oci-authenticator"
+echo 'PASS unavailable OCI helper fails before any install'
+if MIOS_TEST_OCI_NO_NAME=1 bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/oci-unready" 2>&1; then
+    echo 'FAIL unregistered OCI helper returned success' >&2; exit 1
+fi
+grep -q 'OCI authenticator did not register on the private session bus' "$TMP/oci-unready"
+! kill -0 "$(cat "$MIOS_TEST_OCI_PID")" 2>/dev/null
+echo 'PASS failed OCI registration is bounded, nonzero and reaps the owned helper'
+
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/planted-stale-bus
 bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/stale" 2>&1
 echo 'PASS inherited stale desktop bus is replaced'
@@ -89,7 +153,8 @@ grep -q 'bsdtar: planted extraction diagnostic' "$TMP/failure"
 grep -q 'ERROR 1 refs installed, 1 failed' "$TMP/failure"
 ! grep -q '^OK ' "$TMP/failure"
 grep -q 'MIOS_FLATPAK_BAKE_FAILED=1' "$TMP/lib/state/flatpak-bake.env"
-echo 'PASS Chrome extra-data failure is nonzero, retains stderr and has no success claim'
+! kill -0 "$(cat "$MIOS_TEST_OCI_PID")" 2>/dev/null
+echo 'PASS Chrome extra-data failure is nonzero, retains stderr, has no success claim and reaps the OCI helper'
 if MIOS_DESKTOP_FLATPAKS=gnome-nightly:org.gnome.Nautilus.Devel MIOS_TEST_REMOTE_RC=7 bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/remote" 2>&1; then
     echo 'FAIL remote setup error returned success' >&2; exit 1
 fi
