@@ -1,10 +1,11 @@
 # AI-hint: Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.
 # AI-related: /usr/libexec/mios/mios-vscode-custom-css, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
-# AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders
+# AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders, TestHermesInstallSafety
 
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 from pathlib import Path
@@ -446,6 +448,134 @@ TOOLS_PHASE = os.path.join(ROOT, "automation/59-tools.sh")
 NATIVE_PHASE = os.path.join(ROOT, "automation/55-native-build.sh")
 AGENT_PHASE = os.path.join(ROOT, "automation/72-hermes-agent.sh")
 OS_CF = os.path.join(ROOT, "Containerfile")
+
+
+class TestHermesInstallSafety(unittest.TestCase):
+    """Execute stage 72's source checks and installer argv in disposable fixtures."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mios-hermes-install-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.stage = _read(AGENT_PHASE)
+
+    def function(self, name):
+        return re.search(r"(?ms)^" + name + r"\(\) \{.*?^\}", self.stage).group(0)
+
+    def run_shell(self, code, **env):
+        return subprocess.run(["bash", "-eu", "-c", 'mios_err() { echo "$*" >&2; }; mios_log() { :; }; mios_warn() { :; };\n' + code],
+                              env=dict(os.environ, **env), capture_output=True, text=True)
+
+    def test_live_existing_venv_is_refused_before_mutation(self):
+        for kind in ("directory", "symlink"):
+            with self.subTest(kind=kind):
+                target = self.root / kind
+                target.mkdir() if kind == "directory" else target.symlink_to(self.root / "absent")
+                marker = self.root / (kind + "-mutated")
+                code = self.function("_guard_live_agent_venv") + '\n_guard_live_agent_venv\ntouch "$MARKER"'
+                r = self.run_shell(code, MIOS_LIVE_APPLY="1", VENV_DIR=str(target), MARKER=str(marker))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("refusing in-place", r.stderr)
+                self.assertFalse(marker.exists())
+                self.assertTrue(target.exists() or target.is_symlink())
+        self.assertLess(self.stage.index("\n_guard_live_agent_venv\n"), self.stage.index('install -d -m 0755 "${AGENTS_ROOT}"'))
+
+    def test_full_archive_validation_rejects_truncation_before_extraction(self):
+        archive = self.root / "source.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            data = b"[project]\nname='fixture'\n"
+            member = tarfile.TarInfo("fixture/pyproject.toml")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+        original = archive.read_bytes()
+        marker = self.root / "extracted"
+        code = self.function("_validate_hermes_tar") + '\n_validate_hermes_tar "$ARCHIVE"\ntouch "$MARKER"'
+        env = dict(ARCHIVE=str(archive), MARKER=str(marker))
+        self.assertEqual(self.run_shell(code, **env).returncode, 0)
+        marker.unlink()
+        archive.write_bytes(original[:-8])  # all members exist; the gzip trailer is missing.
+        r = self.run_shell(code, **env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Invalid Hermes source archive", r.stderr)
+        self.assertFalse(marker.exists())
+        self.assertLess(self.stage.index("_validate_hermes_tar /usr/share"),
+                        self.stage.index('install -d -m 0755 "${AGENTS_ROOT}"'))
+
+    def test_failed_pip_preserves_existing_venv_bytes(self):
+        venv = self.root / "venv"
+        venv.mkdir()
+        marker = venv / "adopted-runtime"
+        marker.write_bytes(b"keep-existing-runtime")
+        branch = re.search(r'(?ms)^if \[ -z "\$\{_venv_pip_ok\}" \]; then\n.*?^fi', self.stage).group(0)
+        r = self.run_shell(branch, VENV_DIR=str(venv), _venv_pip_ok="")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pip install failed", r.stderr)
+        self.assertTrue(marker.is_file(), "failed pip deleted the adopted runtime")
+        self.assertEqual(marker.read_bytes(), b"keep-existing-runtime")
+
+    def test_directory_source_uses_persistent_editable_argv(self):
+        source = self.root / "unpacked source"
+        source.mkdir()
+        (source / "pyproject.toml").write_text("[project]\nname='fixture'\n")
+        target = self.root / "persistent source"
+        target.mkdir()
+        selection = self.stage[self.stage.index('# Upstream refuses wheel/sdist'):self.stage.index('"${VENV_DIR}/bin/pip" install')]
+        r = self.run_shell(selection + '\nprintf "%s\\n" "${INSTALL_TARGET[@]}"',
+                           LOCAL_SOURCE=str(source), VENV_ROOT=str(target))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["-e", str(target)])
+        self.assertEqual((target / "pyproject.toml").read_bytes(), (source / "pyproject.toml").read_bytes())
+
+    def test_pip_receives_editable_path_as_one_argument(self):
+        venv = self.root / "venv"
+        (venv / "bin").mkdir(parents=True)
+        calls = self.root / "pip-args.json"
+        pip = venv / "bin/pip"
+        pip.write_text("#!" + sys.executable + "\nimport json,os,sys\nopen(os.environ['CALLS'],'w').write(json.dumps(sys.argv[1:]))\n")
+        pip.chmod(0o755)
+        command = re.search(r'(?ms)^    if "\$\{VENV_DIR\}/bin/pip" install.*?\| tail -8; then', self.stage).group(0)
+        target = self.root / "persistent source"
+        code = 'INSTALL_TARGET=(-e "$TARGET"); _REQ_ARGS=(); _pa=""; PIP_CONSTRAINTS_ARG="";\n' + command + '\n :; fi'
+        r = self.run_shell(code, VENV_DIR=str(venv), TARGET=str(target), CALLS=str(calls))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = json.loads(calls.read_text())
+        index = args.index("-e")
+        self.assertEqual(args[index + 1], str(target))
+        self.assertNotIn("--ignore-requires-python", args)
+
+    def test_import_proof_accepts_persistent_layout_and_refuses_missing_foreign_modules(self):
+        source = self.root / "persistent source"
+        foreign = self.root / "persistent source-foreign"
+        for root in (source, foreign):
+            for mod in ("hermes_cli", "gateway"):
+                (root / mod).mkdir(parents=True)
+                (root / mod / "__init__.py").write_text("")
+        venv = self.root / "venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "bin/python3").symlink_to(sys.executable)
+        code = self.function("_check_hermes_imports") + '\n_check_hermes_imports'
+        env = dict(VENV_DIR=str(venv), VENV_ROOT=str(source), PYTHONPATH=str(source))
+        r = self.run_shell(code, **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (source / "gateway/__init__.py").unlink()
+        (source / "gateway").rmdir()
+        r = self.run_shell(code, **env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("gateway", r.stderr)
+        r = self.run_shell(code, **{**env, "PYTHONPATH": str(foreign)})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not under", r.stderr)
+
+    def test_import_proof_refuses_unsupported_python_minor(self):
+        venv = self.root / "venv"
+        (venv / "bin").mkdir(parents=True)
+        interpreter = venv / "bin/python3"
+        interpreter.write_text("#!" + sys.executable + "\nimport sys\nsys.version_info=(3,14)\nexec(sys.stdin.read())\n")
+        interpreter.chmod(0o755)
+        code = self.function("_check_hermes_imports") + '\n_check_hermes_imports'
+        r = self.run_shell(code, VENV_DIR=str(venv), VENV_ROOT=str(self.root / "source"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Python >=3.11,<3.14", r.stderr)
 
 
 class TestDevImageWiring(unittest.TestCase):

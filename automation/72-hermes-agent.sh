@@ -19,6 +19,33 @@ VENV_ROOT="${MIOS_HERMES_DIR:-${AGENTS_ROOT}/hermes-agent}"   # Hermes vendor co
 VENV_DIR="${MIOS_HERMES_VENV:-${AGENTS_ROOT}/.venv}"          # shared interpreter (sibling)
 BIN_DIR="${VENV_ROOT}/bin"
 
+_guard_live_agent_venv() {
+    if [[ "${MIOS_LIVE_APPLY:-0}" == 1 && ( -e "$VENV_DIR" || -L "$VENV_DIR" ) ]]; then
+        mios_err "Live shared agent venv already exists at ${VENV_DIR}; refusing in-place installation"
+        return 1
+    fi
+}
+_validate_hermes_tar() {
+    if ! gzip -t -- "$1" || ! tar -tzf "$1" >/dev/null; then
+        mios_err "Invalid Hermes source archive: $1"
+        return 1
+    fi
+}
+_check_hermes_imports() {
+    "${VENV_DIR}/bin/python3" - "$VENV_ROOT" <<'PY'
+import importlib.util, os, sys, sysconfig
+if not (3, 11) <= sys.version_info[:2] < (3, 14):
+    sys.exit("Hermes requires Python >=3.11,<3.14")
+roots = (os.path.realpath(sysconfig.get_paths()["purelib"]), os.path.realpath(sys.argv[1]))
+for mod in ("hermes_cli", "gateway"):
+    spec = importlib.util.find_spec(mod)
+    origin = os.path.realpath(spec.origin) if spec and spec.origin else ""
+    if not any(origin.startswith(root + os.sep) for root in roots):
+        sys.exit(f"{mod}: resolved to {origin or 'nothing'}, not under {roots}")
+PY
+}
+_guard_live_agent_venv
+
 CONSTRAINTS_FILE="${MIOS_HERMES_CONSTRAINTS:-/usr/share/mios/agents/constraints.txt}"
 PIP_CONSTRAINTS_ARG=""
 if [[ -f "$CONSTRAINTS_FILE" ]]; then
@@ -38,22 +65,6 @@ if [[ -n "$_missing" ]]; then
     exit 0
 fi
 
-install -d -m 0755 "${AGENTS_ROOT}" "${VENV_ROOT}" "${BIN_DIR}" || { mios_warn "Mkdir ${VENV_ROOT} failed"; exit 0; }
-
-VENV_PY=python3
-for _py in python3.13 python3.12 python3.11; do
-    command -v "${_py}" >/dev/null 2>&1 && { VENV_PY="${_py}"; break; }
-done
-mios_log "Venv interpreter: ${VENV_PY})"
-if ! "${VENV_PY}" -m venv "${VENV_DIR}" 2>/dev/null; then
-    mios_warn "${VENV_PY} -m venv failed"
-    exit 0
-fi
-if [ -x "${VENV_DIR}/bin/${VENV_PY}" ]; then
-    ln -sf "${VENV_PY}" "${VENV_DIR}/bin/python3" 2>/dev/null || true
-    ln -sf "${VENV_PY}" "${VENV_DIR}/bin/python" 2>/dev/null || true
-fi
-
 PIP_OFFLINE_ARGS=""
 LOCAL_SOURCE=""
 if [ -d "/usr/share/mios/vendored/hermes-agent" ]; then
@@ -61,37 +72,59 @@ if [ -d "/usr/share/mios/vendored/hermes-agent" ]; then
     LOCAL_SOURCE="/usr/share/mios/vendored/hermes-agent"
 elif [ -f "/usr/share/mios/vendored/hermes-agent.zip" ]; then
     mios_log "Found offline vendored hermes-agent.zip, extracting"
-    unzip -o -q /usr/share/mios/vendored/hermes-agent.zip -d /tmp/hermes-agent-src 2>/dev/null || true
-    LOCAL_SOURCE="/tmp/hermes-agent-src/hermes-agent"
+    unzip -tq /usr/share/mios/vendored/hermes-agent.zip >/dev/null
+    _hermes_unpack="$(mktemp -d)"
+    trap 'rm -rf -- "$_hermes_unpack"' EXIT
+    unzip -q /usr/share/mios/vendored/hermes-agent.zip -d "$_hermes_unpack"
+    LOCAL_SOURCE="$_hermes_unpack/hermes-agent"
+    [[ -f "$LOCAL_SOURCE/pyproject.toml" || -f "$LOCAL_SOURCE/setup.py" ]] \
+        || { mios_err "Hermes ZIP has no Python project root"; exit 1; }
 elif [ -f "/usr/share/mios/vendored/hermes_agent.whl" ]; then
     mios_log "Found offline vendored hermes_agent.whl"
     LOCAL_SOURCE="/usr/share/mios/vendored/hermes_agent.whl"
 elif [ -f "/usr/share/mios/vendored/wheels/hermes_agent.tar.gz" ]; then
     mios_log "Found offline vendored hermes_agent.tar.gz, extracting"
-    rm -rf /tmp/hermes-agent-src
-    mkdir -p /tmp/hermes-agent-src
-    # tar's exit status is not the test: it returns non-zero for benign
-    # per-entry warnings while still unpacking the tree. Judge on the result.
+    _validate_hermes_tar /usr/share/mios/vendored/wheels/hermes_agent.tar.gz
+    _hermes_unpack="$(mktemp -d)"
+    trap 'rm -rf -- "$_hermes_unpack"' EXIT
     tar -xzf /usr/share/mios/vendored/wheels/hermes_agent.tar.gz \
-        -C /tmp/hermes-agent-src 2>/dev/null || true
+        -C "$_hermes_unpack"
     # Take whatever single top-level directory the archive unpacked to, rather
     # than hardcoding the upstream's branch-derived name (hermes-agent-main).
-    for _cand in /tmp/hermes-agent-src/*/; do
+    for _cand in "$_hermes_unpack"/*/; do
         [ -f "${_cand}pyproject.toml" ] || [ -f "${_cand}setup.py" ] || continue
         LOCAL_SOURCE="${_cand%/}"
         break
     done
     [ -n "$LOCAL_SOURCE" ] \
-        || mios_warn "hermes_agent.tar.gz unusable: no python project root after extract"
+        || { mios_err "Hermes archive has no Python project root"; exit 1; }
 fi
 
-# Non-editable on purpose: pip copies hermes_cli, gateway and the rest into the
-# venv's site-packages. An editable install leaves a .pth pointing back at the
-# source tree, and the archive sources above unpack under /tmp, which is gone at
-# runtime -- the venv keeps bin/hermes but cannot import hermes_cli.
+# Validate source before creating or changing the shared interpreter or vendor tree.
+install -d -m 0755 "${AGENTS_ROOT}" "${VENV_ROOT}" "${BIN_DIR}"
+VENV_PY=python3
+for _py in python3.13 python3.12 python3.11; do
+    command -v "${_py}" >/dev/null 2>&1 && { VENV_PY="${_py}"; break; }
+done
+"$VENV_PY" -c 'import sys; sys.exit(not (3, 11) <= sys.version_info[:2] < (3, 14))' \
+    || { mios_err "Hermes requires Python >=3.11,<3.14"; exit 1; }
+mios_log "Venv interpreter: ${VENV_PY}"
+"${VENV_PY}" -m venv "${VENV_DIR}"
+if [ -x "${VENV_DIR}/bin/${VENV_PY}" ]; then
+    ln -sf "${VENV_PY}" "${VENV_DIR}/bin/python3"
+    ln -sf "${VENV_PY}" "${VENV_DIR}/bin/python"
+fi
+
+# Upstream refuses wheel/sdist builds. Editable installs must point at the
+# persistent vendor tree, never at the temporary archive extraction.
 if [ -n "$LOCAL_SOURCE" ]; then
     PIP_OFFLINE_ARGS="--no-index --find-links=/usr/share/mios/vendored/wheels/"
-    INSTALL_TARGET="$LOCAL_SOURCE"
+    if [[ -d "$LOCAL_SOURCE" ]]; then
+        [[ "$LOCAL_SOURCE" -ef "$VENV_ROOT" ]] || cp -a "$LOCAL_SOURCE/." "$VENV_ROOT/"
+        INSTALL_TARGET=(-e "$VENV_ROOT")
+    else
+        INSTALL_TARGET=("$LOCAL_SOURCE")
+    fi
 else
     # No usable vendored source. That is fine for an online build, but on an
     # offline/air-gapped build the clone below cannot succeed, and failing
@@ -107,7 +140,7 @@ else
         git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" "${VENV_ROOT}" 2>/dev/null || \
             git clone "${HERMES_REPO}" "${VENV_ROOT}" 2>/dev/null || true
     fi
-    INSTALL_TARGET="${VENV_ROOT}"
+    INSTALL_TARGET=(-e "$VENV_ROOT")
     if [ -d "/usr/share/mios/vendored/wheels" ]; then
         PIP_OFFLINE_ARGS="--find-links=/usr/share/mios/vendored/wheels/"
         if [[ "${MIOS_ONLINE_BUILD:-0}" != "1" ]]; then
@@ -131,8 +164,8 @@ _PIP_ARGS_ONLINE="${PIP_OFFLINE_ARGS//--no-index/}"
 for _venv_attempt in 1 2 3; do
     _pa="${PIP_OFFLINE_ARGS}"
     [ "${_venv_attempt}" -ge 2 ] && _pa="${_PIP_ARGS_ONLINE}"
-    if "${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check --ignore-requires-python --no-build-isolation ${_pa} ${PIP_CONSTRAINTS_ARG} \
-            ${INSTALL_TARGET} "${_REQ_ARGS[@]}" \
+    if "${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check --no-build-isolation ${_pa} ${PIP_CONSTRAINTS_ARG} \
+            "${INSTALL_TARGET[@]}" "${_REQ_ARGS[@]}" \
             aiohttp websockets "discord.py>=2.4,<3" "psycopg[binary]" "firecrawl-py" \
             "smolagents>=1.0.0" "litellm>=1.0.0" "mcp>=2.1.1,<3" 2>&1 | tail -8; then
         _venv_pip_ok=1; break
@@ -146,24 +179,14 @@ for _venv_attempt in 1 2 3; do
 done
 if [ -z "${_venv_pip_ok}" ]; then
     mios_err "Agent-venv pip install failed after 3 attempts"
-    rm -rf "${VENV_DIR}"
     exit 1
 fi
 
-# bin/hermes alone proves nothing: it survives an install whose packages are
-# missing. Require the modules hermes-worker and hermes-dashboard import, and
-# the gateway file hermes-worker patches, to resolve inside this venv.
-if ! "${VENV_DIR}/bin/python3" - <<'PY'
-import importlib.util, os, sys, sysconfig
-site = os.path.realpath(sysconfig.get_paths()["purelib"])
-for mod in ("hermes_cli", "gateway.platforms.discord"):
-    spec = importlib.util.find_spec(mod)
-    origin = os.path.realpath(spec.origin) if spec and spec.origin else ""
-    if not origin.startswith(site + os.sep):
-        sys.exit(f"{mod}: resolved to {origin or 'nothing'}, not under {site}")
-PY
+# bin/hermes alone proves nothing: require both current upstream packages to
+# resolve inside the venv or its configured persistent editable source.
+if ! _check_hermes_imports
 then
-    mios_err "Hermes venv incomplete: hermes_cli or gateway.platforms.discord is not installed in ${VENV_DIR}"
+    mios_err "Hermes venv incomplete: hermes_cli or gateway is not importable in ${VENV_DIR}"
     exit 1
 fi
 
