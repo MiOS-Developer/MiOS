@@ -25,6 +25,7 @@ localhost/mios-crawl4ai-slim:latest	local	extra	1.0
 localhost/mios-cuda	local	cuda	1.0
 localhost/mios-firecrawl:v1.0.0	local	extra	1.0
 localhost/mios-forge:latest	local	sys	1.0
+localhost/mios-llamacpp-native:latest	local	sys	1.0
 localhost/mios-node:latest	local	sys	1.0
 localhost/mios-piper:latest	local	sys	1.0
 localhost/mios-sunshine:latest	local	sys	1.0

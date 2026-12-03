@@ -94,13 +94,16 @@ CPU worker exposes one device per endpoint, named `RPC0`, `RPC1`, etc. by the
 client. Local CPU memory is deliberately excluded from automatic tensor ratios.
 
 `mios-gen distributed-inference plan --facts FILE` validates facts, GGUF metadata,
-model path/hash and context limits. It reserves file-sized weights, a conservative
-dense f16 K+V upper bound for every block/embedding dimension/slot, per-device
-workspace and a whole-layer rounding reserve. Supported GGUF architectures are
-explicit; unknown geometry fails. It clamps each reservation to both observed
-availability and the worker cap. It emits ordered `--rpc`, `--device`,
+model path/hash, actual quantization against the tool-safe floor, and context limits.
+It reserves weights plus CPU tensor-cache pages, actual per-layer GQA/hybrid f16
+K+V upper bounds, shared weights on every peer, and per-device workspace. Tensor
+offsets bound each block's weights; source713's exact f32 layer-placement algorithm
+checks every individual reservation. Unsupported geometry fails. Admission keeps
+the declared host reserve on every peer as well as its worker cap. It emits ordered `--rpc`, `--device`,
 `--tensor-split`, native `--split-mode layer`, admitted context/slots and q8 caches.
-Automatic fitting is disabled so admission cannot silently change the split.
+Automatic fitting uses the verified native `--fit off` option, and prompt-cache
+RAM is disabled. Actual executable help must advertise every emitted option.
+Availability telemetry is re-admitted without changing the reservation digest.
 
 Budgets concern available memory, not total physical RAM or advertised VRAM.
 They are not speed estimates. A slower peer or network can increase latency.
@@ -109,7 +112,7 @@ They are not speed estimates. A slower peer or network can increase latency.
 
 Keep the current model-serving lanes intact. Start a separate candidate using the
 planned argv only after checking the declared OpenAI port is vacant. Do not kill
-foreign listeners. Enable worker debug logs with `GGML_RPC_DEBUG=1` and preserve
+foreign listeners. Enable worker command logs with `GGML_RPC_DEBUG=2` and preserve
 the complete per-machine logs. Run a real completion, disconnect an in-progress
 stream and verify its work/allocations are released, then verify a missing peer
 refuses or fails the request rather than silently serving on one machine. Retain
@@ -143,10 +146,16 @@ startup header. It derives completion tokens from the raw OpenAI response and
 cancellation from native `/slots` busy-to-idle snapshots plus an interrupted SSE
 transport log. The missing-peer witness must preserve a real native connection
 failure. Caller-supplied boolean flags or allocation counters are rejected.
-Evidence files are provisioner-owned raw observations, never fixture receipts.
+Evidence files are privileged-provisioner-owned raw observations, never fixture
+receipts. Hash matches alone do not establish provenance: the reader rejects
+unprotected owners/parents, symlinks, writable files, special files and oversize
+files, opens without following links or blocking on FIFOs, and hashes exact bytes.
+Native tensor names can contain non-UTF8 bytes; graph parsing preserves the raw
+digest and reads only actual positive-node command telemetry.
 
-Provision facts, proof and logs in the declared state directory using the service
-operator's ownership; systemd `StateDirectory` also reconciles its ownership.
+Provision facts, proof and logs in the declared root-owned state directory, with
+read-only access for the inference account. The unprivileged server does not own
+or change evidence; its service deliberately does not chown that directory.
 Run `apply --facts FILE --proof FILE` to write the admitted route JSON, then place
 the evidence at the SSOT-declared paths and start the conditional
 `mios-llm-distributed.service`. `serve` repeats admission and actual native device
@@ -160,3 +169,74 @@ Current primary-source references (checked 2026-12-03):
 - [Native server slots, batching and streaming](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 - [vLLM native distributed serving](https://docs.vllm.ai/en/stable/serving/parallelism_scaling/)
 - [llama-swap capacity and queues](https://llama-swap.ai/docs/guides/routing/capacity-and-queues)
+
+## One durable shared pool
+
+The signed sharing implementation is disabled by default. A provisioner admits
+one coordinator and its workers; all participating frontdoors consume that same
+pool. A Windows-owned tailnet with a WSL guest remains one physical Blade. A
+memory-constrained guest can consume the pool without being admitted as a worker.
+
+Two kinds of evidence have different lifetimes:
+
+- `cohort-certification.json` preserves the exact native source, server/worker
+  hashes and model hash, plus the protected historical plan and real completion,
+  stream cancellation, positive allocation/graph, and peer-loss evidence. The
+  killed certification processes are historical evidence. `certify-cohort`
+  validates this evidence and writes the certificate; it never revives its PIDs.
+- `shared-native.json` is a fresh root SSHSIG lease. Its signed raw JSON binds
+  current machine and boot identities, PID/start ticks, executable/model hashes,
+  approved plan configuration and current plan, worker sessions, public tailnet
+  endpoint/model, a nonce, and the actual probe response. It expires within 120
+  seconds. The producer runs at 30-second intervals and deletes the current
+  receipt when a check fails.
+
+Provision the root-owned `shared-binding.json` and public host key through the
+already trusted SSH channel. The pinned binding authorizes stable machine,
+endpoint, source/executable/model, and plan configuration identity. Legitimate
+process restarts receive newly signed boot/PID/start/session/plan bindings;
+changes to stable policy require protected reprovisioning and exact cohort
+certification. `plan --sharing` emits the plan and its configuration digest.
+`shared-prepare --apply` independently observes the current workers through
+strict-host-key SSH, refreshes protected admission facts, and runs before the
+single coordinator starts. It does not enable consumers.
+
+The producer checks the actual coordinator arguments and executable, live host
+reserves and current worker sessions, then makes a real two-token request through
+the existing public frontdoor. Every current worker must show positive native
+allocation and a positive graph journal cursor that advances around that request.
+A prior graph record cannot satisfy the live probe. Its signature uses the
+existing root SSH Ed25519 host key and namespace `mios-native-inference-v1`;
+private key bytes are never read or exported by the implementation.
+
+Only the non-secret `{payload, signature}` envelope is added to the existing
+`/v1/cluster/health` field `native_distributed`, bounded to 64 KiB. Consumers verify
+the exact signed bytes and every stable/dynamic binding before routing. This
+signature authenticates the metadata; it does not add HTTP authentication or
+expose the unauthenticated MCP mesh. No additional public port is opened. The
+native coordinator stays on loopback; the existing frontdoor forwards the one
+admitted model. Internal `rpc_igpu` follows the existing tailnet-only firewall
+policy.
+
+Production activation requires a reviewed protected certificate and binding,
+trusted bidirectional worker SSH, current resource admission, the exact frontdoor
+forwarding configuration, an actually signed lease, and real requests through all
+frontdoors. Enable `producer` before `enabled` so the producer can be verified
+before any consumer changes its route. The GPU primary receipt remains separate.
+The matched CUDA RPC plugin has passed a real pinned-image ABI/loader/device
+probe, but GPU-plus-remote compute is not yet certified or enabled.
+
+`route_primary=false` keeps transport qualification separate from automatic brain
+selection. The qualified 700M transport model remains an internal explicit engine
+request; it does not replace the public `mios-ai` tool model. Automatic primary
+selection additionally requires a protected model qualification bound by hash in
+both its exact cohort certificate and stable pin: a native OpenAI function call
+with the requested nonce arguments, the actual native context-slot log, and
+successfully completed overlapping requests for the same admitted model. A
+capability claim or a successful short hello cannot satisfy those checks.
+
+The next primary qualification is the canonical Granite4.1:8b GGUF, with its actual
+quantization/hash and a genuinely computed RTX4090-plus-remote-CPU native cohort.
+Its source/runtime certification stays separate from the 700M transport proof.
+Only reviewed successful tool/context/concurrency/native-compute evidence can
+permit `route_primary=true`; unproven accelerators and tool quality stay explicit.

@@ -12,6 +12,7 @@ import stat
 import time
 
 import mios_lanes   # WS-1 unified inference-lane resolver
+import mios_native_sharing
 
 from mios_config import (
     _TOOL_BACKEND,
@@ -363,6 +364,8 @@ async def _pick_tool_backend() -> tuple:
     resolver: the proven native heavy reasoner when reachable, else the always-on
     light lane. Both resolver and legacy fallback require fresh native engine
     evidence before a heavy request; model identity alone is insufficient."""
+    if mios_native_sharing.primary_enabled():
+        return await mios_native_sharing.selected(await _get_client())
     gpu_state = get_gpu_arbiter_state()
     if gpu_state != "AI_EXCLUSIVE":
         # Proactive Zero-Latency Gaming Failover: GPU is not in AI_EXCLUSIVE mode
@@ -397,6 +400,11 @@ async def _pick_tool_backend_alternative(attempted):
     The resolver's probe retains GPU-arbiter and served-model checks. Fresh
     readiness here is bounded to recovery after an actual inference failure.
     """
+    distributed = (_toml_section("llamacpp") or {}).get("distributed", {})
+    shared_attempted = any(model == distributed.get("model_name") for _, model in attempted)
+    if mios_native_sharing.primary_enabled() or (mios_native_sharing.enabled() and shared_attempted):
+        # One physical pool owns its workers. A failed lease never selects a second coordinator.
+        return None
     try:
         lane = await _lane_resolver().pick_alternative("tool", attempted)
         return lane.as_tuple() if lane is not None else None
@@ -413,6 +421,9 @@ async def _pick_inference_backend(endpoint: str, model: str, *,
     Stage-specific endpoint/model choices and raw API model IDs stay exact.
     The light endpoint remains the fallback, rather than pinning every stage to it.
     """
+    distributed = (_toml_section("llamacpp") or {}).get("distributed", {})
+    if mios_native_sharing.enabled() and model == distributed.get("model_name"):
+        return await mios_native_sharing.selected(await _get_client())
     base = endpoint.rstrip("/").removesuffix("/chat/completions").rstrip("/").removesuffix("/v1")
     original = (base + "/v1" if base else "", model)
     if explicit_model or any(str(os.environ.get(key) or "").strip()
@@ -427,6 +438,8 @@ async def _pick_inference_backend(endpoint: str, model: str, *,
         return original
     try:
         return await _pick_tool_backend()
+    except mios_native_sharing.NativePoolUnavailable:
+        raise
     except Exception as exc:
         log.warning("automatic inference selection failed; retaining configured floor: %s",
                     type(exc).__name__)

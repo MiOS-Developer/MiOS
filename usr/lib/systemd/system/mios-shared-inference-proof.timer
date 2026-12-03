@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the one admitted shared native pool lease
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+Unit=mios-shared-inference-proof.service
+
+[Install]
+WantedBy=timers.target

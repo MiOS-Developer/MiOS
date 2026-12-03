@@ -1,0 +1,22 @@
+[Unit]
+Description=MiOS actual native primary inference process proof
+After=network-online.target mios-llm-heavy.service
+ConditionPathExists=/usr/bin/podman
+
+[Service]
+Type=oneshot
+RuntimeDirectory=mios/inference
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/mios-gen distributed-inference primary-proof --apply
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+TimeoutStartSec=60s
+
+[Install]
+Also=mios-primary-inference-proof.timer

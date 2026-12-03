@@ -16,6 +16,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 import mios_secset
+import mios_native_sharing
 import mios_slo
 import mios_council_diversity
 from mios_config import (
@@ -215,10 +216,11 @@ def _lane_sched_stats() -> list:
     out = []
     for lane, sem in sorted(_LANE_SEMS.items()):
         try:
-            cap = int(os.environ.get(
-                "MIOS_AGENT_LANE_CONCURRENCY_" + lane.upper(),
-                os.environ.get("MIOS_AGENT_LANE_CONCURRENCY",
-                               str(AGENT_CONCURRENCY))))
+            from mios_pipe.kernel.config import _dispatch_num
+            key = lane.replace("-", "_")
+            general = _dispatch_num("MIOS_AGENT_LANE_CONCURRENCY", "lane_concurrency", AGENT_CONCURRENCY)
+            cap = max(1, _dispatch_num("MIOS_AGENT_LANE_CONCURRENCY_" + key.upper(),
+                                       "lane_concurrency_" + key, general))
             avail = sem._value  # noqa: SLF001 -- read-only introspection
             waiters = len(getattr(sem, "_waiters", None) or [])
             out.append({
@@ -342,6 +344,7 @@ async def cluster_health_logic() -> JSONResponse:
 
         return JSONResponse({
             "object": "mios.cluster.health",
+            "native_distributed": mios_native_sharing.local_carrier(),
             "mode": _mode,
             "council_peers_up": _peers_up,
             "council_distinct_up": _distinct_up,

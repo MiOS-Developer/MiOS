@@ -6,15 +6,18 @@ Documentation=https://github.com/ggml-org/llama.cpp
 After=network-online.target
 Wants=network-online.target
 Requires=mios-operator-identity.service
+ConditionPathExists=/usr/libexec/mios/llamacpp-native/manifest.json
 
 [Service]
 Type=simple
 CacheDirectory=mios/llama-rpc
 EnvironmentFile=-/etc/default/%N
 EnvironmentFile=-/etc/sysconfig/%N
-Environment=MIOS_PORTS_RPC_IGPU=${MIOS_PORTS_RPC_IGPU}
-Environment=XDG_CACHE_HOME=%C/mios/llama-rpc
-ExecStart=/usr/bin/rpc-server --host 0.0.0.0 --port ${MIOS_PORTS_RPC_IGPU:-8550}
+Environment=LLAMA_CACHE=%C/mios/llama-rpc
+Environment=GGML_RPC_NO_RDMA=1
+Environment=GGML_RPC_DEBUG=2
+ExecCondition=/usr/bin/mios-gen distributed-inference worker
+ExecStart=/usr/bin/mios-gen distributed-inference worker --exec
 Restart=on-failure
 RestartSec=5s
 
@@ -24,6 +27,9 @@ SupplementaryGroups=video render
 
 LimitNOFILE=1048576
 LimitMEMLOCK=infinity
+MemoryHigh=4096M
+MemoryMax=4096M
+MemorySwapMax=0
 
 NoNewPrivileges=true
 ProtectSystem=strict

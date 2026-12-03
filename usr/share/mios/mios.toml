@@ -85,6 +85,7 @@ open_ports = [
   "forge_ssh",
   "llm_heavy",
   "cpu_node",
+  "rpc_igpu",
   "ssh_ca",
   "agent_pipe",
   "ai_legacy",
@@ -7583,6 +7584,24 @@ max_proof_age_s = 86400
 probe_timeout_s = 10
 min_machines = 2
 
+[llamacpp.sharing]
+# A provisioner pins stable machine/model/artifact/approved-plan identity and the
+# public SSH host key over trusted SSH. Fresh signed leases bind current processes.
+# Signing provides metadata integrity, not HTTP authentication.
+# All frontdoors consume ONE admitted pool. Only that pool's host runs the producer.
+enabled = false
+producer = false
+route_primary = false  # Requires independently qualified native tool-call/context/concurrency evidence.
+receipt_file = "/run/mios/inference/shared-native.json"
+binding_file = "/var/lib/mios/distributed-inference/shared-binding.json"
+certification_file = "/var/lib/mios/distributed-inference/cohort-certification.json"
+qualification_file = "/var/lib/mios/distributed-inference/model-qualification.json"
+signing_key = "/etc/ssh/ssh_host_ed25519_key"
+ssh_known_hosts = "/etc/mios/native-inference-known-hosts"
+health_url = ""
+max_age_s = 120
+probe_interval_s = 30
+
 [llamacpp.light_runtime]
 dropin = "/etc/containers/systemd/mios-llm-light.container.d/30-mios-light-backend.conf"
 cuda_information_dir = "/proc/driver/nvidia/gpus"
@@ -12816,7 +12835,9 @@ core = [
   "quay.io/poseidon/matchbox:latest"
 ]
 groups = ["sys", "cuda", "heavy", "extra"]
-firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro", "mios-ide"]
+# Retired primary engines are retained as migration configuration, not baked routes.
+# The IDE builds locally on first start; it is not a bound image in this inventory.
+firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro"]
 
 [build.bake.firstboot_justifications]
 "sglang" = "Heavy GPU inference image (~20GB)"
@@ -24682,7 +24703,7 @@ ConditionPathExists = "/usr/libexec/mios/llamacpp-native/manifest.json"
 Type = 'simple'
 CacheDirectory = 'mios/llama-rpc'
 EnvironmentFile = ['-/etc/default/%N', '-/etc/sysconfig/%N']
-Environment = ['LLAMA_CACHE=%C/mios/llama-rpc', 'GGML_RPC_NO_RDMA=1']
+Environment = ['LLAMA_CACHE=%C/mios/llama-rpc', 'GGML_RPC_NO_RDMA=1', 'GGML_RPC_DEBUG=2']
 ExecCondition = '/usr/bin/mios-gen distributed-inference worker'
 ExecStart = '/usr/bin/mios-gen distributed-inference worker --exec'
 Restart = 'on-failure'
@@ -24714,26 +24735,28 @@ WantedBy = 'multi-user.target'
 [units."mios-llm-distributed.service".Unit]
 Description = "'MiOS' proof-gated native distributed OpenAI inference"
 Documentation = 'file:///usr/share/mios/llamacpp/native/README.md'
-After = 'network-online.target mios-operator-identity.service'
+After = 'network-online.target mios-operator-identity.service llama-rpc-server.service'
 Wants = 'network-online.target'
 Requires = 'mios-operator-identity.service'
-ConditionPathExists = ['/usr/libexec/mios/llamacpp-native/manifest.json', '/var/lib/mios/distributed-inference/facts.json', '/var/lib/mios/distributed-inference/proof.json']
+ConditionPathExists = ['/usr/libexec/mios/llamacpp-native/manifest.json', '/var/lib/mios/distributed-inference/facts.json']
 
 [units."mios-llm-distributed.service".Service]
 Type = 'simple'
 User = '${MIOS_IDENTITY_USERNAME}'
 Group = '${MIOS_IDENTITY_USERNAME}'
 SupplementaryGroups = 'mios-llamacpp'
-StateDirectory = 'mios/distributed-inference'
 Environment = 'GGML_RPC_NO_RDMA=1'
+ExecStartPre = '+/usr/bin/mios-gen distributed-inference shared-prepare --apply'
 ExecStart = '/usr/bin/mios-gen distributed-inference serve'
-Restart = 'no'
+Restart = 'on-failure'
+RestartSec = '10s'
 MemoryHigh = '4G'
 MemoryMax = '5G'
 MemorySwapMax = '0'
 NoNewPrivileges = 'true'
 ProtectSystem = 'strict'
-ProtectHome = 'true'
+ReadWritePaths = '/var/lib/mios/distributed-inference'
+ProtectHome = 'read-only'
 PrivateTmp = 'true'
 ProtectKernelTunables = 'true'
 ProtectControlGroups = 'true'
@@ -24755,6 +24778,7 @@ ConditionPathExists = '/usr/bin/podman'
 Type = 'oneshot'
 RuntimeDirectory = 'mios/inference'
 RuntimeDirectoryMode = '0755'
+RuntimeDirectoryPreserve = 'yes'
 ExecStart = '/usr/bin/mios-gen distributed-inference primary-proof --apply'
 NoNewPrivileges = 'true'
 ProtectSystem = 'full'
@@ -24777,6 +24801,40 @@ OnUnitActiveSec = '${MIOS_AI_ENGINE_POLICY_PRIMARY_PROBE_INTERVAL_S}s'
 Unit = 'mios-primary-inference-proof.service'
 
 [units."mios-primary-inference-proof.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-shared-inference-proof.service".Unit]
+Description = "MiOS root-signed current shared native inference lease"
+After = 'network-online.target mios-llm-distributed.service'
+ConditionPathExists = '/var/lib/mios/distributed-inference/shared-binding.json'
+
+[units."mios-shared-inference-proof.service".Service]
+Type = 'oneshot'
+RuntimeDirectory = 'mios/inference'
+RuntimeDirectoryMode = '0755'
+RuntimeDirectoryPreserve = 'yes'
+ExecStart = '/usr/bin/mios-gen distributed-inference shared-proof --apply'
+NoNewPrivileges = 'true'
+ProtectSystem = 'strict'
+ProtectHome = 'read-only'
+PrivateTmp = 'true'
+ProtectKernelTunables = 'true'
+ProtectControlGroups = 'true'
+RestrictAddressFamilies = 'AF_INET AF_INET6 AF_UNIX'
+TimeoutStartSec = '55s'
+
+[units."mios-shared-inference-proof.service".Install]
+Also = 'mios-shared-inference-proof.timer'
+
+[units."mios-shared-inference-proof.timer".Unit]
+Description = 'Refresh the one admitted shared native pool lease'
+
+[units."mios-shared-inference-proof.timer".Timer]
+OnBootSec = '30s'
+OnUnitActiveSec = '${MIOS_LLAMACPP_SHARING_PROBE_INTERVAL_S}s'
+Unit = 'mios-shared-inference-proof.service'
+
+[units."mios-shared-inference-proof.timer".Install]
 WantedBy = 'timers.target'
 
 [units."mios-additionalimagestores-perms.path".Unit]

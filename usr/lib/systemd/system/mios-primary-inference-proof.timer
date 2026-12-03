@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh actual primary llama.cpp process proof
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+Unit=mios-primary-inference-proof.service
+
+[Install]
+WantedBy=timers.target

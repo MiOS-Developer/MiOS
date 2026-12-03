@@ -91,6 +91,18 @@ class _FwEnv(unittest.TestCase):
 
 
 class TestServicesFirewall(_FwEnv):
+    def test_native_tensor_worker_is_tailnet_only_and_coordinator_stays_local(self):
+        self.assertIn("rpc_igpu", OPEN)
+        self.assertNotIn("llm_distributed", OPEN)
+        rpc = "%d/tcp" % SSOT["ports"]["rpc_igpu"]
+        coordinator = "%d/tcp" % SSOT["ports"]["llm_distributed"]
+        st, _ = self.run_fw({"public": self._z(ports=[rpc]), "FedoraServer": self._z()})
+        self.assertIn(rpc, st["services"]["mios-services"])
+        self.assertNotIn(coordinator, st["services"]["mios-services"])
+        self.assertIn("mios-services", st["zones"]["FedoraServer"]["services"])
+        self.assertNotIn("mios-services", st["zones"]["public"]["services"])
+        self.assertNotIn(rpc, st["zones"]["public"]["ports"])
+
     def test_every_open_port_is_tailnet_only_and_plain_openings_are_scrubbed(self):
         plain = ["%d/tcp" % PORTS[k] for k in ("ssh", "cockpit", "open_webui", "guacamole_web")] + ["22/tcp"]
         st, err = self.run_fw({"public": self._z(ports=plain), "FedoraServer": self._z(), "trusted": self._z()})

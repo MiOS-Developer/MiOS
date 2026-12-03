@@ -1,0 +1,37 @@
+[Unit]
+Description='MiOS' proof-gated native distributed OpenAI inference
+Documentation=file:///usr/share/mios/llamacpp/native/README.md
+After=network-online.target mios-operator-identity.service llama-rpc-server.service
+Wants=network-online.target
+Requires=mios-operator-identity.service
+ConditionPathExists=/usr/libexec/mios/llamacpp-native/manifest.json
+ConditionPathExists=/var/lib/mios/distributed-inference/facts.json
+
+[Service]
+Type=simple
+User=user
+Group=user
+SupplementaryGroups=mios-llamacpp
+Environment=GGML_RPC_NO_RDMA=1
+ExecStartPre=+/usr/bin/mios-gen distributed-inference shared-prepare --apply
+ExecStart=/usr/bin/mios-gen distributed-inference serve
+Restart=on-failure
+RestartSec=10s
+MemoryHigh=4G
+MemoryMax=5G
+MemorySwapMax=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mios/distributed-inference
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+RestrictRealtime=true
+KillMode=control-group
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target
