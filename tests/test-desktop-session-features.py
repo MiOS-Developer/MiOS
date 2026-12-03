@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers
 import importlib.machinery
 import importlib.util
 import json
@@ -206,6 +206,24 @@ class LockScreen(unittest.TestCase):
         said = result.stdout + result.stderr
         self.assertIn("Couldn't connect to a wayland compositor", said)
         self.assertNotIn("Config", said)
+
+
+class Launchers(unittest.TestCase):
+    """The drawer's MiOS tiles have a picture and open something a person can read."""
+
+    @unittest.skipUnless(os.path.isdir("/usr/share/icons/AdwaitaLegacy"), "the icon theme is not installed")
+    def test_every_icon_is_in_the_installed_icon_theme(self):
+        themes = [pathlib.Path("/usr/share/icons", name) for name in (SSOT["appearance"]["icon_theme"], "AdwaitaLegacy", "hicolor")]
+        have = {path.stem for theme in themes for path in theme.rglob("*.*")}
+        from_the_app = {"cockpit"}  # the program's own package brings it, as a Flatpak app ID does
+        missing = [(name, entry["icon"]) for name, entry in SSOT["desktop"]["launchers"].items()
+                   if isinstance(entry, dict) and "icon" in entry and entry["icon"] not in have | from_the_app
+                   and "/" not in entry["icon"] and "." not in entry["icon"]]
+        self.assertEqual(missing, [])
+
+    def test_a_service_tile_opens_a_page_not_an_api(self):
+        self.assertEqual([name for name, entry in SSOT["desktop"]["launchers"].items()
+                          if isinstance(entry, dict) and str(entry.get("path", "")).startswith("/v1")], [])
 
 
 if __name__ == "__main__":
