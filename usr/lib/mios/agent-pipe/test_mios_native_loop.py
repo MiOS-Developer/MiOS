@@ -811,6 +811,21 @@ def _run_explicit_model_and_limit_contract():
                     "max_tokens": 8, "polish_max_tokens": 8}, seen
     print("explicit API model and generation limit reach native tool/final/polish: OK")
 
+    # Every identity the front door shows for the agent must reach the configured
+    # backend model. Forwarding it verbatim got a 404 from the lane and an empty answer.
+    from unittest import mock
+    from mios_pipe.kernel import config as kernel_config
+    sections = {"ai": {"agent_model": "MiOS AI"}, "owui": {"model_id": "mios-ai"}}
+    with mock.patch.object(kernel_config, "_toml_section", lambda name: sections.get(name, {})):
+        for requested, expected in (("mios-ai", "m"), ("MiOS AI", "m"), ("mios-agent", "mios-agent")):
+            seen.clear()
+            asyncio.run(M._respond_native_loop_direct(
+                {}, streaming=False, chat_id="alias", model=requested, session_id=None,
+                last_user_text="Hello", persona_system="",
+                messages=[{"role": "user", "content": "Hello"}], requested_model=requested))
+            assert seen["model"] == expected, (requested, seen)
+    print("advertised agent identities select the configured backend model: OK")
+
 
 
 def _run_explicit_target_failure_does_not_substitute_another_model():

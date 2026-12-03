@@ -582,11 +582,8 @@ async def _respond_native_loop_direct(
                 await asyncio.gather(_wtask, return_exceptions=True)
         return StreamingResponse(_stream_native(), media_type="text/event-stream")
     requested_model = kwargs.get("requested_model")
-    agent_alias = ""
-    if requested_model:
-        from mios_config import _toml_section
-        agent_alias = str((_toml_section("ai") or {}).get("agent_model") or "")
-    explicit_model = bool(requested_model and requested_model != agent_alias)
+    from mios_config import _toml_section, is_agent_alias
+    explicit_model = bool(requested_model) and not is_agent_alias(requested_model, _toml_section)
     automatic_fallback = not explicit_model and not any(
         str(os.environ.get(key) or "").strip()
         for key in ("MIOS_AGENT_PIPE_BACKEND", "MIOS_AGENT_PIPE_BACKEND_MODEL"))

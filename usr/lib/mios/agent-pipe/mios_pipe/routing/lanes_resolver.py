@@ -447,9 +447,8 @@ async def _pick_inference_backend(endpoint: str, model: str, *,
 
 async def _pick_client_inference_backend(requested_model=None) -> tuple:
     """Resolve the public agent alias while preserving caller-selected model IDs."""
-    from mios_config import BACKEND, BACKEND_MODEL
-    agent_model = str((_toml_section("ai") or {}).get("agent_model") or "").strip()
-    explicit_model = bool(requested_model and requested_model != agent_model)
+    from mios_config import BACKEND, BACKEND_MODEL, is_agent_alias
+    explicit_model = bool(requested_model) and not is_agent_alias(requested_model, _toml_section)
     return await _pick_inference_backend(
         BACKEND, str(requested_model) if explicit_model else BACKEND_MODEL,
         endpoint_env=("MIOS_AGENT_PIPE_BACKEND",),
