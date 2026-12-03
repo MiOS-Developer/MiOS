@@ -8,12 +8,12 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 source "$(dirname "$0")/lib/common.sh"
 
-# The admin port, plus the SSH protocol port while [ports].ssh_protocol differs from it.
+# The admin port, plus the SSH protocol port while [ports].ssh_wsl differs from it.
 _ssh_ports=("${MIOS_PORTS_SSH}")
-if [[ -n "${MIOS_PORTS_SSH_PROTOCOL:-}" && "${MIOS_PORTS_SSH_PROTOCOL}" != "${MIOS_PORTS_SSH}" ]]; then
-    _ssh_ports+=("${MIOS_PORTS_SSH_PROTOCOL}")
+if [[ -n "${MIOS_PORTS_SSH_WSL:-}" && "${MIOS_PORTS_SSH_WSL}" != "${MIOS_PORTS_SSH}" ]]; then
+    _ssh_ports+=("${MIOS_PORTS_SSH_WSL}")
 fi
-mios_log "Pin host admin sshd to ${_ssh_ports[*]} ([ports].ssh, [ports].ssh_protocol) via drop-in"
+mios_log "Pin host admin sshd to ${_ssh_ports[*]} ([ports].ssh, [ports].ssh_wsl) via drop-in"
 
 install -d -m 0755 /etc/ssh/sshd_config.d
 printf 'Port %s\n' "${_ssh_ports[@]}" > /etc/ssh/sshd_config.d/09-mios-ssh-port.conf

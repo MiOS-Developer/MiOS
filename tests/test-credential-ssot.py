@@ -1431,6 +1431,27 @@ class TestSshdPolicy(unittest.TestCase):
         for var in ("MIOS_SSH_CA_CA_FILE", "MIOS_SSH_CA_PRINCIPALS_DIR", "MIOS_SSH_USER"):
             self.assertIn("${" + var + ":?", step, f"{var} is not required by the build step")
 
+    def test_admin_and_protocol_listeners_share_the_registered_transport(self):
+        import tomllib
+        with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as source:
+            ports = tomllib.load(source)["ports"]
+        self.assertNotIn("ssh_protocol", ports)
+        self.assertEqual(ports["categories"]["admin"]["pinned"]["ssh_wsl"], ports["ssh_wsl"])
+        with open(os.path.join(ROOT, "automation/46-sshd-port.sh"), encoding="utf-8") as source:
+            stage = source.read()
+        block = stage[stage.index('_ssh_ports=('):stage.index('mios_log "Pin host admin sshd')]
+        self.assertNotRegex(block, r"\b22\b", "protocol port must come from its registered SSOT key")
+        self.assertNotIn("SSH_PROTOCOL", block)
+        for admin, protocol, expected in ((ports["ssh"], ports["ssh_wsl"], ["8100", "22"]),
+                                          (22, 22, ["22"]), (8110, 2222, ["8110", "2222"])):
+            with self.subTest(admin=admin, protocol=protocol):
+                env = dict(os.environ, MIOS_PORTS_SSH=str(admin), MIOS_PORTS_SSH_WSL=str(protocol))
+                env.pop("MIOS_PORTS_SSH_PROTOCOL", None)
+                result = subprocess.run(["bash", "-eu", "-c", block + '\nprintf "%s\\n" "${_ssh_ports[@]}"'],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_the_ssh_user_exists_unprivileged(self):
         import tomllib
         with open(os.path.join(ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
