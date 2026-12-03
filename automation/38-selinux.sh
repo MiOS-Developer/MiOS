@@ -15,7 +15,17 @@ fi
 
 if command -v semanage &>/dev/null; then
     mios_log "Applying SELinux booleans and fcontexts"
-    semanage import <<'EOSEM' 2>/dev/null || true
+    # One transaction per entry: semanage import is all-or-nothing, so one entry the loaded
+    # policy cannot take (ceph_var_lib_t without the ceph module) used to drop every boolean
+    # and fcontext here without a word.
+    _sem_failed=0
+    while IFS= read -r _sem; do
+        [[ -n "$_sem" ]] || continue
+        if ! _sem_out="$(printf '%s\n' "$_sem" | semanage import 2>&1)"; then
+            mios_warn "semanage: '${_sem}' not applied: ${_sem_out##*$'\n'}"
+            _sem_failed=$((_sem_failed + 1))
+        fi
+    done <<'EOSEM'
 boolean -m --on container_manage_cgroup
 boolean -m --on container_use_cephfs
 boolean -m --on daemons_dump_core
@@ -30,15 +40,19 @@ fcontext -a -t ceph_var_lib_t '/var/lib/ceph(/.*)?'
 fcontext -a -t ceph_log_t '/var/log/ceph(/.*)?'
 fcontext -a -t xdm_var_lib_t '/var/lib/gnome-remote-desktop(/.*)?'
 fcontext -a -t svirt_tmpfs_t '/dev/shm/looking-glass'
+fcontext -a -t bin_t '/usr/lib/mios/agents/\.venv/bin(/.*)?'
 port -a -t websm_port_t -p tcp 8090
 EOSEM
     restorecon -v /boot/bootupd-state.json 2>/dev/null || true
     restorecon -R /usr/share/accountsservice 2>/dev/null || true
     restorecon -R /var/lib/gnome-remote-desktop 2>/dev/null || true
+    # The agents venv entry points are programs: bin_t gives their services the normal
+    # domain transition instead of leaving them in init_t.
+    restorecon -R /usr/lib/mios/agents/.venv/bin 2>/dev/null || true
     # Looking Glass framebuffer (mios.toml [vm.looking_glass] shm_path / shm_selinux_type): QEMU (svirt_t)
     # gets EACCES on the tmpfiles-created file while it carries the /dev/shm default tmpfs_t.
     restorecon /dev/shm/looking-glass 2>/dev/null || true
-    mios_ok "Booleans and fcontexts applied"
+    mios_ok "Booleans and fcontexts applied (${_sem_failed} entries the loaded policy does not take)"
 fi
 
 if command -v checkmodule &>/dev/null && command -v semodule_package &>/dev/null; then
