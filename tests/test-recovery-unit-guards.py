@@ -4,12 +4,99 @@
 # AI-functions: GuardConditions
 import os
 import re
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
+import venv
 
 ROOT=Path(__file__).resolve().parents[1]
+
+class HermesRuntimeReadiness(unittest.TestCase):
+    """Execute the units' real condition in copied and editable Python installs."""
+    def setUp(self):
+        self.temporary=tempfile.TemporaryDirectory(prefix='mios-hermes-condition-')
+        self.addCleanup(self.temporary.cleanup)
+        self.base=Path(self.temporary.name)
+        self.venv=self.base/'venv'
+        venv.EnvBuilder(with_pip=False).create(self.venv)
+        self.python=self.venv/'bin/python3'
+        result=subprocess.check_output([str(self.python),'-c','import sysconfig; print(sysconfig.get_paths()["purelib"])'],text=True)
+        self.site=Path(result.strip())
+        self.home=self.base/'uncreated-home'
+        with (ROOT/'usr/share/mios/mios.toml').open('rb') as source:
+            self.units=tomllib.load(source)['units']
+
+    def packages(self,root,names=('hermes_cli','gateway')):
+        for name in names:
+            package=root/name
+            package.mkdir(parents=True)
+            (package/'__init__.py').write_text("raise RuntimeError('application initialization must not run in a readiness condition')\n")
+
+    def editable(self,source):
+        # A PEP 660-style finder registers through site initialization, as the
+        # real persistent editable deployment does. No application is imported.
+        (self.site/'mios_condition_finder.py').write_text(
+            'import importlib.machinery, sys\n'
+            'class Finder:\n'
+            '    @classmethod\n'
+            '    def find_spec(cls, fullname, path=None, target=None):\n'
+            "        if fullname in ('hermes_cli', 'gateway'):\n"
+            f'            return importlib.machinery.PathFinder.find_spec(fullname, [{str(source)!r}])\n'
+            'sys.meta_path.append(Finder)\n')
+        (self.site/'__editable__.mios_condition.pth').write_text('import mios_condition_finder\n')
+
+    def probe(self,passed):
+        for name in ('hermes-worker.service','hermes-dashboard.service'):
+            with self.subTest(unit=name):
+                command=shlex.split(self.units[name]['Service']['ExecCondition'])
+                self.assertEqual(command[0],'/usr/lib/mios/agents/.venv/bin/python3')
+                command[0]=str(self.python)
+                result=subprocess.run(command,cwd=self.base,
+                    env=dict(os.environ,HOME=str(self.home),HERMES_HOME=str(self.home),PYTHONPATH=str(self.base)),
+                    capture_output=True,text=True,timeout=5)
+                if passed:self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                else:self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertFalse(self.home.exists(),'readiness must not create application state')
+
+    def test_copied_packages_pass_without_application_initialization(self):
+        self.packages(self.site)
+        self.probe(True)
+
+    def test_persistent_editable_packages_pass_without_application_initialization(self):
+        source=self.base/'persistent-source'
+        self.packages(source)
+        self.editable(source)
+        self.probe(True)
+
+    def test_missing_editable_source_fails(self):
+        self.editable(self.base/'missing-source')
+        self.probe(False)
+
+    def test_missing_package_cannot_be_supplied_by_cwd_or_pythonpath(self):
+        self.packages(self.site,('hermes_cli',))
+        self.packages(self.base,('gateway',))
+        self.probe(False)
+
+    def test_broken_editable_finder_fails(self):
+        (self.site/'mios_condition_finder.py').write_text("raise RuntimeError('planted broken finder')\n")
+        (self.site/'__editable__.mios_condition.pth').write_text('import mios_condition_finder\n')
+        self.probe(False)
+
+    def test_unit_projection_preserves_entrypoint_conditions(self):
+        for name in ('hermes-worker.service','hermes-dashboard.service'):
+            unit=self.units[name]
+            self.assertNotIn('ConditionPathExistsGlob',unit['Unit'])
+            paths=unit['Unit']['ConditionPathExists']
+            paths=paths if isinstance(paths,list) else [paths]
+            self.assertIn('/usr/lib/mios/agents/.venv/bin/hermes',paths)
+            if name=='hermes-dashboard.service':self.assertIn('/usr/lib/mios/agents/.venv/bin/fastapi',paths)
+            command=unit['Service']['ExecCondition']
+            rendered=(ROOT/'usr/lib/systemd/system'/name).read_text()
+            self.assertIn('ExecCondition='+command+'\n',rendered)
+
 @unittest.skipUnless(os.getuid()==0 and os.environ.get('MIOS_RECOVERY_UNIT_LIVE')=='1','opt in as root to private mount-namespace condition tests')
 class GuardConditions(unittest.TestCase):
     def evaluate(self,unit,passed,mounts):

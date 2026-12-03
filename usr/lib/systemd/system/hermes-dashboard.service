@@ -16,14 +16,14 @@ After=mios-agent-pipe.service
 # venv isn't there yet, skip rather than crash-loop.
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/fastapi
-# bin/hermes survives a venv whose packages never landed (an editable install
-# whose source tree is gone); require hermes_cli itself in site-packages.
-ConditionPathExistsGlob=/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli
+# Discover runtime packages as the service user, including persistent editable
+# installs. Do not import application code or create its data root in the probe.
 
 [Service]
 Type=simple
 User=mios-ai
 Group=mios-ai
+ExecCondition=/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(name) is not None for name in ('hermes_cli','gateway')) else 1)"
 
 # HERMES_HOME points at the dashboard's data root (kanban.db lives here)
 Environment=HERMES_HOME=/var/lib/mios/hermes

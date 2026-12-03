@@ -24433,13 +24433,13 @@ comment_2 = "# Soft-dep on the gateway; we share its HERMES_HOME, kanban.db, mem
 "After#2" = 'mios-agent-pipe.service'
 comment_3 = "\n# Without the [web] extras (fastapi + uvicorn) installed into the venv,\n# `hermes dashboard` aborts. mios-hermes-firstboot installs them; if the\n# venv isn't there yet, skip rather than crash-loop."
 ConditionPathExists = ['/usr/lib/mios/agents/.venv/bin/hermes', '/usr/lib/mios/agents/.venv/bin/fastapi']
-comment_4 = "# bin/hermes survives a venv whose packages never landed (an editable install\n# whose source tree is gone); require hermes_cli itself in site-packages."
-ConditionPathExistsGlob = '/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli'
+comment_4 = "# Discover runtime packages as the service user, including persistent editable\n# installs. Do not import application code or create its data root in the probe."
 
 [units."hermes-dashboard.service".Service]
 Type = 'simple'
 User = 'mios-ai'
 Group = 'mios-ai'
+ExecCondition = '''/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(name) is not None for name in ('hermes_cli','gateway')) else 1)"'''
 comment_1 = "\n# HERMES_HOME points at the dashboard's data root (kanban.db lives here)"
 Environment = 'HERMES_HOME=/var/lib/mios/hermes'
 comment_2 = "# Image-build (automation/72-hermes-agent.sh) installs the patched,\n# self-hosted React SPA into the venv's hermes_cli/web_dist. That's\n# where `hermes dashboard` looks by default, so no HERMES_WEB_DIST\n# override is needed in the happy path. If the SPA build was skipped\n# (no node/npm, network blocked, etc.), the dashboard exits early --\n# /usr/share/mios/hermes-agent/web_dist_stub holds the curl-recipes\n# fallback page; set the env var below to switch to backend-only mode:\n#   Environment=HERMES_WEB_DIST=/usr/share/mios/hermes-agent/web_dist_stub\n# Don't try to launch a browser in a headless service context."
@@ -24506,14 +24506,14 @@ Documentation = 'https://github.com/NousResearch/hermes-agent'
 comment_2 = "# R8: dropped After=mios-ai-firstboot.service -- the worker rides the venv + its own\n# provisioner (hermes-worker-firstboot) + the inference lanes, NOT the boot-time\n# GGUF/vLLM fetch owned by mios-ai-firstboot.\n# The heavy lane is ordering only: Wants= would start mios-llm-heavy even though\n# it is preset-disabled; its own enablement gates it ([ai].heavy_engine picks the engine)."
 After = 'network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service'
 Wants = 'network-online.target mios-llm-light.service hermes-worker-firstboot.service'
-comment_3 = "# Skip cleanly if the direct install didn't land. bin/hermes survives a venv whose\n# packages never landed (an editable install whose source tree is gone), so\n# require hermes_cli itself in site-packages too."
+comment_3 = "# Keep the entrypoint gate; discover runtime packages as the service user in\n# ExecCondition so persistent editable installs work and missing sources skip."
 ConditionPathExists = '/usr/lib/mios/agents/.venv/bin/hermes'
-ConditionPathExistsGlob = '/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli'
 
 [units."hermes-worker.service".Service]
 Type = 'simple'
 User = 'mios-ai'
 Group = 'mios-ai'
+ExecCondition = '''/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(name) is not None for name in ('hermes_cli','gateway')) else 1)"'''
 comment_1 = "# SEPARATE HERMES_HOME + HOME => fully isolated pid/lock/state/DBs/config AND a\n# distinct $HOME/XDG so the discord scope-lock dir (derived from $HOME) can\n# never collide with another instance's. Discord is off here regardless."
 Environment = ['HOME=/var/lib/mios/hermes-worker', 'HERMES_HOME=/var/lib/mios/hermes-worker']
 comment_2 = '# Retrieval endpoints (same as the primary -- retrieval, not inference, Law 5).'

@@ -23,16 +23,15 @@ Documentation=https://github.com/NousResearch/hermes-agent
 # it is preset-disabled; its own enablement gates it ([ai].heavy_engine picks the engine).
 After=network-online.target mios-llm-heavy.service mios-llm-light.service hermes-worker-firstboot.service
 Wants=network-online.target mios-llm-light.service hermes-worker-firstboot.service
-# Skip cleanly if the direct install didn't land. bin/hermes survives a venv whose
-# packages never landed (an editable install whose source tree is gone), so
-# require hermes_cli itself in site-packages too.
+# Keep the entrypoint gate; discover runtime packages as the service user in
+# ExecCondition so persistent editable installs work and missing sources skip.
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes
-ConditionPathExistsGlob=/usr/lib/mios/agents/.venv/lib/python3*/site-packages/hermes_cli
 
 [Service]
 Type=simple
 User=mios-ai
 Group=mios-ai
+ExecCondition=/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(name) is not None for name in ('hermes_cli','gateway')) else 1)"
 # SEPARATE HERMES_HOME + HOME => fully isolated pid/lock/state/DBs/config AND a
 # distinct $HOME/XDG so the discord scope-lock dir (derived from $HOME) can
 # never collide with another instance's. Discord is off here regardless.
