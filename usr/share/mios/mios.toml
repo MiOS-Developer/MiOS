@@ -27540,7 +27540,8 @@ CPUAccounting = 'yes'
 IOAccounting = 'yes'
 
 [units."system.slice.d/cpuset.conf".Slice]
-AllowedCPUs = '0-3'
+comment = "# AI-hint: Leaves every core to system services. A fixed list here confines all of them, inference lanes included, on every machine whatever its core count."
+AllowedCPUs = ''
 
 [units."systemd-binfmt.service.d/10-wsl.conf".Unit]
 comment = '# AI-hint: Prevents systemd-binfmt.service from entering a failed state under WSL2 when /proc/sys/fs/binfmt_misc is mounted read-only.'

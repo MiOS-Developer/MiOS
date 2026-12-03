@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 4544,
-  "total_metadata_entries": 3688,
-  "total_hints": 3681,
+  "total_metadata_entries": 3689,
+  "total_hints": 3682,
   "total_functions_indexed": 2745,
   "total_related_links": 7784,
   "entries": [
@@ -26918,6 +26918,15 @@
         "automation/24-cpu-affinity.sh",
         "usr/libexec/mios/mios-core-sched"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/system.slice.d/cpuset.conf",
+      "hint": "Leaves every core to system services. A fixed list here confines all of them, inference lanes included, on every machine whatever its core count.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",

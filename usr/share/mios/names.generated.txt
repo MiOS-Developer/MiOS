@@ -7860,6 +7860,7 @@ units.system.slice.d/20-cpu-affinity.conf.Slice.comment  MIOS_UNITS_SYSTEM_SLICE
 units.system.slice.d/20-cpu-affinity.conf.Slice.CPUWeight  MIOS_UNITS_SYSTEM_SLICE_D_20_CPU_AFFINITY_CONF_SLICE_CPUWEIGHT
 units.system.slice.d/20-cpu-affinity.conf.Slice.CPUAccounting  MIOS_UNITS_SYSTEM_SLICE_D_20_CPU_AFFINITY_CONF_SLICE_CPUACCOUNTING
 units.system.slice.d/20-cpu-affinity.conf.Slice.IOAccounting  MIOS_UNITS_SYSTEM_SLICE_D_20_CPU_AFFINITY_CONF_SLICE_IOACCOUNTING
+units.system.slice.d/cpuset.conf.Slice.comment  MIOS_UNITS_SYSTEM_SLICE_D_CPUSET_CONF_SLICE_COMMENT
 units.system.slice.d/cpuset.conf.Slice.AllowedCPUs  MIOS_UNITS_SYSTEM_SLICE_D_CPUSET_CONF_SLICE_ALLOWEDCPUS
 units.systemd-binfmt.service.d/10-wsl.conf.Unit.comment  MIOS_UNITS_SYSTEMD_BINFMT_SERVICE_D_10_WSL_CONF_UNIT_COMMENT
 units.systemd-binfmt.service.d/10-wsl.conf.Unit.ConditionPathIsReadWrite  MIOS_UNITS_SYSTEMD_BINFMT_SERVICE_D_10_WSL_CONF_UNIT_CONDITIONPATHISREADWRITE
