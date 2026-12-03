@@ -100,29 +100,38 @@ _tg_out="$(mktemp -d)"
 _tg_before="$(mktemp)"
 rpm -qa --qf '%{NAME}\n' | sort -u > "$_tg_before"
 install_packages_strict "tuigreet-build"
-/usr/libexec/mios/mios-gen build-tuigreet --root "$_tg_root" --out "$_tg_out"
-_tg_rpms=("$_tg_out"/*.rpm)
-_tg_srpms=("$_tg_out"/source/*.src.rpm)
-[[ ${#_tg_rpms[@]} -eq 1 && -f "${_tg_rpms[0]}" && ${#_tg_srpms[@]} -eq 1 && -f "${_tg_srpms[0]}" ]] \
-    || { mios_err "The patched greeter must have one binary RPM and its matching source RPM"; exit 1; }
-_rpm_artifacts sign --rpm "${_tg_rpms[@]}"
-if ! _tg_provider="$(rpm -q --whatprovides /usr/bin/tuigreet --qf '%{NAME}\n')"; then
-    [[ ! -e /usr/bin/tuigreet && ! -L /usr/bin/tuigreet ]] \
-        || { mios_err "Refusing to replace an unowned greeter executable"; exit 1; }
-    dnf -y install "${_tg_rpms[0]}"
-elif [[ "$_tg_provider" == "$_tg_package" ]]; then
-    dnf -y reinstall "${_tg_rpms[0]}"
+_tg_produce() {
+    /usr/libexec/mios/mios-gen build-tuigreet --root "$_tg_root" --out "$_tg_out"
+    _tg_rpms=("$_tg_out"/*.rpm)
+    _tg_srpms=("$_tg_out"/source/*.src.rpm)
+    [[ ${#_tg_rpms[@]} -eq 1 && -f "${_tg_rpms[0]}" && ${#_tg_srpms[@]} -eq 1 && -f "${_tg_srpms[0]}" ]] \
+        || { mios_err "The patched greeter must have one binary RPM and its matching source RPM"; exit 1; }
+    _rpm_artifacts sign --rpm "${_tg_rpms[@]}"
+    if ! _tg_provider="$(rpm -q --whatprovides /usr/bin/tuigreet --qf '%{NAME}\n')"; then
+        [[ ! -e /usr/bin/tuigreet && ! -L /usr/bin/tuigreet ]] \
+            || { mios_err "Refusing to replace an unowned greeter executable"; exit 1; }
+        dnf -y install "${_tg_rpms[0]}"
+    elif [[ "$_tg_provider" == "$_tg_package" ]]; then
+        dnf -y reinstall "${_tg_rpms[0]}"
+    else
+        rpm -qp --qf '[%{CONFLICTNAME}\n]' "${_tg_rpms[0]}" | grep -Fx -- "$_tg_provider" \
+            || { mios_err "Unreviewed installed greeter provider: $_tg_provider"; exit 1; }
+        dnf -y swap "$_tg_provider" "${_tg_rpms[0]}"
+    fi
+    rpm -q --quiet -- "$_tg_package"
+    _rpm_artifacts retain --producer tuigreet --rpm "${_tg_rpms[@]}" --source-rpm "${_tg_srpms[@]}"
+    _rpm_artifacts seal
+    install -D -m 0644 "${_tg_srpms[0]}" "$_tg_sources/$(basename "${_tg_srpms[0]}")"
+    install -D -m 0644 "$_tg_out/build.json" "$_tg_sources/build.json"
+    install -D -m 0644 "$_tg_out/source/vendor-inventory.json" "$_tg_sources/vendor-inventory.json"
+}
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    # As with the compositor: a live host that cannot build the patched greeter keeps its installed one.
+    set +e; ( set -e; _tg_produce ); _tg_rc=$?; set -e
+    (( _tg_rc == 0 )) || mios_warn "Patched greeter not rebuilt on this host; keeping the installed greeter"
 else
-    rpm -qp --qf '[%{CONFLICTNAME}\n]' "${_tg_rpms[0]}" | grep -Fx -- "$_tg_provider" \
-        || { mios_err "Unreviewed installed greeter provider: $_tg_provider"; exit 1; }
-    dnf -y swap "$_tg_provider" "${_tg_rpms[0]}"
+    _tg_produce
 fi
-rpm -q --quiet -- "$_tg_package"
-_rpm_artifacts retain --producer tuigreet --rpm "${_tg_rpms[@]}" --source-rpm "${_tg_srpms[@]}"
-_rpm_artifacts seal
-install -D -m 0644 "${_tg_srpms[0]}" "$_tg_sources/$(basename "${_tg_srpms[0]}")"
-install -D -m 0644 "$_tg_out/build.json" "$_tg_sources/build.json"
-install -D -m 0644 "$_tg_out/source/vendor-inventory.json" "$_tg_sources/vendor-inventory.json"
 mapfile -t _tg_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_tg_before" - | grep -vxF -- "$_tg_package")
 if ((${#_tg_added[@]})); then dnf -y remove --noautoremove "${_tg_added[@]}"; fi
 rm -f -- "$_tg_before"
