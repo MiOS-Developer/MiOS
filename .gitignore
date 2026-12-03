@@ -374,6 +374,10 @@ etc/fapolicyd/*
 etc/xdg/*
 # System-wide default applications, rendered by mios-gen render-desktop from [desktop.default_applications].
 !/etc/xdg/mimeapps.list
+# The lock screen, rendered from [dotfiles.registry.hyprlock].
+!/etc/xdg/hypr/
+etc/xdg/hypr/*
+!/etc/xdg/hypr/hyprlock.conf
 !/etc/xdg/xdg-desktop-portal/
 etc/xdg/xdg-desktop-portal/*
 !/etc/xdg/xdg-desktop-portal/portals.conf

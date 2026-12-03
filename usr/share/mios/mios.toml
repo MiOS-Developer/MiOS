@@ -19136,6 +19136,13 @@ target = "usr/share/mios/rofi/config.rasi"
 [dotfiles.registry.rofi.apply.target]
 linux = "~/.config/rofi/config.rasi"
 
+# The lock screen ([desktop.topbar.commands].lock). hyprlock exits at once when it finds no configuration.
+[dotfiles.registry.hyprlock]
+template = "usr/share/mios/theme/templates/hyprlock.conf.tmpl"
+target   = "etc/xdg/hypr/hyprlock.conf"
+[dotfiles.registry.hyprlock.apply.target]
+linux = "~/.config/hypr/hyprlock.conf"
+
 [dotfiles.registry.quickshell]
 template = "usr/share/mios/theme/templates/quickshell-Theme.qml.tmpl"
 target   = "usr/share/mios/quickshell/Theme.qml"

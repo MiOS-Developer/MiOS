@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # AI-hint: What a person at a MiOS desktop has to find working: the system dconf defaults (font, cursor, window buttons)
 #          reach GTK apps, the default cursor theme is the MiOS one, Steam's
-#          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it and the on-screen
-#          keyboard types. Each case runs the real install stage or program in private and reads the result the way an application does.
-# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard
+#          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
+#          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
+# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen
 import importlib.machinery
 import importlib.util
 import json
 import os
 import pathlib
 import re
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -190,6 +191,21 @@ class OnScreenKeyboard(unittest.TestCase):
             with self.subTest(char=char, **state):
                 self.assertEqual(self.typed(char, key, **state),
                                  [f'hl.dsp.send_shortcut({{mods = "{mods}", key = "{want}", window = "activewindow"}})'])
+
+
+@unittest.skipUnless(shutil.which("hyprlock"), "hyprlock is not installed")
+class LockScreen(unittest.TestCase):
+    """hyprlock reads its configuration first and exits without one, so the lock button would do nothing."""
+
+    def test_the_locker_finds_a_configuration_it_accepts(self):
+        self.assertEqual(SSOT["desktop"]["topbar"]["commands"]["lock"], "hyprlock")
+        with tempfile.TemporaryDirectory(prefix="mios-lock-") as home:  # no compositor here: it stops after reading it
+            env = {"PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "XDG_CONFIG_DIRS": str(ROOT / "etc/xdg")}
+            result = subprocess.run(["timeout", "10", "hyprlock"], env=env, capture_output=True, text=True, timeout=20,
+                                    preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+        said = result.stdout + result.stderr
+        self.assertIn("Couldn't connect to a wayland compositor", said)
+        self.assertNotIn("Config", said)
 
 
 if __name__ == "__main__":

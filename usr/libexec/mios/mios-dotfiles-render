@@ -158,6 +158,8 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
                 edge.update(_edge_tokens(merged))
             if tok in edge:
                 return edge[tok]
+        if tok.endswith(".hex") and _HEX.fullmatch(resolved.get(tok[:-4], "")):
+            return resolved[tok[:-4]][1:]   # "#" starts a comment in some formats (hyprlang): the bare RRGGBB
         if tok not in resolved:
             if merged is not None:
                 val = _resolve_arbitrary_token(tok, merged, style)
