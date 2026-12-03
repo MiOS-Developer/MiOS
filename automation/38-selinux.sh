@@ -40,6 +40,8 @@ fcontext -a -t ceph_var_lib_t '/var/lib/ceph(/.*)?'
 fcontext -a -t ceph_log_t '/var/log/ceph(/.*)?'
 fcontext -a -t svirt_tmpfs_t '/dev/shm/looking-glass'
 fcontext -a -t bin_t '/usr/lib/mios/agents/\.venv/bin(/.*)?'
+fcontext -a -t container_ro_file_t '/var/lib/mios/llamacpp/models'
+fcontext -a -t container_ro_file_t '/var/lib/mios/llamacpp/models/[^/]+\.gguf'
 port -a -t websm_port_t -p tcp 8090
 EOSEM
     # Keep GNOME Remote Desktop's native gnome_remote_desktop_var_lib_t mapping.
@@ -49,6 +51,9 @@ EOSEM
     # The agents venv entry points are programs: bin_t gives their services the normal
     # domain transition instead of leaving them in init_t.
     restorecon -R /usr/lib/mios/agents/.venv/bin 2>/dev/null || true
+    # mios-models-firstboot labels the mutable model store once. Without a policy mapping any later
+    # relabel returns it to var_lib_t, which the confined inference lanes cannot read.
+    restorecon /var/lib/mios/llamacpp/models /var/lib/mios/llamacpp/models/*.gguf 2>/dev/null || true
     # Looking Glass framebuffer (mios.toml [vm.looking_glass] shm_path / shm_selinux_type): QEMU (svirt_t)
     # gets EACCES on the tmpfiles-created file while it carries the /dev/shm default tmpfs_t.
     restorecon /dev/shm/looking-glass 2>/dev/null || true

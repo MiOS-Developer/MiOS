@@ -120,5 +120,28 @@ else:sys.exit(4)
         self.assertNotIn(state_type(legacy), POLICY['daemon_writable_state_types'])
 
 
+class ModelStoreLabelTests(unittest.TestCase):
+    STORE = '/var/lib/mios/llamacpp/models'
+
+    @staticmethod
+    def label(commands, path):
+        result = None
+        for line in commands.splitlines():
+            args = shlex.split(line)
+            if args[:1] == ['fcontext'] and re.fullmatch(args[-1], path):
+                result = args[args.index('-t') + 1]
+        return result
+
+    def test_relabel_keeps_the_model_store_readable_by_the_lanes(self):
+        source = (ROOT / 'automation/38-selinux.sh').read_text()
+        entries = source.split("done <<'EOSEM'", 1)[1].split('\nEOSEM', 1)[0]
+        for path in (self.STORE, self.STORE + '/granite-4.1-8b.gguf'):
+            self.assertEqual(self.label(entries, path), 'container_ro_file_t', path)
+        # Writable lane state beside the store keeps its private container label.
+        self.assertIsNone(self.label(entries, '/var/lib/mios/llamacpp/slots'))
+        without = '\n'.join(l for l in entries.splitlines() if 'llamacpp' not in l)
+        self.assertIsNone(self.label(without, self.STORE))
+
+
 if __name__ == '__main__':
     unittest.main()
