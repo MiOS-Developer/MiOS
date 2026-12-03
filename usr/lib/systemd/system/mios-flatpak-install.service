@@ -2,7 +2,8 @@
 # AI-related: mios-flatpak-install, display-manager.service, network-online.target, multi-user.target
 [Unit]
 Description='MiOS' Flatpak First-Boot Installer
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 After=network-online.target
 Wants=network-online.target
 Before=display-manager.service
