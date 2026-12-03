@@ -1055,10 +1055,19 @@ def test_custom_namespace_real_httpx_contract():
                     async def body(self):
                         return json.dumps(self.payload).encode()
 
+                bridge_stream_flags = []
+
                 async def gateway(request):
                     payload = json.loads(request.content)
-                    result = await vision._client_tools_complete(payload, False, "bridge", "public")
-                    return httpx.Response(result.status_code, content=result.body)
+                    streaming = payload.get("stream") is True
+                    bridge_stream_flags.append(streaming)
+                    result = await vision._client_tools_complete(payload, streaming, "bridge", "public")
+                    if streaming and result.status_code < 400:
+                        wire = b"".join([chunk async for chunk in result.body_iterator])
+                        return httpx.Response(result.status_code, content=wire,
+                                              headers={"Content-Type": "text/event-stream"})
+                    return httpx.Response(result.status_code, content=result.body,
+                                          headers={"Content-Type": "application/json"})
 
                 def bridge_client(**kwargs):
                     return real_client(transport=httpx.MockTransport(gateway), **kwargs)
@@ -1080,6 +1089,7 @@ def test_custom_namespace_real_httpx_contract():
                     events = [json.loads(line[6:]) for line in wire.decode().splitlines() if line.startswith("data: ")]
                     deltas = [e["delta"] for e in events if e["type"] == "response.custom_tool_call_input.delta"]
                     assert deltas == [value, "hello17"]
+                    assert bridge_stream_flags == [False, True]
                     from openai.types.responses import (
                         ResponseCustomToolCallInputDeltaEvent, ResponseCustomToolCallInputDoneEvent)
                     from pydantic import TypeAdapter
