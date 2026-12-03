@@ -97,7 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--list-projections") {
-        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nipa-enroll\nbootc-install\nkeybindings");
+        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings");
         return Ok(());
     }
     let deployment = match args.get(1).map(String::as_str) {
@@ -105,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("blade-karg") => Some(DeploymentKind::BladeKarg),
         Some("uki-cmdline") => Some(DeploymentKind::UkiCmdline),
         Some("cockpit") => Some(DeploymentKind::Cockpit),
+        Some("ha-backend-preset") => Some(DeploymentKind::HaBackendPreset),
         Some("ipa-enroll") => Some(DeploymentKind::IpaEnroll),
         Some("bootc-install") => Some(DeploymentKind::BootcInstall),
         Some("keybindings") => Some(DeploymentKind::Keybindings),
@@ -365,6 +366,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
+    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ha-backend-preset | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
     Ok(())
 }

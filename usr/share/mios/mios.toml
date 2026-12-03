@@ -2268,7 +2268,7 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/image.rs", check = "check_bib_configs_projection", output = "config/artifacts/bib.toml, config/artifacts/iso.toml" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_karg", output = "usr/lib/bootc/kargs.d/05-mios-blade.toml" },
   { generator = "tools/native/mios-gen/src/image.rs", check = "check_cargo_manifest_generated", output = "tools/native/Cargo.toml, tools/native/.cargo/config.toml, src/mios-rs/.cargo/config.toml" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_cockpit_projection", output = "etc/cockpit/cockpit.conf" },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_cockpit_projection", output = "etc/cockpit/cockpit.conf and the managed HA backend section of usr/lib/systemd/system-preset/90-mios.preset" },
   { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft" },
   { generator = "tools/native/mios-gen/src/flatpak_overrides.rs", check = "check_flatpak_overrides", output = "var/lib/flatpak/overrides/global" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
@@ -10230,6 +10230,7 @@ pkgs = [
     "corosync-qdevice",
     "corosync-qnetd",
     "pcs-web-ui",
+    "cockpit-ha-cluster",
     "libqb",
     "libibverbs",
 ]

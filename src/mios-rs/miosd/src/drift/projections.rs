@@ -169,9 +169,17 @@ impl Check for CockpitProjectionCheck {
         "check_cockpit_projection"
     }
     fn describe(&self) -> &'static str {
-        "Assert Cockpit projection matches committed file"
+        "Assert Cockpit configuration and HA backend preset match SSOT"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        deployment_check(ctx, mios_unit_gen::DeploymentKind::Cockpit)
+        for kind in [
+            mios_unit_gen::DeploymentKind::Cockpit,
+            mios_unit_gen::DeploymentKind::HaBackendPreset,
+        ] {
+            if let Verdict::Fail(error) = deployment_check(ctx, kind) {
+                return Verdict::Fail(error);
+            }
+        }
+        Verdict::Pass("Cockpit configuration and HA backend preset match SSOT".into())
     }
 }

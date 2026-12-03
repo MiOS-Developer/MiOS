@@ -4,6 +4,12 @@
 # "enable" = on boot; "disable" = off. Role-specific services are NOT here;
 # mios-role.service enables/disables them at runtime based on role.conf.
 
+# MIOS-GEN: HA-BACKEND-PRESET BEGIN
+# Projected from [packages.ha].enable; regenerate with mios-unit-gen ha-backend-preset.
+# Management only: Ruby follows pcsd's package dependency; cluster member daemons stay role-gated.
+enable pcsd.service
+# MIOS-GEN: HA-BACKEND-PRESET END
+
 # --- Always-on core ---
 # WSLg-only: chmod /mnt/wslg/runtime-dir to 0700 BEFORE weston starts,
 # unblocking VAIL (shared-memory) mode. No-ops on non-WSLg

@@ -21,6 +21,7 @@ echo "[20-services] Fixed systemd unit file permissions"
 _mios_src_root="$(cd "$(dirname "$0")/.." && pwd)"
 source "${_mios_src_root}/automation/lib/common.sh"
 mios_project_config "$_mios_src_root" cockpit
+mios_project_config "$_mios_src_root" ha-backend-preset
 # On a live host the tree is the root: source and target are one file.
 [[ "${_mios_src_root}/etc/cockpit/cockpit.conf" -ef /etc/cockpit/cockpit.conf ]] || install -D -m 0644 "${_mios_src_root}/etc/cockpit/cockpit.conf" /etc/cockpit/cockpit.conf
 echo "[20-services] projected /etc/cockpit/cockpit.conf from mios.toml [cockpit] SSOT"
