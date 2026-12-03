@@ -208,6 +208,13 @@ def main():
           [row["id"] for row in configured["data"]] == ["Fixture Local"])
     check("models: public aliases share the same standard model list",
           configured["models"] == configured["data"] and configured["object"] == "list")
+    M.configure(toml_section=lambda section: {"agent_model": "MiOS AI"} if section == "ai"
+                else {"model_id": "mios-ai"} if section == "owui" else {})
+    canonical = _body(asyncio.run(M.list_models_logic(_FakeReq())))
+    check("models: provider and workspace share one canonical public ID and display name",
+          [row["id"] for row in canonical["data"]] == ["mios-ai"]
+          and canonical["data"][0]["name"] == "MiOS AI"
+          and canonical["data"][0]["input_modalities"] == ["text", "image"])
 
 
     emb_resp = asyncio.run(M.embeddings_logic(

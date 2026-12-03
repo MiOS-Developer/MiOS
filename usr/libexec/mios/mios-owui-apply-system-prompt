@@ -4,9 +4,11 @@
 """Seed the API-valid MiOS workspace model from the canonical FHS prompt.
 
 The workspace ID comes from [owui].model_id; its display name and the gateway's
-model ID may contain spaces. Legacy IDs and prompts remain intact. When creating
-an API-valid wrapper, copy existing parameters and metadata rather than discarding
-operator configuration. Existing non-MiOS-managed prompts are kept.
+model display name may contain spaces. The native provider shares the workspace ID;
+reviewed legacy aliases remain available to existing chats through that provider.
+Copy existing parameters and metadata rather than discarding operator configuration.
+Existing non-MiOS-managed prompts are kept. --identity-plan is read-only after
+authentication and reports only managed IDs, never private configuration values.
 The explicit --tool-visibility-only mode manages only the opt-in tool search
 settings from [owui.tool_search], without changing models or executing tools.
 """
@@ -33,6 +35,7 @@ SRC_CANDIDATES = [
 ]
 MARKER = "MiOS-managed"
 DESCRIPTION = "MiOS AI -- the local agentic AI of this MiOS workstation (front-door agent-pipe over local inference lanes + live web)."
+LEGACY_PIPE_SRC = Path("/usr/share/mios/owui/pipes/mios_agent_pipe.py")
 
 
 def _log(message):
@@ -63,66 +66,98 @@ def get_model(base, token, model_id):
         return None
 
 
-def disable_legacy_images(model_id):
-    """Current model APIs reject spaced IDs; update only unavailable image metadata.
+def verify_canonical_provider(base, token, model_id, endpoint):
+    """Prove the native provider ID before changing any workspace or alias."""
+    def identity(url):
+        address = urllib.parse.urlsplit(url)
+        if (address.scheme not in ("http", "https") or not address.hostname
+                or address.username or address.password or address.query or address.fragment
+                or address.path.rstrip("/") != "/v1"):
+            raise ValueError("invalid native provider endpoint")
+        host = address.hostname.lower()
+        if host in ("localhost", "127.0.0.1", "::1", "host.containers.internal"):
+            host = "loopback"
+        return address.scheme, host, address.port or (443 if address.scheme == "https" else 80)
+    config = request(base, "/openai/config", token)
+    models = request(base, "/openai/models", token).get("data")
+    if not isinstance(models, list):
+        raise ValueError("native provider model catalogue unavailable")
+    matches = [model for model in models if isinstance(model, dict) and model.get("id") == model_id]
+    if len(matches) != 1:
+        raise ValueError("canonical provider model is missing or duplicated")
+    index = matches[0].get("urlIdx")
+    urls = config.get("OPENAI_API_BASE_URLS")
+    if (type(index) is not int or not isinstance(urls, list) or not 0 <= index < len(urls)
+            or identity(urls[index]) != identity(endpoint)):
+        raise ValueError("canonical model belongs to another provider")
 
-    Tool/knowledge installers already attach to this legacy ID without changing
-    its prompt or history. Use the same local DB, with a compare-and-swap guard.
+
+def identity_plan(model_id, legacy_id):
+    """Plan only proven MiOS aliases; retain raw values for transactional guards.
+
+    Current APIs cannot update historical IDs containing spaces. Use the same
+    local database as the existing legacy migration, after authenticated native
+    provider verification, without touching chats, parameters or access grants.
     """
-    if re.fullmatch(r"\S+", model_id):
-        return
     db = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
     if not db.is_file():
-        raise FileNotFoundError("legacy model database unavailable")
-    with contextlib.closing(sqlite3.connect(str(db), timeout=5)) as conn, conn:
+        raise FileNotFoundError("workspace database unavailable")
+    aliases, unmanaged = [], []
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+        for alias in dict.fromkeys((legacy_id, "mios-agent", "mios_agent.mios-agent")):
+            if alias == model_id:
+                continue
+            row = conn.execute("SELECT id,name,base_model_id,meta,params,is_active FROM model WHERE id=?", (alias,)).fetchone()
+            if not row:
+                continue
+            meta = json.loads(row[3] or "{}")
+            if not isinstance(meta, dict):
+                raise ValueError("invalid legacy model metadata")
+            owned = (row[1] == legacy_id and (
+                (alias == legacy_id and row[2] in (None, legacy_id, model_id)
+                 and meta.get("description") == DESCRIPTION)
+                or (alias in ("mios-agent", "mios_agent.mios-agent")
+                    and row[2] in ("mios_agent.mios-agent", model_id)
+                    and meta.get("description") == "local-first Agent for MiOS systems")))
+            if not owned:
+                unmanaged.append(alias)
+                continue
+            after = copy.deepcopy(meta)
+            after["hidden"] = True
+            if row[2] != model_id or after != meta:
+                aliases.append({"before": tuple(row), "base_model_id": model_id, "meta": after})
+        function = conn.execute("SELECT id,name,content,type,is_active,is_global FROM function WHERE id='mios_agent'").fetchone()
+        if function and (function[4] or function[5]):
+            source = LEGACY_PIPE_SRC.read_text()
+            if function[1] != legacy_id or function[2] != source or function[3] != "pipe":
+                raise ValueError("active legacy pipe has unreviewed customization")
+        else:
+            function = None
+    return {"db": db, "aliases": aliases, "unmanaged": unmanaged,
+            "function": tuple(function) if function else None}
+
+
+def apply_identity_plan(plan, model_id):
+    with contextlib.closing(sqlite3.connect(str(plan["db"]), timeout=5)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT meta FROM model WHERE id=?", (model_id,)).fetchone()
-        if not row:
-            return
-        meta = json.loads(row[0]) if row[0] else {}
-        before = copy.deepcopy(meta)
-        meta.setdefault("capabilities", {})["image_generation"] = False
-        if "defaultFeatureIds" in meta:
-            meta["defaultFeatureIds"] = [item for item in meta["defaultFeatureIds"] or []
-                                         if item != "image_generation"]
-        if meta == before:
-            return
-        updated = conn.execute("UPDATE model SET meta=? WHERE id=? AND meta IS ?",
-                               (json.dumps(meta), model_id, row[0]))
-        if updated.rowcount != 1:
-            raise RuntimeError("legacy metadata changed concurrently")
-
-
-def hide_legacy_model(model_id, backend_id):
-    """Hide only an active duplicate after its visible wrapper was API-verified.
-
-    Spaced legacy IDs cannot pass the current update API. Recheck both records
-    under the write lock, preserving disabled states, routing, prompts and chats.
-    """
-    if model_id == backend_id:
-        return False
-    db = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
-    if not db.is_file():
-        raise FileNotFoundError("legacy model database unavailable")
-    with contextlib.closing(sqlite3.connect(str(db), timeout=5)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        wrapper = conn.execute("SELECT base_model_id,is_active,meta FROM model WHERE id=?",
-                               (model_id,)).fetchone()
-        legacy = conn.execute("SELECT is_active,meta FROM model WHERE id=?",
-                              (backend_id,)).fetchone()
-        if (not wrapper or wrapper[0] != backend_id or wrapper[1] != 1
-                or (json.loads(wrapper[2]) if wrapper[2] else {}).get("hidden") is not False
-                or not legacy or legacy[0] != 1):
-            return False
-        meta = json.loads(legacy[1]) if legacy[1] else {}
-        if meta.get("hidden") is True:
-            return False
-        meta["hidden"] = True
-        updated = conn.execute("UPDATE model SET meta=? WHERE id=? AND meta IS ?",
-                               (json.dumps(meta), backend_id, legacy[1]))
-        if updated.rowcount != 1:
-            raise RuntimeError("legacy metadata changed concurrently")
-        return True
+        canonical = conn.execute("SELECT base_model_id FROM model WHERE id=?", (model_id,)).fetchone()
+        if not canonical or canonical[0] is not None:
+            raise ValueError("canonical workspace routing changed")
+        # Preflight every guard before applying any alias/function mutation.
+        for item in plan["aliases"]:
+            observed = conn.execute("SELECT id,name,base_model_id,meta,params,is_active FROM model WHERE id=?",
+                                    (item["before"][0],)).fetchone()
+            if observed != item["before"]:
+                raise ValueError("legacy model changed concurrently")
+        if plan["function"]:
+            observed = conn.execute("SELECT id,name,content,type,is_active,is_global FROM function WHERE id='mios_agent'").fetchone()
+            if observed != plan["function"]:
+                raise ValueError("legacy pipe changed concurrently")
+        for item in plan["aliases"]:
+            conn.execute("UPDATE model SET base_model_id=?,meta=? WHERE id=?",
+                         (model_id, json.dumps(item["meta"]), item["before"][0]))
+        if plan["function"]:
+            conn.execute("UPDATE function SET is_active=0,is_global=0 WHERE id='mios_agent'")
 
 
 def policy_from_config(config):
@@ -238,7 +273,7 @@ def tool_visibility_main(argv=None):
         return 1
 
 
-def main():
+def main(*, apply=True):
     source = _resolve_source()
     if source is None:
         _log("canonical system-prompt source unavailable")
@@ -251,7 +286,7 @@ def main():
         if not re.fullmatch(r"\S+", model_id):
             raise ValueError("workspace model ID contains whitespace")
         display = os.environ.get("MIOS_OWUI_DISPLAY_NAME") or mios_toml.resolved_export("MIOS_OWUI_DISPLAY_NAME")
-        backend_id = mios_toml.resolved_export("MIOS_AI_AGENT_MODEL")
+        legacy_id = mios_toml.resolved_export("MIOS_AI_AGENT_MODEL")
         base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
         data = mios_credentials.operator_load()[0]
         password = mios_credentials.surface_password("owui", data)["value"]
@@ -260,10 +295,14 @@ def main():
         session = request(base, "/api/v1/auths/signin", payload={
             "email": data["identity"]["email"], "password": password})
         token = session.get("token")
-        if not isinstance(token, str) or not token:
+        if session.get("role") != "admin" or not isinstance(token, str) or not token:
             raise ValueError("authentication returned no session")
+        verify_canonical_provider(base, token, model_id, mios_toml.resolved_export("MIOS_AI_ENDPOINT"))
         existing = get_model(base, token, model_id)
-        legacy = get_model(base, token, backend_id) if not existing and backend_id != model_id else None
+        legacy = get_model(base, token, legacy_id) if not existing and legacy_id != model_id else None
+        if existing and existing.get("base_model_id") not in (None, model_id, legacy_id):
+            raise ValueError("canonical workspace belongs to another preset route")
+        plan = identity_plan(model_id, legacy_id)
         reference = existing or legacy
         if reference:
             candidate = {key: copy.deepcopy(reference[key]) for key in
@@ -276,8 +315,7 @@ def main():
                     "citations": True, "status_updates": True, "usage": True, "builtin_tools": True},
                 "suggestion_prompts": None, "tags": []}, "is_active": True}
         candidate.update(id=model_id, name=existing["name"] if existing else display,
-                         base_model_id=existing.get("base_model_id") if existing else
-                         (backend_id if backend_id != model_id else None))
+                         base_model_id=None)
         if existing and MARKER in (existing.get("params", {}).get("system") or ""):
             candidate["params"]["system"] = source.read_text()
         images = request(base, "/api/v1/images/config", token)
@@ -293,12 +331,18 @@ def main():
         elif not images_enabled and "defaultFeatureIds" in meta:
             meta["defaultFeatureIds"] = [item for item in meta["defaultFeatureIds"] or []
                                          if item != "image_generation"]
-        if not images_enabled:
-            disable_legacy_images(backend_id)
         unchanged = existing and all(existing.get(key) == value for key, value in candidate.items())
+        if not apply:
+            print(json.dumps({"model_id": model_id, "canonical_update": not bool(unchanged),
+                              "aliases": [item["before"][0] for item in plan["aliases"]],
+                              "retire_legacy_pipe": bool(plan["function"]),
+                              "unmanaged_presets": plan["unmanaged"], "verified": False}))
+            return 0
         if unchanged:
             after = existing
         else:
+            if get_model(base, token, model_id) != existing:
+                raise ValueError("canonical workspace changed concurrently")
             route = "/api/v1/models/model/update" if existing else "/api/v1/models/create"
             request(base, route, token, candidate)
             after = get_model(base, token, model_id)
@@ -308,8 +352,15 @@ def main():
                 raise ValueError("workspace model update verification failed")
             if any(after.get("meta", {}).get(key) != value for key, value in candidate["meta"].items()):
                 raise ValueError("workspace metadata update verification failed")
-        if hide_legacy_model(model_id, backend_id):
+        if plan["aliases"] or plan["function"]:
+            # Recheck provider identity after the model API write, before the
+            # narrow local transaction for historical API-invalid identifiers.
+            verify_canonical_provider(base, token, model_id, mios_toml.resolved_export("MIOS_AI_ENDPOINT"))
+            apply_identity_plan(plan, model_id)
             request(base, "/api/models?refresh=true", token)
+            remaining = identity_plan(model_id, legacy_id)
+            if remaining["aliases"] or remaining["function"]:
+                raise ValueError("legacy identity verification failed")
         _log("workspace model already configured" if unchanged else
              "workspace model updated" if existing else "workspace model created; legacy row preserved")
         return 0
@@ -322,4 +373,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(tool_visibility_main(sys.argv[2:]) if sys.argv[1:2] == ["--tool-visibility-only"] else main())
+    if sys.argv[1:2] == ["--tool-visibility-only"]:
+        sys.exit(tool_visibility_main(sys.argv[2:]))
+    if sys.argv[1:] not in ([], ["--identity-only"], ["--identity-plan"]):
+        _log("usage: mios-owui-apply-system-prompt [--identity-plan|--identity-only|--tool-visibility-only]")
+        sys.exit(2)
+    sys.exit(main(apply=sys.argv[1:] != ["--identity-plan"]))

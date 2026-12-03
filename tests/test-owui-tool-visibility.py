@@ -8,7 +8,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sqlite3
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -154,5 +157,176 @@ class VendorCatalogueDefault(unittest.TestCase):
             with self.subTest(owned=owned), self.assertRaises(ValueError):
                 helper.policy_from_config({'owui': {'tool_search': {'managed': True},
                                                     'verbs_tool': {'owned_elsewhere': owned}}})
+
+class NativeIdentity(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / 'webui.db'
+        self.prompt = Path(self.tmp.name) / 'prompt.md'
+        self.prompt.write_text('MiOS-managed native prompt')
+        self.pipe = Path(self.tmp.name) / 'pipe.py'
+        self.pipe.write_text('# exact installed compatibility pipe')
+        with sqlite3.connect(self.db) as c:
+            c.executescript('''CREATE TABLE model(id TEXT PRIMARY KEY,name TEXT,base_model_id TEXT,
+                meta TEXT,params TEXT,is_active INTEGER); CREATE TABLE function(id TEXT PRIMARY KEY,
+                name TEXT,content TEXT,type TEXT,is_active INTEGER,is_global INTEGER);
+                CREATE TABLE chat_message(id TEXT,model_id TEXT,content TEXT);''')
+        self.writes = []
+        self.creds = types.SimpleNamespace(operator_load=lambda: ({'identity': {'email': 'fixture@example.invalid'}},),
+            surface_password=lambda *a: {'value': 'fixture-private-password'}, RANDOM_OPT_IN='random-opt-in')
+        values = {'MIOS_OWUI_MODEL_ID':'mios-ai','MIOS_OWUI_DISPLAY_NAME':'MiOS AI',
+                  'MIOS_AI_AGENT_MODEL':'MiOS AI','MIOS_URLS_OPEN_WEBUI':'http://ui',
+                  'MIOS_AI_ENDPOINT':'http://localhost:8700/v1'}
+        self.toml = types.SimpleNamespace(resolved_export=lambda key: values[key])
+
+    def seed(self, mid, base, description, *, active=1, params=None):
+        with sqlite3.connect(self.db) as c:
+            c.execute('INSERT INTO model VALUES (?,?,?,?,?,?)', (mid,'MiOS AI',base,
+                json.dumps({'description':description,'capabilities':{'vision':True},'toolIds':['mios_verbs','mios_computer_use'],
+                            'operator_custom': {'preserve': True}}),
+                json.dumps(params or {'system':'operator custom prompt','tool_approval_mode':'ask'}),active))
+            c.execute('INSERT INTO chat_message VALUES (?,?,?)', ('chat-'+mid,mid,'fixture private history'))
+
+    def model(self, mid):
+        with sqlite3.connect(self.db) as c:
+            row = c.execute('SELECT id,name,base_model_id,meta,params,is_active FROM model WHERE id=?',(mid,)).fetchone()
+        return (dict(zip(('id','name','base_model_id','meta','params','is_active'),row)) if row else None)
+
+    def api(self, base, path, token='', payload=None):
+        if path == '/api/v1/auths/signin':
+            return {'role':'admin','token':'fixture-private-token','id':'operator'}
+        if path == '/openai/config':
+            return {'OPENAI_API_BASE_URLS':['http://host.containers.internal:8700/v1']}
+        if path == '/openai/models':
+            return {'data':[{'id':'mios-ai','urlIdx':0,'owned_by':'mios'}]}
+        if path == '/api/v1/images/config':
+            return {'ENABLE_IMAGE_GENERATION':False}
+        if path.startswith('/api/v1/models/model?'):
+            mid = helper.urllib.parse.parse_qs(helper.urllib.parse.urlsplit(path).query)['id'][0]
+            row = self.model(mid)
+            if row:
+                row['meta'], row['params'] = json.loads(row['meta']), json.loads(row['params'])
+                row['is_active'] = bool(row['is_active'])
+            return row
+        if path in ('/api/v1/models/create','/api/v1/models/model/update'):
+            self.writes.append(path)
+            with sqlite3.connect(self.db) as c:
+                c.execute('INSERT OR REPLACE INTO model VALUES (?,?,?,?,?,?)',
+                    (payload['id'],payload['name'],payload['base_model_id'],json.dumps(payload['meta']),
+                     json.dumps(payload['params']),payload['is_active']))
+            return payload
+        if path == '/api/models?refresh=true':
+            return {'data':[]}
+        self.fail(path)
+
+    def run_main(self, *, apply=True):
+        with patch.dict('os.environ', {'MIOS_OWUI_DB':str(self.db)}), patch.dict(sys.modules,
+                {'mios_toml':self.toml,'mios_credentials':self.creds}), patch.object(helper,'request',side_effect=self.api), \
+                patch.object(helper,'_resolve_source',return_value=self.prompt), patch.object(helper,'LEGACY_PIPE_SRC',self.pipe), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return helper.main(apply=apply)
+
+    def test_new_install_and_repeat_firstboot_create_one_full_native_workspace(self):
+        self.assertEqual(self.run_main(),0)
+        canonical = self.model('mios-ai')
+        self.assertIsNone(canonical['base_model_id'])
+        caps = json.loads(canonical['meta'])['capabilities']
+        for name in ('vision','file_upload','web_search','terminal','builtin_tools','status_updates'):
+            self.assertTrue(caps[name])
+        self.assertEqual(self.run_main(),0)
+        self.assertEqual(self.writes,['/api/v1/models/create'])
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM model').fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM function').fetchone()[0],0)
+
+    def test_compatibility_installer_delegates_and_firstboot_retains_native_tools(self):
+        script = (ROOT/'usr/libexec/mios/mios-owui-install-pipe').read_text()
+        stub = Path(self.tmp.name)/'canonical-helper'
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n')
+        stub.chmod(0o755)
+        projected = Path(self.tmp.name)/'compat-installer'
+        projected.write_text(script.replace('/usr/libexec/mios/mios-owui-apply-system-prompt',str(stub)))
+        run = subprocess.run(['bash',str(projected),'--identity-plan'],capture_output=True,text=True)
+        self.assertEqual(run.returncode,7)
+        self.assertEqual(run.stdout.strip(),'--identity-plan')
+        self.assertNotIn('api_key',script)
+        self.assertNotIn('sqlite3',script)
+        firstboot = (ROOT/'usr/libexec/mios/mios-hermes-firstboot').read_text()
+        self.assertLess(firstboot.index('if [[ -x /usr/libexec/mios/mios-owui-bootstrap-admin'),
+                        firstboot.index('if [[ -x /usr/libexec/mios/mios-owui-install-pipe'))
+        for name in ('mios-owui-install-tools','mios-owui-install-computer-use'):
+            source = (ROOT/'usr/libexec/mios'/name).read_text()
+            self.assertIn('resolved_export("MIOS_OWUI_MODEL_ID")',source)
+            self.assertIn(name,firstboot)
+
+    def test_legacy_aliases_keep_chats_prompts_and_custom_fields_while_using_native_route(self):
+        self.seed('MiOS AI',None,helper.DESCRIPTION)
+        self.seed('mios-agent','mios_agent.mios-agent','local-first Agent for MiOS systems')
+        self.seed('operator-preset','private-provider-model','operator-owned preset')
+        before = {mid:self.model(mid) for mid in ('MiOS AI','mios-agent','operator-preset')}
+        with sqlite3.connect(self.db) as c:
+            c.execute('INSERT INTO function VALUES (?,?,?,?,?,?)',('mios_agent','MiOS AI',self.pipe.read_text(),'pipe',1,1))
+            c.execute('INSERT INTO function VALUES (?,?,?,?,?,?)',('operator_filter','Private filter','custom code','filter',1,1))
+            for name in ('mios_swarm_council','mios_swarm_delegate','mios_swarm_forcetool'):
+                c.execute('INSERT INTO function VALUES (?,?,?,?,?,?)',(name,'Existing toggle','unchanged code','filter',1,1))
+        self.assertEqual(self.run_main(),0)
+        canonical = self.model('mios-ai')
+        self.assertIsNone(canonical['base_model_id'])
+        self.assertEqual(json.loads(canonical['params']),json.loads(before['MiOS AI']['params']))
+        for mid in ('MiOS AI','mios-agent'):
+            after = self.model(mid)
+            self.assertEqual(after['base_model_id'],'mios-ai')
+            self.assertEqual(after['params'],before[mid]['params'])
+            self.assertEqual(after['is_active'],before[mid]['is_active'])
+            meta = json.loads(after['meta']); self.assertTrue(meta.pop('hidden'))
+            self.assertEqual(meta,json.loads(before[mid]['meta']))
+        self.assertEqual(self.model('operator-preset'),before['operator-preset'])
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT is_active,is_global FROM function WHERE id='mios_agent'").fetchone(),(0,0))
+            self.assertEqual(c.execute("SELECT is_active,is_global FROM function WHERE id='operator_filter'").fetchone(),(1,1))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM function WHERE id LIKE 'mios_swarm_%' AND content='unchanged code' AND is_active=1 AND is_global=1").fetchone()[0],3)
+            # Old chat IDs and model IDs remain untouched; their model row now
+            # resolves through base_model_id to the same provider as new chats.
+            for mid in ('MiOS AI','mios-agent'):
+                model = c.execute('SELECT model_id FROM chat_message WHERE id=?',('chat-'+mid,)).fetchone()[0]
+                self.assertEqual(c.execute('SELECT base_model_id FROM model WHERE id=?',(model,)).fetchone()[0],'mios-ai')
+        self.assertEqual(self.run_main(),0)
+        self.assertEqual(self.writes,['/api/v1/models/create'])
+
+    def test_identity_plan_is_read_only_and_custom_pipe_blocks_before_any_write(self):
+        self.seed('mios-agent','mios_agent.mios-agent','local-first Agent for MiOS systems')
+        before = self.db.read_bytes()
+        self.assertEqual(self.run_main(apply=False),0)
+        self.assertEqual(self.db.read_bytes(),before)
+        self.assertFalse(self.writes)
+        with sqlite3.connect(self.db) as c:
+            c.execute('INSERT INTO function VALUES (?,?,?,?,?,?)',('mios_agent','MiOS AI','operator changed code','pipe',1,1))
+        self.assertEqual(self.run_main(),1)
+        self.assertFalse(self.writes)
+
+    def test_concurrent_alias_edit_rolls_back_all_identity_changes(self):
+        self.seed('mios-ai',None,helper.DESCRIPTION)
+        self.seed('MiOS AI',None,helper.DESCRIPTION)
+        self.seed('mios-agent','mios_agent.mios-agent','local-first Agent for MiOS systems')
+        with patch.dict('os.environ',{'MIOS_OWUI_DB':str(self.db)}):
+            plan = helper.identity_plan('mios-ai','MiOS AI')
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE model SET params='{}' WHERE id='mios-agent'")
+        with self.assertRaisesRegex(ValueError,'concurrently'):
+            helper.apply_identity_plan(plan,'mios-ai')
+        self.assertIsNone(self.model('MiOS AI')['base_model_id'])
+
+    def test_wrong_provider_or_custom_canonical_route_is_never_overwritten(self):
+        self.seed('mios-ai','private-model','operator preset')
+        before = self.model('mios-ai')
+        self.assertEqual(self.run_main(),1)
+        self.assertEqual(self.model('mios-ai'),before)
+        self.assertFalse(self.writes)
+        with patch.object(helper,'request',side_effect=[{'OPENAI_API_BASE_URLS':['https://other.example/v1']},
+                {'data':[{'id':'mios-ai','urlIdx':0}]}]):
+            with self.assertRaises(ValueError):
+                helper.verify_canonical_provider('http://ui','private','mios-ai','http://localhost:8700/v1')
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

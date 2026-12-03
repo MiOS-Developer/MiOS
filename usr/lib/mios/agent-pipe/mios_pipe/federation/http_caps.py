@@ -392,7 +392,10 @@ async def run_templates_list_logic() -> JSONResponse:
 
 async def list_models_logic(request: Request) -> JSONResponse:
     created = int(time.time())
-    _agent_id = str((_toml_section("ai") or {}).get("agent_model") or "MiOS AI")
+    _display = str((_toml_section("ai") or {}).get("agent_model") or "MiOS AI")
+    # The same ID lets Open WebUI enrich the provider entry in place rather
+    # than creating another visible workspace wrapper for the same agent.
+    _agent_id = str((_toml_section("owui") or {}).get("model_id") or _display)
     _ctx = int(os.environ.get("MIOS_AGENT_PIPE_CTX", "65536"))
 
     model_ids = [_agent_id]
@@ -410,7 +413,8 @@ async def list_models_logic(request: Request) -> JSONResponse:
             "context_window": _ctx,
             "max_context_window": _ctx,
             "slug": mid,
-            "display_name": mid,
+            "name": _display,
+            "display_name": _display,
             "supported_in_api": True,
             "visibility": "list",
             "supported_reasoning_levels": ["low", "medium", "high"],
