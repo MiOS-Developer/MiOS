@@ -1211,6 +1211,24 @@ def _run_chat_surface_permissions_contract():
             assert [name for name, args in executed] == ["coderun"], executed
     asyncio.run(scenario("chat"))
     asyncio.run(scenario("dispatch"))
+    # Gated coderun: the unrequested compute prefetch stays silent instead of leaving
+    # an approval prompt in front of the answer to a plain question.
+    async def gated():
+        executed = []
+        _base_configure({"coderun": {"permission": "interactive"}}, executed, [])
+        M.NATIVE_LOOP_MATH_HINT = True
+        async def loop(client, endpoint, model, headers, messages, *args, **kwargs):
+            kwargs["terminal_response"]["content"] = FINAL_ANSWER
+            return list(messages)
+        M._v1_secondary_tool_loop = loop
+        with mock.patch.object(native, "_formulate_compute_snippet", _async_const("print(1)")), \
+             mock.patch.object(native._policy, "needs_approval", lambda tool, args=None: tool == "coderun"):
+            response = await M._respond_native_loop_direct(
+                {"intent": "dispatch", "_needs_compute": True}, streaming=False, chat_id="gated",
+                model="m", session_id=None, last_user_text="What is the capital of Norway?",
+                persona_system="", messages=[])
+        assert _body_text(response) == FINAL_ANSWER and not executed, executed
+    asyncio.run(gated())
     print("chat exposes and executes only configured read tools; dispatch retains write surface and approval gate: OK")
 
 

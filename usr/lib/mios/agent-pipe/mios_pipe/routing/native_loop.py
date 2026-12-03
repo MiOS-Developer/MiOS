@@ -34,6 +34,7 @@ from mios_config import (
 )
 from mios_turn import _strip_think_tags
 from mios_pipe.routing import toolexec as _toolexec
+from mios_pipe.access import policy as _policy
 from mios_pipe.access.authn import _apply_outbound_auth
 from mios_pipe.routing import toolcatalogue as _toolcat
 
@@ -982,7 +983,9 @@ async def _respond_native_loop_direct(
                             pass
             except Exception as _e:  # noqa: BLE001 -- degrade-open, never block the turn
                 log.debug("native-loop web prefetch skipped: %s", _e)
-        if _allow_write and NATIVE_LOOP_MATH_HINT and "coderun" in _VERB_CATALOG:
+        # A prefetch nobody asked for must not turn into an approval prompt.
+        if (_allow_write and NATIVE_LOOP_MATH_HINT and "coderun" in _VERB_CATALOG
+                and not _policy.needs_approval("coderun")):
             try:
                 _nc = (refined or {}).get("_needs_compute")
                 if _nc is None and ((refined or {}).get("_deterministic") or (refined or {}).get("web")):

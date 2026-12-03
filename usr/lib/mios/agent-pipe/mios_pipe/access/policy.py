@@ -101,6 +101,11 @@ def _effective_perm(tool: str, args: "Optional[dict]" = None) -> str:
         pass
     return vperm
 
+def needs_approval(tool: str, args: "Optional[dict]" = None) -> bool:
+    """Would the approval gate hold this call? Read-only: records no refusal and no proposal."""
+    in_tier = _perm_rank(_effective_perm(tool, args)) >= _perm_rank(_HITL_THRESHOLD)
+    return mios_hitl.decide(in_tier_scope=in_tier, ai_mode=_HITL_MODE) == mios_hitl.BLOCK
+
 def _hitl_block_reason(tool: str, args: "Optional[dict]" = None) -> "Optional[str]":
     if _HITL_MODE not in ("audit", "block"):
         return None

@@ -91,6 +91,7 @@ try:
     reason = mios_policy._hitl_block_reason("powershell_run")
     assert reason is not None and "powershell_run" in reason, reason  # high-tier blocked
     assert mios_policy._hitl_block_reason("web_search") is None  # below threshold proceeds
+    assert mios_policy.needs_approval("powershell_run") and not mios_policy.needs_approval("web_search")
 finally:
     mios_policy._HITL_MODE = "off"
 print("ok  _hitl_block_reason blocks interactive / passes read in block-mode")
