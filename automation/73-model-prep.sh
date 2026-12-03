@@ -14,22 +14,31 @@ source "$(dirname "$0")/lib/common.sh" 2>/dev/null || {
     exit 0
 }
 
+# A live host already serves from its seed directories: usually links to the stores in /var/lib/mios.
+# Keep them. A missing model is added to the store a link names, and nothing present is removed.
+_live="${MIOS_LIVE_APPLY:-0}"
+_keep_live_seed() { [[ "$_live" == 1 && ( -e "$SEED_DIR" || -L "$SEED_DIR" ) ]]; }
+_follow_live_link() { [[ "$_live" != 1 || ! -L "$SEED_DIR" ]] || SEED_DIR="$(readlink -m -- "$SEED_DIR")"; }
+
 SPEC="${MIOS_LLAMACPP_BAKE_MODELS:-}"
 SEED_DIR="${MIOS_LLAMACPP_MODELS_DIR:?SSOT models directory unresolved}"
 install -d -m 0755 "$(dirname "$SEED_DIR")"
 
 if [[ -z "$SPEC" ]]; then
     mios_log "MIOS_LLAMACPP_BAKE_MODELS empty"
+    _keep_live_seed && exit 0
     rm -rf "$SEED_DIR" 2>/dev/null || true
     ln -sf /var/lib/mios/llamacpp/models "$SEED_DIR"
     exit 0
 fi
 
+_follow_live_link
 if [[ -L "$SEED_DIR" ]]; then
     rm -f "$SEED_DIR"
 fi
-install -d -m 0755 "$SEED_DIR"
-rm -f "${SEED_DIR}/.ready"
+[[ -d "$SEED_DIR" ]] || install -d -m 0755 "$SEED_DIR"
+# The lane starts only with .ready, so a failed download must not take it from a working host.
+[[ "$_live" == 1 ]] || rm -f "${SEED_DIR}/.ready"
 
 baked=0
 requested=0
@@ -59,7 +68,13 @@ for entry in "${_entries[@]}"; do
     elif curl -fL -C - --retry 3 --max-time 1800 \
             -o "${SEED_DIR}/${dest}.part" "$_url" \
        && [[ -s "${SEED_DIR}/${dest}.part" ]]; then
+        if [[ "$_live" == 1 ]]; then
+            # The store belongs to the inference user and carries its own SELinux label.
+            chown --reference="$SEED_DIR" -- "${SEED_DIR}/${dest}.part"
+            chmod 0640 -- "${SEED_DIR}/${dest}.part"
+        fi
         mv -f "${SEED_DIR}/${dest}.part" "${SEED_DIR}/${dest}"
+        [[ "$_live" != 1 ]] || ! command -v restorecon >/dev/null || restorecon "${SEED_DIR}/${dest}"
         baked=$((baked + 1))
         mios_ok "Baked ${repo}:${file} -> ${dest}"
 
@@ -100,10 +115,13 @@ install -d -m 0755 "$(dirname "$SEED_DIR")"
 
 if [[ -z "$MODEL" ]]; then
     mios_log "MIOS_VLLM_BAKE_MODEL empty"
-    rm -rf "$SEED_DIR" 2>/dev/null || true
-    ln -sf /var/lib/mios/vllm/model "$SEED_DIR"
+    if ! _keep_live_seed; then
+        rm -rf "$SEED_DIR" 2>/dev/null || true
+        ln -sf /var/lib/mios/vllm/model "$SEED_DIR"
+    fi
 else
 
+_follow_live_link
 if [[ -L "$SEED_DIR" ]]; then
     rm -f "$SEED_DIR"
 fi

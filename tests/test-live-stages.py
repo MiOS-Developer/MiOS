@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Run install stages from a relocated fixture root as a live install does (MIOS_LIVE_APPLY=1): a stage must not remove or downgrade what a working machine already has.
-# AI-related: automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, installation/mios-install.sh
+# AI-related: automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, automation/73-model-prep.sh, installation/mios-install.sh
 # AI-doc: usr/share/doc/mios/manual/tests.md
 """Live-host behaviour of the install stages.
 
@@ -48,7 +48,7 @@ class StageFixture(unittest.TestCase):
         self.calls = self.put("calls")
         harness = logs + stubs + f'. "{script}"\n'
         return subprocess.run(
-            ["bash", "-c", harness, "bash"], capture_output=True, text=True, cwd=self.root, timeout=60,
+            ["bash", "-c", harness, str(script)], capture_output=True, text=True, cwd=self.root, timeout=60,
             env={"PATH": os.environ["PATH"], "HOME": str(self.root), "CALLS": str(self.calls),
                  "MIOS_LIVE_APPLY": "1" if live else "0", **env})
 
@@ -106,6 +106,59 @@ dconf() {{ echo compiled > "{self.root}/etc/dconf/db/local"; }}
 """, live=live)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(self.path("etc/dconf/db/local").is_file(), "the compiled database was moved away")
+
+
+class ModelPrepTests(StageFixture):
+    seed, store = "usr/share/mios/llamacpp/models", "var/lib/mios/llamacpp/models"
+    spec = "head.gguf=org/repo:head,embed.gguf=org/repo:embed"
+    stubs = """
+restorecon() { :; }
+curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NET:-}" ]] && echo weights > "$out"; }
+"""
+
+    def models(self, spec, names, linked=True, **env):
+        home = self.path(self.store if linked else self.seed)
+        home.mkdir(parents=True)
+        for name in (*names, ".ready"):
+            (home / name).write_text("weights\n")
+        if linked:
+            self.path(self.seed).parent.mkdir(parents=True)
+            self.path(self.seed).symlink_to(home)
+        home.chmod(0o750)
+        return home, self.run_stage("73-model-prep", self.stubs, MIOS_LLAMACPP_BAKE_MODELS=spec,
+                                    MIOS_LLAMACPP_MODELS_DIR=str(self.path(self.seed)), **env)
+
+    def assert_store_kept(self, home):
+        self.assertTrue(self.path(self.seed).is_symlink(), "the link to the model store was replaced")
+        self.assertEqual(self.path(self.seed).resolve(), home.resolve())
+        self.assertTrue((home / ".ready").is_file(), "the inference lane lost its .ready gate")
+        self.assertEqual(home.stat().st_mode & 0o777, 0o750)
+
+    def test_linked_store_is_kept(self):
+        home, result = self.models(self.spec, ("head.gguf", "embed.gguf"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_store_kept(home)
+
+    def test_missing_model_is_added_to_the_linked_store(self):
+        home, result = self.models(self.spec, ("head.gguf",), NET="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_store_kept(home)
+        self.assertEqual((home / "embed.gguf").read_text(), "weights\n")
+
+    def test_failed_download_reports_failure_and_keeps_the_lane(self):
+        home, result = self.models(self.spec, ("head.gguf",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assert_store_kept(home)
+
+    def test_unselected_models_are_not_deleted(self):
+        snapshot = self.put("usr/share/mios/vllm/model/weights.safetensors", "weights\n")
+        home, result = self.models("", ("head.gguf",), linked=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((home / "head.gguf").is_file())
+        result = self.run_stage("73-model-prep", self.stubs, MIOS_LLAMACPP_BAKE_MODELS="head.gguf=org/repo:head",
+                                MIOS_LLAMACPP_MODELS_DIR=str(home))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(snapshot.is_file(), "the heavy model snapshot was deleted")
 
 
 if __name__ == "__main__":
