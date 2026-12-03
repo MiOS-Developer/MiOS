@@ -154,4 +154,71 @@ if grep -q -- '--name windowshade ' "$fix/plugin-calls"; then
     die "case 11: production continued after a failed enabled plugin"
 fi
 
+log "Case 12: compositor cohort includes an optional matching SDK and excludes debug RPMs"
+python3 - "$PHASE" "$fix/cohort-functions" <<'PYCODE'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+pathlib.Path(sys.argv[2]).write_text(text[text.index('_hl_select_rpms() {'):text.index('_hl_produce() {')])
+PYCODE
+mkdir "$fix/cohort-rpms"
+touch "$fix/cohort-rpms/hyprland-0.57.2-4.mios3.fc45.x86_64.rpm" \
+    "$fix/cohort-rpms/hyprland-debuginfo-0.57.2-4.mios3.fc45.x86_64.rpm"
+(
+    mios_err() { printf '%s\n' "$*" >&2; }
+    source "$fix/cohort-functions"
+    _hl_rpms="$fix/cohort-rpms"
+    _hl_select_rpms
+    [[ ${#_hl_binary_rpms[@]} -eq 1 ]] || die "case 12: vendored cohort selected debug or missing SDK"
+    touch "$_hl_rpms/hyprland-devel-0.57.2-4.mios3.fc45.x86_64.rpm"
+    _hl_select_rpms
+    [[ ${#_hl_binary_rpms[@]} -eq 2 && ${_hl_binary_rpms[1]} == *hyprland-devel-* ]] \
+        || die "case 12: system SDK was not selected with its compositor"
+)
+
+log "Case 13: cleanup retains the compositor/SDK dependency closure"
+printf 'base\n' > "$fix/cohort-before"
+run_cohort_cleanup() (
+    export MIOS_TEST_CLEANUP_FAIL="${1:-0}" MIOS_TEST_CLEANUP_LOG="$fix/cohort-cleanup-log"
+    : > "$MIOS_TEST_CLEANUP_LOG"
+    mios_err() { printf '%s\n' "$*" >&2; }
+    rpm() {
+        if [[ "$1" == -qp ]]; then printf 'hyprland\nhyprland-devel\n';
+        else printf 'base\nhyprland\nhyprland-devel\naquamarine\nlua-devel\nbuild-only-compiler\n'; fi
+    }
+    dnf() {
+        if [[ "$*" == *repoquery* ]]; then
+            [[ "$*" == *'--providers-of=requires --recursive'* ]] || return 12
+            [[ "$MIOS_TEST_CLEANUP_FAIL" != 1 ]] || return 13
+            printf 'base\naquamarine\nlua-devel\n'
+        else
+            printf '%s\n' "$*" >> "$MIOS_TEST_CLEANUP_LOG"
+            [[ "$MIOS_TEST_CLEANUP_FAIL" != 2 ]]
+        fi
+    }
+    source "$fix/cohort-functions"
+    _hl_binary_rpms=("$fix/cohort-rpms/hyprland-0.57.2-4.mios3.fc45.x86_64.rpm" \
+        "$fix/cohort-rpms/hyprland-devel-0.57.2-4.mios3.fc45.x86_64.rpm")
+    _hl_cleanup_builddeps "$fix/cohort-before"
+)
+run_cohort_cleanup
+[[ "$(cat "$fix/cohort-cleanup-log")" == '-y remove --noautoremove build-only-compiler' ]] \
+    || die "case 13: cleanup removed a required system runtime or SDK dependency"
+
+log "Case 14: unresolved dependency closure prevents any cleanup transaction"
+if run_cohort_cleanup 1; then die "case 14: unresolved closure passed"; fi
+[[ ! -s "$fix/cohort-cleanup-log" ]] || die "case 14: cleanup changed packages after query failure"
+
+log "Case 16: a failed cleanup transaction fails the producer"
+if run_cohort_cleanup 2; then die "case 16: failed package cleanup passed"; fi
+[[ -s "$fix/cohort-cleanup-log" ]] || die "case 16: negative control did not reach package cleanup"
+
+log "Case 15: an SDK without its compositor is not a complete cohort"
+(
+    mios_err() { printf '%s\n' "$*" >&2; }
+    source "$fix/cohort-functions"
+    _hl_rpms="$fix/cohort-rpms"
+    mv "$_hl_rpms/hyprland-0.57.2-4.mios3.fc45.x86_64.rpm" "$fix/main-rpm-held"
+    if _hl_select_rpms; then die "case 15: SDK-only cohort passed"; fi
+)
+
 log "PASS"

@@ -32,8 +32,40 @@ _hl_package="$(/usr/libexec/mios/mios-gen build-hyprland --root / --package-spec
 install_packages_strict "hyprland" "hyprland" "$_hl_package"
 # MiOS compositor patch series ([desktop.hyprland.compositor]): rebuild the installed release with it and replace the
 # stock package (Release tagged, e.g. 2.mios1) before any plugin is built against it.
-# The build's own dependencies (rpm-build, builddep) leave the layer again: only the patched package stays.
+# Remove build-only dependencies after retaining the patched compositor/SDK runtime closure.
 _hl_rpms="$(mktemp -d)"
+# The provider may own the SDK in the main RPM or in a matching devel RPM.
+_hl_select_rpms() {
+    _hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
+    [[ ${#_hl_binary_rpms[@]} -eq 1 && -f "${_hl_binary_rpms[0]}" ]] \
+        || { mios_err "Exactly one patched compositor binary RPM is required"; return 1; }
+    local sdk
+    for sdk in "$_hl_rpms"/hyprland-devel-[0-9]*.rpm; do
+        [[ -f "$sdk" ]] && _hl_binary_rpms+=("$sdk")
+    done
+    return 0
+}
+_hl_cleanup_builddeps() {
+    local before="$1" keep current
+    keep="$(mktemp)" current="$(mktemp)"
+    rpm -qp --qf '%{NAME}\n' "${_hl_binary_rpms[@]}" > "$keep"
+    mapfile -t _hl_keep_names < "$keep"
+    # A system-SDK compositor needs its runtime libraries and the SDK's own
+    # dependencies. Never remove them as newly installed build dependencies.
+    if ! dnf -q --cacheonly repoquery --installed --providers-of=requires --recursive \
+            --queryformat '%{name}\n' "${_hl_keep_names[@]}" >> "$keep"; then
+        rm -f -- "$keep" "$current"
+        mios_err "Cannot resolve the installed compositor/SDK dependency closure"
+        return 1
+    fi
+    sort -u -o "$keep" "$keep"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$current"
+    mapfile -t _hl_added < <(comm -13 "$before" "$current" | grep -vxFf "$keep" || true)
+    if ((${#_hl_added[@]})); then
+        dnf -y remove --noautoremove "${_hl_added[@]}" || { rm -f -- "$keep" "$current"; return 1; }
+    fi
+    rm -f -- "$keep" "$current"
+}
 _hl_produce() {
     _hl_before="$(mktemp)"
     rpm -qa --qf '%{NAME}\n' | sort -u > "$_hl_before"
@@ -44,7 +76,7 @@ _hl_produce() {
     _bake_cache=/usr/libexec/mios/mios-bake-plan
     _hl_key="$("$_bake_cache" cache key hyprland --root "${SCRIPT_DIR}/..")" || _hl_key=""
     _hl_sign_install() {
-        _hl_binary_rpms=("$_hl_rpms"/hyprland-[0-9]*.rpm)
+        _hl_select_rpms || return 1
         _rpm_artifacts sign --rpm "${_hl_binary_rpms[@]}" \
             || { mios_err "The patched compositor RPMs could not be signed"; exit 1; }
         dnf -y install "${_hl_binary_rpms[@]}"
@@ -57,7 +89,8 @@ _hl_produce() {
         if [[ -n "$_hl_key" ]]; then
             _hl_keep="$(mktemp -d)"
             mkdir -p "$_hl_keep/source"
-            cp -- "$_hl_rpms"/hyprland-[0-9]*.rpm "$_hl_keep/" && cp -- "$_hl_rpms"/source/*.src.rpm "$_hl_keep/source/" \
+            _hl_select_rpms
+            cp -- "${_hl_binary_rpms[@]}" "$_hl_keep/" && cp -- "$_hl_rpms"/source/*.src.rpm "$_hl_keep/source/" \
                 && "$_bake_cache" cache save hyprland "$_hl_key" "$_hl_keep" --root "${SCRIPT_DIR}/.." \
                 || mios_warn "Patched compositor RPMs not stored in the bake cache"
             rm -rf -- "$_hl_keep"
@@ -65,8 +98,7 @@ _hl_produce() {
         _hl_sign_install
     fi
     unset -f _hl_sign_install
-    mapfile -t _hl_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_hl_before" - | grep -vx 'hyprland')
-    if ((${#_hl_added[@]})); then dnf -y remove --noautoremove "${_hl_added[@]}"; fi
+    _hl_cleanup_builddeps "$_hl_before" || return 1
     rm -f -- "$_hl_before"
     _hl_sources=("$_hl_rpms"/source/*.src.rpm)
     [[ ${#_hl_sources[@]} -eq 1 && -f "${_hl_sources[0]}" ]] || { mios_err "Matching compositor SDK source is missing or ambiguous"; exit 1; }

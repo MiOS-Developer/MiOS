@@ -1119,7 +1119,11 @@ mod tests {
         let p = policy(Path::new("/"), &d).unwrap();
         assert_eq!(
             p.packages,
-            BTreeSet::from(["hyprland".into(), "mios-tuigreet".into()])
+            BTreeSet::from([
+                "hyprland".into(),
+                "hyprland-devel".into(),
+                "mios-tuigreet".into()
+            ])
         );
         assert_eq!(p.directory, Path::new("/usr/share/mios/artifacts/rpm"));
         assert_eq!(p.secret, Path::new("/run/secrets/mios_rpm_signing_key"));
@@ -1186,7 +1190,11 @@ mod tests {
             public_key: key.clone(),
             fingerprint: FPR.into(),
             secret: dir.path().join("secret"),
-            packages: BTreeSet::from(["hyprland".into(), "mios-tuigreet".into()]),
+            packages: BTreeSet::from([
+                "hyprland".into(),
+                "hyprland-devel".into(),
+                "mios-tuigreet".into(),
+            ]),
         };
         let source = FileRecord {
             file: "sources/hyprland-0.1-1.src.rpm".into(),
