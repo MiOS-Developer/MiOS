@@ -638,9 +638,11 @@ pub fn hosts_seen(
     }
     // A guest's own label is the one every other host derives for it from its Windows host.
     let derived = if guest {
-        (!windows_host.is_empty() && !st.guest_suffix.is_empty())
-            .then(|| label(&format!("{windows_host}{}", st.guest_suffix)))
-            .unwrap_or_default()
+        if !windows_host.is_empty() && !st.guest_suffix.is_empty() {
+            label(&format!("{windows_host}{}", st.guest_suffix))
+        } else {
+            Default::default()
+        }
     } else {
         label(status_text(status, &["Self", "HostName"]))
     };

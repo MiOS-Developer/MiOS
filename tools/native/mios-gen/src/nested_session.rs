@@ -1350,7 +1350,7 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                 let mut code=format!("local w=nil;for _,v in ipairs(hl.get_windows()) do if v.address=={} then w=v end end;if not w or w.pid~={wpid} or w.stable_id~=tonumber({},16) then error('nested identity changed',0) end;local target={};{}hl.dispatch(hl.dsp.window.tag({{window=target,tag='+mios-pip-disabled'}}));",lua_str(address),lua_str(stable),lua_str(&format!("address:{address}")),
     // Unpin only a pinned window: Hyprland answers a pin change on a window that cannot be pinned with a warning.
     if w["pinned"].as_bool().unwrap_or(false){"hl.dispatch(hl.dsp.window.pin({window=target,action='disable'}));"}else{""});
-                let monitors: Json = serde_json::from_str(&ipc(&parent, &signature, "j/monitors")?)
+                let monitors: Json = serde_json::from_str(&ipc(&parent, signature, "j/monitors")?)
                     .map_err(|e| e.to_string())?;
                 let own = monitors
                     .as_array()
@@ -1386,12 +1386,12 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                     }
                     _ => {}
                 }
-                eval(&parent, &signature, &code)?;
+                eval(&parent, signature, &code)?;
                 if let Some(m) = &target_output {
                     // The session is placed only when the parent reports it fullscreen on that output.
                     let mut ok = false;
                     for _ in 0..40 {
-                        let v: Json = serde_json::from_str(&ipc(&parent, &signature, "j/clients")?)
+                        let v: Json = serde_json::from_str(&ipc(&parent, signature, "j/clients")?)
                             .map_err(|e| e.to_string())?;
                         if v.as_array().into_iter().flatten().any(|c| {
                             c["address"].as_str() == Some(address)
@@ -1413,7 +1413,7 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                 if layout == "hypr3d" {
                     let active = eval(
                         &parent,
-                        &signature,
+                        signature,
                         "assert(hl.plugin.hypr3d and hl.plugin.hypr3d.active(), 'room closed')",
                     )
                     .is_ok();
@@ -1427,7 +1427,7 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                     }
                     let probe=format!("local j=hl.plugin.hypr3d.export_layout();assert(string.find(j,{},1,true),'nested window is not a room window')",lua_str(&format!("\"id\":\"{address}\"")));
                     for _ in 0..50 {
-                        if eval(&parent, &signature, &probe).is_ok() {
+                        if eval(&parent, signature, &probe).is_ok() {
                             room_window = true;
                             break;
                         }

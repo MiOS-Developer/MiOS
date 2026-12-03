@@ -409,6 +409,10 @@ pub fn spawn_login(
         .collect())
 }
 
+/// The login's half of `root_step`: given its identity directory, the hostname and the extra
+/// public keys to authorize, it returns report lines.
+pub type LoginStep<'a> = dyn Fn(&Path, &str, &[String]) -> Result<Vec<String>, String> + 'a;
+
 /// Root's half: the Guacamole keys in secrets.env, then the login's half (`run_login`: its
 /// identity and authorized_keys, given the extra public keys to authorize), then the WSL
 /// guest's host-key trust. Report lines name files and keys, never a value.
@@ -416,7 +420,7 @@ pub fn root_step(
     plan: &Plan,
     account: &Account,
     hostname: &str,
-    run_login: &dyn Fn(&Path, &str, &[String]) -> Result<Vec<String>, String>,
+    run_login: &LoginStep<'_>,
 ) -> Result<Vec<String>, String> {
     let mut report = Vec::new();
     let mut authorize = Vec::new();
