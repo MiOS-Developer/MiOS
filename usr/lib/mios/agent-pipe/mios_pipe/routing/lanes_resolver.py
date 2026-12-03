@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import os
 import logging
+import json
+import math
+import re
+import stat
+import time
 
 import mios_lanes   # WS-1 unified inference-lane resolver
 
@@ -83,11 +88,111 @@ def get_gpu_arbiter_state() -> str:
 
 
 _heavy_probe = {"ok": False, "ts": -1e9}
+_primary_status = None
+
+
+def _primary_engine_policy() -> tuple[dict, str, str]:
+    ai = _toml_section("ai") or {}
+    if not isinstance(ai, dict):
+        return {}, "", "invalid AI configuration"
+    policy = ai.get("engine_policy") or {}
+    if not isinstance(policy, dict):
+        return {}, "", "invalid engine policy"
+    selector = str(os.environ.get("MIOS_AGENT_PIPE_HEAVY_ENGINE")
+                   or ai.get("heavy_engine") or "auto").strip().lower()
+    if str(policy.get("primary") or "llamacpp").lower() != "llamacpp":
+        return policy, selector, "primary engine policy requires llama.cpp"
+    if selector == "light":
+        return policy, selector, "light-only route explicitly selected"
+    if selector not in {"auto", "llamacpp", "llamacpp-vulkan"}:
+        return policy, selector, "deprecated or unsupported primary selector; migrate to auto/llamacpp"
+    return policy, selector, ""
+
+
+def _read_primary_receipt(path: str) -> dict:
+    """Read only the producer's bounded, root-owned non-writable regular receipt."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        raise ValueError("invalid primary receipt path")
+    parent = os.stat(os.path.dirname(path))
+    if parent.st_uid != 0 or parent.st_mode & 0o022:
+        raise ValueError("untrusted primary receipt directory")
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("untrusted primary receipt ownership/type/mode")
+        data = source.read(65537)
+    if len(data) > 65536:
+        raise ValueError("oversized primary receipt")
+    payload = json.loads(data)
+    if not isinstance(payload, dict):
+        raise ValueError("invalid primary receipt object")
+    return payload
+
+
+def _primary_heavy_verified() -> bool:
+    """Engine identity comes from native runtime evidence, separately from /models."""
+    global _primary_status
+    try:
+        policy, selector, reason = _primary_engine_policy()
+        if reason:
+            raise ValueError(reason)
+        payload = _read_primary_receipt(policy.get("primary_receipt_file", "/run/mios/inference/primary-heavy.json"))
+        if type(payload.get("schema")) is not int or payload["schema"] != 1 or payload.get("engine") != "llamacpp":
+            raise ValueError("primary receipt does not prove llama.cpp")
+        if payload.get("backend") not in {"cuda", "vulkan"}:
+            raise ValueError("primary receipt has no supported native GPU backend")
+        if selector == "llamacpp-vulkan" and payload["backend"] != "vulkan":
+            raise ValueError("primary receipt does not prove the selected Vulkan backend")
+        for field in ("native_gpu_layers", "native_gpu_buffer_bytes"):
+            value = payload.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError("primary receipt does not prove actual GPU offload")
+        for field in ("container_id", "image_id", "actual_native_device"):
+            if not isinstance(payload.get(field), str) or not payload[field].strip():
+                raise ValueError("primary receipt is missing runtime identity")
+        process = payload.get("process_id")
+        if isinstance(process, bool) or not isinstance(process, int) or process <= 0:
+            raise ValueError("primary receipt has no verified process")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", str(payload.get("executable_sha256") or "")):
+            raise ValueError("primary receipt has no native executable digest")
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", str(payload.get("source_commit") or "")):
+            raise ValueError("primary receipt has no native source identity")
+        aliases = payload.get("endpoint_aliases", [])
+        if not isinstance(aliases, list) or any(not isinstance(item, str) for item in aliases):
+            raise ValueError("primary receipt has invalid endpoint aliases")
+        endpoints = [payload.get("endpoint"), *aliases]
+        if (not all(isinstance(item, str) and item.startswith(("http://", "https://"))
+                    and "${" not in item for item in endpoints)
+                or _TOOL_BACKEND_HEAVY.rstrip("/") not in {item.rstrip("/") for item in endpoints}
+                or payload.get("model") != _TOOL_BACKEND_HEAVY_MODEL):
+            raise ValueError("primary receipt does not bind this endpoint/model")
+        captured, expires = payload.get("captured_unix_s"), payload.get("expires_unix_s")
+        max_age = policy.get("primary_receipt_max_age_s", 120)
+        if any(isinstance(value, bool) or not isinstance(value, (int, float))
+               or not math.isfinite(value) for value in (captured, expires, max_age)):
+            raise ValueError("primary receipt has invalid freshness bounds")
+        now = time.time()
+        if not (max_age > 0 and captured <= now < expires
+                and now - captured <= max_age and 0 < expires - captured <= max_age):
+            raise ValueError("primary receipt is stale or future-dated")
+        status = "verified native llama.cpp primary"
+        verified = True
+    except Exception as exc:  # noqa: BLE001 -- all missing/invalid runtime proof fails closed
+        status = str(exc) if isinstance(exc, ValueError) else "primary runtime receipt unavailable"
+        verified = False
+    if _primary_status != status:
+        _primary_status = status
+        if verified:
+            log.info("primary engine: %s", status)
+        else:
+            log.warning("primary heavy unavailable: %s; retaining light lane", status)
+    return verified
 
 async def _heavy_lane_up() -> bool:
     """Is the selected canonical heavy engine serving the expected model right now? Cached for _HEAVY_PROBE_TTL s so we
     probe at most once per window, never per request."""
-    if get_gpu_arbiter_state() != "AI_EXCLUSIVE":
+    if not _primary_heavy_verified() or get_gpu_arbiter_state() != "AI_EXCLUSIVE":
         # Proactive gaming failover: heavy GPU is detached/sleeping
         return False
     import time as _t
@@ -116,53 +221,44 @@ def _lane_resolver():
         _ai = _toml_section("ai")
     except Exception:  # noqa: BLE001 -- degrade to env/defaults
         _ai = {}
-    heavy_engine = (os.environ.get("MIOS_AGENT_PIPE_HEAVY_ENGINE")
-                    or str(_ai.get("heavy_engine", "vllm"))).strip()
-    _vllm_url = (os.environ.get("MIOS_AGENT_PIPE_TOOL_BACKEND_VLLM")
-                 or _toml_section("nodes").get("local-vllm", {}).get("endpoint")
-                 or _TOOL_BACKEND_HEAVY).rstrip("/")
-    _vllm_model = os.environ.get("MIOS_AGENT_PIPE_TOOL_BACKEND_VLLM_MODEL",
-                                 _TOOL_BACKEND_HEAVY_MODEL)
+    _policy, heavy_engine, policy_reason = _primary_engine_policy()
+    if policy_reason:
+        log.warning("primary heavy disabled: %s; profile value preserved (%s)", policy_reason, heavy_engine)
+    if _policy.get("supplementary") == "sglang":
+        log.warning("SGLang supplementary unavailable: fresh compatible local GPU proof and a separate endpoint are required")
     _cpu_port = os.environ.get("MIOS_PORTS_CPU_NODE", "8510")
     lanes = {
         "light":    mios_lanes.Lane("light",    _TOOL_BACKEND,       _TOOL_BACKEND_MODEL),
         "cpu_node": mios_lanes.Lane("cpu_node", f"http://localhost:{_cpu_port}/v1", _TOOL_BACKEND_MODEL),
-        "sglang":   mios_lanes.Lane("sglang",   _TOOL_BACKEND_HEAVY, _TOOL_BACKEND_HEAVY_MODEL),
-        "vllm":     mios_lanes.Lane("vllm",     _vllm_url,           _vllm_model),
         mios_lanes.HEAVY: mios_lanes.Lane(
             mios_lanes.HEAVY, _TOOL_BACKEND_HEAVY, _TOOL_BACKEND_HEAVY_MODEL),
     }
-    chain = mios_lanes.build_chain(heavy_engine, lanes.keys())
+    chain = ["light"] if policy_reason else [mios_lanes.HEAVY, "light"]
     try:
         if str(_ai.get("remote_escalation", "off")).strip().lower() in {
                 "on", "true", "1", "yes", "enforce"}:
-            for _nname, _ncfg in (_toml_section("nodes") or {}).items():
-                if not isinstance(_ncfg, dict):
-                    continue
-                _nep = str(_ncfg.get("endpoint") or "").strip().rstrip("/")
-                if _nep and _is_remote_endpoint(_nep) and f"remote:{_nname}" not in lanes:
-                    _lid = f"remote:{_nname}"
-                    lanes[_lid] = mios_lanes.Lane(
-                        _lid, _nep, str(_ncfg.get("model") or _TOOL_BACKEND_MODEL))
-                    chain = chain + [_lid]   # trailing = lowest preference = escalation
+            # Generic OpenAI/served-model metadata does not prove a peer's
+            # engine. Preserve configuration while awaiting a peer receipt
+            # contract instead of silently escalating onto a legacy primary.
+            log.warning("remote primary escalation unavailable: independently verified peer engine receipts required")
     except Exception:  # noqa: BLE001 -- escalation is best-effort; never break lanes
         pass
 
-    heavy_endpoints = {
-        lanes[name].url.rstrip("/")
-        for name in (mios_lanes.HEAVY, "sglang", "vllm")
-    }
+    heavy_endpoints = {_TOOL_BACKEND_HEAVY.rstrip("/")}
+    known_endpoints = {lane.url.rstrip("/") for lane in lanes.values()}
 
     async def _probe(url: str) -> bool:
+        if url.rstrip("/") not in known_endpoints:
+            return False
+        if url.rstrip("/") in heavy_endpoints and not _primary_heavy_verified():
+            return False
         if get_gpu_arbiter_state() != "AI_EXCLUSIVE" and url.rstrip("/") in heavy_endpoints:
             return False
         client = await _get_client()
         r = await client.get(f"{url}/models", timeout=2.0,
                              headers=_inference_headers(url))
         if url.rstrip("/") in heavy_endpoints:
-            expected = (_TOOL_BACKEND_HEAVY_MODEL if url.rstrip("/") == _TOOL_BACKEND_HEAVY.rstrip("/")
-                        else _vllm_model)
-            return mios_lanes.serves_model(r, expected)
+            return mios_lanes.serves_model(r, _TOOL_BACKEND_HEAVY_MODEL)
         return r.status_code == 200
 
     _LANE_RESOLVER = mios_lanes.LaneResolver(
@@ -264,10 +360,9 @@ async def _should_bypass_light_cpu_proxy(endpoint: str, model: str) -> bool:
 
 async def _pick_tool_backend() -> tuple:
     """(url, model) for the client-tools loop -- delegated to the WS-1 unified lane
-    resolver: the preferred heavy reasoner when reachable, else the other heavy lane,
-    else the always-on light lane (with per-lane cooldown so a dead lane fails over,
-    never 404s). Degrade-open: any resolver error falls back to the legacy heavy/light
-    probe so the agentic surface never hard-fails."""
+    resolver: the proven native heavy reasoner when reachable, else the always-on
+    light lane. Both resolver and legacy fallback require fresh native engine
+    evidence before a heavy request; model identity alone is insufficient."""
     gpu_state = get_gpu_arbiter_state()
     if gpu_state != "AI_EXCLUSIVE":
         # Proactive Zero-Latency Gaming Failover: GPU is not in AI_EXCLUSIVE mode
@@ -279,7 +374,10 @@ async def _pick_tool_backend() -> tuple:
         return _TOOL_BACKEND, _TOOL_BACKEND_MODEL
 
     try:
-        lane = await _lane_resolver().pick("tool")
+        resolver = _lane_resolver()
+        if not _primary_heavy_verified():
+            resolver.mark_down(mios_lanes.HEAVY)  # cached health cannot outlive native proof
+        lane = await resolver.pick("tool")
         if lane is not None:
             if await _should_bypass_light_cpu_proxy(lane.url, lane.model):
                 return _cpu_node_base(), lane.model

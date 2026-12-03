@@ -11,14 +11,21 @@ _heavy_lane_up probe caches + degrades closed. Run: ``python test_mios_lanes_res
 import asyncio
 import importlib
 import os
+import time
+import copy
 import unittest
 from unittest import mock
 
 import mios_lanes_resolver as M
+_READ_PRIMARY_RECEIPT = M._read_primary_receipt
 from mios_config import (
     _TOOL_BACKEND, _TOOL_BACKEND_MODEL,
     _TOOL_BACKEND_HEAVY, _TOOL_BACKEND_HEAVY_MODEL,
 )
+# Runtime receipts bind a concrete destination, never an unresolved SSOT token.
+# This test endpoint replaces only the resolver module's destination fixture.
+_TOOL_BACKEND_HEAVY = "http://native-heavy.invalid/v1"
+M._TOOL_BACKEND_HEAVY = _TOOL_BACKEND_HEAVY
 
 class _Resp:
     def __init__(self, status):
@@ -41,6 +48,16 @@ class _FakeClient:
         ok = any(url.startswith(u) for u in self._up)
         return _Resp(200 if ok else 503)
 
+
+def _native_receipt(endpoint=_TOOL_BACKEND_HEAVY, model=_TOOL_BACKEND_HEAVY_MODEL):
+    now = time.time()
+    return {"schema": 1, "engine": "llamacpp", "backend": "cuda", "endpoint": endpoint,
+            "endpoint_aliases": [], "model": model, "captured_unix_s": now - 1,
+            "expires_unix_s": now + 60, "container_id": "fixture-container", "image_id": "fixture-image",
+            "process_id": 42, "executable_sha256": "a" * 64, "source_commit": "b" * 40,
+            "actual_native_device": "fixture GPU", "native_gpu_layers": 12, "native_gpu_buffer_bytes": 4096}
+
+
 def _wire(up_urls, *, boom=False):
     """Reset the resolver singleton + inject deterministic deps (no real config)."""
     M._LANE_RESOLVER = None
@@ -53,6 +70,7 @@ def _wire(up_urls, *, boom=False):
 
     M.configure(_get_client=_get_client, _is_remote_endpoint=lambda ep: False)
     M._toml_section = lambda section: {}
+    M._read_primary_receipt = lambda path: _native_receipt()
 
 class LaneResolverTests(unittest.TestCase):
     def test_prefers_heavy_when_up(self):
@@ -96,9 +114,119 @@ class LaneResolverTests(unittest.TestCase):
         self.assertIs(M._lane_resolver_current(), res)
         snap = res.snapshot()
         self.assertIn("lanes", snap)
-        # The registry retains engine aliases and a CPU floor beside the canonical heavy lane.
-        self.assertEqual(set(snap["lanes"]), {"light", "heavy", "sglang", "vllm", "cpu_node"})
+        self.assertEqual(set(snap["lanes"]), {"light", "heavy", "cpu_node"})
         self.assertEqual(snap["lanes"]["heavy"]["url"], _TOOL_BACKEND_HEAVY)
+
+
+class NativePrimaryPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.module = importlib.import_module("mios_pipe.routing.lanes_resolver")
+        self.receipt = _native_receipt()
+        self.ai = {"heavy_engine": "auto", "engine_policy": {"primary": "llamacpp",
+            "supplementary": "sglang", "primary_receipt_max_age_s": 120}}
+        self.client = _FakeClient([_TOOL_BACKEND_HEAVY, _TOOL_BACKEND])
+        async def client(): return self.client
+        for patch in (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.multiple(self.module, _LANE_RESOLVER=None,
+                _toml_section=lambda section: self.ai if section == "ai" else {},
+                _read_primary_receipt=lambda path: copy.deepcopy(self.receipt),
+                _get_client=client, get_gpu_arbiter_state=lambda: "AI_EXCLUSIVE"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_auto_and_native_selectors_accept_fresh_runtime_proof(self):
+        for selector in ("auto", "llamacpp", "llamacpp-vulkan"):
+            self.ai["heavy_engine"] = selector
+            for backend in ("cuda", "vulkan"):
+                self.receipt["backend"] = backend
+                self.assertEqual(self.module._primary_heavy_verified(),
+                                 selector != "llamacpp-vulkan" or backend == "vulkan")
+
+    def test_endpoint_alias_must_be_explicitly_bound_by_the_receipt(self):
+        self.receipt["endpoint"] = "http://other.invalid/v1"
+        self.assertFalse(self.module._primary_heavy_verified())
+        self.receipt["endpoint_aliases"] = [_TOOL_BACKEND_HEAVY]
+        self.assertTrue(self.module._primary_heavy_verified())
+
+    def test_legacy_and_unknown_primary_selectors_fail_closed_without_mutating_profiles(self):
+        for selector in ("vllm", "sglang", "sglang,vllm,light", "unknown"):
+            with self.subTest(selector=selector):
+                self.ai["heavy_engine"] = selector
+                self.module._LANE_RESOLVER = None
+                with self.assertLogs("mios-agent-pipe", level="WARNING") as messages:
+                    selected = asyncio.run(self.module._pick_tool_backend())
+                self.assertEqual(selected, (_TOOL_BACKEND, _TOOL_BACKEND_MODEL))
+                self.assertTrue(any("migrate" in line for line in messages.output))
+                self.assertEqual(self.ai["heavy_engine"], selector)
+        self.assertFalse(any(url.startswith(_TOOL_BACKEND_HEAVY) for url in self.client.requests))
+
+    def test_models_and_cached_health_cannot_substitute_for_missing_or_expired_proof(self):
+        self.assertEqual(asyncio.run(self.module._pick_tool_backend())[0], _TOOL_BACKEND_HEAVY)
+        self.client.requests.clear()
+        self.receipt["expires_unix_s"] = time.time() - 1
+        self.assertEqual(asyncio.run(self.module._pick_tool_backend())[0], _TOOL_BACKEND)
+        self.module._heavy_probe.update(ok=True, ts=time.monotonic())
+        self.assertFalse(asyncio.run(self.module._heavy_lane_up()))
+        with mock.patch.object(self.module, "_read_primary_receipt", side_effect=FileNotFoundError):
+            self.assertFalse(asyncio.run(self.module._heavy_lane_up()))
+        self.assertFalse(any(url.startswith(_TOOL_BACKEND_HEAVY) for url in self.client.requests))
+
+    def test_invalid_receipt_identity_and_freshness_rejects_primary(self):
+        valid = copy.deepcopy(self.receipt)
+        changes = {"schema": True, "engine": "sglang", "backend": "cpu", "model": "other",
+            "process_id": True, "executable_sha256": "alias", "source_commit": "unknown",
+            "actual_native_device": "", "image_id": "", "container_id": "",
+            "endpoint_aliases": "localhost", "captured_unix_s": time.time() + 30,
+            "expires_unix_s": float("inf"), "native_gpu_layers": 0, "native_gpu_buffer_bytes": 0}
+        for field, value in changes.items():
+            with self.subTest(field=field):
+                self.receipt = {**valid, field: value}
+                self.assertFalse(self.module._primary_heavy_verified())
+        self.receipt = {**valid, "captured_unix_s": time.time() - 121, "expires_unix_s": time.time() + 1}
+        self.assertFalse(self.module._primary_heavy_verified())
+
+    def test_supplementary_gpu_claims_never_activate_without_a_proven_producer_and_separate_endpoint(self):
+        cases = [
+            [{"machine": "local", "physical_id": "one", "sglang_probe": True}],
+            [{"machine": "local", "physical_id": str(index), "sglang_probe": True,
+              "backend": "cuda", "compatibility_group": "same"} for index in (1, 2)],
+            [{"machine": "remote", "physical_id": str(index), "sglang_probe": True} for index in (1, 2)],
+        ]
+        for devices in cases:
+            self.ai["engine_policy"]["devices"] = devices  # Unverified configuration is not runtime proof.
+            self.module._LANE_RESOLVER = None
+            with self.assertLogs("mios-agent-pipe", level="WARNING") as messages:
+                resolver = self.module._lane_resolver()
+            self.assertNotIn("sglang", resolver.snapshot()["lanes"])
+            self.assertTrue(any("separate endpoint" in line for line in messages.output))
+
+    @unittest.skipUnless(os.getuid() == 0, "real root-owned receipt fixture requires root")
+    def test_reader_rejects_writable_and_symlink_receipts(self):
+        import json
+        import pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "primary.json"
+            path.write_text(json.dumps(self.receipt))
+            path.chmod(0o644)
+            self.assertEqual(_READ_PRIMARY_RECEIPT(str(path)), self.receipt)
+            path.chmod(0o666)
+            with self.assertRaises(ValueError): _READ_PRIMARY_RECEIPT(str(path))
+            path.chmod(0o644)
+            os.chown(path, 65534, -1)
+            with self.assertRaises(ValueError): _READ_PRIMARY_RECEIPT(str(path))
+            os.chown(path, 0, -1)
+            pathlib.Path(directory).chmod(0o777)
+            with self.assertRaises(ValueError): _READ_PRIMARY_RECEIPT(str(path))
+            pathlib.Path(directory).chmod(0o700)
+            link = pathlib.Path(directory) / "link.json"
+            link.symlink_to(path)
+            with self.assertRaises(OSError): _READ_PRIMARY_RECEIPT(str(link))
+            fifo = pathlib.Path(directory) / "receipt.fifo"
+            os.mkfifo(fifo, 0o600)
+            with self.assertRaises(ValueError): _READ_PRIMARY_RECEIPT(str(fifo))
 
 
 class ConfiguredHeavyProbeTests(unittest.TestCase):
@@ -117,6 +245,7 @@ class ConfiguredHeavyProbeTests(unittest.TestCase):
                                 _TOOL_BACKEND=self.light,
                                 _TOOL_BACKEND_HEAVY=self.heavy,
                                 _get_client=get_client,
+                                _read_primary_receipt=lambda path: _native_receipt(self.heavy),
                                 _toml_section=lambda section: {},
                                 _is_remote_endpoint=lambda url: False),
         ]
@@ -154,30 +283,31 @@ class ConfiguredHeavyProbeTests(unittest.TestCase):
         with mock.patch.object(self.module, "get_gpu_arbiter_state", return_value="AI_EXCLUSIVE"):
             resolver = self.module._lane_resolver()
             self.assertTrue(asyncio.run(resolver._probe(self.heavy)))
-            self.assertTrue(asyncio.run(resolver._probe(self.other_heavy)))
-        self.assertEqual([self.heavy + "/models", self.other_heavy + "/models"], self.client.requests)
+            self.assertFalse(asyncio.run(resolver._probe(self.other_heavy)))
+        self.assertEqual([self.heavy + "/models"], self.client.requests)
 
-    def test_vllm_alias_uses_canonical_heavy_configuration(self):
+    def test_non_native_aliases_are_not_registered_as_primary_lanes(self):
         with mock.patch.dict(os.environ):
             os.environ.pop("MIOS_AGENT_PIPE_TOOL_BACKEND_VLLM", None)
             resolver = self.module._lane_resolver()
             lanes = resolver.snapshot()["lanes"]
-            self.assertEqual(self.heavy, lanes["vllm"]["url"])
-            self.assertEqual(self.heavy, lanes["sglang"]["url"])
+            self.assertNotIn("vllm", lanes)
+            self.assertNotIn("sglang", lanes)
             self.assertEqual(self.heavy, lanes["heavy"]["url"])
 
-    def test_existing_per_node_custom_endpoint_still_classified(self):
+    def test_legacy_vllm_node_data_is_preserved_without_automatic_activation(self):
         config = {"nodes": {"local-vllm": {"endpoint": self.other_heavy}}}
         with mock.patch.dict(os.environ), mock.patch.multiple(
                 self.module, _toml_section=lambda section: config.get(section, {}),
                 get_gpu_arbiter_state=lambda: "VM_ATTACHED"):
             os.environ.pop("MIOS_AGENT_PIPE_TOOL_BACKEND_VLLM", None)
             resolver = self.module._lane_resolver()
-            self.assertEqual(self.other_heavy, resolver.snapshot()["lanes"]["vllm"]["url"])
+            self.assertNotIn("vllm", resolver.snapshot()["lanes"])
             self.assertFalse(asyncio.run(resolver._probe(self.other_heavy)))
+            self.assertEqual(config["nodes"]["local-vllm"]["endpoint"], self.other_heavy)
         self.assertEqual([], self.client.requests)
 
-    def test_remote_escalation_is_not_classified_by_heavy_hostname(self):
+    def test_remote_escalation_requires_independent_peer_engine_proof(self):
         remote = "http://heavy-remote.invalid:49155/v1"
         self.client._up += (remote,)
         config = {"ai": {"remote_escalation": "on"},
@@ -187,9 +317,9 @@ class ConfiguredHeavyProbeTests(unittest.TestCase):
                                  _is_remote_endpoint=lambda url: True,
                                  get_gpu_arbiter_state=lambda: "VM_ATTACHED"):
             resolver = self.module._lane_resolver()
-            self.assertIn("remote:remote-lane", resolver.snapshot()["lanes"])
-            self.assertTrue(asyncio.run(resolver._probe(remote)))
-        self.assertEqual([remote + "/models"], self.client.requests)
+            self.assertNotIn("remote:remote-lane", resolver.snapshot()["lanes"])
+            self.assertFalse(asyncio.run(resolver._probe(remote)))
+        self.assertEqual([], self.client.requests)
 
 
 class InferenceSelectionTests(unittest.TestCase):
@@ -291,6 +421,7 @@ class AutomaticInferenceHotPathTests(unittest.IsolatedAsyncioTestCase):
                 _TOOL_BACKEND_MODEL="brain", _TOOL_BACKEND_HEAVY=self.gpu,
                 _TOOL_BACKEND_HEAVY_MODEL="gpu-brain", _get_client=get_client,
                 _LANE_RESOLVER=None, _toml_section=lambda section: {},
+                _read_primary_receipt=lambda path: _native_receipt(self.gpu, "gpu-brain"),
                 _is_remote_endpoint=lambda endpoint: False,
                 get_gpu_arbiter_state=lambda: "AI_EXCLUSIVE"),
             mock.patch.multiple(self.chat, BACKEND=self.floor, BACKEND_MODEL="brain",
