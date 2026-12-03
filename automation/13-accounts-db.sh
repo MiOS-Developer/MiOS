@@ -9,13 +9,15 @@ source "$(dirname "$0")/lib/common.sh"
 
 mios_log "PostgreSQL account sync service"
 
+# On a live host the tree is the root, so source and target are one file: nothing to copy.
+_install_from_tree() { [[ "${*: -2:1}" -ef "${*: -1}" ]] || install "$@"; }
 install -d -m 0755 /usr/libexec/mios/
-install -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-account-sync" /usr/libexec/mios/mios-account-sync
-install -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-userdb-render" /usr/libexec/mios/mios-userdb-render
+_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-account-sync" /usr/libexec/mios/mios-account-sync
+_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-userdb-render" /usr/libexec/mios/mios-userdb-render
 
 install -d -m 0755 /usr/lib/systemd/system/
-install -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-account-sync.service" /usr/lib/systemd/system/mios-account-sync.service
-install -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-userdb-render.service" /usr/lib/systemd/system/mios-userdb-render.service
+_install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-account-sync.service" /usr/lib/systemd/system/mios-account-sync.service
+_install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-userdb-render.service" /usr/lib/systemd/system/mios-userdb-render.service
 
 rm -f /etc/nss-pgsql.conf /etc/nss-pgsql-root.conf /etc/pam_pgsql.conf
 
