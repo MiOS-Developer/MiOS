@@ -34,6 +34,7 @@ fi
 _ipa_root="$(cd "$(dirname "$0")/.." && pwd)"
 mios_log "Rendering /etc/mios/ipa-enroll.env from mios.toml [identity.ipa] SSOT"
 mios_project_config "$_ipa_root" ipa-enroll
-install -D -m 0644 "${_ipa_root}/etc/mios/ipa-enroll.env" /etc/mios/ipa-enroll.env
+# On a live host the tree is the root: source and target are one file.
+[[ "${_ipa_root}/etc/mios/ipa-enroll.env" -ef /etc/mios/ipa-enroll.env ]] || install -D -m 0644 "${_ipa_root}/etc/mios/ipa-enroll.env" /etc/mios/ipa-enroll.env
 
 systemctl enable mios-freeipa-enroll.service
