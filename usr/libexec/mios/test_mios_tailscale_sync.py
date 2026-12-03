@@ -6,8 +6,10 @@
 node, and route through the first exit_nodes peer that is online and offers
 itself as an exit node -- clearing the exit node when none does.
 
-Every check runs the real script against a fake `tailscale` on an otherwise
-empty PATH: `status --json` serves a fixture tailnet, `set` records its argv.
+Every integration check pins subprocesses to its private fake executables:
+`status --json` serves a fixture tailnet, `set` records its argv. A denied fake
+is a test failure, never permission to search PATH for a real command. Run this
+suite as an unprivileged user in disposable MiOS-DEV, never on a live host.
 Ambient MIOS_* is scrubbed and the SSOT layers are scratch files.
 
 Negative control: the pre-fix script (HEAD of the file before this change
@@ -18,6 +20,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import os
 import subprocess
@@ -56,6 +59,81 @@ printf 'systemctl %s\\n' "$*" >> "$FAKE_LOG"
 """
 _ROUTES = [{"dst": "default", "dev": "tether0", "metric": 900},
            {"dst": "default", "dev": "uplink0", "metric": 600}]
+
+
+def setUpModule():
+    if os.geteuid() == 0:
+        raise RuntimeError("Tailscale tests refuse UID 0; use an unprivileged disposable MiOS-DEV")
+
+
+def _install_fixture_guard(bindir, failure_file):
+    """Installed before the candidate is imported, in its disposable child only."""
+    import ipaddress
+    import os
+    import subprocess
+    import sys
+
+    class FixtureIsolationFailure(BaseException):
+        pass
+
+    def refuse(reason):
+        message = "MiOS fixture isolation failed: " + reason
+        with open(failure_file, "w") as stream:
+            stream.write(message)
+        raise FixtureIsolationFailure(message)
+
+    fixtures = {name: os.path.join(bindir, name)
+                for name in ("tailscale", "ping", "ip", "systemctl")}
+    # This one native helper is read-only, and only its exact JSON-view command
+    # is allowed. No arbitrary resolver verb or PATH-selected executable runs.
+    resolver = "/usr/bin/mios-resolver"
+    resolver_args = ["--require-mons-layer-normalization", "--emit=json"]
+    allowed = set(fixtures.values()) | {resolver}
+    original_popen = subprocess.Popen
+
+    def guarded_popen(args, *positional, **kwargs):
+        if kwargs.get("shell") or isinstance(args, (str, bytes, os.PathLike)) or not args:
+            refuse("shell or non-vector subprocess request")
+        argv = list(args)
+        program = os.fsdecode(argv[0])
+        name = os.path.basename(program)
+        if name in fixtures and program in (name, fixtures[name]):
+            executable = fixtures[name]
+        elif program == resolver and argv[1:] == resolver_args:
+            executable = resolver
+        else:
+            refuse("subprocess outside the private fixtures")
+        if kwargs.get("executable") not in (None, program, executable):
+            refuse("executable override escaped its fixture")
+        argv[0] = executable
+        kwargs["executable"] = executable
+        try:
+            return original_popen(argv, *positional, **kwargs)
+        except OSError:
+            # EACCES (including fapolicyd) must not become a production helper's
+            # caught error followed by another attempt at a real host command.
+            refuse("fixture or read-only resolver could not execute")
+
+    def audit(event, values):
+        if event in ("subprocess.Popen", "os.exec", "os.posix_spawn"):
+            executable = os.fsdecode(values[0])
+            if executable not in allowed:
+                refuse("direct process creation escaped its fixture")
+            if executable == resolver and list(values[1])[1:] != resolver_args:
+                refuse("read-only resolver command changed")
+        elif event == "os.system":
+            refuse("direct shell execution")
+        elif event == "socket.connect":
+            address = values[1]
+            try:
+                loopback = isinstance(address, tuple) and ipaddress.ip_address(address[0]).is_loopback
+            except ValueError:
+                loopback = False
+            if not loopback:
+                refuse("connection outside loopback HTTP fixtures")
+
+    subprocess.Popen = guarded_popen
+    sys.addaudithook(audit)
 
 
 def _ping_summary(loss: float, rtt: float | None) -> str:
@@ -109,6 +187,7 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
     `operator` is the operator's (user) tier text; `module_patch` sets module
     constants before main() runs and `module_code` (a PLANT) runs against it as `m`.
     `status_patch` merges into the fake `status --json` (its "Self" into Self)."""
+    setUpModule()
     with tempfile.TemporaryDirectory() as tmp:
         bindir = os.path.join(tmp, "bin")
         os.mkdir(bindir)
@@ -153,7 +232,10 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
             with open(os.path.join(tmp, "absent-user.toml"), "w") as f:
                 f.write(operator)
         patches = "".join(f"m.{k} = {v!r}\n" for k, v in (module_patch or {}).items())
+        failure_file = os.path.join(tmp, "fixture-isolation-failure")
         driver = (
+            inspect.getsource(_install_fixture_guard) + "\n"
+            f"_install_fixture_guard({bindir!r}, {failure_file!r})\n"
             "import sys\n"
             f"sys.argv = [{script!r}, *{list(args)!r}]\n"
             "import importlib.machinery, importlib.util\n"
@@ -173,7 +255,8 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
             + patches + module_code + "\n"
             "sys.exit(m.main())\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-        # The fake shadows any real tailscale; /usr/bin:/bin only serve its cat.
+        # Shell fixtures need cat/tail/sed. The child pins every subprocess to
+        # an absolute private fake, so these PATH entries cannot supply tailscale.
         env.update(PATH=bindir + ":/usr/bin:/bin", FAKE_STATUS=status, FAKE_LOG=log, FAKE_DIR=tmp,
                    MIOS_VENDOR_TOML=vendor, MIOS_VENDOR_TOML_D=os.path.join(tmp, "vendor.d"),
                    MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"), MIOS_HOST_TOML_D=host_d,
@@ -183,6 +266,9 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
         env.update(extra_env or {})
         subprocess.run([sys.executable, "-I", "-c", driver], env=env,
                        capture_output=True, text=True, timeout=60)
+        if os.path.exists(failure_file):
+            with open(failure_file) as failure:
+                raise AssertionError(failure.read())
         seen = os.path.join(tmp, "seen-key")
         if out is not None and os.path.exists(seen):
             with open(seen) as f:
@@ -220,6 +306,57 @@ _PIXEL, _NODE_B = "100.64.0.127", "100.64.0.120"
 _BOTH = {"a": _peer("node-a", _PIXEL, True, True), "b": _peer("node-b", _NODE_B, True, True)}
 _KEEP = "is_worse = exit_is_worse(direct, via_exit, health)"
 _STANDBY = 'if direct[0] <= health["max_extra_loss_pct"]:'
+
+
+class TestFixtureIsolation(unittest.TestCase):
+    """Reproduce denied-fake and explicit-fallback escapes without a real daemon."""
+
+    def test_private_fake_wins_even_when_path_points_to_a_canary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = os.path.join(directory, "escaped")
+            canary = os.path.join(directory, "tailscale")
+            with open(canary, "w") as stream:
+                stream.write(f"#!/bin/sh\nprintf escaped > {marker!r}\n")
+            os.chmod(canary, 0o755)
+            calls = run_sync(_SCRIPT, _BASE, {},
+                             extra_env={"PATH": directory + ":/usr/bin:/bin"})
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].startswith("set "), calls)
+            self.assertFalse(os.path.exists(marker))
+
+    def test_denied_fake_is_fatal_instead_of_falling_through(self):
+        code = ("import os\n"
+                "fixture = os.path.join(os.environ['FAKE_DIR'], 'bin', 'tailscale')\n"
+                "os.chmod(fixture, 0)\n"
+                "m.find_tailscale = lambda: fixture\n")
+        with self.assertRaisesRegex(AssertionError, "fixture.*could not execute"):
+            run_sync(_SCRIPT, _BASE, {}, module_code=code)
+
+    def test_absolute_real_command_is_refused_before_execution(self):
+        with self.assertRaisesRegex(AssertionError, "outside the private fixtures"):
+            run_sync(_SCRIPT, _BASE, {}, module_code=
+                     "m.subprocess.run(['/usr/bin/tailscale', 'set', '--shields-up'])\n")
+
+    def test_executable_override_is_refused_before_execution(self):
+        with self.assertRaisesRegex(AssertionError, "executable override"):
+            run_sync(_SCRIPT, _BASE, {}, module_code=
+                     "m.subprocess.run(['tailscale'], executable='/usr/bin/tailscale')\n")
+
+    def test_direct_shell_bypass_is_refused(self):
+        with self.assertRaisesRegex(AssertionError, "direct shell execution"):
+            run_sync(_SCRIPT, _BASE, {}, module_code=
+                     "import os\nos.system('/usr/bin/tailscale set --shields-up')\n")
+
+    def test_real_daemon_socket_is_refused(self):
+        with self.assertRaisesRegex(AssertionError, "outside loopback HTTP fixtures"):
+            run_sync(_SCRIPT, _BASE, {}, module_code=
+                     "import socket\nsocket.socket(socket.AF_UNIX).connect('/run/tailscale/tailscaled.sock')\n")
+
+    def test_root_caller_is_refused_before_starting_a_fixture(self):
+        from unittest import mock
+        with mock.patch.object(os, "geteuid", return_value=0):
+            with self.assertRaisesRegex(RuntimeError, "refuse UID 0"):
+                run_sync(_SCRIPT, _BASE, {})
 
 
 def check_applies(script: str) -> str | None:
