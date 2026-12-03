@@ -143,7 +143,7 @@ mios_ok "Rendered Hyprland, Sway, Alacritty, WSL terminal profile and tmux theme
 # After the RPM, which ships its own copy at this path; the tracked overlay file is the one source.
 _session="${SCRIPT_DIR}/../usr/share/wayland-sessions/hyprland.desktop"
 [ -f "$_session" ] || _session="${CTX:-/ctx}/usr/share/wayland-sessions/hyprland.desktop"
-install -D -m 0644 "$_session" /usr/share/wayland-sessions/hyprland.desktop
+[[ "$_session" -ef /usr/share/wayland-sessions/hyprland.desktop ]] || install -D -m 0644 "$_session" /usr/share/wayland-sessions/hyprland.desktop
 mios_ok "Registered /usr/share/wayland-sessions/hyprland.desktop"
 
 mkdir -p /etc/hypr
