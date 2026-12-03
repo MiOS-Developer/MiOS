@@ -17321,6 +17321,7 @@ WantedBy = "multi-user.target"
 [containers.mios-k3s.Service]
 Delegate = "yes"
 Restart = "always"
+RestartSec = "10s"
 
 [containers.mios-k3s.Unit]
 After = "network-online.target mios-webtools-firstboot.service"
