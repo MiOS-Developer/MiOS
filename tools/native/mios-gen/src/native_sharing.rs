@@ -1030,11 +1030,12 @@ fn produce_inner(root: &Path, p: &SharingPolicy) -> Result<Value, String> {
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut entropy))
         .map_err(|e| e.to_string())?;
+    let captured = now();
     let lease = Lease {
         schema: 1,
         namespace: NAMESPACE.into(),
-        captured_unix_s: now(),
-        expires_unix_s: now() + p.max_age_s,
+        captured_unix_s: captured,
+        expires_unix_s: captured + p.max_age_s,
         nonce: entropy.iter().map(|b| format!("{b:02x}")).collect(),
         binding: b,
         probe_response_sha256,
@@ -1361,7 +1362,7 @@ mod tests {
         restarted.workers[1].session_id = "f".repeat(64);
         let mut l = lease(restarted);
         l.captured_unix_s = now();
-        l.expires_unix_s = now() + 120;
+        l.expires_unix_s = l.captured_unix_s + 120;
         let payload = serde_json::to_string(&l).unwrap();
         let file = dir.path().join("payload");
         fs::write(&file, &payload).unwrap();

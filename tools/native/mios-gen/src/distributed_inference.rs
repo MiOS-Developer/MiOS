@@ -381,8 +381,9 @@ fn primary_proof(root: &Path, apply: bool) -> Result<Value, String> {
         {
             return Err("invalid primary proof lifetime or destination".into());
         }
+        let captured = now();
         Ok(
-            json!({"schema":1,"engine":"llamacpp","backend":backend,"endpoint":endpoint,"endpoint_aliases":[format!("http://localhost:{port}/v1")],"model":model,"captured_unix_s":now(),"expires_unix_s":now()+ep.primary_receipt_max_age_s,"container_id":item.get("Id").and_then(Value::as_str).ok_or("missing container identity")?,"image_id":image_id,"process_id":pid,"executable_sha256":executable,"source_commit":source,"actual_native_device":device,"native_gpu_layers":gpu_layers,"native_gpu_buffer_bytes":(gpu_buffer*MIB as f64) as u64}),
+            json!({"schema":1,"engine":"llamacpp","backend":backend,"endpoint":endpoint,"endpoint_aliases":[format!("http://localhost:{port}/v1")],"model":model,"captured_unix_s":captured,"expires_unix_s":captured+ep.primary_receipt_max_age_s,"container_id":item.get("Id").and_then(Value::as_str).ok_or("missing container identity")?,"image_id":image_id,"process_id":pid,"executable_sha256":executable,"source_commit":source,"actual_native_device":device,"native_gpu_layers":gpu_layers,"native_gpu_buffer_bytes":(gpu_buffer*MIB as f64) as u64}),
         )
     })();
     if apply {
