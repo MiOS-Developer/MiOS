@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# AI-hint: Initializes MiOS-specific SELinux policy modules and persistent booleans from /usr/share/selinux/packages/mios/ during boot; Cockpit proxy policy and listener labels reconcile on upgrades before the legacy first-boot sentinel.
+# AI-hint: Loads the MiOS SELinux policy modules and persistent booleans staged in /usr/share/selinux/packages/mios/ whenever the policy store lacks them or a staged module changed; the Cockpit proxy policy and its listener labels are reconciled first.
 # AI-related: /usr/lib/mios/paths.sh, mios-selinux-init, mios-selinux-init.service
 # AI-functions: _log
 set -euo pipefail
 # shellcheck source=usr/lib/mios/paths.sh
 source /usr/lib/mios/paths.sh
 
-SENTINEL="${MIOS_VAR_DIR}/.selinux-init-done"
 MOD_DIR="${MIOS_SHARE_DIR%/mios}/selinux/packages/mios"
 
 _log()  { logger -t mios-selinux-init "$*" 2>/dev/null || true; echo "[selinux-init] $*" >&2; }
 
 
-# Reconcile this upgrade-sensitive proxy policy independently of the legacy one-shot work.
+# The proxy policy and its port labels are required: a failure here fails the unit.
 _cockpit_policy() {
     local policy="$MOD_DIR/mios_cockpit_proxy.pp" state="$MIOS_VAR_DIR/selinux"
     local exports key value port name digest current all local_ports matches type _low _high
@@ -126,50 +125,44 @@ _save_owned_ports() {
 
 _cockpit_policy
 
-if [[ -f "$SENTINEL" ]]; then
-    _log "sentinel exists ($SENTINEL); nothing to do"
-    exit 0
-fi
-
 if ! command -v semodule >/dev/null 2>&1; then
     _log "semodule not found -- SELinux userspace tools missing; nothing to do"
-    install -d -m 0755 "$(dirname "$SENTINEL")"
-    touch "$SENTINEL"
+    exit 0
+fi
+if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce)" == Disabled ]]; then
     exit 0
 fi
 
-if [[ -r /sys/fs/selinux/enforce ]]; then
-    enforce=$(< /sys/fs/selinux/enforce)
-    _log "SELinux mode: $([[ $enforce == 1 ]] && echo enforcing || echo permissive)"
-elif command -v getenforce >/dev/null 2>&1; then
-    _log "SELinux: $(getenforce)"
-else
-    _log "SELinux state unknown; proceeding best-effort"
-fi
-
-if [[ ! -d "$MOD_DIR" ]]; then
-    _log "no module dir at $MOD_DIR; nothing to load"
-    install -d -m 0755 "$(dirname "$SENTINEL")"
-    touch "$SENTINEL"
-    exit 0
-fi
-
-shopt -s nullglob
-loaded=0
-for pp in "$MOD_DIR"/*.pp; do
-    name=$(basename "$pp" .pp)
-    if semodule -l 2>/dev/null | grep -qx "$name"; then
-        _log "  already loaded: $name"
-        continue
-    fi
-    if semodule -i "$pp" 2>/dev/null; then
-        _log "  loaded: $name"
-        loaded=$((loaded + 1))
-    else
-        _log "  FAIL load: $name (continuing)"
-    fi
-done
-_log "loaded $loaded module(s)"
+# A module is loaded when the store lacks it or its staged bytes changed. A first-boot marker cannot
+# tell: a distribution upgrade rebuilds the store without the MiOS modules, and stage 38 re-stages them.
+# A module the base policy refuses is retried only after either of the two changes.
+_load_staged_modules() {
+    local receipt="$MIOS_VAR_DIR/selinux/modules" base loaded pp name key
+    local -a lines=()
+    base="$(rpm -q --qf '%{VERSION}-%{RELEASE}' selinux-policy-targeted 2>/dev/null)" || base=unknown
+    loaded=" $(semodule -l | awk '{print $1}' | tr '\n' ' ') "
+    shopt -s nullglob
+    for pp in "$MOD_DIR"/*.pp; do
+        name="$(basename "$pp" .pp)"
+        [[ "$name" != mios_cockpit_proxy ]] || continue
+        key="$(sha256sum "$pp")"; key="$name ${key%% *}"
+        if [[ "$loaded" == *" $name "* ]] && grep -qxF "$key loaded" "$receipt" 2>/dev/null; then
+            lines+=("$key loaded"); continue
+        fi
+        if grep -qxF "$key refused $base" "$receipt" 2>/dev/null; then
+            lines+=("$key refused $base"); continue
+        fi
+        if semodule -i "$pp" 2>/dev/null; then
+            _log "  loaded: $name"
+            lines+=("$key loaded")
+        else
+            _log "  the base policy refuses $name"
+            lines+=("$key refused $base")
+        fi
+    done
+    ((${#lines[@]} == 0)) || _atomic_receipt "$receipt" "$(printf '%s\n' "${lines[@]}")"
+}
+_load_staged_modules
 
 BOOL_FILE="$MOD_DIR/booleans.conf"
 if [[ -r "$BOOL_FILE" ]] && command -v setsebool >/dev/null 2>&1; then
@@ -178,6 +171,7 @@ if [[ -r "$BOOL_FILE" ]] && command -v setsebool >/dev/null 2>&1; then
         bool=$(echo "$bool" | tr -d '[:space:]')
         val=$(echo "$val"   | tr -d '[:space:]')
         [[ -z "$bool" || -z "$val" ]] && continue
+        [[ "$(getsebool "$bool" 2>/dev/null)" != "$bool --> $val" ]] || continue
         if setsebool -P "$bool" "$val" 2>/dev/null; then
             _log "  boolean: $bool=$val"
         else
@@ -186,7 +180,4 @@ if [[ -r "$BOOL_FILE" ]] && command -v setsebool >/dev/null 2>&1; then
     done < "$BOOL_FILE"
 fi
 
-install -d -m 0755 "$(dirname "$SENTINEL")"
-touch "$SENTINEL"
-_log "init complete"
-exit 0
+_log "SELinux policy modules and booleans reconciled"

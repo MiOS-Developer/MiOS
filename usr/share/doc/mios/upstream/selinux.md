@@ -5,8 +5,8 @@
 > Mode: **enforcing**. Custom per-rule policy modules are *compiled and staged*
 > into `/usr/share/selinux/packages/mios/` at build time but **not loaded** there
 > — they are loaded on the booted host by `mios-selinux-init.service`
-> (`/usr/libexec/mios/selinux-init`), gated by the sentinel
-> `/var/lib/mios/.selinux-init-done`. Module compilation + the build-time
+> (`/usr/libexec/mios/selinux-init`) at every boot, when the policy store lacks
+> them or their staged bytes changed. Module compilation + the build-time
 > `semanage` booleans/fcontexts live in `automation/38-selinux.sh`; the k3s policy
 > is compiled in `automation/37-k3s-selinux.sh`.
 
@@ -113,15 +113,15 @@ The actual load is deferred to the host:
 
 - **`mios-selinux-init.service`** runs `/usr/libexec/mios/selinux-init` early
   (`After=local-fs.target`, `Before=sysinit.target`), guarded by
-  `ConditionPathExists=!/var/lib/mios/.selinux-init-done` and
   `ConditionPathExists=/usr/share/selinux/packages/mios`.
 - `selinux-init` detects the SELinux mode, then `semodule -i`'s every `*.pp` in
-  `/usr/share/selinux/packages/mios/` that is not already loaded, and applies the
-  persistent booleans from `booleans.conf` via `setsebool -P`.
-- It then writes the sentinel `/var/lib/mios/.selinux-init-done` so it fires only
-  once per deploy. After a `bootc upgrade` ships new/changed modules, the new
-  image carries a fresh `/usr` (the sentinel lives in `/var`, persisting across
-  upgrades) — re-runs are operator-driven if the policy set changes.
+  `/usr/share/selinux/packages/mios/` that the policy store lacks or whose staged
+  bytes changed, and applies the persistent booleans from `booleans.conf` via
+  `setsebool -P`.
+- It records what it loaded, and what the base policy refused, in
+  `/var/lib/mios/selinux/modules`. A distribution upgrade that rebuilds the store,
+  or an image that ships changed modules, is therefore picked up at the next boot;
+  a live install (`automation/38-selinux.sh`) loads them at once.
 
 This load-on-host design keeps `bootc upgrade` from creating opaque SELinux
 policy layers, exactly as `automation/37-k3s-selinux.sh` notes for the k3s policy:

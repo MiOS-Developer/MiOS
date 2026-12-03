@@ -4009,9 +4009,14 @@ elif cmd=='mios-resolver':
 elif cmd=='semodule':
  if a==['-l']:
   if s.get('installed'): print('mios_cockpit_proxy 1.0')
+  for m in s.get('modules',[]): print(m)
  elif a and a[0]=='-i':
   if s.get('fail_load'): sys.exit(1)
-  s['installed']=True; save()
+  m=pathlib.Path(a[1]).stem
+  if m in s.get('refused',[]): sys.exit(1)
+  if m=='mios_cockpit_proxy': s['installed']=True
+  else: s['modules']=sorted({*s.get('modules',[]),m})
+  save()
  else: sys.exit(2)
 elif cmd=='semanage':
  if a[:2]==['port','-l']:
@@ -4166,6 +4171,26 @@ source "$1"
         self.change(ports=["bad", 8120])
         self.assertNotEqual(self.run_loader().returncode, 0)
         self.assertFalse(any(c[:2] == ["semodule", "-i"] for c in self.calls()))
+
+    def module_loads(self):
+        names = [os.path.basename(c[2])[:-len(".pp")] for c in self.calls() if c[:2] == ["semodule", "-i"]]
+        return [name for name in names if name != "mios_cockpit_proxy"]
+
+    def test_staged_modules_load_whenever_the_store_lacks_them(self):
+        """A distribution upgrade emptied the store of one Blade and the first-boot marker kept it empty."""
+        (self.modules / "mios_grd.pp").write_bytes(b"v1")
+        (self.modules / "mios_unsupported.pp").write_bytes(b"v1")
+        self.change(refused=["mios_unsupported"])
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(self.module_loads(), ["mios_grd", "mios_unsupported"])
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(len(self.module_loads()), 2, "nothing changed, yet modules were loaded again")
+        self.change(modules=[])  # the upgrade
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(self.module_loads()[2:], ["mios_grd"])
+        (self.modules / "mios_grd.pp").write_bytes(b"v2")  # stage 38 re-staged it
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(self.module_loads()[3:], ["mios_grd"])
 
     def test_disabled_selinux_needs_no_proxy_policy(self):
         self.change(mode="Disabled")

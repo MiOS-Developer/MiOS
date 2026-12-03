@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Run install stages from a relocated fixture root as a live install does (MIOS_LIVE_APPLY=1): a stage must not remove or downgrade what a working machine already has.
-# AI-related: automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, automation/73-model-prep.sh, installation/mios-install.sh
+# AI-related: automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, automation/38-selinux.sh, automation/73-model-prep.sh, installation/mios-install.sh
 # AI-doc: usr/share/doc/mios/manual/tests.md
 """Live-host behaviour of the install stages.
 
@@ -9,6 +9,7 @@ function, so nothing outside the fixture changes and no fixture file has to be e
 """
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -18,8 +19,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class StageFixture(unittest.TestCase):
     """One relocated stage: self.root stands for /, self.calls for the host commands it ran."""
-
-    prefixes = ("/usr/", "/etc/", "/var/lib/")
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="mios-live-stage-")
@@ -37,9 +36,7 @@ class StageFixture(unittest.TestCase):
 
     def run_stage(self, stage, stubs, live=True, **env):
         source = (ROOT / "automation" / f"{stage}.sh").read_text()
-        for prefix in self.prefixes:
-            source = source.replace(f'"{prefix}', f'"{self.root}{prefix}')
-            source = source.replace(f" {prefix}", f" {self.root}{prefix}")
+        source = re.sub(r'(?<=["\s])/(?=(usr|etc|var/lib|tmp)/)', f"{self.root}/", source)
         script = self.put(f"automation/{stage}.sh", source)
         for library in ("common.sh", "packages.sh"):
             self.put(f"automation/lib/{library}", stubs)
@@ -49,6 +46,7 @@ class StageFixture(unittest.TestCase):
         harness = logs + stubs + f'. "{script}"\n'
         return subprocess.run(
             ["bash", "-c", harness, str(script)], capture_output=True, text=True, cwd=self.root, timeout=60,
+            stdin=subprocess.DEVNULL,
             env={"PATH": os.environ["PATH"], "HOME": str(self.root), "CALLS": str(self.calls),
                  "MIOS_LIVE_APPLY": "1" if live else "0", **env})
 
@@ -92,6 +90,24 @@ class VmGatingTests(StageFixture):
             result = self.run_stage("27-vm-gating", "systemctl() { :; }\n")
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(modules.read_text(), "ntsync\nhv_sock\n")
+
+
+class SelinuxTests(StageFixture):
+    def test_live_host_loads_the_modules_it_stages(self):
+        """Staged only, they waited for a reboot and then for a first-boot marker that was already set."""
+        self.put("usr/libexec/mios/selinux-init", 'ls "$MODULES" | sed "s/^/load /" >> "$CALLS"\n')
+        self.path("tmp").mkdir()
+        for live in (True, False):
+            result = self.run_stage("38-selinux", """
+restorecon() { :; }
+semanage() { cat >/dev/null; }
+selinuxenabled() { :; }
+mios_selinux_rdp_port() { :; }
+checkmodule() { touch "${@: -2:1}"; }
+semodule_package() { touch "$2"; }
+""", live=live, MODULES=str(self.path("usr/share/selinux/packages/mios")))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual("load mios_coderun_broker.pp" in self.calls.read_text(), live)
 
 
 class LocaleThemeTests(StageFixture):
