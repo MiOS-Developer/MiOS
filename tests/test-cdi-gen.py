@@ -647,28 +647,18 @@ class TestGpuDetectionOverlay(unittest.TestCase):
 
     def test_baremetal_nonzero_probe_does_not_become_a_virtual_machine(self):
         source = (self.root() / "usr/libexec/mios/gpu-detect").read_text().split("\nNVIDIA_CONF=", 1)[0]
-        with tempfile.TemporaryDirectory(prefix="mios-gpu-virt-") as temp:
-            probe = Path(temp) / "systemd-detect-virt"
-            for output, code, expected in [("none", 1, "none"), ("", 1, "none"), ("microsoft", 0, "microsoft")]:
-                with self.subTest(output=output, code=code):
-                    probe.write_text(f'#!/bin/sh\nprintf "%s" "{output}"\nexit {code}\n')
-                    probe.chmod(0o755)
-                    result = subprocess.run(["bash", "-c", source],
-                                            env={**os.environ, "PATH": temp + ":" + os.defpath},
-                                            text=True, capture_output=True, timeout=10)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(), f"[mios-gpu-detect] Virtualization: {expected}")
+        for output, code, expected in [("none", 1, "none"), ("", 1, "none"), ("microsoft", 0, "microsoft")]:
+            with self.subTest(output=output, code=code):
+                probe = f'systemd-detect-virt() {{ printf "%s" "{output}"; return {code}; }}\n'
+                result = subprocess.run(["bash", "-c", probe + source],
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), f"[mios-gpu-detect] Virtualization: {expected}")
 
     def test_collector_records_real_utc_time_and_observed_hardware_flags(self):
         source = (self.root() / "usr/libexec/mios/gpu-pv-detect").read_text()
         with tempfile.TemporaryDirectory(prefix="mios-gpu-status-") as temp:
             root = Path(temp)
-            bindir = root / "bin"
-            bindir.mkdir()
-            for name, body in {"logger": "exit 0", "nvidia-smi": 'exit "$FAKE_NVIDIA_STATUS"'}.items():
-                tool = bindir / name
-                tool.write_text("#!/bin/sh\n" + body + "\n")
-                tool.chmod(0o755)
             paths = root / "paths.sh"
             paths.write_text("")
             source = source.replace("source /usr/lib/mios/paths.sh", "source " + str(paths))
@@ -681,9 +671,9 @@ class TestGpuDetectionOverlay(unittest.TestCase):
                         (root / "dxg").touch()
                         (root / "wslg").mkdir()
                     before = datetime.now(timezone.utc).replace(microsecond=0)
-                    result = subprocess.run(["bash", "-c", source],
-                                            env={**os.environ, "PATH": str(bindir) + ":" + os.defpath,
-                                                 "FAKE_NVIDIA_STATUS": "0" if present else "1"},
+                    probes = 'logger() { :; }; nvidia-smi() { return "$FAKE_NVIDIA_STATUS"; };\n'
+                    result = subprocess.run(["bash", "-c", probes + source],
+                                            env={**os.environ, "FAKE_NVIDIA_STATUS": "0" if present else "1"},
                                             text=True, capture_output=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     status = dict(line.split("=", 1) for line in (root / "run/gpu-pv.status").read_text().splitlines())
@@ -731,18 +721,14 @@ class TestDay0Toolkit(unittest.TestCase):
                 '  [[ "$2" != "$FAKE_MISSING_TOOL" ]] || return 1;\n'
                 '  case "$2" in nvidia-ctk|nvidia-container-cli|nvidia-cdi-hook) return 0;; akmods) return 1;; esac;\n'
                 ' fi; builtin command "$@";\n}\n'
+                # Functions keep fake commands inside the trusted shell; a
+                # native enforcing host must not need temporary executables
+                # registered in its real fapolicyd trust database for tests.
+                'cat() { if [[ "$1" == /tmp/mios-kver ]]; then printf "mios-fixture-kernel\\n"; else /bin/cat "$@"; fi; }\n'
+                'modinfo() { return 0; }\n'
+                'rpm() { printf "%s" "$FAKE_UNIT_OWNER"; }\n'
+                'nvidia-ctk() { echo "ctk:$*" >> "$FAKE_CALLS"; return 7; }\n'
             )
-            bindir = root / "bin"
-            bindir.mkdir()
-            for name, body in {
-                "cat": 'if [[ "$1" == /tmp/mios-kver ]]; then printf "mios-fixture-kernel\\n"; else /bin/cat "$@"; fi',
-                "modinfo": "exit 0",
-                "rpm": 'printf "%s" "$FAKE_UNIT_OWNER"',
-                "nvidia-ctk": 'echo "ctk:$*" >> "$FAKE_CALLS"; exit 7',
-            }.items():
-                p = bindir / name
-                p.write_text("#!/bin/bash\n" + body + "\n")
-                p.chmod(0o755)
             units = root / "usr/lib/systemd/system"
             units.mkdir(parents=True)
             for name in ("nvidia-cdi-refresh.service", "nvidia-cdi-refresh.path"):
@@ -759,7 +745,7 @@ class TestDay0Toolkit(unittest.TestCase):
             target.write_text(source)
             calls = root / "calls"
             env = os.environ.copy()
-            env.update(PATH=str(bindir) + ":" + env["PATH"], FAKE_CALLS=str(calls),
+            env.update(FAKE_CALLS=str(calls),
                        FAKE_MISSING_TOOL=missing_tool, FAKE_UNIT_OWNER=owner,
                        FAKE_INSTALL_EXIT=str(install_exit), FAKE_RUNTIME=str(int(runtime)),
                        FAKE_DRIVER=str(int(driver)))
