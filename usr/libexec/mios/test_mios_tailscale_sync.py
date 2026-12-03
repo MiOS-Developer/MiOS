@@ -506,11 +506,33 @@ class TestTailscaleSync(unittest.TestCase):
         for flag in ("--advertise-exit-node", "--shields-up", "--hostname"):
             self.assertNotIn(flag, calls[0])
 
-    def test_exit_node_offer_suppresses_exit_node_use(self) -> None:
-        calls = run_sync(_SCRIPT, _PREFS + "advertise_exit_node = true\n",
-                         {"b": _peer("node-b", "100.64.0.120", True, True)})
-        self.assertEqual(len(calls), 1, calls)
-        self.assertNotIn("--exit-node=", calls[0])
+    def test_exit_node_offer_is_withdrawn_only_while_using_one(self) -> None:
+        offer = _PREFS + "advertise_exit_node = true\n"
+        using = run_sync(_SCRIPT, offer, {"b": _peer("node-b", "100.64.0.120", True, True)})
+        self.assertEqual(len(using), 1, using)
+        self.assertIn("--advertise-exit-node=false", using[0])
+        self.assertNotIn("--advertise-exit-node=true", using[0])
+        self.assertIn("--exit-node=100.64.0.120", using[0])
+        idle = run_sync(_SCRIPT, offer, {"b": _peer("node-b", "100.64.0.120", False, True)})
+        self.assertEqual(len(idle), 1, idle)
+        self.assertIn("--advertise-exit-node=true", idle[0])
+        self.assertIn("--exit-node= ", idle[0] + " ")
+
+    def test_hardware_name_comes_from_the_mainboard(self) -> None:
+        loader = importlib.machinery.SourceFileLoader("ts_sync_names", _SCRIPT)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as root:
+            tree = os.path.join(root, "model")
+            for board, want in (("ROG CROSSHAIR X870E EXTREME", "mios-x870e"), ("B550 VISION D-P", "mios-b550"),
+                                ("X570 Phantom Gaming-ITX/TB3", "mios-x570"), ("PRO Z690-A DDR4(MS-7D25)", "mios-z690"),
+                                ("440BX Desktop Reference Platform", ""), ("", "")):
+                with open(os.path.join(root, "board_name"), "w", encoding="utf-8") as fh:
+                    fh.write(board + "\n")
+                self.assertEqual(module.hardware_name(root, tree), want, board)
+            with open(tree, "w", encoding="utf-8") as fh:
+                fh.write("Raspberry Pi 5 Model B\x00")
+            self.assertEqual(module.hardware_name(root, tree), "mios-raspberry-pi-5-model-b")
 
     def test_negative_pre_enrollment_script_never_enrolls(self) -> None:
         old = subprocess.run(["git", "-C", _ROOT, "show",
