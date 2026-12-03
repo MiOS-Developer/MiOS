@@ -23047,9 +23047,11 @@ fresnel_alpha = 1.0
 palette_bevel = "fg"
 bevel_alpha = 1.0
 
+# Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
+# runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"

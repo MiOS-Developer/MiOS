@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, and the desktop target starts every service that belongs to it. Each case
 #          runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices
 import importlib.machinery
 import importlib.util
 import os
@@ -114,6 +114,18 @@ class SteamNotifications(unittest.TestCase):
         self.assertEqual([argv[2:] for argv in sent if argv[:2] == ["hyprctl", "dispatch"]],
                          [['hl.dsp.window.close({window = "address:0x55a8e1b20"})']])
         self.assertIn(["notify-send", "-a", "Steam"], [argv[:3] for argv in sent])
+
+
+class SessionServices(unittest.TestCase):
+    """No machine enables the desktop's user units one by one: mios-desktop.target pulls them all in."""
+
+    def test_the_desktop_target_starts_every_unit_that_belongs_to_it(self):
+        units = SSOT["user_units"]
+        wanted = units["mios-desktop.target"]["Unit"]["Wants"].split()
+        members = [name for name, unit in units.items()
+                   if "mios-desktop.target" in str(unit.get("Install", {}).get("WantedBy", "")).split()]
+        self.assertIn("mios-shell.service", members)
+        self.assertEqual([name for name in members if name not in wanted], [])
 
 
 if __name__ == "__main__":
