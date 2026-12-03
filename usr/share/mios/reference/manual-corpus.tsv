@@ -3356,6 +3356,8 @@ etc/usbguard/rules.conf	6	6	1	12	cd2cdc423a21	STAY	local-scoped		0				0
 etc/usbguard/rules.conf	9	9	1	16	e0f089badb34	STAY	local-scoped		0				0
 etc/usbguard/rules.conf	12	12	1	11	1cb6ebe23901	STAY	local-scoped		0				0
 etc/usbguard/rules.conf	15	15	1	8	cdb2730740c3	STAY	local-scoped		0				0
+etc/usbguard/rules.conf	18	20	3	35	692e2248f937	STAY	midsize-why		0				0
+etc/usbguard/rules.conf	22	22	1	8	1ef4ef2d5e89	STAY	local-scoped		0				0
 etc/wsl-distribution.conf	1	1	1	16	1852ef67ffbb	STAY	ai-header		0				0
 etc/wsl.conf	1	2	2	29	8791245adc81	STAY	ai-header		0				0
 etc/xdg/xdg-desktop-portal/portals.conf	1	2	2	40	161462f29515	MIGRATE_HEADER	overlong-hint		0				0
@@ -34413,8 +34415,10 @@ usr/libexec/mios/mios-docs-index	64	64	1	4	98783506ab18	STAY	inline-scoped		0			
 usr/libexec/mios/mios-docs-index	71	71	1	1	490b6231172d	DROP	banner		0				0
 usr/libexec/mios/mios-doctor	1	4	4	39	c5b312029eb0	STAY	ai-header		0				0
 usr/libexec/mios/mios-doctor	7	7	1	9	907f3d1ecb82	STAY	local-scoped		0				0
-usr/libexec/mios/mios-doctor	21	21	1	4	d7e58bf3e5be	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-doctor	103	103	1	5	8d9afa9ff97a	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-doctor	12	12	1	5	c082f92d1932	STAY	local-scoped		0				0
+usr/libexec/mios/mios-doctor	36	36	1	4	d7e58bf3e5be	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-doctor	118	118	1	5	8d9afa9ff97a	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-doctor	356	356	1	4	34b885764a66	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-dotfiles	1	5	5	30	a21c733ed2f7	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:a21c733ed2f7	30	0
 usr/libexec/mios/mios-dotfiles	6	16	10	89	4cbe639cb630	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:4cbe639cb630	89	0
 usr/libexec/mios/mios-dotfiles	37	41	5	53	3a7a9ea98992	STAY	midsize-why		0				0
