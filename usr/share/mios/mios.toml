@@ -815,6 +815,8 @@ Type = "rpc_pipefs"
 
 [units."nvidia-cdi-refresh.service.d/50-mios-sunshine.conf".Service]
 comment = "# AI-hint: Reconcile user Sunshine CDI after the official NVIDIA refresh; preserve ordinary devices and running sessions."
+comment_2 = "# The post step switches to each running user manager (setpriv) to reload user Quadlets."
+CapabilityBoundingSet = "CAP_SETUID CAP_SETGID"
 ExecStartPost = "/usr/libexec/mios/mios-gpu-passthrough --sunshine-only"
 
 [units."user-.slice.d/10-mios-memory.conf".Slice]
@@ -24706,7 +24708,7 @@ ExecStart = "/usr/sbin/podman run --replace --init --name mios-agents \\\n  --ne
 ExecStop = '/usr/sbin/podman stop -t 10 mios-agents'
 Restart = 'on-failure'
 RestartSec = '10s'
-NoNewPrivileges = 'true'
+comment_9 = "# No NoNewPrivileges: it blocks podman's SELinux transition (init_t -> container_runtime_t), so podman\n# is denied /run/libpod/alive.lck and exits 125. The container itself runs with no-new-privileges."
 ProtectSystem = 'strict'
 PrivateTmp = 'true'
 comment_5 = "# ProtectSystem=strict makes /var read-only, so every path the firstboot script\n# and podman write is listed here. /var/lib/mios/agents is NOT a StateDirectory=:\n# this unit runs as root, and StateDirectory= would recursively chown the\n# coder home to root on every start. Its owner and mode belong to\n# usr/lib/tmpfiles.d/mios-agents.conf alone (task_3432)."
@@ -25403,7 +25405,8 @@ Before = 'display-manager.service'
 
 [units."mios-flatpak-install.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/libexec/mios-flatpak-install'
+comment_2 = "# Private session bus: OCI remotes (fedora) need a D-Bus authenticator a system service lacks."
+ExecStart = '/usr/bin/dbus-run-session -- /usr/libexec/mios-flatpak-install'
 TimeoutStartSec = '600'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'

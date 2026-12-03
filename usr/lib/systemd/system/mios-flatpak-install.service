@@ -9,7 +9,8 @@ Before=display-manager.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/mios-flatpak-install
+# Private session bus: OCI remotes (fedora) need a D-Bus authenticator a system service lacks.
+ExecStart=/usr/bin/dbus-run-session -- /usr/libexec/mios-flatpak-install
 TimeoutStartSec=600
 StandardOutput=journal+console
 StandardError=journal+console

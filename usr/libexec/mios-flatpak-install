@@ -127,8 +127,12 @@ for raw in "${TODO[@]}"; do
     fi
 done
 
-install -d -m 0755 /var/lib/mios
-printf '%s\n' "${WANTED[@]}" | sort -u > /var/lib/mios/.flatpaks-installed
-log "Wrote sentinel: /var/lib/mios/.flatpaks-installed"
+if [[ $rc -eq 0 ]]; then
+    install -d -m 0755 /var/lib/mios
+    printf '%s\n' "${WANTED[@]}" | sort -u > /var/lib/mios/.flatpaks-installed
+    log "Wrote sentinel: /var/lib/mios/.flatpaks-installed"
+else
+    log "Not writing the sentinel: failed installs are retried on the next run"
+fi
 
 exit $rc
