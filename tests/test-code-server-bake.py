@@ -1,6 +1,6 @@
 # AI-hint: Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.
 # AI-related: /usr/libexec/mios/mios-vscode-custom-css, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
-# AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders, TestHermesInstallSafety
+# AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders, TestHermesInstallSafety, TestHermesDashboardArtifact
 
 import hashlib
 import importlib.machinery
@@ -20,6 +20,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 import unittest
+import venv
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TOOL = os.path.join(ROOT, "usr/libexec/mios/mios-vscode-custom-css")
@@ -576,6 +577,154 @@ class TestHermesInstallSafety(unittest.TestCase):
         r = self.run_shell(code, VENV_DIR=str(venv), VENV_ROOT=str(self.root / "source"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Python >=3.11,<3.14", r.stderr)
+
+
+class TestHermesDashboardArtifact(unittest.TestCase):
+    """Exercise the real publisher and unit condition without an upstream launch."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mios-hermes-dashboard-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "paired backend"
+        self.built = self.source / "hermes_cli/web_dist"
+        self.built.mkdir(parents=True)
+        (self.built / "assets").mkdir()
+        (self.built / "index.html").write_text('<html><script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/index.css"></html>')
+        (self.built / "assets/index.js").write_text('console.log("real compiled fixture")')
+        (self.built / "assets/index.css").write_text('body{margin:0}')
+        for rel in ("hermes_cli/main.py", "hermes_cli/web_server.py", "web/package.json", "package-lock.json"):
+            file = self.source / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("{}" if rel.endswith(".json") else "# paired source\n")
+        self.destination = self.root / "published SPA"
+        self.stage = _read(AGENT_PHASE)
+        self.unit = tomllib.loads(_read(TOML))["units"]["hermes-dashboard.service"]["Service"]
+
+    def function(self, name):
+        return re.search(r"(?ms)^" + name + r"\(\) \{.*?^\}", self.stage).group(0)
+
+    def run_shell(self, code, **env):
+        prefix = 'mios_err() { echo "$*" >&2; }; mios_log() { :; }; mios_warn() { :; }; mios_ok() { :; };\n'
+        return subprocess.run(["bash", "-eu", "-c", prefix + code],
+                              env=dict(os.environ, **env), capture_output=True, text=True)
+
+    def publish(self):
+        return self.run_shell(self.function("_install_hermes_dashboard_dist") +
+                              '\n_install_hermes_dashboard_dist "$SOURCE" "$BUILT" "$DEST"',
+                              SOURCE=str(self.source), BUILT=str(self.built), DEST=str(self.destination))
+
+    def test_complete_artifact_replaces_atomically_with_paired_input_receipt(self):
+        self.destination.mkdir()
+        (self.destination / "old-only.js").write_bytes(b"retired")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.destination / "old-only.js").exists())
+        receipt = json.loads((self.destination / "mios-dashboard-artifact.json").read_text())
+        self.assertEqual(receipt["source_inputs_sha256"]["hermes_cli/main.py"], _sha(self.source / "hermes_cli/main.py"))
+        self.assertEqual(receipt["source_inputs_sha256"]["package-lock.json"], _sha(self.source / "package-lock.json"))
+        self.assertEqual(receipt["assets"]["assets/index.js"]["sha256"], _sha(self.destination / "assets/index.js"))
+        self.assertEqual(stat.S_IMODE(self.destination.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((self.destination / "assets/index.js").stat().st_mode), 0o644)
+        self.assertEqual(list(self.root.glob(".mios-hermes-dashboard-*")), [])
+
+    def test_stub_missing_and_escaping_assets_preserve_existing_artifact(self):
+        self.destination.mkdir()
+        sentinel = self.destination / "adopted-artifact"
+        sentinel.write_bytes(b"preserve")
+        index = self.built / "index.html"
+        variants = {
+            "stub": "<html>API only; use curl</html>",
+            "missing": '<script type="module" src="/assets/missing.js"></script>',
+            "external": '<script src="https://example.invalid/assets/app.js"></script>',
+            "escape": '<script src="/assets/../../outside.js"></script>',
+        }
+        for name, html in variants.items():
+            with self.subTest(name=name):
+                index.write_text(html)
+                result = self.publish()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(sentinel.read_bytes(), b"preserve")
+                self.assertFalse((self.destination / "mios-dashboard-artifact.json").exists())
+
+    def test_empty_or_symlinked_assets_are_rejected_before_replacement(self):
+        js = self.built / "assets/index.js"
+        js.write_bytes(b"")
+        self.assertNotEqual(self.publish().returncode, 0)
+        js.unlink()
+        outside = self.root / "outside.js"
+        outside.write_bytes(b"outside")
+        js.symlink_to(outside)
+        self.assertNotEqual(self.publish().returncode, 0)
+        self.assertFalse(self.destination.exists())
+
+    def test_runtime_probe_skips_absent_stub_and_unreferenced_assets_without_imports(self):
+        runtime = self.root / "venv"
+        venv.EnvBuilder(with_pip=False).create(runtime)
+        python = runtime / "bin/python3"
+        purelib = Path(subprocess.check_output([str(python), "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], text=True).strip())
+        for name in ("hermes_cli", "gateway"):
+            (purelib / name).mkdir()
+            (purelib / name / "__init__.py").write_text('raise RuntimeError("application code must not be imported")\n')
+        for rel in ("hermes_cli/main.py", "hermes_cli/web_server.py"):
+            (purelib / rel).write_bytes((self.source / rel).read_bytes())
+        argv = shlex.split(self.unit["ExecCondition"])
+        argv[0] = str(python)
+        env = dict(os.environ, HERMES_WEB_DIST=str(self.destination))
+        def probe():
+            return subprocess.run(argv, env=env, capture_output=True, text=True)
+        self.assertEqual(probe().returncode, 1)
+        self.destination.mkdir()
+        (self.destination / "index.html").write_text("API only")
+        (self.destination / "assets").mkdir()
+        (self.destination / "assets/unreferenced.js").write_text("unused")
+        (self.destination / "mios-dashboard-artifact.json").write_text("{}")
+        result = probe()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("requires a real built SPA", result.stderr)
+        self.assertEqual(self.publish().returncode, 0)
+        result = probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (purelib / "hermes_cli/web_server.py").write_text("# different backend\n")
+        self.assertEqual(probe().returncode, 1)
+        (purelib / "hermes_cli/web_server.py").write_bytes((self.source / "hermes_cli/web_server.py").read_bytes())
+        (self.destination / "assets/index.js").write_bytes(b"")
+        self.assertEqual(probe().returncode, 1)
+        self.assertEqual(self.unit["Environment#4"], "HERMES_WEB_DIST=/usr/share/mios/hermes-agent/web_dist")
+        self.assertNotIn("web_dist_stub", self.unit["Environment#4"])
+
+    def test_builder_context_uses_natural_name_and_refuses_host_or_other_container(self):
+        marker = self.root / "context-fixture"
+        code = self.function("_guard_hermes_dashboard_build").replace('"/run/.containerenv"', json.dumps(str(marker)))
+        for body, expected in (("", 1), ('engine="podman-6.2"\nname="other"\n', 1),
+                               ('engine="podman-6.2"\nname="podman-MiOS-DEV-../outside"\n', 1),
+                               ('engine="podman-6.2"\nname="podman-MiOS-DEV"\n', 0),
+                               ('engine="buildah-1"\nname="mios-working-container"\n', 0)):
+            with self.subTest(body=body):
+                marker.write_text(body)
+                result = self.run_shell(code + "\n_guard_hermes_dashboard_build")
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_build_uses_same_vendor_tree_and_frozen_workspace_lock(self):
+        bins = self.root / "bin"
+        bins.mkdir()
+        calls = self.root / "calls.jsonl"
+        npm = bins / "npm"
+        npm.write_text("#!" + sys.executable + "\nimport json,os,sys\nwith open(os.environ['CALLS'],'a') as f:f.write(json.dumps({'cwd':os.getcwd(),'args':sys.argv[1:]})+'\\n')\n")
+        npm.chmod(0o755)
+        node = bins / "node"
+        node.write_text("#!/bin/sh\nexit 0\n")
+        node.chmod(0o755)
+        code = self.function("_install_hermes_dashboard_dist") + "\n" + self.function("_BUILD_SPA") + '\n_guard_hermes_dashboard_build() { :; }; _hermes_dashboard_dist_root() { printf "%s" "$DEST"; };\n_BUILD_SPA'
+        result = self.run_shell(code, PATH=str(bins) + os.pathsep + os.environ["PATH"], CALLS=str(calls),
+                                VENV_ROOT=str(self.source), STAGE_ROOT=ROOT, DEST=str(self.destination))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recorded = [json.loads(line) for line in calls.read_text().splitlines()]
+        self.assertEqual([x["cwd"] for x in recorded], [str(self.source), str(self.source)])
+        self.assertEqual(recorded[0]["args"], ["ci", "--workspace=web", "--include-workspace-root=false", "--ignore-scripts", "--no-audit", "--no-fund"])
+        self.assertEqual(recorded[1]["args"], ["run", "build", "--workspace=web"])
+        self.assertNotIn("git clone", self.function("_BUILD_SPA"))
+        self.assertTrue((self.destination / "mios-dashboard-artifact.json").is_file())
 
 
 class TestDevImageWiring(unittest.TestCase):

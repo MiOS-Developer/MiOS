@@ -12,6 +12,7 @@ source "$(dirname "$0")/lib/common.sh" 2>/dev/null || {
 }
 source "$(dirname "$0")/lib/packages.sh"
 
+STAGE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 HERMES_REPO="${MIOS_HERMES_AGENT_REPO:-https://github.com/NousResearch/hermes-agent.git}"
 HERMES_REF="${MIOS_HERMES_AGENT_REF:-main}"
 AGENTS_ROOT=/usr/lib/mios/agents
@@ -318,60 +319,130 @@ if ! "${VENV_DIR}/bin/python3" -c "import smolagents, litellm" 2>/dev/null; then
     fi
 fi
 
-_BUILD_SPA() {
-    command -v node >/dev/null 2>&1 || { mios_warn "Node not installed"; return 1; }
-    command -v npm  >/dev/null 2>&1 || { mios_warn "Npm not installed"; return 1; }
-    command -v git  >/dev/null 2>&1 || { mios_warn "Git not installed"; return 1; }
-
-    local spa_tmp
-    spa_tmp=$(mktemp -d)
-    if ! git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" "$spa_tmp/repo" 2>&1 | tail -3 ; then
-        mios_warn "SPA: clone failed"
-        rm -rf "$spa_tmp"; return 1
-    fi
-
-    if ! (cd "$spa_tmp/repo/web" && npm install --ignore-scripts --no-audit --no-fund 2>&1 | tail -3); then
-        mios_warn "SPA: npm install failed"
-        rm -rf "$spa_tmp"; return 1
-    fi
-
-    if ! (cd "$spa_tmp/repo/web" && npm run build 2>&1 | tail -8); then
-        mios_warn "SPA: npm run build failed"
-        rm -rf "$spa_tmp"; return 1
-    fi
-
-    local built="$spa_tmp/repo/hermes_cli/web_dist"
-    if [[ ! -f "$built/index.html" ]]; then
-        mios_warn "SPA: build produced no index.html at $built"
-        rm -rf "$spa_tmp"; return 1
-    fi
-
-    local strip_helper="${BASH_SOURCE[0]%/*}/support/hermes-dashboard-strip-externals.py"
-    if [[ -x "$strip_helper" || -f "$strip_helper" ]]; then
-        if ! python3 "$strip_helper" "$built" ; then
-            mios_warn "SPA: strip-externals reported leftover external refs"
-            rm -rf "$spa_tmp"; return 1
-        fi
-    else
-        mios_warn "SPA: strip-externals helper missing at $strip_helper"
-        rm -rf "$spa_tmp"; return 1
-    fi
-
-    shopt -s nullglob
-    for site_packages in "${VENV_DIR}/lib/"python*/site-packages; do
-        local dst="$site_packages/hermes_cli/web_dist"
-        rm -rf "$dst"
-        mkdir -p "$(dirname "$dst")"
-        cp -r "$built" "$dst"
-        mios_ok "SPA: installed $(du -sh "$dst" | cut -f1) to ${dst#${VENV_DIR}/}"
-    done
-    shopt -u nullglob
-
-    rm -rf "$spa_tmp"
-    return 0
+_guard_hermes_dashboard_build() {
+    python3 - <<'PY'
+from pathlib import Path
+import sys
+marker = Path("/run/.containerenv")
+values = dict(line.split("=", 1) for line in marker.read_text().splitlines() if "=" in line) if marker.is_file() else {}
+values = {k: v.strip().strip("\"'") for k, v in values.items()}
+name, engine = values.get("name", ""), values.get("engine", "")
+safe_name = bool(name) and all(c.isascii() and (c.isalnum() or c in "-_.") for c in name)
+named_dev = safe_name and engine.startswith("podman-") and (name == "podman-MiOS-DEV" or name.startswith("podman-MiOS-DEV-"))
+image_bake = safe_name and engine.startswith("buildah-") and name.endswith("-working-container")
+if not (named_dev or image_bake):
+    sys.exit("Hermes dashboard build requires the actual MiOS-DEV container or its image bake; refusing live npm")
+PY
 }
 
-_BUILD_SPA || mios_warn "Dashboard SPA not built; hermes-dashboard.service will fall back to the web_dist_stub"
+_hermes_dashboard_dist_root() {
+    MIOS_TOML_ROOT="$STAGE_ROOT" "${MIOS_TOML_GET:-$STAGE_ROOT/usr/libexec/mios/mios-toml-get}" --vendor --section units | python3 -c '
+import json, pathlib, sys
+service = json.load(sys.stdin)["hermes-dashboard.service"]["Service"]
+values = [v for k, v in service.items() if k == "Environment" or k.startswith("Environment#")]
+assignments = [a for v in values for a in (v if isinstance(v, list) else [v])]
+roots = [a.split("=", 1)[1] for a in assignments if a.startswith("HERMES_WEB_DIST=")]
+if len(roots) != 1 or not pathlib.Path(roots[0]).is_absolute() or roots[0] == "/":
+    sys.exit("Hermes dashboard SSOT must declare one absolute HERMES_WEB_DIST")
+print(roots[0])'
+}
+
+_install_hermes_dashboard_dist() {
+    python3 - "$1" "$2" "$3" <<'PY'
+from html.parser import HTMLParser
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
+import hashlib, json, os, shutil, sys, tempfile
+source, built, destination = map(Path, sys.argv[1:])
+class References(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.refs, self.scripts = [], []
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        ref = attrs.get("src") if tag == "script" else attrs.get("href") if tag == "link" else None
+        if ref:
+            self.refs.append(ref)
+            if tag == "script": self.scripts.append(ref)
+index = built / "index.html"
+if not index.is_file() or not index.stat().st_size:
+    sys.exit("Hermes dashboard artifact has no nonempty index.html")
+parser = References()
+parser.feed(index.read_text(encoding="utf-8"))
+if not parser.scripts:
+    sys.exit("Hermes dashboard artifact has no compiled script; API-only stubs are not a SPA")
+for ref in parser.refs:
+    url = urlsplit(ref)
+    path = PurePosixPath(url.path)
+    asset = built / url.path.lstrip("/")
+    if url.scheme or url.netloc or ".." in path.parts or not asset.resolve().is_relative_to(built.resolve()):
+        sys.exit("Hermes dashboard artifact references an external or escaping asset")
+    if not asset.is_file() or not asset.stat().st_size:
+        sys.exit(f"Hermes dashboard artifact is incomplete: {url.path}")
+if not any(urlsplit(ref).path.startswith("/assets/") and urlsplit(ref).path.endswith(".js") for ref in parser.scripts):
+    sys.exit("Hermes dashboard artifact has no compiled assets/*.js")
+if not destination.is_absolute() or destination == Path("/") or destination.is_symlink():
+    sys.exit("Hermes dashboard destination must be an absolute non-symlink directory")
+if destination.exists() and not destination.is_dir():
+    sys.exit("Hermes dashboard destination is not a directory")
+for file in built.rglob("*"):
+    if file.is_symlink(): sys.exit("Hermes dashboard artifact contains a symlink")
+sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+inputs = {rel: sha(source / rel) for rel in ("hermes_cli/main.py", "hermes_cli/web_server.py", "web/package.json", "package-lock.json")}
+files = {str(p.relative_to(built)): {"bytes": p.stat().st_size, "sha256": sha(p)} for p in sorted(built.rglob("*")) if p.is_file()}
+receipt = {"schema": 1, "source": "installed persistent Hermes vendor tree", "source_inputs_sha256": inputs, "assets": files}
+destination.parent.mkdir(parents=True, exist_ok=True)
+staged = Path(tempfile.mkdtemp(prefix=".mios-hermes-dashboard-", dir=destination.parent))
+previous = staged.with_name(staged.name + ".previous")
+try:
+    shutil.copytree(built, staged, dirs_exist_ok=True)
+    staged.chmod(0o755)
+    for item in staged.rglob("*"):
+        item.chmod(0o755 if item.is_dir() else 0o644)
+    (staged / "mios-dashboard-artifact.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    (staged / "mios-dashboard-artifact.json").chmod(0o644)
+    if destination.exists(): os.replace(destination, previous)
+    try:
+        os.replace(staged, destination)
+    except BaseException:
+        if previous.exists(): os.replace(previous, destination)
+        raise
+    if previous.exists(): shutil.rmtree(previous)
+finally:
+    if staged.exists(): shutil.rmtree(staged)
+print(f"Hermes dashboard installed: {len(files)} files, {sum(v['bytes'] for v in files.values())} bytes")
+PY
+}
+
+_BUILD_SPA() {
+    _guard_hermes_dashboard_build || return 1
+    command -v node >/dev/null 2>&1 || { mios_err "Node not installed in MiOS-DEV"; return 1; }
+    command -v npm >/dev/null 2>&1 || { mios_err "npm not installed in MiOS-DEV"; return 1; }
+    # Build the same validated, persistent source that supplies the editable
+    # backend. Never resolve another floating ref for the frontend.
+    [[ -s "$VENV_ROOT/package-lock.json" && -s "$VENV_ROOT/web/package.json" ]] \
+        || { mios_err "Hermes vendor tree has no locked web workspace"; return 1; }
+    local lock_sha
+    lock_sha="$(sha256sum "$VENV_ROOT/package-lock.json" | cut -d' ' -f1)"
+    if ! (cd "$VENV_ROOT" && npm ci --workspace=web --include-workspace-root=false \
+            --ignore-scripts --no-audit --no-fund); then
+        mios_err "Hermes dashboard locked npm install failed"; return 1
+    fi
+    if ! (cd "$VENV_ROOT" && npm run build --workspace=web); then
+        mios_err "Hermes dashboard build failed"; return 1
+    fi
+    [[ "$(sha256sum "$VENV_ROOT/package-lock.json" | cut -d' ' -f1)" == "$lock_sha" ]] \
+        || { mios_err "Hermes dashboard build changed its pinned lockfile"; return 1; }
+    local built="$VENV_ROOT/hermes_cli/web_dist" destination
+    local strip_helper="$STAGE_ROOT/automation/support/hermes-dashboard-strip-externals.py"
+    [[ -f "$strip_helper" ]] || { mios_err "Hermes dashboard strip-externals helper missing"; return 1; }
+    python3 "$strip_helper" "$built" || return 1
+    destination="$(_hermes_dashboard_dist_root)" || return 1
+    _install_hermes_dashboard_dist "$VENV_ROOT" "$built" "$destination" || return 1
+    mios_ok "Hermes dashboard real SPA installed at $destination"
+}
+
+_BUILD_SPA || { mios_err "Hermes dashboard real SPA was not built; refusing a stub substitution"; exit 1; }
 
 _VENDOR_OPENUI="${BASH_SOURCE[0]%/*}/support/mios-vendor-openui.sh"
 if [[ -x "$_VENDOR_OPENUI" || -f "$_VENDOR_OPENUI" ]]; then

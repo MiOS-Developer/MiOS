@@ -24443,10 +24443,11 @@ comment_4 = "# Discover runtime packages as the service user, including persiste
 Type = 'simple'
 User = 'mios-ai'
 Group = 'mios-ai'
-ExecCondition = '''/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(name) is not None for name in ('hermes_cli','gateway')) else 1)"'''
+ExecCondition = '''/usr/lib/mios/agents/.venv/bin/python3 -I -B -c "import hashlib,importlib.util,json,os,pathlib,sys; mods={n:importlib.util.find_spec(n) for n in ('hermes_cli','gateway')}; r=pathlib.Path(mods['hermes_cli'].origin).parent.parent if mods['hermes_cli'] and mods['hermes_cli'].origin else pathlib.Path('/'); d=pathlib.Path(os.environ.get('HERMES_WEB_DIST','')); i=d/'index.html'; receipt=d/'mios-dashboard-artifact.json'; m=json.loads(receipt.read_text()) if receipt.is_file() else {}; ok=d.is_absolute() and i.is_file() and i.stat().st_size>0 and any(p.is_file() and p.stat().st_size>0 and ('assets/'+p.name) in i.read_text(encoding='utf-8') for p in (d/'assets').glob('*.js')) and all(mods.values()) and all((r/p).is_file() and m.get('source_inputs_sha256',{}).get(p)==hashlib.sha256((r/p).read_bytes()).hexdigest() for p in ('hermes_cli/main.py','hermes_cli/web_server.py')); print('Hermes dashboard requires a real built SPA paired with this backend at HERMES_WEB_DIST; build it in MiOS-DEV',file=sys.stderr) if not ok else None; sys.exit(0 if ok else 1)"'''
 comment_1 = "\n# HERMES_HOME points at the dashboard's data root (kanban.db lives here)"
 Environment = 'HERMES_HOME=/var/lib/mios/hermes'
-comment_2 = "# Image-build (automation/72-hermes-agent.sh) installs the patched,\n# self-hosted React SPA into the venv's hermes_cli/web_dist. That's\n# where `hermes dashboard` looks by default, so no HERMES_WEB_DIST\n# override is needed in the happy path. If the SPA build was skipped\n# (no node/npm, network blocked, etc.), the dashboard exits early --\n# /usr/share/mios/hermes-agent/web_dist_stub holds the curl-recipes\n# fallback page; set the env var below to switch to backend-only mode:\n#   Environment=HERMES_WEB_DIST=/usr/share/mios/hermes-agent/web_dist_stub\n# Don't try to launch a browser in a headless service context."
+comment_2 = "# The real SPA is built from the backend's same locked vendor tree. Its explicit\n# FHS path works with persistent editable installs and disables upstream's\n# missing-dist recovery npm build. ExecCondition skips incomplete artifacts."
+"Environment#4" = 'HERMES_WEB_DIST=/usr/share/mios/hermes-agent/web_dist'
 "Environment#2" = 'HERMES_DASHBOARD_NO_OPEN=1'
 comment_3 = "\n# Enable the /chat tab (xterm.js + /api/pty WebSocket). Upstream\n# default is OFF for security. Here we enable + override the spawned\n# child via HERMES_PTY_SHELL (a MiOS-side patch in\n# hermes_cli/web_server.py, installed by automation/72-hermes-agent.sh).\n# Result: dashboard /chat shows a real bash login prompt rendered by\n# xterm.js in the browser. Loopback bind + per-session-token still\n# gate the endpoint -- anyone who can read the dashboard URL+token\n# gets a shell as the mios-hermes uid (the service's User=)."
 "Environment#3" = ['HERMES_DASHBOARD_TUI=1', 'HERMES_PTY_SHELL=/bin/bash']
@@ -24469,6 +24470,7 @@ ProtectKernelModules = 'yes'
 ProtectControlGroups = 'yes'
 RestrictSUIDSGID = 'yes'
 LockPersonality = 'yes'
+
 
 [units."hermes-dashboard.service".Install]
 WantedBy = 'multi-user.target'
