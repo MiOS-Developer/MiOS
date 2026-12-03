@@ -16,7 +16,7 @@ fi
 
 install -d -m 0755 /run/mios
 {
-    echo "Timestamp=$"
+    echo "Timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "Gpu_pv_present=$DXG"
     echo "Wslg_active=$WSLG"
     echo "Nvidia_in_guest=$NV"

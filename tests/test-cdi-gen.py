@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+from datetime import datetime, timezone
 import glob
 import hashlib
 import importlib.machinery
@@ -591,6 +592,107 @@ class TestCdiGen(unittest.TestCase):
             self.assertEqual(target.read_text(), "keep")
 
 
+class TestGpuDetectionOverlay(unittest.TestCase):
+    """Run GPU projection and probe boundaries in private filesystem fixtures."""
+
+    def root(self):
+        return Path(globals().get("_GPU_DETECTION_ROOT", _ROOT))
+
+    def project(self, *, missing="", executable=True):
+        with tempfile.TemporaryDirectory(prefix="mios-gpu-projection-") as temp:
+            root = Path(temp)
+            automation = root / "automation"
+            automation.mkdir()
+            collector = root / "usr/libexec/mios/gpu-pv-detect"
+            unit = root / "usr/lib/systemd/system/mios-gpu-pv-detect.service"
+            originals = {}
+            for path in (collector, unit):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = (self.root() / path.relative_to(root)).read_bytes()
+                originals[path] = data
+                if path.name != missing:
+                    path.write_bytes(data)
+                    path.chmod(0o755 if path == collector and executable else 0o644)
+            source = (self.root() / "automation/20-hardware.sh").read_text()
+            boundary = source[source.index('MIOS_LIBEXEC_DIR="${SCRIPT_DIR}/../usr/libexec/mios"'):]
+            # Keep the historical producer fault control private too: its unit
+            # redirection and wants directory used absolute live-host paths.
+            boundary = boundary.replace("cat > /usr/lib/systemd/system/", f"cat > {unit.parent}/")
+            boundary = boundary.replace("WANTS=/usr/lib/systemd/system/multi-user.target.wants",
+                                        f'WANTS="{unit.parent}/multi-user.target.wants"')
+            result = subprocess.run(
+                ["bash", "-ceu", 'mios_log() { :; }; mios_ok() { :; }; mios_err() { echo "$*" >&2; };\n' + boundary],
+                env={**os.environ, "SCRIPT_DIR": str(automation)}, text=True,
+                capture_output=True, timeout=10,
+            )
+            unchanged = all(not path.exists() if path.name == missing else path.read_bytes() == data
+                            for path, data in originals.items())
+            link = unit.parent / "multi-user.target.wants" / unit.name
+            return result, unchanged, os.readlink(link) if link.is_symlink() else None
+
+    def test_hardware_bake_preserves_canonical_collector_and_ssot_unit(self):
+        result, unchanged, link = self.project()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(unchanged, "phase rewrote the shipped GPU-PV collector or unit")
+        self.assertEqual(link, "../mios-gpu-pv-detect.service")
+
+    def test_missing_or_unexecutable_gpu_overlay_fails_without_inventing_replacements(self):
+        for missing, executable in [("gpu-pv-detect", True), ("mios-gpu-pv-detect.service", True), ("", False)]:
+            with self.subTest(missing=missing, executable=executable):
+                result, unchanged, link = self.project(missing=missing, executable=executable)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(unchanged)
+                self.assertIsNone(link)
+                self.assertIn("Canonical GPU-PV", result.stderr)
+
+    def test_baremetal_nonzero_probe_does_not_become_a_virtual_machine(self):
+        source = (self.root() / "usr/libexec/mios/gpu-detect").read_text().split("\nNVIDIA_CONF=", 1)[0]
+        with tempfile.TemporaryDirectory(prefix="mios-gpu-virt-") as temp:
+            probe = Path(temp) / "systemd-detect-virt"
+            for output, code, expected in [("none", 1, "none"), ("", 1, "none"), ("microsoft", 0, "microsoft")]:
+                with self.subTest(output=output, code=code):
+                    probe.write_text(f'#!/bin/sh\nprintf "%s" "{output}"\nexit {code}\n')
+                    probe.chmod(0o755)
+                    result = subprocess.run(["bash", "-c", source],
+                                            env={**os.environ, "PATH": temp + ":" + os.defpath},
+                                            text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f"[mios-gpu-detect] Virtualization: {expected}")
+
+    def test_collector_records_real_utc_time_and_observed_hardware_flags(self):
+        source = (self.root() / "usr/libexec/mios/gpu-pv-detect").read_text()
+        with tempfile.TemporaryDirectory(prefix="mios-gpu-status-") as temp:
+            root = Path(temp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            for name, body in {"logger": "exit 0", "nvidia-smi": 'exit "$FAKE_NVIDIA_STATUS"'}.items():
+                tool = bindir / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o755)
+            paths = root / "paths.sh"
+            paths.write_text("")
+            source = source.replace("source /usr/lib/mios/paths.sh", "source " + str(paths))
+            source = source.replace("/run/mios", str(root / "run"))
+            source = source.replace("/dev/dxg", str(root / "dxg"))
+            source = source.replace("/mnt/wslg/.X11-unix", str(root / "wslg"))
+            for present in (False, True):
+                with self.subTest(present=present):
+                    if present:
+                        (root / "dxg").touch()
+                        (root / "wslg").mkdir()
+                    before = datetime.now(timezone.utc).replace(microsecond=0)
+                    result = subprocess.run(["bash", "-c", source],
+                                            env={**os.environ, "PATH": str(bindir) + ":" + os.defpath,
+                                                 "FAKE_NVIDIA_STATUS": "0" if present else "1"},
+                                            text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    status = dict(line.split("=", 1) for line in (root / "run/gpu-pv.status").read_text().splitlines())
+                    timestamp = datetime.strptime(status.pop("Timestamp"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    self.assertGreaterEqual(timestamp, before)
+                    self.assertLessEqual(timestamp, datetime.now(timezone.utc))
+                    self.assertEqual(status, {key: str(int(present)) for key in ("Gpu_pv_present", "Wslg_active", "Nvidia_in_guest")})
+
+
 class TestDay0Toolkit(unittest.TestCase):
     """Exercise the real automation boundaries with private package/command fixtures."""
 
@@ -633,6 +735,7 @@ class TestDay0Toolkit(unittest.TestCase):
             bindir = root / "bin"
             bindir.mkdir()
             for name, body in {
+                "cat": 'if [[ "$1" == /tmp/mios-kver ]]; then printf "mios-fixture-kernel\\n"; else /bin/cat "$@"; fi',
                 "modinfo": "exit 0",
                 "rpm": 'printf "%s" "$FAKE_UNIT_OWNER"',
                 "nvidia-ctk": 'echo "ctk:$*" >> "$FAKE_CALLS"; exit 7',
