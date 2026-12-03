@@ -127,6 +127,28 @@ class SessionServices(unittest.TestCase):
         self.assertIn("mios-shell.service", members)
         self.assertEqual([name for name in members if name not in wanted], [])
 
+    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session"),
+                         "IBus or dbus-run-session is not installed")
+    def test_the_ibus_portal_finds_a_daemon_in_the_session(self):
+        started = [unit["Service"] for name, unit in SSOT["user_units"].items()
+                   if name in SSOT["user_units"]["mios-desktop.target"]["Unit"]["Wants"].split()
+                   and unit.get("Service", {}).get("BusName") == "org.freedesktop.IBus"]
+        daemon = started[0]["ExecStart"] if started else ":"
+        script = f"""{daemon} &
+trap 'kill $! 2>/dev/null' EXIT
+for _ in $(seq 50); do
+    busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 && break
+    sleep 0.1
+done
+busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 || /usr/libexec/ibus-portal
+"""
+        with tempfile.TemporaryDirectory(prefix="mios-ibus-") as home:
+            env = {"PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": "wayland-none",
+                   "XDG_SESSION_TYPE": "wayland"}
+            result = subprocess.run(["timeout", "20", "dbus-run-session", "--", "bash", "-c", script],
+                                    env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

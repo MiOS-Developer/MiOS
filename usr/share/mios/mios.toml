@@ -23051,7 +23051,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -23151,6 +23151,24 @@ ExecStart = "/usr/bin/miosd appmenu serve"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-appmenu.service".Install]
+WantedBy = "mios-desktop.target"
+
+# Input methods. GNOME starts an IBus daemon of its own; this session starts this one. Without a daemon the IBus portal
+# that sandboxed apps activate exits at once ("Not connected to the ibus bus"). No panel: IBus's own needs GNOME or X11.
+[user_units."mios-ibus.service".Unit]
+Description = "MiOS input methods (IBus daemon)"
+Documentation = "man:ibus-daemon(1)"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target dbus.socket"
+Requisite = "graphical-session.target"
+ConditionFileIsExecutable = "/usr/bin/ibus-daemon"
+[user_units."mios-ibus.service".Service]
+Type = "dbus"
+BusName = "org.freedesktop.IBus"
+ExecStart = "/usr/bin/ibus-daemon --panel disable"
+Restart = "on-failure"
+RestartSec = 2
+[user_units."mios-ibus.service".Install]
 WantedBy = "mios-desktop.target"
 
 # Float-first window placement daemon (src/mios-rs/miosd/src/placement.rs); tunables in
