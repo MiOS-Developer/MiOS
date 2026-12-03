@@ -6,7 +6,7 @@
 #            animation or Binding, no tint layer or second GlassSurface of its own, no alias exposing its glass, no
 #            window tint behind it and no local GlassSurface component, with planted negative controls; the
 #            centralized specular rim; compositor blur).
-#          - Defect 2: Phosh OSK Virtual Keyboard (embedded in 220px slot, Phosh header, direct targetInput typing + sendshortcut IPC, D-Bus unfold).
+#          - Defect 2: Phosh OSK Virtual Keyboard (embedded in 220px slot, Phosh header, direct targetInput typing + send_shortcut IPC, D-Bus unfold).
 #          - Defect 3: Maximize Workarea Bounds [0, 44, 0, 72] & TopBar Deconfliction (exclusiveZone 36px, fullscreen >= 2, tmux-os unoccluded).
 #          - Defect 4: Rounded Corner UI Highlights (Glass.radius / innerRadius / pillRadius, zero square highlights).
 #          - Defect 5: Dock App Launch Origin Animation (accurate icon coordinates, non-zero fallback, smooth zoom-out).
@@ -454,13 +454,13 @@ def contract_defect2_virtual_keyboard_osk(ref: str = None) -> list[str]:
         for key in ["Esc", "Tab", "Ctrl", "Alt", "Super", "←", "↑", "↓", "→", "|", "/", "-"]:
             if f'text: "{key}"' not in vk and f'"{key}"' not in vk:
                 problems.append(f"VirtualKeyboard.qml missing header key '{key}'")
-        # Check for dispatch logic: direct targetInput text insertion + sendshortcut fallback
+        # Check for dispatch logic: direct targetInput text insertion + send_shortcut to the active window
         if "dispatchChar" not in vk or "sendHyprShortcut" not in vk:
             problems.append("VirtualKeyboard.qml missing input dispatching functions")
         if "targetInput.text" not in vk:
             problems.append("VirtualKeyboard.qml does not insert text directly into targetInput")
-        if "sendshortcut" not in vk:
-            problems.append("VirtualKeyboard.qml does not dispatch sendshortcut via Hyprland IPC")
+        if "hl.dsp.send_shortcut(" not in vk:
+            problems.append("VirtualKeyboard.qml does not send keys with hl.dsp.send_shortcut via Hyprland IPC")
 
     # DockExpanded.qml: must embed VirtualKeyboard inside the 220px slot
     de = read(f"{QS}/DockExpanded.qml", ref)

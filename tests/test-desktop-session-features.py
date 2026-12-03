@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # AI-hint: What a person at a MiOS desktop has to find working: the system dconf defaults (font, cursor, window buttons)
 #          reach GTK apps, the default cursor theme is the MiOS one, Steam's
-#          pop-ups become MiOS notifications, and the desktop target starts every service that belongs to it. Each case
-#          runs the real install stage or program in private and reads the result the way an application does.
-# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices
+#          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it and the on-screen
+#          keyboard types. Each case runs the real install stage or program in private and reads the result the way an application does.
+# AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard
 import importlib.machinery
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -148,6 +149,47 @@ busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 || /usr/libexec
             result = subprocess.run(["timeout", "20", "dbus-run-session", "--", "bash", "-c", script],
                                     env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class OnScreenKeyboard(unittest.TestCase):
+    """The on-screen keyboard types into other applications; the shell's own functions run here under node."""
+
+    def functions(self, *names: str) -> str:
+        text = (ROOT / "usr/share/mios/quickshell/VirtualKeyboard.qml").read_text(encoding="utf-8")
+        out = []
+        for name in names:
+            found = re.search(rf"^    function {name}\(.*?^    \}}$", text, re.S | re.M)
+            out.append(found.group(0) if found else "")
+        return "\n".join(out)
+
+    def typed(self, char: str, key: str, **state) -> list[str]:
+        held = {"shiftActive": False, "capsActive": False, "ctrlActive": False, "altActive": False, "superActive": False, **state}
+        script = "const sent = []; const Hyprland = { dispatch: e => sent.push(e) }; let targetInput = null;\n"
+        script += "".join(f"let {k} = {json.dumps(v)};\n" for k, v in held.items())
+        script += self.functions("dispatchChar", "buildMods", "clearTemporaryMods", "chordFor", "shortcutExpr", "sendHyprShortcut")
+        script += f"\ndispatchChar({json.dumps(char)}, {json.dumps(key)}); console.log(JSON.stringify(sent))"
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_keys_name_the_active_window(self):
+        """The dock around the keyboard takes the keyboard focus, and a key sent to no window goes to the focused surface."""
+        dock = (ROOT / "usr/share/mios/quickshell/Sidebar.qml").read_text(encoding="utf-8")
+        self.assertIn("keyboardFocus: expanded ? WlrKeyboardFocus.Exclusive", dock)
+        cases = [
+            ("a", "a", {}, "", "a"), ("A", "a", {"shiftActive": True}, "SHIFT", "a"), ("A", "a", {"capsActive": True}, "SHIFT", "a"),
+            ("!", "1", {"shiftActive": True}, "SHIFT", "1"), ("@", "@", {"symbolsActive": True}, "SHIFT", "2"),
+            ("|", "bar", {}, "SHIFT", "backslash"), ("\\", "backslash", {}, "", "backslash"), ("'", "apostrophe", {}, "", "apostrophe"),
+            (" ", "space", {}, "", "space"), ("c", "c", {"ctrlActive": True}, "CTRL", "c"),
+            ("C", "c", {"ctrlActive": True, "capsActive": True}, "CTRL", "c"),
+            ("C", "c", {"ctrlActive": True, "shiftActive": True}, "CTRL SHIFT", "c"),
+            ("_", "minus", {"ctrlActive": True}, "CTRL SHIFT", "minus"),
+        ]
+        for char, key, state, mods, want in cases:
+            with self.subTest(char=char, **state):
+                self.assertEqual(self.typed(char, key, **state),
+                                 [f'hl.dsp.send_shortcut({{mods = "{mods}", key = "{want}", window = "activewindow"}})'])
 
 
 if __name__ == "__main__":
