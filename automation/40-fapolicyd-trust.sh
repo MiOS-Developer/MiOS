@@ -31,5 +31,9 @@ fi
 "$_miosd" harden
 mios_ok "Fapolicyd trust configured via miosd"
 
-systemctl enable fapolicyd.service
-mios_ok "Trust = file,rpmdb set in fapolicyd.conf, fapolicyd.service enabled"
+if [[ "$(systemctl is-enabled fapolicyd.service 2>/dev/null)" == masked ]]; then
+    mios_skip "fapolicyd.service is masked here (its deploy type gates it off): trust configured, unit left masked"
+else
+    systemctl enable fapolicyd.service
+    mios_ok "Trust = file,rpmdb set in fapolicyd.conf, fapolicyd.service enabled"
+fi

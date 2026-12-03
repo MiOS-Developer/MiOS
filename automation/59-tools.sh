@@ -229,7 +229,16 @@ source "${SCRIPT_DIR}/lib/packages.sh"
 _td_before="$(mktemp)"
 rpm -qa --qf '%{NAME}\n' | sort -u > "$_td_before"
 install_packages_strict "tmux-desktop-build"
-bash "${SCRIPT_DIR}/lib/tmux-desktop.sh" "${SCRIPT_DIR}/.." /
+if ! bash "${SCRIPT_DIR}/lib/tmux-desktop.sh" "${SCRIPT_DIR}/.." /; then
+    # Only an admitted context (podman-MiOS-DEV, image-bake, drift-gate) builds mios-tmux. A live
+    # host keeps the build it was given; new builds come from that context.
+    _td_bin="$("${SCRIPT_DIR}/../usr/libexec/mios/mios-toml-get" keybindings.tmux.desktop binary 2>/dev/null || true)"
+    if [[ "${MIOS_LIVE_APPLY:-0}" == 1 && -n "$_td_bin" && -x "$_td_bin" ]]; then
+        mios_warn "mios-tmux not rebuilt on this host; keeping the installed ${_td_bin}"
+    else
+        exit 1
+    fi
+fi
 mapfile -t _td_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_td_before" -)
 if ((${#_td_added[@]})); then dnf -y remove --noautoremove "${_td_added[@]}"; fi
 rm -f -- "$_td_before"
