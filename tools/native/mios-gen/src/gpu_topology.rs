@@ -3292,7 +3292,7 @@ mod tests {
             auto_on(d.path(), &vulkan_first, &dri, &sys),
             want("llamacpp-vulkan", GpuKind::Vulkan)
         );
-        // A host pin wins over detection; a vLLM/SGLang pin is not a llama.cpp lane.
+        // A native host pin wins; retired primary profiles now require explicit migration.
         let mut pinned = data.clone();
         pinned["ai"]["heavy_engine"] = Value::String("llamacpp-vulkan".into());
         assert_eq!(
@@ -3300,7 +3300,7 @@ mod tests {
             want("llamacpp-vulkan", GpuKind::Vulkan)
         );
         pinned["ai"]["heavy_engine"] = Value::String("vllm".into());
-        assert_eq!(auto_on(d.path(), &pinned, &dri, &sys), None);
+        assert!(crate::light_tiers::resolve_heavy_engine_on(d.path(), &pinned, &Host { dri: &dri, sys: &sys }).unwrap_err().contains("migrate"));
         // A prefer entry that is not a GPU kind is an SSOT error, not a silent skip.
         let mut bad = data.clone();
         bad["llamacpp"]["heavy_auto"]["prefer"] = Value::Array(vec![Value::String("rocm".into())]);
@@ -3723,12 +3723,12 @@ mod tests {
         fs::write(d.path().join("dev/nvidiactl"), "").unwrap();
         let plan = heavy_image_dropin(d.path(), &data).unwrap().unwrap();
         assert_eq!(plan.image, sidecar("llm_heavy_llamacpp"));
-        // No GPU, or a vLLM pin: nothing to project.
+        // No GPU: nothing to project. A retired primary engine fails closed.
         let bare = tempfile::tempdir().unwrap();
         assert!(heavy_image_dropin(bare.path(), &data).unwrap().is_none());
         let mut vllm = data.clone();
         vllm["ai"]["heavy_engine"] = Value::String("vllm".into());
-        assert!(heavy_image_dropin(d.path(), &vllm).unwrap().is_none());
+        assert!(heavy_image_dropin(d.path(), &vllm).unwrap_err().contains("migrate"));
         // The drop-in path is the heavy container's own 30-*.conf, nothing else.
         for path in [
             "/etc/containers/systemd/mios-llm-light.container.d/30-x.conf",

@@ -438,6 +438,10 @@ enable mios-boot-display-report.service
 enable mios-console-theme.service
 # Continuous FHS/topology synchronization is core runtime infrastructure.
 enable mios-fhs-sync.service
+# Both native inference units fail closed through artifact/resource/proof conditions.
+enable llama-rpc-server.service
+enable mios-llm-distributed.service
+enable mios-primary-inference-proof.timer
 # Reconcile [remote.rdp] policy; disabled RDP closes stale openings as well.
 enable mios-rdp-firewall.service
 # GNOME remote login ([remote.gnome]): generates its RDP sign-in when unset, then serves.

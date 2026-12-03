@@ -1,0 +1,44 @@
+# AI-hint: Exact-source native CPU/RPC engine producer. Both executables and provenance are exported together; existing inference images remain untouched.
+# AI-related: usr/share/mios/mios.toml [llamacpp.distributed], usr/libexec/mios/57-mios-sys-build.sh
+ARG BUILD_BASE=registry.fedoraproject.org/fedora:44
+FROM ${BUILD_BASE} AS build
+ARG SOURCE_COMMIT
+ARG BUILD_JOBS=2
+RUN dnf -y install --setopt=install_weak_deps=0 gcc-c++ cmake make git python3 \
+ && dnf clean all
+WORKDIR /build
+RUN test "${#SOURCE_COMMIT}" = 40 \
+ && case "$SOURCE_COMMIT" in *[!0-9a-f]*) exit 1;; esac \
+ && git init source \
+ && git -C source remote add origin https://github.com/ggml-org/llama.cpp.git \
+ && git -C source fetch --depth 1 origin "$SOURCE_COMMIT" \
+ && git -C source checkout --detach FETCH_HEAD \
+ && test "$(git -C source rev-parse HEAD)" = "$SOURCE_COMMIT"
+RUN cmake -S source -B cpu -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_RPC=ON \
+      -DGGML_RPC_RDMA=OFF -DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF \
+      -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON \
+      -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF \
+      -DGGML_AVX512_BF16=OFF -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF -DGGML_AMX_BF16=OFF \
+      -DLLAMA_BUILD_TESTS=ON -DLLAMA_CURL=OFF \
+ && cmake --build cpu --parallel "$BUILD_JOBS" --target llama-server ggml-rpc-server test-rpc-multi-server test-rpc-unreachable \
+ && ctest --test-dir cpu --output-on-failure -R '^test-rpc-(multi-server|unreachable)$' \
+ && install -d /out \
+ && install -m 0755 cpu/bin/llama-server cpu/bin/ggml-rpc-server /out/
+RUN SOURCE_COMMIT="$SOURCE_COMMIT" python3 - <<'PY'
+import hashlib,json,os,pathlib,platform
+out=pathlib.Path('/out')
+files={name:hashlib.sha256((out/name).read_bytes()).hexdigest() for name in ('llama-server','ggml-rpc-server')}
+arch=platform.machine()
+features=['avx','avx2','f16c','fma'] if arch=='x86_64' else []
+(out/'manifest.json').write_text(json.dumps(dict(schema=1,source_commit=os.environ['SOURCE_COMMIT'],backend='cpu',rpc=True,target_arch=arch,required_cpu_features=features,files=files),indent=2)+'\n')
+PY
+
+# Standalone bounded service artifact and a simple, deterministic bundle export.
+FROM ${BUILD_BASE} AS runtime
+RUN dnf -y install --setopt=install_weak_deps=0 libstdc++ libgomp tar \
+ && dnf clean all
+COPY --from=build /out/ /usr/libexec/mios/llamacpp-native/
+LABEL org.opencontainers.image.source="https://github.com/ggml-org/llama.cpp"
+ENTRYPOINT ["/usr/libexec/mios/llamacpp-native/ggml-rpc-server"]
+CMD ["--host","127.0.0.1"]

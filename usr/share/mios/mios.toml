@@ -2833,18 +2833,14 @@ model       = "mios-igpu"         # llama.cpp + Vulkan alias served on the host
 lane        = "igpu"
 api         = "llamacpp"
 health_gate = true
-# The ONE local heavy dGPU lane: mios-llm-heavy.container on ${MIOS_PORTS_LLM_HEAVY},
-# running the engine [ai].heavy_engine selects -- vLLM (PagedAttention + APC,
-# runtime LoRA) or SGLang (HiCache spills inactive KV to CPU RAM for the native
-# 256k context); the tunables are [ai.vllm] / [ai.sglang]. Either engine serves
-# "mios-heavy" over OpenAI /v1 and honours tool_choice=required, so the node does
-# not change when the engine does. health_gate=true => AUTO-JOINS only when
-# reachable; gated off until a model is baked + the service is enabled.
+# The primary dGPU lane always runs a validated native llama.cpp backend.
+# Legacy vLLM/SGLang profiles are preserved as migration data, never selected
+# as primary. A future SGLang supplement needs independent local multi-GPU proof.
 [nodes.local-heavy]
 endpoint    = "http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1"
 model       = "mios-heavy"     # = served_name of the selected engine ([ai.vllm] / [ai.sglang])
 lane        = "gpu"            # shares the dGPU lane semaphore (VRAM-admission governs co-load)
-api         = "openai"
+api         = "llamacpp"
 health_gate = true             # inert until the gated mios-llm-heavy.service is enabled + reachable
 [nodes.local-llamaswap]
 endpoint    = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
@@ -2852,6 +2848,13 @@ model       = "mios-agent-cpu" # a resident alias of the light lane's model map
 lane        = "cpu"            # llama.cpp serving lane, not the dGPU semaphore
 api         = "llamacpp"       # /slots KV-paging, no tool_choice=required
 health_gate = true             # inert until GGUFs are provisioned + the lane is up
+
+[nodes.local-distributed]
+endpoint = "http://127.0.0.1:${MIOS_PORTS_LLM_DISTRIBUTED}/v1"
+model = "mios-distributed"
+lane = "cpu"
+api = "llamacpp"
+health_gate = true             # joins only after proof-gated native RPC serving succeeds
 
 # ─── Inference Lanes (WS-1 / WS-2) ────────────────────────────────────
 [lanes.light]
@@ -7550,6 +7553,36 @@ light_gpu_resource = ""
 bake_models = "granite-4.1-8b.gguf=unsloth/granite-4.1-8b-GGUF:granite-4.1-8b-Q4_K_M.gguf,lfm2-700m.gguf=LiquidAI/LFM2-700M-GGUF:LFM2-700M-Q8_0.gguf,embeddinggemma-300m-qat-q8_0.gguf=ggml-org/embeddinggemma-300m-qat-q8_0-GGUF:embeddinggemma-300m-qat-Q8_0.gguf,LFM3-1.7B-Q8_0.gguf=LiquidAI/LFM3-1.7B-GGUF:LFM3-1.7B-Q8_0.gguf"
 
 
+[llamacpp.distributed]
+# Native one-model layer/KV sharding, separate from independent-model council fan-out.
+# All images ship the compatible CPU/RPC pair; a route stays unsupported until fresh
+# provisioner device facts and a matching two-machine runtime proof admit it.
+engine = "llamacpp-rpc"
+source_url = "https://github.com/ggml-org/llama.cpp.git"
+source_commit = "713fee7fb05ceb2d5850dece2233019254da2055"
+# Oldest deployed fleet ABI: held at Fedora 44 so the same engine bundle also
+# executes on newer Fedora 45 hosts without replacing existing model engines.
+build_base = "registry.fedoraproject.org/fedora:44"
+image = "localhost/mios-llamacpp-native:latest"
+build_jobs = 2
+artifact_dir = "/usr/libexec/mios/llamacpp-native"
+facts_file = "/var/lib/mios/distributed-inference/facts.json"
+proof_file = "/var/lib/mios/distributed-inference/proof.json"
+route_file = "/var/lib/mios/distributed-inference/route.json"
+model_name = "mios-distributed"
+worker_threads = 2
+worker_memory_mib = 4096
+host_reserve_mib = 4096
+workspace_mib_per_device = 1024
+context = 32768
+parallel = 1
+batch = 512
+ubatch = 128
+max_fact_age_s = 120
+max_proof_age_s = 86400
+probe_timeout_s = 10
+min_machines = 2
+
 [llamacpp.light_runtime]
 dropin = "/etc/containers/systemd/mios-llm-light.container.d/30-mios-light-backend.conf"
 cuda_information_dir = "/proc/driver/nvidia/gpus"
@@ -8870,6 +8903,16 @@ force_software_gl  = false        # use real hardware GL via /dev/dri (was true)
 disable_vulkan     = true         # GDK_VULKAN_DISABLE=1 (WSLg Vulkan still flaky)
 gdk_backend        = "x11"        # x11 = route flatpak GTK through XWayland.
 xcursor_path = "~/.local/share/icons:~/.icons:/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons:/usr/share/pixmaps"
+
+[ai.engine_policy]
+# llama.cpp is primary on every machine/backend. SGLang is supplementary only
+# after independent admission of >=2 compatible physical GPUs on this one Blade.
+primary = "llamacpp"
+supplementary = "sglang"
+supplementary_min_local_gpus = 2
+primary_receipt_file = "/run/mios/inference/primary-heavy.json"
+primary_receipt_max_age_s = 120
+primary_probe_interval_s = 30
 
 [ai]
 # Heavy first-boot pulls: the GGUF and vLLM weights and the firstboot-tier
@@ -11820,7 +11863,8 @@ headscale          = 8085     # Headscale mesh VPN control plane coordinator (HT
 opencode_gateway   = 8780     # opencode -> OpenAI /v1 gateway shim (mios-opencode-gateway.service); makes [agents.opencode] a REAL /v1 council peer. LOOPBACK only (127.0.0.1).
 agent_share        = 8790     # mios-agent-share: the read-only inter-agent share (/srv/mios/share), a non-root static server; LOOPBACK only, tailnet via [tailscale.serve.routes.agent_share].
 tailnet_https      = 443      # the tailnet HTTPS front door `tailscale serve` listens on (front_door routes of [tailscale.serve.routes.*]); protocol-pinned.
-llm_heavy          = 8520    # mios-llm-heavy: THE heavy dGPU lane (OpenAI /v1), whichever engine [ai].heavy_engine selects (vLLM or SGLang bind this one port). GATED/disabled by default (VRAM). [nodes.local-heavy].
+llm_heavy          = 8520    # Primary native llama.cpp dGPU lane (OpenAI /v1); validated CUDA/Vulkan backend. [nodes.local-heavy].
+llm_distributed    = 8530    # Proof-gated native llama.cpp RPC model sharding; loopback OpenAI /v1.
 llm_igpu           = 8540    # mios-igpu: local iGPU inference lane (llama.cpp + Vulkan on Windows host)
 igpu               = 11436   # Windows host iGPU Vulkan inference listener port
 rpc_igpu           = 8550    # mios-rpc-igpu: cross-lane llama.cpp RPC server on iGPU
@@ -11908,9 +11952,9 @@ doc     = "Cluster orchestration and storage control planes."
 [ports.categories.inference]
 base    = 8500
 stride  = 10
-members = ["llm_light", "cpu_node", "llm_heavy", "", "llm_igpu", "rpc_igpu"]
+members = ["llm_light", "cpu_node", "llm_heavy", "llm_distributed", "llm_igpu", "rpc_igpu"]
 pinned  = { igpu = 11436, win_llm_light = 11450 }
-doc     = "Model-serving lanes. Ordered cheapest-to-heaviest: always-on llama.cpp, CPU lane, then the GATED dGPU lane. The empty slot (8530) is the retired second heavy lane, folded into llm_heavy as an engine choice; it stays empty so the iGPU lanes keep their ports."
+doc     = "Model-serving lanes: local light and CPU, gated dGPU, proof-gated native distributed llama.cpp, then iGPU and the internal RPC worker."
 
 [ports.categories.data]
 base    = 8600
@@ -12043,7 +12087,7 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "ai_legacy", "arbiter", "ceph_dashboard",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
-  "hermes", "llm_heavy", "llm_light", "node", "pgvector", "pgvector_internal",
+  "hermes", "llm_heavy", "llm_light", "llm_distributed", "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
@@ -12754,17 +12798,16 @@ core = [
   "docker.io/guacamole/guacd:latest",
   "docker.io/jaegertracing/all-in-one:latest",
   "localhost/mios-sunshine:latest",
-  "docker.io/lmsysorg/sglang:latest",
   "docker.io/pgvector/pgvector:pg18",
   "docker.io/rancher/k3s:latest",
   "docker.io/searxng/searxng:latest",
   "docker.io/valkey/valkey:latest",
-  "docker.io/vllm/vllm-openai:latest",
   "ghcr.io/ggml-org/whisper.cpp:main",
   "ghcr.io/mostlygeek/llama-swap:cpu",
   "ghcr.io/mostlygeek/llama-swap:cuda",
   "ghcr.io/mostlygeek/llama-swap:vulkan",
   "localhost/mios-node:latest",
+  "localhost/mios-llamacpp-native:latest",
   "ghcr.io/mios-dev/mios-micro:latest",
   "ghcr.io/open-webui/open-webui:main",
   "quay.io/centos-bootc/bootc-image-builder:latest",
@@ -12787,7 +12830,7 @@ firstboot_tokens = ["vllm", "sglang", "crawl4ai", "firecrawl", "mios-micro", "mi
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge"]
+sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -17392,6 +17435,7 @@ WantedBy = "multi-user.target default.target"
 
 [containers.mios-llm-heavy.Service]
 Delegate = "yes"
+ExecCondition = "/usr/bin/mios-gen distributed-inference primary-admission"
 # The llama.cpp engines read their per-host model tier last, so its values win.
 EnvironmentFile = [
   "/etc/mios/install.env",
@@ -18553,6 +18597,8 @@ mios-open-terminal             = ["service-plane"]   # Open WebUI's native termi
 mios-k3s           = ["controller", "service-plane"]
 mios-llm-light                 = ["service-plane"]
 llama-rpc-server               = ["service-plane"]   # distributed compute worker
+mios-llm-distributed          = ["service-plane"]   # proof-gated native distributed OpenAI server
+mios-primary-inference-proof = ["service-plane"]   # actual running process evidence, no hardware claim
 mios-log-archiver              = ["service-plane"]
 mios-log-streamer              = ["service-plane"]
 mios-mdns-mesh                 = ["service-plane"]
@@ -24630,13 +24676,15 @@ Documentation = 'https://github.com/ggml-org/llama.cpp'
 After = 'network-online.target'
 Wants = 'network-online.target'
 Requires = "mios-operator-identity.service"
+ConditionPathExists = "/usr/libexec/mios/llamacpp-native/manifest.json"
 
 [units."llama-rpc-server.service".Service]
 Type = 'simple'
 CacheDirectory = 'mios/llama-rpc'
 EnvironmentFile = ['-/etc/default/%N', '-/etc/sysconfig/%N']
-Environment = ['MIOS_PORTS_RPC_IGPU=${MIOS_PORTS_RPC_IGPU}', 'XDG_CACHE_HOME=%C/mios/llama-rpc']
-ExecStart = '/usr/bin/rpc-server --host 0.0.0.0 --port ${MIOS_PORTS_RPC_IGPU:-8550}'
+Environment = ['LLAMA_CACHE=%C/mios/llama-rpc', 'GGML_RPC_NO_RDMA=1']
+ExecCondition = '/usr/bin/mios-gen distributed-inference worker'
+ExecStart = '/usr/bin/mios-gen distributed-inference worker --exec'
 Restart = 'on-failure'
 RestartSec = '5s'
 comment_1 = "\n"
@@ -24646,6 +24694,9 @@ SupplementaryGroups = 'video render'
 comment_2 = "\n"
 LimitNOFILE = '1048576'
 LimitMEMLOCK = 'infinity'
+MemoryHigh = '${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB}M'
+MemoryMax = '${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB}M'
+MemorySwapMax = '0'
 comment_3 = "\n"
 NoNewPrivileges = 'true'
 ProtectSystem = 'strict'
@@ -24659,6 +24710,74 @@ RestrictRealtime = 'true'
 
 [units."llama-rpc-server.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-llm-distributed.service".Unit]
+Description = "'MiOS' proof-gated native distributed OpenAI inference"
+Documentation = 'file:///usr/share/mios/llamacpp/native/README.md'
+After = 'network-online.target mios-operator-identity.service'
+Wants = 'network-online.target'
+Requires = 'mios-operator-identity.service'
+ConditionPathExists = ['/usr/libexec/mios/llamacpp-native/manifest.json', '/var/lib/mios/distributed-inference/facts.json', '/var/lib/mios/distributed-inference/proof.json']
+
+[units."mios-llm-distributed.service".Service]
+Type = 'simple'
+User = '${MIOS_IDENTITY_USERNAME}'
+Group = '${MIOS_IDENTITY_USERNAME}'
+SupplementaryGroups = 'mios-llamacpp'
+StateDirectory = 'mios/distributed-inference'
+Environment = 'GGML_RPC_NO_RDMA=1'
+ExecStart = '/usr/bin/mios-gen distributed-inference serve'
+Restart = 'no'
+MemoryHigh = '4G'
+MemoryMax = '5G'
+MemorySwapMax = '0'
+NoNewPrivileges = 'true'
+ProtectSystem = 'strict'
+ProtectHome = 'true'
+PrivateTmp = 'true'
+ProtectKernelTunables = 'true'
+ProtectControlGroups = 'true'
+RestrictAddressFamilies = 'AF_INET AF_INET6 AF_UNIX'
+LockPersonality = 'true'
+RestrictRealtime = 'true'
+KillMode = 'control-group'
+TimeoutStopSec = '15s'
+
+[units."mios-llm-distributed.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-primary-inference-proof.service".Unit]
+Description = "MiOS actual native primary inference process proof"
+After = 'network-online.target mios-llm-heavy.service'
+ConditionPathExists = '/usr/bin/podman'
+
+[units."mios-primary-inference-proof.service".Service]
+Type = 'oneshot'
+RuntimeDirectory = 'mios/inference'
+RuntimeDirectoryMode = '0755'
+ExecStart = '/usr/bin/mios-gen distributed-inference primary-proof --apply'
+NoNewPrivileges = 'true'
+ProtectSystem = 'full'
+ProtectHome = 'true'
+PrivateTmp = 'true'
+ProtectKernelTunables = 'true'
+ProtectControlGroups = 'true'
+RestrictAddressFamilies = 'AF_INET AF_INET6 AF_UNIX'
+TimeoutStartSec = '60s'
+
+[units."mios-primary-inference-proof.service".Install]
+Also = 'mios-primary-inference-proof.timer'
+
+[units."mios-primary-inference-proof.timer".Unit]
+Description = 'Refresh actual primary llama.cpp process proof'
+
+[units."mios-primary-inference-proof.timer".Timer]
+OnBootSec = '30s'
+OnUnitActiveSec = '${MIOS_AI_ENGINE_POLICY_PRIMARY_PROBE_INTERVAL_S}s'
+Unit = 'mios-primary-inference-proof.service'
+
+[units."mios-primary-inference-proof.timer".Install]
+WantedBy = 'timers.target'
 
 [units."mios-additionalimagestores-perms.path".Unit]
 comment = "# AI-hint: Systemd path unit that monitors container storage directories for permission changes and triggers mios-additionalimagestores-perms.service to restore go+rX permissions on image store subdirectories.\n# AI-related: mios-additionalimagestores-perms, mios-additionalimagestores-perms.service, multi-user.target"

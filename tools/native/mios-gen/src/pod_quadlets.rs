@@ -962,6 +962,9 @@ pub fn apply_engine_overlays(
                 ));
             }
         };
+        if name == "mios-llm-heavy" && select == "ai.heavy_engine" {
+            crate::distributed_inference::primary_engine(doc)?;
+        }
         let overlay = engines.get(&chosen).and_then(toml::Value::as_table).ok_or_else(|| {
             format!(
                 "[{at}].select = {select:?} chose {chosen:?}, which is not a declared overlay table ({})",

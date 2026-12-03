@@ -16,6 +16,7 @@ mod ai_metadata;
 mod app_preflight;
 mod btop_theme;
 mod display_scale;
+mod distributed_inference;
 mod dock;
 mod docs;
 mod dotfiles_sync;
@@ -80,6 +81,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Native multi-machine llama.cpp RPC discovery, admission and proof-gated serving.
+    DistributedInference {
+        #[command(subcommand)]
+        action: distributed_inference::Action,
+    },
     /// Validate canonical heavy GGUF CUDA admission without mutating runtime.
     HeavyBackend {
         #[arg(long)]
@@ -3455,6 +3461,13 @@ fn main() -> ExitCode {
                 },
             )
         }
+        Commands::DistributedInference { action } => (
+            "distributed-inference",
+            "[llamacpp.distributed] native engine admission",
+            distributed_inference::run(action)
+                .map(|report| println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string())))
+                .map_err(|message| (message, 1)),
+        ),
         Commands::GpuResource { root, id } => {
             let root = root.unwrap_or_else(|| PathBuf::from("/"));
             (

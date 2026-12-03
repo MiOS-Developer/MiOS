@@ -1192,6 +1192,16 @@ fn resolve_port_placeholders(
         .unwrap_or(0)
         * 10000;
     let lookup = |name: &str| -> Option<String> {
+        if let Some(key) = name.strip_prefix("MIOS_AI_ENGINE_POLICY_") {
+            let value = ssot.get("ai")?.get("engine_policy")?.get(key.to_ascii_lowercase())?.as_integer()?;
+            return (value > 0).then(|| value.to_string());
+        }
+        // Native RPC worker cgroup budgets are part of the typed inference SSOT.
+        // Resolve them before shipping units: systemd cannot interpolate MemoryMax.
+        if let Some(key) = name.strip_prefix("MIOS_LLAMACPP_DISTRIBUTED_") {
+            let value = ssot.get("llamacpp")?.get("distributed")?.get(key.to_ascii_lowercase())?.as_integer()?;
+            return (value > 0).then(|| value.to_string());
+        }
         if name == "MIOS_REMOTE_RDP_OPERATOR_UID" {
             let uid = ssot
                 .get("remote")?
@@ -2449,5 +2459,18 @@ drift = ["a.service", "b.timer"]
             vec!["a.service".to_string(), "b.timer".to_string()]
         );
         assert!(drift_register("").unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod native_distributed_tests {
+    use super::*;
+    #[test]
+    fn projects_native_worker_memory_from_ssot() {
+        let ssot:toml::Value=r#"[llamacpp.distributed]
+worker_memory_mib = 3072
+"#.parse().unwrap();
+        assert_eq!(resolve_port_placeholders("MemoryMax","${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB}M",Some(&ssot),true),"3072M");
+        assert_eq!(resolve_port_placeholders("MemoryMax","${MIOS_LLAMACPP_DISTRIBUTED_MISSING}M",Some(&ssot),true),"${MIOS_LLAMACPP_DISTRIBUTED_MISSING}M");
     }
 }

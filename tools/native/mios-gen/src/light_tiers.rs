@@ -672,7 +672,8 @@ pub fn resolve_heavy_engine_on(
     data: &Value,
     host: &crate::gpu_topology::Host,
 ) -> Result<Option<(String, GpuKind)>, String> {
-    let engine = heavy_engine(data);
+    let selected = crate::distributed_inference::primary_engine(data)?;
+    let engine = selected.as_str();
     match heavy_engine_backend(data, engine)? {
         None => Ok(None),
         Some(HeavyBackend::Fixed(kind)) => Ok(Some((engine.to_owned(), kind))),

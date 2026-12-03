@@ -165,6 +165,32 @@ log "Building localhost/mios-cuda"
 build_image_with_retry "localhost/mios-cuda" "/usr/share/mios/cuda" \
   --build-arg BASE_IMAGE="$SERVICE_BASE"
 
+# Native RPC support is absent from the upstream llama-swap engines. Produce a
+# matching CPU client/worker pair once, then ship the same immutable bundle in
+# every bootc/WSL/installer image instead of enabling an unbacked model route.
+_native_getter="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
+_native_image="$("$_native_getter" llamacpp.distributed image)"
+_native_base="$("$_native_getter" llamacpp.distributed build_base)"
+_native_commit="$("$_native_getter" llamacpp.distributed source_commit)"
+_native_jobs="$("$_native_getter" llamacpp.distributed build_jobs)"
+_native_dir="$("$_native_getter" llamacpp.distributed artifact_dir)"
+[[ "$_native_image" =~ ^localhost/[a-z0-9][a-z0-9._/-]*(:[a-zA-Z0-9._-]+)?$ &&
+   "$_native_commit" =~ ^[0-9a-f]{40}$ && "$_native_jobs" =~ ^[1-8]$ &&
+   "$_native_dir" == /usr/libexec/mios/llamacpp-native && -n "$_native_base" ]] || {
+    log "ERROR: native llama.cpp producer inputs are incomplete or invalid"; exit 1;
+}
+/usr/bin/mios-gen distributed-inference build-inputs >/dev/null
+/usr/bin/mios-gen mem-admit
+build_image_with_retry "$_native_image" /usr/share/mios/llamacpp/native \
+  --build-arg "BUILD_BASE=$_native_base" --build-arg "SOURCE_COMMIT=$_native_commit" \
+  --build-arg "BUILD_JOBS=$_native_jobs"
+install -d -m 0755 "$_native_dir"
+CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" --runroot "$SCRATCH/run" run \
+  --rm --network=none --read-only --cap-drop=all --security-opt=no-new-privileges \
+  --entrypoint=/usr/bin/tar "$_native_image" -C /usr/libexec/mios/llamacpp-native -cf - . \
+  | tar -xf - -C "$_native_dir" --no-same-owner
+/usr/bin/mios-gen distributed-inference verify-artifact >/dev/null
+
 # localhost/mios-piper bakes the [services.piper] voice (Law 12); every build
 # arg comes from the resolver, and an empty one fails the bake.
 log "Building localhost/mios-piper"
@@ -220,6 +246,7 @@ _cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image ins
 _piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
 _sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_sunshine_image" --format '{{.Digest}}')"
 _node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_node_image" --format '{{.Digest}}')"
+_native_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_native_image" --format '{{.Digest}}')"
 _forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_forge_image" --format '{{.Digest}}')"
 install -d -m 0755 "$SBOM_DIR"
 printf '%s\t%s\t%s\n' "$_forge_image" "${_forge_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
@@ -229,6 +256,8 @@ keys=("source_ref","source_commit","base_image","base_digest","builder_image","b
 with open(sys.argv[1],"w",encoding="utf-8") as stream:json.dump(dict(zip(keys,sys.argv[2:])),stream,indent=2)
 PYFORGE
 printf '%s\t%s\t%s\n' "$_node_image" "${_node_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
+printf '%s\t%s\t%s\n' "$_native_image" "${_native_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
+install -m 0644 "$_native_dir/manifest.json" "$SBOM_DIR/llamacpp-native-build.json"
 printf '%s\t%s\t%s\n' "$_sunshine_image" "${_sunshine_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-base:latest" "${_base_digest:-local}" "base" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-sys:latest" "${_sys_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
@@ -237,7 +266,7 @@ printf '%s\t%s\t%s\n' "localhost/mios-piper:latest" "${_piper_digest:-local}" "s
 
 log "Pruning build-stage images from ${STORE}"
 while read -r _img; do
-    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_node_image" || "$_img" == "$_forge_image" ]] && continue
+    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_node_image" || "$_img" == "$_forge_image" || "$_img" == "$_native_image" ]] && continue
     case "$_img" in
         localhost/mios-base:latest|localhost/mios-base|localhost/mios-sys:latest|localhost/mios-sys|localhost/mios-cuda:latest|localhost/mios-cuda|localhost/mios-piper:latest|localhost/mios-piper|"<none>:<none>") continue ;;
     esac

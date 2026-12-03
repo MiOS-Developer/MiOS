@@ -195,6 +195,9 @@ $Recycle.Bin\**
 !/.agents/subagents.json
 !/.agents/AGENTS.md
 !/.agents/COORDINATION.md
+!/.agents/checkpoints/
+/.agents/checkpoints/*
+!/.agents/checkpoints/mios-native-distributed.md
 !/.agents/agents/
 !/.agents/agents/**
 !/.forgejo/

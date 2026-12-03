@@ -390,11 +390,14 @@ fn engine_overlay_images(parsed: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for kind in ["containers", "images"] {
         let specs = parsed.get(kind).and_then(Value::as_table);
-        for spec in specs.into_iter().flat_map(|t| t.values()) {
+        for (name, spec) in specs.into_iter().flat_map(|t| t.iter()) {
             let Some(engines) = spec.get("engine").and_then(Value::as_table) else {
                 continue;
             };
-            for overlay in engines.values().filter_map(Value::as_table) {
+            for (engine, overlay) in engines.iter().filter_map(|(name,value)|value.as_table().map(|value|(name,value))) {
+                // Retain legacy profile data without pulling/deploying its engine.
+                // A future supplementary SGLang spec is a separate admitted lane.
+                if name == "mios-llm-heavy" && matches!(engine.as_str(),"vllm"|"sglang") && parsed.get("ai").and_then(|v|v.get("engine_policy")).and_then(|v|v.get("primary")).and_then(Value::as_str)==Some("llamacpp") { continue; }
                 for section in overlay.values().filter_map(Value::as_table) {
                     if let Some(img) = section.get("Image").and_then(Value::as_str) {
                         out.push(img.to_string());
@@ -1390,5 +1393,28 @@ ExecStart=!/usr/bin/podman create --rm -- docker.io/library/alpine:3.21 /bin/sh
             extract_podman_service_images(pull_unit),
             vec!["quay.io/example/tool:1.0", "docker.io/library/alpine:3.21",]
         );
+    }
+}
+
+#[cfg(test)]
+mod native_primary_policy_tests {
+    use super::*;
+    #[test]
+    fn retired_primary_images_are_preserved_but_not_deployed() {
+        let value:Value=r#"
+[ai.engine_policy]
+primary="llamacpp"
+[containers.mios-llm-heavy.engine]
+select="ai.heavy_engine"
+[containers.mios-llm-heavy.engine.vllm.Container]
+Image="legacy/vllm:latest"
+[containers.mios-llm-heavy.engine.sglang.Container]
+Image="legacy/sglang:latest"
+[containers.mios-llm-heavy.engine.llamacpp.Container]
+Image="native/llamacpp:latest"
+"#.parse().unwrap();
+        let original=value.clone();
+        assert_eq!(engine_overlay_images(&value),vec!["native/llamacpp:latest"]);
+        assert_eq!(value,original);
     }
 }
