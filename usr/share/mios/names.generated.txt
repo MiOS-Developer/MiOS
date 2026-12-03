@@ -31,6 +31,7 @@ security.licensing.replacements.workspace_orchestrator.upstream_license  MIOS_SE
 security.licensing.replacements.workspace_orchestrator.replacement  MIOS_SECURITY_LICENSING_REPLACEMENTS_WORKSPACE_ORCHESTRATOR_REPLACEMENT
 security.licensing.replacements.workspace_orchestrator.replacement_license  MIOS_SECURITY_LICENSING_REPLACEMENTS_WORKSPACE_ORCHESTRATOR_REPLACEMENT_LICENSE
 firewall.open_ports  MIOS_FIREWALL_OPEN_PORTS
+firewall.open_udp_ports  MIOS_FIREWALL_OPEN_UDP_PORTS
 firewall.tailnet_services  MIOS_FIREWALL_TAILNET_SERVICES
 firewall.windows.expose  MIOS_FIREWALL_WINDOWS_EXPOSE
 firewall.windows.profiles  MIOS_FIREWALL_WINDOWS_PROFILES
@@ -5388,6 +5389,8 @@ units.var-lib-nfs-rpc_pipefs.mount.Mount.What  MIOS_UNITS_VAR_LIB_NFS_RPC_PIPEFS
 units.var-lib-nfs-rpc_pipefs.mount.Mount.Where  MIOS_UNITS_VAR_LIB_NFS_RPC_PIPEFS_MOUNT_MOUNT_WHERE
 units.var-lib-nfs-rpc_pipefs.mount.Mount.Type  MIOS_UNITS_VAR_LIB_NFS_RPC_PIPEFS_MOUNT_MOUNT_TYPE
 units.nvidia-cdi-refresh.service.d/50-mios-sunshine.conf.Service.comment  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_50_MIOS_SUNSHINE_CONF_SERVICE_COMMENT
+units.nvidia-cdi-refresh.service.d/50-mios-sunshine.conf.Service.comment_2  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_50_MIOS_SUNSHINE_CONF_SERVICE_COMMENT_2
+units.nvidia-cdi-refresh.service.d/50-mios-sunshine.conf.Service.CapabilityBoundingSet  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_50_MIOS_SUNSHINE_CONF_SERVICE_CAPABILITYBOUNDINGSET
 units.nvidia-cdi-refresh.service.d/50-mios-sunshine.conf.Service.ExecStartPost  MIOS_UNITS_NVIDIA_CDI_REFRESH_SERVICE_D_50_MIOS_SUNSHINE_CONF_SERVICE_EXECSTARTPOST
 units.user-.slice.d/10-mios-memory.conf.Slice.comment  MIOS_UNITS_USER__SLICE_D_10_MIOS_MEMORY_CONF_SLICE_COMMENT
 units.user-.slice.d/10-mios-memory.conf.Slice.MemoryLow  MIOS_UNITS_USER__SLICE_D_10_MIOS_MEMORY_CONF_SLICE_MEMORYLOW
@@ -5840,10 +5843,10 @@ units.hermes-dashboard.service.Unit.After#2  MIOS_UNITS_HERMES_DASHBOARD_SERVICE
 units.hermes-dashboard.service.Unit.comment_3  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_COMMENT_3
 units.hermes-dashboard.service.Unit.ConditionPathExists  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_CONDITIONPATHEXISTS
 units.hermes-dashboard.service.Unit.comment_4  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_COMMENT_4
-units.hermes-dashboard.service.Unit.ConditionPathExistsGlob  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_CONDITIONPATHEXISTSGLOB
 units.hermes-dashboard.service.Service.Type  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_TYPE
 units.hermes-dashboard.service.Service.User  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_USER
 units.hermes-dashboard.service.Service.Group  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_GROUP
+units.hermes-dashboard.service.Service.ExecCondition  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_EXECCONDITION
 units.hermes-dashboard.service.Service.comment_1  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_COMMENT_1
 units.hermes-dashboard.service.Service.Environment  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_ENVIRONMENT
 units.hermes-dashboard.service.Service.comment_2  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_COMMENT_2
@@ -5896,10 +5899,10 @@ units.hermes-worker.service.Unit.After  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_AF
 units.hermes-worker.service.Unit.Wants  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_WANTS
 units.hermes-worker.service.Unit.comment_3  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_COMMENT_3
 units.hermes-worker.service.Unit.ConditionPathExists  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_CONDITIONPATHEXISTS
-units.hermes-worker.service.Unit.ConditionPathExistsGlob  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_CONDITIONPATHEXISTSGLOB
 units.hermes-worker.service.Service.Type  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_TYPE
 units.hermes-worker.service.Service.User  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_USER
 units.hermes-worker.service.Service.Group  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_GROUP
+units.hermes-worker.service.Service.ExecCondition  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_EXECCONDITION
 units.hermes-worker.service.Service.comment_1  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_COMMENT_1
 units.hermes-worker.service.Service.Environment  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_ENVIRONMENT
 units.hermes-worker.service.Service.comment_2  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_COMMENT_2
@@ -6034,7 +6037,7 @@ units.mios-agents.service.Service.ExecStart  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERV
 units.mios-agents.service.Service.ExecStop  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_EXECSTOP
 units.mios-agents.service.Service.Restart  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_RESTART
 units.mios-agents.service.Service.RestartSec  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_RESTARTSEC
-units.mios-agents.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_NONEWPRIVILEGES
+units.mios-agents.service.Service.comment_9  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_COMMENT_9
 units.mios-agents.service.Service.ProtectSystem  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_PROTECTSYSTEM
 units.mios-agents.service.Service.PrivateTmp  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_PRIVATETMP
 units.mios-agents.service.Service.comment_5  MIOS_UNITS_MIOS_AGENTS_SERVICE_SERVICE_COMMENT_5
@@ -6505,6 +6508,7 @@ units.mios-flatpak-install.service.Unit.After  MIOS_UNITS_MIOS_FLATPAK_INSTALL_S
 units.mios-flatpak-install.service.Unit.Wants  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_WANTS
 units.mios-flatpak-install.service.Unit.Before  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_BEFORE
 units.mios-flatpak-install.service.Service.Type  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_TYPE
+units.mios-flatpak-install.service.Service.comment_2  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_COMMENT_2
 units.mios-flatpak-install.service.Service.ExecStart  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_EXECSTART
 units.mios-flatpak-install.service.Service.TimeoutStartSec  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_TIMEOUTSTARTSEC
 units.mios-flatpak-install.service.Service.StandardOutput  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_STANDARDOUTPUT
@@ -12438,6 +12442,7 @@ containers.mios-k3s.Container.Volume  MIOS_CONTAINERS_MIOS_K3S_CONTAINER_VOLUME
 containers.mios-k3s.Install.WantedBy  MIOS_CONTAINERS_MIOS_K3S_INSTALL_WANTEDBY
 containers.mios-k3s.Service.Delegate  MIOS_CONTAINERS_MIOS_K3S_SERVICE_DELEGATE
 containers.mios-k3s.Service.Restart  MIOS_CONTAINERS_MIOS_K3S_SERVICE_RESTART
+containers.mios-k3s.Service.RestartSec  MIOS_CONTAINERS_MIOS_K3S_SERVICE_RESTARTSEC
 containers.mios-k3s.Unit.After  MIOS_CONTAINERS_MIOS_K3S_UNIT_AFTER
 containers.mios-k3s.Unit.ConditionVirtualization  MIOS_CONTAINERS_MIOS_K3S_UNIT_CONDITIONVIRTUALIZATION
 containers.mios-k3s.Unit.Description  MIOS_CONTAINERS_MIOS_K3S_UNIT_DESCRIPTION

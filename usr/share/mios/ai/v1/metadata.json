@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4538,
-  "total_metadata_entries": 3686,
-  "total_hints": 3679,
-  "total_functions_indexed": 2739,
+  "total_files_scanned": 4539,
+  "total_metadata_entries": 3687,
+  "total_hints": 3680,
+  "total_functions_indexed": 2740,
   "total_related_links": 7786,
   "entries": [
     {
@@ -7705,7 +7705,7 @@
     },
     {
       "path": "tests/test-bake-user-unit-check.sh",
-      "hint": "bash Runs the user-unit projection check exactly as 65-bake-hyprland.sh invokes it: the build's source tree passes the [unit_projection].max_undeclared_user ratchet, while an image root that also holds package-shipped user units fails it, so the bake must point the check at the source tree.",
+      "hint": "bash Runs stage 65's strict user-unit gate on clean and live-root source fixtures; package units stay outside the live snapshot while tracked undeclared, drifted and missing units and current SSOT edits still fail.",
       "related": [
         "automation/65-bake-hyprland.sh",
         "tools/native/mios-unit-gen/src/main.rs",
@@ -7995,7 +7995,8 @@
         "TestDevImageWiring",
         "TestOsImageProvides",
         "TestIdeContainerfile",
-        "TestBuilders"
+        "TestBuilders",
+        "TestHermesInstallSafety"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24229,6 +24230,15 @@
     {
       "path": "usr/lib/repart.d/50-root.conf",
       "hint": "Root partition for systemd-repart projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/rpm/macros.d/macros.mios-owned-files",
+      "hint": "Paths MiOS ships over a distro package's own copy. rpm treats them as netshared and",
       "related": [],
       "functions": [],
       "doc": null,

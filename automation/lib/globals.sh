@@ -4129,7 +4129,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=62131}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103348}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=4397}"
-: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=692}"
+: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=712}"
 : "${MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES:=usr/lib/mios/agent-pipe/,usr/lib/mios/agents/}"
 : "${MIOS_LEGIBILITY_TRACKED_MB_HEADROOM:=1}"
 _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null || exit 1; }
@@ -4998,7 +4998,7 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_STATUS_STALE_AFTER_S:=120}"
 : "${MIOS_PORTAL_STATUS_TASK_ROWS:=8}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_BASE:=8100}"
-[ -n "${MIOS_PORTS_CATEGORIES_ADMIN_DOC+x}" ] || MIOS_PORTS_CATEGORIES_ADMIN_DOC='Host administration surfaces (operator SSH, Cockpit console + discovery shim, the user SSH CA signer). A WSL guest'"'"'s sshd forward is protocol-pinned at 22.'
+: "${MIOS_PORTS_CATEGORIES_ADMIN_DOC:=Host administration surfaces (operator SSH, Cockpit console + discovery shim, the user SSH CA signer). The standard SSH transport, including a WSL guest sshd forward, is protocol-pinned at 22.}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_MEMBERS:=ssh,cockpit,cockpit_link,ssh_ca}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_PINNED_COCKPIT_INTERNAL:=9090}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_PINNED_SSH_WSL:=22}"
@@ -5102,8 +5102,6 @@ _mios_input MIOS_PORTS_SSH MIOS_PORT_SSH || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_SSH:=8100}"
 _mios_input MIOS_PORTS_SSH_CA MIOS_PORT_SSH_CA MIOS_SSH_CA_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_SSH_CA:=8130}"
-_mios_input MIOS_PORTS_SSH_PROTOCOL MIOS_PORT_SSH_PROTOCOL MIOS_SSH_PROTOCOL_PORT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PORTS_SSH_PROTOCOL:=22}"
 _mios_input MIOS_PORTS_SSH_WSL MIOS_PORT_SSH_WSL MIOS_SSH_WSL_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_SSH_WSL:=22}"
 _mios_input MIOS_PORTS_STACK_ID MIOS_PORT_STACK_ID MIOS_STACK_ID_PORT || { return 1 2>/dev/null || exit 1; }
@@ -5199,7 +5197,6 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_SEARXNG+x}" ] || MIOS_PORT_SEARXNG="${MIOS_PORTS_SEARXNG:-}"
 [ -n "${MIOS_PORT_SSH+x}" ] || MIOS_PORT_SSH="${MIOS_PORTS_SSH:-}"
 [ -n "${MIOS_PORT_SSH_CA+x}" ] || MIOS_PORT_SSH_CA="${MIOS_PORTS_SSH_CA:-}"
-[ -n "${MIOS_PORT_SSH_PROTOCOL+x}" ] || MIOS_PORT_SSH_PROTOCOL="${MIOS_PORTS_SSH_PROTOCOL:-}"
 [ -n "${MIOS_PORT_SSH_WSL+x}" ] || MIOS_PORT_SSH_WSL="${MIOS_PORTS_SSH_WSL:-}"
 [ -n "${MIOS_PORT_STACK_ID+x}" ] || MIOS_PORT_STACK_ID="${MIOS_PORTS_STACK_ID:-}"
 [ -n "${MIOS_PORT_STEAM_REMOTE_PLAY+x}" ] || MIOS_PORT_STEAM_REMOTE_PLAY="${MIOS_PORTS_STEAM_REMOTE_PLAY:-}"
@@ -5982,7 +5979,6 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SSH_MESH_LOGIN_SOURCE:=identity.username}"
 : "${MIOS_SSH_MESH_SSH_CONFIG_DROPIN:=/etc/ssh/ssh_config.d/40-mios-mesh.conf}"
 : "${MIOS_SSH_PORT:=2222}"
-[ -n "${MIOS_SSH_PROTOCOL_PORT+x}" ] || MIOS_SSH_PROTOCOL_PORT="${MIOS_PORTS_SSH_PROTOCOL:-}"
 : "${MIOS_SSH_USER:=agent}"
 : "${MIOS_SSH_WINDOWS_ASSET:=OpenSSH-Win64.zip}"
 [ -n "${MIOS_SSH_WINDOWS_CONFIG_RELATIVE+x}" ] || MIOS_SSH_WINDOWS_CONFIG_RELATIVE='etc\ssh'
