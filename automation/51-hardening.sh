@@ -32,7 +32,10 @@ mios_ok "Hardening services enabled via miosd"
 
 if command -v fagenrules &>/dev/null; then
     mios_log "Pre-generate fapolicyd trust database"
-    chown -R fapolicyd:fapolicyd /etc/fapolicyd 2>/dev/null || true
+    # The package's own ownership: root owns the policy and trust, the daemon reads them as group
+    # fapolicyd. A daemon-owned tree would let fapolicyd rewrite its own rules, and miosd harden
+    # refuses to write the native trust manifest under it.
+    chown -R root:fapolicyd /etc/fapolicyd 2>/dev/null || true
     fagenrules --load 2>/dev/null || true
     fapolicyd-cli --update 2>/dev/null || true
 fi
