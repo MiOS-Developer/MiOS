@@ -49,6 +49,33 @@ process.stdout.write(JSON.stringify({toml, reparsed}));
 '''
 
 
+NATIVE_ENGINE_NODE = r'''
+const fs = require('fs'), vm = require('vm');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const html = fs.readFileSync(input.path, 'utf8');
+class Option {
+  constructor(textContent, value) { Object.assign(this, {textContent, value, dataset:{}, disabled:false}); }
+}
+const state = {}, sel = {dataset:{key:'ai.heavy_engine', engineSource:'llamacpp.tier_lanes.heavy.engines', engineState:'engine-state'},
+  options:[new Option('auto','auto'), new Option('CUDA','llamacpp'), new Option('Vulkan','llamacpp-vulkan')],
+  replaceChildren(...options) { this.options = options; }, tagName:'SELECT', value:''};
+const ctx = {DATA:input.initial, Option, storeGpuResourceTables:()=>{},
+  document:{getElementById:id=>id==='engine-state'?state:{value:'[]'}, querySelectorAll:()=>[sel]}};
+vm.createContext(ctx);
+for (const name of ['normalizeMonsSections','splitDataKey','populateEngineSelects','gatherFromForm','emitToml','emitTomlValue']) {
+  const match=html.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}', 'm'));
+  if (!match) throw new Error('Missing function '+name);
+  vm.runInContext(match[0],ctx);
+}
+vm.runInContext('populateEngineSelects(); populateEngineSelects(); gatherFromForm();',ctx);
+const before = {options:sel.options.map(o=>({value:o.value,disabled:o.disabled})), state:{...state},
+  data:JSON.parse(JSON.stringify(ctx.DATA)), toml:vm.runInContext('emitToml(DATA)',ctx)};
+sel.value=input.migrate;
+vm.runInContext('gatherFromForm(); populateEngineSelects();',ctx);
+process.stdout.write(JSON.stringify({before,after:{data:ctx.DATA,state,options:sel.options.map(o=>o.value)}}));
+'''
+
+
 MONS_IMPORT_NODE = r'''
 const fs = require('fs'), vm = require('vm');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -224,6 +251,54 @@ class _DataKeys(HTMLParser):
 
 
 class TestConfiguratorSecurity(unittest.TestCase):
+
+    def test_native_primary_choices_preserve_retired_value_until_explicit_migration(self):
+        html = ROOT / "usr/share/mios/configurator/mios.html"
+        for legacy in ("vllm", "sglang"):
+            initial = {"ai": {"heavy_engine": legacy},
+                       "llamacpp.tier_lanes.heavy.engines": {"auto": "detect", "llamacpp": "cuda", "llamacpp-vulkan": "vulkan"},
+                       "containers.heavy.engine": {"select": "ai.heavy_engine"},
+                       "containers.heavy.engine.vllm.Container": {"Image": "legacy-preserved"},
+                       "operator": {"custom": "keep"}}
+            run = subprocess.run(["node", "-e", NATIVE_ENGINE_NODE],
+                input=json.dumps({"path": str(html), "initial": initial, "migrate": "llamacpp"}),
+                capture_output=True, text=True, check=True, timeout=15)
+            actual = json.loads(run.stdout)
+            self.assertEqual(actual["before"]["data"], initial)
+            options = actual["before"]["options"]
+            self.assertEqual({o["value"] for o in options if not o["disabled"]}, {"auto", "llamacpp", "llamacpp-vulkan"})
+            self.assertEqual([o["value"] for o in options if o["disabled"]], [legacy])
+            self.assertFalse(actual["before"]["state"]["hidden"])
+            self.assertIn("preserved", actual["before"]["state"]["textContent"])
+            self.assertEqual(tomllib.loads(actual["before"]["toml"])["ai"]["heavy_engine"], legacy)
+            self.assertEqual(actual["after"]["data"]["ai"]["heavy_engine"], "llamacpp")
+            self.assertTrue(actual["after"]["state"]["hidden"])
+            self.assertNotIn(legacy, actual["after"]["options"])
+            self.assertEqual(actual["after"]["data"]["operator"], initial["operator"])
+
+    def test_native_distribution_policy_and_optional_mesh_address_form_roundtrip(self):
+        html = ROOT / "usr/share/mios/configurator/mios.html"
+        text = html.read_text()
+        controls = [
+            {"dataset": {"key": "llamacpp.distributed.context", "type": "int"}, "value": "32768"},
+            {"dataset": {"key": "llamacpp.distributed.min_machines", "type": "int"}, "value": "2"},
+            {"dataset": {"key": "ai.engine_policy.supplementary_min_local_gpus", "type": "int"}, "value": "2"},
+            {"dataset": {"key": "ai.engine_policy.primary_receipt_max_age_s", "type": "int"}, "value": "120"},
+            {"dataset": {"key": "k3s.node_ip"}, "value": "100.64.0.20,fd00::20"}]
+        for item in controls:
+            self.assertEqual(text.count('data-key="' + item["dataset"]["key"] + '"'), 1)
+        for value in ("", "100.64.0.20,fd00::20"):
+            controls[-1]["value"] = value
+            run = subprocess.run(["node", "-e", MON_FORM_NODE], input=json.dumps({"path": str(html),
+                "initial": {"operator": {"custom": "keep"}}, "controls": controls}),
+                capture_output=True, text=True, check=True, timeout=15)
+            result = json.loads(run.stdout)
+            parsed = tomllib.loads(result["toml"])
+            self.assertEqual(parsed["llamacpp"]["distributed"]["context"], 32768)
+            self.assertEqual(parsed["llamacpp"]["distributed"]["min_machines"], 2)
+            self.assertEqual(parsed["ai"]["engine_policy"]["supplementary_min_local_gpus"], 2)
+            self.assertEqual(parsed["k3s"]["node_ip"], value)
+            self.assertEqual(parsed["operator"], {"custom": "keep"})
 
     def test_mons_import_normalizes_flat_subtables_and_array_tables_before_form_hydration(self):
         html = ROOT / "usr/share/mios/configurator/mios.html"

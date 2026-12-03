@@ -1040,19 +1040,19 @@
     <div class="card">
       <h3>Heavy AI lane</h3>
       <p style="color: var(--muted); font-size: 11px; margin: 0 0 10px;">
-        The ONE heavy dGPU lane (<code>mios-llm-heavy</code>) runs the engine
-        picked here; the image renders its Quadlet from it. Each engine's
+        The primary heavy lane (<code>mios-llm-heavy</code>) uses native llama.cpp
+        with the backend picked here. Each engine's
         tunables are under Advanced settings &rarr; AI endpoints &amp; models.
       </p>
       <label for="f-ai-heavy-engine">engine ([ai].heavy_engine)</label>
-      <!-- Options are re-listed from the loaded SSOT: every [containers.*.engine]
-           table whose select names ai.heavy_engine contributes its overlay names.
-           The static choices mirror the vendor overlays for file:// use. -->
-      <select id="f-ai-heavy-engine" data-key="ai.heavy_engine" data-engine-select>
-        <option value="vllm">vllm (PagedAttention + prefix caching, runtime LoRA)</option>
-        <option value="sglang">sglang (HiCache CPU KV offload, native 256k context)</option>
-        <option value="llamacpp">llamacpp (local GGUF, CUDA, canonical heavy lane)</option>
+      <!-- Native backend choices come from the implemented tier-lane engines,
+           independently of retained supplementary/legacy container overlays. -->
+      <select id="f-ai-heavy-engine" data-key="ai.heavy_engine" data-engine-select data-engine-source="llamacpp.tier_lanes.heavy.engines" data-engine-state="f-ai-heavy-engine-state">
+        <option value="auto">auto (detect native backend)</option>
+        <option value="llamacpp">llamacpp (CUDA)</option>
+        <option value="llamacpp-vulkan">llamacpp-vulkan (Vulkan)</option>
       </select>
+      <p id="f-ai-heavy-engine-state" role="status" hidden></p>
       <p>llamacpp requires the selected GPU resource bound to NVIDIA and an exact UUID CDI device; it never substitutes CPU execution.</p>
       <label for="f-llamacpp-heavy-model-file">Existing GGUF filename</label>
       <input id="f-llamacpp-heavy-model-file" type="text" data-key="llamacpp.heavy_model_file">
@@ -1072,6 +1072,41 @@
       <input id="f-llamacpp-heavy-cache-type" type="text" data-key="llamacpp.heavy_cache_type">
       <label for="f-llamacpp-heavy-slot-dir">Private heavy cache and slots directory</label>
       <input id="f-llamacpp-heavy-slot-dir" type="text" data-key="llamacpp.heavy_slot_dir">
+      <h4>Native model distribution</h4>
+      <p>One model can span admitted machines. Fresh device facts and a matching runtime proof are required before the route is available.</p>
+      <div id="native-distributed-settings" class="grid">
+        <label>Engine<input type="text" data-inherit="true" data-key="llamacpp.distributed.engine" readonly></label>
+        <label>Model route ID<input type="text" data-inherit="true" data-key="llamacpp.distributed.model_name"></label>
+        <label>Context tokens<input type="number" data-inherit="true" data-key="llamacpp.distributed.context" data-type="int" min="1"></label>
+        <label>Parallel slots<input type="number" data-inherit="true" data-key="llamacpp.distributed.parallel" data-type="int" min="1"></label>
+        <label>Worker threads<input type="number" data-inherit="true" data-key="llamacpp.distributed.worker_threads" data-type="int" min="1"></label>
+        <label>Worker memory (MiB)<input type="number" data-inherit="true" data-key="llamacpp.distributed.worker_memory_mib" data-type="int" min="1"></label>
+        <label>Host reserve (MiB)<input type="number" data-inherit="true" data-key="llamacpp.distributed.host_reserve_mib" data-type="int" min="1"></label>
+        <label>Workspace per device (MiB)<input type="number" data-inherit="true" data-key="llamacpp.distributed.workspace_mib_per_device" data-type="int" min="1"></label>
+        <label>Logical token batch<input type="number" data-inherit="true" data-key="llamacpp.distributed.batch" data-type="int" min="1"></label>
+        <label>Physical token batch<input type="number" data-inherit="true" data-key="llamacpp.distributed.ubatch" data-type="int" min="1"></label>
+        <label>Minimum machines<input type="number" data-inherit="true" data-key="llamacpp.distributed.min_machines" data-type="int" min="2"></label>
+        <label>Maximum fact age (seconds)<input type="number" data-inherit="true" data-key="llamacpp.distributed.max_fact_age_s" data-type="int" min="1"></label>
+        <label>Maximum proof age (seconds)<input type="number" data-inherit="true" data-key="llamacpp.distributed.max_proof_age_s" data-type="int" min="1"></label>
+        <label>Probe timeout (seconds)<input type="number" data-inherit="true" data-key="llamacpp.distributed.probe_timeout_s" data-type="int" min="1"></label>
+        <label>Device facts file<input type="text" data-inherit="true" data-key="llamacpp.distributed.facts_file"></label>
+        <label>Runtime proof file<input type="text" data-inherit="true" data-key="llamacpp.distributed.proof_file"></label>
+        <label>Admitted route file<input type="text" data-inherit="true" data-key="llamacpp.distributed.route_file"></label>
+        <label>Engine source URL<input type="text" data-inherit="true" data-key="llamacpp.distributed.source_url"></label>
+        <label>Engine source commit<input type="text" data-inherit="true" data-key="llamacpp.distributed.source_commit"></label>
+        <label>Build base image<input type="text" data-inherit="true" data-key="llamacpp.distributed.build_base"></label>
+        <label>Engine image<input type="text" data-inherit="true" data-key="llamacpp.distributed.image"></label>
+        <label>Build jobs<input type="number" data-inherit="true" data-key="llamacpp.distributed.build_jobs" data-type="int" min="1"></label>
+        <label>Installed engine directory<input type="text" data-inherit="true" data-key="llamacpp.distributed.artifact_dir"></label>
+      </div>
+      <h4>Engine admission policy</h4>
+      <p>The supplementary engine requires the configured local GPU count and a fresh primary-engine receipt.</p>
+      <label>Primary engine<input type="text" data-inherit="true" data-key="ai.engine_policy.primary" readonly></label>
+      <label>Supplementary engine<input type="text" data-inherit="true" data-key="ai.engine_policy.supplementary" readonly></label>
+      <label>Supplementary minimum local GPUs<input type="number" data-inherit="true" data-key="ai.engine_policy.supplementary_min_local_gpus" data-type="int" min="2"></label>
+      <label>Primary runtime receipt<input type="text" data-inherit="true" data-key="ai.engine_policy.primary_receipt_file"></label>
+      <label>Maximum receipt age (seconds)<input type="number" data-inherit="true" data-key="ai.engine_policy.primary_receipt_max_age_s" data-type="int" min="1" max="300"></label>
+      <label>Primary probe interval (seconds)<input type="number" data-inherit="true" data-key="ai.engine_policy.primary_probe_interval_s" data-type="int" min="1"></label>
       <h4>WSL heavy-lane headroom</h4>
       <p>Startup needs more free memory than continued operation. Configure a host memory probe before enabling guarded starts.</p>
       <label><input type="checkbox" data-key="wsl2.dev_vm.heavy_resource_guard.enabled" data-type="bool"> Allow guarded starts</label>
@@ -1393,7 +1428,7 @@
       <summary>Resource Convergence &middot; queue, LoRA, scratchpad <span class="phase-badge">Part 10 &middot; converge</span></summary>
       <div class="section-body">
         <p style="color: var(--muted); font-size: 12px; margin: 0 0 12px;">
-          Configure the converged-resource settings to optimize gateway queues, engine multiplexing (vLLM multi-LoRA: the <code>vllm_*</code> keys apply when the heavy lane's engine, <code>[ai].heavy_engine</code>, is vllm), memory tiering, and distroless builds.
+          Configure gateway queues, memory tiering and distroless builds. Legacy engine settings are retained for existing profiles; native primary engine choices are in the Personal zone.
         </p>
 
         <div class="form-grid">
@@ -1494,8 +1529,8 @@
           <fieldset>
             <legend>[nodes.local-heavy] — discrete GPU node: the ONE heavy lane</legend>
             <p style="color: var(--muted); font-size: 11px; margin: 4px 0 8px;">
-              Whichever engine <code>[ai].heavy_engine</code> selects (vLLM, SGLang or
-              llama.cpp CUDA) serves this node on the same port and model name.
+              The native llama.cpp backend selected by <code>[ai].heavy_engine</code>
+              serves this node on the same port and model name.
             </p>
             <label for="f-node-heavy-endpoint">endpoint (where this node's engine serves /v1)</label>
             <input type="text" id="f-node-heavy-endpoint" data-key="nodes.local-heavy.endpoint" placeholder="http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1">
@@ -2311,10 +2346,9 @@
           <input type="text" id="f-ai-tokbackend" data-key="ai.tokenizer_backend" placeholder="tiktoken">
         </fieldset>
         <fieldset>
-          <legend>[ai.vllm] — heavy lane engine options: vLLM</legend>
+          <legend>[ai.vllm] — retained legacy engine settings</legend>
           <p style="color: var(--muted); font-size: 11px; margin: 4px 0 8px;">
-            Used when <code>[ai].heavy_engine</code> = vllm (the selector is in the
-            Personal zone). Placeholders are the SSOT defaults.
+            Existing profile values are preserved. This engine is not a native primary choice.
           </p>
           <label for="f-vllm-enable">enable (documents intent; the unit is the real gate)</label>
           <input type="text" id="f-vllm-enable" data-key="ai.vllm.enable" data-type="bool" placeholder="false">
@@ -2336,10 +2370,10 @@
           <input type="text" id="f-vllm-v1" data-key="ai.vllm.v1_engine" data-type="bool" placeholder="true">
         </fieldset>
         <fieldset>
-          <legend>[ai.sglang] — heavy lane engine options: SGLang</legend>
+          <legend>[ai.sglang] — supplementary engine settings</legend>
           <p style="color: var(--muted); font-size: 11px; margin: 4px 0 8px;">
-            Used when <code>[ai].heavy_engine</code> = sglang. HiCache spills inactive
-            KV to CPU RAM, which is what lets the full 256k context fit the GPU.
+            SGLang is supplementary and requires primary-engine and local-GPU admission.
+            HiCache can spill inactive KV to CPU RAM.
           </p>
           <label for="f-sglang-enable">enable (documents intent; the unit is the real gate)</label>
           <input type="text" id="f-sglang-enable" data-key="ai.sglang.enable" data-type="bool" placeholder="false">
@@ -3161,10 +3195,13 @@
         <input type="text" id="f-port-llm-light" data-key="ports.llm_light" data-type="int" placeholder="11450">
         <label for="f-port-cpu-node">cpu_node (always-on / gaming-immune CPU llama-server lane)</label>
         <input type="text" id="f-port-cpu-node" data-key="ports.cpu_node" data-type="int" placeholder="11451">
-        <label for="f-port-llm-heavy">llm_heavy (THE heavy dGPU lane; vLLM or SGLang per [ai].heavy_engine)</label>
+        <label for="f-port-llm-heavy">llm_heavy (native primary heavy lane)</label>
         <input type="text" id="f-port-llm-heavy" data-key="ports.llm_heavy" data-type="int" placeholder="8520">
         <label for="f-port-k3s">k3s_api (Kubernetes API)</label>
         <input type="text" id="f-port-k3s" data-key="ports.k3s_api" data-type="int" placeholder="6443">
+        <label for="f-k3s-node-ip">K3s node IP</label>
+        <input type="text" id="f-k3s-node-ip" data-key="k3s.node_ip" placeholder="">
+        <p>Optional IPv4 or IPv6 address to advertise for this node; use a comma-separated IPv4/IPv6 pair for dual stack. Empty keeps upstream address detection. Set this in the host overlay to the node's mesh address.</p>
         <label for="f-port-stack-id">stack_id (multiplier offset for port collision avoidance)</label>
         <input type="text" id="f-port-stack-id" data-key="ports.stack_id" data-type="int" placeholder="0">
       </fieldset>
@@ -6145,15 +6182,43 @@ function splitDataKey(k) {
 function populateEngineSelects() {
   document.querySelectorAll("select[data-engine-select]").forEach(sel => {
     const names = new Set();
-    for (const [sec, tbl] of Object.entries(DATA)) {
-      if (!sec.endsWith(".engine") || tbl?.select !== sel.dataset.key) continue;
-      for (const other of Object.keys(DATA)) {
-        if (other.startsWith(sec + ".")) names.add(other.slice(sec.length + 1).split(".")[0]);
+    if (sel.dataset.engineSource) {
+      const declared = DATA[sel.dataset.engineSource];
+      for (const name of Object.keys(declared || {})) names.add(name);
+      // Offline profiles may omit the vendor table; retain the native static
+      // choices, never discover retired primary engines from legacy overlays.
+      if (!names.size) for (const option of sel.options) {
+        if (!option.dataset?.legacyEngine) names.add(option.value);
+      }
+    } else {
+      for (const [sec, tbl] of Object.entries(DATA)) {
+        if (!sec.endsWith(".engine") || tbl?.select !== sel.dataset.key) continue;
+        for (const other of Object.keys(DATA)) {
+          if (other.startsWith(sec + ".")) names.add(other.slice(sec.length + 1).split(".")[0]);
+        }
       }
     }
     if (!names.size) return;
     const labels = new Map(Array.from(sel.options).map(o => [o.value, o.textContent]));
-    sel.replaceChildren(...[...names].sort().map(n => new Option(labels.get(n) || n, n)));
+    const options = [...names].sort().map(n => new Option(labels.get(n) || n, n));
+    const [sec, key] = splitDataKey(sel.dataset.key);
+    const current = DATA[sec]?.[key];
+    const migration = sel.dataset.engineSource && current && !names.has(current);
+    if (migration) {
+      const legacy = new Option("Migration needed: " + current, current);
+      legacy.disabled = true;
+      legacy.dataset.legacyEngine = "true";
+      options.push(legacy);
+    }
+    sel.replaceChildren(...options);
+    if (current) sel.value = current;
+    if (sel.dataset.engineState) {
+      const state = document.getElementById(sel.dataset.engineState);
+      if (state) {
+        state.hidden = !migration;
+        state.textContent = migration ? "This profile selects retired primary engine '" + current + "'. Its value is preserved. Select an available native backend to migrate." : "";
+      }
+    }
   });
 }
 
