@@ -3,7 +3,7 @@
   "total_files_scanned": 4544,
   "total_metadata_entries": 3688,
   "total_hints": 3681,
-  "total_functions_indexed": 2743,
+  "total_functions_indexed": 2745,
   "total_related_links": 7784,
   "entries": [
     {
@@ -29445,6 +29445,8 @@
       "functions": [
         "read_memory_pressure_psi",
         "get_available_memory_ratio",
+        "spill_policy",
+        "open_file_paths",
         "scan_spillable_files",
         "execute_spill_file",
         "enforce_spill_quota_lru",

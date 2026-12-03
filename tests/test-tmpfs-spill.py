@@ -13,7 +13,9 @@ import shutil
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
@@ -37,6 +39,12 @@ class TestTmpfsSpill(unittest.TestCase):
         self.target_dir = os.path.join(self.test_dir, "mock_nvme_spill")
         os.makedirs(self.src_dir, exist_ok=True)
         os.makedirs(self.target_dir, exist_ok=True)
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            self.ssot = tomllib.load(fh)
+        self.policy = tmpfs_spill.spill_policy(self.ssot)
+        patcher = mock.patch.object(tmpfs_spill, "spill_policy", side_effect=lambda: self.policy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
@@ -132,10 +140,19 @@ class TestTmpfsSpill(unittest.TestCase):
         tmpfs_spill.save_spill_ledger(self.target_dir, ledger)
         self.assertEqual(len(ledger["spilled_files"]), 3)
 
-        # Enforce quota of 9000 bytes (total 12000 bytes, so 1 evicted, 2 remaining = 8000 bytes)
+        # Over quota (12000 > 9000 bytes), but every copy still backs a /tmp path: nothing is deleted.
+        self.assertEqual(tmpfs_spill.enforce_spill_quota_lru(self.target_dir, max_spill_bytes=9000, ledger=ledger), [])
+        for i in range(3):
+            with open(os.path.join(self.src_dir, f"file_{i}.bin"), "rb") as f:
+                self.assertEqual(f.read(), b"DATA" * 1000)
+
+        # An orphan, whose original path is gone, is evicted; the live files stay readable.
+        os.remove(os.path.join(self.src_dir, "file_1.bin"))
         evicted = tmpfs_spill.enforce_spill_quota_lru(self.target_dir, max_spill_bytes=9000, ledger=ledger)
         self.assertEqual(len(evicted), 1)
         self.assertEqual(len(ledger["spilled_files"]), 2)
+        for i in (0, 2):
+            self.assertTrue(os.path.isfile(os.path.join(self.src_dir, f"file_{i}.bin")))
 
     def test_unspill_restoration(self):
         orig_file = os.path.join(self.src_dir, "unspill_me.dat")
@@ -159,6 +176,8 @@ class TestTmpfsSpill(unittest.TestCase):
         compile_file = os.path.join(self.src_dir, "rust_codegen.o")
         with open(compile_file, "wb") as f:
             f.write(b"BYTECODE" * (256 * 1024))
+        idle = time.time() - 2 * self.policy[0]
+        os.utime(compile_file, (idle, idle))
 
         # High PSI pressure (75% > 60% threshold)
         res = tmpfs_spill.evaluate_and_spill(
@@ -173,6 +192,48 @@ class TestTmpfsSpill(unittest.TestCase):
         self.assertTrue(res["spill_action_taken"])
         self.assertEqual(res["files_spilled"], 1)
         self.assertTrue(os.path.islink(compile_file))
+
+    def test_files_in_use_are_never_moved(self):
+        idle = time.time() - 2 * self.policy[0]
+        tree = os.path.join(self.src_dir, "BUILDROOT")
+        os.makedirs(tree)
+        paths = {name: os.path.join(where, name) for name, where in
+                 (("fresh.o", self.src_dir), ("open.o", self.src_dir), ("packaged.so", tree))}
+        for path in paths.values():
+            with open(path, "wb") as f:
+                f.write(b"X" * 4096)
+        for name in ("open.o", "packaged.so"):
+            os.utime(paths[name], (idle, idle))
+        with open(paths["open.o"], "rb"):
+            res = tmpfs_spill.evaluate_and_spill(
+                source_dir=self.src_dir, target_dir=self.target_dir, min_file_size=1024, mock_psi=75.0)
+        self.assertEqual(res["files_scanned"], 0)
+        for path in paths.values():
+            self.assertFalse(os.path.islink(path), path)
+
+    def test_the_ssot_decides_what_counts_as_in_use(self):
+        tree = os.path.join(self.src_dir, "operator-tree")
+        os.makedirs(tree)
+        path = os.path.join(tree, "a.bin")
+        with open(path, "wb") as f:
+            f.write(b"X" * 4096)
+        old = time.time() - 60
+        os.utime(path, (old, old))
+        run = lambda: tmpfs_spill.evaluate_and_spill(
+            source_dir=self.src_dir, target_dir=self.target_dir, min_file_size=1024, mock_psi=75.0)["files_spilled"]
+        self.assertEqual(run(), 0)                          # 60 s idle is inside the shipped window
+        self.policy = (30.0, ["operator-*"])
+        self.assertEqual(run(), 0)                          # the override excludes this tree
+        self.policy = (30.0, [])
+        self.assertEqual(run(), 1)
+
+    def test_unreadable_policy_moves_nothing(self):
+        path = os.path.join(self.src_dir, "a.bin")
+        with open(path, "wb") as f:
+            f.write(b"X" * 4096)
+        with mock.patch.object(tmpfs_spill, "spill_policy", side_effect=KeyError("memory")), self.assertRaises(KeyError):
+            tmpfs_spill.evaluate_and_spill(source_dir=self.src_dir, target_dir=self.target_dir, min_file_size=1, mock_psi=75.0)
+        self.assertFalse(os.path.islink(path))
 
 def main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(TestTmpfsSpill)

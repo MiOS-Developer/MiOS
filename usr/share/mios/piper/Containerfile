@@ -14,7 +14,7 @@ ARG MIOS_SERVICES_PIPER_GID
 ENV PIP_NO_CACHE_DIR=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
-RUN python3.13 -m venv /opt/piper-venv
+RUN mkdir -p /var/opt && python3.13 -m venv /opt/piper-venv
 ENV PATH=/opt/piper-venv/bin:$PATH
 
 RUN set -eu; \
