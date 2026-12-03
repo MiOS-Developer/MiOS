@@ -1323,6 +1323,7 @@ mod sync {
             .env("MIOS_HOST_TOML_D", host.path())
             .env("MIOS_USER_TOML", &host_toml)
             .env("MIOS_USER_TOML_D", host.path())
+            .env("MIOS_NATIVE_BIN_DIR", host.path().join("native-tools"))
             .env("XDG_CONFIG_HOME", host.path().join("xdg"))
             .output()
             .unwrap();
@@ -1337,18 +1338,23 @@ mod sync {
         for line in seen.lines() {
             let (name, value) = line.split_once('=').unwrap();
             names.push(name);
+            if name == "MIOS_NATIVE_BIN_DIR" {
+                assert_eq!(Path::new(value), host.path().join("native-tools"));
+                continue;
+            }
             assert!(
                 Path::new(value).starts_with(&canonical),
                 "{name} leaked a caller value into a vendor stage: {value}"
             );
         }
-        // Exactly the variables sync itself passes; nothing else from the caller.
+        // Source-root settings and the explicit native tool locator reach stages.
         assert_eq!(
             names,
             [
                 "MIOS_DRIFT_ROOT",
                 "MIOS_HOST_TOML",
                 "MIOS_HOST_TOML_D",
+                "MIOS_NATIVE_BIN_DIR",
                 "MIOS_ROOT",
                 "MIOS_TOML",
                 "MIOS_TOML_ROOT",
