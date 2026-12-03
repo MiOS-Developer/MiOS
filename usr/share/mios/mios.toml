@@ -21791,6 +21791,7 @@ unit = [
     "tests/test-mios-portal-build.sh",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
+    "tests/test-selinux-rdp.py",
     "tests/test-mios-rdp-windows.py",
     "tests/test-mios-services-firewall.py",
     "tests/test-mios-serve-defaults.py",

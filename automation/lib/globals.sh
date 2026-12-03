@@ -4634,6 +4634,7 @@ _mios_input MIOS_URLS_OTELCOL_UI MIOS_OTELCOL_UI_URL || { return 1 2>/dev/null |
 [ -n "${MIOS_URLS_OTELCOL_UI+x}" ] || MIOS_URLS_OTELCOL_UI='http://localhost:'"${MIOS_PORTS_OTELCOL_UI:-}"'/'
 [ -n "${MIOS_OTELCOL_UI_URL+x}" ] || MIOS_OTELCOL_UI_URL="${MIOS_URLS_OTELCOL_UI:-}"
 : "${MIOS_OTELCOL_VERSION:=latest}"
+: "${MIOS_OWUI_API_TYPE:=responses}"
 [ -n "${MIOS_OWUI_DISPLAY_NAME+x}" ] || MIOS_OWUI_DISPLAY_NAME="${MIOS_AI_AGENT_MODEL:-}"
 : "${MIOS_OWUI_MODEL_ID:=mios-ai}"
 : "${MIOS_OWUI_NATIVE_MCP_DESCRIPTION:=Native MiOS terminal, web tools, applications and system operations.}"

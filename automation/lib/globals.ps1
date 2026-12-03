@@ -4394,6 +4394,7 @@ $script:MIOS_OTELCOL_UI_PORT = if ($env:MIOS_OTELCOL_UI_PORT) { $env:MIOS_OTELCO
 $script:MIOS_URLS_OTELCOL_UI = if ($env:MIOS_URLS_OTELCOL_UI) { $env:MIOS_URLS_OTELCOL_UI } else { Resolve-MiosInput -Canonical 'MIOS_URLS_OTELCOL_UI' -Aliases @('MIOS_OTELCOL_UI_URL') -Default ("http://localhost:$($script:MIOS_PORTS_OTELCOL_UI)/") }
 $script:MIOS_OTELCOL_UI_URL = if ($env:MIOS_OTELCOL_UI_URL) { $env:MIOS_OTELCOL_UI_URL } else { "$($script:MIOS_URLS_OTELCOL_UI)" }
 $script:MIOS_OTELCOL_VERSION = if ($env:MIOS_OTELCOL_VERSION) { $env:MIOS_OTELCOL_VERSION } else { 'latest' }
+$script:MIOS_OWUI_API_TYPE = if ($env:MIOS_OWUI_API_TYPE) { $env:MIOS_OWUI_API_TYPE } else { 'responses' }
 $script:MIOS_OWUI_DISPLAY_NAME = if ($env:MIOS_OWUI_DISPLAY_NAME) { $env:MIOS_OWUI_DISPLAY_NAME } else { "$($script:MIOS_AI_AGENT_MODEL)" }
 $script:MIOS_OWUI_MODEL_ID = if ($env:MIOS_OWUI_MODEL_ID) { $env:MIOS_OWUI_MODEL_ID } else { 'mios-ai' }
 $script:MIOS_OWUI_NATIVE_MCP_DESCRIPTION = if ($env:MIOS_OWUI_NATIVE_MCP_DESCRIPTION) { $env:MIOS_OWUI_NATIVE_MCP_DESCRIPTION } else { 'Native MiOS terminal, web tools, applications and system operations.' }

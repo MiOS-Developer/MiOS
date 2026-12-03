@@ -12,7 +12,7 @@
 [Unit]
 Description='MiOS' watch for the Hermes venv -> (re)start hermes-worker
 Documentation=file:///usr/lib/systemd/system/hermes-worker.service
-After=hermes-worker-firstboot.service
+# Path units precede paths.target/basic.target. The worker, not its watcher, waits for firstboot.
 
 [Path]
 PathExists=/usr/lib/mios/agents/.venv/bin/hermes

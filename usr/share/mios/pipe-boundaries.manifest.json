@@ -835,12 +835,21 @@
     "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py": {
       "configure_kwargs": [],
       "public_symbols": [
+        "add_item",
         "append_call",
+        "close_reasoning",
+        "close_row",
         "completion_status",
+        "consume",
         "envelope",
         "event",
+        "invalid_input",
+        "location",
+        "message_content",
+        "open_tool",
         "output_items",
-        "response_usage"
+        "response_usage",
+        "valid_usage"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py": {

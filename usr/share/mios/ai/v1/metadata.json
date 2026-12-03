@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4539,
-  "total_metadata_entries": 3687,
-  "total_hints": 3680,
-  "total_functions_indexed": 2740,
-  "total_related_links": 7786,
+  "total_files_scanned": 4543,
+  "total_metadata_entries": 3688,
+  "total_hints": 3681,
+  "total_functions_indexed": 2742,
+  "total_related_links": 7784,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -10819,10 +10819,11 @@
     },
     {
       "path": "tests/test-owui-native-mcp.py",
-      "hint": "Offline tests for preserving Open WebUI tool connections, approval settings and canonical model attachment.",
+      "hint": "Offline tests for preserving Open WebUI providers, credentials, tool connections, approval settings and canonical model attachment.",
       "related": [
         "usr/libexec/mios/mios-owui-install-tools",
-        "usr/share/mios/mios.toml [owui.native_mcp]"
+        "usr/share/mios/mios.toml [owui]",
+        "[owui.native_mcp]"
       ],
       "functions": [],
       "doc": null,
@@ -23895,6 +23896,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/selinux-rdp.sh",
+      "hint": "Register the layered SSOT GNOME RDP port with its existing SELinux type, without retagging another service or range.",
+      "related": [
+        "automation/38-selinux.sh",
+        "usr/libexec/mios/mios-rdp",
+        "usr/share/mios/mios.toml [remote.gnome] [ports]"
+      ],
+      "functions": [
+        "_mios_selinux_tcp_matches",
+        "mios_selinux_rdp_port"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/test_mios_comments.py",
       "hint": "Unit tests for the comment lexer and classifier -- one fixture per classifier rule so every rule is proven to fire, plus lexer tests f...",
       "related": [],
@@ -32068,18 +32085,12 @@
     },
     {
       "path": "usr/libexec/mios/mios-owui-install-pipe",
-      "hint": "Registers the MiOS Agent pipe and anti-meta filters into the Open WebUI database, ensuring the \"MiOS AI\" model is available in the UI dropdown and automatically configured for the agent's interaction logic.",
+      "hint": "Compatibility firstboot entry point for the canonical native MiOS workspace; delegates to the authenticated, idempotent identity reconciler without creating a second pipe/model or altering installed operator filters.",
       "related": [
-        "/usr/libexec/mios/mios-owui-install-pipe",
-        "/usr/share/mios/owui/pipes/mios_agent_pipe.py",
-        "/usr/share/mios/owui/pipes/mios_antimeta_filter.py",
-        "/usr/share/mios/mios.toml",
-        "/etc/mios/mios.toml",
-        "/usr/share/mios/owui/pipes/mios_swarm_council_filter.py",
-        "/usr/share/mios/owui/pipes/mios_swarm_delegate_filter.py",
-        "/usr/share/mios/owui/pipes/mios_swarm_forcetool_filter.py",
-        "mios-owui-pipe-payload",
-        "mios-agent"
+        "/usr/libexec/mios/mios-owui-apply-system-prompt",
+        "/usr/libexec/mios/mios-hermes-firstboot",
+        "/usr/libexec/mios/mios-owui-install-tools",
+        "/usr/libexec/mios/mios-owui-install-computer-use"
       ],
       "functions": [],
       "doc": null,
