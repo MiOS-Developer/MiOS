@@ -308,6 +308,143 @@ def api_request(base: str, path: str, token: str = "", payload: dict | None = No
         return json.load(response)
 
 
+def provider_settings() -> dict | None:
+    """Manage only the canonical agent-pipe provider selected by layered SSOT."""
+    raw = subprocess.run(["/usr/bin/mios-toml-get", "--section", "owui"],
+                         check=True, capture_output=True, text=True, timeout=10)
+    settings = json.loads(raw.stdout)
+    if not isinstance(settings, dict):
+        raise ValueError("invalid Open WebUI settings")
+    if "api_type" not in settings:
+        return None
+    if settings["api_type"] not in ("responses", "chat_completions"):
+        raise ValueError("Open WebUI API type must be responses or chat_completions")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib/mios"))
+    import mios_toml
+    endpoint = mios_toml.resolved_export("MIOS_AI_ENDPOINT")
+    _provider_identity(endpoint)
+    return {"api_type": settings["api_type"], "url": endpoint}
+
+
+def _provider_identity(url: str) -> tuple:
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("provider URL is missing")
+    address = urllib.parse.urlsplit(url)
+    if (address.scheme not in ("http", "https") or not address.hostname
+            or address.username or address.password or address.query or address.fragment
+            or address.path.rstrip("/") != "/v1"):
+        raise ValueError("invalid agent-pipe provider URL")
+    host = address.hostname.lower()
+    # The provider runs in a container; the installer/probe runs on the host.
+    if host in ("localhost", "127.0.0.1", "::1", "host.containers.internal"):
+        host = "loopback"
+    return address.scheme, host, address.port or (443 if address.scheme == "https" else 80), "/v1"
+
+
+def plan_provider(config: dict, settings: dict) -> dict:
+    """Change one indexed provider field without assuming provider order."""
+    required = {"ENABLE_OPENAI_API", "OPENAI_API_BASE_URLS", "OPENAI_API_KEYS", "OPENAI_API_CONFIGS"}
+    if (not isinstance(config, dict) or not required.issubset(config)
+            or settings.get("api_type") not in ("responses", "chat_completions")):
+        raise ValueError("invalid provider configuration")
+    urls, keys, configs = (config.get(name) for name in
+                           ("OPENAI_API_BASE_URLS", "OPENAI_API_KEYS", "OPENAI_API_CONFIGS"))
+    if (not isinstance(urls, list) or not isinstance(keys, list) or len(keys) != len(urls)
+            or not all(isinstance(value, str) for value in [*urls, *keys])
+            or not isinstance(configs, dict)
+            or any(key not in {str(index) for index in range(len(urls))}
+                   or not isinstance(value, dict) for key, value in configs.items())
+            or not (config.get("ENABLE_OPENAI_API") is None
+                    or isinstance(config["ENABLE_OPENAI_API"], bool))):
+        raise ValueError("invalid indexed Open WebUI provider settings")
+    identity = _provider_identity(settings["url"])
+    matches = []
+    for index, url in enumerate(urls):
+        # Unrelated providers may use a different path or URL form.
+        try:
+            if _provider_identity(url) == identity:
+                matches.append(index)
+        except ValueError:
+            continue
+    if len(matches) != 1:
+        raise ValueError("canonical agent-pipe provider is missing or duplicated")
+    index = matches[0]
+    desired = copy.deepcopy(config)
+    desired["OPENAI_API_CONFIGS"].setdefault(str(index), {})["api_type"] = settings["api_type"]
+    return {"provider_index": index, "before": copy.deepcopy(config), "after": desired}
+
+
+def verify_responses_backend(endpoint: str, key: str) -> None:
+    """Reject a missing Responses route without requesting model inference."""
+    try:
+        api_request(endpoint, "/responses", key, {"input": [], "stream": False, "store": False})
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.loads(error.read(65536))
+            if (error.code == 400 and isinstance(detail, dict)
+                    and isinstance(detail.get("error"), dict)
+                    and detail["error"].get("type") == "invalid_request_error"
+                    and detail["error"].get("param") == "input"):
+                return
+        finally:
+            error.close()
+    raise ValueError("canonical provider Responses route is unavailable")
+
+
+def reconcile_provider(base: str, token: str, settings: dict, *, apply: bool) -> dict:
+    config = api_request(base, "/openai/config", token)
+    plan = plan_provider(config, settings)
+    changed = plan["before"] != plan["after"]
+    if apply:
+        if settings["api_type"] == "responses":
+            verify_responses_backend(settings["url"], config["OPENAI_API_KEYS"][plan["provider_index"]])
+        if changed:
+            # This upstream API requires the complete envelope. Preserve it and
+            # refuse to overwrite an intervening provider/key/settings edit.
+            if api_request(base, "/openai/config", token) != config:
+                raise ValueError("provider settings changed concurrently")
+            api_request(base, "/openai/config/update", token, plan["after"])
+        actual = api_request(base, "/openai/config", token)
+        if actual != plan["after"]:
+            raise ValueError("provider settings verification failed")
+    # Unlike the API envelope, this receipt contains no provider credentials.
+    return {"provider_index": plan["provider_index"], "api_type": settings["api_type"],
+            "changed": changed, "verified": apply}
+
+
+def operator_session() -> tuple:
+    import mios_credentials
+    import mios_toml
+    base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+    data = mios_credentials.operator_load()[0]
+    password = mios_credentials.surface_password("owui", data)["value"]
+    if not password or password == mios_credentials.RANDOM_OPT_IN:
+        raise ValueError("existing Open WebUI credential unavailable")
+    session = api_request(base, "/api/v1/auths/signin", payload={
+        "email": data["identity"]["email"], "password": password})
+    if session.get("role") != "admin" or not session.get("token") or not session.get("id"):
+        raise ValueError("configuration requires the existing administrator")
+    return base, session
+
+
+def configure_provider(*, apply: bool = True) -> int:
+    try:
+        settings = provider_settings()
+        if settings is None:
+            _log("Open WebUI provider API type is unmanaged")
+            return 0
+        base, session = operator_session()
+        result = reconcile_provider(base, session["token"], settings, apply=apply)
+        print(json.dumps(result))
+        return 0
+    except Exception as error:
+        detail = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        _log(f"provider API reconciliation failed ({detail})")
+        return 1
+
+
 def plan_native_mcp(connections: list, model: dict, owner_id: str, settings: dict) -> dict:
     """Merge one managed connection and model attachment, retaining policies and peers."""
     if (not isinstance(connections, list) or not all(isinstance(item, dict) for item in connections)
@@ -398,17 +535,7 @@ def configure_native_mcp(*, apply: bool = True) -> int:
         if settings is None:
             _log("native MCP connection is unmanaged")
             return 0
-        import mios_credentials
-        import mios_toml
-        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
-        data = mios_credentials.operator_load()[0]
-        password = mios_credentials.surface_password("owui", data)["value"]
-        if not password or password == mios_credentials.RANDOM_OPT_IN:
-            raise ValueError("existing Open WebUI credential unavailable")
-        session = api_request(base, "/api/v1/auths/signin", payload={
-            "email": data["identity"]["email"], "password": password})
-        if session.get("role") != "admin" or not session.get("token") or not session.get("id"):
-            raise ValueError("native connection requires the existing administrator")
+        base, session = operator_session()
         result = reconcile_native_mcp(base, session["token"], session["id"], settings, apply=apply)
         if apply:
             _log("native MCP connection and canonical model attachment verified")
@@ -425,14 +552,20 @@ def configure_native_mcp(*, apply: bool = True) -> int:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--provider-plan"]:
+        return configure_provider(apply=False)
+    if sys.argv[1:] == ["--provider-only"]:
+        return configure_provider()
     if sys.argv[1:] == ["--native-mcp-plan"]:
         return configure_native_mcp(apply=False)
     if sys.argv[1:] == ["--native-mcp-only"]:
         return configure_native_mcp()
     if sys.argv[1:]:
-        _log("usage: mios-owui-install-tools [--native-mcp-plan|--native-mcp-only]")
+        _log("usage: mios-owui-install-tools [--provider-plan|--provider-only|--native-mcp-plan|--native-mcp-only]")
         return 2
     result = install_local_tools()
+    if not result:
+        result = configure_provider()
     return result if result else configure_native_mcp()
 
 

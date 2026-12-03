@@ -3125,6 +3125,11 @@
         <input type="text" id="f-owui-model-id" data-key="owui.model_id" placeholder="mios-ai">
         <label for="f-owui-display-name">Open WebUI workspace display name</label>
         <input type="text" id="f-owui-display-name" data-key="owui.display_name" placeholder="MiOS AI">
+        <label for="f-owui-api-type">Open WebUI chat API</label>
+        <select id="f-owui-api-type" data-key="owui.api_type">
+          <option value="responses">Responses (separate model progress)</option>
+          <option value="chat_completions">Chat Completions</option>
+        </select>
         <label for="f-owui-tools-managed">Manage Open WebUI tool visibility from this configuration</label>
         <input type="text" id="f-owui-tools-managed" data-key="owui.tool_search.managed" data-type="bool" placeholder="true">
         <label for="f-owui-tools-search">Enable discovery for deferred tools</label>

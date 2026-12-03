@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-# AI-hint: Offline tests for preserving Open WebUI tool connections, approval settings and canonical model attachment.
-# AI-related: usr/libexec/mios/mios-owui-install-tools, usr/share/mios/mios.toml [owui.native_mcp]
+# AI-hint: Offline tests for preserving Open WebUI providers, credentials, tool connections, approval settings and canonical model attachment.
+# AI-related: usr/libexec/mios/mios-owui-install-tools, usr/share/mios/mios.toml [owui], [owui.native_mcp]
 import copy
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import runpy
+import subprocess
+import tomllib
 import unittest
+import urllib.error
+from html.parser import HTMLParser
 from types import SimpleNamespace
 from unittest import mock
 
@@ -173,6 +179,211 @@ class NativeMCPTests(unittest.TestCase):
         with mock.patch.object(MODULE, "native_mcp_settings", return_value=None), mock.patch.object(MODULE, "api_request") as api:
             self.assertEqual(MODULE.configure_native_mcp(), 0)
         api.assert_not_called()
+
+
+PROVIDER_SETTINGS = {"api_type": "responses", "url": "http://localhost:8700/v1"}
+
+
+def providers():
+    return {"ENABLE_OPENAI_API": True,
+            "OPENAI_API_BASE_URLS": ["https://peer.example/v1", "http://host.containers.internal:8700/v1/"],
+            "OPENAI_API_KEYS": ["fixture-peer-private", "fixture-native-private"],
+            "OPENAI_API_CONFIGS": {
+                "0": {"api_type": "chat_completions", "prefix_id": "peer", "custom": {"keep": True}},
+                "1": {"enable": True, "tags": ["local"], "model_ids": ["mios-ai"],
+                      "headers": {"X-Operator": "retained"}}}}
+
+
+class ProviderTests(unittest.TestCase):
+    def test_configurator_enum_field_and_real_form_serializer_roundtrip(self):
+        class Field(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.selected, self.count, self.values = False, 0, []
+            def handle_starttag(self, tag, attrs):
+                values = dict(attrs)
+                if tag == "select" and values.get("data-key") == "owui.api_type":
+                    self.selected = True
+                    self.count += 1
+                elif self.selected and tag == "option":
+                    self.values.append(values.get("value"))
+            def handle_endtag(self, tag):
+                if tag == "select":
+                    self.selected = False
+        html = ROOT / "usr/share/mios/configurator/mios.html"
+        field = Field()
+        field.feed(html.read_text())
+        self.assertEqual(field.count, 1)
+        self.assertEqual(field.values, ["responses", "chat_completions"])
+        # Reuse the existing browser-form fixture against the real HTML functions.
+        script = runpy.run_path(str(ROOT / "tools/test_configurator_security.py"))["MON_FORM_NODE"]
+        for value in field.values:
+            initial = {"owui": {"api_type": "responses", "model_id": "operator-model", "display_name": "Operator name"},
+                       "operator": {"custom": "preserved"}}
+            payload = {"path": str(html), "initial": initial, "controls": [
+                {"dataset": {"key": "owui.api_type"}, "tagName": "SELECT", "value": value}]}
+            run = subprocess.run(["node", "-e", script], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=True, timeout=15)
+            actual = json.loads(run.stdout)
+            expected = copy.deepcopy(initial)
+            expected["owui"]["api_type"] = value
+            self.assertEqual(actual["data"], expected)
+            self.assertEqual(tomllib.loads(actual["toml"])["owui"], expected["owui"])
+
+    def test_typed_setting_is_optional_and_rejects_invalid_values(self):
+        for raw in ({}, {"model_id": "mios-ai"}):
+            with mock.patch.object(MODULE.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(raw))):
+                self.assertIsNone(MODULE.provider_settings())
+        for value in (True, None, "streaming", [], {}):
+            with self.subTest(value=value), mock.patch.object(MODULE.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps({"api_type": value}))):
+                with self.assertRaises(ValueError):
+                    MODULE.provider_settings()
+        resolver = SimpleNamespace(resolved_export=lambda key: PROVIDER_SETTINGS["url"])
+        with mock.patch.object(MODULE.subprocess, "run", return_value=SimpleNamespace(stdout='{"api_type":"responses"}')), mock.patch.dict("sys.modules", {"mios_toml": resolver}):
+            self.assertEqual(MODULE.provider_settings(), PROVIDER_SETTINGS)
+
+    def test_identity_merges_second_provider_without_changing_credentials_or_metadata(self):
+        original = providers()
+        plan = MODULE.plan_provider(original, PROVIDER_SETTINGS)
+        expected = providers()
+        expected["OPENAI_API_CONFIGS"]["1"]["api_type"] = "responses"
+        self.assertEqual(plan["provider_index"], 1)
+        self.assertEqual(plan["after"], expected)
+        self.assertEqual(original, providers())
+        self.assertEqual(plan["before"], original)
+
+    def test_reordered_and_empty_index_maps_are_matched_by_identity(self):
+        config = providers()
+        for name in ("OPENAI_API_BASE_URLS", "OPENAI_API_KEYS"):
+            config[name].reverse()
+        config["OPENAI_API_CONFIGS"] = {}
+        plan = MODULE.plan_provider(config, PROVIDER_SETTINGS)
+        self.assertEqual(plan["provider_index"], 0)
+        self.assertEqual(plan["after"]["OPENAI_API_CONFIGS"], {"0": {"api_type": "responses"}})
+        self.assertEqual(plan["after"]["OPENAI_API_KEYS"], config["OPENAI_API_KEYS"])
+
+    def test_missing_duplicate_or_wrong_port_provider_is_rejected(self):
+        for urls in (["https://peer.example/v1"], [PROVIDER_SETTINGS["url"]] * 2,
+                     ["http://localhost:9999/v1"], ["https://localhost:8700/v1"],
+                     ["http://u:p@localhost:8700/v1"]):
+            config = {**providers(), "OPENAI_API_BASE_URLS": urls, "OPENAI_API_KEYS": ["fixture"] * len(urls),
+                      "OPENAI_API_CONFIGS": {}}
+            with self.subTest(urls=urls), self.assertRaisesRegex(ValueError, "missing or duplicated"):
+                MODULE.plan_provider(config, PROVIDER_SETTINGS)
+
+    def test_malformed_provider_maps_are_not_repaired_by_overwrite(self):
+        for changes in ({"OPENAI_API_KEYS": []}, {"OPENAI_API_KEYS": [None, "fixture"]},
+                        {"OPENAI_API_CONFIGS": {"2": {}}}, {"OPENAI_API_CONFIGS": {"1": None}},
+                        {"OPENAI_API_CONFIGS": []}, {"OPENAI_API_BASE_URLS": None},
+                        {"ENABLE_OPENAI_API": 1}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                MODULE.plan_provider({**providers(), **changes}, PROVIDER_SETTINGS)
+        for key in providers():
+            config = providers()
+            del config[key]
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                MODULE.plan_provider(config, PROVIDER_SETTINGS)
+
+    def test_plan_does_not_write_or_probe_and_receipt_contains_no_credentials(self):
+        with mock.patch.object(MODULE, "api_request", return_value=providers()) as api, mock.patch.object(MODULE, "verify_responses_backend") as probe:
+            result = MODULE.reconcile_provider("http://ui", "private-token", PROVIDER_SETTINGS, apply=False)
+        api.assert_called_once_with("http://ui", "/openai/config", "private-token")
+        probe.assert_not_called()
+        self.assertEqual(result, {"provider_index": 1, "api_type": "responses", "changed": True, "verified": False})
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_apply_verifies_preservation_and_second_apply_is_noop(self):
+        state = providers()
+        writes = []
+        def api(base, path, token="", payload=None):
+            if path == "/openai/config/update":
+                writes.append(copy.deepcopy(payload))
+                state.update(copy.deepcopy(payload))
+            else:
+                self.assertEqual(path, "/openai/config")
+            return copy.deepcopy(state)
+        with mock.patch.object(MODULE, "api_request", side_effect=api), mock.patch.object(MODULE, "verify_responses_backend") as probe:
+            result = MODULE.reconcile_provider("http://ui", "token", PROVIDER_SETTINGS, apply=True)
+            second = MODULE.reconcile_provider("http://ui", "token", PROVIDER_SETTINGS, apply=True)
+        self.assertTrue(result["verified"])
+        self.assertFalse(second["changed"])
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["OPENAI_API_KEYS"], providers()["OPENAI_API_KEYS"])
+        self.assertEqual(writes[0]["OPENAI_API_CONFIGS"]["0"], providers()["OPENAI_API_CONFIGS"]["0"])
+        probe.assert_called_with(PROVIDER_SETTINGS["url"], "fixture-native-private")
+
+    def test_concurrent_provider_change_is_not_overwritten(self):
+        changed = providers()
+        changed["OPENAI_API_KEYS"][0] = "fixture-new-key"
+        with mock.patch.object(MODULE, "api_request", side_effect=[providers(), changed]) as api, mock.patch.object(MODULE, "verify_responses_backend"):
+            with self.assertRaisesRegex(ValueError, "concurrently"):
+                MODULE.reconcile_provider("http://ui", "token", PROVIDER_SETTINGS, apply=True)
+        self.assertTrue(all(len(call.args) == 3 for call in api.call_args_list))
+
+    def test_backend_failure_prevents_any_provider_write(self):
+        with mock.patch.object(MODULE, "api_request", return_value=providers()) as api, mock.patch.object(MODULE, "verify_responses_backend", side_effect=ValueError("unsupported")):
+            with self.assertRaises(ValueError):
+                MODULE.reconcile_provider("http://ui", "token", PROVIDER_SETTINGS, apply=True)
+        self.assertEqual(api.call_count, 1)
+
+    def test_no_responses_route_is_rejected_without_inference(self):
+        for code, body in ((404, b'{}'), (405, b'{}'), (400, b'{"error":{"type":"invalid_request_error","param":"other"}}')):
+            error = urllib.error.HTTPError("http://local", code, "fixture", {}, io.BytesIO(body))
+            with self.subTest(code=code), mock.patch.object(MODULE, "api_request", side_effect=error) as api:
+                with self.assertRaises(ValueError):
+                    MODULE.verify_responses_backend(PROVIDER_SETTINGS["url"], "fixture-key")
+                self.assertEqual(api.call_args.args[3], {"input": [], "stream": False, "store": False})
+                self.assertTrue(error.fp.closed)
+        with mock.patch.object(MODULE, "api_request", return_value={"output": []}):
+            with self.assertRaises(ValueError):
+                MODULE.verify_responses_backend(PROVIDER_SETTINGS["url"], "fixture-key")
+
+    def test_standard_empty_input_error_proves_route_without_generation(self):
+        error = urllib.error.HTTPError("http://local", 400, "fixture", {}, io.BytesIO(
+            b'{"error":{"type":"invalid_request_error","param":"input"}}'))
+        with mock.patch.object(MODULE, "api_request", side_effect=error):
+            MODULE.verify_responses_backend(PROVIDER_SETTINGS["url"], "fixture-key")
+        self.assertTrue(error.fp.closed)
+
+    def test_failed_roundtrip_or_dropped_peer_fields_is_not_reported_verified(self):
+        with mock.patch.object(MODULE, "api_request", side_effect=[providers(), providers(), {}, providers()]), mock.patch.object(MODULE, "verify_responses_backend"):
+            with self.assertRaisesRegex(ValueError, "verification"):
+                MODULE.reconcile_provider("http://ui", "token", PROVIDER_SETTINGS, apply=True)
+
+    def test_unmanaged_provider_never_authenticates(self):
+        with mock.patch.object(MODULE, "provider_settings", return_value=None), mock.patch.object(MODULE, "operator_session") as signin:
+            self.assertEqual(MODULE.configure_provider(), 0)
+        signin.assert_not_called()
+
+    def test_provider_failure_logs_no_private_exception_data(self):
+        with mock.patch.object(MODULE, "provider_settings", side_effect=ValueError("fixture-private-credential")), mock.patch("builtins.print") as output:
+            self.assertEqual(MODULE.configure_provider(), 1)
+        self.assertNotIn("fixture-private", str(output.call_args_list))
+
+    def test_only_existing_administrator_credentials_are_used(self):
+        credentials = SimpleNamespace(operator_load=lambda: ({"identity": {"email": "fixture@example.invalid"}},),
+                                      surface_password=lambda surface, data: {"value": "fixture-private-password"},
+                                      RANDOM_OPT_IN="random-opt-in")
+        resolver = SimpleNamespace(resolved_export=lambda key: "http://ui")
+        modules = {"mios_credentials": credentials, "mios_toml": resolver}
+        with mock.patch.dict("sys.modules", modules), mock.patch.object(MODULE, "api_request", return_value={"role": "user", "token": "fixture", "id": "user"}):
+            with self.assertRaises(ValueError):
+                MODULE.operator_session()
+        credentials.surface_password = lambda surface, data: {"value": credentials.RANDOM_OPT_IN}
+        with mock.patch.dict("sys.modules", modules), mock.patch.object(MODULE, "api_request") as api:
+            with self.assertRaises(ValueError):
+                MODULE.operator_session()
+        api.assert_not_called()
+
+    def test_regular_install_and_provider_only_share_the_reconciler(self):
+        order = []
+        with mock.patch.object(MODULE.sys, "argv", ["installer"]), mock.patch.object(MODULE, "install_local_tools", side_effect=lambda: order.append("tools") or 0), mock.patch.object(MODULE, "configure_provider", side_effect=lambda: order.append("provider") or 0), mock.patch.object(MODULE, "configure_native_mcp", side_effect=lambda: order.append("mcp") or 0):
+            self.assertEqual(MODULE.main(), 0)
+        self.assertEqual(order, ["tools", "provider", "mcp"])
+        with mock.patch.object(MODULE.sys, "argv", ["installer", "--provider-only"]), mock.patch.object(MODULE, "install_local_tools") as tools, mock.patch.object(MODULE, "configure_provider", return_value=0) as provider:
+            self.assertEqual(MODULE.main(), 0)
+        tools.assert_not_called()
+        provider.assert_called_once_with()
 
 
 if __name__ == "__main__":

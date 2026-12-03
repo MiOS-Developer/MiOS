@@ -7038,6 +7038,9 @@ cmd        = "mios-docgen convert {in_path} {out_path}"
 # Workspace IDs are API identifiers; display names may contain spaces.
 model_id = "mios-ai"
 display_name = "${MIOS_AI_AGENT_MODEL}"
+# The native provider uses standard Responses items for independent model traces.
+# mios-owui-install-tools reconciles only this provider's API type after probing it.
+api_type = "responses"
 
 [owui.tool_search]
 # The helper (mios-owui-apply-system-prompt --tool-visibility-only) owns only these
