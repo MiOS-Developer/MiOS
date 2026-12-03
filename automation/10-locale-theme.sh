@@ -36,12 +36,9 @@ if [ -f /usr/share/glib-2.0/schemas/90-mios.gschema.override ]; then
     mios_ok "GSchema overrides compiled"
 fi
 
+# The compiled databases stay in /etc/dconf/db: [system-db:local] in /etc/dconf/profile/user opens
+# only that path. They carry the theme, the fonts and the MiOS keyboard shortcuts of every session.
 export GIO_USE_VFS=local
 dconf update || true
-
-if [ -d /etc/dconf/db ]; then
-    mkdir -p /usr/share/dconf/db
-    find /etc/dconf/db -maxdepth 1 -type f -exec mv -f {} /usr/share/dconf/db/ \; 2>/dev/null || true
-fi
 
 mios_ok "System Flatpak overrides, 90-mios.gschema.override, dconf update applied"
