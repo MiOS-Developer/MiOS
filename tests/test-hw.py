@@ -2338,5 +2338,20 @@ def main() -> int:
     return rc
 
 
+class TestSystemServicesKeepEveryCore(unittest.TestCase):
+    """A fixed core list on system.slice held every service, the inference lanes included, to four cores."""
+
+    def test_no_fixed_core_list_on_the_system_slice(self):
+        import tomllib
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            units = tomllib.load(fh)["units"]
+        for name, unit in units.items():
+            if name.startswith("system.slice"):
+                self.assertFalse(unit.get("Slice", {}).get("AllowedCPUs"), name)
+        with open(os.path.join(root, "usr/lib/systemd/system/system.slice.d/cpuset.conf"), encoding="utf-8") as fh:
+            self.assertIn("\nAllowedCPUs=\n", fh.read())
+
+
 if __name__ == '__main__':
     _sys.exit(main())
