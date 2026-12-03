@@ -8458,6 +8458,12 @@ tailscale_tag  = "tag:mios-blade"
 tailscale_tags = ["tag:mios-full"]
 virtualization = ["none"]           # this node on bare metal owns its GPUs and displays
 owns_display   = true
+blade_markers  = true                # a Blade names its capabilities in /etc/mios/blade.d
+[[remote.sessions.roles]]
+id             = "device"
+label          = "MiOS Node"
+virtualization = ["none"]           # bare metal that is no Blade: a NanoKVM, a phone, an appliance
+blade_markers  = false
 
 [[remote.sessions.roles]]
 id             = "dev"
@@ -13809,7 +13815,7 @@ hidden_session_prefixes = ["mios-float-"]
 
 # The login selector exposes the complete native registry and fresh execution sessions.
 [terminal.sessions.menu]
-tabs = ["Apps", "Systems", "All"]
+tabs = ["Systems", "Apps", "All"]
 title = "MiOS Session Selector"
 apps_title = "Global apps"
 systems_title = "Systems and sessions"

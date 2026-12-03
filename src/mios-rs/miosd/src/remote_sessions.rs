@@ -126,6 +126,10 @@ pub struct Role {
     pub owns_display: bool,
     #[serde(default)]
     pub default: bool,
+    /// This node only: the role holds while /etc/mios/blade.d names a Blade capability (true)
+    /// or names none (false). A peer's markers are never known; its own inventory says.
+    #[serde(default)]
+    pub blade_markers: Option<bool>,
     /// With no tailnet address of its own, a host of this role is dialled through a mesh host
     /// holding one of these roles (MiOS-DEV behind its Windows host's port forward).
     #[serde(default)]
@@ -252,6 +256,8 @@ pub struct Facts<'a> {
     pub backend: &'a str,
     /// systemd-detect-virt of this node; never known for a peer.
     pub virtualization: Option<&'a str>,
+    /// Whether this node names a Blade capability in /etc/mios/blade.d; never known for a peer.
+    pub blade_markers: Option<bool>,
 }
 
 /// A host as the selector shows it.
@@ -951,9 +957,12 @@ impl Catalogue {
                             .tailscale_os
                             .iter()
                             .any(|os| os.eq_ignore_ascii_case(facts.os)))
-                    || facts
+                    || (facts
                         .virtualization
                         .is_some_and(|virt| role.virtualization.iter().any(|v| v == virt))
+                        && role
+                            .blade_markers
+                            .is_none_or(|want| facts.blade_markers == Some(want)))
             })
             .map(|role| role.id.clone())
             .collect();
@@ -966,6 +975,15 @@ impl Catalogue {
             );
         }
         roles
+    }
+
+    /// Display rank of a host: the position of its first role in [[remote.sessions.roles]], so
+    /// the selector lists Blades, then Nodes, then hosted nodes, in the catalogue's order.
+    pub fn rank(&self, roles: &[String]) -> usize {
+        self.roles
+            .iter()
+            .position(|role| roles.contains(&role.id))
+            .unwrap_or(self.roles.len())
     }
 
     /// One role of the host must offer both the entry and the transport: a host holding

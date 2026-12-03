@@ -72,9 +72,20 @@ mios_install_open_terminal() {
     version="$(_toml_get open_terminal version)"
     artifacts="$_src$(_toml_get open_terminal.install artifact_lock)"
     tools_lock="$_src$(_toml_get open_terminal.install build_tools)"
-    [[ ! -e "$venv" && ! -L "$venv" ]] || {
-        mios_err "Open Terminal venv already exists; refusing to overwrite it"; return 1;
-    }
+    if [[ -e "$venv" || -L "$venv" ]]; then
+        # A re-run keeps a venv that already carries the pinned release.
+        if "$venv/bin/python" -c 'import importlib.metadata,sys; assert importlib.metadata.version("open-terminal") == sys.argv[1]' "$version" 2>/dev/null; then
+            mios_ok "Open Terminal ${version} already baked in ${venv}"
+            return 0
+        fi
+        if [[ "${MIOS_LIVE_APPLY:-0}" != 1 ]]; then
+            mios_err "Open Terminal venv already exists; refusing to overwrite it"; return 1
+        fi
+        local aside
+        aside="${venv}.replaced-$(date +%Y%m%d%H%M%S)"
+        mv -- "$venv" "$aside"
+        mios_warn "Open Terminal venv was not ${version}: moved to ${aside}; rebuilding"
+    fi
     [[ -r "$artifacts" && -r "$tools_lock" ]] || {
         mios_err "Open Terminal reviewed artifact locks are missing"; return 1;
     }

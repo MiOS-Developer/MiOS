@@ -612,10 +612,16 @@ fn local_roles(c: &Config, tags: &[String]) -> Vec<String> {
             catalogue.roles_for(&Facts {
                 tags,
                 virtualization: Some(c.virtualization.as_str()).filter(|v| !v.is_empty()),
+                blade_markers: Some(blade_markers(&c.root)),
                 ..Facts::default()
             })
         })
         .unwrap_or_default()
+}
+
+/// Whether this node names a Blade capability in etc/mios/blade.d under the selector's root.
+fn blade_markers(root: &Path) -> bool {
+    std::fs::read_dir(root.join("etc/mios/blade.d")).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Internal sessions (float shells, worker parking) are never offered for attaching.
@@ -1015,6 +1021,8 @@ struct PeerInventory {
     sessions: Vec<Session>,
     availability: Option<Report>,
     error: Option<String>,
+    /// The roles a MiOS peer reports for itself; empty = the viewer's tailnet facts decide.
+    roles: Vec<String>,
 }
 
 impl From<Vec<Session>> for PeerInventory {
@@ -1023,6 +1031,7 @@ impl From<Vec<Session>> for PeerInventory {
             sessions,
             availability: None,
             error: None,
+            roles: Vec::new(),
         }
     }
 }
@@ -1031,6 +1040,7 @@ impl From<Vec<Session>> for PeerInventory {
 fn peer_inventory(c: &Config, value: &serde_json::Value) -> Result<PeerInventory, String> {
     let mut sessions = Vec::new();
     let mut availability = None;
+    let mut roles: Vec<String> = Vec::new();
     for node in value["nodes"]
         .as_array()
         .into_iter()
@@ -1046,11 +1056,22 @@ fn peer_inventory(c: &Config, value: &serde_json::Value) -> Result<PeerInventory
         // The peer's own probe: an unreadable one is the same as none (its roles decide).
         availability = availability
             .or_else(|| serde_json::from_value::<Report>(node["availability"].clone()).ok());
+        // Its own roles: only ids this catalogue knows, so an older or newer peer cannot invent one.
+        for role in node["roles"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+            let known = c
+                .remote
+                .as_ref()
+                .is_some_and(|catalogue| catalogue.roles.iter().any(|known| known.id == role));
+            if known && !roles.iter().any(|r| r == role) {
+                roles.push(role.to_owned());
+            }
+        }
     }
     Ok(PeerInventory {
         sessions: visible_sessions(c, sessions),
         availability,
         error: None,
+        roles,
     })
 }
 
@@ -1612,6 +1633,7 @@ fn peer_roles(c: &Config, tags: &[String], os: &str, backend: &PeerBackend) -> V
                 os,
                 backend: backend_name(backend),
                 virtualization: None,
+                blade_markers: None,
             })
         })
         .unwrap_or_default()
@@ -1652,10 +1674,14 @@ where
                         sessions,
                         availability,
                         error,
+                        roles,
                     }) => {
                         node.sessions = sessions;
                         node.availability = availability;
                         node.error = error;
+                        if !roles.is_empty() {
+                            node.roles = roles;
+                        }
                     }
                     Err(e) => node.error = Some(e),
                 }
@@ -1666,7 +1692,14 @@ where
         .into_iter()
         .filter_map(|(node, _, keep)| keep.then_some(node))
         .collect();
-    remote.sort_by(|a, b| b.online.cmp(&a.online).then(a.name.cmp(&b.name)));
+    // Blades, then Nodes, then hosted nodes ([[remote.sessions.roles]] order); online first.
+    let rank = |node: &Node| c.remote.as_ref().map_or(usize::MAX, |cat| cat.rank(&node.roles));
+    remote.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then(b.online.cmp(&a.online))
+            .then(a.name.cmp(&b.name))
+    });
     remote
 }
 
@@ -2021,22 +2054,22 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut out = vec![
         (
-            Some(Choice::View(MenuView::Apps)),
-            Line::from(format!(
-                "[ {} ]  {} local desktop / {} TUI",
-                c.menu.apps_title,
-                discovery.apps.len(),
-                c.apps.len()
-            )),
-            bold,
-        ),
-        (
             Some(Choice::View(MenuView::Systems)),
             Line::from(format!(
                 "[ {} ]  {} desktops / {} nodes",
                 c.menu.systems_title,
                 discovery.systems.len(),
                 nodes.len()
+            )),
+            bold,
+        ),
+        (
+            Some(Choice::View(MenuView::Apps)),
+            Line::from(format!(
+                "[ {} ]  {} local desktop / {} TUI",
+                c.menu.apps_title,
+                discovery.apps.len(),
+                c.apps.len()
             )),
             bold,
         ),
@@ -2707,13 +2740,13 @@ fn paint_selector(
             .as_ref()
             .map(|tabs| tabs.each_ref().map(String::as_str))
             .unwrap_or([
-                c.menu.apps_title.as_str(),
                 c.menu.systems_title.as_str(),
+                c.menu.apps_title.as_str(),
                 "All",
             ]);
         let active = match view {
-            MenuView::Apps => 0,
-            MenuView::Systems => 1,
+            MenuView::Systems => 0,
+            MenuView::Apps => 1,
             MenuView::All => 2,
         };
         for (index, area) in navigation.iter().enumerate() {
@@ -4765,7 +4798,7 @@ mod tests {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
                 systems_title: "Systems and sessions".into(),
-                tabs: Some(["Apps".into(), "Systems".into(), "All".into()]),
+                tabs: Some(["Systems".into(), "Apps".into(), "All".into()]),
                 inventory_program: "mios-gen".into(),
                 launch_program: "/usr/libexec/mios/mios-launch".into(),
                 probe_program: "/usr/libexec/mios/mios-computer-use".into(),
