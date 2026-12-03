@@ -16682,6 +16682,10 @@ throttle_status                 = 429
 # ----------------------------------------------------------------------------
 [memory.tmpfs_spill]
 enable                          = true
+# Files touched more recently than this stay in tmpfs.
+min_idle_seconds                = 900
+# Directory name patterns of in-flight producers: replacing their files with links corrupts the output.
+active_tree_exclusions          = ["BUILDROOT", "rpmbuild*", "*-build-*", "CMakeFiles", "target", ".cargo"]
 psi_some_threshold_pct          = 60.0
 psi_window_seconds              = 10
 spill_target_dir                = "/var/tmp/spill"

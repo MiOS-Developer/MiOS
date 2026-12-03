@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Automated tmpfs spill-to-NVMe manager monitoring Linux PSI (/proc/pressure/memory) and migrating temporary data with LRU eviction.
 # AI-related: usr/lib/systemd/system/mios-tmpfs-spill.service, usr/lib/systemd/system/mios-tmpfs-spill.timer, tests/test-tmpfs-spill.py
-# AI-functions: read_memory_pressure_psi, get_available_memory_ratio, scan_spillable_files, execute_spill_file, enforce_spill_quota_lru, unspill_files, main
+# AI-functions: read_memory_pressure_psi, get_available_memory_ratio, spill_policy, open_file_paths, scan_spillable_files, execute_spill_file, enforce_spill_quota_lru, unspill_files, main
 """
 MiOS Automated tmpfs Spill-to-NVMe Manager (mios-tmpfs-spill).
 Monitors system memory pressure via /proc/pressure/memory (>60% PSI threshold)
@@ -28,6 +28,8 @@ DEFAULT_MAX_SPILL_BYTES = 10 * 1024 * 1024 * 1024 # 10GB max spill storage
 DEFAULT_SOURCE_DIR = "/tmp"
 DEFAULT_TARGET_DIR = "/var/tmp/spill"
 LEDGER_FILENAME = ".spill_ledger.json"
+
+OPEN_FILES_MAX_AGE = 1.0            # seconds an open-file snapshot is trusted before it is retaken
 
 # Exclusion patterns for security sensitive, system lock, and IPC files
 SECURITY_EXCLUSIONS = [
@@ -184,21 +186,67 @@ def save_spill_ledger(target_dir: str, ledger: Dict[str, Any]) -> None:
     os.replace(temp_path, ledger_path)
 
 
+def spill_policy(data: Optional[Dict[str, Any]] = None) -> Tuple[float, List[str]]:
+    """(min_idle_seconds, active_tree_exclusions) from the layered [memory.tmpfs_spill]."""
+    if data is None:
+        lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../lib/mios"))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import mios_toml
+        data = mios_toml.load_merged()
+    table = data["memory"]["tmpfs_spill"]
+    return float(table["min_idle_seconds"]), [str(p) for p in table["active_tree_exclusions"]]
+
+
+def open_file_paths(proc_root: str = "/proc") -> Set[str]:
+    """Real paths of every regular file currently held open by any process (best effort)."""
+    held: Set[str] = set()
+    try:
+        pids = [p for p in os.listdir(proc_root) if p.isdigit()]
+    except OSError:
+        return held
+    for pid in pids:
+        fd_dir = os.path.join(proc_root, pid, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("/"):
+                held.add(target)
+    return held
+
+
 def scan_spillable_files(
     source_dir: str = DEFAULT_SOURCE_DIR,
     min_size_bytes: int = DEFAULT_MIN_FILE_SIZE,
+    min_idle_seconds: float = 0.0,
+    held_paths: Optional[Set[str]] = None,
+    exclusions: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Scans source_dir for regular non-symlinked files eligible for spilling.
+    Skips files open by a process (held_paths), files touched within min_idle_seconds,
+    and active producer trees (exclusions).
     Sorted by LRU (access/modification time ascending: oldest accessed first) and size descending.
     """
     eligible = []
     if not os.path.exists(source_dir):
         return eligible
+    now = time.time()
+    held = held_paths or set()
 
     for root, dirs, files in os.walk(source_dir):
-        # Don't descend into hidden system socket / lock dirs
-        dirs[:] = [d for d in dirs if not is_file_security_sensitive(d, os.path.join(root, d))]
+        # Don't descend into hidden system socket / lock dirs or in-flight build trees
+        dirs[:] = [
+            d for d in dirs
+            if not is_file_security_sensitive(d, os.path.join(root, d))
+            and not any(fnmatch.fnmatch(d, pat) for pat in exclusions or ())
+        ]
 
         for fname in files:
             fpath = os.path.join(root, fname)
@@ -217,6 +265,11 @@ def scan_spillable_files(
             fsize = lstat.st_size
             if fsize >= min_size_bytes:
                 atime = getattr(lstat, "st_atime", lstat.st_mtime)
+                last_touch = max(atime, lstat.st_mtime)
+                if min_idle_seconds > 0 and now - last_touch < min_idle_seconds:
+                    continue
+                if os.path.realpath(fpath) in held:
+                    continue
                 eligible.append({
                     "path": fpath,
                     "filename": fname,
@@ -286,8 +339,10 @@ def enforce_spill_quota_lru(
     ledger: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     """
-    Enforces maximum storage quota in target_dir using LRU eviction.
-    Removes oldest spilled files when total bytes exceeds max_spill_bytes.
+    Enforces maximum storage quota in target_dir.
+    Only orphaned entries (whose original path no longer links to the spilled copy) are removed:
+    deleting a live spilled file would leave a dangling link where a /tmp file used to be.
+    When live data alone exceeds the quota, nothing is deleted; evaluate_and_spill stops spilling.
     """
     if ledger is None:
         ledger = load_spill_ledger(target_dir)
@@ -309,18 +364,13 @@ def enforce_spill_quota_lru(
             break
         dest_path = meta.get("dest_path", os.path.join(target_dir, dest_name))
         orig_path = meta.get("orig_path")
+        live = bool(orig_path) and os.path.islink(orig_path) and os.readlink(orig_path) == dest_path
+        if live:
+            continue
 
-        # Evict dest_path
         if os.path.exists(dest_path):
             try:
                 os.remove(dest_path)
-            except OSError:
-                pass
-
-        # Remove broken symlink if still pointing to evicted file
-        if orig_path and os.path.islink(orig_path):
-            try:
-                os.remove(orig_path)
             except OSError:
                 pass
 
@@ -385,6 +435,7 @@ def evaluate_and_spill(
     max_spill_bytes: int = DEFAULT_MAX_SPILL_BYTES,
     mock_psi: Optional[float] = None,
     mock_ram_ratio: Optional[float] = None,
+    min_idle_seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Evaluates current memory pressure and executes spilling if thresholds are exceeded."""
     psi = read_memory_pressure_psi(mock_psi=mock_psi)
@@ -413,21 +464,42 @@ def evaluate_and_spill(
     # Load ledger
     ledger = load_spill_ledger(target_dir)
 
-    # Scan for spill candidates
-    candidates = scan_spillable_files(source_dir=source_dir, min_size_bytes=min_file_size)
+    # No readable policy means no safe choice of files: the caller sees the error, nothing moves.
+    policy_idle, exclusions = spill_policy()
+    if min_idle_seconds is None:
+        min_idle_seconds = policy_idle
+    held, held_at = open_file_paths(), time.monotonic()
+
+    # Scan for spill candidates. The open-file check is best effort: a process can still open a
+    # file between the check and the move, so the snapshot is retaken while files are moved.
+    candidates = scan_spillable_files(
+        source_dir=source_dir,
+        min_size_bytes=min_file_size,
+        min_idle_seconds=min_idle_seconds,
+        held_paths=held,
+        exclusions=exclusions,
+    )
     result["files_scanned"] = len(candidates)
 
     spilled_count = 0
     spilled_bytes = 0
     spilled_details = []
+    quota_used = ledger.get("total_spilled_bytes", 0)
 
     for c in candidates:
+        if quota_used + c["size"] > max_spill_bytes:
+            continue
+        if time.monotonic() - held_at > OPEN_FILES_MAX_AGE:
+            held, held_at = open_file_paths(), time.monotonic()
+        if os.path.realpath(c["path"]) in held:
+            continue
         ok, dest_path, b_spilled = execute_spill_file(
             src_path=c["path"],
             target_dir=target_dir,
             ledger=ledger,
         )
         if ok:
+            quota_used += b_spilled
             spilled_count += 1
             spilled_bytes += b_spilled
             spilled_details.append({
@@ -458,6 +530,7 @@ def main() -> int:
     parser.add_argument("--target-dir", default=DEFAULT_TARGET_DIR, help="Target NVMe spill directory (default: /var/tmp/spill)")
     parser.add_argument("--psi-threshold", type=float, default=DEFAULT_PSI_THRESHOLD, help="PSI memory pressure threshold (default: 60.0%%)")
     parser.add_argument("--min-file-size", type=int, default=DEFAULT_MIN_FILE_SIZE, help="Minimum file size to spill in bytes (default: 1MB)")
+    parser.add_argument("--min-idle-seconds", type=float, default=None, help="Override [memory.tmpfs_spill].min_idle_seconds")
     parser.add_argument("--max-spill-bytes", type=int, default=DEFAULT_MAX_SPILL_BYTES, help="Maximum storage quota for spilled files (default: 10GB)")
     parser.add_argument("--unspill", action="store_true", help="Restore spilled files back to original tmpfs locations")
     parser.add_argument("--status", action="store_true", help="Display current pressure and spilled files status")
@@ -505,6 +578,7 @@ def main() -> int:
                     psi_threshold=args.psi_threshold,
                     min_file_size=args.min_file_size,
                     max_spill_bytes=args.max_spill_bytes,
+                    min_idle_seconds=args.min_idle_seconds,
                     mock_psi=args.mock_psi,
                     mock_ram_ratio=args.mock_ram_ratio,
                 )
@@ -522,6 +596,7 @@ def main() -> int:
         psi_threshold=args.psi_threshold,
         min_file_size=args.min_file_size,
         max_spill_bytes=args.max_spill_bytes,
+        min_idle_seconds=args.min_idle_seconds,
         mock_psi=args.mock_psi,
         mock_ram_ratio=args.mock_ram_ratio,
     )
