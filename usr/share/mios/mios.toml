@@ -244,6 +244,8 @@ Description = "'MiOS' Tailscale SSOT sync and exit-node failover"
 After = ["tailscaled.service", "network-online.target"]
 Wants = ["network-online.target"]
 ConditionPathExists = "/usr/bin/tailscale"
+# The Windows host owns the WSL guest's mesh identity and forwarded routes.
+ConditionVirtualization = "!wsl"
 
 [units."mios-tailscale-sync.service".Service]
 Type = "oneshot"

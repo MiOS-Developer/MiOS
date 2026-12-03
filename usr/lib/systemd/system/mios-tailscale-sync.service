@@ -6,6 +6,7 @@ After=tailscaled.service
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/usr/bin/tailscale
+ConditionVirtualization=!wsl
 
 [Service]
 Type=oneshot
