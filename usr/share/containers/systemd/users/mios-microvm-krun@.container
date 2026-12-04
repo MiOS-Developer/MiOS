@@ -8,7 +8,7 @@ ConditionPathExists=/dev/kvm
 [Container]
 Image=localhost/mios-coderun-sandbox:latest
 ContainerName=mios-microvm-krun-%i
-Runtime=krun
+GlobalArgs=--runtime=krun
 User=root
 UserNS=keep-id
 Network=none

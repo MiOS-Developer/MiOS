@@ -10048,6 +10048,7 @@ pkgs = [
     "composer-cli",
     "rpm-ostree",
     "crun",
+    "crun-krun",                      # the krun runtime of the micro-VM sandbox (/dev/kvm)
     "netavark",
     "aardvark-dns",
     "slirp4netns",
