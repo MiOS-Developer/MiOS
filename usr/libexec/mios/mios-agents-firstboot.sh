@@ -9,8 +9,14 @@ CF="$CTX/Containerfile"
 
 log() { logger -t mios-agents-firstboot "$*" 2>/dev/null || true; echo "[mios-agents-firstboot] $*" >&2; }
 
+# A failed rebuild leaves the image it was to replace: the war room runs that one rather than nothing.
+keep_image() {
+    podman image exists "$IMG" || return 1
+    log "WARN: the rebuild of $IMG failed; running the existing image"
+}
+
 if command -v miosd >/dev/null 2>&1; then
-    miosd build-if-missing agents
+    miosd build-if-missing agents || keep_image
     exit 0
 fi
 
@@ -34,6 +40,7 @@ log "Building $IMG from $CF"
 if ! podman build --network=host -t "$IMG" -f "$CF" "$CTX"; then
     log "ERROR: $IMG build failed. Cleaning up intermediate containers/images"
     podman image prune --force >/dev/null 2>&1 || true
-    exit 1
+    keep_image
+    exit
 fi
 log "Built $IMG"
