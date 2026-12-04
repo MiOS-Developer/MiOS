@@ -150,12 +150,13 @@ def split(name, cut=True):
 
 
 def take_over(new, rest):
-    """new and the rest are two of the three machines. Neither confirms a save of the old server any more; then new goes on."""
+    """Two of the three machines first stop confirming the old server's saves. Only then the one with the newest data goes on."""
     for server in (new, rest):
         server.configure(primary_conninfo="")
         server.psql("SELECT pg_reload_conf()")
         wait("the old server is let go", lambda s=server: s.psql("SELECT count(*) FROM pg_stat_wal_receiver") == "0")
-    ahead = max((new, rest), key=lambda s: int(s.psql("SELECT pg_last_wal_receive_lsn() - '0/0'").split(".")[0]))
+    ahead = max((new, rest), key=lambda s: [int(n) for n in s.psql(      # a newer takeover counts more than more data
+        "SELECT timeline_id, greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) - '0/0' FROM pg_control_checkpoint()").split("|")])
     new, rest = ahead, rest if ahead is new else new
     new.psql("SELECT pg_promote()")
     rest.configure(primary_conninfo=rest.follow(new))
@@ -227,8 +228,16 @@ def portal_process(servers, without):
     from mios_pipe.routing import portal
     shared_login.SERVERS[:] = json.loads(servers)
     ask = shared_login.ask
-    if without == "save-before-yes":        # any server counts, also one that cannot save
+    if without == "save-after-reading":     # any server counts, also one that cannot save
         shared_login._SAVE = "SELECT 1"
+    if without == "interrupted-saves-refused":
+        connect = shared_login._connect
+
+        async def deaf(server):
+            conn = await connect(server)
+            conn.warnings = type("Deaf", (list,), {"append": lambda *_: None})()
+            return conn
+        shared_login._connect = deaf
     if without == "shared-database":        # as today: every machine has its own
         shared_login.SERVERS[1:] = []
     if without == "single-step-code":       # a code is looked up first and deleted later
@@ -296,6 +305,16 @@ def one_login(a, on_a, on_b):
     check("a person who is switched off is refused on both machines at once", got == [401, 401], got)
     check("and cannot sign in again", on_a.login("anna") == on_b.login("anna") == 401)
 
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        left = 0
+        for turn in range(10):      # one machine ends the login at the moment the other changes its code for a token
+            login, ends, trades = on_a.login(), *((on_a, on_b) if turn % 2 else (on_b, on_a))
+            code = on_a.allow(login, client)
+            traded = pool.submit(trades.exchange, client, code)
+            pool.submit(ends.ask, "/portal/logout", Cookie=f"mios_portal={login}").result()
+            left += any(p.who(traded.result(), AI) == 200 for p in (on_a, on_b)) if traded.result() else 0
+    check("a login that ends while another machine makes a token under it leaves no working token", left == 0, left)
+
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     check("logging out on one machine ends the login on both", [p.who(token) for p in (on_a, on_b)] == [401, 401])
     check("and every program's token made under it", [p.who(program, AI) for p in (on_a, on_b)] == [401, 401])
@@ -306,13 +325,18 @@ def cut_off(a, b, c, on_a, on_b):
     check("before: the login works on both machines", [p.who(token) for p in (on_a, on_b)] == [200, 200])
     print("-- machine a is cut off; b and c go on")
     split("a")
-    time.sleep(2.5)
     began = time.time()
     got = on_a.who(token)
     check("the cut-off machine refuses a login that is still fine", got == 503, got)
     print(f"   its answer took {time.time() - began:.0f} s")
     got = on_a.login()
     check("nobody can sign in there", got == 503, got)
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        answer = pool.submit(on_a.who, token)
+        wait("the answer waits for a second machine", lambda: a.psql(
+            "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE wait_event = 'SyncRep'") != "0", 5)
+        got = answer.result()
+    check("an answer whose save was interrupted is refused", got == 503, got)
     b, c = take_over(b, c)
     check("the other machines know the login from before", on_b.who(token) == 200, on_b.who(token))
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
@@ -366,7 +390,8 @@ WITHOUT = {
     "shared-database": "it continues on another machine",
     "random-tokens": "it continues on another machine",
     "single-step-code": "ten tries at once on both machines change a sign-in code for one token",
-    "save-before-yes": "is refused on the cut-off machine as well",
+    "save-after-reading": "is refused on the cut-off machine as well",
+    "interrupted-saves-refused": "an answer whose save was interrupted is refused",
     "confirmed-saves": "nobody can sign in there",
 }
 
@@ -374,9 +399,10 @@ WITHOUT = {
 def test(without=""):
     a, b, c = start_machines(**({"synchronous_standby_names": ""} if without == "confirmed-saves" else {}))
     on_a, on_b = [p.ready() for p in [Portal("a", without), Portal("b", without)]]
-    if without not in ("save-before-yes", "confirmed-saves"):
+    outage = without in ("save-after-reading", "interrupted-saves-refused", "confirmed-saves")
+    if not outage:
         one_login(a, on_a, on_b)
-    if without in ("", "save-before-yes", "confirmed-saves"):
+    if outage or not without:
         b, c = cut_off(a, b, c, on_a, on_b)
     if not without:
         crash(a, b, c, on_a, on_b)

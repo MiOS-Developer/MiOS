@@ -1,12 +1,11 @@
-# AI-hint: Asks the login database that all MiOS machines share. Only a database that can still save may answer.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/share/mios/mios.toml [shared_login], tests/test-shared-login.py
+# AI-hint: Asks the login database that all MiOS machines share. An answer counts only when the server could still save after reading it.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/share/mios/mios.toml [shared_login], usr/lib/mios/agent-pipe/test_mios_shared_login.py, tests/test-shared-login.py
 # AI-functions: ask, enabled
 """The login database all MiOS machines share: the people, their logins, the programs and their codes.
 
-A machine that was cut off still has its old copy, and there a login that ended meanwhile looks fine. So an answer
-counts only from a server that saved something in the last SAVED_S seconds. PostgreSQL finishes a save when a second
-machine has it too (synchronous_standby_names), so a server that is cut off or was replaced cannot finish one. With the
-data on CephFS the storage decides the same."""
+A server that was cut off or replaced still has its old copy, and there a login that ended meanwhile looks fine. So every
+answer ends with a save, and counts only when PostgreSQL finished it. It does that when another machine has the save too
+(synchronous_standby_names), and the machines stop confirming the old server's saves before another one takes over."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ import time
 from mios_pipe.kernel.config import _toml_section
 from mios_pipe.memory import pg
 
-SAVED_S = 2         # how long a machine that was just cut off can still say yes
 TIMEOUT_S = 2       # for one answer of one server
 _SAVE = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')"      # a save that changes no table
 
@@ -31,43 +29,49 @@ def enabled():
     return bool(SERVERS)
 
 
+async def _connect(server):
+    import psycopg
+    from psycopg.rows import dict_row
+    conn = await psycopg.AsyncConnection.connect(server, autocommit=True, connect_timeout=TIMEOUT_S, row_factory=dict_row)
+    conn.warnings = []
+    conn.add_notice_handler(lambda notice: conn.warnings.append(notice) if notice.severity_nonlocalized == "WARNING" else None)
+    return conn
+
+
 def _hang_up(conn):
-    """End a wait. Not a cancel: PostgreSQL then reports a save that no second machine has as finished."""
     with socket.socket(fileno=os.dup(conn.fileno())) as s:
         s.shutdown(socket.SHUT_RDWR)
 
 
-async def _answer(server, conn, sql, params):
-    import psycopg
-    from psycopg.rows import dict_row
-    if not conn:
-        conn = await psycopg.AsyncConnection.connect(server, autocommit=True, connect_timeout=TIMEOUT_S, row_factory=dict_row)
-        conn.saved = float("-inf")      # when its last finished save began
-    now, rows = time.monotonic(), None
-    late = asyncio.get_running_loop().call_later(TIMEOUT_S, _hang_up, conn)
+async def _answer(conn, sql, params):
+    late, rows = asyncio.get_running_loop().call_later(TIMEOUT_S, _hang_up, conn), None
+    conn.warnings.clear()
     try:
-        if now - conn.saved > SAVED_S:
+        async with conn.transaction():
+            cur = await conn.execute(sql, params or {})
+            found = await cur.fetchall() if cur.description else []
             await conn.execute(_SAVE)
-            conn.saved = now
-        cur = await conn.execute(sql, params or {})
-        rows = await cur.fetchall() if cur.description else []
+        # A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
+        if conn.warnings:
+            raise RuntimeError("the save was not confirmed")
+        rows = found
         return rows
     finally:
         late.cancel()
         if rows is None:
             conn.pgconn.finish()
-        else:
-            _free.setdefault(server, []).append(conn)
 
 
 async def ask(sql, params=None):
-    """The rows of one statement ([] when it has none), or None when no machine can say yes."""
+    """The rows of one statement ([] when it has none), or None when no machine can say yes. After None nobody knows
+    whether a change was saved."""
     for server in list(SERVERS) or [pg.dsn()]:
         free = _free.get(server)
         for conn in ([free.pop()] if free else []) + [None]:
             began = time.monotonic()
             try:
-                rows = await _answer(server, conn, sql, params)
+                conn = conn or await _connect(server)
+                rows = await _answer(conn, sql, params)
             except Exception as exc:  # noqa: BLE001 -- whatever went wrong, this server did not say yes
                 pg.log.warning("shared login: a server gave no answer (%s)", type(exc).__name__)
                 for old in _free.pop(server, []):
@@ -75,6 +79,7 @@ async def ask(sql, params=None):
                 if time.monotonic() - began < TIMEOUT_S:
                     continue        # a free connection that had ended says nothing about the server
                 break
+            _free.setdefault(server, []).append(conn)
             SERVERS.sort(key=lambda s: s != server)     # the one that can save comes first
             return rows
     return None

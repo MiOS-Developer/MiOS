@@ -8,14 +8,15 @@
 
 Each file is the answer of one machine to:  SELECT jsonb_agg(to_jsonb(a)) FROM account a
 People with the same name are one person. Where the machines disagree about someone, nothing is printed until --take
-says whose version counts, or --take anna=nobody leaves that person out. The names a machine keeps for its own programs
-and data stay on that machine.
+says whose version counts, or --take anna=nobody leaves that person out. Nothing is printed either when the owner could
+not sign in afterwards. The names a machine keeps for its own programs and data stay on that machine.
 """
 import argparse
 import json
 import sys
 
 # id and created_at differ on every machine and mean nothing.
+OWNER_UID = 1000        # as in mios_access
 FIELDS = ("kind", "display", "uid", "gid", "groups", "is_admin", "os_targets", "password_hash", "enabled", "home_dir", "shell", "meta")
 
 
@@ -53,6 +54,8 @@ def compare(machines, take):
             numbers.setdefault(person["uid"], []).append(name)
     questions += [f"{' and '.join(names)} have the same user number {uid}, so each could open the other's files"
                   for uid, names in numbers.items() if len(names) > 1]
+    if not any(p["uid"] == OWNER_UID and p["enabled"] and p["is_admin"] and p["password_hash"] for p in chosen.values()):
+        questions.append(f"the owner (user number {OWNER_UID}) would not be an administrator with a password any more")
     return chosen, questions
 
 

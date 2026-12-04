@@ -39,58 +39,81 @@ def merge(*take):
 
 
 # The owner has another password on each machine, as today. The names without a password belong to programs and data.
+COLUMNS = ("name", "kind", "uid", "is_admin", "enabled", "password_hash", "groups", "meta")
 MACHINES = {
-    "b550": "('user', 'user', 1000, true, true, '$6$b$x', NULL), ('mios', 'system', 860, false, true, NULL, NULL), ('research', 'user', NULL, false, true, NULL, NULL)",
-    "x570": "('user', 'user', 1000, true, true, '$6$x$y', NULL), ('anna', 'user', 2001, false, true, '$6$a$a', '{\"services\": [\"open-webui\"]}'),"
-            " ('old', 'user', 2002, false, false, '$6$o$o', NULL), ('it''s', 'service', NULL, false, true, NULL, NULL)",
-    "x870e": "('user', 'user', 1000, true, true, '$6$z$z', NULL), ('anna', 'user', 2001, false, false, '$6$a$a', '{\"services\": [\"open-webui\"]}'),"
-             " ('bert', 'user', 2001, false, true, NULL, '{\"tailscale\": \"bert@example.com\"}')",
+    "b550": [("user", "user", 1000, True, True, "$6$b$x", None, None), ("mios", "system", 860, False, True, None, None, None),
+             ("research", "user", None, False, True, None, None, None), ("carl", "user", 2005, False, True, "$6$c$c", None, None)],
+    "x570": [("user", "user", 1000, True, True, "$6$x$y", None, None), ("anna", "user", 2001, False, True, "$6$a$a", None, {"services": ["open-webui"]}),
+             ("old", "user", 2002, False, False, "$6$o$o", None, None), ("it's", "service", None, False, True, None, None, None),
+             ("carl", "user", 2005, False, True, "$6$c$c", "wheel", None)],
+    "x870e": [("user", "user", 1000, True, True, "$6$z$z", None, None), ("anna", "user", 2001, False, False, "$6$a$a", None, {"services": ["open-webui"]}),
+              ("bert", "user", 2001, False, True, None, None, {"tailscale": "bert@example.com"})],
 }
+ANSWERS = ("user=b550", "anna=x870e", "carl=b550", "old=x570", "bert=nobody")
 
 
-def test():
+def compare():
+    """The comparison reads files only, so this part needs no PostgreSQL."""
+    for db, people in MACHINES.items():
+        (TMP / f"{db}.json").write_text(json.dumps([dict(zip(COLUMNS, row)) for row in people]))
+    got = merge()
+    check("nothing is written while the machines disagree", got.returncode == 1 and got.stdout == "", got)
+    for who, why in (("user", "password_hash"), ("anna", "enabled"), ("carl", "groups"), ("old", "only on x570"), ("bert", "only on x870e")):
+        check(f"it asks about {who} ({why})", any(line.startswith(f"DECIDE  {who}:") and why in line for line in got.stderr.splitlines()), got.stderr)
+    check("no password hash is shown", "$6$" not in got.stderr, got.stderr)
+    check("names of programs and data are no question", not any(n in got.stderr for n in ("research", "it's", "mios:")), got.stderr)
+    got = merge("user=b550", "anna=x570", "carl=b550", "old=x570", "bert=x870e")
+    check("two people with one user number are a question", got.returncode == 1 and "same user number 2001" in got.stderr, got.stderr)
+    got = merge("user=nobody", "anna=x570", "carl=b550", "old=x570", "bert=nobody")
+    check("the owner's administrator login cannot be left out", got.returncode == 1 and got.stdout == "" and "administrator" in got.stderr, got)
+    got = merge("user=b550", "anna=b550", "carl=b550", "old=x570", "bert=nobody")
+    check("a machine that does not know the person is no answer", got.returncode == 1 and "anna: not on b550" in got.stderr, got.stderr)
+    got = merge(*ANSWERS)
+    check("with every answer given it prints the SQL", got.returncode == 0 and got.stdout.startswith("BEGIN;"), got)
+    return got.stdout
+
+
+def rehearse(sql):
+    """The whole move on throwaway databases: dump, load, sign out, go back."""
     run("initdb", "-D", TMP / "data", "-U", "postgres", "-A", "trust", "-E", "UTF8", "--locale", "C")
     run("pg_ctl", "-D", TMP / "data", "-o", f"-p {PORT} -k {TMP} -c listen_addresses=", "-l", TMP / "log", "-w", "start")
     for db in (*MACHINES, "login", "back"):
         run("createdb", "-h", TMP, "-p", PORT, "-U", "postgres", db)
         if db != "back":
             run("psql", "-h", TMP, "-p", PORT, "-U", "postgres", "-d", db, "-Xqf", ROOT / "usr/share/mios/postgres/schema-init.sql", ok=False)
-    for db, rows in MACHINES.items():
-        psql(db, f"INSERT INTO account (name, kind, uid, is_admin, enabled, password_hash, meta) VALUES {rows}")
-        (TMP / f"{db}.json").write_text(psql(db, EXPORT).stdout)
+    for db, people in MACHINES.items():
+        one = json.dumps([dict(zip(COLUMNS, row)) for row in people]).replace("'", "''")
+        psql(db, f"INSERT INTO account ({', '.join(COLUMNS)}) SELECT {', '.join(COLUMNS)} FROM jsonb_populate_recordset(NULL::account, '{one}')")
+        psql(db, "INSERT INTO portal_session VALUES ('t', 't', '', 'user', 'x', 9e9)")
         run("pg_dump", "-h", TMP, "-p", PORT, "-U", "postgres", "-Fc", "-f", TMP / f"{db}.dump", db)
+        (TMP / f"{db}.json").write_text(psql(db, EXPORT).stdout)
     before = {db: psql(db, EXPORT).stdout for db in MACHINES}
-
-    got = merge()
-    check("nothing is written while the machines disagree", got.returncode == 1 and got.stdout == "", got)
-    for who, why in (("user", "password_hash"), ("anna", "enabled"), ("old", "only on x570"), ("bert", "only on x870e")):
-        check(f"it asks about {who} ({why})", any(line.startswith(f"DECIDE  {who}:") and why in line for line in got.stderr.splitlines()), got.stderr)
-    check("no password hash is shown", "$6$" not in got.stderr, got.stderr)
-    check("names of programs and data are no question", not any(n in got.stderr for n in ("research", "it's", "mios:")), got.stderr)
-    got = merge("user=b550", "anna=x570", "old=x570", "bert=x870e")
-    check("two people with one user number are a question", got.returncode == 1 and "same user number 2001" in got.stderr, got.stderr)
-
-    got = merge("user=b550", "anna=x870e", "old=x570", "bert=nobody")
-    check("with every answer given it prints the SQL", got.returncode == 0, got.stderr)
+    got = merge(*ANSWERS)
+    check("the exports of real databases give the same people", json.loads(people_in(got.stdout)) == json.loads(people_in(sql)), got.stderr)
     psql("login", got.stdout)
-    rows = json.loads(psql("login", EXPORT).stdout)
-    check("the new database has exactly the chosen people", {r["name"]: (r["enabled"], r["password_hash"]) for r in rows} == {
-        "user": (True, "$6$b$x"), "anna": (False, "$6$a$a"), "old": (False, "$6$o$o")}, rows)
+    loaded = json.loads(psql("login", EXPORT).stdout)
+    check("the new database has exactly the chosen people", {r["name"]: (r["enabled"], r["password_hash"]) for r in loaded} == {
+        "user": (True, "$6$b$x"), "anna": (False, "$6$a$a"), "carl": (True, "$6$c$c"), "old": (False, "$6$o$o")}, loaded)
     again = psql("login", got.stdout, ok=False)
-    check("loading it again changes nothing", again.returncode != 0 and json.loads(psql("login", EXPORT).stdout) == rows, again)
+    check("loading it again changes nothing", again.returncode != 0 and json.loads(psql("login", EXPORT).stdout) == loaded, again)
+    check("everybody is signed out in the new database", psql("login", "SELECT count(*) FROM portal_session").stdout.strip() == "0")
     check("the three machines' own databases are unchanged", before == {db: psql(db, EXPORT).stdout for db in MACHINES})
-
     run("pg_restore", "-h", TMP, "-p", PORT, "-U", "postgres", "-d", "back", TMP / "x570.dump")
     check("going back: the dump brings a machine's people back", psql("back", EXPORT).stdout == before["x570"])
 
 
+def people_in(sql):
+    return sql.split("NULL::account, '")[1].split("');")[0].replace("''", "'")
+
+
 if __name__ == "__main__":
-    if not shutil.which("initdb"):
-        print("NOT RUN: there is no PostgreSQL server here. Use tests/with-postgres.sh")
-        sys.exit(77)
-    try:
-        test()
-    finally:
-        subprocess.run(["pg_ctl", "-D", str(TMP / "data"), "-m", "immediate", "stop"], capture_output=True)
+    sql = compare()
+    if shutil.which("initdb"):
+        try:
+            rehearse(sql)
+        finally:
+            subprocess.run(["pg_ctl", "-D", str(TMP / "data"), "-m", "immediate", "stop"], capture_output=True)
+    else:
+        print("NOT RUN: the rehearsal on real databases. Use tests/with-postgres.sh")
     print(f"{len(failed)} failed")
-    sys.exit(bool(failed))
+    sys.exit(bool(failed) or (0 if shutil.which("initdb") else 77))
