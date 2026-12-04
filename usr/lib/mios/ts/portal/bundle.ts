@@ -6,8 +6,9 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
-import { emitValue, isTable, newTable, parseToml, pathId, valueAt } from "./toml.ts";
-import type { TomlTable } from "./toml.ts";
+import { emitValue, isTable, newTable, pathId } from "./toml.ts";
+import type { TomlTable, TomlValue } from "./toml.ts";
+import { isSecret, makeModel } from "./settings.ts";
 
 /** Bundle order: every module imports only from modules before it. */
 export const MODULES = ["facts.ts", "links.ts", "desktops.ts", "view.ts", "styles.ts", "render.ts", "toml.ts", "settings.ts", "setpage.ts", "app.ts"];
@@ -65,23 +66,19 @@ export const EDITOR_MODULES = ["facts.ts", "links.ts", "styles.ts", "render.ts",
 const EDITOR_OUT = "usr/share/mios/configurator/mios.html";
 const SETTINGS = "usr/share/mios/mios.toml";
 
-/** What the file knows without a Portal: the tables [settings_page].offline names, without comments and passwords, and their words. */
+/** What the file knows without a Portal: the tables of the settings file but those in [settings_page].not_in_file, without comments and secrets. */
 export function editorSeed(toml: string): string {
-  const { root } = parseToml(toml);
-  const s = root.settings_page as TomlTable;
-  const offline = s.offline as string[];
+  const m = makeModel(toml, null, null);
+  const root = m.doc.root;
+  const without = (root.settings_page as TomlTable).not_in_file as string[];
   const out = newTable();
-  const settings = newTable();
-  for (const k of Object.keys(s)) settings[k] = s[k];
-  settings.fields = (s.fields as TomlTable[]).filter((f) => offline.includes(String(f.key).split(".")[0]));
-  for (const t of offline) out[t] = root[t];
-  out.desktop = Object.assign(newTable(), { session: valueAt(root, ["desktop", "session"]), flatpaks: valueAt(root, ["desktop", "flatpaks"]) });
-  out.settings_page = settings;
-  out.security = Object.assign(newTable(), { secret_keys: valueAt(root, ["security", "secret_keys"]) });
-  for (const p of valueAt(root, ["security", "secret_keys", "paths"]) as string[]) {
-    const at = valueAt(out, p.split(".").slice(0, -1));
-    if (isTable(at) && typeof at[p.split(".").pop() as string] === "string") at[p.split(".").pop() as string] = "";
-  }
+  const blank = (v: TomlValue, path: string[]): TomlValue => {
+    if (isTable(v)) return Object.assign(newTable(), Object.fromEntries(Object.keys(v).map((k) => [k, blank(v[k], path.concat(k))])));
+    return typeof v === "string" && path.length > 1 && isSecret(m, path, v) ? "" : v;
+  };
+  for (const t of Object.keys(root)) if (!without.includes(t)) out[t] = blank(root[t], [t]);
+  const page = out.settings_page as TomlTable;
+  page.fields = (page.fields as TomlTable[]).filter((f) => !without.includes(String(f.key).split(".")[0]));
   const lines: string[] = [];
   const emit = (t: TomlTable, path: string[]): void => {
     const own = Object.keys(t).filter((k) => !isTable(t[k]));

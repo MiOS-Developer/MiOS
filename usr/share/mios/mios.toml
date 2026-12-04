@@ -3075,8 +3075,8 @@ rules = [
   { key = "units.\"mios-podman-ps.timer\".Timer.OnUnitActiveSec", than = "portal.status.stale_after_s" },
   { key = "portal.status.probe_timeout_s", times = 2, than = "units.\"mios-podman-ps.service\".Service.TimeoutStopSec" },
 ]
-# The tables that the page as a file knows without a Portal: what matters before an install.
-offline = ["identity", "user", "mios", "locale", "auth", "colors", "theme", "appearance", "branding", "network", "tailscale", "ai", "image", "deployment", "packages", "flatpak", "apps", "bootstrap", "wsl2", "autounattend", "preflight"]
+# What the page as a file (configurator/mios.html) does without: large tables that nobody sets before MiOS is installed.
+not_in_file = ["units", "user_units", "unit_projection", "containers", "verbs", "windows", "ci", "laws", "rust", "docs", "templates", "spec", "drift", "generation"]
 # Sets of colors to start from.
 palettes = [
   { label = "MiOS Hokusai", colors = { bg = "#282262", fg = "#E7DFD3", accent = "#1A407F", cursor = "#F35C15", success = "#3E7765", warning = "#F35C15", error = "#DC271B", info = "#1A407F", muted = "#948E8E", subtle = "#B7C9D7", earth = "#734F39", silver = "#E0E0E0", ansi_0_black = "#282262", ansi_1_red = "#DC271B", ansi_2_green = "#3E7765", ansi_3_yellow = "#F35C15", ansi_4_blue = "#1A407F", ansi_5_magenta = "#734F39", ansi_6_cyan = "#B7C9D7", ansi_7_white = "#E7DFD3", ansi_8_bright_black = "#948E8E", ansi_9_bright_red = "#FF6B5C", ansi_10_bright_green = "#5FAA8E", ansi_11_bright_yellow = "#FF8540", ansi_12_bright_blue = "#3D6BA8", ansi_13_bright_magenta = "#9D7660", ansi_14_bright_cyan = "#E0E0E0", ansi_15_bright_white = "#FFFFFF" } },

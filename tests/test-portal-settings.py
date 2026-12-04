@@ -91,7 +91,7 @@ class TheDescriptionIsChecked(unittest.TestCase):
         self.assertEqual(len({f["key"] for f in s["fields"]}), len(s["fields"]), "a setting is described twice")
         for p in s["palettes"]:
             self.assertEqual([k for k in p["colors"] if k not in data["colors"]], [], p["label"])
-        self.assertEqual([t for t in s["offline"] if t not in data], [])
+        self.assertEqual([t for t in s["not_in_file"] if t not in data], [])
 
     def test_the_shipped_values_are_allowed(self):
         data = ssot()
@@ -390,6 +390,8 @@ out({ written, problems, shown, own: about.own ? [...about.own.keys()] : null })
         self.assertNotRegex(html, r"(?:src|href)=\"https?://", "the file needs the network")
         seed = tomllib.loads(html.split('id="ms-seed">\n')[1].split("</script>")[0])
         self.assertEqual([p for p in ssot()["security"]["secret_keys"]["paths"] if at(seed, p)], [])
+        self.assertEqual(sorted(ssot().keys() - seed.keys()), sorted(ssot()["settings_page"]["not_in_file"]), "a person without a Portal misses settings")
+        self.assertLess(len(html), 700000, "the file is larger than the page it replaces")
         for part in ("settings.ts", "setpage.ts", "styles.ts", "toml.ts"):
             self.assertIn("// ---- " + part, html)
             with open(os.path.join(ROOT, "usr/share/mios/portal/home.js"), encoding="utf-8") as fh:
