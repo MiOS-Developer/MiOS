@@ -1166,7 +1166,8 @@ async def _respond_native_loop_direct(
                 _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
                 terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
                 action_steps=len(_action_cats))
-            _notes = await _reviews
+            # A failed backend discards the notes below; waiting for them only delays the fallback.
+            _notes = [] if _terminal_response.get("_backend_failed") else await _reviews
         finally:
             if not _reviews.done():
                 _reviews.cancel()

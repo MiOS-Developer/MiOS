@@ -937,6 +937,39 @@ def _run_parallel_council_dispatch_contract():
     print("selected endpoints run alongside GPU; useful CPU notes included; slow review cancelled: OK")
 
 
+def _run_failed_backend_skips_council_wait():
+    from mios_pipe.routing import native_loop as native
+    from unittest import mock
+    import time
+    cancelled = []
+    async def scenario():
+        _base_configure({}, [], [])
+        started = asyncio.Event()
+        async def review(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(True)
+        async def main_loop(client, endpoint, model, headers, messages, *args, **kwargs):
+            await started.wait()
+            kwargs["terminal_response"]["_backend_failed"] = True
+            return list(messages)
+        M.configure(_get_agent_registry=lambda: {"cpu": {"endpoint": "http://cpu/v1", "model": "cpu-model"}},
+                    _live_agent_names=_async_const({"cpu"}),
+                    _call_agent_complete=review, _get_client=_async_const(object()))
+        M._v1_secondary_tool_loop = main_loop
+        began = time.monotonic()
+        await M._respond_native_loop_direct(
+            {}, streaming=False, chat_id="failed", model="m", session_id=None,
+            last_user_text="Explain this", persona_system="", messages=[], target_agents=["cpu"])
+        return time.monotonic() - began
+    with mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 3.0):
+        took = asyncio.run(scenario())
+    assert took < 2.0 and cancelled, took
+    print("failed backend falls back at once instead of waiting for discarded council notes: OK")
+
+
 def _run_explicit_delegate_binding_contract():
     from mios_pipe.routing import native_loop as native
     from unittest import mock
@@ -1715,6 +1748,7 @@ if __name__ == "__main__":
     _run_explicit_model_and_limit_contract()
     _run_explicit_target_failure_does_not_substitute_another_model()
     _run_parallel_council_dispatch_contract()
+    _run_failed_backend_skips_council_wait()
     _run_explicit_delegate_binding_contract()
     _run_council_request_cancellation_contract()
     _run_council_httpx_dispatch_contract()
