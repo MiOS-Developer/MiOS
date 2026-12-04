@@ -436,6 +436,9 @@ def t_tools_council_followup_and_selfheal():
                 return
             async for line in self.aiter_lines():
                 yield (line + "\n").encode()
+        async def aiter_raw(self):
+            async for block in self.aiter_bytes():
+                yield block
 
     class _FakeClient:
         def stream(self, method, url, content=b"", headers=None, timeout=None):
@@ -673,6 +676,9 @@ class _CouncilStreamClient:
                     return
                 async for line in self.aiter_lines():
                     yield (line + "\n").encode()
+            async def aiter_raw(self):
+                async for block in self.aiter_bytes():
+                    yield block
         return Response()
 
 

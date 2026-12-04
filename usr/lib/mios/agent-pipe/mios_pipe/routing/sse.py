@@ -116,9 +116,21 @@ async def drain_stream_task(task, queue, *, keepalive_s=5.0):
 
 
 async def bounded_response_bytes(response, limit=8 * 1024 * 1024):
-    """Cap decoded transport bytes before any unbounded line/error buffering."""
+    """Read identity-encoded raw bytes before decoding or line buffering."""
+    encodings = [value for key, value in (getattr(response, "headers", {}) or {}).items()
+                 if str(key).lower() == "content-encoding"]
+    if any(str(value).strip().lower() not in {"", "identity"} for value in encodings):
+        raise ChatStreamError("unsupported_content_encoding")
     consumed = 0
-    async for block in response.aiter_bytes():
+    # A compatible in-process transport may supply an already-read identity
+    # response. Native streamed responses always take the raw iterator below.
+    if getattr(response, "is_stream_consumed", False):
+        block = response.content
+        if len(block) > limit:
+            raise ChatStreamError("stream_size_limit")
+        yield block
+        return
+    async for block in response.aiter_raw():
         consumed += len(block)
         if consumed > limit:
             raise ChatStreamError("stream_size_limit")
@@ -131,16 +143,34 @@ async def bounded_response_body(response):
 
 async def bounded_response_lines(response):
     pending = bytearray()
+    skip_lf = False
     async for block in bounded_response_bytes(response):
+        if not block:
+            continue
         pending.extend(block)
+        if skip_lf:
+            if pending[0] == 10:
+                del pending[0]
+            skip_lf = False
         while True:
-            end = pending.find(b"\n")
-            if end < 0:
+            cr, lf = pending.find(b"\r"), pending.find(b"\n")
+            ends = [value for value in (cr, lf) if value >= 0]
+            if not ends:
                 break
+            end = min(ends)
+            is_cr = pending[end] == 13
             raw = bytes(pending[:end]);del pending[:end + 1]
-            yield raw.rstrip(b"\r").decode("utf-8")
+            if is_cr:
+                if pending:
+                    if pending[0] == 10:
+                        del pending[0]
+                else:
+                    skip_lf = True
+            # UTF-8 code points may span transport chunks, never a CR/LF byte.
+            # Decode only complete physical lines (or the final EOF remainder).
+            yield raw.decode("utf-8")
     if pending:
-        yield bytes(pending).rstrip(b"\r").decode("utf-8")
+        yield bytes(pending).decode("utf-8")
 
 
 async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delta, on_http_error=None):
@@ -197,8 +227,15 @@ async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delt
             if choice.get("finish_reason") is not None:
                 finish = choice["finish_reason"]
 
+    stream_headers = {key: value for key, value in (headers or {}).items()
+                      if str(key).lower() != "accept-encoding"}
+    stream_headers["Accept-Encoding"] = "identity"
     async with client.stream("POST", url, content=json.dumps(body).encode(),
-                             headers=headers, timeout=timeout) as response:
+                             headers=stream_headers, timeout=timeout) as response:
+        encodings = [value for key, value in (getattr(response, "headers", {}) or {}).items()
+                     if str(key).lower() == "content-encoding"]
+        if any(str(value).strip().lower() not in {"", "identity"} for value in encodings):
+            raise ChatStreamError("unsupported_content_encoding")
         if response.status_code != 200:
             if on_http_error is not None:
                 await emit_stream_event(on_http_error, response)

@@ -298,7 +298,7 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                 from mios_sse import collect_chat_stream, emit_stream_event
                 async def streamed(value):
                     await emit_stream_event(on_delta, {**value, "round": _})
-                remaining = max(0.001, wall_clock_budget_s - (time.monotonic() - start_time))
+                remaining = max(0.0, wall_clock_budget_s - (time.monotonic() - start_time))
                 async with asyncio.timeout(remaining):
                     reply = await collect_chat_stream(
                         client, f"{ep}/chat/completions", nb, headers=_hdrs,
@@ -338,8 +338,14 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             log.warning("v1 secondary tool-loop call failed (%s): %s", type(e).__name__, e)
             if on_delta is not None:
                 from mios_sse import emit_stream_event
-                await emit_stream_event(on_delta, {"kind": "error", "model": model,
-                    "error": "inference_unavailable", "round": _})
+                remaining = wall_clock_budget_s - (time.monotonic() - start_time)
+                if remaining > 0:
+                    try:
+                        async with asyncio.timeout(remaining):
+                            await emit_stream_event(on_delta, {"kind": "error", "model": model,
+                                "error": "inference_unavailable", "round": _})
+                    except TimeoutError:
+                        pass  # Failed state is retained; no callback can extend the turn budget.
             break
         tcs = (msg.get("tool_calls") or []) if iter_tools else []
         if not tcs:

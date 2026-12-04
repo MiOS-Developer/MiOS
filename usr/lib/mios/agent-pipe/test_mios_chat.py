@@ -690,6 +690,9 @@ def _test_real_refine_conversation_chain():
                     return
                 async for line in self.aiter_lines():
                     yield (line + "\n").encode()
+            async def aiter_raw(self):
+                async for block in self.aiter_bytes():
+                    yield block
         class ReplyClient(refine._FakeClient):
             def stream(self, *args, **kwargs): return ReplyStream(self._body)
         refine._FAKE.AsyncClient = lambda timeout=None: ReplyClient(refine._FAKE.body)
@@ -914,6 +917,9 @@ class _RespHttpxResp:
             return
         async for line in self.aiter_lines():
             yield (line + "\n").encode()
+    async def aiter_raw(self):
+        async for block in self.aiter_bytes():
+            yield block
 
 class _RespHttpxClient:
     """Async-context-manager httpx.AsyncClient stand-in returning a canned answer."""
@@ -1757,6 +1763,9 @@ def _test_tool_choice_none_stripping():
                 if isinstance(chunk, Exception):
                     raise chunk
                 yield chunk
+        async def aiter_raw(self):
+            async for block in self.aiter_bytes():
+                yield block
 
     completion = {"id": "chatcmpl-fixture", "object": "chat.completion", "model": "selected",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"},
@@ -1960,6 +1969,9 @@ def _test_tool_choice_none_stripping():
                         return
                     async for line in self.aiter_lines():
                         yield (line + "\n").encode()
+                async def aiter_raw(self):
+                    async for block in self.aiter_bytes():
+                        yield block
             try:
                 yield StreamReply()
             finally:

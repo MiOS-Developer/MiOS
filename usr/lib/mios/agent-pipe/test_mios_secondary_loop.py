@@ -368,3 +368,42 @@ def _test_real_streamed_tool_round_trip():
     print("REAL STREAMED TOOL LOOP PASS: fragments, one executor call, preserved budget/history")
 
 _test_real_streamed_tool_round_trip()
+
+
+def _test_stream_error_callbacks_share_loop_deadline():
+    """The full loop must return even when terminal delivery cannot fit Q1."""
+    import httpx,types
+    from unittest import mock
+    from mios_pipe.routing import secondary_loop as actual,lanes_resolver
+    async def case(mode):
+        _wire(exec_result=([],False))
+        q=asyncio.Queue(maxsize=1);closed=asyncio.Event();terminal={};requests=[]
+        class Raw(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"Real first delta"}}]}\n\n'
+                if mode=="error":raise OSError("private transport diagnosis")
+                await asyncio.Event().wait()
+            async def aclose(self):closed.set()
+        def respond(request):requests.append(json.loads(request.content));return httpx.Response(200,stream=Raw())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            foreign=asyncio.create_task(asyncio.Event().wait())
+            task=None
+            try:
+                with mock.patch.dict(sys.modules,{"mios_config":types.SimpleNamespace(_toml_section=lambda section:{"wall_clock_budget_s":.01})}), \
+                     mock.patch.object(lanes_resolver,"is_cpu_node_endpoint",lambda endpoint:False):
+                    task=asyncio.create_task(actual._v1_secondary_tool_loop(client,"https://budget.invalid/v1","m",{},
+                        [{"role":"user","content":"fixture"}],[],None,lambda value:None,
+                        terminal_response=terminal,max_tokens=4,on_delta=q.put))
+                    await asyncio.wait_for(task,.2)
+                assert task.done() and closed.is_set() and q.qsize()==1 and terminal["_backend_failed"] is True
+                assert len(requests)==1 and not foreign.done() and not client.is_closed
+            finally:
+                if task is not None and not task.done():task.cancel()
+                if task is not None:await asyncio.gather(task,return_exceptions=True)
+                foreign.cancel();await asyncio.gather(foreign,return_exceptions=True)
+    try:
+        for mode in ("stall","error"):asyncio.run(case(mode))
+    finally:tearDownModule()
+    print("STREAM ERROR DEADLINE PASS: real Q1 stall/error closes own response and returns within original budget")
+
+_test_stream_error_callbacks_share_loop_deadline()

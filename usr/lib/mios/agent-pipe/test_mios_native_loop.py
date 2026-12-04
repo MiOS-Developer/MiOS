@@ -63,6 +63,9 @@ class _FakeClient:
                     return
                 async for line in self.aiter_lines():
                     yield (line + "\n").encode()
+            async def aiter_raw(self):
+                async for block in self.aiter_bytes():
+                    yield block
         return Stream()
 
 _FAKE_HTTPX = types.SimpleNamespace(
@@ -1248,6 +1251,9 @@ def _run_partial_stream_never_replays_or_substitutes():
                             return
                         async for line in self.aiter_lines():
                             yield (line + "\n").encode()
+                    async def aiter_raw(self):
+                        async for block in self.aiter_bytes():
+                            yield block
                 return Stream()
         async def cpu(*args, **kwargs):
             replacements.append("cpu")

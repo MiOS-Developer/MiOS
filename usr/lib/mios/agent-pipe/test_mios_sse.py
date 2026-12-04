@@ -766,11 +766,76 @@ def t_actual_pipe_final_ack_and_error_contract():
         asyncio.run(case(mode))
     check("actual Pipe rejects advisory/error and unacknowledged partial finals before polish/storage; normal final/tool ack and own cleanup remain honest",True)
 
+
+def t_standard_sse_line_endings_and_split_utf8():
+    import httpx
+    async def case(endings,width):
+        answer="Actual café 🌐 final"
+        content=json.dumps({"model":"actual","choices":[{"delta":{"reasoning_content":"Real pensé","content":answer}}]},ensure_ascii=False)
+        finish=json.dumps({"choices":[{"delta":{},"finish_reason":"stop"}]})
+        wire=("data: "+content+endings[0]+endings[0]+"data: "+finish+endings[1]+endings[1]+"data: [DONE]"+endings[2]+endings[2]).encode()
+        closed=[];events=[]
+        class Raw(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for at in range(0,len(wire),width):yield wire[at:at+width]
+            async def aclose(self):closed.append(True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,stream=Raw()))) as client:
+            result=await e.collect_chat_stream(client,"https://framing.invalid/v1/chat/completions",{},headers={},timeout=1,on_delta=events.append)
+            assert not client.is_closed
+        assert closed and result["choices"][0]["message"]["content"]==answer
+        assert result["choices"][0]["message"]["reasoning_content"]=="Real pensé"
+        assert [event["kind"] for event in events]==["reasoning","content"]
+    for endings in (("\r","\r","\r"),("\n","\n","\n"),("\r\n","\r\n","\r\n"),("\r","\r\n","\n")):
+        for width in (1,2,7,65536):asyncio.run(case(endings,width))
+    check("standard CR/LF/CRLF and mixed split delimiters preserve incremental UTF-8 streams",True)
+
+
+def t_identity_encoding_rejected_before_decoder_or_body():
+    import gzip,httpx
+    from unittest import mock
+    from httpx import _decoders
+    compressed=gzip.compress(b"x"*(12*1024*1024))
+    async def case(status,body_helper=False):
+        observed={"body_reads":0,"decoder_calls":0,"error_callbacks":0};closed=[];seen=[]
+        class Raw(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                observed["body_reads"]+=1
+                yield compressed
+            async def aclose(self):closed.append(True)
+        def decoder(*args,**kwargs):
+            observed["decoder_calls"]+=1
+            raise AssertionError("compressed decoder must not run")
+        def respond(request):
+            seen.append(dict(request.headers))
+            return httpx.Response(status,headers={"Content-Encoding":"gzip"},stream=Raw())
+        async def error(response):observed["error_callbacks"]+=1;await response.aread()
+        headers={"aCcEpT-EnCoDiNg":"gzip","X-Caller":"unchanged","Authorization":"Bearer fixture"}
+        original=dict(headers)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with mock.patch.object(_decoders.GZipDecoder,"decode",decoder):
+                try:
+                    if body_helper:
+                        async with client.stream("GET","https://encoding.invalid/",headers={"Accept-Encoding":"identity"}) as response:
+                            await e.bounded_response_body(response)
+                    else:
+                        await e.collect_chat_stream(client,"https://encoding.invalid/",{},headers=headers,timeout=1,on_delta=None,on_http_error=error)
+                except e.ChatStreamError as exc:assert str(exc)=="unsupported_content_encoding"
+                else:raise AssertionError("unexpected encoded response accepted")
+            assert not client.is_closed
+        assert closed and observed=={"body_reads":0,"decoder_calls":0,"error_callbacks":0},observed
+        assert seen[0]["accept-encoding"]=="identity"
+        assert headers==original
+        if not body_helper:assert seen[0]["x-caller"]=="unchanged" and seen[0]["authorization"]=="Bearer fixture"
+    for status in (200,400):asyncio.run(case(status));asyncio.run(case(status,True))
+    check("identity negotiation preserves caller context and rejects encoded success/error bodies before raw reads or decompression",True)
+
 def _run_all_folded_sse_suites():
     t_real_stream_deltas_backpressure_and_partial_failure()
     t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback()
     t_stage_callback_deadlines_reap_only_owned_work()
     t_actual_pipe_final_ack_and_error_contract()
+    t_standard_sse_line_endings_and_split_utf8()
+    t_identity_encoding_rejected_before_decoder_or_body()
     t_deferred_chat_response_asgi()
     rc = _run_extra_streaming()
     if rc not in (None, 0) or _fails:

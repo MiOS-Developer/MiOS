@@ -67,6 +67,9 @@ class _StreamResp:
             return
         async for line in self.aiter_lines():
             yield (line + "\n").encode()
+    async def aiter_raw(self):
+        async for block in self.aiter_bytes():
+            yield block
 
 class _FakeStreamClient:
     """Records the last client.stream() + replays a scripted SSE line list."""
