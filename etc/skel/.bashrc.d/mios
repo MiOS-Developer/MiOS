@@ -6,7 +6,7 @@ alias gs='git status'
 alias gp='git push'
 
 # Ensure Oh-My-Posh with MiOS theme is initialized in interactive shells
-if [ -t 1 ] && command -v oh-my-posh >/dev/null 2>&1; then
+if [ -t 1 ] && [ -z "${BASH_EXECUTION_STRING:-}" ] && command -v oh-my-posh >/dev/null 2>&1; then
     _posh_cache="${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-posh"
     if [ ! -d "$_posh_cache" ] || [ ! -w "$_posh_cache" ]; then
         mkdir -p "$_posh_cache" 2>/dev/null || true

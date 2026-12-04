@@ -108,6 +108,13 @@ def _edge_tokens(merged):
     return out
 
 
+def _panel_tokens(merged):
+    """The shell's panel padding and the corner of what sits inside it (Glass.qml), so nested corners share one centre."""
+    shell, rounding = merged["theme"]["shell"], merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"]
+    pad = max(shell["inset_px"], rounding - shell["top_height_px"] // 2)
+    return {"panel.pad_px": str(pad), "panel.inner_radius_px": str(max(0, rounding - pad))}
+
+
 def _token_map(resolved):
     """value(UPPER) -> canonical token. Semantic names win over ansi_* (dict order)."""
     m = {}
@@ -158,6 +165,8 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
                 edge.update(_edge_tokens(merged))
             if tok in edge:
                 return edge[tok]
+        if tok.startswith("panel.") and merged is not None:
+            return _panel_tokens(merged)[tok]
         if tok.endswith(".hex") and _HEX.fullmatch(resolved.get(tok[:-4], "")):
             return resolved[tok[:-4]][1:]   # "#" starts a comment in some formats (hyprlang): the bare RRGGBB
         if tok not in resolved:
