@@ -7081,8 +7081,9 @@ extra_verbs = ["mios_apps", "app_search", "mios_find", "everything_search", "fs_
 owned_elsewhere = ["run_command", "list_files", "read_file", "write_file", "cu_screenshot", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo"]
 
 [owui.native_mcp]
-# Reuse the installed native endpoint; host opt-in connects only the canonical model.
-enabled = false
+# The chat's terminal, web, app and system tools: the machine's own MCP endpoint on
+# loopback, connected to the canonical model and readable by the operator only.
+enabled = true
 id = "mios_native"
 name = "MiOS Native Systems"
 description = "Native MiOS terminal, web tools, applications and system operations."

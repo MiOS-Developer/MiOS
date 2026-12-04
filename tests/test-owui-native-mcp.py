@@ -50,6 +50,10 @@ class NativeMCPTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     MODULE.native_mcp_settings()
 
+    def test_every_machine_connects_its_tools_by_default(self):
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as handle:
+            self.assertIs(tomllib.load(handle)["owui"]["native_mcp"]["enabled"], True)
+
     def test_missing_or_disabled_native_configuration_is_unmanaged(self):
         for raw in ({}, {"enabled": False}):
             with mock.patch.object(MODULE.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(raw))):
