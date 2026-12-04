@@ -21744,6 +21744,7 @@ unit = [
     "tests/test-blade-reachability.sh",
     "tests/test-seat-auth-posture.sh",
     "tests/test-seat-activates-nothing.py",
+    "tests/test-one-ai-entry-point.py",
     "tests/test-greenboot-blade.sh",
     "tests/test-lint-coverage.sh",
     "tests/test-owui-pipe-endpoints.py",
