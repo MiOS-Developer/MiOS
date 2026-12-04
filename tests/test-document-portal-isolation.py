@@ -101,7 +101,7 @@ class Mechanism(unittest.TestCase):
 
 
 # A bus that activates the standard session services: dbus-daemon --session (session.conf) or dbus-run-session.
-ACTIVATING = re.compile(r"""(['"])dbus-daemon\1\s*,\s*(['"])--session\2|(['"])dbus-run-session\3""")
+ACTIVATING = re.compile(r"""(['"])dbus-daemon\1\s*,\s*(['"])--session\2|(?<!which\()(['"])dbus-run-session\3""")
 
 
 def unsafe_bus_launches(text):
