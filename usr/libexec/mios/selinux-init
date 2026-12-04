@@ -137,8 +137,9 @@ fi
 # tell: a distribution upgrade rebuilds the store without the MiOS modules, and stage 38 re-stages them.
 # A module the base policy refuses is retried only after either of the two changes.
 _load_staged_modules() {
-    local receipt="$MIOS_VAR_DIR/selinux/modules" base loaded pp name key
+    local receipt="$MIOS_VAR_DIR/selinux/modules" base loaded pp name key out
     local -a lines=()
+    local -A todo=() keys=()
     base="$(rpm -q --qf '%{VERSION}-%{RELEASE}' selinux-policy-targeted 2>/dev/null)" || base=unknown
     loaded=" $(semodule -l | awk '{print $1}' | tr '\n' ' ') "
     shopt -s nullglob
@@ -147,18 +148,29 @@ _load_staged_modules() {
         [[ "$name" != mios_cockpit_proxy ]] || continue
         key="$(sha256sum "$pp")"; key="$name ${key%% *}"
         if [[ "$loaded" == *" $name "* ]] && grep -qxF "$key loaded" "$receipt" 2>/dev/null; then
-            lines+=("$key loaded"); continue
-        fi
-        if grep -qxF "$key refused $base" "$receipt" 2>/dev/null; then
-            lines+=("$key refused $base"); continue
-        fi
-        if semodule -i "$pp" 2>/dev/null; then
-            _log "  loaded: $name"
             lines+=("$key loaded")
-        else
-            _log "  the base policy refuses $name"
+        elif grep -qxF "$key refused $base" "$receipt" 2>/dev/null; then
             lines+=("$key refused $base")
+        else
+            todo[$name]="$pp"; keys[$name]="$key"
         fi
+    done
+    # Every semodule run rebuilds the whole policy, so all modules go in one. The policy names the module it
+    # refuses by the place of the bad statement; any other error (a lock held by dnf) is no refusal.
+    while ((${#todo[@]})); do
+        if out="$(LC_ALL=C semodule -i "${todo[@]}" 2>&1)"; then
+            _log "  loaded: ${!todo[*]}"
+            for name in "${!todo[@]}"; do lines+=("${keys[$name]} loaded"); done
+            break
+        fi
+        name="$(grep -oE 'modules/[0-9]+/[^/]+/cil' <<< "$out" | tail -n 1 | cut -d/ -f3)" || name=""
+        if [[ -z "$name" || -z "${todo[$name]:-}" ]]; then
+            _log "WARN: modules not loaded, tried again at the next boot: ${!todo[*]}: ${out//$'\n'/; }"
+            break
+        fi
+        _log "  the base policy refuses $name: ${out//$'\n'/; }"
+        lines+=("${keys[$name]} refused $base")
+        unset "todo[$name]"
     done
     ((${#lines[@]} == 0)) || _atomic_receipt "$receipt" "$(printf '%s\n' "${lines[@]}")"
 }
