@@ -599,6 +599,12 @@ class TestTailscaleSync(unittest.TestCase):
                      ("status",), ("--dry-run=1",), ("--share-project",), ("--socket",)):
             self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=args), [], args)
 
+    def test_an_option_cannot_hide_an_unknown_flag_as_its_value(self):
+        """A missing value must not consume a newer/unknown flag and fall through to live apply."""
+        self.assertTrue(run_sync(_SCRIPT, _PREFS, {}), "the control run applies the mesh")
+        for option in ("--socket", "--share-project", "--share-config", "--root", "--prefix", "--bind", "--port"):
+            self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=(option, "--no-such-option")), [], option)
+
     def test_applies_ssot_with_first_preference(self) -> None:
         self.assertIsNone(check_applies(_SCRIPT))
 

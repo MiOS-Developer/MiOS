@@ -1915,8 +1915,12 @@ def _unknown_args(args: list[str]) -> list[str]:
     for arg in rest:
         name, has_value, _value = arg.partition("=")
         if name in _OPTIONS:
-            if not has_value and next(rest, None) is None:
-                unknown.append(arg)
+            if not has_value:
+                value = next(rest, None)
+                if value is None or value.startswith("-"):
+                    unknown.append(arg)
+                    if value is not None:
+                        unknown.append(value)
         elif arg not in _FLAGS:
             unknown.append(arg)
     return unknown
