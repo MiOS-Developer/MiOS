@@ -302,390 +302,6 @@ async def _podman_ps() -> dict:
                 by_port[int(hp)] = info
     return {"port": by_port, "name": by_name}
 
-_PORTAL_HTML = r"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>MiOS</title>
-<link rel="manifest" href="/portal/manifest.webmanifest">
-<meta name="theme-color" content="#282262">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="MiOS">
-<link rel="icon" href="/portal/icon.svg">
-<link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">
-<link rel="apple-touch-icon" href="/portal/icon-192.png">
-__MIOS_PORTAL_STYLE__</head><body>
-<div class="bar">
-  <a href="/" id="logoLink" style="color:inherit;text-decoration:none;display:flex;align-items:center;"><h1>Mi<b>OS</b> <sup id="mios-ver" style="font-size:10px;color:var(--warn);font-weight:400"></sup></h1></a>
-  <div class="spacer"></div>
-  <button class="btn primary" id="installBtn">&#11015; Install</button>
-  <button class="btn" id="chatToggle">&#128172; Chat</button>
-  <button class="btn" id="settingsToggle">&#9881;&#65039; Settings</button>
-  <div class="menu">
-    <button class="btn" id="menuBtn">&#9776; Menu</button>
-    <div class="drop" id="menu">
-      <label>Refresh <select id="refresh">
-        <option value="5000">5s</option><option value="15000">15s</option>
-        <option value="30000">30s</option><option value="0">off</option></select></label>
-      <label>Sort <select id="sort">
-        <option value="name">name</option><option value="status">status</option>
-        <option value="port">port</option></select></label>
-      <label>Only down <input type="checkbox" id="onlydown"></label>
-      <label><a href="/portal/stats" target="_blank">raw stats JSON</a></label>
-      <label><a href="/iostest">&#129514; iOS embed test</a></label>
-      <label><a href="/portal/logout">Log out &#8594;</a></label>
-    </div>
-  </div>
-</div>
-
-<div id="dashboard-view">
-<div class="top">
-  <form class="websearch" id="wsform">
-    <input id="wsq" placeholder="Search the web with SearXNG&hellip;" autocomplete="off">
-    <button class="btn" type="submit">&#128269; Search</button>
-  </form>
-  <div id="chatwrap"><iframe id="chat" title="MiOS AI"></iframe></div>
-</div>
-
-<div class="hoststrip" id="host"></div>
-
-<section id="cfgsec">
-  <div class="h"><h2 class="ac-info">System Config</h2><span class="n" id="cfgn"></span></div>
-  <div class="grid" id="cfggrid">
-    <div class="card" id="cfgcard">
-      <div class="row"><span class="name">Configuration</span><span class="dot" id="cfgdot"></span></div>
-      <div id="cfgbody"><div class="kv">loading&hellip;</div></div>
-      <div class="meta"><a href="/configure" id="cfgedit">Edit in Settings &#8594;</a></div>
-    </div>
-  </div>
-</section><section id="statussec" hidden></section><script src="/portal/status.js" defer></script>
-
-<section>
-  <div class="h"><h2 class="ac-warn">Terminals</h2><span class="n" id="termn"></span>
-    <span class="n" style="color:var(--subtle);font-weight:400">&middot; inline 80&times;20 pty &middot; bash &middot; pwsh &middot; btop</span></div>
-  <div class="grid" id="terms"></div>
-</section>
-
-<section>
-  <div class="h"><h2 class="ac-info">Swarm Nodes</h2><span class="n" id="swarmn"></span></div>
-  <div class="grid" id="swarm"></div>
-</section>
-
-<section>
-  <div class="h"><h2>Services</h2><span class="n" id="svcn"></span></div>
-  <div class="grid" id="grid"></div>
-</section>
-
-<section>
-  <div class="h"><h2 class="ac-ok">MiOS Apps</h2><span class="n">windows &middot; terminal &middot; TUIs</span></div>
-  <div class="search">
-    <input id="appq" placeholder="Search installed apps (e.g. browser, htop, steam)&hellip;">
-    <button class="btn" id="appgo">Search</button>
-  </div>
-  <div class="grid" id="apps"></div>
-</section>
-</div>
-
-<div id="settings-view" style="display:none; width:100%; height:calc(100vh - 65px); margin:0; padding:0; overflow:hidden;">
-  <iframe id="settings-iframe" style="width:100%; height:100%; border:0; background:transparent;" src="about:blank"></iframe>
-</div>
-
-<div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
-<div class="toast" id="toast"></div>
-<footer id="foot">loading&hellip;</footer>
-
-<script>
-var S=[],OPTS={refresh:5000,sort:"name",onlydown:false},timer=null,chatSet=false,SEARX="";
-function $(id){return document.getElementById(id);}
-function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
-  return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
-function toast(t){var e=$("toast");e.textContent=t;e.style.display="block";
-  setTimeout(function(){e.style.display="none";},1600);}
-function fmtUp(s){if(!s)return"?";var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),
-  m=Math.floor(s%3600/60);return(d?d+"d ":"")+(h?h+"h ":"")+m+"m";}
-function copy(t){navigator.clipboard&&navigator.clipboard.writeText(t);toast("copied "+t);}
-function sorted(){var a=S.slice();
-  if(OPTS.onlydown)a=a.filter(function(s){return !s.ok;});
-  a.sort(function(x,y){
-    var tx=x.kind=="terminal"?0:1,ty=y.kind=="terminal"?0:1;
-    if(tx!=ty)return tx-ty;  // ttyd terminals pinned to the top (operator)
-    return OPTS.sort=="status"?(x.ok-y.ok):
-      OPTS.sort=="port"?(x.port-y.port):x.name.localeCompare(y.name);});
-  return a;}
-// Cards are rendered ONCE then updated in place so an expanded inline embed
-// (esp. a live ttyd terminal session) survives the periodic stats refresh --
-// wiping innerHTML every tick would tear down the iframe + drop the pty.
-var cardEls={};
-function metaTail(s){
-  var st=s.state?' &middot; <span class="state '+esc(s.state)+'">'+esc(s.state)+'</span>':'';
-  return (s.ok?(s.ms+" ms"):"down")+st;}
-function buildCard(s){
-  var addr=(s.url||"").replace(/^https?:\/\//,"").replace(/\/$/,"");
-  var loc=(s.internal||"").replace(/^https?:\/\//,"").replace(/\/$/,"");
-  var term=s.kind=="terminal",emb=s.embeddable!==false,eu=s.embed_url||s.url;
-  var el=document.createElement("div");
-  el.className="card "+(s.ok?"up":"down")+(term?" term":"");
-  el.setAttribute("data-p",s.port);
-  el.innerHTML=
-    '<button class="exp" data-x="'+s.port+'" title="Expand / collapse">&#9662;</button>'+
-    '<button class="kebab" data-k="'+s.port+'">&#8942;</button>'+
-    '<div class="cdrop" id="cd'+s.port+'">'+
-      (emb?'<button data-act="embed" data-p="'+s.port+'">Embed inline</button>':'')+
-      '<button data-act="open" data-u="'+esc(s.url)+'">Open</button>'+
-      '<button data-act="copy" data-u="'+esc(s.url)+'">Copy URL</button>'+
-      '<button data-act="detail" data-p="'+s.port+'">Details</button></div>'+
-    '<div class="row"><span class="name">'+esc(s.name)+'</span>'+
-      '<span class="dot '+(s.ok?"ok":"bad")+'"></span></div>'+
-    '<div class="addr">&#128279; '+esc(addr)+'</div>'+
-    (loc?'<div class="addr" style="opacity:.7">&#8627; '+esc(loc)+'</div>':'')+
-    '<div class="meta"><span class="port">:'+s.port+'</span>'+
-      '<span class="st">'+metaTail(s)+'</span></div>'+
-    '<div class="embed" id="emb'+s.port+'" data-u="'+esc(s.url)+'" data-eu="'+esc(eu)+'" data-emb="'+(emb?"1":"0")+'">'+
-      '<div class="embed-bar"><span>'+(term?"&#9000; terminal &middot; 80&times;20":"&#9636; embedded view")+'</span>'+
-        '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">open &#8599;</a></div>'+
-      '<div class="embed-box"></div></div>';
-  return el;}
-function updateCard(el,s){
-  var term=s.kind=="terminal",exp=el.classList.contains("exp");
-  el.className="card "+(s.ok?"up":"down")+(term?" term":"")+(exp?" exp":"");
-  var dot=el.querySelector(".row .dot");if(dot)dot.className="dot "+(s.ok?"ok":"bad");
-  var st=el.querySelector(".st");if(st)st.innerHTML=metaTail(s);}
-// Reconcile DOM order with MINIMAL moves: only (re)insert a card when it is NOT
-// already at its target slot. Moving an <iframe> (or an ancestor) in the DOM
-// RELOADS it -- re-appending every card each tick is what made an opened
-// terminal "keep refreshing" and the layout churn. Untouched cards keep their
-// live embeds intact.
-function place(list,parent){
-  list.forEach(function(s,i){
-    var el=cardEls[s.port];
-    if(!el){el=buildCard(s);cardEls[s.port]=el;}else updateCard(el,s);
-    if(parent.children[i]!==el)parent.insertBefore(el,parent.children[i]||null);
-  });
-}
-function cards(){
-  var order=sorted(),live={};
-  order.forEach(function(s){live[s.port]=1;});
-  var T=order.filter(function(s){return s.kind=="terminal";});   // -> Terminals section (under chat)
-  var O=order.filter(function(s){return s.kind!="terminal";});   // -> Services
-  place(T,$("terms"));place(O,$("grid"));
-  Object.keys(cardEls).forEach(function(p){
-    if(!live[p]){cardEls[p].remove();delete cardEls[p];}});
-  $("svcn").textContent=O.filter(function(s){return s.ok;}).length+" / "+O.length+" up";
-  if($("termn"))$("termn").textContent=T.filter(function(s){return s.ok;}).length+" / "+T.length+" up";
-}
-// Every chip -- service AND ttyd terminal -- expands to the same thing: the
-// target's OWN page in a plain in-flow iframe inside the touch-scroll .embed-box
-// (see CSS). ttyd serves a complete, self-fitting terminal at its own HTTPS URL,
-// so there is no hand-rolled xterm/WebSocket bridge here anymore (it rendered as
-// rotated/floating in the iOS standalone PWA). The iframe is created once and
-// preserved across stat refreshes (place() never re-parents an open card).
-function toggleEmbed(p){
-  var el=cardEls[p];if(!el)return;
-  var emb=el.querySelector(".embed");
-  if(emb&&emb.getAttribute("data-emb")==="0"){window.open(emb.getAttribute("data-u"),"_blank");return;}
-  var open=el.classList.toggle("exp");
-  if(!open)return;
-  var box=el.querySelector(".embed-box");
-  if(box&&!box._init){box._init=true;
-    var u=emb.getAttribute("data-eu")||emb.getAttribute("data-u");
-    var f=document.createElement("iframe");f.setAttribute("loading","lazy");
-    f.title="embed "+p;f.src=u;box.appendChild(f);}
-}
-function render(j){
-  var h=j.host||{},hs=[];
-  if(h.host)hs.push("<b>"+esc(h.host)+"</b>");
-  if(h.load)hs.push("load <b>"+esc(h.load.join(" "))+"</b>");
-  if(h.cpu)hs.push("<b>"+h.cpu+"</b> cpu");
-  if(h.mem_used_pct!=null)hs.push("mem <b>"+h.mem_used_pct+"%</b>/"+(h.mem_total_gb||"?")+"G");
-  if(h.uptime_s)hs.push("up <b>"+fmtUp(h.uptime_s)+"</b>");
-  $("host").innerHTML=hs.join("");
-  S=j.services||[];cards();
-  if(!chatSet){var ow=S.filter(function(s){return s.port==_MIOS_PORT_OWUI;})[0];
-    if(ow){$("chat").src=ow.url;chatSet=true;}}
-  var sx=S.filter(function(s){return s.port==_MIOS_PORT_SEARXNG;})[0];if(sx)SEARX=sx.url;
-  $("foot").textContent="refreshed "+new Date((j.ts||0)*1000).toLocaleTimeString();
-}
-function renderSwarm(j){
-  var a=j.agents||[];
-  $("swarmn").textContent=(j.up||0)+" / "+(j.total||a.length)+" nodes live";
-  $("swarm").innerHTML=a.map(function(n){
-    var ep=(n.endpoint||"").replace(/^https?:\/\//,"");
-    var lm=(n.live_models&&n.live_models.length)?n.live_models.join(", "):(n.model||"?");
-    var tag=n.health_gate?' &middot; <span class="tags">client</span>':
-      (n.default?' &middot; <span class="tags">primary</span>':"");
-    return '<div class="card node '+(n.reachable?"up":"down")+'">'+
-      '<div class="row"><span class="name">'+esc(n.name)+'</span>'+
-        '<span class="dot '+(n.reachable?"ok":"bad")+'"></span></div>'+
-      '<div class="m">'+esc(lm)+'</div>'+
-      '<div class="ep">'+esc(ep||"-")+'</div>'+
-      '<div class="meta"><span class="lane '+esc(n.lane||"")+'">'+
-        esc(n.lane||n.role||"node")+'</span>'+
-        '<span>'+(n.reachable?(n.ms+" ms"):"down")+tag+'</span></div></div>';
-  }).join("");
-}
-function tickSwarm(){fetch("/portal/swarm",{cache:"no-store"})
-  .then(function(r){return r.json();}).then(renderSwarm).catch(function(){});}
-function tick(){fetch("/portal/stats",{cache:"no-store"}).then(function(r){
-    if(r.status==401){location.href="/login";return null;}  // session expired -> re-auth
-    return r.json();})
-  .then(function(j){if(j)render(j);}).catch(function(){$("foot").textContent="stats unavailable";});
-  tickSwarm();}
-function arm(){if(timer)clearInterval(timer);if(OPTS.refresh)timer=setInterval(tick,OPTS.refresh);}
-// System Config card: a small read-only summary from /portal/config/status.
-// Degrade-open -- an unauth (401 -> r.ok false) or failed fetch shows a graceful
-// "config status unavailable" state, never an error crash (the main tick()
-// still owns the session-expiry redirect to /login).
-function renderConfig(j){
-  var dot=$("cfgdot"),body=$("cfgbody"),n=$("cfgn");
-  if(!body)return;
-  if(!j||j.error){
-    if(dot)dot.className="dot";
-    if(n)n.textContent="unavailable";
-    body.innerHTML='<div class="kv">config status unavailable</div>';
-    return;}
-  var ok=j.theme=="PASS",bad=j.theme=="FAIL";
-  if(dot)dot.className="dot "+(ok?"ok":(bad?"bad":""));
-  if(n)n.textContent=ok?"theme PASS":(bad?"theme FAIL":"theme unknown");
-  body.innerHTML=
-    '<div class="kv"><b>User</b><code>'+esc(j.user||"?")+'</code></div>'+
-    '<div class="kv"><b>Version</b><code>'+esc(j.version||"?")+'</code></div>'+
-    '<div class="kv"><b>Sections</b><code>'+esc(j.sections==null?"?":j.sections)+'</code></div>'+
-    '<div class="kv"><b>Override</b><code>'+(j.override?"present":"none")+'</code></div>'+
-    '<div class="kv"><b>Theme</b><code title="'+esc(j.theme_summary||"")+'">'+esc(j.theme||"unknown")+'</code></div>';}
-function tickConfig(){
-  fetch("/portal/config/status",{cache:"no-store"})
-    .then(function(r){return r.ok?r.json():null;})
-    .then(renderConfig).catch(function(){renderConfig(null);});}
-function detail(p){
-  fetch("/portal/service/"+p,{cache:"no-store"}).then(function(r){return r.json();}).then(function(d){
-    $("sheet").innerHTML='<button class="x" onclick="closeM()">&times;</button>'+
-      '<h3>'+esc(d.name)+' <span class="dot '+(d.ok?"ok":"bad")+'"></span></h3>'+
-      '<div class="kv"><b>URL</b><code>'+esc(d.url)+'</code></div>'+
-      '<div class="kv"><b>Internal</b><code>'+esc(d.internal)+'</code></div>'+
-      (d.container?'<div class="kv"><b>Container</b><code>'+esc(d.container)+'</code></div>':'')+
-      (d.state?'<div class="kv"><b>State</b><code>'+esc(d.state)+'</code></div>':'')+
-      (d.image?'<div class="kv"><b>Image</b><code>'+esc(d.image)+'</code></div>':'')+
-      '<div class="kv"><b>Open</b><code><a href="'+esc(d.url)+'" target="_blank">'+esc(d.url)+'</a></code></div>'+
-      (d.logs?'<div class="kv"><b>Logs</b></div><pre>'+esc(d.logs)+'</pre>':'<div class="kv">no container logs</div>');
-    $("modal").classList.add("open");
-  });
-}
-function closeM(){$("modal").classList.remove("open");}
-function searchApps(){var q=$("appq").value.trim();if(!q)return;
-  $("apps").innerHTML='<div class="app">searching&hellip;</div>';
-  fetch("/v1/app-search?limit=12&query="+encodeURIComponent(q)).then(function(r){return r.json();})
-    .then(function(j){var hits=j.hits||[];
-      $("apps").innerHTML=hits.length?hits.map(function(a){
-        return '<div class="app"><div class="c">'+esc(a.category||"app")+'</div>'+
-          '<div class="name">'+esc(a.name)+'</div>'+
-          (a.description?'<div class="d">'+esc(a.description)+'</div>':'')+
-          (a.launch?'<div class="d"><code>'+esc(a.launch)+'</code></div>':'')+'</div>';
-      }).join(""):'<div class="app">no matches</div>';
-    }).catch(function(){$("apps").innerHTML='<div class="app">app search unavailable</div>';});}
-// events
-document.addEventListener("click",function(e){
-  var x=e.target.closest("[data-x]");
-  if(x){toggleEmbed(x.getAttribute("data-x"));return;}
-  var k=e.target.closest("[data-k]");
-  document.querySelectorAll(".cdrop.open").forEach(function(d){
-    if(!k||d.id!="cd"+k.getAttribute("data-k"))d.classList.remove("open");});
-  if(k){var cd=$("cd"+k.getAttribute("data-k"));if(cd)cd.classList.toggle("open");return;}
-  var b=e.target.closest("[data-act]");
-  if(b){var act=b.getAttribute("data-act");
-    if(act=="open")window.open(b.getAttribute("data-u"),"_blank");
-    else if(act=="copy")copy(b.getAttribute("data-u"));
-    else if(act=="detail")detail(b.getAttribute("data-p"));
-    else if(act=="embed")toggleEmbed(b.getAttribute("data-p"));
-    document.querySelectorAll(".cdrop.open").forEach(function(d){d.classList.remove("open");});return;}
-  // Click anywhere on a chip (not a button, not inside the revealed embed, not
-  // a link) toggles its expansion -- the whole chip is the disclosure control.
-  // .card[data-p] = service/terminal chips only (swarm-node tiles have no data-p).
-  var card=e.target.closest(".card[data-p]");
-  if(card&&!e.target.closest(".embed")&&!e.target.closest("a")){
-    document.querySelectorAll(".cdrop.open").forEach(function(d){d.classList.remove("open");});
-    toggleEmbed(card.getAttribute("data-p"));return;}
-  if(e.target.id=="modal")closeM();
-  if(!e.target.closest("#menu")&&e.target.id!="menuBtn")$("menu").classList.remove("open");
-});
-$("menuBtn").onclick=function(){$("menu").classList.toggle("open");};
-$("chatToggle").onclick=function(){$("chatwrap").classList.toggle("min");};
-$("refresh").onchange=function(){OPTS.refresh=+this.value;arm();};
-$("sort").onchange=function(){OPTS.sort=this.value;cards();};
-$("onlydown").onchange=function(){OPTS.onlydown=this.checked;cards();};
-$("appgo").onclick=searchApps;
-$("appq").addEventListener("keydown",function(e){if(e.key=="Enter")searchApps();});
-$("wsform").addEventListener("submit",function(e){e.preventDefault();
-  var q=$("wsq").value.trim();if(!q)return;
-  window.open("/portal/search?q="+encodeURIComponent(q),"_blank");});
-if("serviceWorker" in navigator){
-  navigator.serviceWorker.register("/sw.js",{updateViaCache:"none"})
-    .then(function(r){r.update();}).catch(function(){});
-  var _swReloaded=false;
-  navigator.serviceWorker.addEventListener("controllerchange",function(){
-    if(!_swReloaded){_swReloaded=true;location.reload();}});}
-// PWA install option: capture the install prompt and
-// expose it as an in-portal button; fall back to browser-menu instructions.
-var deferredPrompt=null;
-window.addEventListener("beforeinstallprompt",function(e){
-  e.preventDefault();deferredPrompt=e;});
-window.addEventListener("appinstalled",function(){
-  deferredPrompt=null;$("installBtn").style.display="none";toast("MiOS installed");});
-if(window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches)
-  $("installBtn").style.display="none";  // already running as the installed app
-$("installBtn").onclick=function(){
-  if(deferredPrompt){deferredPrompt.prompt();
-    deferredPrompt.userChoice.then(function(){deferredPrompt=null;});}
-  else{toast("Browser menu → Install app / Add to Home Screen");}};
-
-function showView(view, push) {
-  if (view === "settings") {
-    $("dashboard-view").style.display = "none";
-    $("settings-view").style.display = "block";
-    $("settingsToggle").classList.add("active");
-    var iframe = $("settings-iframe");
-    if (!iframe.dataset.loaded) {
-      iframe.src = "/portal/configurator";
-      iframe.dataset.loaded = "1";
-    }
-    if (push) history.pushState({view: "settings"}, "", "/configure");
-  } else {
-    $("settings-view").style.display = "none";
-    $("dashboard-view").style.display = "block";
-    $("settingsToggle").classList.remove("active");
-    if (push) history.pushState({view: "dashboard"}, "", "/");
-  }
-}
-$("settingsToggle").onclick = function(e) {
-  e.preventDefault();
-  var isSettings = $("settings-view").style.display === "block";
-  showView(isSettings ? "dashboard" : "settings", true);
-};
-$("logoLink").onclick = function(e) {
-  e.preventDefault();
-  showView("dashboard", true);
-};
-// "Edit in Settings ->" opens the configurator via the same in-app view switch
-// as the gear; falls back to a real /configure navigation if JS is unavailable.
-var _cfgEdit=$("cfgedit");
-if(_cfgEdit)_cfgEdit.onclick=function(e){e.preventDefault();showView("settings",true);};
-window.onpopstate = function(e) {
-  if (location.pathname === "/configure") {
-    showView("settings", false);
-  } else {
-    showView("dashboard", false);
-  }
-};
-var initPath = location.pathname;
-if (initPath === "/configure") {
-  showView("settings", false);
-} else {
-  showView("dashboard", false);
-}
-
-tick();arm();tickConfig();
-</script></body></html>"""
-
 def _portal_theme_css() -> str:
     try:
         import mios_toml
@@ -709,11 +325,9 @@ def _portal_theme_css() -> str:
 # The static PWA assets live in portal_assets, imported where they were defined (icon read order kept);
 # re-exported for the routes below, server.py and the tests (mios_portal.<name>).
 from mios_pipe.routing.portal_assets import (  # noqa: E402,F401 -- re-exported
-    _PORTAL_STYLE, _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
+    _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
     _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
 )
-
-_PORTAL_HTML = _PORTAL_HTML.replace("__MIOS_PORTAL_STYLE__", _PORTAL_STYLE, 1)
 
 async def _portal_swarm_probe(name: str, cfg: dict, client) -> dict:
     ep = (cfg.get("endpoint") or "").rstrip("/")
@@ -905,44 +519,6 @@ async def portal_login_logic(request: Request):
     resp.set_cookie(PORTAL_COOKIE, token, max_age=PORTAL_SESSION_TTL, httponly=True, samesite="lax", path="/")
     return resp
 
-async def portal_page_logic(request: Request):
-    if not _portal_authed(request):
-        return RedirectResponse("/login", status_code=303)
-    _port_owui = _portal_port("MIOS_PORTS_OPEN_WEBUI", "open_webui", 8200)
-    # [ports].searxng as install.env carries it (layers, stack_id offset, a non-empty input); never a literal.
-    import mios_toml
-    _port_searxng = int(mios_toml.resolved_export("MIOS_PORTS_SEARXNG"))
-    _port_inject = (
-        f"<script>var _MIOS_PORT_OWUI={_port_owui};"
-        f"var _MIOS_PORT_SEARXNG={_port_searxng};</script></head>"
-    )
-    return HTMLResponse(
-        _PORTAL_HTML
-        .replace("</head>", _portal_theme_css() + "</head>")
-        .replace("</head>", _port_inject, 1),
-        headers={"Cache-Control": "no-store, must-revalidate"})
-
-async def portal_configure_page_logic(request: Request):
-    """Serve the MiOS Configurator as a unified portal sub-page (auth-gated).
-    Reads mios.html from disk at request time so live edits are reflected
-    immediately without a process restart. Injects the SSOT palette so the
-    configurator tracks the operator's theme just like the dashboard does."""
-    if not _portal_authed(request):
-        return RedirectResponse("/login", status_code=303)
-    html_path = os.environ.get(
-        "MIOS_CONFIGURATOR_HTML",
-        "/usr/share/mios/configurator/mios.html")
-    try:
-        with open(html_path, "r", encoding="utf-8") as fh:
-            html = fh.read()
-    except OSError:
-        log.warning("portal configure: configurator not found at %s", html_path)
-        return HTMLResponse(
-            "<h1 style='font-family:sans-serif;padding:40px'>Configurator not found</h1>",
-            status_code=404)
-    html = html.replace("</head>", _portal_theme_css() + "</head>", 1)
-    return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
-
 portal_router = APIRouter()
 
 @portal_router.get("/portal/stats")
@@ -1030,16 +606,14 @@ async def iostest_page():
     return HTMLResponse(_IOSTEST_HTML,
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
-@portal_router.get("/portal/configurator", response_class=HTMLResponse)
-async def portal_configurator_iframe(request: Request):
-    """Serve the raw mios.html from disk to be loaded inside the portal iframe."""
-    return await portal_configure_page_logic(request)
+@portal_router.get("/portal/configurator")
+async def portal_configurator_redirect(request: Request):
+    """The old settings page's address leads to the Portal's Settings."""
+    return RedirectResponse("/configure" if _portal_authed(request) else "/login", status_code=303)
 
 @portal_router.get("/mios.html")
 async def portal_mios_html_redirect(request: Request):
-    if not _portal_authed(request):
-        return RedirectResponse("/login", status_code=303)
-    return RedirectResponse("/configure", status_code=303)
+    return await portal_configurator_redirect(request)
 
 @portal_router.get("/portal/terminal/{port}", response_class=HTMLResponse)
 async def portal_terminal_page(port: int, request: Request):
@@ -1112,6 +686,10 @@ async def get_portal_config(request: Request):
     """GET /portal/config -> the layered mios.toml, redacted like miosd's GET."""
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
+
+    if getattr(request, "query_params", {}).get("about"):  # defaults and explanations for the Settings page
+        from mios_pipe.routing.portal_settings import about_response
+        return await asyncio.to_thread(about_response, request)
 
     import mios_toml
     from mios_pipe.kernel.config import overlay_operator_toggles, redact_secrets, to_toml
@@ -1246,16 +824,14 @@ async def get_portal_config_status(request: Request):
 
 @portal_router.get("/configure", response_class=HTMLResponse)
 async def portal_configure_page(request: Request):
-    """MiOS Settings — the configurator as a unified portal sub-page.
-    Serves the unified Portal shell HTML so it boots as settings view client-side."""
-    from mios_pipe.routing.portal_home import home_or_classic  # [portal.home] shell, else portal_page_logic
-    return await home_or_classic(request)
+    """The Portal, opened on its Settings page (links.ts startPlace)."""
+    return await portal_page(request)
 
 @portal_router.get("/", response_class=HTMLResponse)
 async def portal_page(request: Request):
-    """Portal home ([portal.home], portal_home.py); else the classic dashboard (portal_page_logic, /portal/classic)."""
-    from mios_pipe.routing.portal_home import home_or_classic
-    return await home_or_classic(request)
+    """The Portal ([portal.home], portal_home.py); a plain list of the services while it has no page."""
+    from mios_pipe.routing.portal_home import home_page
+    return await home_page(request)
 
 @portal_router.get("/v1", response_class=HTMLResponse)
 async def portal_v1_chat_page(request: Request):

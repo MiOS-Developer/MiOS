@@ -1,0 +1,68 @@
+# AI-hint: What the Portal's Settings page needs beside the settings in use: GET /portal/config?about=1 returns the shipped mios.toml with its comments (the page's explanations; secrets masked) and every value the person's own layer changed, with the value below it. Gated and saved by the routes in portal.py.
+# AI-related: /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py
+# AI-functions: own_values, masked, about, about_response
+
+from __future__ import annotations
+
+import functools
+import gzip
+import json
+import logging
+import re
+from typing import Any
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, Response
+
+from mios_pipe.kernel import config
+
+log = logging.getLogger("mios-agent-pipe")
+
+
+def own_values(own: dict, merged: Any, base: Any, below: Any, path: tuple = ()) -> list[dict]:
+    """[{path, below}] of each value in the person's own layer that changes something; below is the value without that
+    layer as TOML, None where there is none. merged and below hide their secrets, base and own compare the real ones."""
+    out: list[dict] = []
+    for key, value in own.items():
+        at, has = path + (str(key),), isinstance(base, dict) and key in base
+        if not isinstance(merged, dict) or key not in merged:
+            continue
+        if isinstance(value, dict) and (value or not has):
+            out += own_values(value, merged[key], base[key] if has else None, below[key] if has else None, at)
+        elif not has or not config._same_config_value(value, base[key]):
+            out.append({"path": list(at), "below": config._toml_inline(below[key]) if has else None})
+    return out
+
+
+def masked(text: str, merged: dict) -> str:
+    """The shipped file without the values of its secrets: only its comments and defaults are read from it."""
+    secret = (merged.get("security") or {}).get("secret_keys") or {}
+    names = {str(k).lower().removeprefix("mios_") for k in secret.get("keys") or []} | {str(p).rsplit(".", 1)[-1] for p in secret.get("paths") or []} | {"api_key"}
+    return re.sub(r'(?m)^(\s*(?:' + "|".join(map(re.escape, sorted(names))) + r')\s*=\s*)"[^"\n]+"', r'\1"' + config.REDACTED + '"', text)
+
+
+def about() -> dict:
+    import mios_toml
+    merged = config.overlay_operator_toggles(mios_toml.load_merged())
+    tiers = config.lower_tiers()
+    own: dict = {}
+    for path in [tiers.user] + mios_toml._frags(tiers.user_d):
+        mios_toml.deep_merge(own, mios_toml._load_one(path))
+    for dotted, value in config.operator_toggles_view(merged).items():  # kept for the person by the root helper
+        mios_toml.deep_merge(own, functools.reduce(lambda inner, key: {key: inner}, reversed(dotted.split(".")), value))
+    base = config.redact_secrets(tiers.base)
+    with open(mios_toml._tier_dirs()[0], encoding="utf-8") as fh:
+        shipped = masked(fh.read(), merged)
+    return {"shipped": shipped, "own": own_values(own, config.redact_secrets(merged), tiers.base, base)}
+
+
+def about_response(request: Request) -> Response:
+    try:
+        body = json.dumps(about(), separators=(",", ":")).encode("utf-8")
+    except Exception:  # noqa: BLE001 -- the page works without it, only defaults and explanations are missing
+        log.error("The settings' defaults could not be read")
+        return JSONResponse({"error": "unavailable"}, status_code=500)
+    headers = {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        body, headers["Content-Encoding"] = gzip.compress(body, 5), "gzip"
+    return Response(body, media_type="application/json", headers=headers)

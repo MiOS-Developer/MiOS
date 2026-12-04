@@ -1,4 +1,4 @@
-/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
+/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
 (function () {
 "use strict";
 // ---- facts.ts
@@ -825,6 +825,90 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-toast.open{opacity:1}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:12.5px;margin-top:24px}
+.mh-settings{container-type:inline-size}
+.mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
+.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
+.mh-set-top input{border-radius:999px;padding:0 16px}
+.mh-control textarea{resize:vertical;line-height:1.45}
+.mh-control .mh-code{font-family:var(--mh-mono);font-size:12.5px}
+.mh-set-nav{margin:12px 0 16px;min-width:0}
+.mh-set-nav>ul{display:none;list-style:none;margin:0;padding:0}
+.mh-set-nav .mh-drop{left:0;right:0}
+.mh-set-nav .mh-drop ul{list-style:none;margin:0;padding:0}
+.mh-set-nav summary{justify-content:space-between;border:1px solid var(--mh-line);font-weight:600;background:var(--mh-glass)}
+.mh-set-body{container-type:inline-size;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-gap)}
+.mh-set-title{font-size:21px;font-weight:600}
+.mh-set-title:focus{outline:none}
+.mh-set-title+.mh-doc{margin:-10px 0 0}
+.mh-set-h{font-size:17px;font-weight:600;margin:10px 0 -4px}
+.mh-setcard{padding-bottom:6px}
+.mh-setcard>h2{display:flex;align-items:center;gap:12px}
+.mh-setcard>h2 .mh-link{margin-left:auto;font-weight:400}
+.mh-crumbs{display:flex;flex-wrap:wrap;gap:4px 0;font-size:14px}
+.mh-crumbs a{padding:4px 0}
+.mh-crumbs a:not(:last-child)::after{content:"\\203A";color:var(--mh-dim);padding:0 8px}
+.mh-field{display:grid;grid-template-columns:minmax(0,1fr);gap:8px 24px;padding:14px 0;border-top:1px solid var(--mh-line)}
+.mh-setcard>.mh-field:first-child,.mh-setcard>h2+.mh-field,.mh-setcard>.mh-doc+.mh-field{border-top:0;padding-top:4px}
+.mh-about label{font-weight:600;font-size:14.5px;overflow-wrap:anywhere}
+.mh-about small{display:block;color:var(--mh-dim);font-size:12.5px}
+.mh-about p{color:var(--mh-dim);font-size:13.5px;max-width:68ch;overflow-wrap:anywhere}
+.mh-more{font-size:13px;color:var(--mh-dim);max-width:68ch;overflow-wrap:anywhere}
+.mh-more>summary{cursor:pointer;width:max-content;min-height:24px}
+.mh-control{min-width:0}
+.mh-set-state{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px}
+.mh-set-state>*{margin-top:6px}
+.mh-link{border:0;background:none;color:var(--c-link);font:inherit;font-size:13px;min-height:28px;padding:0;cursor:pointer}
+.mh-link:hover{text-decoration:underline}
+.mh-switch{appearance:none;flex:none;width:46px;height:26px;margin:4px 0;border-radius:999px;border:1px solid var(--mh-line);background:var(--mh-hover);cursor:pointer;position:relative;vertical-align:middle}
+.mh-switch::before{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--mh-dim)}
+.mh-switch:checked{background:var(--c-link)}
+.mh-switch:checked::before{left:23px;background:var(--c-page)}
+.mh-color{display:flex;align-items:center;gap:12px}
+.mh-color input{width:56px;height:36px;padding:3px;border:1px solid var(--mh-line);border-radius:10px;background:transparent;cursor:pointer}
+.mh-palettes{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.mh-palettes button{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;border:1px solid var(--mh-line);border-radius:999px;background:var(--mh-hover);color:var(--c-text);font:inherit;font-size:14px;cursor:pointer}
+.mh-palettes button[aria-pressed=true]{border-color:var(--c-link);font-weight:600}
+.mh-swatches{display:flex}
+.mh-swatches i{width:14px;height:14px;border-radius:50%;margin-right:-4px;border:1px solid var(--mh-line)}
+.mh-apps fieldset{border:0;margin:0 0 10px;padding:0;display:grid;gap:0 18px;grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr))}
+.mh-apps legend{font-size:13px;font-weight:600;color:var(--mh-dim);padding:6px 0}
+.mh-tick{display:flex;gap:10px;align-items:flex-start;padding:7px 0;font-size:14px;cursor:pointer}
+.mh-tick input{flex:none;width:18px;height:18px;margin-top:2px;accent-color:var(--c-link)}
+.mh-tick small{display:block;color:var(--mh-dim)}
+.mh-others,.mh-part{display:grid;gap:6px;font-size:14px}
+.mh-row{border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:0 14px;margin-bottom:8px}
+.mh-row>summary{min-height:42px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:600}
+.mh-row[open]{padding-bottom:14px}
+.mh-part{margin-bottom:10px}
+.mh-set-links{list-style:none;margin:0;padding:0;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden}
+.mh-set-links li+li{border-top:1px solid var(--mh-line)}
+.mh-set-link{display:flex;align-items:center;gap:14px;min-height:54px;padding:8px 18px;color:var(--c-text)}
+.mh-set-link:hover{background:var(--mh-hover);text-decoration:none}
+.mh-set-link>span:first-child{flex:1;min-width:0}
+.mh-set-link b{font-weight:600;font-size:14.5px}
+.mh-set-link small{display:block;color:var(--mh-dim);font-size:13px;overflow-wrap:anywhere}
+.mh-set-link .mh-count{white-space:nowrap}
+.mh-profile{display:flex;flex-wrap:wrap;align-items:center;gap:16px 20px}
+.mh-profile>div:nth-child(2){flex:1 1 14rem;min-width:0}
+.mh-profile h2{font-size:21px;font-weight:600;overflow-wrap:anywhere}
+.mh-profile p{color:var(--mh-dim);font-size:14px}
+.mh-avatar{display:grid;place-items:center;width:56px;height:56px;border-radius:calc(var(--mh-rad) - var(--mh-inset));background:color-mix(in srgb,var(--accent) 84%,var(--fg));color:var(--bg);font-size:26px;font-weight:700}
+.mh-essentials{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;font-size:14px}
+:is(.mh-essentials,.mh-guide) progress{display:block;width:100%;min-width:11rem;height:8px;margin-top:6px;appearance:none;border:0;border-radius:4px;overflow:hidden;background:var(--mh-hover)}
+:is(.mh-essentials,.mh-guide) progress::-webkit-progress-bar{background:var(--mh-hover)}
+:is(.mh-essentials,.mh-guide) progress::-webkit-progress-value{background:var(--c-ok)}
+:is(.mh-essentials,.mh-guide) progress::-moz-progress-bar{background:var(--c-ok)}
+.mh-set-foot{position:sticky;bottom:-24px;z-index:20;margin-top:16px;min-width:0}
+.mh-savebar,.mh-problems{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px 10px 18px;background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:var(--mh-rad);box-shadow:0 8px 30px var(--mh-shadow);font-size:14px}
+.mh-problems{display:block;margin-bottom:8px;border-color:var(--c-bad);max-height:40vh;overflow:auto}
+.mh-problems ul{margin:4px 0 0;padding-left:20px}
+@container (min-width:560px){.mh-field:not(.wide){grid-template-columns:minmax(0,1fr) minmax(0,21rem);align-items:start}}
+@container (min-width:840px){.mh-set-grid{grid-template-columns:14rem minmax(0,62rem)}
+.mh-set-top{grid-column:2;margin-bottom:16px}
+.mh-set-nav{grid-row:1/span 3;grid-column:1;margin:0;position:sticky;top:0}
+.mh-set-nav>ul{display:block}
+.mh-set-nav>details{display:none}
+.mh-set-body,.mh-set-foot{grid-column:2}}
 @supports (backdrop-filter:blur(1px)){.mh-top,.mh-side{backdrop-filter:blur(18px)}}
 @media (prefers-reduced-motion:no-preference){.mh-toast{transition:opacity .2s}.mh-side{transition:transform .2s ease}}
 @media (max-width:${phone}px){
@@ -843,6 +927,7 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-sha
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:44px}
 .mh-page-head h1{font-size:23px}
+.mh-set-foot{bottom:-14px}
 .mh-home{padding-top:2vh;gap:14px}
 .mh-home h1{font-size:23px}
 .mh-ask-row .mh-btn{padding:0 18px}
@@ -1027,7 +1112,6 @@ function renderShell(view      , place       )         {
     '<div class="mh-seg" role="group" aria-label="Colors">' + [["dark", "Dark"], ["light", "Light"], ["auto", "Device"]].map(([v, l]) =>
       '<button type="button" data-act="mode" data-value="' + v + '" aria-pressed="false">' + l + "</button>").join("") + "</div>" +
     '<button type="button" data-act="install">Install app</button>' +
-    '<a href="/portal/classic">Classic dashboard</a>' +
     '<a href="/portal/home.json" target="_blank" rel="noopener">Raw facts (JSON)</a>' +
     '<a href="/portal/logout" data-act="logout">Log out</a>' +
     "</div></details></header>" +
@@ -1054,7 +1138,8 @@ function persistent(id        )         {
   if (id === "logs") return '<div data-self><div data-log-pick></div><div data-log></div></div>';
   if (id === "apps") return '<div class="mh-section" data-keep="services"></div><div class="mh-section" data-keep="appsearch"></div>';
   if (id === "terminals") return '<div class="mh-dock" data-dock="terminals"></div>';
-  if (id === "chat" || id === "settings") return '<div class="mh-frame tall" data-frame="' + id + '"></div>';
+  if (id === "settings") return "<div data-settings></div>";
+  if (id === "chat") return '<div class="mh-frame tall" data-frame="chat"></div>';
   return "";
 }
 
@@ -1385,6 +1470,996 @@ function renderPeer(view      , place       , frame        )         {
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);
 }
 
+// ---- toml.ts
+class TomlNum {
+  raw        ;
+  constructor(raw        ) {
+    this.raw = raw;
+  }
+}
+
+function newTable()            {
+  return Object.create(null)             ;
+}
+
+function isTable(v                       )                 {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof TomlNum);
+}
+
+function pathId(path          )         {
+  return path.map((p) => (/^[A-Za-z0-9_-]+$/.test(p) ? p : JSON.stringify(p))).join(".");
+}
+
+const TOML_ESC                         = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };
+
+function parseToml(text        )          {
+  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const root = newTable();
+  const doc          = { text, root, spans: new Map(), heads: [{ path: [], row: false, from: 0, body: i, to: text.length }], notes: new Map(), dotted: new Map() };
+  const inline = new Set           ();
+  const fail = (what        )        => {
+    throw new Error("Line " + (text.slice(0, i).split("\n").length) + ": " + what);
+  };
+  const blank = ()       => {
+    while (text[i] === " " || text[i] === "\t") i++;
+  };
+  const gap = ()       => {
+    for (;;) {
+      while (i < text.length && " \t\r\n".includes(text[i])) i++;
+      if (text[i] !== "#") return;
+      while (i < text.length && text[i] !== "\n") i++;
+    }
+  };
+  const escape = ()         => {
+    const c = text[++i];
+    i++;
+    if (c === "u" || c === "U" || c === "x") {
+      const n = c === "u" ? 4 : c === "U" ? 8 : 2;
+      const hex = text.slice(i, i + n);
+      if (!/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== n) fail("a broken \\" + c + " sequence");
+      i += n;
+      return String.fromCodePoint(parseInt(hex, 16));
+    }
+    return TOML_ESC[c] ?? fail("an unknown \\ sequence");
+  };
+  const str = ()         => {
+    const q = text[i];
+    const multi = text.startsWith(q + q + q, i);
+    i += multi ? 3 : 1;
+    if (multi && text[i] === "\r") i++;
+    if (multi && text[i] === "\n") i++;
+    let out = "";
+    for (;;) {
+      if (i >= text.length) fail("a text without its closing quote");
+      if (multi ? text.startsWith(q + q + q, i) : text[i] === q) {
+        i += multi ? 3 : 1;
+        while (multi && text[i] === q) { out += q; i++; }
+        return out;
+      }
+      if (text[i] === "\n" && !multi) fail("a text without its closing quote");
+      if (q === '"' && text[i] === "\\") {
+        const cont = multi ? /^\\[ \t]*\r?\n\s*/.exec(text.slice(i, i + 400)) : null;
+        if (cont) i += cont[0].length;
+        else out += escape();
+        continue;
+      }
+      let j = i + 1;
+      while (j < text.length && text[j] !== q && text[j] !== "\\" && text[j] !== "\n") j++;
+      out += text.slice(i, j);
+      i = j;
+    }
+  };
+  const keys = ()           => {
+    const out           = [];
+    for (;;) {
+      blank();
+      if (text[i] === '"' || text[i] === "'") out.push(str());
+      else {
+        const from = i;
+        while (i < text.length && /[A-Za-z0-9_-]/.test(text[i])) i++;
+        if (i === from) fail("a name is missing");
+        out.push(text.slice(from, i));
+      }
+      blank();
+      if (text[i] !== ".") return out;
+      i++;
+    }
+  };
+  const value = ()            => {
+    const c = text[i];
+    if (c === '"' || c === "'") return str();
+    if (c === "[") {
+      i++;
+      const out              = [];
+      for (;;) {
+        gap();
+        if (text[i] === "]") { i++; return out; }
+        out.push(value());
+        gap();
+        if (text[i] === ",") i++;
+        else if (text[i] !== "]") fail("a list without its closing ]");
+      }
+    }
+    if (c === "{") {
+      i++;
+      const out = newTable();
+      for (;;) {
+        gap();
+        if (text[i] === "}") { i++; inline.add(out); return out; }
+        const path = keys();
+        if (text[i++] !== "=") fail("= is missing");
+        blank();
+        put(out, path, value());
+        gap();
+        if (text[i] === ",") i++;
+        else if (text[i] !== "}") fail("a { } without its closing }");
+      }
+    }
+    const from = i;
+    while (i < text.length && !",]}#\r\n".includes(text[i])) i++;
+    const raw = text.slice(from, i).trimEnd();
+    i = from + raw.length;
+    if (raw === "true" || raw === "false") return raw === "true";
+    if (!/^([+-]?(\d|inf$|nan$)|0x|0o|0b)/.test(raw)) fail("“" + raw.slice(0, 40) + "” is no value");
+    return new TomlNum(raw);
+  };
+  const put = (table           , path          , v           )       => {
+    let at = table;
+    for (const k of path.slice(0, -1)) at = step(at, k);
+    const last = path[path.length - 1];
+    if (last in at) fail("“" + path.join(".") + "” is there twice");
+    at[last] = v;
+  };
+  const step = (at           , k        )            => {
+    if (!(k in at)) at[k] = newTable();
+    let next = at[k];
+    if (Array.isArray(next)) next = next[next.length - 1];
+    if (!isTable(next) || inline.has(next)) return fail("“" + k + "” is already a value");
+    return next;
+  };
+  let table = root;
+  let above           = [];
+  while (i < text.length) {
+    const from = i;
+    blank();
+    const c = text[i];
+    const eol = text.indexOf("\n", i) < 0 ? text.length : text.indexOf("\n", i);
+    if (c === "#") {
+      above.push(text.slice(i + 1, eol).trim());
+      i = eol + 1;
+      continue;
+    }
+    if (i >= eol || c === "\r") {
+      above = [];
+      i = eol + 1;
+      continue;
+    }
+    const open = doc.heads[doc.heads.length - 1];
+    let path          ;
+    if (c === "[") {
+      const row = text[i + 1] === "[";
+      i += row ? 2 : 1;
+      path = keys();
+      if (!text.startsWith(row ? "]]" : "]", i)) fail("a [table] without its closing ]");
+      i += row ? 2 : 1;
+      let at = root;
+      for (const k of path.slice(0, -1)) at = step(at, k);
+      const last = path[path.length - 1];
+      if (row) {
+        if (!(last in at)) at[last] = [];
+        const list = at[last];
+        if (!Array.isArray(list)) return fail("“" + last + "” is already a value");
+        table = newTable();
+        list.push(table);
+      } else table = step(at, last);
+      open.to = from;
+      doc.heads.push({ path, row, from, body: eol + 1, to: text.length });
+    } else {
+      const key = keys();
+      if (text[i++] !== "=") fail("= is missing");
+      blank();
+      const start = i;
+      put(table, key, value());
+      path = open.path.concat(key);
+      const head = doc.heads.length - 1;
+      const stop = text.indexOf("\n", i) < 0 ? text.length : text.indexOf("\n", i) + 1;
+      doc.spans.set(pathId(path), { start, end: i, from, to: stop, head });
+      key.slice(0, -1).forEach((_k, n) => doc.dotted.set(pathId(open.path.concat(key.slice(0, n + 1))), head));
+    }
+    blank();
+    const end = text.indexOf("\n", i) < 0 ? text.length : text.indexOf("\n", i);
+    const rest = text.slice(i, end).trim();
+    if (rest && rest[0] !== "#") fail("“" + rest.slice(0, 40) + "” does not belong there");
+    const note = above.concat(rest ? [rest.slice(1).trim()] : []).filter((l) => !/^[-=─\s]*$/.test(l)).join(" ");
+    if (note && !doc.notes.has(pathId(path))) doc.notes.set(pathId(path), note);
+    above = [];
+    i = end + 1;
+  }
+  return doc;
+}
+
+function emitKey(path          )         {
+  return pathId(path);
+}
+
+function emitValue(v           )         {
+  if (typeof v === "string") return JSON.stringify(v).replace(/\x7f/g, "\\u007f");
+  if (typeof v === "boolean") return String(v);
+  if (v instanceof TomlNum) return v.raw;
+  if (Array.isArray(v)) return "[" + v.map(emitValue).join(", ") + "]";
+  const items = Object.keys(v).map((k) => emitKey([k]) + " = " + emitValue(v[k]));
+  return items.length ? "{ " + items.join(", ") + " }" : "{}";
+}
+
+function valueAt(root           , path          )                        {
+  let at                        = root;
+  for (const k of path) at = isTable(at) && k in at ? at[k] : undefined;
+  return at;
+}
+
+function copyValue(v           )            {
+  if (Array.isArray(v)) return v.map(copyValue);
+  return isTable(v) ? Object.assign(newTable(), Object.fromEntries(Object.keys(v).map((k) => [k, copyValue(v[k])]))) : v;
+}
+
+function sameValue(a                       , b                       )          {
+  return a === b || (a !== undefined && b !== undefined && emitValue(a) === emitValue(b));
+}
+
+function editToml(text        , edits            )         {
+  const doc = parseToml(text);
+  const cuts                                               = [];
+  const fresh = new Map                                             ();
+  const rewritten = new Map                  ();
+  const under = (path          , top          ) => top.every((k, n) => path[n] === k);
+  const cutTables = (path          ) => doc.heads.forEach((h) => { if (h.path.length >= path.length && path.length && under(h.path, path)) cuts.push({ from: h.from, to: h.to, text: "" }); });
+  const add = (path          , v           )       => {
+    if (isTable(v) && Object.keys(v).length) {
+      for (const k of Object.keys(v)) add(path.concat(k), v[k]);
+      return;
+    }
+    const parent = path.slice(0, -1);
+    const line = (key          ) => emitKey(key) + " = " + emitValue(v) + "\n";
+    const dotted = doc.dotted.get(pathId(parent));
+    const at = dotted === undefined ? doc.heads.findIndex((h) => !h.row && h.path.length === parent.length && under(h.path, parent)) : dotted;
+    if (at >= 0) {
+      const h = doc.heads[at];
+      const lead = h.body > text.length || (h.body === text.length && text && !text.endsWith("\n")) ? "\n" : "";
+      cuts.push({ from: Math.min(h.body, text.length), to: Math.min(h.body, text.length), text: lead + line(path.slice(h.path.length)) });
+      return;
+    }
+    const id = pathId(parent);
+    const t = fresh.get(id) || { path: parent, lines: [] };
+    t.lines.push(line(path.slice(-1)));
+    fresh.set(id, t);
+  };
+  for (const e of edits) {
+    let top = e.path.length - 1;
+    while (top > 0 && !doc.spans.has(pathId(e.path.slice(0, top)))) top--;
+    if (top > 0) {
+      const holder = e.path.slice(0, top);
+      const tree = rewritten.get(pathId(holder))?.value || copyValue(valueAt(doc.root, holder)             );
+      let at = tree             ;
+      for (const k of e.path.slice(top, -1)) at = (isTable(at[k]) ? at[k] : (at[k] = newTable()))             ;
+      const last = e.path[e.path.length - 1];
+      if (e.value === undefined) delete at[last];
+      else at[last] = e.value;
+      rewritten.set(pathId(holder), { path: holder, value: tree });
+      continue;
+    }
+    const span = doc.spans.get(pathId(e.path));
+    if (span && e.value !== undefined) cuts.push({ from: span.start, to: span.end, text: emitValue(e.value) });
+    else if (span) cuts.push({ from: span.from, to: span.to, text: "" });
+    else {
+      cutTables(e.path);
+      const rows = Array.isArray(e.value) && e.value.length && e.value.every(isTable);
+      if (rows && doc.heads.some((h) => h.path.length >= e.path.length && e.path.length && under(h.path, e.path))) {
+        fresh.set("[[" + pathId(e.path), { path: e.path, lines: (e.value               ).map((r) => "[[" + emitKey(e.path) + "]]\n" + Object.keys(r).map((k) => emitKey([k]) + " = " + emitValue(r[k]) + "\n").join("")) });
+      } else if (e.value !== undefined) add(e.path, e.value);
+    }
+  }
+  for (const e of rewritten.values()) {
+    const span = doc.spans.get(pathId(e.path));
+    if (span) cuts.push({ from: span.start, to: span.end, text: emitValue(e.value             ) });
+  }
+  let out = "";
+  let at = 0;
+  for (const c of cuts.map((x, n) => ({ ...x, n })).sort((a, b) => a.from - b.from || a.to - b.to || a.n - b.n)) {
+    if (c.from < at) continue; // inside a table that is already taken out
+    out += text.slice(at, c.from) + c.text;
+    at = c.to;
+  }
+  out += text.slice(at);
+  for (const [id, t] of fresh) {
+    if (out && !out.endsWith("\n")) out += "\n";
+    out += id.startsWith("[[") ? "\n" + t.lines.join("\n") : (t.path.length ? "\n[" + emitKey(t.path) + "]\n" : "") + t.lines.join("");
+  }
+  return out;
+}
+
+// ---- settings.ts
+const REDACTED_VALUE = "<redacted>";
+
+function splitPath(id        )           {
+  const out           = [];
+  for (const m of id.matchAll(/"((?:[^"\\]|\\.)*)"|([^."]+)/g)) out.push(m[2] !== undefined ? m[2] : String(JSON.parse('"' + m[1] + '"')));
+  return out;
+}
+
+function words(v                       )         {
+  return typeof v === "string" ? v : "";
+}
+
+function texts(v                       )           {
+  return Array.isArray(v) ? v.filter((x)              => typeof x === "string") : [];
+}
+
+function tables(v                       )              {
+  return Array.isArray(v) ? v.filter(isTable) : [];
+}
+
+function numeric(v                       )                     {
+  return v instanceof TomlNum ? Number(v.raw) : undefined;
+}
+
+function wordsOf(root           )                {
+  const t = valueAt(root, ["portal", "settings"]);
+  const s = isTable(t) ? t : newTable();
+  const fields = new Map                      ();
+  for (const f of tables(s.fields)) {
+    const key = words(f.key);
+    fields.set(pathId(splitPath(key)), { key, label: words(f.label), text: words(f.text), options: texts(f.options), other: f.other === true, from: words(f.from),
+      min: numeric(f.min), max: numeric(f.max), type: words(f.type)                        , keep: texts(f.keep),
+      each: Array.isArray(f.each) ? f.each.map((r)                   => { const [a, b] = (r               ).map((x) => numeric(x)          ); return [a, b]; }) : undefined, add: words(f.add), example: words(f.example), entry: isTable(f.entry) ? f.entry : undefined });
+  }
+  return {
+    groups: tables(s.groups).map((g) => ({ id: words(g.id), label: words(g.label), text: words(g.text), applies: words(g.applies), tables: texts(g.tables) })),
+    cards: tables(s.cards).map((c) => ({ group: words(c.group), label: words(c.label), text: words(c.text), keys: texts(c.keys) })),
+    essentials: texts(s.essentials), fields,
+    palettes: tables(s.palettes).map((p) => ({ label: words(p.label), colors: isTable(p.colors) ? p.colors : newTable() })),
+    apps: tables(s.apps).map((a) => ({ id: words(a.id), label: words(a.label), text: words(a.text), group: words(a.group) })),
+    fixed: texts(s.fixed),
+    rules: tables(s.rules).map((r) => ({ key: words(r.key), times: numeric(r.times) || 1, than: words(r.than), most: r.most === true, zero: r.zero === true })),
+  };
+}
+
+function makeModel(text        , shipped                , own                  )                {
+  const doc = parseToml(text);
+  const secret = (k        )           => texts(valueAt(doc.root, ["security", "secret_keys", k]) || (shipped ? valueAt(shipped.root, ["security", "secret_keys", k]) : undefined));
+  let w = wordsOf(doc.root);
+  if (!w.groups.length && shipped) w = wordsOf(shipped.root);
+  return { doc, words: w, notes: shipped ? shipped.notes : doc.notes, order: shipped ? shipped.root : doc.root, own, edits: new Map(), secretKeys: secret("keys").map((k) => k.toLowerCase()),
+    secretPaths: secret("paths"), kept: texts(valueAt(doc.root, ["security", "operator_tier", "values"])) };
+}
+
+const SHORT_NAMES = "ai api cpu gpu npu id ids ip url urls ui os ssh rdp vnc dns mcp vm vms usb tls http https hdr fps ram osk wsl wsl2 k3s tpm nfs lan vpn dpi pin sql json toml html css mios vllm ttl".split(" ");
+const UNITS_OF                         = { s: "seconds", ms: "ms", px: "pixels", pct: "%", mb: "MB", gb: "GB", mib: "MiB", gib: "GiB", hz: "Hz", min: "minutes", days: "days", hours: "hours", bytes: "bytes" };
+
+function humanName(key        )         {
+  const parts = key.split(/[_\s-]+/).filter(Boolean);
+  const unit = parts.length > 1 ? UNITS_OF[parts[parts.length - 1]] : undefined;
+  if (unit) parts.pop();
+  const text = parts.map((p) => (p === "mios" ? "MiOS" : SHORT_NAMES.includes(p.toLowerCase()) ? p.toUpperCase() : p)).join(" ");
+  return (text.charAt(0).toUpperCase() + text.slice(1) || key) + (unit ? " (" + unit + ")" : "");
+}
+
+function noteFor(m               , id        )         {
+  const note = (m.notes.get(id) || "").replace(/^\[[^\]]*\]\s*(?:--|-|:)?\s*/, "").replace(/^AI-[a-z]+:\s*/, "").replace(/\s+/g, " ").trim();
+  return note.length > 420 ? note.slice(0, note.lastIndexOf(" ", 420)) + " ..." : note;
+}
+
+function isSecret(m               , path          , v                       )          {
+  if (v === REDACTED_VALUE || m.secretPaths.includes(path.filter((p) => !/^\d+$/.test(p)).join("."))) return true;
+  const leaf = path[path.length - 1].toLowerCase();
+  return m.secretKeys.some((k) => k === leaf || k === "mios_" + leaf);
+}
+
+function labelOf(m               , path          )         {
+  const named = m.words.fields.get(pathId(path.slice(0, -1)))?.add; // an entry a person named is called just that
+  return m.words.fields.get(pathId(path))?.label || (named ? path[path.length - 1] : humanName(path[path.length - 1] || ""));
+}
+
+function shownValue(m               , path          )                        {
+  const e = m.edits.get(pathId(path));
+  return e ? e.value : valueAt(m.doc.root, path);
+}
+
+function fieldOf(m               , path          )               {
+  const id = pathId(path);
+  const w               = m.words.fields.get(id) || { key: id };
+  const v = shownValue(m, path);
+  const was = valueAt(m.doc.root, path);
+  const like = v === undefined ? was : v;
+  let options = w.options || [];
+  if (w.from) {
+    const t = valueAt(m.doc.root, splitPath(w.from));
+    options = isTable(t) ? Object.keys(t) : options;
+  }
+  let kind                       = "text";
+  if (isSecret(m, path, was) && !Array.isArray(like)) kind = "secret";
+  else if (typeof like === "boolean" || w.type === "switch") kind = "switch";
+  else if (like instanceof TomlNum) kind = /^[+-]?[\d_]+$/.test(like.raw) ? "whole" : /^[+-]?[\d._]+(?:[eE][+-]?\d+)?$/.test(like.raw) ? "number" : "raw";
+  else if (id === "desktop.flatpaks" && m.words.apps.length) kind = "apps";
+  else if (Array.isArray(like)) kind = like.length && like.every(isTable) || w.type === "rows" ? "rows" : like.some((x) => typeof x === "object" && !(x instanceof TomlNum)) ? "raw" : "list";
+  else if (w.type) kind = w.type === "list" || w.type === "rows" ? w.type : "text";
+  else if (isTable(like)) kind = "raw";
+  else if (options.length && !w.other) kind = "choice";
+  else if (/^#[0-9a-f]{6}$/i.test(words(like))) kind = "color";
+  else if (words(like).length > 70 || words(like).includes("\n") || id === "user.bio") kind = "long";
+  if (kind === "choice" && typeof v === "string" && !options.includes(v)) options = options.concat(v);
+  return { id, path, label: labelOf(m, path), text: w.text || "", note: noteFor(m, id), kind, value: v, options, words: w };
+}
+
+function readControl(f              , raw                  , was                       )                        {
+  if (typeof raw === "boolean") return raw;
+  const text = raw.trim();
+  if (f.kind === "secret") {
+    if (text === REDACTED_VALUE) throw new Error("Type the new password itself.");
+    return raw === "" ? was : raw;
+  }
+  if (f.kind === "whole" || f.kind === "number") {
+    if (!/^[+-]?\d+(\.\d+)?$/.test(text) || (f.kind === "whole" && text.includes("."))) throw new Error(f.kind === "whole" ? "This needs a whole number." : "This needs a number.");
+    return new TomlNum(f.kind === "number" && !text.includes(".") ? text + ".0" : text.replace(/^([+-]?)0+(?=\d)/, "$1"));
+  }
+  if (f.kind === "raw") {
+    try {
+      return parseToml("v = " + text).root.v;
+    } catch (_e) {
+      throw new Error("This is not written the way the settings file needs it.");
+    }
+  }
+  if (f.kind === "list" || f.kind === "apps") {
+    const list = Array.isArray(was) ? was : [];
+    const nums = list.length > 0 && list.every((x) => x instanceof TomlNum);
+    return raw.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+      const item = f.kind === "apps" ? l.replace(/^https?:\/\/(?:dl\.)?flathub\.org\/apps\/(?:details\/)?/i, "").split("/")[0] : l;
+      if (nums && !/^[+-]?\d+(\.\d+)?$/.test(item)) throw new Error("“" + item + "” is not a number.");
+      return nums ? new TomlNum(item) : item;
+    });
+  }
+  return f.kind === "long" ? raw.replace(/\r\n/g, "\n") : text;
+}
+
+function checkValue(f              , v                       )         {
+  const n = numeric(v);
+  if (n !== undefined && f.words.min !== undefined && n < f.words.min) return "The smallest value is " + f.words.min + ".";
+  if (n !== undefined && f.words.max !== undefined && n > f.words.max) return "The largest value is " + f.words.max + ".";
+  if (f.words.each && Array.isArray(v)) {
+    const want = f.words.each;
+    if (v.length !== want.length || v.some((x, i) => { const n = numeric(x); return n === undefined || n < want[i][0] || n > want[i][1]; })) {
+      return "This needs " + want.length + " numbers: " + want.map(([a, b]) => "from " + a + " to " + b).join(", then ") + ".";
+    }
+  }
+  if (Array.isArray(v) && emitValue(v).includes(JSON.stringify(REDACTED_VALUE))) return "This list holds passwords that are not shown. Type each of them again to change the list.";
+  return "";
+}
+
+function amount(v                       )                     {
+  const t = Array.isArray(v) ? v[v.length - 1] : v;
+  const m = typeof t === "string" ? /^(\d+)\s*(s|sec|min|h)?$/.exec(t.trim()) : null;
+  return m ? Number(m[1]) * (m[2] === "min" ? 60 : m[2] === "h" ? 3600 : 1) : numeric(t);
+}
+
+function checkRules(m               )           {
+  return m.words.rules.filter((r) => m.edits.has(pathId(splitPath(r.key))) || m.edits.has(pathId(splitPath(r.than)))).flatMap((r) => {
+    const a = amount(shownValue(m, splitPath(r.key))), b = amount(shownValue(m, splitPath(r.than)));
+    if (a === undefined || b === undefined || a * r.times < b || (r.most && a * r.times === b) || (r.zero && b === 0)) return [];
+    return ["“" + labelOf(m, splitPath(r.key)) + "”" + (r.times === 1 ? "" : ", " + r.times + " times over,") + (r.most ? " must not be more than “" : " must be less than “") + labelOf(m, splitPath(r.than)) + "”."];
+  });
+}
+
+function countFields(v                       )         {
+  return isTable(v) ? Object.keys(v).reduce((n, k) => n + countFields(v[k]), 0) : 1;
+}
+
+const REST_GROUP                = { id: "more", label: "Everything else", text: "Settings that belong to no other group.", applies: "", tables: [] };
+
+const groupsOf = new WeakMap                          ();
+
+function allGroups(m               )                  {
+  let all = groupsOf.get(m.doc);
+  if (!all) {
+    const named = new Set(m.words.groups.flatMap((g) => g.tables));
+    const shows = (t        ) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length > 0;
+    const rest = Object.keys(m.doc.root).filter((t) => !named.has(t) && shows(t)).sort();
+    all = m.words.groups.filter((g, n) => !n || g.tables.some(shows)).concat(rest.length ? { ...REST_GROUP, tables: rest } : []);
+    groupsOf.set(m.doc, all);
+  }
+  return all;
+}
+
+function groupOf(m               , path          )                            {
+  return allGroups(m).find((g) => g.tables.includes(path[0]));
+}
+
+function ownValue(m               , id        )          {
+  return Boolean(m.own && m.own.has(id));
+}
+
+function settingsHref(base        , item        )         {
+  return base + (item ? "/" + encodeURIComponent(item) : "");
+}
+
+function control(m               , f              , at        )         {
+  const a = ' id="' + at + '" data-set="' + esc(f.id) + '"' + (f.text ? ' aria-describedby="' + at + '-t"' : "");
+  const v = f.value;
+  if (f.kind === "switch") return '<input class="mh-switch" type="checkbox" role="switch"' + a + (v === true ? " checked" : "") + ">";
+  if (f.kind === "choice") return "<select" + a + ">" + f.options.map((o) => '<option value="' + esc(o) + '"' + (o === v ? " selected" : "") + ">" + esc(humanName(o)) + "</option>").join("") + "</select>";
+  if (f.kind === "secret") {
+    const set = words(v) !== "";
+    const typed = m.edits.has(f.id) ? words(v) : "";
+    return '<input type="password" autocomplete="new-password"' + a + ' value="' + esc(typed) + '" placeholder="' + (set && !typed ? "Hidden. Type here to change it." : "Not set") + '">';
+  }
+  if (f.kind === "whole" || f.kind === "number") {
+    return '<input type="text" inputmode="' + (f.kind === "whole" && (f.words.min === undefined || f.words.min >= 0) ? "numeric" : "text") + '"' + a + ' value="' + esc(v instanceof TomlNum ? v.raw : "") + '">';
+  }
+  if (f.kind === "color") return '<span class="mh-color"><input type="color"' + a + ' value="' + esc(words(v).toLowerCase()) + '"><code>' + esc(words(v)) + "</code></span>";
+  if (f.kind === "list") {
+    const rows = Array.isArray(v) ? v.map((x) => (x instanceof TomlNum ? x.raw : String(x))) : [];
+    return '<textarea rows="' + Math.min(8, Math.max(2, rows.length + 1)) + '" placeholder="One per line"' + a + ">" + esc(rows.join("\n")) + "</textarea>";
+  }
+  if (f.kind === "apps") return appsControl(m, f, a);
+  if (f.kind === "rows") return rowsControl(m, f);
+  if (f.kind === "raw") return '<textarea rows="3" spellcheck="false" class="mh-code"' + a + ">" + esc(v === undefined ? "" : emitValue(v)) + "</textarea>";
+  if (f.kind === "long") return '<textarea rows="4"' + a + ">" + esc(words(v)) + "</textarea>";
+  const list = f.options.length ? ' list="' + at + '-l"' : "";
+  return '<input type="text" autocomplete="off"' + a + list + ' value="' + esc(words(v)) + '">' + (list ? '<datalist id="' + at + '-l">' + f.options.map((o) => '<option value="' + esc(o) + '">').join("") + "</datalist>" : "");
+}
+
+function appsControl(m               , f              , a        )         {
+  const have = texts(f.value);
+  const ids = m.words.apps.map((x) => x.id);
+  const groups = Array.from(new Set(m.words.apps.map((x) => x.group)));
+  return '<div class="mh-apps">' + groups.map((g) => "<fieldset><legend>" + esc(g) + "</legend>" + m.words.apps.filter((x) => x.group === g).map((x) =>
+    '<label class="mh-tick"><input type="checkbox" data-app-of="' + esc(f.id) + '" value="' + esc(x.id) + '"' + (have.includes(x.id) ? " checked" : "") + "><span><b>" + esc(x.label) + "</b> <small>" + esc(x.text) + "</small></span></label>").join("") + "</fieldset>").join("") +
+    '<label class="mh-others">Other programs, one Flathub name or address per line<textarea rows="3"' + a + ">" + esc(have.filter((x) => !ids.includes(x)).join("\n")) + "</textarea></label></div>";
+}
+
+function rowsControl(m               , f              )         {
+  const rows = tables(f.value);
+  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r)).concat(Object.keys(f.words.entry || {}))));
+  return '<div class="mh-rows">' + rows.map((r, n) => {
+    const kept = (f.words.keep || []).includes(words(r.id));
+    const title = words(r.label) || words(r.name) || words(r.id) || words(r.title) || "Entry " + (n + 1);
+    return '<details class="mh-row"><summary>' + esc(title) + "</summary>" + keys.map((k) => {
+      const sub = fieldOf({ ...m, edits: new Map(), doc: { ...m.doc, root: r }, words: { ...m.words, fields: new Map() } }, [k]);
+      const text = r[k] === undefined ? "" : typeof r[k] === "string" ? words(r[k]) : emitValue(r[k]);
+      const secret = isSecret(m, f.path.concat(k), r[k]);
+      return '<label class="mh-part">' + esc(sub.label) + (typeof r[k] === "boolean"
+        ? '<input class="mh-switch" type="checkbox" role="switch" data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '"' + (r[k] === true ? " checked" : "") + ">"
+        : '<input type="' + (secret ? "password" : "text") + '" autocomplete="' + (secret ? "new-password" : "off") + '" data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '" value="' + esc(secret && text === REDACTED_VALUE ? "" : text) + '"' + (secret && text ? ' placeholder="Type it again"' : "") + (kept && ["id", "action"].includes(k) ? " readonly" : "") + ">") + "</label>";
+    }).join("") + (kept ? "" : '<button class="mh-btn" type="button" data-act="row-remove" data-id="' + esc(f.id) + '" data-index="' + n + '">Remove this entry</button>') + "</details>";
+  }).join("") + '<button class="mh-btn" type="button" data-act="row-add" data-id="' + esc(f.id) + '">Add an entry</button></div>';
+}
+
+function renderFieldState(m               , f              , problem = "")         {
+  const edited = m.edits.has(f.id);
+  const own = ownValue(m, f.id);
+  return (problem ? '<span class="mh-warning" role="alert">' + esc(problem) + "</span>" : "") +
+    (edited ? '<span class="mh-badge warn">Not saved</span><button class="mh-link" type="button" data-act="set-undo" data-id="' + esc(f.id) + '">Undo</button>' : own ? '<span class="mh-badge">Changed by you</span>' : "") +
+    (own && !edited && !m.kept.includes(f.path.join(".")) ? '<button class="mh-link" type="button" data-act="set-default" data-id="' + esc(f.id) + '">Back to default</button>' : "");
+}
+
+function details(note        )         {
+  return note ? '<details class="mh-more"><summary>Details</summary><p>' + esc(note) + "</p></details>" : "";
+}
+
+let fieldCount = 0;
+
+function renderField(m               , path          , crumb = "")         {
+  const f = fieldOf(m, path);
+  const at = "mh-set-" + ++fieldCount;
+  const wide = ["long", "list", "apps", "rows", "raw"].includes(f.kind);
+  const range = f.words.min !== undefined && f.words.max !== undefined ? " From " + f.words.min + " to " + f.words.max + "." : "";
+  return '<div class="mh-field' + (wide ? " wide" : "") + '" data-field="' + esc(f.id) + '"><div class="mh-about"><label for="' + at + '">' + esc(f.label) + "</label>" +
+    (crumb ? "<small>" + esc(crumb) + "</small>" : "") + (f.text || range ? '<p id="' + at + '-t">' + esc((f.text + (f.text && range && !/[.!?]$/.test(f.text) ? "." : "") + range).trim()) + "</p>" : "") + details(f.note) + "</div>" +
+    '<div class="mh-control">' + control(m, f, at) + '<div class="mh-set-state" data-field-state>' + renderFieldState(m, f) + "</div></div></div>";
+}
+
+function crumbOf(m               , path          )         {
+  return path.slice(0, -1).map((_p, n) => labelOf(m, path.slice(0, n + 1))).join(" › ");
+}
+
+function childrenOf(m               , path          )           {
+  const t = path.length ? valueAt(m.doc.root, path) : m.doc.root;
+  const have = isTable(t) ? Object.keys(t) : [];
+  for (const [id, w] of m.words.fields) {
+    const p = splitPath(id);
+    if (w.type && p.length === path.length + 1 && path.every((x, n) => x === p[n]) && !have.includes(p[path.length])) have.push(p[path.length]);
+  }
+  for (const e of m.edits.values()) {
+    const k = e.path[path.length];
+    if (e.path.length > path.length && path.every((x, n) => x === e.path[n]) && !have.includes(k)) have.push(k);
+  }
+  const order = path.length ? valueAt(m.order, path) : m.order;
+  const rank = new Map(isTable(order) ? Object.keys(order).map((k, n) => [k, n]                    ) : []);
+  return have.filter((k) => !m.words.fixed.includes(pathId(path.concat(k)))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
+}
+
+function isSection(m               , path          )          {
+  const e = m.edits.get(pathId(path));
+  const v = e ? e.value : valueAt(m.doc.root, path);
+  if (v !== undefined) return isTable(v) && !(e && !valueAt(m.doc.root, path));
+  return Array.from(m.edits.values()).some((x) => x.value !== undefined && x.path.length > path.length && path.every((p, n) => p === x.path[n]));
+}
+
+function tableLink(m               , base        , path          )         {
+  const n = countFields(valueAt(m.doc.root, path));
+  const text = m.words.fields.get(pathId(path))?.text;
+  return '<li><a class="mh-set-link" href="' + esc(settingsHref(base, pathId(path))) + '"><span><b>' + esc(labelOf(m, path)) + "</b>" + (text ? "<small>" + esc(text) + "</small>" : "") +
+    '</span><small class="mh-count">' + n + (n === 1 ? " setting" : " settings") + '</small><span aria-hidden="true">›</span></a></li>';
+}
+
+const SMALL_TABLE = 8;
+
+function renderTable(m               , base        , path          )         {
+  const keys = childrenOf(m, path);
+  const leaves = keys.filter((k) => !isSection(m, path.concat(k)));
+  const subs = keys.filter((k) => isSection(m, path.concat(k)));
+  const w = m.words.fields.get(pathId(path));
+  const small = subs.filter((k) => countFields(valueAt(m.doc.root, path.concat(k))) <= SMALL_TABLE && !Object.values((valueAt(m.doc.root, path.concat(k)) || {})             ).some(isTable));
+  const card = (title        , body        , act = "") => '<section class="mh-card mh-setcard">' + (title ? "<h2>" + esc(title) + act + "</h2>" : "") + body + "</section>";
+  const remove = (k        ) => (w && w.add ? '<button class="mh-link" type="button" data-act="entry-remove" data-id="' + esc(pathId(path.concat(k))) + '">Remove</button>' : "");
+  return (leaves.length ? card("", leaves.map((k) => renderField(m, path.concat(k))).join("")) : "") +
+    small.map((k) => card(labelOf(m, path.concat(k)), childrenOf(m, path.concat(k)).map((x) => renderField(m, path.concat(k, x))).join("") || '<p class="mh-empty">Nothing is set here.</p>', remove(k))).join("") +
+    (subs.length > small.length ? '<ul class="mh-set-links">' + subs.filter((k) => !small.includes(k)).map((k) => tableLink(m, base, path.concat(k))).join("") + "</ul>" : "") +
+    (w && w.add ? '<form class="mh-form" data-act="entry-add" data-id="' + esc(pathId(path)) + '"><input name="name" aria-label="Name" placeholder="' + esc(w.example || "Name") + '" autocomplete="off"><button class="mh-btn" type="submit">' + esc(w.add) + "</button></form>" : "");
+}
+
+function cardsOf(m               , group        )                 {
+  const known = (k        ) => valueAt(m.doc.root, splitPath(k)) !== undefined || Boolean(m.words.fields.get(pathId(splitPath(k)))?.type);
+  return m.words.cards.filter((c) => c.group === group).map((c) => ({ ...c, keys: c.keys.filter(known) })).filter((c) => c.keys.length);
+}
+
+function renderCards(m               , group        , only = -1)         {
+  return cardsOf(m, group).map((c, n) => (only >= 0 && only !== n ? "" : '<section class="mh-card mh-setcard"><h2>' + esc(c.label) + "</h2>" + (c.text ? '<p class="mh-doc">' + esc(c.text) + "</p>" : "") +
+    (c.keys.includes("colors") ? renderPalettes(m) : "") + c.keys.filter((k) => k !== "colors").map((k) => renderField(m, splitPath(k))).join("") + "</section>")).join("");
+}
+
+function renderPalettes(m               )         {
+  const now = (k        ) => words(shownValue(m, ["colors", k])).toLowerCase();
+  return '<div class="mh-palettes" role="group" aria-label="Color sets">' + m.words.palettes.map((p, n) => {
+    const on = Object.keys(p.colors).every((k) => words(p.colors[k]).toLowerCase() === now(k));
+    return '<button type="button" data-act="palette" data-index="' + n + '" aria-pressed="' + on + '"><span class="mh-swatches" aria-hidden="true">' + ["bg", "fg", "accent", "cursor", "success", "error"].map((k) =>
+      '<i style="background:' + (/^#[0-9a-f]{6}$/i.test(words(p.colors[k])) ? words(p.colors[k]) : "transparent") + '"></i>').join("") + "</span>" + esc(p.label) + "</button>";
+  }).join("") + "</div>";
+}
+
+function renderSetup(m               , base        , step = -1)         {
+  const start = m.words.groups[0];
+  const text = (id        ) => words(shownValue(m, splitPath(id)));
+  const name = text("user.name") || text("identity.fullname") || text("identity.username");
+  const done = m.words.essentials.filter((k) => text(k).trim() && text(k) !== "").length, all = m.words.essentials.length;
+  const cards = cardsOf(m, start.id);
+  if (step >= 0 && step < cards.length) {
+    return '<div class="mh-guide"><p class="mh-note">Step ' + (step + 1) + " of " + cards.length + '</p><progress max="' + cards.length + '" value="' + (step + 1) + '" aria-label="Guide"></progress></div>' + renderCards(m, start.id, step) +
+      '<div class="mh-actions">' + (step ? '<button class="mh-btn" type="button" data-act="guide" data-step="' + (step - 1) + '">Back</button>' : "") +
+      '<button class="mh-btn primary" type="button" data-act="guide" data-step="' + (step + 1 < cards.length ? step + 1 : -1) + '">' + (step + 1 < cards.length ? "Next" : "Finish") + "</button>" +
+      (step + 1 < cards.length ? '<button class="mh-btn" type="button" data-act="guide" data-step="-1">Close the guide</button>' : "") + "</div>";
+  }
+  return '<section class="mh-card mh-profile"><span class="mh-avatar" aria-hidden="true">' + esc((name.trim()[0] || "M").toUpperCase()) + '</span><div><h2>' + esc(name || "Your profile") + "</h2>" +
+    "<p>" + esc([text("identity.username") && "Signs in as " + text("identity.username"), text("identity.hostname") && "this machine is called " + text("identity.hostname"), text("mios.name") && "your assistant is " + text("mios.name")].filter(Boolean).join(", ")) + "</p></div>" +
+    '<div class="mh-essentials"><label>' + (done === all ? "Everything important is filled in" : done + " of " + all + " important answers given") + '<progress max="' + all + '" value="' + done + '"></progress></label>' +
+    '<button class="mh-btn' + (done === all ? "" : " primary") + '" type="button" data-act="guide" data-step="0">Setup guide</button></div></section>' + renderCards(m, start.id) +
+    '<h2 class="mh-set-h">All settings</h2><ul class="mh-set-links">' + allGroups(m).slice(1).map((g) =>
+      '<li><a class="mh-set-link" href="' + esc(settingsHref(base, g.id)) + '"><span><b>' + esc(g.label) + "</b><small>" + esc(g.text) + '</small></span><span aria-hidden="true">›</span></a></li>').join("") + "</ul>";
+}
+
+function renderGroup(m               , base        , g               )         {
+  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + '</h2><ul class="mh-set-links">' + g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length).map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+}
+
+function renderChanges(m               )         {
+  const was = (e          ) => valueAt(m.doc.root, e.path);
+  const say = (path          , v                       ) => (v === undefined ? "not set" : isSecret(m, path, valueAt(m.doc.root, path)) ? (v === "" ? "not set" : "a secret") : typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" ? v || "empty" : emitValue(v)).slice(0, 120);
+  const own = m.own ? Array.from(m.own.values()).filter((o) => !m.edits.has(pathId(o.path)) && valueAt(m.doc.root, o.path) !== undefined) : [];
+  return '<section class="mh-card mh-setcard"><h2>Not saved yet</h2>' + (m.edits.size ? '<ul class="mh-notices">' + Array.from(m.edits.entries()).map(([id, e]) =>
+    "<li><span><b>" + esc(labelOf(m, e.path)) + "</b><br><small>" + esc(crumbOf(m, e.path)) + "</small><br>" + esc(say(e.path, was(e))) + " → " + esc(say(e.path, e.value)) + '</span><button class="mh-btn" type="button" data-act="set-undo" data-id="' + esc(id) + '">Undo</button></li>').join("") + "</ul>"
+    : '<p class="mh-empty">Nothing is waiting to be saved.</p>') + "</section>" +
+    (m.own ? '<section class="mh-card mh-setcard"><h2>Changed by you</h2>' + (own.length ? own.slice(0, 200).map((o) => renderField(m, o.path, crumbOf(m, o.path))).join("") : '<p class="mh-empty">Every setting has its default value.</p>') + "</section>" : "");
+}
+
+const FOUND_MAX = 40;
+
+function searchSettings(m               , query        )                                                              {
+  const want = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const out                                                       = [];
+  const walk = (t           , path          ) => {
+    for (const k of Object.keys(t)) {
+      const at = path.concat(k), id = pathId(at), w = m.words.fields.get(id);
+      if (m.words.fixed.includes(id)) continue;
+      const name = ((w && w.label) || humanName(k)).toLowerCase() + " " + k.toLowerCase();
+      const rest = id.toLowerCase() + " " + ((w && w.text) || "").toLowerCase();
+      const section = isTable(t[k]);
+      if (want.every((x) => name.includes(x))) out.push({ path: at, rank: (w ? 0 : 2) + at.length / 10, section });
+      else if (want.every((x) => name.includes(x) || rest.includes(x))) out.push({ path: at, rank: 4 + (w ? 0 : 2) + at.length / 10, section });
+      if (section) walk(t[k]             , at);
+    }
+  };
+  if (want.length) walk(m.doc.root, []);
+  out.sort((a, b) => a.rank - b.rank);
+  const fields = out.filter((x) => !x.section).map((x) => x.path), sections = out.filter((x) => x.section).map((x) => x.path);
+  return { fields: fields.slice(0, FOUND_MAX), sections: sections.slice(0, 8), more: fields.length > FOUND_MAX };
+}
+
+function renderFound(m               , base        , query        )         {
+  const r = searchSettings(m, query);
+  if (!r.fields.length && !r.sections.length) return renderState("empty", "No setting is called “" + query.trim() + "”.", "Try another word.");
+  return (r.fields.length ? '<section class="mh-card mh-setcard">' + r.fields.map((p) => renderField(m, p, crumbOf(m, p))).join("") + (r.more ? '<p class="mh-empty">There are more. Type another word to narrow it down.</p>' : "") + "</section>" : "") +
+    (r.sections.length ? '<ul class="mh-set-links">' + r.sections.map((p) => tableLink(m, base, p)).join("") + "</ul>" : "");
+}
+
+function renderSettingsNav(m               , base        , item        )         {
+  const groups = allGroups(m);
+  const open = groups.find((g) => g.id === item) || (item && item !== "changes" ? groupOf(m, splitPath(item)) : undefined) || (item === "changes" ? undefined : groups[0]);
+  const n = (m.own ? m.own.size : 0) + m.edits.size;
+  const link = (id        , label        , on         , more = "") => '<li><a class="mh-nav-link' + (on ? " active" : "") + '" href="' + esc(settingsHref(base, id)) + '"' + (on ? ' aria-current="page"' : "") + ">" + esc(label) + more + "</a></li>";
+  const list = "<ul>" + groups.map((g, i) => link(i ? g.id : "", g.label, g === open)).join("") + link("changes", "Your changes", item === "changes", n ? "<small>" + n + "</small>" : "") + "</ul>";
+  return list + '<details class="mh-menu"><summary><span>' + esc(open ? open.label : "Your changes") + '</span><span class="mh-caret" aria-hidden="true">&#9662;</span></summary><div class="mh-drop">' + list + "</div></details>";
+}
+
+function renderSaveBar(m               , busy         , problems          , base        )         {
+  const n = m.edits.size;
+  if (!n && !problems.length) return "";
+  return (problems.length ? '<div class="mh-problems" role="alert"><b>Nothing was saved.</b><ul>' + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") +
+    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a><span class="mh-spacer"></span>' +
+    '<button class="mh-btn" type="button" data-act="set-undo-all"' + (busy ? " disabled" : "") + ">Undo all</button>" +
+    '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>";
+}
+
+function appliesText(m               , edits            )         {
+  const when = new Map                  ();
+  for (const e of edits) {
+    const g = groupOf(m, e.path);
+    const t = (g && g.applies) || "after the next restart of this machine";
+    const name = labelOf(m, e.path);
+    if (!(when.get(t) || []).includes(name)) when.set(t, (when.get(t) || []).concat(name));
+  }
+  return Array.from(when.entries()).map(([t, names]) => names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more" : "") + ": " + t + ".").join(" ");
+}
+
+function settingsPage(m               , base        , item        , query        , step        )         {
+  if (query.trim()) return renderFound(m, base, query);
+  const groups = allGroups(m);
+  if (!groups.length) return renderTable(m, base, splitPath(item));
+  if (!item || item === groups[0].id) return renderSetup(m, base, step);
+  if (item === "changes") return renderChanges(m);
+  const g = groups.find((x) => x.id === item);
+  const note = (x                           ) => (x && x.applies ? '<p class="mh-doc">Changes here take effect ' + esc(x.applies) + ".</p>" : "");
+  if (g) return '<h2 class="mh-set-title" tabindex="-1">' + esc(g.label) + "</h2>" + note(g) + renderGroup(m, base, g);
+  let path = splitPath(item);
+  if (path.length > 1 && !isSection(m, path)) path = path.slice(0, -1);
+  if (!isTable(valueAt(m.doc.root, path))) return renderState("empty", "This setting does not exist.", "It may have been renamed. Use the search above.");
+  const home = groupOf(m, path);
+  return '<nav class="mh-crumbs" aria-label="You are here">' + (home ? '<a href="' + esc(settingsHref(base, home.id)) + '">' + esc(home.label) + "</a>" : "") + path.slice(0, -1).map((_p, n) =>
+    '<a href="' + esc(settingsHref(base, pathId(path.slice(0, n + 1)))) + '">' + esc(labelOf(m, path.slice(0, n + 1))) + "</a>").join("") + "</nav>" +
+    '<h2 class="mh-set-title" tabindex="-1">' + esc(labelOf(m, path)) + "</h2>" + note(home) + (m.words.fields.get(pathId(path))?.text ? '<p class="mh-doc">' + esc(m.words.fields.get(pathId(path))?.text) + "</p>" : "") + details(noteFor(m, pathId(path))) + renderTable(m, base, path);
+}
+
+function withPart(m               , f              , row        , part        , raw                  )            {
+  const list = copyValue(f.value === undefined ? [] : f.value)               ;
+  const r = list[row];
+  const was = r[part];
+  if (typeof raw === "boolean") r[part] = raw;
+  else if (raw === "" && isSecret(m, f.path.concat(part), was)) return list;
+  else if (was === undefined || typeof was === "string") {
+    if (raw === "" && was === undefined) return list;
+    r[part] = raw;
+  } else r[part] = readControl({ ...f, kind: was instanceof TomlNum ? (/[.eE]/.test(was.raw) ? "number" : "whole") : "raw" }, raw, was)             ;
+  return list;
+}
+
+function emptyEntry(f              )            {
+  if (f.words.entry) return copyValue(f.words.entry)             ;
+  const first = tables(f.value)[0] || newTable();
+  return Object.assign(newTable(), Object.fromEntries(Object.keys(first).map((k) => [k, typeof first[k] === "string" ? "" : typeof first[k] === "boolean" ? false : copyValue(first[k])])));
+}
+
+function themeVars(m               )                     {
+  const c = (k        ) => words(shownValue(m, ["colors", k]));
+  return ([["--bg", c("bg")], ["--fg", c("fg")], ["--panel", c("accent")], ["--accent", c("cursor")], ["--ok", c("success")], ["--ok2", c("ansi_10_bright_green") || c("success")], ["--bad", c("error")],
+    ["--mut", c("subtle") || c("muted")], ["--warn", c("warning")], ["--info", c("info")]]                      ).filter(([, v]) => /^#[0-9a-f]{6}$/i.test(v));
+}
+
+// ---- setpage.ts
+function serverStore(base        )                {
+  const get = async (url        )                    => {
+    const r = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+    if (r.status === 401) window.location.href = "/login";
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r;
+  };
+  return {
+    base, saved: "Saved.",
+    read: async () => (await get("/portal/config")).text(),
+    about: async () => {
+      const j = (await (await get("/portal/config?about=1")).json())                                                                          ;
+      if (typeof j.shipped !== "string" || !Array.isArray(j.own)) return null;
+      return { shipped: j.shipped, own: new Map(j.own.map((o) => [pathId(o.path), { path: o.path, below: o.below === null ? undefined : parseToml("v = " + o.below).root.v }])) };
+    },
+    write: async (edits) => {
+      let r          ;
+      try {
+        const toml = editToml(await (await get("/portal/config")).text(), edits);
+        r = await fetch("/portal/config", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ toml }) });
+      } catch (_e) {
+        return ["This machine did not answer. Open the page again to see what is saved."];
+      }
+      if (r.ok) return [];
+      if (r.status === 401) window.location.href = "/login";
+      const j = (await r.json().catch(() => ({})))                                         ;
+      return Array.isArray(j.errors) && j.errors.length ? j.errors : [j.error || "This machine refused the change (" + r.status + ")."];
+    },
+  };
+}
+
+function mountSettings(box             , store               , say                        )               {
+  let m                       = null;
+  let shipped                 = null;
+  let item = "", query = "", step = -1, busy = false;
+  let problems           = [];
+  const wrong = new Map                ();
+  box.className = "mh-settings";
+  box.innerHTML = '<div class="mh-set-grid"><div class="mh-set-top"><input type="search" data-set-search placeholder="Search settings" aria-label="Search settings" autocomplete="off"></div>' +
+    '<nav class="mh-set-nav" aria-label="Settings"></nav><div class="mh-set-body">' + renderState("loading", "Loading the settings...") + '</div><div class="mh-set-foot"></div></div>';
+  const part = (cls        ) => box.querySelector             ("." + cls)               ;
+
+  const paintFoot = ()       => {
+    if (!m) return;
+    part("mh-set-foot").innerHTML = renderSaveBar(m, busy, problems, store.base);
+    part("mh-set-nav").innerHTML = renderSettingsNav(m, store.base, item);
+  };
+  const paintAll = ()       => {
+    if (!m) return;
+    const open = Array.from(box.querySelectorAll("details.mh-row")).map((d) => d.hasAttribute("open"));
+    const at = (document.activeElement                      )?.dataset?.set;
+    part("mh-set-body").innerHTML = settingsPage(m, store.base, item, query, step);
+    box.querySelectorAll("details.mh-row").forEach((d, n) => d.toggleAttribute("open", Boolean(open[n])));
+    if (at) Array.from(box.querySelectorAll             ("[data-set]")).find((x) => x.dataset.set === at)?.focus({ preventScroll: true });
+    paintFoot();
+  };
+  const tint = ()       => { if (m) for (const [k, v] of themeVars(m)) document.documentElement.style.setProperty(k, v); };
+  const setEdit = (path          , value                       )       => {
+    if (!m) return;
+    const id = pathId(path);
+    if (sameValue(value, valueAt(m.doc.root, path))) m.edits.delete(id);
+    else m.edits.set(id, { path, value });
+    problems = [];
+    if (path[0] === "colors") tint();
+  };
+  const paintField = (id        )       => {
+    if (!m) return;
+    for (const el of box.querySelectorAll             ("[data-field]")) {
+      const state = el.dataset.field === id ? el.querySelector("[data-field-state]") : null;
+      if (state) state.innerHTML = renderFieldState(m, fieldOf(m, splitPath(id)), wrong.get(id));
+    }
+    paintFoot();
+  };
+  const take = (id        , next                             )       => {
+    if (!m) return;
+    const path = splitPath(id);
+    try {
+      const v = next();
+      const bad = checkValue(fieldOf(m, path), v);
+      if (bad) throw new Error(bad);
+      wrong.delete(id);
+      setEdit(path, v);
+    } catch (e) {
+      wrong.set(id, (e         ).message);
+    }
+    paintField(id);
+  };
+  const load = async ()                => {
+    try {
+      const text = await store.read();
+      const edits = m ? m.edits : new Map                  ();
+      m = makeModel(text, shipped, m ? m.own : null);
+      m.edits = edits;
+      paintAll();
+    } catch (_e) {
+      part("mh-set-body").innerHTML = renderState("error", "The settings could not be read.", "Open the page again in a moment.", '<button class="mh-btn" type="button" data-act="set-again">Try again</button>');
+      return;
+    }
+    const about = await store.about().catch(() => null);
+    if (!about || !m) return;
+    shipped = about.shipped ? parseToml(about.shipped) : shipped;
+    m = { ...makeModel(m.doc.text, shipped, about.own), edits: m.edits };
+    paintAll();
+  };
+  const save = async ()                => {
+    if (!m || busy) return;
+    const edits = Array.from(m.edits.values());
+    problems = edits.filter((e) => e.value === REDACTED_VALUE).map((e) => e.path.join(".") + " holds a placeholder instead of a password.").concat(Array.from(wrong.values()), checkRules(m));
+    if (problems.length) { paintFoot(); return; }
+    busy = true;
+    paintFoot();
+    const note = appliesText(m, edits);
+    problems = await store.write(edits);
+    busy = false;
+    if (problems.length) { paintFoot(); return; }
+    edits.forEach((e) => m?.edits.delete(pathId(e.path)));
+    say(store.saved + " " + note);
+    await load();
+  };
+
+  box.addEventListener("input", (e) => {
+    const t = e.target                    ;
+    if (t.matches("[data-set-search]")) { query = t.value; paintAll(); return; }
+    const id = t.dataset.set;
+    if (!m || t.type === "checkbox" || t.tagName === "SELECT") return;
+    const row = t.dataset.rowOf;
+    if (row) { take(row, () => withPart(m                 , fieldOf(m                 , splitPath(row)), Number(t.dataset.row), t.dataset.part || "", t.value)); return; }
+    if (!id) return;
+    const f = fieldOf(m, splitPath(id));
+    take(id, () => {
+      const v = readControl(f, t.value, valueAt((m                 ).doc.root, f.path));
+      const ticked = f.kind === "apps" ? Array.from(box.querySelectorAll                  ("[data-app-of]")).filter((x) => x.dataset.appOf === id && x.checked).map((x) => x.value) : [];
+      return f.kind === "apps" ? ticked.concat(v            ) : v;
+    });
+    const shown = t.parentElement && t.type === "color" ? t.parentElement.querySelector("code") : null;
+    if (shown) shown.textContent = t.value;
+  });
+  box.addEventListener("change", (e) => {
+    const t = e.target                    ;
+    if (!m) return;
+    const app = t.dataset.appOf, row = t.dataset.rowOf, id = t.dataset.set;
+    if (app) take(app, () => { const have = (shownValue(m                 , splitPath(app)) || [])            ; return t.checked ? have.concat(t.value) : have.filter((x) => x !== t.value); });
+    else if (row && t.type === "checkbox") take(row, () => withPart(m                 , fieldOf(m                 , splitPath(row)), Number(t.dataset.row), t.dataset.part || "", t.checked));
+    else if (id && t.type === "checkbox") take(id, () => t.checked);
+    else if (id && t.tagName === "SELECT") take(id, () => t.value);
+  });
+  box.addEventListener("submit", (e) => {
+    const form = e.target                   ;
+    e.preventDefault();
+    if (!m || form.dataset.act !== "entry-add") return;
+    const path = splitPath(form.dataset.id || "");
+    const name = (form.elements.namedItem("name")                    ).value.trim();
+    const w = m.words.fields.get(pathId(path));
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) || valueAt(m.doc.root, path.concat(name)) !== undefined) { say("Type a new name of letters, digits and hyphens, for example " + ((w && w.example) || "name") + "."); return; }
+    const entry = (w && w.entry) || {};
+    for (const k of Object.keys(entry)) setEdit(path.concat(name, k), entry[k]);
+    paintAll();
+  });
+  box.addEventListener("click", (e) => {
+    const b = (e.target           ).closest             ("[data-act]");
+    if (!m || !b) { if (b && b.dataset.act === "set-again") void load(); return; }
+    const act = b.dataset.act, id = b.dataset.id || "", path = splitPath(id);
+    if (act === "set-save") void save();
+    else if (act === "set-undo-all") { m.edits.clear(); wrong.clear(); problems = []; tint(); paintAll(); }
+    else if (act === "set-undo") { m.edits.delete(id); wrong.delete(id); tint(); paintAll(); }
+    else if (act === "set-default") {
+      const below = m.own && m.own.get(id) ? m.own.get(id)?.below : undefined;
+      setEdit(path, below === REDACTED_VALUE ? undefined : below);
+      wrong.delete(id);
+      paintAll();
+    } else if (act === "guide") { step = Number(b.dataset.step); paintAll(); box.querySelector(".mh-set-body")?.scrollIntoView({ block: "nearest" }); }
+    else if (act === "palette") {
+      const p = m.words.palettes[Number(b.dataset.index)];
+      for (const k of Object.keys(p.colors)) setEdit(["colors", k], p.colors[k]);
+      paintAll();
+    } else if (act === "row-add" || act === "row-remove") {
+      const f = fieldOf(m, path);
+      const rows = (Array.isArray(f.value) ? f.value : [])               ;
+      take(id, () => (act === "row-add" ? rows.concat(emptyEntry(f)) : rows.filter((_r, n) => n !== Number(b.dataset.index))));
+      paintAll();
+    } else if (act === "entry-remove") { for (const k of Array.from(m.edits.keys())) if (k.startsWith(id + ".")) m.edits.delete(k); setEdit(path, undefined); paintAll(); }
+  });
+  window.addEventListener("beforeunload", (e) => { if (m && m.edits.size) e.preventDefault(); });
+  void load();
+  return {
+    show: (next) => {
+      if (next === item && !query) return;
+      item = next;
+      step = -1;
+      query = "";
+      (box.querySelector("[data-set-search]")                    ).value = "";
+      paintAll();
+    },
+    reload: load,
+    model: () => m,
+  };
+}
+
 // ---- app.ts
 const RENDERERS                                                   = {
   overview: renderOverview, services: renderServices, storage: renderStorage, network: renderNetwork, logs: renderTracing, accounts: renderAccounts,
@@ -1591,7 +2666,7 @@ function go(s           , place       , moveFocus = true)       {
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
-  if (place.page === "settings" && !peerOf(s)) openFrame("settings", "/portal/configurator", "");
+  if (place.page === "settings" && !peerOf(s)) openSettings(s);
   if (moveFocus) {
     q('.mh-page[data-page="' + open + '"] h1')?.focus({ preventScroll: true });
     const main = q("#mh-main");
@@ -1605,6 +2680,19 @@ function go(s           , place       , moveFocus = true)       {
   }
   if (!embedded) store("last", routeHref(place.host, place.page));
   else if (moveFocus) window.parent.postMessage({ mios: "page", page: place.page }, "*");
+}
+
+let settings                                                      = null;
+
+function openSettings(s           )       {
+  const box = q("[data-settings]");
+  if (!box) return;
+  if (!settings) {
+    const store = serverStore("");
+    settings = { store, view: mountSettings(box, store, toast) };
+  }
+  settings.store.base = routeHref(s.place.host, "settings");
+  settings.view.show(s.place.item);
 }
 
 function openFrame(name        , src        , empty        , off = "")       {
@@ -1621,7 +2709,7 @@ function openFrame(name        , src        , empty        , off = "")       {
     return;
   }
   const f = document.createElement("iframe");
-  f.title = name === "chat" ? "AI chat" : "Settings";
+  f.title = "AI chat";
   f.src = src;
   f.setAttribute("allow", "clipboard-read; clipboard-write; microphone");
   box.textContent = "";

@@ -1,0 +1,143 @@
+// AI-hint: The Settings page as a file, usr/share/mios/configurator/mios.html: the same page as in the Portal, for a machine without one (before an install, for `mios build`, and behind `miosd config-server`). Opened as a file it edits a mios.toml of the person's choice: only the values they change are written into it. The installers put their staged mios.toml into the page as window.MIOS_BOOTSTRAP_TOML.
+// AI-related: /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/bundle.ts, /usr/share/mios/configurator/mios.html, /build-mios.ps1, /usr/libexec/mios/mios-configurator-launch, /tests/test-portal-settings.sh
+// AI-functions: fileStore, bootEditor
+
+import { homeCss } from "./styles.ts";
+import { esc } from "./render.ts";
+import { copyValue, editToml, isTable, parseToml, pathId, sameValue, valueAt } from "./toml.ts";
+import type { TomlEdit, TomlTable } from "./toml.ts";
+import type { OwnValues } from "./settings.ts";
+import { themeVars } from "./settings.ts";
+import { mountSettings, serverStore } from "./setpage.ts";
+import type { SettingsStore } from "./setpage.ts";
+
+interface FileHandle {
+  name: string;
+  getFile(): Promise<File>;
+  createWritable(): Promise<{ write(text: string): Promise<void>; close(): Promise<void> }>;
+}
+
+interface PickerWindow {
+  MIOS_BOOTSTRAP_TOML?: string;
+  showOpenFilePicker?: (o: unknown) => Promise<FileHandle[]>;
+  showSaveFilePicker?: (o: unknown) => Promise<FileHandle>;
+}
+
+/** Every value of a file as a change to another one. */
+function leavesOf(t: TomlTable, path: string[] = []): TomlEdit[] {
+  return Object.keys(t).flatMap((k): TomlEdit[] => {
+    const v = t[k];
+    return isTable(v) && Object.keys(v).length ? leavesOf(v, path.concat(k)) : [{ path: path.concat(k), value: copyValue(v) }];
+  });
+}
+
+export interface FileStore extends SettingsStore {
+  open(text: string, handle: FileHandle | null): void;
+  name(): string;
+}
+
+/** A settings file on this computer over the values MiOS ships (seed). */
+export function fileStore(seed: string, start: string, save: (text: string, handle: FileHandle | null) => Promise<FileHandle | null>): FileStore {
+  let file = start;
+  let handle: FileHandle | null = null;
+  const base = parseToml(seed).root;
+  // The whole settings file of an install is shown and changed as it is; a person's own file holds only their changes.
+  const whole = (): boolean => isTable(valueAt(parseToml(file).root, ["portal", "settings"]));
+  return {
+    base: "#", saved: "Saved as mios.toml.",
+    open: (text, h) => { parseToml(text); file = text; handle = h; },
+    name: () => (handle ? handle.name : file ? "mios.toml" : "New settings file"),
+    read: async () => (whole() ? file : editToml(seed, leavesOf(parseToml(file).root).filter((e) => !sameValue(e.value, valueAt(base, e.path))))),
+    about: async () => {
+      if (whole()) return { shipped: file, own: null };
+      const own: OwnValues = new Map();
+      for (const e of leavesOf(parseToml(file).root)) if (!sameValue(e.value, valueAt(base, e.path))) own.set(pathId(e.path), { path: e.path, below: valueAt(base, e.path) });
+      return { shipped: seed, own };
+    },
+    write: async (edits) => {
+      // A value that is the shipped one again leaves the person's file.
+      const all = whole();
+      const next = editToml(file, edits.map((e) => (!all && sameValue(e.value, valueAt(base, e.path)) ? { path: e.path, value: undefined } : e)));
+      try {
+        handle = await save(next, handle);
+      } catch (e) {
+        return [(e as Error).name === "AbortError" ? "You closed the window that asks where to save." : "The file could not be written: " + (e as Error).message];
+      }
+      file = next;
+      return [];
+    },
+  };
+}
+
+async function saveFile(text: string, handle: FileHandle | null): Promise<FileHandle | null> {
+  const pick = (window as unknown as PickerWindow).showSaveFilePicker;
+  const to = handle || (pick ? await pick({ suggestedName: "mios.toml", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
+  if (to) {
+    const w = await to.createWritable();
+    await w.write(text);
+    await w.close();
+    return to;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  a.download = "mios.toml";
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return null;
+}
+
+export function bootEditor(): void {
+  const root = document.getElementById("ms-root");
+  const seed = document.getElementById("ms-seed")?.textContent || "";
+  if (!root) return;
+  const win = window as unknown as PickerWindow;
+  const local = window.location.protocol === "file:";
+  const staged = win.MIOS_BOOTSTRAP_TOML || "";
+  const files = fileStore(seed, staged.trim() ? staged : "", saveFile);
+  const store: SettingsStore = local ? files : serverStore("#");
+  const style = document.createElement("style");
+  style.textContent = homeCss(0);
+  document.head.appendChild(style);
+  root.innerHTML = '<div class="mh-shell" data-nav-hidden="true"><header class="mh-top"><a class="mh-brand" href="' + (local ? "#" : "/") + '">Mi<b>OS</b></a>' +
+    (local ? '<span class="mh-note mh-t" data-file></span><span class="mh-spacer"></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
+    '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header><div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
+  const toast = root.querySelector<HTMLElement>("[data-toast]") as HTMLElement;
+  const say = (text: string): void => {
+    toast.textContent = text + (local && text.startsWith(store.saved) ? " Keep it in .config/mios in your home folder, then run “mios build”." : "");
+    toast.classList.add("open");
+    window.setTimeout(() => toast.classList.remove("open"), 8000);
+  };
+  const item = (): string => {
+    try { return decodeURIComponent(window.location.hash.replace(/^#\/?/, "")); } catch (_e) { return ""; }
+  };
+  const view = mountSettings(root.querySelector("[data-settings]") as HTMLElement, store, say);
+  const paint = (): void => {
+    const m = view.model();
+    if (m) for (const [k, v] of themeVars(m)) document.documentElement.style.setProperty(k, v);
+    const name = root.querySelector("[data-file]");
+    if (name) name.innerHTML = esc(files.name());
+  };
+  const opened = async (text: string, handle: FileHandle | null): Promise<void> => {
+    try {
+      files.open(text, handle);
+      await view.reload();
+      paint();
+    } catch (e) {
+      say("This is no MiOS settings file. " + (e as Error).message);
+    }
+  };
+  const input = root.querySelector<HTMLInputElement>("input[type=file]");
+  input?.addEventListener("change", () => { const f = input.files && input.files[0]; if (f) void f.text().then((t) => opened(t, null)); });
+  root.addEventListener("click", (e) => {
+    const act = (e.target as Element).closest<HTMLElement>("[data-file-act]")?.dataset.fileAct;
+    if (act === "new") void opened("", null);
+    if (act !== "open") return;
+    if (!win.showOpenFilePicker) { input?.click(); return; }
+    void win.showOpenFilePicker({ types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }).then(async ([h]) => opened(await (await h.getFile()).text(), h)).catch(() => undefined);
+  });
+  window.addEventListener("hashchange", () => view.show(item()));
+  view.show(item());
+  void view.reload().then(paint);
+}
+
+if (typeof document !== "undefined") bootEditor();
