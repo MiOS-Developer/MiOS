@@ -172,7 +172,6 @@ enable mios-whisper.service
 enable mios-webtools-firecrawl-api.service
 enable mios-webtools-firecrawl-worker.service
 enable mios-webtools-redis.service
-disable mios-ceph.service
 disable mios-headscale.service
 enable mios-k3s.service
 enable mios-llm-heavy.service
