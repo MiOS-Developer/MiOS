@@ -5371,8 +5371,8 @@ mod tests {
         let status = serde_json::json!({
             "Peer": {
                 "p1": {
-                    "DNSName": "codex-environment-1.example.ts.net.",
-                    "HostName": "codex-environment",
+                    "DNSName": "offline-peer.example.ts.net.",
+                    "HostName": "offline-peer",
                     "OS": "linux",
                     "Online": false,
                     "Tags": ["tag:mios"],
@@ -5416,7 +5416,7 @@ mod tests {
             .collect();
         assert!(!names
             .iter()
-            .any(|(n, _, _)| n.contains("codex-environment")));
+            .any(|(n, _, _)| n.contains("offline-peer")));
         assert!(!names.iter().any(|(n, _, _)| *n == "mios-full"));
         assert!(names.contains(&("mios-ps5", true, false)));
         assert!(names.contains(&("kvm-0000", true, false)));
