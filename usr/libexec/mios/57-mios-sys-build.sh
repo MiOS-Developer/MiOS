@@ -17,6 +17,13 @@ fi
 
 log() { printf '[57-mios-sys-build] %s\n' "$*"; }
 
+# A login shell may point podman at the socket of the running system (CONTAINER_HOST). That podman has no --root, and
+# the build and the prune below would run in the live image store.
+_podman_local() {
+    /usr/bin/env -u CONTAINER_HOST -u CONTAINER_CONNECTION \
+      /usr/bin/podman --remote=false --root "$STORE" --runroot "$SCRATCH/run" "$@"
+}
+
 if [ "${MIOS_BAKE_BOUND_IMAGES:-1}" != "1" ]; then
     log "SKIP bound-images bake for mios-base, mios-sys, mios-cuda and mios-piper"
     exit 0
@@ -111,7 +118,7 @@ build_image_with_retry() {
     while [[ $attempt -le $max_attempts ]]; do
         log "Attempt $attempt/$max_attempts: Building $target_tag"
         if CONTAINERS_STORAGE_CONF="$CONF" CONTAINERS_REGISTRIES_CONF="$REG_CONF" TMPDIR="$SCRATCH/tmp" \
-          podman --root "$STORE" --runroot "$SCRATCH/run" build \
+          _podman_local build \
           --network=host \
           --cap-add all \
           --security-opt seccomp=unconfined \
@@ -138,7 +145,7 @@ build_image_with_retry() {
         exit 1
     fi
 
-    if ! CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image exists "$target_tag"; then
+    if ! CONTAINERS_STORAGE_CONF="$CONF" _podman_local image exists "$target_tag"; then
         log "ERROR: Image verification failed: $target_tag does not exist after build"
         exit 1
     fi
@@ -185,7 +192,7 @@ build_image_with_retry "$_native_image" /usr/share/mios/llamacpp/native \
   --build-arg "BUILD_BASE=$_native_base" --build-arg "SOURCE_COMMIT=$_native_commit" \
   --build-arg "BUILD_JOBS=$_native_jobs"
 install -d -m 0755 "$_native_dir"
-CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" --runroot "$SCRATCH/run" run \
+CONTAINERS_STORAGE_CONF="$CONF" _podman_local run \
   --rm --network=none --read-only --cap-drop=all --security-opt=no-new-privileges \
   --entrypoint=/usr/bin/tar "$_native_image" -C /usr/libexec/mios/llamacpp-native -cf - . \
   | tar -xf - -C "$_native_dir" --no-same-owner
@@ -240,14 +247,14 @@ build_image_with_retry "$_forge_image" "/usr/share/mios/forge" \
   --build-arg "GO_MEMORY_LIMIT=$_forge_go_memory"
 
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
-_base_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-base:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_sys_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-sys --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-cuda --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_sunshine_image" --format '{{.Digest}}')"
-_node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_node_image" --format '{{.Digest}}')"
-_native_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_native_image" --format '{{.Digest}}')"
-_forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$_forge_image" --format '{{.Digest}}')"
+_base_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-base:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
+_sys_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-sys --format '{{.Digest}}' 2>/dev/null || echo "Local")"
+_cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-cuda --format '{{.Digest}}' 2>/dev/null || echo "Local")"
+_piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
+_sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_sunshine_image" --format '{{.Digest}}')"
+_node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_node_image" --format '{{.Digest}}')"
+_native_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_native_image" --format '{{.Digest}}')"
+_forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{.Digest}}')"
 install -d -m 0755 "$SBOM_DIR"
 printf '%s\t%s\t%s\n' "$_forge_image" "${_forge_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 python3 - "$SBOM_DIR/forge-build.json" "$_forge_ref" "$_forge_commit" "$_forge_base" "$_forge_base_digest" "$_forge_builder" "$_forge_builder_digest" "$_forge_patch_sha" "$_forge_digest" <<'PYFORGE'
@@ -270,8 +277,8 @@ while read -r _img; do
     case "$_img" in
         localhost/mios-base:latest|localhost/mios-base|localhost/mios-sys:latest|localhost/mios-sys|localhost/mios-cuda:latest|localhost/mios-cuda|localhost/mios-piper:latest|localhost/mios-piper|"<none>:<none>") continue ;;
     esac
-    CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" --runroot "$SCRATCH/run" rmi -f "$_img" >/dev/null 2>&1 || true
-done < <(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | sort -u)
-CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" --runroot "$SCRATCH/run" image prune -f >/dev/null 2>&1 || true
+    CONTAINERS_STORAGE_CONF="$CONF" _podman_local rmi -f "$_img" >/dev/null 2>&1 || true
+done < <(CONTAINERS_STORAGE_CONF="$CONF" _podman_local images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | sort -u)
+CONTAINERS_STORAGE_CONF="$CONF" _podman_local image prune -f >/dev/null 2>&1 || true
 
 log "Consolidated shared base images built successfully"
