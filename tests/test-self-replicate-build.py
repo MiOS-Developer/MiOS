@@ -1,7 +1,9 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_the_published_image_reuses_compiled_outputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_the_shipped_key_is_the_one_that_signs_the_packages, test_the_published_image_reuses_compiled_outputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
+import base64
+import hashlib
 import os
 import re
 import shutil
@@ -94,6 +96,24 @@ def test_every_builder_gives_the_recipe_its_inputs():
         assert re.search(r"tools/stage-portal\.sh|path: \.staged-portal", text), f"{builder} builds without the Portal browser"
         assert re.search(r"id=mios_rpm_signing_key,|_rpm_signing_mount", text), f"{builder} builds without the package signing key"
         assert "BASE_IMAGE=" in text, f"{builder} names no base image"
+
+def test_the_shipped_key_is_the_one_that_signs_the_packages():
+    """The source expected a key that signs none of the fleet's packages, so every build and check refused them."""
+    root = Path(__file__).resolve().parents[1]
+    rule = tomllib.loads((root / "usr/share/mios/mios.toml").read_text())["build"]["rpm_artifacts"]
+    # `rpmkeys --checksig --verbose` for hyprland-0.57.2-1.mios3, the package the machines run.
+    signature = "Header OpenPGP V4 RSA/SHA512 signature, key fingerprint: 844025365bf3724240dac2d623b0b6f5892063cf: OK"
+    assert f"key fingerprint: {rule['fingerprint'].lower()}: OK" in signature, "another key signs the packages"
+    armor = (root / rule["public_key"].lstrip("/")).read_text()
+    assert armor.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----") and "PRIVATE" not in armor
+    key = base64.b64decode(armor.split("\n\n", 1)[1].split("\n=", 1)[0])
+    assert key[0] == 0x99, "the file must start with a public key"
+    body = 3 + int.from_bytes(key[1:3], "big")      # RFC 4880, 12.2: a fingerprint covers the first packet
+    assert hashlib.sha1(key[:body]).hexdigest().upper() == rule["fingerprint"], "the shipped key is not the expected one"
+    assert int.from_bytes(key[4:8], "big") == rule["created_epoch"]
+    life = rule["expires_epoch"] - rule["created_epoch"]
+    assert b"\x05\x09" + life.to_bytes(4, "big") in key[body:], "the key's own expiry differs from expires_epoch"
+    assert rule["authority"].encode() in key[body:], "authority must name the key's user"
 
 def test_the_published_image_reuses_compiled_outputs():
     """From nothing, the stages alone take about six hours, GitHub's limit for a job."""
@@ -190,6 +210,7 @@ if __name__ == "__main__":
     test_build_context_preserves_tracked_sources()
     test_source_stage_accepts_the_image_build_context()
     test_every_builder_gives_the_recipe_its_inputs()
+    test_the_shipped_key_is_the_one_that_signs_the_packages()
     test_the_published_image_reuses_compiled_outputs()
     test_bound_images_hold_only_links()
     test_bound_local_images_are_in_the_image()
