@@ -396,7 +396,9 @@ def _too_many_attempts(address):
 async def tailnet_login(request):
     """The Portal login for a request from the tailnet: a user PostgreSQL has, with their password."""
     from mios_pipe.routing import portal
-    wants_json, address = "application/json" in request.headers.get("accept", ""), request.client.host if request.client else ""
+    from mios_callers import counted_as
+    wants_json = "application/json" in request.headers.get("accept", "")
+    address = await asyncio.to_thread(counted_as, request.scope, request.client.host if request.client else "")
     if _too_many_attempts(address):
         return _refuse("too_many_attempts", 429) if wants_json else _page(
             f"<p>Too many attempts. Try again in {ATTEMPTS_S // 60} minutes.</p>", 429)

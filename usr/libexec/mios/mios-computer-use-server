@@ -59,6 +59,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+import mios_callers  # noqa: E402
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
 from fastapi import FastAPI, Request, Response
@@ -614,8 +615,8 @@ def main() -> int:
     sys.stderr.write(f"[{PROG}] FastAPI/uvicorn on {bind}:{port} "
                      f"(MCP /mcp, A2A /.well-known/agent-card.json + /a2a, executor /input/*)\n")
     sys.stderr.flush()
-    uvicorn.run(app, host=bind, port=port, log_level="warning",
-                timeout_keep_alive=75, access_log=False)
+    uvicorn.run(mios_callers.LocalCallers(app), host=bind, port=port, log_level="warning",
+                timeout_keep_alive=75, access_log=False, proxy_headers=False)
     return 0
 
 

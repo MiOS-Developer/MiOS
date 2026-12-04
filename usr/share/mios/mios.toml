@@ -2647,6 +2647,21 @@ units = [
   "llama-rpc-server.service", "mios-llm-distributed.service", "mios-primary-inference-proof.timer",
 ]
 
+[security.local_callers]
+# Who on this machine may use the tools of MiOS-MCP, the desktop control server and agent-pipe without the Portal's
+# sign-in (usr/lib/mios/mios_callers.py; the kernel names the caller). `accounts` are the machine's own services.
+# A person is an enabled administrator in PostgreSQL who is also in `group`. Everyone else signs in to the Portal.
+accounts   = [
+  "root",
+  "mios-ai",                   # agent-pipe, MiOS-MCP, Hermes, the opencode gateway, the daemon
+  "mios-open-webui",
+  "mios-mcp-gateway",          # asks the Portal about every request itself
+  "830",                       # mios-node-container, an account only the container has
+]
+group      = "wheel"
+# Units that connect as root for whoever connects to them: a connection from one of these counts for nobody.
+forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
+
 [security.mcp_sandbox]
 enable = false
 write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]

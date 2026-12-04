@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP, the desktop control server and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The kernel lookup and the three servers are the real ones.
+# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py
+# AI-functions: load, serve, TestOwner, TestWhoIsAllowed, TestServers
+"""WHEN a program of this machine calls a tool server THE SYSTEM SHALL serve it only if its account may use the tools."""
+import http.client
+import importlib.machinery
+import importlib.util
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "usr/lib/mios"), str(ROOT / "usr/lib/mios/agent-pipe")]
+if importlib.util.find_spec("mcp") is None or importlib.util.find_spec("fastapi") is None:
+    python = "/usr/lib/mios/agents/.venv/bin/python3"
+    if os.path.realpath(python) == os.path.realpath(sys.executable) or not os.access(python, os.X_OK):
+        raise SystemExit(f"{python} is required")
+    os.execv(python, [python, *sys.argv])
+
+import mios_callers as callers  # noqa: E402
+import uvicorn  # noqa: E402
+from starlette.responses import JSONResponse  # noqa: E402
+
+ME = os.getuid()
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
+FORGED = {"X-Forwarded-For": "127.0.0.1", "Forwarded": "for=127.0.0.1", "X-Forwarded-User": "root", "X-MiOS-User": "user",
+          "Authorization": "Bearer x", "Cookie": "mios_portal=x", "Tailscale-User-Login": "owner@example.com"}
+POLICY = {"accounts": ["root"], "group": "wheel", "forwarders": ["tailscaled.service"]}
+
+
+def load(program):
+    loader = importlib.machinery.SourceFileLoader(program.replace("-", "_"), str(ROOT / "usr/libexec/mios" / program))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def serve(test, app, **settings):
+    """The port of an ASGI app on loopback, with the settings its program starts it with."""
+    sock = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, **{**settings, "log_level": "critical", "timeout_graceful_shutdown": 1}))
+    thread = threading.Thread(target=server.run, args=([sock],), daemon=True)
+    thread.start()
+
+    def stop():
+        server.should_exit = True
+        thread.join(10)
+        sock.close()
+    test.addCleanup(stop)
+    while not server.started:
+        time.sleep(0.02)
+    return sock.getsockname()[1]
+
+
+def ask(port, method, path, body=None, **headers):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        connection.request(method, path, body, {k.replace("_", "-"): v for k, v in headers.items()})
+        answer = connection.getresponse()
+        return answer.status, {k.lower(): v for k, v in answer.getheaders()}, b"" if "event-stream" in (
+            answer.getheader("content-type") or "") else answer.read()
+    finally:
+        connection.close()
+
+
+def stranger(test, policy=POLICY):
+    """This test's account is nobody the tools know, as mios-editor is."""
+    for patch in (mock.patch.object(callers, "OWN_UID", -1), mock.patch.object(callers, "_policy", lambda: policy)):
+        patch.start()
+        test.addCleanup(patch.stop)
+
+
+class TestOwner(unittest.TestCase):
+    """The kernel's answer, without any privilege."""
+
+    def test_the_kernel_names_the_account_that_holds_the_socket(self):
+        for host, family in (("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
+            with socket.create_server((host, 0), family=family) as server:
+                client = socket.create_connection(server.getsockname()[:2])
+                accepted, peer = server.accept()
+                self.assertEqual(callers.owner(peer, accepted.getsockname())[0], ME, host)
+                client.sendall(b"x")
+                client.close()          # sent a request and left: an old kernel would now say root
+                self.assertIsNone(callers.owner(peer, accepted.getsockname()), host)
+                accepted.close()
+
+    def test_a_caller_from_elsewhere_has_no_owner_here(self):
+        for peer in (("127.0.0.1", 1), ("100.101.102.103", 40000), ("", 0), ("nonsense", 5)):
+            self.assertIsNone(callers.owner(peer, ("127.0.0.1", 8770)), peer)
+
+
+class TestWhoIsAllowed(unittest.TestCase):
+    def allowed(self, uid, groups=(), administrator=False, group=0, accounts=("root", "mios-ai")):
+        account = mock.Mock(pw_name="mios-editor" if uid == 1006 else f"name-{uid}", pw_gid=uid)
+        with mock.patch.object(callers, "OWN_UID", -1), mock.patch.object(callers, "_policy", lambda: {
+                **POLICY, "accounts": list(accounts)}), mock.patch.object(callers.pwd, "getpwuid", lambda _uid: account), \
+                mock.patch.object(callers.os, "getgrouplist", lambda *_: list(groups)), \
+                mock.patch.object(callers.grp, "getgrnam", lambda _name: mock.Mock(gr_gid=10)), \
+                mock.patch.object(callers, "_administrator", lambda _uid: administrator):
+            return callers.may_use_tools(uid, group)
+
+    def test_people_need_postgresql_and_the_admin_group(self):
+        self.assertIs(self.allowed(1000, groups=[10], administrator=True), True)
+        self.assertIs(self.allowed(1000, groups=[10], administrator=False), False)
+        self.assertIs(self.allowed(1006, groups=[1006], administrator=True), False,
+                      "mios-editor made itself an administrator in PostgreSQL")
+        self.assertIsNone(self.allowed(1000, groups=[10], administrator=None), "no answer from PostgreSQL is not a yes")
+
+    def test_services_are_named_and_need_no_database(self):
+        self.assertIs(self.allowed(850, accounts=["name-850"], administrator=None), True)
+        self.assertIs(self.allowed(851, accounts=["name-850"]), False)
+
+    def test_a_forwarder_of_root_speaks_for_nobody(self):
+        with mock.patch.object(callers.os, "stat", lambda path: mock.Mock(st_ino=77 if "tailscaled" in path else 0)):
+            self.assertIs(self.allowed(0, group=77, accounts=["name-0"]), False)
+            self.assertIs(self.allowed(0, group=78, accounts=["name-0"]), True)
+
+    def test_a_database_that_is_down_gives_no_answer(self):
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        with mock.patch.object(callers._pg(), "PORT", port):
+            self.assertIsNone(callers._administrator(1000))
+
+    def test_the_vendor_list_has_the_services_and_not_mios_editor(self):
+        import tomllib
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as f:
+            data = tomllib.load(f)
+        policy = data["security"]["local_callers"]
+        self.assertLessEqual({"mios-ai", "mios-open-webui", "mios-mcp-gateway"}, set(policy["accounts"]))
+        self.assertFalse({"mios-editor", "agent", "nobody"} & set(policy["accounts"]))
+        for unit in ("mios-mcp.service", "mios-agent-pipe.service"):
+            self.assertIn(data["units"][unit]["Service"]["User"], policy["accounts"])
+        self.assertIn("mios-ai-legacy-forward.service", policy["forwarders"], "socat runs as root for every caller")
+
+
+class TestServers(unittest.TestCase):
+    def mcp_server(self):
+        """What mios-mcp-server starts for HTTP, with a small MCP server behind it."""
+        async def app(scope, receive, send):
+            await JSONResponse({"served": scope["path"]}, headers={"Mcp-Session-Id": "s1"})(scope, receive, send)
+        started = {}
+        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
+            load("mios-mcp-server")._serve_http(mock.Mock(streamable_http_app=lambda **_: app), 1)
+        return started
+
+    def desktop_server(self):
+        started = {}
+        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
+            load("mios-computer-use-server").main()
+        return started
+
+    def port(self, started):
+        return serve(self, started["app"], **{k: v for k, v in started["kwargs"].items() if k not in ("host", "port")})
+
+    def test_the_mcp_servers_refuse_an_account_that_is_not_allowed(self):
+        ports = {"control": self.port(self.mcp_server()), "desktop": self.port(self.desktop_server())}
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        for name, port in ports.items():
+            self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, f"{name}: an allowed account")
+        stranger(self)
+        for name, port in ports.items():
+            for path in ("/mcp", "/health", "/a2a", "/input/click"):
+                for method in METHODS:
+                    for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
+                        self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
+
+    def test_a_session_stays_with_the_account_that_opened_it(self):
+        port = self.port(self.mcp_server())
+        sealed = ask(port, "POST", "/mcp", "{}")[1]["mcp-session-id"]
+        self.assertNotEqual(sealed, "s1")
+        for method in ("POST", "GET", "DELETE"):
+            self.assertEqual(ask(port, method, "/mcp", "{}", Mcp_Session_Id=sealed)[0], 200)
+            self.assertEqual(ask(port, method, "/mcp", "{}", Mcp_Session_Id="s1")[0], 404)
+            with mock.patch.object(callers, "owner", lambda *_: (ME + 1, 0)), mock.patch.object(
+                    callers, "may_use_tools", lambda *_: True):       # allowed too, but somebody else
+                self.assertEqual(ask(port, method, "/mcp", "{}", Mcp_Session_Id=sealed)[0], 404)
+
+    def test_agent_pipe_runs_no_tool_for_an_account_that_is_not_allowed(self):
+        import test_mios_portal as live
+        with live._LiveAgentPipe() as pipe:
+            call = json.dumps({"tool": "no_such_tool", "args": {}})
+            self.assertEqual(ask(pipe.local, "POST", "/v1/dispatch", call, Content_Type="application/json")[0], 200,
+                             "an allowed account")
+            stranger(self)
+            for method, path in (("POST", "/v1/dispatch"), ("POST", "/v1/chat/completions"), ("POST", "/a2a"), ("POST", "/skills/run"),
+                                 ("GET", "/v1/verbs"), ("GET", "/portal/config"), ("POST", "/portal/login"), ("GET", "/")):
+                for headers in ({}, FORGED):
+                    self.assertEqual(ask(pipe.local, method, path, call, **headers)[0], 401, (method, path))
+            self.assertEqual(pipe.ask(pipe.local, "ws:/v1/events/ws")[0], 403, "a websocket")
+            self.assertEqual(json.loads(ask(pipe.local, "GET", "/portal/session")[2]), {"signed_in": False},
+                             "services still ask who is signed in")
+            cookie = pipe.sign_in()
+            self.assertEqual(pipe.ask(pipe.tailnet, "/v1", Cookie=cookie)[0], 200, "the signed-in way stays open to everyone")
+
+    def test_the_unix_socket_names_its_caller_too(self):
+        served = []
+
+        async def app(scope, receive, send):
+            served.append(scope["type"])
+            await JSONResponse({})(scope, receive, send)
+        stranger(self, {**POLICY, "accounts": ["850"]})
+
+        def status(**scope):
+            import asyncio
+            sent = []
+
+            async def send(message):
+                sent.append(message)
+            asyncio.run(callers.LocalCallers(app)({"type": "http", "method": "POST", "path": "/v1/dispatch", "headers": [],
+                                                   "server": ("/run/x.sock", None), "client": None, **scope}, None, send))
+            return sent[0].get("status", sent[0].get("code"))
+        with mock.patch.object(callers.pwd, "getpwuid", side_effect=KeyError):
+            self.assertEqual(status(peercred=(1, 850, 850)), 200)
+            self.assertEqual(status(peercred=(1, 1006, 1006)), 401)
+            self.assertEqual(status(), 401, "no credentials")
+            self.assertEqual(status(type="websocket"), 1008)
+        self.assertEqual(served, ["http"])
+
+    def test_an_open_stream_ends_soon_after_the_account_loses_access(self):
+        import asyncio
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
+            while True:
+                await send({"type": "http.response.body", "body": b"data: x\n\n", "more_body": True})
+                await asyncio.sleep(0.2)
+        port = serve(self, callers.LocalCallers(app), proxy_headers=False)
+        for method in ("GET", "POST"):
+            for label, now in (("switched off", lambda *_: False), ("the database is down", lambda *_: None),
+                               ("the database hangs", lambda *_: time.sleep(8))):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                connection.request(method, "/mcp", "{}")
+                answer = connection.getresponse()
+                self.assertEqual(answer.read(9), b"data: x\n\n")
+                with mock.patch.object(callers, "may_use_tools", now):
+                    began = time.monotonic()
+                    while answer.read(9):
+                        self.assertLess(time.monotonic() - began, 5, (method, label))
+                connection.close()
+
+    def test_wrong_passwords_count_against_the_account_that_sends_them(self):
+        scope = {"mios_peer": ("127.0.0.1", 5), "server": ("127.0.0.1", 8730)}
+        for found, want in (((1006, 0), "uid 1006"), ((0, 0), "100.64.0.9"), (None, "127.0.0.1")):
+            with mock.patch.object(callers, "owner", lambda *_, found=found: found):
+                self.assertEqual(callers.counted_as(scope, "100.64.0.9"), want)
+
+
+if __name__ == "__main__":
+    unittest.main()
