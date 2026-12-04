@@ -43,8 +43,9 @@ impl Identity {
         }
         Ok(s)
     }
+    /// Hyprland 0.57 gives a window's stable_id to Lua as hexadecimal text, not as a number.
     pub fn guard(&self) -> String {
-        format!("local w=nil;for _,v in ipairs(hl.get_windows()) do if v.address=={} then w=v;break end end; if not w or w.pid~={} or w.stable_id~=tonumber({},16) then error('PiP window identity changed; no action',0) end;local target={};local function dispatch(d) local r=hl.dispatch(d);if not r or not r.ok then error(r and r.error or 'PiP native action failed',0) end end;",q(&self.address),self.pid,q(&self.stable),q(&format!("address:{}",self.address)))
+        format!("local w=nil;for _,v in ipairs(hl.get_windows()) do if v.address=={} then w=v;break end end; if not w or w.pid~={} or (type(w.stable_id)=='number' and w.stable_id or tonumber(w.stable_id,16))~=tonumber({},16) then error('PiP window identity changed; no action',0) end;local target={};local function dispatch(d) local r=hl.dispatch(d);if not r or not r.ok then error(r and r.error or 'PiP native action failed',0) end end;",q(&self.address),self.pid,q(&self.stable),q(&format!("address:{}",self.address)))
     }
     pub fn matches(&self, w: &Value) -> bool {
         Self::read(w).is_ok_and(|v| v == *self)
@@ -253,6 +254,8 @@ mod tests {
         recycled["stableId"] = json!("18000002");
         assert!(!id.matches(&recycled));
         assert!(id.guard().contains("w.stable_id"));
+        // Hyprland 0.57 hands stable_id to Lua as text; a plain comparison with a number never matches.
+        assert!(id.guard().contains("type(w.stable_id)=='number' and w.stable_id or tonumber(w.stable_id,16)"));
     }
     fn c(addr: &str, pip: bool, pinned: bool, at: [i64; 2], size: [i64; 2]) -> Value {
         json!({"address":addr,"mapped":true,"hidden":false,"floating":true,"pinned":pinned,"fullscreen":0,"monitor":0,"at":at,"size":size,"tags":if pip {json!([MANAGED])} else {json!([])}})

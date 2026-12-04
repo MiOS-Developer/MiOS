@@ -151,7 +151,13 @@ if { [ -z "$CATEGORY" ] || [ "$CATEGORY" = "linux-flatpak" ]; } && command -v fl
             [ -z "$app_id" ] && continue
             short="${app_id##*.}"
             short_lc="${short,,}"
-            emit linux-flatpak "$short_lc" "$app_name ($app_id)" "mios-gui $short_lc"
+            # com.spotify.Client is "spotify", not "client": the ID's last part only counts when the name has it too.
+            case "${app_name,,}" in
+                *"$short_lc"*) ;;
+                *) short_lc="$(printf '%s' "${app_name,,}" | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//')" ;;
+            esac
+            [ -n "$short_lc" ] || short_lc="${short,,}"
+            emit linux-flatpak "$short_lc" "$app_name ($app_id)" "mios-gui $app_id"
         done
 fi
 

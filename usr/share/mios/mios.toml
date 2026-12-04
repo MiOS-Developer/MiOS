@@ -10660,6 +10660,9 @@ connect_timeout_s = 5.0
 enable = true
 grounding_file = "/usr/share/mios/ai/tool-grounding.md"
 compact_tool_cap = 8
+# Tools in these [verbs.*] sections may take this many seconds (an app of 1 GB on a slow line); all others are lookups.
+slow_sections = ["Package management"]
+slow_timeout_s = 900
 categories = ["desktop", "apps", "files", "web", "terminal"]
 action_categories = ["desktop", "apps", "files", "terminal"]
 clause_lead_words = ["please", "pls", "kindly", "can you", "could you", "would you", "will you", "can u", "just", "now", "then", "also", "go ahead and", "i want you to", "i need you to", "i'd like you to", "for me", "and", "so", "ok", "okay", "yes", "directly"]
@@ -25454,7 +25457,7 @@ ConditionUser = "${MIOS_REMOTE_RDP_OPERATOR_UID}"
 [user_units."mios-launcher.service".Service]
 Type = 'simple'
 comment_1 = "# mios-launch + the verbs it shells to (flatpak-launch, mios-gui, mios-os-control)\n# live in /usr/libexec/mios, which is NOT on the default systemd-user PATH -- so the\n# broker got \"mios-launch: command not found\" (exit 127) and EVERY app launch failed\n# (operator 2026-06-05 \"open epiphany\"). Put libexec + the mios shim dir on PATH."
-Environment = 'PATH=/usr/libexec/mios:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin'
+Environment = ['PATH=/usr/libexec/mios:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin', 'MIOS_LAUNCHER_CAPTURE_TIMEOUT_S=900']
 ExecStart = '/usr/libexec/mios/mios-launcher-daemon'
 Restart = 'on-failure'
 RestartSec = '2s'

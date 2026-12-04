@@ -209,9 +209,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             _cpu_ep = True
             wall_clock_budget_s = max(wall_clock_budget_s, 165.0)
             reflexion_enable = False
-            # A compound desktop/app/file request ("open Notepad and type X") needs a
-            # tool round per matched catalogue category before the summary round.
-            _tool_max_iters = min(max(1, _tool_max_iters), max(2, int(action_steps or 0) + 1))
+            # An action goes on until the model calls no more tools ("install X and then launch it"); a lookup needs one round.
+            if not action_steps:
+                _tool_max_iters = min(max(1, _tool_max_iters), 2)
             _replan_max = 0
             if max_tokens is None:
                 max_tokens = 240
@@ -289,6 +289,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             from mios_sse import visible_thinking_payload
             nb.pop("chat_template_kwargs", None)  # inherited helper default, not caller policy
             nb = visible_thinking_payload(nb, caller_template=chat_template_kwargs)
+        # A processor's few tokens go to the tool call: a model that thinks first is cut off before it names a tool.
+        if _cpu_ep and iter_tools:
+            nb["chat_template_kwargs"] = {**(nb.get("chat_template_kwargs") or {}), "enable_thinking": False}
         if not iter_tools and _cpu_ep and _seen and not (on_delta is not None and nb["chat_template_kwargs"]["enable_thinking"]):
             nb["max_tokens"] = min(int(max_tokens or 150), 150)
         elif max_tokens is not None:

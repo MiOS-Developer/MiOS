@@ -429,7 +429,7 @@ if command -v mios-gen >/dev/null 2>&1; then
     _desktop_resolution="$(mios-gen app-preflight --resolve "$NAME" 2>/dev/null || true)"
 fi
 _launch_resolved_desktop() {
-    python3 - "$_desktop_resolution" "$(cd "$(dirname "$0")" && pwd)/mios-desktop-launch" "$@" <<'MIOS_DESKTOP_DISPATCH'
+    python3 - "$_desktop_resolution" "$(dirname "$(readlink -f "$0")")/mios-desktop-launch" "$@" <<'MIOS_DESKTOP_DISPATCH'
 import json,os,pwd,shlex,shutil,socket,subprocess,sys
 try:record=json.loads(sys.argv[1])
 except (ValueError,TypeError):raise SystemExit(64)
