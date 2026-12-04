@@ -73,7 +73,8 @@ def ask(port, method, path, body=None, **headers):
 
 def stranger(test, policy=POLICY):
     """This test's account is nobody the tools know, as mios-editor is."""
-    for patch in (mock.patch.object(callers, "OWN_UID", -1), mock.patch.object(callers, "_policy", lambda: policy)):
+    for patch in (mock.patch.object(callers, "OWN_UID", -1), mock.patch.object(callers, "_policy", lambda: policy),
+                  mock.patch.object(callers, "_administrator", lambda _uid: False)):     # not the machine's own database
         patch.start()
         test.addCleanup(patch.stop)
 
