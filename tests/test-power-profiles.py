@@ -185,5 +185,132 @@ class ThermalGovernor(unittest.TestCase):
         self.assertLessEqual(len(queries), 10)
 
 
+# A power-profiles service and a GameMode service on a private bus. Each write and call is appended to the log.
+SERVICES = r"""
+import sys
+from gi.repository import Gio, GLib
+address, log = sys.argv[1:]
+PPD, GAME = "org.freedesktop.UPower.PowerProfiles", "com.feralinteractive.GameMode"
+state = {"ActiveProfile": "balanced"}
+XML = '''<node><interface name="%s">
+  <property name="ActiveProfile" type="s" access="readwrite"/><property name="Profiles" type="aa{sv}" access="read"/>
+  <property name="PerformanceDegraded" type="s" access="read"/><property name="ActiveProfileHolds" type="aa{sv}" access="read"/>
+</interface><interface name="%s">
+  <method name="RegisterGame"><arg type="i" direction="in"/><arg type="i" direction="out"/></method>
+  <method name="UnregisterGame"><arg type="i" direction="in"/><arg type="i" direction="out"/></method>
+  <method name="QueryStatus"><arg type="i" direction="in"/><arg type="i" direction="out"/></method>
+</interface></node>''' % (PPD, GAME)
+bus = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+                                              | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+def note(text):
+    with open(log, "a") as f: f.write(text + "\n")
+def get(c, sender, path, iface, prop):
+    return {"ActiveProfile": GLib.Variant("s", state["ActiveProfile"]), "PerformanceDegraded": GLib.Variant("s", ""),
+            "ActiveProfileHolds": GLib.Variant("aa{sv}", []),
+            "Profiles": GLib.Variant("aa{sv}", [{"Profile": GLib.Variant("s", p)} for p in ("power-saver", "balanced", "performance")])}[prop]
+def put(c, sender, path, iface, prop, value):
+    state[prop] = value.unpack(); note(state[prop])
+    c.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant("(sa{sv}as)", (iface, {prop: value}, [])))
+    return True
+def call(c, sender, path, iface, method, args, invocation):
+    note(method); invocation.return_value(GLib.Variant("(i)", (2 if method == "QueryStatus" else 0,)))
+ppd, game = Gio.DBusNodeInfo.new_for_xml(XML).interfaces
+bus.register_object("/" + PPD.replace(".", "/"), ppd, None, get, put)
+bus.register_object("/" + GAME.replace(".", "/"), game, call, None, None)
+for name in (PPD, GAME): Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
+note("ready")
+GLib.MainLoop().run()
+"""
+# settings(): GNOME Settings selects a mode, without the panel.
+SHELL = """import Quickshell
+import Quickshell.Io
+import Quickshell.Services.UPower
+ShellRoot { IpcHandler { target: "power"
+    function select(name: string): void { PowerModes.select(name) }
+    function settings(): void { PowerProfiles.profile = PowerProfile.Balanced }
+    function active(): string { return PowerModes.active } } }
+"""
+
+
+@unittest.skipUnless(shutil.which("quickshell") and shutil.which("dbus-daemon") and shutil.which("gamemoded"),
+                     "quickshell, dbus-daemon or gamemoded missing")
+class Panel(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mios-power-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.log = Path(self.tmp, "log")
+        bus = self.spawn(["dbus-daemon", "--session", "--nofork", "--print-address"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(bus.stdout.close)
+        address = bus.stdout.readline().strip()
+        self.spawn([sys.executable, "-c", SERVICES, address, str(self.log)])
+        self.until(lambda: "ready" in self.seen())
+        shutil.copy(f"{ROOT}/usr/share/mios/quickshell/PowerModes.qml", self.tmp)
+        self.shell = os.path.join(self.tmp, "shell.qml")
+        Path(self.shell).write_text(SHELL)
+        os.mkdir(os.path.join(self.tmp, "run"), 0o700)
+        tuned_adm = Path(self.tmp, "tuned-adm")
+        tuned_adm.write_text(f"#!/bin/sh\necho tuned-adm $1 >> {self.log}\n")
+        tuned_adm.chmod(0o755)
+        self.env = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_RUNTIME_DIR=os.path.join(self.tmp, "run"),
+                        PATH=f"{self.tmp}:{os.environ['PATH']}",
+                        DBUS_SYSTEM_BUS_ADDRESS=address, DBUS_SESSION_BUS_ADDRESS=address)
+        self.panel = self.spawn(["quickshell", "--path", self.shell], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.until(lambda: self.ipc("active") == "balanced")
+
+    def spawn(self, argv, **kw):
+        p = subprocess.Popen(argv, **kw)
+        self.addCleanup(p.wait, 10)
+        self.addCleanup(p.terminate)
+        return p
+
+    def ipc(self, *args):
+        return subprocess.run(["quickshell", "ipc", "--path", self.shell, "--any-display", "call", "power", *args], env=self.env,
+                              capture_output=True, text=True, timeout=20).stdout.strip()
+
+    def seen(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def until(self, condition):
+        end = time.monotonic() + 15
+        while not condition():
+            self.assertLess(time.monotonic(), end, f"not reached; the services saw {self.seen()}")
+            time.sleep(0.1)
+
+    def test_each_listed_profile_can_be_chosen(self):
+        rows = ssot()["desktop"]["topbar"]["power_profiles"]
+        self.assertTrue(all(row["label"].startswith("MiOS ") for row in rows), rows)
+        for name in (row["profile"] for row in rows):
+            self.ipc("select", name)
+            self.until(lambda: self.ipc("active") == name)
+        self.assertEqual([x for x in self.seen() if x in ("power-saver", "balanced", "performance")][:3],
+                         ["power-saver", "balanced", "performance"])
+
+    def play(self):
+        """Choose Gaming and forget what the services saw until then."""
+        self.ipc("select", "gaming")
+        self.until(lambda: self.ipc("active") == "gaming" and "RegisterGame" in self.seen())
+        self.assertIn("performance", self.seen())
+        self.log.write_text("")
+
+    def test_gaming_ends_before_the_next_profile_applies(self):
+        """GameMode puts back the CPU governor that it found at the start, over the profile in force."""
+        self.play()
+        self.ipc("select", "power-saver")
+        self.until(lambda: self.ipc("active") == "power-saver")
+        self.assertEqual(self.seen(), ["UnregisterGame", "power-saver"])
+        for leave, mode in ((("select", "performance"), "performance"), (("settings",), "balanced")):
+            self.play()
+            self.ipc(*leave)
+            self.until(lambda: self.ipc("active") == mode and "tuned-adm profile" in self.seen())
+            self.assertIn("UnregisterGame", self.seen())
+            self.assertEqual(self.seen()[-1], "tuned-adm profile")
+
+    def test_gaming_ends_with_the_panel(self):
+        """mios-shell.service has KillMode=process."""
+        self.play()
+        self.panel.terminate()
+        self.until(lambda: "UnregisterGame" in self.seen())
+
+
 if __name__ == "__main__":
     unittest.main()

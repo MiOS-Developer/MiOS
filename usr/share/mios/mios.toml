@@ -14368,6 +14368,15 @@ volume_scroll              = true   # false = the island ignores the wheel (the 
 volume_scroll_step_pct     = 5      # percent per wheel notch (high-resolution wheels/touchpads accumulate to a notch)
 volume_max_pct             = 100    # the wheel never raises the volume above this
 volume_osd_ms              = 1500   # how long the percentage stays up after a change (0 = never shown)
+# The MiOS power profiles in the power popup. gaming = performance plus GameMode, which also selects the gaming tier of
+# [desktop.framerate]; the other three are the desktop power modes (etc/tuned/ppd.conf). settings = the name GNOME
+# Settings has for the mode; mios-settings-names shows the label there instead.
+power_profiles = [
+  { profile = "power-saver", label = "MiOS Power Saver", icon = "\U000F032A", settings = "P_ower Saver" },
+  { profile = "balanced",    label = "MiOS Balanced",    icon = "\U000F05D1", settings = "Ba_lanced" },
+  { profile = "performance", label = "MiOS Performance", icon = "\U000F04C5", settings = "P_erformance" },
+  { profile = "gaming",      label = "MiOS Gaming",      icon = "\U000F0297" },
+]
 # The island appearance menu writes these switches to the user TOML; all outputs update together.
 # Its settings button remains available when every optional item is hidden.
 [desktop.topbar.visibility]
@@ -14391,7 +14400,8 @@ fps        = false
 #          settings -- opens [desktop.topbar.commands].sound
 # network: status   -- online / offline and each network device with its state
 #          settings -- opens [desktop.topbar.commands].network
-# power:   settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
+# power:   profile  -- the MiOS power profiles ([desktop.topbar] power_profiles); a click selects one
+#          settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
 #          session  -- Lock, Log out
 #          power    -- Suspend, Restart, Shut down
 [desktop.topbar.popups.sound.modules.output]
@@ -14409,15 +14419,18 @@ order = 1
 [desktop.topbar.popups.network.modules.settings]
 enabled = true
 order = 2
-[desktop.topbar.popups.power.modules.settings]
+[desktop.topbar.popups.power.modules.profile]
 enabled = true
 order = 1
-[desktop.topbar.popups.power.modules.session]
+[desktop.topbar.popups.power.modules.settings]
 enabled = true
 order = 2
-[desktop.topbar.popups.power.modules.power]
+[desktop.topbar.popups.power.modules.session]
 enabled = true
 order = 3
+[desktop.topbar.popups.power.modules.power]
+enabled = true
+order = 4
 
 # Commands the bar runs; settings panels need XDG_CURRENT_DESKTOP=GNOME outside GNOME Shell.
 [desktop.topbar.commands]

@@ -1234,17 +1234,19 @@ QS.PanelWindow {
         property string key: ""
         property string icon: ""
         property string label: ""
+        property bool current: false   // the active choice of a list
+        property var act: () => pill.run(key)
         width: parent ? parent.width : 0
         height: Glass.bar
-        color: actionHit.containsMouse ? pill.theme.withAlpha(pill.theme.accent, pill.theme.hoverOpacity) : "transparent"
+        color: current ? pill.theme.withAlpha(pill.theme.accent, pill.theme.selectionOpacity) : actionHit.containsMouse ? pill.theme.withAlpha(pill.theme.accent, pill.theme.hoverOpacity) : "transparent"
         Row {
             anchors.verticalCenter: parent.verticalCenter
             x: Glass.gap
             spacing: Glass.gap
             Glyph { text: actionRow.icon }
-            Glyph { text: actionRow.label }
+            Glyph { text: actionRow.label; font.bold: actionRow.current }
         }
-        MouseArea { id: actionHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pill.run(actionRow.key) }
+        MouseArea { id: actionHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: actionRow.act() }
     }
     component ActionList: Column {
         id: actionList
@@ -1389,6 +1391,22 @@ QS.PanelWindow {
             { key: "sound", icon: "\u{f057e}", label: "Sound" }, { key: "network", icon: "\u{f06f3}", label: "Network" },
             { key: "power_settings", icon: "\u{f06a5}", label: "Power" }, { key: "account", icon: "\u{f0004}", label: "Account" }] }
     }
+    Component {
+        id: powerProfileModule
+        Column {
+            width: parent ? parent.width : 0
+            Repeater {
+                model: pill.bar.power_profiles || []
+                delegate: ActionRow {
+                    required property var modelData
+                    icon: modelData.icon
+                    label: modelData.label
+                    current: PowerModes.active === modelData.profile
+                    act: () => PowerModes.select(modelData.profile)
+                }
+            }
+        }
+    }
     Component { id: powerSessionModule; ActionList { items: [{ key: "lock", icon: "\u{f033e}", label: "Lock" }, { key: "logout", icon: "\u{f0343}", label: "Log out" }] } }
     Component {
         id: powerPowerModule
@@ -1415,6 +1433,6 @@ QS.PanelWindow {
         trigger: powerGlyph
         align: "right"
         panelWidth: 240
-        builders: ({ settings: powerSettingsModule, session: powerSessionModule, power: powerPowerModule })
+        builders: ({ profile: powerProfileModule, settings: powerSettingsModule, session: powerSessionModule, power: powerPowerModule })
     }
 }
