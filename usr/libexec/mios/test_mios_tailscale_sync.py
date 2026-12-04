@@ -1797,7 +1797,12 @@ mcp = "http://127.0.0.1:1/mcp"
         policy = mod.render_policy(data)
         # A tailnet may define 10 Tailscale Services: an eleventh entry could never get its name.
         self.assertLessEqual(len(policy["serviceDefinitions"]), 10)
-        self.assertEqual({k for k in declared if not ts["services"][k]["enabled"]}, {"guacamole"})
+        self.assertEqual({k for k in declared if not ts["services"][k]["enabled"]}, {"guacamole", "llm-heavy"})
+        # The ports the tailnet's admin console declares for the name: Tailscale uses a machine only when it has them all.
+        ai = next(s for s in services if s["key"] == "ai")
+        self.assertEqual(next(d["ports"] for d in policy["serviceDefinitions"] if d["name"] == "svc:ai"),
+                         [f"tcp:{n}" for n in (443, 8178, 8179, 8510, 8800)])
+        self.assertTrue(all(ep["require_auth"] for ep in ai["endpoints"]), "a port of MiOS AI answers without a sign-in")
         with open(os.path.join(_ROOT, "usr", "share", "mios", "configurator", "mios.html"), encoding="utf-8") as f:
             toggles = re.findall(r'data-key="tailscale\.services\.([a-z0-9-]+)\.enabled"', f.read())
         self.assertEqual(sorted(toggles), declared, "mios.html offers a service that does not exist, or misses one")
@@ -1827,6 +1832,7 @@ mcp = "http://127.0.0.1:1/mcp"
                  if not routes[n].get("require_auth")}
         self.assertEqual(open_ - set(ts["services"]["open_routes"]), set(), "a name offers a port without a sign-in")
         self.assertEqual(set(ts["services"]["ai"]["routes"]), {"portal", "mcp_gateway"}, "MiOS AI has one entry point")
+        self.assertEqual({routes[n]["upstream"] for n in ts["services"]["llm-heavy"]["routes"]}, {"portal_tailnet"})
         self.assertEqual(published & {"llm_light", "llm_heavy", "cpu_node", "searxng", "whisper", "piper"}, set())
         # These answer this machine's programs without a login; the Portal is published from portal_tailnet.
         every = {r["upstream"] for r in routes.values()}

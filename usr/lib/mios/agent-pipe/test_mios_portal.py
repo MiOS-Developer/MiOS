@@ -632,6 +632,45 @@ def test_the_tailnet_signs_in_and_this_machine_does_not():
                 check(f"the Portal login signs in (require_login {label})",
                       pipe.ask(pipe.tailnet, "/v1", Cookie=pipe.sign_in())[0] == 200)
 
+def ai_ports():
+    """Every port of the tailnet name ai that leads to the Portal, as the shipped settings render it, with the answers to an
+    anonymous and a signed-in request: (port, what was asked, anonymous, signed in)."""
+    import importlib.machinery
+    import importlib.util
+    import os
+    import tomllib
+
+    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
+    loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync_ai", os.path.join(root, "usr/libexec/mios/mios-tailscale-sync"))
+    sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(sync)
+    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+        data = tomllib.load(fh)
+    rows = []
+    with _LiveAgentPipe() as pipe:
+        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
+        ai = next(s for s in sync.render_services(data)[0] if s["key"] == "ai")
+        for ep in ai["endpoints"]:
+            if ep["upstream"] != pipe.tailnet:
+                continue            # /mcp: test_mios_mcp_gateway.py
+            host = f"{pipe.AI}" + ("" if ep["port"] == 443 else f":{ep['port']}")
+            via = {"Host": host, "X_Forwarded_For": "100.101.102.103", "X_Forwarded_Proto": "https", "X_Forwarded_Host": host}
+            session = pipe.sign_in(**via, Origin=f"https://{host}")
+            for path, method in (("/", "GET"), ("/v1", "GET"), ("/v1/chat/completions", "POST"), ("/search", "GET"),
+                                 ("/inference", "POST"), ("ws:/v1/events/ws", "GET")):
+                rows.append((ep["port"], f"{method} {path}", pipe.ask(pipe.tailnet, path, method, **via)[0],
+                             pipe.ask(pipe.tailnet, path, method, Cookie=session, Origin=f"https://{host}", **via)[0]))
+    return rows
+
+
+def test_every_port_of_the_name_ai_asks_for_the_portal_login():
+    rows = ai_ports()
+    check("the name ai has all the ports the tailnet declares for it", {r[0] for r in rows} == {443, 8178, 8179, 8510, 8800}, rows)
+    opened = [r for r in rows if r[2] not in (401, 403)]
+    check("no port of ai answers an anonymous request", opened == [], opened)
+    refused = [r for r in rows if r[1] in ("GET /v1", "GET ws:/v1/events/ws") and r[3] not in (200, 101)]
+    check("every port of ai works once signed in", refused == [], refused)
+
 def test_a_session_lasts_only_while_postgresql_says_so():
     """Every request, event stream and websocket asks: an ended login, a disabled user, a new password or no answer refuses."""
     import http.client
@@ -986,6 +1025,7 @@ def test_a_wider_listener_still_tells_the_tailnet_apart():
 def main():
     test_portal_login_reads_the_applied_operator_credential()
     test_the_tailnet_signs_in_and_this_machine_does_not()
+    test_every_port_of_the_name_ai_asks_for_the_portal_login()
     test_a_session_lasts_only_while_postgresql_says_so()
     test_who_may_sign_in_through_the_tailnet()
     test_the_portal_is_the_login_of_other_services()

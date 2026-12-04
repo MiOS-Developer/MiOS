@@ -13561,13 +13561,22 @@ data    = "per-host"
 
 # MiOS AI: https://ai.<tailnet>.ts.net, its one address from another machine, with the Portal login. The lanes, search
 # and speech behind it ask for no login, so they are not under this name: the other MiOS machines reach them at each
-# machine's own address ([tailscale.ai_lanes]).
+# machine's own address ([tailscale.ai_lanes]). The tailnet defines their `ports` for the name all the same, and Tailscale
+# uses a machine only when it has every one of them: they lead to the first route, which is the Portal login.
 # /mcp asks for the Portal's login and works on the machine that answers, so a session ends when another takes over.
 [tailscale.services.ai]
 enabled = true
 routes  = ["portal", "mcp_gateway"]
+ports   = ["cpu_node", "searxng", "whisper", "piper"]
 data    = "per-host"
 partial = true
+
+# The large model asks for no login, so its name stays off. It is defined because the tailnet defines it, and leads to the
+# Portal login for whoever switches it on.
+[tailscale.services.llm-heavy]
+enabled = false
+routes  = ["portal"]
+data    = "per-host"
 
 [tailscale.services.rdp-gnome]
 enabled = true

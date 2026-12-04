@@ -1079,7 +1079,8 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     whether or not that node route is enabled. The first https one under a path listens on
     [ports].tailnet_https (the bare name); a later one under the same path, and every tcp one,
     listens on its upstream's port number (every service has its own address, so no port is
-    shared with another). A route that asks for no sign-in needs a place in `open_routes`.
+    shared with another), and its `ports` lead to the first route as well, so that its sign-in covers
+    them. A route that asks for no sign-in needs a place in `open_routes`.
     Only the enabled toggles may come from the operator tier
     (operator_view enforces that)."""
     ts = data.get("tailscale") or {}
@@ -1149,6 +1150,12 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
             ep["port"] = front if ep["proto"] == "https" and ep["path"] not in roots else ep["upstream"]
             roots.add(ep["path"])
             eps.append(ep)
+        for key in s.get("ports", []) if eps and not bad else ():
+            number = _port(ports.get(key))
+            if not number or eps[0]["proto"] != "https" or not eps[0]["require_auth"]:
+                bad = f"ports: {key} must be a [ports] key, and the first route https with a sign-in"
+                break
+            eps.append({**eps[0], "port": number})
         bad = bad or "; ".join(_collisions(eps))
         if bad:
             errors.append(f"{svc}: {bad}")
@@ -1351,7 +1358,16 @@ def gate_service(data: dict, s: dict) -> str:
     where tailscaled answers 502, because Tailscale routes a name only to a host with all its ports."""
     if not s.get("partial"):
         return _gate_endpoints(data, s["endpoints"])
-    states = [(ep, _gate_endpoints(data, [ep])) for ep in s["endpoints"]]
+    asked, states = {}, []
+    for ep in s["endpoints"]:       # several ports can lead to one upstream: ask it once
+        key = (ep["target"], *ep["probes"], ep["require_auth"], ep["credential"])
+        first, state = asked.setdefault(key, (ep, None))
+        if state is None:
+            state = _gate_endpoints(data, [ep])
+            asked[key] = (ep, state)
+        elif "down" in first:
+            ep["down"] = first["down"]
+        states.append((ep, state))
     s["refused"] = [(ep, state) for ep, state in states if state.startswith("refused")]
     s["endpoints"] = [ep for ep, state in states if not state.startswith("refused")]
     return "up" if any(state == "up" for _ep, state in states) else s["refused"][0][1] if s["refused"] else "down"
@@ -1561,7 +1577,7 @@ def render_policy(data: dict, people=()) -> dict:
         grants.append({"src": sorted(logins | set(s["clients"]) | set(host_tags)), "dst": [s["svc"]],
                        "ip": [str(n) for n in nums]})
         defs.append({"name": s["svc"], "ports": [f"tcp:{n}" for n in nums], "data": s["data"],
-                     "comment": "endpoints: " + ", ".join(ep["name"] for ep in s["endpoints"])})
+                     "comment": "endpoints: " + ", ".join(dict.fromkeys(ep["name"] for ep in s["endpoints"]))})
     if settings["host_access"]:
         # Tagging a node makes it no longer a member's own device, so the access a member had to
         # it (SSH, consoles, the services by node name) needs a grant of its own.
