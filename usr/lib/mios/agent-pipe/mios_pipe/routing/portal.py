@@ -145,15 +145,15 @@ def _portal_token_ok(tok: Optional[str]) -> bool:
     except Exception:
         return False
 
+def _login_required(request: Any) -> bool:
+    """[portal].require_login, and always for a request auth.TailnetSignIn marked as coming through the tailnet."""
+    return PORTAL_REQUIRE_LOGIN or "mios_tailnet" in (getattr(request, "scope", None) or {})
+
 def _portal_authed(request: Request) -> bool:
-    if not PORTAL_REQUIRE_LOGIN:
-        return True
-    if _portal_token_ok(request.cookies.get(PORTAL_COOKIE)):
+    if not _login_required(request) or _portal_token_ok(request.cookies.get(PORTAL_COOKIE)):
         return True
     auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        return _portal_token_ok(auth[7:].strip())
-    return False
+    return auth.lower().startswith("bearer ") and _portal_token_ok(auth[7:].strip())
 
 def _portal_unit_hidden(quadlet_file: str) -> bool:
     base = os.path.basename(quadlet_file)

@@ -1718,8 +1718,14 @@ class TestTailscaleServices(unittest.TestCase):
         routes = ts["serve"]["routes"]
         published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
         self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
-        for key in ("open_webui", "forge_http", "llm_light", "agent_pipe", "cockpit", "code_server", "searxng"):
+        for key in ("open_webui", "forge_http", "llm_light", "portal_tailnet", "cockpit", "code_server", "searxng"):
             self.assertIn(key, published, f"[ports].{key} has no named service")
+        # These answer this machine's programs without a login; the Portal is published from portal_tailnet.
+        every = {r["upstream"] for r in routes.values()}
+        self.assertEqual(every & {"agent_pipe", "ai_legacy"}, set())
+        self.assertNotIn("ai_legacy", data["firewall"]["open_ports"])
+        legacy = data["units"]["mios-ai-legacy-forward.service"]["Service"]
+        self.assertEqual(legacy["IPAddressDeny"].split(), data["remote"]["rdp"]["tailscale_cidrs"])
 
     def test_a_forbidden_answer_counts_as_a_login(self):
         from unittest import mock
@@ -1919,6 +1925,9 @@ _PUBLIC_ROUTES = {
     "/login": "the login page", "/portal/login": "the login POST",
     "/portal/logout": "drops the cookie and redirects to /login",
     "/sw.js": "the login page's service worker",
+    "/.well-known/oauth-authorization-server": "where a program finds the sign-in",
+    "/portal/register": "stores nothing", "/portal/authorize": "asks for the login itself",
+    "/portal/token": "needs a single-use code of a signed-in person",
     "/portal/icon.svg": "PWA asset", "/portal/icon-192.png": "PWA asset",
     "/portal/icon-512.png": "PWA asset", "/portal/manifest.webmanifest": "PWA asset",
     "/portal/xterm.js": "vendored terminal asset", "/portal/xterm.css": "vendored terminal asset",

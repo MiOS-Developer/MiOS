@@ -856,8 +856,9 @@ def test_socket_unit_loopback_only():
     assert ipaddress.ip_address(loopback).is_loopback, f"[network].loopback is not a loopback address: {loopback}"
     tcp = [line for line in rendered.splitlines()
            if line.startswith("ListenStream=") and not line.startswith("ListenStream=/")]
-    assert tcp == [f"ListenStream={loopback}:{port}"], \
-        f"ListenStream must be [network].loopback:[ports].agent_pipe ({loopback}:{port}) only, got {tcp}"
+    portal = exports["MIOS_PORTS_PORTAL_TAILNET"]
+    assert tcp == [f"ListenStream={loopback}:{port}", f"ListenStream={loopback}:{portal}"], \
+        f"ListenStream must be [network].loopback with [ports].agent_pipe and portal_tailnet only, got {tcp}"
     assert f"\nListenStream={port}\n" not in rendered, f"bare {port} (0.0.0.0) prohibited"
     print("[PASS] mios-agent-pipe.socket binds TCP to loopback only (task_3562)")
 

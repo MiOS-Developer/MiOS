@@ -451,73 +451,544 @@ def test_portal_login_reads_the_applied_operator_credential():
     finally:
         mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_REQUIRE_LOGIN = saved
 
-def test_front_door_probes_meet_the_real_routes():
-    """The vendor portal route's probes against the real routers and auth middleware
-    (api_require_auth on) refuse it; v2's three probes published it."""
+class _Store:
+    """The statements and tables of the sign-in on SQLite, because the tests have no PostgreSQL. Not a database test."""
+
+    def __init__(self, path):
+        import re
+        import sqlite3
+        self.path, self.down, self.hangs, self.asked = path, False, 0, []
+        tables = re.findall(r"CREATE TABLE IF NOT EXISTS portal_\w+ \(.*?\n\);",
+                            (_ROOT / "usr/share/mios/postgres/schema-init.sql").read_text(), re.S)
+        with sqlite3.connect(path) as con:
+            con.executescript("\n".join(tables) + """
+                CREATE TABLE account (name text, kind text, enabled integer, uid integer, meta text, password_hash text, is_admin integer DEFAULT 0);
+                INSERT INTO account (name, kind, enabled, uid, meta, password_hash) VALUES ('owner', 'user', 1, 1000, NULL, 'x'), ('off', 'user', 0, 1000, NULL, 'x'),
+                  ('program', 'user', 1, 1000, NULL, NULL), ('chats', 'user', 1, 1005, '{"services": ["open-webui"]}', 'x'),
+                  ('anna', 'user', 1, 1006, '{"services": ["portal"]}', 'x');
+                UPDATE account SET is_admin = 1 WHERE uid = 1000;""")
+
+    def run(self, sql, params=None):
+        import re
+        import sqlite3
+        con = sqlite3.connect(self.path, timeout=20, isolation_level=None)
+        con.row_factory = sqlite3.Row
+        try:
+            return [{k: json.loads(r[k]) if k == "meta" and r[k] else r[k] for k in r.keys()}
+                    for r in con.execute(re.sub(r"%\((\w+)\)s", r":\1", sql), params or {})]
+        finally:
+            con.close()
+
+    async def answer(self, sql, params=None):
+        self.asked.append(sql)
+        await asyncio.sleep(self.hangs)
+        return None if self.down else await asyncio.to_thread(self.run, sql, params)
+
+class _LiveAgentPipe:
+    """server.main() over the two TCP listeners systemd hands it: [ports].agent_pipe and [ports].portal_tailnet."""
+    AI, PORTAL = "ai.tail0000.ts.net", "https://portal.tail0000.ts.net"
+
+    def __enter__(self):
+        import functools
+        import socket
+        import threading
+        import time
+        from unittest import mock
+
+        import uvicorn
+        from mios_pipe import auth
+        from mios_pipe.kernel import config
+        from test_server_import import _resolve_toml
+        _resolve_toml()
+        import server
+        self.tmp = _tempfile.TemporaryDirectory()
+        self.store, self.apply = _Store(self.tmp.name + "/db"), []
+        settings = _Path(self.tmp.name, "mcp-gateway.json")      # as mios-tailscale-sync writes it
+        settings.write_text(json.dumps({"host": self.AI, "sign_in": self.PORTAL, "portal": "", "backends": {"/mcp": "", "/mcp/computer": ""}}))
+        real = config._toml_section
+        listeners = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+        self.local, self.tailnet = [s.getsockname()[1] for s in listeners]
+        started = []
+
+        class Server(uvicorn.Server):
+            def __init__(self, config):
+                super().__init__(config)
+                started.append(self)
+        from mios_pipe.routing import portal
+        self.patches = [
+            mock.patch.object(server, "PORT", self.local),
+            mock.patch.object(server, "_systemd_listen_sockets", lambda: listeners),
+            mock.patch.object(uvicorn, "Config", functools.partial(uvicorn.Config, lifespan="off")),
+            mock.patch.object(uvicorn, "Server", Server),
+            mock.patch.object(portal, "PORTAL_PASSWORD", "planted login"),
+            mock.patch.object(portal, "PORTAL_USER", "owner"),
+            mock.patch.object(auth, "_db", self.store.answer),
+            mock.patch.object(auth, "RECHECK_S", 0.2),
+            mock.patch.object(config, "_toml_section", lambda name: {"gateway": {"settings": str(settings)}} if name == "mcp"
+                              else {"apply": self.apply} if name == "accounts" else real(name))]
+        for patch in self.patches:
+            patch.start()
+        auth._ATTEMPTS.clear()
+        self.thread = threading.Thread(target=server.main, daemon=True)
+        self.thread.start()
+        deadline = time.time() + 30
+        while not (started and started[0].started) and time.time() < deadline:
+            time.sleep(0.05)
+        self.uvicorn = started[0]
+        return self
+
+    def __exit__(self, *_exc):
+        self.uvicorn.should_exit = self.uvicorn.force_exit = True
+        self.thread.join(10)
+        for patch in self.patches:
+            patch.stop()
+        self.tmp.cleanup()
+
+    def ask(self, port, path, method="GET", body=None, **headers):
+        """(status, headers, body) of one request; a "ws:" path is a websocket handshake (101 = accepted)."""
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        try:
+            self.send(conn, path, method, body, **headers)
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders()), b"" if resp.status == 101 else resp.read()
+        finally:
+            conn.close()
+
+    @staticmethod
+    def send(conn, path, method="GET", body=None, **headers):
+        hdrs = {k.replace("_", "-"): v for k, v in headers.items()}
+        if path.startswith("ws:"):
+            path = path[3:]
+            hdrs.update({"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+                         "Sec-WebSocket-Key": "bWlvcy1wb3J0YWwtdGVzdA=="})
+        conn.request(method, path, body=body, headers=hdrs)
+
+    def sign_in(self, password="planted login", user="", **headers):
+        """The Cookie header after a login through the tailnet, or "" when it was refused."""
+        got = self.ask(self.tailnet, "/portal/login", "POST", urlencode({"password": password, "username": user}), **headers)
+        return got[1].get("set-cookie", "").partition(";")[0] if got[0] == 303 else ""
+
+def test_the_tailnet_signs_in_and_this_machine_does_not():
+    """The tailnet listener refuses every anonymous request, websockets included, and the vendor route publishes it;
+    the local one keeps serving programs on this machine without a login."""
     import importlib.machinery
     import importlib.util
     import os
-    import threading
-    import time
     import tomllib
-
-    import uvicorn
-    from fastapi import FastAPI
-    from mios_pipe import auth as _auth
-    from mios_pipe.federation.http_caps import http_caps_router
-    from mios_pipe.routing.portal import portal_router
+    from unittest import mock
 
     root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
     loader = importlib.machinery.SourceFileLoader(
         "mios_tailscale_sync_rt", os.path.join(root, "usr", "libexec", "mios", "mios-tailscale-sync"))
     sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(sync)
-    app = FastAPI()
-    app.include_router(portal_router)
-    app.include_router(http_caps_router)
-    _auth.configure(api_require_auth=True, auth_open_paths=frozenset(), auth_gated_prefixes=("/v1/", "/a2a"),
-                    check_inbound_principal=lambda tok: None)
-    app.middleware("http")(_auth.inbound_auth_mw)
-    app.middleware("http")(_auth.peercred_auth_mw)
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="critical", lifespan="off"))
-    th = threading.Thread(target=srv.run, daemon=True)
-    th.start()
-    deadline = time.time() + 30
-    while not srv.started and time.time() < deadline:
-        time.sleep(0.05)
-    try:
-        port = srv.servers[0].sockets[0].getsockname()[1]
-        with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-            data = tomllib.load(fh)
-        data["tailscale"]["serve"]["enabled"] = True
-        data["tailscale"]["serve"]["routes"]["portal"]["enabled"] = True
-        data["ports"]["agent_pipe"] = port
-        routes, errors = sync.render_routes(data)
-        portal = next((r for r in routes if r["name"] == "portal"), None)
-        check("the vendor portal route renders", portal is not None and not errors, errors)
-        why = sync._auth_refusal(dict(portal))
-        check("the vendor probes refuse a front door while a real route answers without a login",
-              why.startswith("the upstream answered /v1 without a login"), why)
-        v2 = dict(portal, probes=[f"http://127.0.0.1:{port}{p}" for p in ("/", "/v1/chat/completions", "/a2a")])
-        why = sync._auth_refusal(v2)
-        check("negative control: v2's three probes would have published it", why == "", why)
-        for path, want in (("/skills/run", "open"), ("/dci/deliberate", "open"), ("/kg/lookup", "open"),
-                           ("/iostest", "open"), ("/portal/config", "login"), ("/v1/chat/completions", "login"),
-                           ("/mios.html", "login"), ("/portal/terminal/0", "login"), ("/portal/search", "login"),
-                           ("/portal/proxy/0", "login"), ("/portal/proxy/0/0", "login")):
-            got = sync._probe(f"http://127.0.0.1:{port}{path}")
-            check(f"probe {path} reads {want}", got == want, got)
-        for wsp in ("/portal/term/0", "/portal/proxy/0/0"):
-            got = sync._probe(f"ws://127.0.0.1:{port}{wsp}")
-            check(f"the {wsp} websocket refuses an anonymous handshake", got == "login", got)
-    finally:
-        srv.should_exit = True
-        th.join(10)
-        _auth.configure(api_require_auth=False)
+    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+        data = tomllib.load(fh)
+    reported = ("/v1", "/skills/list", "/dci/schema", "/kg/lookup", "/iostest", "/portal/app/webresearch", "ws:/v1/events/ws")
+    local_open = ("/v1", "/dci/schema", "/iostest", "ws:/v1/events/ws")     # no database and no model behind them
+    from mios_pipe.routing import portal
+    with _LiveAgentPipe() as pipe:
+        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
+        services, errors, _settings = sync.render_services(data)
+        service = next((s for s in services if s["key"] == "portal"), None)
+        check("the Portal has its own tailnet name", service is not None and not errors, errors)
+        route = dict(service["endpoints"][0])
+        why = sync._auth_refusal(route)
+        check("every probed path of the published Portal asks for a login", why == "" and not route["down"], why)
+        why = sync._auth_refusal(dict(route, probes=[u.replace(f":{pipe.tailnet}", f":{pipe.local}") for u in route["probes"]]))
+        check("negative control: the local listener would be refused", "without a login" in why, why)
+
+        session = pipe.sign_in()
+        for path in reported:
+            got = pipe.ask(pipe.tailnet, path)[0]
+            check(f"anonymous tailnet request to {path} is refused", got == (403 if path.startswith("ws:") else 401), got)
+            got = pipe.ask(pipe.tailnet, path, X_Forwarded_For="127.0.0.1", X_Real_IP="127.0.0.1", Host="localhost",
+                           Forwarded="for=127.0.0.1", Tailscale_User_Login="owner@example.com",
+                           Authorization="Bearer forged", Cookie="mios_portal=forged.0")[0]
+            check(f"forged headers do not open {path}", got in (401, 403), got)
+            got = pipe.ask(pipe.local, path, X_Forwarded_For="100.101.102.103")[0]
+            check(f"an older forward to the local port does not open {path}", got in (401, 403), got)
+        for path in local_open:
+            opens = (101, 403) if path.startswith("ws:") else (200, 401)        # (served, refused)
+            anonymous = pipe.ask(pipe.tailnet, path)[0]
+            got = pipe.ask(pipe.local, path)[0], anonymous
+            check(f"a program on this machine needs no login for {path}, the tailnet does", got == opens, got)
+            got = pipe.ask(pipe.tailnet, path, Cookie=session)[0], anonymous
+            check(f"{path} works through the tailnet once signed in, not before", got == opens, got)
+            got = tuple(pipe.ask(pipe.tailnet, path, Cookie=session, Origin=origin, Host="portal.tail0000.ts.net",
+                                 X_Forwarded_Proto="https")[0] for origin in (pipe.PORTAL, "https://other.tail0000.ts.net",
+                                                                              "http://portal.tail0000.ts.net"))
+            check(f"only the Portal's own https page can use the session on {path}", got == (*opens, opens[1]), got)
+
+        got = pipe.ask(pipe.tailnet, "/", Accept="text/html")
+        check("a browser is sent to the login page", got[0] == 303 and got[1].get("location") == "/login", got)
+        for off in (False, True):      # [portal].require_login = false opens the Portal to this machine only
+            with mock.patch.object(portal, "PORTAL_REQUIRE_LOGIN", not off):
+                label = "off" if off else "on"
+                check(f"the login page loads (require_login {label})", pipe.ask(pipe.tailnet, "/login")[0] == 200)
+                check(f"a wrong password signs nobody in (require_login {label})", pipe.sign_in("wrong") == "")
+                check(f"the Portal login signs in (require_login {label})",
+                      pipe.ask(pipe.tailnet, "/v1", Cookie=pipe.sign_in())[0] == 200)
+
+def test_a_session_lasts_only_while_postgresql_says_so():
+    """Every request, event stream and websocket asks: an ended login, a disabled user, a new password or no answer refuses."""
+    import http.client
+    import time
+
+    from mios_pipe import auth
+    from mios_pipe.memory import pg
+    from mios_pipe.routing import portal
+    with _LiveAgentPipe() as pipe:
+        paths = "/v1", "ws:/v1/events/ws"
+
+        def opened(session):
+            return tuple(pipe.ask(pipe.tailnet, p, Cookie=session)[0] for p in paths)
+        check("a signed cookie without its login signs nobody in",
+              opened("mios_portal=" + portal._portal_make_token("owner")) == (401, 403))
+
+        for label, undo, change in (
+                ("the user is disabled", "UPDATE account SET enabled = 1 WHERE name = 'owner'", "UPDATE account SET enabled = 0 WHERE name = 'owner'"),
+                ("the user has a new password", "UPDATE account SET password_hash = 'x' WHERE name = 'owner'", "UPDATE account SET password_hash = 'y' WHERE name = 'owner'"),
+                ("the user is deleted", "UPDATE account SET name = 'owner' WHERE name = 'gone'", "UPDATE account SET name = 'gone' WHERE name = 'owner'")):
+            session = pipe.sign_in()
+            before = opened(session)
+            pipe.store.run(change)
+            got = before, opened(session)
+            check(f"a session ends when {label}", got == ((200, 101), (401, 403)), got)
+            pipe.store.run(undo)
+
+        session = pipe.sign_in()
+        pipe.store.down = True
+        got = opened(session), pipe.ask(pipe.tailnet, "/v1", Cookie=session, Accept="text/html")
+        check("no answer from PostgreSQL refuses, and says so", got[0] == (503, 403) and got[1][0] == 503 and b"database" in got[1][2], got)
+        pipe.store.down = False
+        check("the session works again after that", opened(session) == (200, 101))
+
+        pipe.store.hangs, start = 8, time.time()
+        got = pipe.ask(pipe.tailnet, "/v1", Cookie=session, Authorization="Bearer " + session.partition("=")[2])[0], time.time() - start
+        pipe.store.hangs = 0
+        check("a PostgreSQL that hangs counts as no answer after 2 seconds", got[0] == 503 and got[1] < 4
+              and auth.ANSWER_S + 3 == 5, got)
+
+        # a terminal and an event stream that are already open
+        conn = http.client.HTTPConnection("127.0.0.1", pipe.tailnet, timeout=10)
+        pipe.send(conn, "ws:/v1/events/ws", Cookie=session)
+        sock = conn.sock
+        head = sock.recv(4096)
+        pipe.store.run("UPDATE account SET enabled = 0 WHERE name = 'owner'")
+        start = time.time()
+        try:
+            rest = sock.recv(4096)              # a close frame (0x88), or the end
+        except OSError:
+            rest = None
+        check("an open websocket ends with its session", b" 101 " in head and rest is not None and (not rest or rest[0] == 0x88)
+              and time.time() - start < 5, (head[:20], rest))
+        conn.close()
+        pipe.store.run("UPDATE account SET enabled = 1 WHERE name = 'owner'")
+
+        async def stream():
+            """An event stream that never ends by itself, behind the gate: what it sent, and whether it was cut off."""
+            sent, cut = [], []
+
+            async def events(_scope, _receive, send):
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                try:
+                    while True:
+                        await send({"type": "http.response.body", "body": b"data", "more_body": True})
+                        await asyncio.sleep(0.05)
+                except asyncio.CancelledError:
+                    cut.append(True)
+                    raise
+
+            async def send(message):
+                sent.append(message["type"])
+            gate = auth.TailnetSignIn(events, local_port=1, tailnet=[])
+            scope = {"type": "http", "method": "GET", "path": "/v1", "scheme": "https", "server": ("127.0.0.1", 2), "client": ("100.64.0.9", 5),
+                     "query_string": b"", "headers": [(b"cookie", pipe.sign_in().encode()), (b"host", b"portal.tail0000.ts.net")]}
+            task = asyncio.ensure_future(gate(scope, None, send))
+            await asyncio.sleep(0.5)
+            alive = not task.done() and len(sent) > 5
+            pipe.store.run("DELETE FROM portal_session")
+            await asyncio.wait({task}, timeout=5)
+            done = task.done()
+            task.cancel()
+            return alive, done, bool(cut)
+        got = asyncio.run(stream())
+        check("an open event stream ends with its session", got == (True, True, True), got)
+
+        # logging out
+        session = pipe.sign_in()
+        other = pipe.sign_in()
+        pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session, Sec_Fetch_Site="same-site")
+        check("another machine's page cannot log out the owner", opened(session) == (200, 101))
+        pipe.store.down = True
+        got = pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)
+        pipe.store.down = False
+        check("logging out without PostgreSQL says so and keeps the cookie", got[0] == 503 and "set-cookie" not in got[1]
+              and opened(session) == (200, 101), got)
+        third = pipe.sign_in()
+        pipe.store.run("UPDATE account SET enabled = 0 WHERE name = 'owner'")
+        pipe.ask(pipe.tailnet, "/portal/logout", Cookie=third)
+        pipe.store.run("UPDATE account SET enabled = 1 WHERE name = 'owner'")
+        check("a login that was ended while the user was disabled does not come back", opened(third) == (401, 403))
+        got = pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)
+        check("a copy of the cookie is worth nothing after logging out", got[0] == 303 and opened(session) == (401, 403), got[0])
+        check("another device stays signed in", opened(other) == (200, 101))
+
+        # the cookie, and the login on the machine itself
+        got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "planted login"}), X_Forwarded_Proto="https")
+        check("the cookie of the tailnet is for https only", "; Secure" in got[1].get("set-cookie", ""), got)
+        pipe.store.down = True
+        got = pipe.ask(pipe.local, "/portal/login", "POST", urlencode({"password": "planted login"}))
+        cookie = got[1].get("set-cookie", "")
+        check("the http login on the machine itself works, even without PostgreSQL", got[0] == 303 and "Secure" not in cookie
+              and pipe.ask(pipe.local, "/portal/stats", Cookie=cookie.partition(";")[0])[0] == 200, got)
+        pipe.store.down = False
+        check("that cookie opens nothing through the tailnet", opened(cookie.partition(";")[0]) == (401, 403))
+    asked = asyncio.run(auth._db("SELECT 1"))
+    check("a question PostgreSQL cannot answer does not pause it for others", asked is None and not pg._pg_skip(), asked)
+
+def test_who_may_sign_in_through_the_tailnet():
+    """The operator's password; with [accounts].apply naming "portal" everyone's own from PostgreSQL. Five tries."""
+    import mios_credentials
+    with _LiveAgentPipe() as pipe:
+        own = mios_credentials._sha512_crypt("own password")
+        pipe.store.run("UPDATE account SET password_hash = :h WHERE password_hash IS NOT NULL", {"h": own})
+        got = [bool(pipe.sign_in(pw, user)) for pw, user in (("planted login", ""), ("own password", ""), ("own password", "anna"), ("planted login", "anna"))]
+        check("until the owner decides, only the operator's password signs in", got == [True, False, False, False], got)
+        pipe.sign_in()
+        pipe.apply.append("portal")
+        got = [bool(pipe.sign_in(pw, user, X_Forwarded_For=f"100.64.1.{i}")) for i, (pw, user) in enumerate((
+            ("own password", ""), ("own password", "anna"), ("planted login", ""), ("own password", "chats"),
+            ("own password", "off"), ("own password", "program"), ("own password", "nobody"), ("own password", "a\0b")))]
+        check("then everyone signs in with their own, if PostgreSQL gives them the Portal",
+              got == [True, True, False, False, False, False, False, False], got)
+        pipe.store.run("UPDATE account SET password_hash = :h", {"h": mios_credentials._sha512_crypt("mios")})
+        check("a published default password never signs in", pipe.sign_in("mios", X_Forwarded_For="100.64.1.20") == "")
+        pipe.apply.clear()
+
+        wrong = [pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "no"}), X_Forwarded_For="100.64.2.1")[0] for _ in range(6)]
+        got = wrong, pipe.sign_in(X_Forwarded_For="100.64.2.1"), bool(pipe.sign_in(X_Forwarded_For="100.64.2.2"))
+        check("the sixth attempt from one address is refused, the right password too; others go on",
+              got == ([303] * 5 + [429], "", True), got)
+        for _ in range(8):
+            pipe.ask(pipe.tailnet, "/portal/login", X_Forwarded_For="100.64.2.3")
+        check("opening the login address is no attempt", bool(pipe.sign_in(X_Forwarded_For="100.64.2.3")))
+
+def test_the_portal_is_the_login_of_other_services():
+    """/portal/session names the signed-in PostgreSQL user, and the MCP authorization flow makes a token for one host."""
+    import base64
+    import hashlib
+    import importlib.util
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest import mock
+    from urllib.parse import parse_qs, urlsplit
+
+    from mios_pipe import auth
+    from starlette.requests import Request
+    verifier = "v" * 43
+    local, hosted = "http://127.0.0.1:5999/callback", "https://app.example.com/callback?a=1"
+
+    def proof(text):
+        return base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=").decode()
+    with _LiveAgentPipe() as pipe:
+        ai, store = pipe.AI, pipe.store
+        resource, session = f"https://{ai}/mcp", pipe.sign_in()
+
+        def asked(host="", bearer="", **headers):
+            path = "/portal/session" + (f"?host={host}" if host else "")
+            return pipe.ask(pipe.local, path, **({"Authorization": f"Bearer {bearer}"} if bearer else {}), **headers)
+
+        def register(*redirects):
+            got = pipe.ask(pipe.tailnet, "/portal/register", "POST", json.dumps({"redirect_uris": redirects}))
+            return got[0], json.loads(got[2]).get("client_id", "")
+
+        def page(client, back=local, **changes):
+            return "/portal/authorize?" + urlencode({
+                "response_type": "code", "client_id": client, "redirect_uri": back, "state": "s1", "resource": resource,
+                "code_challenge_method": "S256", "code_challenge": proof(verifier), **changes})
+
+        def allow(client, back=local, cookie="", **changes):
+            got = pipe.ask(pipe.tailnet, page(client, back, **changes), "POST", Cookie=cookie or session)
+            return got[0], {k: v[0] for k, v in parse_qs(urlsplit(got[1].get("location", "")).query).items()}
+
+        def form(client, code, **changes):
+            return urlencode({"grant_type": "authorization_code", "code": code, "client_id": client, "redirect_uri": local,
+                              "resource": resource, "code_verifier": verifier, **changes})
+
+        def exchange(client, code, **changes):
+            got = pipe.ask(pipe.tailnet, "/portal/token", "POST", form(client, code, **changes))
+            return got[0], json.loads(got[2])
+
+        # who is signed in
+        got = asked(Cookie=session)
+        check("a service learns who is signed in", got[0] == 200 and json.loads(got[2]) == {"signed_in": True, "user": "owner", "admin": True}, got)
+        check("nobody signed in is refused", asked()[0] == 401)
+        check("the check answers this machine only", pipe.ask(pipe.tailnet, "/portal/session", Cookie=session)[0] == 404)
+
+        # registration
+        (made, client), (_, other) = register(local, hosted), register("http://127.0.0.1:5999/other")
+        check("every program gets its own client_id", made == 201 and client and client != other, (client, other))
+        for bad in ("http://app.example.com/cb", "https://app.example.com/cb#x", "javascript:alert(1)", "https://",
+                    "https://app.example.com@evil.example/cb", "http://user@127.0.0.1:5999/cb", "http://127.0.0.1:99999/cb",
+                    "https://app.example.com:0/cb", "https://app.example.com:x/cb"):
+            check(f"a callback to {bad} cannot be registered", register(bad)[0] == 400)
+
+        # the request
+        got = pipe.ask(pipe.tailnet, page(client))
+        cookie = [v for k, v in got[1].items() if k == "set-cookie"][0].partition(";")[0]
+        check("a program's request sends the person to the login", (got[0], got[1].get("location")) == (303, "/login"), got)
+        got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "planted login"}), Cookie=cookie)
+        check("the login returns to that request", got[1].get("location") == page(client), got)
+        got = pipe.ask(pipe.tailnet, page(client, hosted), Cookie=session)
+        check("the person sees who asks for what", got[0] == 200 and ai.encode() in got[2] and b"app.example.com" in got[2]
+              and "frame-ancestors 'none'" in got[1].get("content-security-policy", ""), got)
+        got = pipe.ask(pipe.tailnet, page(client), "POST", Cookie=session, Host="portal.tail0000.ts.net", Origin="https://other.tail0000.ts.net")
+        check("another machine's page cannot allow it", got[0] != 303, got)
+        got = pipe.ask(pipe.tailnet, page("0" * 32), Cookie=session)
+        check("a program registered on another machine gets a clear answer", got[0] == 400 and b"does not know this program" in got[2], got)
+        for label, status in (("an unknown client", allow("0" * 32)[0]), ("no client", allow("")[0]),
+                              ("another client's callback", allow(other)[0]),
+                              ("another path on this device", allow(client, "http://127.0.0.1:5999/else")[0]),
+                              ("a name before the address", allow(client, "http://x@127.0.0.1:5999/callback")[0]),
+                              ("an impossible port", allow(client, "http://127.0.0.1:99999/callback")[0]),
+                              ("a changed website callback", allow(client, hosted + "1")[0]),
+                              ("another website port", allow(client, hosted.replace(".com", ".com:8443"))[0]),
+                              ("a short challenge", allow(client, code_challenge="x")[0]),
+                              *((f"the resource {r}", allow(client, resource=r)[0]) for r in (
+                                  "", f"ftp://{ai}/mcp", f"http://{ai}/mcp", f"https://{ai}/", f"https://{ai}/v1", f"https://{ai}/mcp/x",
+                                  f"https://{ai}/mcp#x", f"https://x@{ai}/mcp", "https://forge.tail0000.ts.net/mcp"))):
+            check(f"a request with {label} is refused", status == 400, status)
+        store.asked.clear()
+        got = allow("\0")[0], len(store.asked)
+        check("a character PostgreSQL refuses never reaches it", got == (400, 0), got)
+        status, answer = allow(client, "http://127.0.0.1:6001/callback")
+        check("a program may use any port on the person's own device", status == 303 and "code" in answer, (status, answer))
+        status, answer = allow(client, resource=resource + "/computer")
+        check("desktop control can be asked for", status == 303 and exchange(
+            client, answer.get("code", ""), resource=resource + "/computer")[0] == 200, (status, answer))
+        status, answer = allow(client, hosted)
+        check("a website signs in with its registered callback", status == 303 and exchange(
+            client, answer.get("code", ""), redirect_uri=hosted)[0] == 200, (status, answer))
+        here = json.loads(pipe.ask(pipe.tailnet, "/.well-known/oauth-authorization-server", Host="evil.example")[2])
+        check("the issuer is the configured address, whatever Host the caller sends", here.get("issuer") == pipe.PORTAL
+              and here["token_endpoint"] == pipe.PORTAL + "/portal/token" and allow(client)[1].get("iss") == pipe.PORTAL, here)
+
+        # the exchange
+        def code(**changes):
+            return allow(client, **changes)[1].get("code", "")
+        once = code()
+        first, second = exchange(client, once), exchange(client, once)
+        check("a handoff code works once", (first[0], second[0]) == (200, 400), (first[0], second))
+        for label, changes in (("another client", {"client_id": other}), ("no client", {"client_id": ""}),
+                               ("another resource", {"resource": resource + "/computer"}), ("no resource", {"resource": ""}),
+                               ("another callback", {"redirect_uri": hosted}), ("a wrong proof", {"code_verifier": "x" * 43})):
+            once = code()
+            got = exchange(client, once, **changes)[0], exchange(client, once)[0]
+            check(f"an exchange with {label} is refused and spends the code", got == (400, 400), got)
+        got = {len(v) if set(v) == {"v"} else v[:1]: exchange(client, code(code_challenge=proof(v)), code_verifier=v)[0]
+               for v in ("v", "v" * 42, "v" * 43, "v" * 128, "v" * 129, "+" * 43)}
+        check("a proof has 43 to 128 of the allowed characters", got == {1: 400, 42: 400, 43: 200, 128: 200, 129: 400, "+": 400}, got)
+        once = code()
+        with mock.patch.object(auth.time, "time", lambda now=__import__("time").time(): now + 61):
+            late = exchange(client, once)[0]
+        check("a code expires after a minute", late == 400, late)
+        once = code()
+        with ThreadPoolExecutor(8) as pool:
+            got = sorted(pool.map(lambda _i: exchange(client, once)[0], range(8)))
+        check("of eight exchanges at once exactly one succeeds", got == [200] + [400] * 7, got)
+
+        spec = importlib.util.spec_from_file_location("second_worker", auth.__file__)
+        second_worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(second_worker)
+        second_worker._db = store.answer
+        body = form(client, code()).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+        got = asyncio.run(second_worker.oauth_token(Request({"type": "http", "method": "POST", "headers": []}, receive)))
+        check("another process finishes the login", got.status_code == 200, got.status_code)
+
+        store.down, once = True, code()
+        got = asked(Cookie=session)[0], register(local)[0], allow(client)[0], exchange(client, once)[0]
+        check("no answer from PostgreSQL refuses everything", got == (503, 503, 503, 503), got)
+        store.down = False
+
+        # one host
+        made = first[1].get("access_token", "")
+        check("the token works on its own host", asked(ai, made)[0] == 200)
+        for label, got in (("another host", asked("forge.tail0000.ts.net", made)), ("the Portal check", asked("", made)),
+                           ("the Portal", pipe.ask(pipe.tailnet, "/v1", Authorization=f"Bearer {made}")),
+                           ("the Portal as a cookie", pipe.ask(pipe.tailnet, "/v1", Cookie=f"mios_portal={made}"))):
+            check(f"a token for {ai} is refused by {label}", got[0] == 401, got[0])
+        check("the Portal's own session is refused on another host",
+              (asked(ai, session.partition("=")[2])[0], asked(ai, Cookie=session)[0]) == (401, 401))
+        store.run("INSERT INTO portal_session SELECT :id, login, :host, username, password, expires FROM portal_session"
+                  " WHERE id = login LIMIT 1", {"id": auth._hash("text.signature"), "host": ai})
+        check("a row in the database without the signature signs nobody in", asked(ai, "text.signature")[0] == 401)
+
+        # the end of a token
+        for label, end in (
+                ("the person logs out", lambda: pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)),
+                ("the user is disabled", lambda: store.run("UPDATE account SET enabled = 0 WHERE name = 'owner'")),
+                ("the password changes", lambda: store.run("UPDATE account SET password_hash = 'z' WHERE name = 'owner'"))):
+            session = pipe.sign_in()
+            made, pending = exchange(client, code())[1].get("access_token", ""), code()
+            before = asked(ai, made)[0]
+            end()
+            got = before, asked(ai, made)[0]
+            check(f"a program's token ends when {label}", got == (200, 401), got)
+            store.run("UPDATE account SET enabled = 1 WHERE name = 'owner'")
+            if "logs out" in label:
+                check("a code from before logging out makes no token", exchange(client, pending)[0] == 400)
+        session = pipe.sign_in()
+        made = exchange(client, code())[1].get("access_token", "")
+        store.run("UPDATE account SET uid = 1006, meta = '{\"services\": [\"portal\"]}' WHERE name = 'owner'")
+        check("a person with the Portal but not ai is refused there", (asked(Cookie=session)[0], asked(ai, made)[0]) == (200, 401))
+
+def test_a_wider_listener_still_tells_the_tailnet_apart():
+    """[ports].agent_pipe bound to every address: the socket's own addresses decide who signs in."""
+    from mios_pipe.auth import TailnetSignIn
+    gate = TailnetSignIn(None, local_port=8700, tailnet=["100.64.0.0/10", "fd7a:115c:a1e0::/48"])
+    for label, server, client, want in (
+            ("another tailnet machine", "100.64.0.1", "100.64.0.9", True),
+            ("another tailnet machine over IPv6", "fd7a:115c:a1e0::1", "fd7a:115c:a1e0::9", True),
+            ("another tailnet machine on a dual-stack socket", "::ffff:100.64.0.1", "::ffff:100.64.0.9", True),
+            ("a tailnet machine that already hung up", "100.64.0.1", None, True),
+            ("this machine by its tailnet address", "100.64.0.1", "100.64.0.1", False),
+            ("a program over loopback", "127.0.0.1", "127.0.0.1", False),
+            ("a container over the bridge", "10.89.0.1", "10.89.0.7", False)):
+        got = gate._through_tailnet({"server": (server, 8700), "client": client and (client, 40000)})
+        check(f"{label} {'signs in' if want else 'needs no login'}", got is want, got)
+    check("the unix socket needs no login", gate._through_tailnet({"server": ("/run/a.sock", None), "client": None}) is False)
+    seen = []
+
+    async def app(scope, _receive, _send):
+        seen.append((scope["client"], scope["mios_peer"]))
+    gate = TailnetSignIn(app, local_port=8700, tailnet=["100.64.0.0/10"])
+    asyncio.run(gate({"type": "http", "server": ("127.0.0.1", 8700), "client": ("127.0.0.1", 41000),
+                      "headers": [(b"x-forwarded-for", b"127.0.0.9")]}, None, None))
+    check("a forged header does not hide the caller's own socket", seen == [(("127.0.0.9", 0), ("127.0.0.1", 41000))], seen)
+    from mios_pipe.auth import _own_page
+    from starlette.requests import HTTPConnection
+    for want, scheme, host, origin in (
+            (True, "https", "portal.t.ts.net", "https://portal.t.ts.net"), (True, "https", "portal.t.ts.net:443", "https://portal.t.ts.net"),
+            (False, "https", "portal.t.ts.net", "http://portal.t.ts.net"), (False, "https", "portal.t.ts.net", "http://portal.t.ts.net:443"),
+            (False, "https", "portal.t.ts.net", "https://portal.t.ts.net:8443"),
+            (False, "https", "portal.t.ts.net", "null"), (True, "wss", "portal.t.ts.net", "https://portal.t.ts.net"),
+            (True, "http", "[fd7a:115c:a1e0::1]:8700", "http://[fd7a:115c:a1e0::1]:8700"),
+            (False, "http", "[fd7a:115c:a1e0::1]:8700", "http://[fd7a:115c:a1e0::2]:8700"), (False, "http", "", "http://")):
+        got = _own_page(HTTPConnection({"type": "http", "scheme": scheme, "headers": [(b"host", host.encode()), (b"origin", origin.encode())]}))
+        check(f"a page of {origin} {'is' if want else 'is not'} the one of {scheme}://{host}", got is want)
 
 def main():
     test_portal_login_reads_the_applied_operator_credential()
-    test_front_door_probes_meet_the_real_routes()
+    test_the_tailnet_signs_in_and_this_machine_does_not()
+    test_a_session_lasts_only_while_postgresql_says_so()
+    test_who_may_sign_in_through_the_tailnet()
+    test_the_portal_is_the_login_of_other_services()
+    test_a_wider_listener_still_tells_the_tailnet_apart()
     test_token_roundtrip()
     test_authed_flag()
     test_manifest_shape()
