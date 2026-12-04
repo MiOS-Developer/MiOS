@@ -233,14 +233,33 @@ class TestRender(Case):
         for rule in ("position: fixed", "backdrop-filter", "::before", ".tabbrowser-tab"):
             self.assertNotIn(rule, baked)
 
+    def test_a_panel_shows_the_page_and_not_the_windows_behind_the_browser(self):
+        # The page is never left out; what a page does not paint is covered; a name of its own would blind the glass.
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        sheet = auto[auto.index("\nfunction miosPanelSheet("):auto.index("\nfunction ensureMiOSChatProvider(")]
+        self.assertNotIn("clip-path", sheet)
+        self.assertIn('#browser::before, #browser::after { content: "" !important; background: var(--mios-bg) !important; }', sheet)
+        panel = next(rule for rule in sheet.split("}\n") if rule.lstrip().startswith("[mios-side] {") and "z-index" in rule)
+        self.assertRegex(panel, r"backdrop-filter: [^;]*blur\(")
+        self.assertIn("view-transition-name: none !important;", panel)
+
     def test_the_side_panels_take_their_sizes_and_glass_from_the_ssot(self):
         for key, new, rendered in (("panel_reveal_px      = 24", "31", "revealPx: 31,"),
                                    ("panel_reveal_delay_ms = 120", "133", "revealDelay: 133,"),
                                    ("panel_transition_ms  = 220", "234", "transition: 234,"),
-                                   ("panel_page_min_px    = 480", "487", "pageMinPx: 487\n"),
+                                   ("panel_page_min_px    = 400", "407", "pageMinPx: 407,"),
+                                   ("panel_min_height_px  = 224", "231", "minHeightPx: 231,"),
+                                   ("panel_page_light_pct = 45", "47", "light = 47;"),
                                    ("dock_hide_delay_ms       = 600", "613", "hideDelay: 613,"),
-                                   ("tabs_width_px        = 260", "271", ', 271);'),
-                                   ("chat_width_px        = 380", "401", ', 401);'),
+                                   ("tabs_min_width_px    = 200", "211", "tabsMinPx: 211,"),
+                                   ("chat_min_width_px    = 300", "311", "chatMinPx: 311,"),
+                                   ("compact_height_ratio = 0.618", "0.6", "heightShare: 0.6,"),
+                                   ("column_share = 0.3819660112501051", "0.37", "chatShare: 0.37,"),
+                                   ("monitor_share = 0.2360679774997897", "0.22", "tabsShare: 0.22,"),
+                                   ("\naspect = 1.414", "1.5", "paperAspect: 1.5,"),
+                                   ("\nbevel_strength = 0.12", "0.13", 'layer("light", 0.13,'),
+                                   ("\nbevel_shadow = 0.12", "0.14", 'layer("shade", 0.14,'),
                                    ("\nfill_opacity_pct = 22", "29", "--mios-fill: color-mix(in srgb, {bg} 29%")):
             with self.subTest(key=key):
                 self.root.edit("usr/share/mios/mios.toml", key, key[:key.rindex(" ") + 1] + new)
@@ -339,6 +358,117 @@ class TestSidePanels(unittest.TestCase):
         self.assertEqual(self.seen(*shown), [False, True, True])
         self.assertEqual(self.seen(*shown, ["pin", False], ["wait", 600]), [False, True, True, False])
         self.assertFalse(self.panel(*shown, ["hide"])["pinned"])
+
+
+PLACES_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const ctx={Cu:{importGlobalProperties(){}}};
+vm.createContext(ctx);
+for(const start of ['const miosPanelOptions = ','function miosPanelPlaces(','function miosEdgeDistance('])
+  vm.runInContext(text.slice(text.indexOf('\n'+start)).match(/^[\s\S]*?\n\};?\n/)[0].replace('const ','var '),ctx);
+const none={shown:false,pinned:false};
+process.stdout.write(JSON.stringify(input.cases.map(([w,h,tabs,chat])=>
+  typeof w==='object'?ctx.miosEdgeDistance(w,...h,1000,600):
+  ctx.miosPanelPlaces(ctx.miosPanelOptions,w,h,tabs||none,chat||none))));
+'''
+
+OPEN = {"shown": True, "pinned": False}
+PINNED = {"shown": True, "pinned": True}
+
+
+class TestPanelPlaces(Case):
+    """The golden split of a window ([browser.zen], [mcp.tmux.workspace.layout], [desktop.hyprland.placement])."""
+
+    def places(self, *cases):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        payload = {"path": self.root.p(f"{TREE}/install/mios-autoconfig.cfg"), "cases": cases}
+        proc = subprocess.run(["node", "-e", PLACES_NODE], input=json.dumps(payload), capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_a_panel_has_its_part_of_the_window_and_never_the_full_height(self):
+        # Window -> height of both panels, width of the tabs, width of the chat.
+        wanted = {(1920, 964): (596, 260, 421), (960, 964): (596, 227, 367), (950, 685): (423, 200, 300)}
+        for how in (OPEN, PINNED):
+            got = self.places(*[[*size, how, how if size[0] > 1000 else None] for size in wanted])
+            for (size, (height, tabs, chat)), place in zip(wanted.items(), got):
+                with self.subTest(size=size, how=how):
+                    self.assertFalse(place["below"])
+                    for name, width in (("tabs", tabs), ("chat", chat)):
+                        box = place[name]
+                        self.assertEqual((round(box["width"]), round(box["height"])), (width, height))
+                        self.assertAlmostEqual(box["top"], (size[1] - box["height"]) / 2)
+
+    def test_a_portrait_or_narrow_window_has_the_chat_as_its_lower_pane(self):
+        for (width, height), place in zip(((768, 1024), (412, 900)), self.places([768, 1024, OPEN, OPEN], [412, 900, OPEN, OPEN])):
+            with self.subTest(width=width):
+                chat, tabs = place["chat"], place["tabs"]
+                self.assertTrue(place["below"])
+                self.assertEqual((round(chat["height"]), chat["width"]), (round(0.382 * height), width - 16))
+                self.assertAlmostEqual(chat["top"] + chat["height"], height - 8)
+                self.assertLess(tabs["top"] + tabs["height"], chat["top"])
+                self.assertGreater(tabs["height"], 0.58 * height)
+
+    def test_a_low_window_keeps_the_chat_at_its_side(self):
+        place, = self.places([563, 296, None, OPEN])
+        self.assertFalse(place["below"])
+        self.assertLess(place["chat"]["height"], 296 - 2 * 8)
+
+    def test_a_pinned_panel_stands_beside_the_page_while_that_has_room(self):
+        both, narrow, phone = self.places([950, 685, PINNED, PINNED], [960, 964, PINNED, PINNED], [412, 900, PINNED, None])
+        self.assertEqual([both["tabs"]["beside"], both["chat"]["beside"], both["below"]], [True, True, False])
+        # Beside both there would be no page left to use: the chat goes below it.
+        self.assertEqual([narrow["tabs"]["beside"], narrow["chat"]["beside"], narrow["below"]], [True, True, True])
+        self.assertFalse(phone["tabs"]["beside"])
+
+    def test_the_lower_pane_answers_to_the_bottom_edge_and_to_its_side(self):
+        chat = {"side": "right", "edge": "bottom"}
+        self.assertEqual(self.places([chat, [500, 590]], [chat, [980, 300]], [{**chat, "edge": "right"}, [500, 590]]), [10, 20, 500])
+
+
+PICTURE_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const match=fs.readFileSync(process.argv[1],'utf8').match(/^function miosPagePicture\([\s\S]*?\n}\n/m);
+if(!match)throw new Error('missing miosPagePicture');
+const drawn=[],due=[],heard={};
+const pen={setTransform(){},drawImage:image=>drawn.push(image)};
+const canvas={style:{},toggleAttribute(){},getContext:()=>pen,set width(value){drawn.length=0;},get width(){return 0;}};
+const element={prepend(){},addEventListener(){}};
+let tab='first';
+const browser=()=>({browsingContext:{currentWindowGlobal:{drawSnapshot:async()=>tab}}});
+const tabs={first:browser(),second:browser()};
+const win={innerWidth:1000,innerHeight:600,gBrowser:{get selectedBrowser(){return tabs[tab];}},
+  document:{createElementNS:()=>canvas,getElementById:()=>element},
+  addEventListener(type,fn){heard[type]=fn;},clearTimeout(){due.length=0;},setTimeout(fn,ms){due.push([fn,ms]);return 1;}};
+const ctx={win,miosPanelOptions:{pageBlur:20,pageRenew:1000,transition:220}};
+vm.createContext(ctx);vm.runInContext(match[0]+';this.picture=miosPagePicture(win)',ctx);
+const run=async()=>{const [[fn]]=due.splice(0);await fn();};
+const seen=()=>[...new Set(drawn)];
+(async()=>{
+  const out={};
+  ctx.picture({left:200,width:800,height:600});await run();
+  out.pinned=seen();out.next=due.map(([,ms])=>ms);
+  tab='second';heard.TabSelect();
+  out.other=seen();await run();out.then=seen();
+  // A picture that was still on its way when the tab was left.
+  const [[late]]=due.splice(0);tab='first';const pending=late();tab='second';heard.TabSelect();await pending;out.late=seen();
+  ctx.picture(false);out.hidden=[seen(),due.length,canvas.hidden];
+  process.stdout.write(JSON.stringify(out));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+
+
+class TestPagePicture(unittest.TestCase):
+    def test_the_picture_under_a_pinned_panel_is_only_ever_of_the_tab_that_is_shown(self):
+        proc = subprocess.run(["node", "-e", PICTURE_NODE, os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl")],
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual((out["pinned"], out["next"]), (["first"], [1000]))
+        self.assertEqual((out["other"], out["then"], out["late"]), ([], ["second"], []))
+        self.assertEqual(out["hidden"], [[], 0, True])
 
 
 STARTUP_NODE = r'''

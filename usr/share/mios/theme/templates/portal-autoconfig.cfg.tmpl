@@ -153,14 +153,29 @@ const miosApps = [
 
 // The two side panels ([desktop.portal.gecko.layout] in mios.toml). Both stay hidden and take no clicks until the
 // pointer comes near their edge. A shown panel hides when the pointer has left it, unless something holds it.
+// Lengths are pixels of the desktop; miosPixel() turns them into the browser's.
 const miosPanelOptions = {
   gap: @MIOS:theme.shell.edge_margin_px@,
   revealPx: @MIOS:desktop.portal.gecko.layout.panel_reveal_px@,
   revealDelay: @MIOS:desktop.portal.gecko.layout.panel_reveal_delay_ms@,
   hideDelay: @MIOS:theme.shell.dock_hide_delay_ms@,
   transition: @MIOS:desktop.portal.gecko.layout.panel_transition_ms@,
-  pageMinPx: @MIOS:desktop.portal.gecko.layout.panel_page_min_px@
+  heightShare: @MIOS:browser.zen.compact_height_ratio@,
+  tabsShare: @MIOS:mcp.tmux.workspace.layout.monitor_share@,
+  chatShare: @MIOS:mcp.tmux.workspace.layout.column_share@,
+  paperAspect: @MIOS:desktop.hyprland.placement.aspect@,
+  tabsMinPx: @MIOS:desktop.portal.gecko.layout.tabs_min_width_px@,
+  chatMinPx: @MIOS:desktop.portal.gecko.layout.chat_min_width_px@,
+  belowAspect: @MIOS:desktop.portal.gecko.layout.chat_below_aspect@,
+  minHeightPx: @MIOS:desktop.portal.gecko.layout.panel_min_height_px@,
+  maxHeightShare: @MIOS:desktop.hyprland.placement.max_height_ratio@,
+  pageMinPx: @MIOS:desktop.portal.gecko.layout.panel_page_min_px@,
+  pageRenew: @MIOS:desktop.portal.gecko.layout.panel_page_renew_ms@,
+  pageBlur: @MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@
 };
+
+// The browser's own pixels grow with the text size.
+const miosPixel = win => win.desktopToDeviceScale / win.devicePixelRatio;
 
 // Decides whether one panel is shown. The window reports the pointer and the holds; draw(panel) shows the answer.
 function miosPanelState(options, timers, draw) {
@@ -229,24 +244,51 @@ function miosPanelState(options, timers, draw) {
   return panel;
 }
 
+// The golden split of a window, for what is shown and pinned of the tabs and the chat. Both panels are as tall as the
+// height share. Their width is their share of the window, but never more than an upright sheet of paper of that height
+// has (for the tabs the same share of it). The chat is the lower pane where the page has no room beside it.
+function miosPanelPlaces(options, width, height, tabs, chat) {
+  const { gap, heightShare, chatShare } = options;
+  const tall = Math.min(Math.max(heightShare * height, options.minHeightPx), options.maxHeightShare * height);
+  const paper = tall / options.paperAspect;
+  const wide = (share, most, least) =>
+    Math.min(Math.max(Math.min(share * width, most), least), width - 2 * gap - options.revealPx);
+  const tabsWidth = wide(options.tabsShare, heightShare * paper, options.tabsMinPx);
+  const chatWidth = wide(chatShare, paper, options.chatMinPx);
+  const besideTabs = width - tabsWidth - 2 * gap;
+  const tabsBeside = tabs.shown && tabs.pinned && besideTabs >= options.pageMinPx;
+  const chatFits = (tabsBeside && chat.pinned ? besideTabs : width) - chatWidth - 2 * gap >= options.pageMinPx;
+  const low = chatShare * height;
+  const below = (width < options.belowAspect * height || !chatFits) && low >= options.minHeightPx;
+  const chatBeside = chat.shown && chat.pinned && (below || chatFits);
+  const tabsRoom = below && chat.shown ? height - low - gap : height;
+  const tabsHeight = Math.min(tall, tabsRoom - 2 * gap);
+  return {
+    below,
+    apart: below || tabsWidth + chatWidth + 3 * gap <= width,
+    tabs: { width: tabsWidth, height: tabsHeight, top: (tabsRoom - tabsHeight) / 2, beside: tabsBeside },
+    chat: below ? { width: width - 2 * gap, height: low, top: height - gap - low, beside: chatBeside } :
+      { width: chatWidth, height: tall, top: (height - tall) / 2, beside: chatBeside }
+  };
+}
+
 // The shell's design language and glass recipe ([theme.shell], the hyprglass "mios" preset), for every document a panel
 // is made of.
 const miosPanelTokens = `
+  --mios-px: 1px;
   --mios-fg: @MIOS:fg@;
+  --mios-bg: @MIOS:bg@;
   --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.fill_opacity_pct@%, transparent);
-  --mios-rim: color-mix(in srgb, @MIOS:subtle@ calc(@MIOS:desktop.hyprland.hyprglass.presets.mios.fresnel_strength@ * 100%), transparent);
-  --mios-lit: color-mix(in srgb, @MIOS:fg@ calc(@MIOS:desktop.hyprland.hyprglass.presets.mios.specular_strength@ * 100%), transparent);
-  --mios-shade: color-mix(in srgb, @MIOS:bg@ calc(@MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_shadow@ * 100%), transparent);
-  --mios-bevel: calc(@MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_size@ * 1px);
   --mios-line: color-mix(in srgb, @MIOS:subtle@ @MIOS:theme.shell.outline_opacity_pct@%, transparent);
   --mios-selected: color-mix(in srgb, @MIOS:accent@ @MIOS:theme.shell.selection_opacity_pct@%, transparent);
+  --mios-popup: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.notification_opacity_pct@%, transparent);
   --mios-focus: @MIOS:cursor@;
-  --mios-gap: @MIOS:theme.shell.edge_margin_px@px;
-  --mios-inset: @MIOS:theme.shell.inset_px@px;
-  --mios-pad: @MIOS:panel.pad_px@px;
-  --mios-radius: @MIOS:desktop.hyprland.config.decoration.rounding@px;
-  --mios-inner-radius: @MIOS:panel.inner_radius_px@px;
-  --mios-row: @MIOS:theme.shell.top_height_px@px;
+  --mios-gap: calc(@MIOS:theme.shell.edge_margin_px@ * var(--mios-px));
+  --mios-inset: calc(@MIOS:theme.shell.inset_px@ * var(--mios-px));
+  --mios-pad: calc(@MIOS:panel.pad_px@ * var(--mios-px));
+  --mios-radius: calc(@MIOS:desktop.hyprland.config.decoration.rounding@ * var(--mios-px));
+  --mios-inner-radius: calc(@MIOS:panel.inner_radius_px@ * var(--mios-px));
+  --mios-row: calc(@MIOS:theme.shell.top_height_px@ * var(--mios-px));
 `;
 
 // The slim row at the top of each panel ends in the pin.
@@ -283,25 +325,41 @@ const miosPanelHeaderCss = `
   }
   .mios-pin:hover { background: var(--mios-line); }
   .mios-pin[aria-pressed="true"] { background: var(--mios-selected); }
+  .mios-pin[aria-pressed="true"]::before { rotate: 45deg; }
   .mios-pin:focus-visible { outline: 1px solid var(--mios-focus); }
 `;
 
-// The compositor draws the desktop's glass behind every transparent pixel of this window. A panel lies over a page, so
-// the page is left out where a panel is shown (a hole in #tabbrowser-tabbox that moves with the panel) and the panel
-// adds the shell's colour layer, rim and lit edge. --mios-<side>-out runs from 1 (hidden) to 0 (shown) on both.
+// The light along the edge of a window (the hyprglass bevel): a soft ring, lit from above and dark below. Drawn as a
+// circle: its quarters are the corners, and the pixel between them is stretched along the sides.
+function miosEdgeLight() {
+  const radius = @MIOS:desktop.hyprland.config.decoration.rounding@;
+  const size = @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_size@;
+  // The compositor draws it twice: in the glass and over what the window shows.
+  const passes = 1 + @MIOS:desktop.hyprland.hyprglass.config.edge_pass@;
+  const side = 2 * radius + 1;
+  const ease = part => part >= 1 ? 1 : part * part * (3 - 2 * part);
+  const ring = Array.from({ length: size + 1 }, (_, at) =>
+    `<stop offset="${1 - (size - at) / (side / 2)}" stop-opacity="${ease(4 * (size - at) / size) * ease(at / (0.75 * size))}"/>`);
+  const layer = (name, strength, colour, ends) => `<linearGradient id="${name}" x2="0" y2="1">${ends.map((end, at) =>
+    `<stop offset="${at}" ${colour} stop-opacity="${end * passes * strength}"/>`).join("")}</linearGradient>
+    <rect width="${side}" height="${side}" fill="url(#${name})"/>`;
+  return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}">
+    <radialGradient id="ring">${ring.join("")}</radialGradient>
+    <mask id="edge" mask-type="alpha"><rect width="${side}" height="${side}" fill="url(#ring)"/></mask><g mask="url(#edge)">
+    ${layer("shade", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_shadow@, "", [0, 1])}
+    ${layer("light", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_strength@, 'stop-color="@MIOS:fg@"', [1, 0])}</g></svg>`);
+}
+
+// A panel is a window of the desktop inside this one: the page lies under it and is seen frosted through its glass. Under
+// the page lies a ground, for pages that paint none, so that nothing behind the browser is seen in a panel.
+// miosPanelPlaces() gives both their place.
 function miosPanelSheet() {
-  const move = ["left", "right"].map(side => `--mios-${side}-out ${miosPanelOptions.transition}ms ease`).join(", ");
-  const out = side => `var(--mios-${side}-out) * (var(--mios-${side}-width) + 2 * var(--mios-gap))`;
-  // The hole reaches past the window's edge, so nothing of the page is left between the panel and that edge.
-  const hole = (x, side) => {
-    const r = "(var(--mios-radius) + var(--mios-gap))";
-    const width = `(var(--mios-${side}-width) + 2 * var(--mios-gap) + 2 * ${r})`;
-    const height = `var(--mios-${side}-hole, 0px)`;
-    const arc = (dx, dy) => `arc by calc(${dx} * ${r}) calc(${dy} * ${r}) of calc(${r}) cw`;
-    return `move to calc(${x} + ${r}) calc((100% - ${height}) / 2), hline by calc(${width} - 2 * ${r}), ${arc(1, 1)},
-      vline by calc(${height} - 2 * ${r}), ${arc(-1, 1)}, hline by calc(2 * ${r} - ${width}), ${arc(-1, -1)},
-      vline by calc(2 * ${r} - ${height}), ${arc(1, -1)}, close`;
-  };
+  const time = `${miosPanelOptions.transition}ms ease`;
+  const shadow = "@MIOS:desktop.hyprland.config.decoration.shadow.color_inactive@".replace(/^rgba\((\w+)\)$/, "#$1");
+  const light = @MIOS:desktop.portal.gecko.layout.panel_page_light_pct@;
+  const blur = `calc(@MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@
+    * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@ * var(--mios-px))`;
+  const spread = `calc(0.28 * @MIOS:desktop.hyprland.config.decoration.shadow.range@ * var(--mios-px))`;
   return `
     :root {
       ${miosPanelTokens}
@@ -317,7 +375,7 @@ function miosPanelSheet() {
     }
     #tabbrowser-tabbox {
       position: fixed !important;
-      inset: 0 var(--mios-right-room, 0px) 0 var(--mios-left-room, 0px) !important;
+      inset: var(--mios-page-inset, 0) !important;
       width: auto !important;
       height: auto !important;
       max-width: none !important;
@@ -326,72 +384,91 @@ function miosPanelSheet() {
       padding: 0 !important;
       z-index: 1 !important;
       view-transition-name: none !important;
-      transition: ${move} !important;
     }
-    :root[mios-cut] #tabbrowser-tabbox {
-      clip-path: shape(evenodd from 0% 0%, hline to 100%, vline to 100%, hline to 0%, close,
-        ${hole(`-2 * (var(--mios-radius) + var(--mios-gap)) - ${out("left")}`, "left")},
-        ${hole(`100% - var(--mios-right-width) - 2 * var(--mios-gap) + ${out("right")}`, "right")}) !important;
+    :root[inDOMFullscreen] #tabbrowser-tabbox { inset: 0 !important; }
+    #mios-page-picture {
+      position: fixed;
+      z-index: 1;
+      inset: ${-3 * miosPanelOptions.pageBlur}px;
+      width: calc(100% + ${6 * miosPanelOptions.pageBlur}px);
+      height: calc(100% + ${6 * miosPanelOptions.pageBlur}px);
+      filter: blur(${miosPanelOptions.pageBlur}px);
     }
-    :root[mios-left="over"] #tabbrowser-tabbox, :root[mios-left] [mios-side="left"] { --mios-left-out: 0 !important; }
-    :root[mios-right="over"] #tabbrowser-tabbox, :root[mios-right] [mios-side="right"] { --mios-right-out: 0 !important; }
-    :root:is([mios-left="beside"], [mios-right="beside"]) #tabbrowser-tabbox { transition: none !important; }
-
-    :root[inDOMFullscreen] #tabbrowser-tabbox { inset: 0 !important; clip-path: none !important; }
+    #mios-page-picture[mios-empty] { background: var(--mios-bg); }
 
     :is(#sidebar-container, #sidebar-box):not([mios-side]),
     #sidebar-launcher-splitter, #sidebar-splitter, #sidebar-header, #ai-window-splitter, #ai-window-box,
     :root[inDOMFullscreen] [mios-side] {
       display: none !important;
     }
-    [mios-side] {
+    [mios-side="left"], #browser::before { inset: var(--mios-left-inset) !important; translate: var(--mios-left-away) !important; }
+    [mios-side="right"], #browser::after { inset: var(--mios-right-inset) !important; translate: var(--mios-right-away) !important; }
+    [mios-side], #browser::before, #browser::after {
       position: fixed !important;
-      top: var(--mios-gap) !important;
-      bottom: var(--mios-gap) !important;
+      border-radius: var(--mios-radius) !important;
+      transition: translate ${time}, inset ${time}, visibility ${time} !important;
+    }
+    [mios-side] { visibility: hidden !important; }
+    /* Visible at once, so that it can take the focus. */
+    :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"] {
+      visibility: visible !important;
+      transition-property: translate, inset !important;
+    }
+    :root[mios-resizing] [mios-side][mios-side], :root[mios-resizing] #browser::before, :root[mios-resizing] #browser::after {
+      transition-property: translate, visibility !important;
+    }
+    #browser::before, #browser::after { content: "" !important; background: var(--mios-bg) !important; }
+    [mios-side] {
       z-index: 20 !important;
       display: flex !important;
       flex-direction: column !important;
       justify-content: flex-start !important;
       gap: var(--mios-inset) !important;
       box-sizing: border-box !important;
-      width: var(--mios-width) !important;
+      width: auto !important;
       min-width: 0 !important;
       max-width: none !important;
+      height: auto !important;
       min-height: 0 !important;
-      max-height: calc(100vh - 2 * var(--mios-gap)) !important;
-      margin: auto 0 !important;
+      max-height: none !important;
+      margin: 0 !important;
       padding: var(--mios-pad) !important;
       overflow: hidden !important;
       border: none !important;
-      border-radius: var(--mios-radius) !important;
       background: var(--mios-fill) !important;
-      box-shadow: inset 0 0 0 1px var(--mios-rim), inset 0 1px 0 var(--mios-lit),
-        inset 0 0 var(--mios-bevel) var(--mios-shade) !important;
+      /* The page's light is limited first: the panel's text is as readable over a white page as over a dark one. */
+      backdrop-filter: brightness(calc(100 / ${light})) brightness(calc(${light} / 100)) blur(${blur}) !important;
+      box-shadow: 0 0 calc(2 * ${spread}) ${spread} ${shadow} !important;
       color: var(--mios-fg) !important;
       opacity: 1 !important;
       transform: none !important;
+      /* With a name of its own a panel is a picture apart, and its glass sees nothing of the page. */
       view-transition-name: none !important;
-      visibility: hidden !important;
-      transition: ${move}, visibility ${miosPanelOptions.transition}ms !important;
     }
     [mios-side]::before { display: none !important; }
-    [mios-side="left"] {
-      --mios-width: var(--mios-left-width);
-      right: auto !important;
-      left: calc(var(--mios-gap) - ${out("left")}) !important;
+    [mios-side]::after {
+      content: "" !important;
+      position: absolute !important;
+      inset: 0 !important;
+      z-index: 1 !important;
+      border: var(--mios-radius) solid transparent !important;
+      border-image: url("${miosEdgeLight()}") @MIOS:desktop.hyprland.config.decoration.rounding@ stretch !important;
+      pointer-events: none !important;
     }
-    [mios-side="right"] {
-      --mios-width: var(--mios-right-width);
-      left: auto !important;
-      right: calc(var(--mios-gap) - ${out("right")}) !important;
-    }
-    :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"] {
-      visibility: visible !important;
-      transition: ${move} !important;
+
+    /* The address of the link under the pointer. */
+    #statuspanel { padding: var(--mios-gap) !important; }
+    #statuspanel-label {
+      margin: 0 !important;
+      padding: 0 var(--mios-pad) !important;
+      border: none !important;
+      border-radius: var(--mios-inner-radius) !important;
+      background: var(--mios-popup) !important;
+      color: var(--mios-fg) !important;
+      line-height: var(--mios-row) !important;
     }
 
     /* Tabs: one row per tab, as tall as a bar, as long as the panel has room. */
-    #sidebar-container { height: fit-content !important; }
     #sidebar-container :is(#vertical-tabs, #tabbrowser-tabs, #tabbrowser-arrowscrollbox, #pinned-tabs-container) {
       --tab-min-height: var(--mios-row) !important;
       --tab-margin-block: 0px !important;
@@ -421,7 +498,6 @@ function miosPanelSheet() {
     .tabbrowser-tab .tab-label, #tabs-newtab-button, #vertical-tabs-newtab-button { color: var(--mios-fg) !important; }
 
     /* The chat is shown unless another of the browser's sidebars is open. */
-    #sidebar-box { height: auto !important; }
     .sidebar-browser-stack, #ai-window-browser {
       flex: 1 1 auto !important;
       width: 100% !important;
@@ -705,9 +781,6 @@ function hydrateMainWindowChrome(win) {
     if (!sc || win._miosPanels) return;
     const doc = win.document;
     const root = doc.documentElement;
-    for (const side of ["left", "right"]) {
-      win.CSS.registerProperty({ name: `--mios-${side}-out`, syntax: "<number>", inherits: false, initialValue: "1" });
-    }
     win.windowUtils.loadSheetUsingURIString(
       "data:text/css;charset=utf-8," + encodeURIComponent(miosPanelSheet()), win.windowUtils.USER_SHEET);
     // A window that a page opened for itself has neither tabs nor a chat.
@@ -715,35 +788,51 @@ function hydrateMainWindowChrome(win) {
 
     const chatRight = Services.prefs.getBoolPref("mios.portal.chat.end", true);
     const panels = win._miosPanels = {};
-    let moved = null;
+    const picture = miosPagePicture(win);
+    let last = {};
+    let turned = 0;
+    const places = () => {
+      const px = miosPixel(win);
+      const [width, height] = [win.innerWidth / px, win.innerHeight / px];
+      return { px, width, height, ...miosPanelPlaces(miosPanelOptions, width, height, panels.tabs, panels.chat) };
+    };
     // A pinned panel stands beside the page while the page keeps enough room. Every other panel lies over it.
     const draw = () => {
-      const all = Object.values(panels);
-      const pinned = all.filter(panel => panel.shown && panel.pinned);
-      const room = panel => panel.box.getBoundingClientRect().width + 2 * miosPanelOptions.gap;
-      const fits = win.innerWidth - pinned.reduce((sum, panel) => sum + room(panel), 0) >= miosPanelOptions.pageMinPx;
-      for (const panel of all) {
-        const beside = fits && pinned.includes(panel);
-        if (panel.shown) root.setAttribute("mios-" + panel.side, beside ? "beside" : "over");
-        else root.removeAttribute("mios-" + panel.side);
-        root.style.setProperty(`--mios-${panel.side}-room`, beside ? room(panel) + "px" : "0px");
+      const now = places();
+      const { gap } = miosPanelOptions;
+      const css = (...lengths) => lengths.map(length => length * now.px + "px").join(" ");
+      const page = { top: 0, right: 0, bottom: 0, left: 0 };
+      root.style.setProperty("--mios-px", now.px + "px");
+      for (const [name, panel] of Object.entries(panels)) {
+        const { side } = panel;
+        const { top, width, height, beside } = now[name];
+        const far = now.width - gap - width;
+        panel.edge = name === "chat" && now.below ? "bottom" : side;
+        const away = { left: [-width - 2 * gap, 0], right: [width + 2 * gap, 0], bottom: [0, height + 2 * gap] }[panel.edge];
+        root.style.setProperty(`--mios-${side}-inset`,
+          css(top, side === "left" ? far : gap, now.height - top - height, side === "left" ? gap : far));
+        root.style.setProperty(`--mios-${side}-away`, panel.shown ? "none" : css(...away));
+        if (beside) page[panel.edge] = (panel.edge === "bottom" ? height : width) + 2 * gap;
+        if (panel.shown) root.setAttribute("mios-" + side, beside ? "beside" : "over");
+        else root.removeAttribute("mios-" + side);
         for (const pin of panel.pins) pin.setAttribute("aria-pressed", String(panel.pinned));
       }
-      // The page is cut only while a panel lies over it or still slides out.
-      root.setAttribute("mios-cut", "");
-      win.clearTimeout(moved);
-      moved = win.setTimeout(() => {
-        if (!root.matches('[mios-left="over"], [mios-right="over"]')) root.removeAttribute("mios-cut");
-      }, 2 * miosPanelOptions.transition);
+      // A panel keeps to the window while that is resized, and slides to a new place in it.
+      if (last.below !== now.below) turned = win.performance.now();
+      root.toggleAttribute("mios-resizing", win.performance.now() - turned > miosPanelOptions.transition &&
+        (last.width !== now.width || last.height !== now.height));
+      last = now;
+      root.style.setProperty("--mios-page-inset", css(page.top, page.right, page.bottom, page.left));
+      picture(Object.values(panels).some(panel => panel.shown) && {
+        left: page.left * now.px, width: (now.width - page.left - page.right) * now.px, height: (now.height - page.bottom) * now.px });
     };
-    const add = (name, id, side, width) => {
+    const add = (name, id, side) => {
       const box = doc.getElementById(id);
       const panel = miosPanelState(miosPanelOptions, win, changed => {
         if (changed.shown) {
           changed.opening();
           const other = panels[name === "tabs" ? "chat" : "tabs"];
-          const widths = box.getBoundingClientRect().width + other.box.getBoundingClientRect().width;
-          if (other.shown && !other.pinned && widths + 3 * miosPanelOptions.gap > win.innerWidth) other.hide();
+          if (other.shown && !other.pinned && !places().apart) other.hide();
         } else {
           changed.wanted = false;
           if (box.contains(doc.activeElement)) win.gBrowser.selectedBrowser.focus();
@@ -751,34 +840,108 @@ function hydrateMainWindowChrome(win) {
         draw();
       });
       panels[name] = Object.assign(panel,
-        { box, side, pins: [], wanted: false, opening() {}, focus() {}, listed: () => false });
+        { box, side, edge: side, pins: [], wanted: false, opening() {}, focus() {}, listed: () => false });
       box.setAttribute("mios-side", side);
-      // In a narrow window a strip of the page stays, to click on.
-      root.style.setProperty(`--mios-${side}-width`,
-        `min(${width}px, 100vw - 2 * var(--mios-gap) - ${miosPanelOptions.revealPx}px)`);
-      new win.ResizeObserver(() => {
-        const height = box.getBoundingClientRect().height + 2 * miosPanelOptions.gap;
-        // A panel as tall as the window leaves no page above or below it: its hole has no corners in sight.
-        root.style.setProperty(`--mios-${side}-hole`, height < win.innerHeight - 1 ? height + "px" : "200vh");
-      }).observe(box);
     };
-    add("tabs", "sidebar-container", chatRight ? "left" : "right", @MIOS:desktop.portal.gecko.layout.tabs_width_px@);
-    add("chat", "sidebar-box", chatRight ? "right" : "left", @MIOS:desktop.portal.gecko.layout.chat_width_px@);
+    add("tabs", "sidebar-container", chatRight ? "left" : "right");
+    add("chat", "sidebar-box", chatRight ? "right" : "left");
     panels.chat.opening = () => hydrateChatSidebar(win);
+    draw();
     watchMiOSPanels(win, Object.values(panels));
-    win.addEventListener("resize", () => { if (Object.values(panels).some(p => p.shown)) draw(); });
+    win.addEventListener("resize", draw);
   } catch (e) {
     Cu.reportError("mios-autoconfig: side panels: " + e);
   }
+}
+
+// The page goes on under a panel that stands beside it: a small, blurred picture of the tab that is shown, mirrored at
+// the page's edges and renewed now and then. It is dropped as soon as another tab is selected.
+function miosPagePicture(win) {
+  const doc = win.document;
+  const canvas = doc.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+  canvas.id = "mios-page-picture";
+  doc.getElementById("browser").prepend(canvas);
+  const spread = 3 * miosPanelOptions.pageBlur;
+  const scale = 4 / miosPanelOptions.pageBlur;
+  let image = null;
+  let page = null;
+  let timer = null;
+  const paint = () => {
+    canvas.width = scale * (win.innerWidth + 2 * spread);
+    canvas.height = scale * (win.innerHeight + 2 * spread);
+    canvas.toggleAttribute("mios-empty", !image);
+    if (!image) return;
+    const pen = canvas.getContext("2d");
+    // Under the seams between the copies.
+    pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const turn = (way, start, length) => way && 2 * (way < 0 ? start : start + length);
+    for (const across of [-1, 0, 1]) {
+      for (const down of [-1, 0, 1]) {
+        pen.setTransform(across ? -scale : scale, 0, 0, down ? -scale : scale,
+          scale * (spread + turn(across, page.left, page.width)), scale * (spread + turn(down, 0, page.height)));
+        pen.drawImage(image, page.left, 0, page.width, page.height);
+      }
+    }
+  };
+  const later = delay => {
+    win.clearTimeout(timer);
+    timer = win.setTimeout(renew, delay);
+  };
+  const renew = async () => {
+    const browser = win.gBrowser.selectedBrowser;
+    let taken = null;
+    try {
+      taken = await browser.browsingContext.currentWindowGlobal.drawSnapshot(null, scale, "transparent");
+    } catch (e) {
+      // The page is just being replaced.
+    }
+    if (!page || browser !== win.gBrowser.selectedBrowser) return;
+    image = taken || image;
+    paint();
+    if (page.width < win.innerWidth || page.height < win.innerHeight) later(miosPanelOptions.pageRenew);
+  };
+  win.addEventListener("TabSelect", () => {
+    if (!page) return;
+    image = null;
+    paint();
+    later(0);
+  });
+  for (const type of ["wheel", "keyup", "mouseup"]) {
+    doc.getElementById("tabbrowser-tabbox").addEventListener(type, () => { if (page) later(miosPanelOptions.transition); }, true);
+  }
+  // Takes the page's place in the window, or false while no panel is shown.
+  return place => {
+    page = place;
+    canvas.hidden = !page;
+    if (!page) {
+      image = null;
+      canvas.width = 0;
+      win.clearTimeout(timer);
+      return;
+    }
+    const [left, top, right, bottom] = [page.left + 1, 1, page.left + page.width - 1, page.height - 1]
+      .map(at => spread + at + "px");
+    canvas.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left} ${top}, ${right} ${top},
+      ${right} ${bottom}, ${left} ${bottom}, ${left} ${top})`;
+    paint();
+    later(image ? miosPanelOptions.transition : 0);
+  };
+}
+
+// How far a point of the window is from the edges a panel answers to: its side's and, for the lower pane, the bottom.
+function miosEdgeDistance(panel, x, y, width, height) {
+  const far = { left: x, right: width - x, bottom: height - y };
+  return Math.min(far[panel.side], far[panel.edge]);
 }
 
 // What the person does with the pointer, the keyboard, menus and tabs, reported to the two panels.
 function watchMiOSPanels(win, panels) {
   const doc = win.document;
   const where = (panel, x, y) => {
-    if ((panel.side === "left" ? x : win.innerWidth - x) <= miosPanelOptions.revealPx) return "edge";
+    const px = miosPixel(win);
+    if (miosEdgeDistance(panel, x, y, win.innerWidth, win.innerHeight) <= miosPanelOptions.revealPx * px) return "edge";
     const box = win.windowUtils.getBoundsWithoutFlushing(panel.box);
-    const gap = miosPanelOptions.gap;
+    const gap = miosPanelOptions.gap * px;
     return panel.shown && x >= box.left - gap && x <= box.right + gap && y >= box.top - gap && y <= box.bottom + gap ?
       "panel" : "away";
   };
@@ -858,7 +1021,7 @@ function syncSidebarShadow(sm, win) {
         :host, .wrapper {
           display: flex !important;
           flex-direction: column !important;
-          flex: 0 1 auto !important;
+          flex: 1 1 auto !important;
           width: 100% !important;
           height: auto !important;
           min-height: 0 !important;
@@ -881,13 +1044,14 @@ function syncSidebarShadow(sm, win) {
           background: var(--mios-line);
           color: inherit;
           font: inherit;
+          text-overflow: ellipsis;
           outline: none;
         }
         #mios-zen-url-input:focus-visible { outline: 1px solid var(--mios-focus); }
         slot[name="tabstrip"] {
           display: flex !important;
           flex-direction: column !important;
-          flex: 0 1 auto !important;
+          flex: 1 1 auto !important;
           min-height: var(--mios-row) !important;
         }
         #sidebar-tools-and-extensions-splitter, .overflow-button, .bottom-actions { display: none !important; }
@@ -948,7 +1112,11 @@ function syncSidebarShadow(sm, win) {
       uinput.placeholder = "Enter address";
       uinput.setAttribute("aria-label", uinput.placeholder);
       uinput.autocomplete = "off";
-      uinput.addEventListener("focus", () => uinput.select());
+      uinput.addEventListener("focus", () => {
+        uinput.value = uinput.title;
+        uinput.select();
+      });
+      uinput.addEventListener("blur", () => syncUrl());
       uform.addEventListener("submit", (ev) => {
         ev.preventDefault();
         const raw = (uinput.value || "").trim();
@@ -965,7 +1133,9 @@ function syncSidebarShadow(sm, win) {
 
       const syncUrl = () => {
         try {
-          if (sr.activeElement !== uinput) uinput.value = w.gBrowser.currentURI.spec || "";
+          uinput.title = w.gBrowser.currentURI.spec;
+          // The panel is too narrow for a whole address: what tells pages apart comes first.
+          if (sr.activeElement !== uinput) uinput.value = uinput.title.replace(/^https?:\/\/|\/$/g, "");
         } catch (e) {}
       };
       w.gBrowser.tabContainer.addEventListener("TabSelect", syncUrl);
@@ -1016,7 +1186,7 @@ function syncSmartWindowElements(aiDoc, win) {
         }
         .chat-header.sidebar-header { position: static !important; width: 100% !important; }
         .mios-panel-title { flex: 1; order: -1; padding-inline-start: calc((var(--mios-row) - 16px) / 2); }
-        .close-sidebar-button, .smartbar-glow { display: none !important; }
+        .close-sidebar-button, .smartbar-glow, .button-background[part="chevron-button"]::before { display: none !important; }
         .new-chat-icon-button, .history-menu-button {
           --button-size-icon: var(--mios-row) !important;
           --button-min-height: var(--mios-row) !important;
@@ -1037,8 +1207,13 @@ function syncSmartWindowElements(aiDoc, win) {
         .urlbar-background { border-radius: var(--mios-inner-radius) !important; box-shadow: none !important; }
         .urlbar-background::before, .urlbar-background::after { display: none !important; }
         .input-cta { background: none !important; box-shadow: none !important; }
+        panel-list {
+          border-color: var(--mios-line) !important;
+          background: var(--mios-popup) !important;
+          color: var(--mios-fg) !important;
+        }
         .smartbar-button-container { container-name: none !important; }
-        .disclaimer { margin: 0 !important; color: var(--mios-fg) !important; opacity: 0.6; }
+        .disclaimer { margin: 0 !important; color: var(--mios-fg) !important; opacity: 0.8; }
       `;
       const wu = aiDoc.defaultView && aiDoc.defaultView.windowUtils;
       if (wu && wu.loadSheetUsingURIString) {
@@ -1048,6 +1223,7 @@ function syncSmartWindowElements(aiDoc, win) {
         );
       }
     }
+    aiDoc.documentElement.style.setProperty("--mios-px", miosPixel(win) + "px");
     let aiWin = aiDoc.querySelector("ai-window");
     if (!aiWin) {
       aiWin = aiDoc.createElement("ai-window");
