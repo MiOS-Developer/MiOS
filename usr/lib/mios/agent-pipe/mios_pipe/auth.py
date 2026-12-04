@@ -331,12 +331,12 @@ def _signature(text, host):
 
 
 async def _session(token, host=""):
-    """The login a token belongs to: one made for host, or the Portal's own without it. A host with a path takes only a
-    token made for that service on it. {} when it does not count (any more), None when PostgreSQL gives no answer."""
+    """The login a token belongs to: one made for exactly this service (its address without https://), or the Portal's
+    own without it. {} when it does not count (any more), None when PostgreSQL gives no answer."""
     from mios_pipe.routing import portal
     text, _, signature = (token or "").partition(".")
-    signed = not shared_login.enabled()
-    if not token or not token.isascii() or signed and not host and not portal._portal_token_ok(token):
+    if not token or not token.isascii() or not (shared_login.enabled() or (
+            hmac.compare_digest(signature, _signature(text, host)) if host else portal._portal_token_ok(token))):
         return {}
     rows = await _db("SELECT l.id, l.username, l.password, l.expires, t.host, a.uid, a.is_admin, a.meta,"
                  " a.password_hash"
@@ -346,10 +346,7 @@ async def _session(token, host=""):
     if not rows:
         return None if rows is None else {}
     row = rows[0]
-    if signed and host and not hmac.compare_digest(signature, _signature(text, row["host"])):
-        return {}
-    return row if (host in (row["host"], row["host"].partition("/")[0]) and row["expires"] > time.time()
-                   and row["password"] == _hash(row["password_hash"])
+    return row if (row["host"] == host and row["expires"] > time.time() and row["password"] == _hash(row["password_hash"])
                    and _may_use(row, host.partition(".")[0] or "portal")) else {}
 
 
@@ -456,7 +453,7 @@ async def tailnet_login(request):
 
 
 # The Portal is the login of the other MiOS services: they ask /portal/session about each request. A program gets a
-# token for one service's host through the MCP authorization flow (OAuth 2.1 with PKCE). The programs and their
+# token for one service's address through the MCP authorization flow (OAuth 2.1 with PKCE). The programs and their
 # single-use codes are in PostgreSQL (portal_client, portal_code), and no answer from it refuses.
 signin_router = APIRouter()
 CODE_TTL_S = 60

@@ -54,7 +54,7 @@ A service on the same machine asks the Portal about each of its requests: `GET /
 | Caller | Send | Accepted |
 |---|---|---|
 | A page under the Portal's own `https` name | its `Cookie` header | the Portal's session |
-| A program that uses another name, such as `ai.<tailnet>.ts.net` | its `Authorization` header and `?host=<that name>` | a token made for that name only |
+| A program that uses another address, such as `ai.<tailnet>.ts.net/mcp` | its `Authorization` header and `?host=<that address>` | a token made for that address only. One for `/mcp` does not open `/mcp/computer` |
 
 `200 {"signed_in": true, "user": "..."}` names an enabled PostgreSQL user. Refuse the request on every other answer. Take `host` from configuration, never from the request.
 

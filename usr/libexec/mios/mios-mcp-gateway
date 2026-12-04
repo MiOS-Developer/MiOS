@@ -5,7 +5,8 @@
 """mios-mcp-gateway: https://ai.<tailnet>/mcp, behind the Portal's sign-in.
 
 `tailscale serve` forwards the shared name to this loopback service. Every request needs a bearer token
-that the Portal made for this host. A request without one gets the 401 from which an MCP client starts the
+that the Portal made for exactly this address, so a program that may use the tools at /mcp cannot operate
+the desktop at /mcp/computer. A request without one gets the 401 from which an MCP client starts the
 Portal's sign-in (the MCP authorization flow). Nothing a caller says about itself is believed, and neither
 its token nor its identity headers reach the MCP servers.
 
@@ -88,10 +89,10 @@ class Gateway:
         request = httpx2.Request(method, url, headers=headers, content=content, extensions={"timeout": timeout})
         return await self.http.handle_async_request(request)
 
-    async def person(self, settings, authorization):
-        """Who the Portal says this is: {} when it refuses, None when it gives no usable answer."""
+    async def person(self, settings, authorization, path):
+        """Who the Portal says this is, for this address: {} when it refuses, None when it gives no usable answer."""
         try:
-            answer = await self.send("GET", f"{settings['portal']}/portal/session?host={settings['host']}",
+            answer = await self.send("GET", f"{settings['portal']}/portal/session?host={settings['host']}{path}",
                                      {"authorization": authorization}, read_s=ANSWER_S)
             try:
                 body = json.loads(await answer.aread())
@@ -103,10 +104,10 @@ class Gateway:
         except (httpx2.HTTPError, ValueError, KeyError, TypeError):
             return None
 
-    async def may_go_on(self, authorization, user):
+    async def may_go_on(self, authorization, user, path):
         """Asked again and again while a request is open. The sync says whether this machine still has the name."""
         settings = self.settings()
-        person = await self.person(settings, authorization) if settings.get("hosted") else None
+        person = await self.person(settings, authorization, path) if settings.get("hosted") else None
         return bool(person) and person.get("admin") is True and person["user"] == user
 
     async def cancel(self, url, headers, body):
@@ -142,26 +143,27 @@ class Gateway:
         if metadata:
             return JSONResponse({"resource": f"https://{host}{resource}", "authorization_servers": [settings["sign_in"]],
                                  "bearer_methods_supported": ["header"]}), None
-        person = await self.person(settings, authorization[0])
+        if path not in settings["backends"]:
+            return JSONResponse({"error": "not found"}, 404), None
+        person = await self.person(settings, authorization[0], path)
         if person is None:
             return rpc_error(503, "the MiOS Portal does not answer, so nobody can be signed in"), None
         if not person:
             return sign_in(', error="invalid_token"'), None
         if person.get("admin") is not True:     # every tool here runs with the operator's rights
             return rpc_error(403, "only an administrator of this machine may use its tools"), None
-        if path not in settings["backends"]:
-            return JSONResponse({"error": "not found"}, 404), None
         return await self.forward(request, settings["backends"][path], person["user"], path, authorization[0])
 
     async def forward(self, request, url, user, path, authorization):
-        headers = mcp_headers(request.headers, REQUEST_HEADERS)
+        # A program allowed to use the tools has no say over the desktop: that is another service, with its own token.
+        headers = {**mcp_headers(request.headers, REQUEST_HEADERS), mios_callers.WITHOUT: "desktop"}
         if "mcp-session-id" in headers:
             headers["mcp-session-id"] = self.seal.open(headers["mcp-session-id"], user, path)
             if not headers["mcp-session-id"]:       # 404 tells an MCP client to start a new session
                 return rpc_error(404, "Session not found: start a new one"), None
 
         def allowed():
-            return mios_callers.while_allowed(lambda: self.may_go_on(authorization, user))
+            return mios_callers.while_allowed(lambda: self.may_go_on(authorization, user, path))
 
         def cut_off(response):
             response.background = BackgroundTask(self.cancel, url, headers, body)       # once the person's answer has ended
@@ -176,7 +178,7 @@ class Gateway:
             async with allowed():
                 body = await read_body(request)
                 # The upload took its time. Ask once more, and wait no longer than the watch does.
-                if not await asyncio.wait_for(self.may_go_on(authorization, user), mios_callers.ANSWER_S):
+                if not await asyncio.wait_for(self.may_go_on(authorization, user, path), mios_callers.ANSWER_S):
                     return end(401, "signed out")
                 sent = True
                 upstream = await self.send(request.method, url, headers, body)

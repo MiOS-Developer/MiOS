@@ -1824,9 +1824,9 @@ public_host = ""
 require_login = true     # false ONLY if a reverse proxy already authenticates; the tailnet always signs in
 # The Portal is the login of the other MiOS services. For each of its requests a service on this machine asks
 # GET http://<[network].loopback>:<[ports].agent_pipe>/portal/session: 200 {"signed_in": true, "user": "..."}, and any
-# other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's host> and the
-# caller's Authorization, a token made for that host, which a program gets through the MCP authorization flow. A host with
-# a path (?host=<host>/mcp/computer) takes only a token made for that one service.
+# other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's address without
+# https://> and the caller's Authorization, a token made for exactly that address, which a program gets through the MCP
+# authorization flow. So each of two services under one name needs its own token.
 # Through the tailnet a login also needs an enabled user in PostgreSQL who may use the Portal (account.meta, or the
 # owner). It ends when they log out, are disabled or get a new password. The password is the one below until
 # [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
@@ -2748,7 +2748,8 @@ units = [
 [security.local_callers]
 # Who on this machine may use the tools of MiOS-MCP, the desktop control server and agent-pipe without the Portal's
 # sign-in (usr/lib/mios/mios_callers.py; the kernel names the caller). `accounts` are the machine's own services.
-# A person is an enabled administrator in PostgreSQL who is also in `group`. Everyone else signs in to the Portal.
+# A person is an enabled administrator in PostgreSQL who is also in `group`, and not in [accounts].keep. Everyone else
+# signs in to the Portal.
 accounts   = [
   "root",
   "mios-ai",                   # agent-pipe, MiOS-MCP, Hermes, the opencode gateway, the daemon
@@ -2758,6 +2759,8 @@ accounts   = [
 ]
 group      = "wheel"
 # Units that connect as root for whoever connects to them: a connection from one of these counts for nobody.
+# On Windows (WSL), every Windows program arrives as root too, whichever Windows account runs it. Add "/" there (the control
+# group of that relay) to refuse them all: they then use http://localhost:<[ports].portal_tailnet> and sign in.
 forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 
 [security.mcp_sandbox]
@@ -3229,7 +3232,7 @@ oversize = [
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
     { path = "mios_pipe/routing/dag_exec.py",     lines =  1127 },
     { path = "mios_pipe/routing/native_loop.py",  lines =  1143 },
-    { path = "mios_pipe/routing/portal.py",       lines =  1273 },
+    { path = "mios_pipe/routing/portal.py",       lines =  1266 },
     { path = "mios_pipe/routing/refine.py",       lines =  1071 },
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
     { path = "mios_pipe/routing/web_research.py", lines =   908 },

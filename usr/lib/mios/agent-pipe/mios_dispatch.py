@@ -345,9 +345,15 @@ async def _dispatch_mios_verb_live(
     tool: str, args: dict, *,
     session_id: Optional[str] = None,
 ) -> dict:
-    tool = _resolve_verb_key(str(tool))
+    tool = _resolve_verb_key(_normalize_tool_name(tool))        # as the command is built from it, or a gate looks for another name
     if isinstance(args, dict):
         args = {k: v for k, v in args.items() if v is not None}
+
+    from mios_callers import without
+    from mios_pipe.routing import toolcatalogue as _toolcat
+    if "desktop" in without.get() and _toolcat.operates_desktop(tool, args if isinstance(args, dict) else {}):
+        return {"success": False, "output": "", "exit_code": 126,
+                "stderr": f"{tool}: this program may use the tools, but not operate the desktop"}
 
     aname = (_dispatch_agent_var.get() or "").strip() if _dispatch_agent_var else ""
     if aname:

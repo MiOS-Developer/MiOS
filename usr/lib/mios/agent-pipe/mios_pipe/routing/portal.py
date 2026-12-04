@@ -910,9 +910,6 @@ async def portal_page_logic(request: Request):
         return RedirectResponse("/login", status_code=303)
     _port_owui = _portal_port("MIOS_PORTS_OPEN_WEBUI", "open_webui", 8200)
     # [ports].searxng as install.env carries it (layers, stack_id offset, a non-empty input); never a literal.
-    _lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-    if _lib not in sys.path:
-        sys.path.insert(0, _lib)
     import mios_toml
     _port_searxng = int(mios_toml.resolved_export("MIOS_PORTS_SEARXNG"))
     _port_inject = (
@@ -1083,10 +1080,7 @@ async def portal_proxy_ws_route(ws: WebSocket, port: int, path: str):
 def run_db_reseed_bg():
     import tempfile
     import subprocess
-    import sys
 
-    if "/usr/lib/mios" not in sys.path:
-        sys.path.insert(0, "/usr/lib/mios")
     import mios_toml
     from mios_pipe.kernel.config import to_toml
 
@@ -1119,9 +1113,6 @@ async def get_portal_config(request: Request):
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
 
-    import sys
-    if "/usr/lib/mios" not in sys.path:
-        sys.path.insert(0, "/usr/lib/mios")
     import mios_toml
     from mios_pipe.kernel.config import overlay_operator_toggles, redact_secrets, to_toml
 
@@ -1160,9 +1151,6 @@ async def post_portal_config(request: Request, background_tasks: BackgroundTasks
 
     live_config = None
     try:
-        import sys
-        if "/usr/lib/mios" not in sys.path:
-            sys.path.insert(0, "/usr/lib/mios")
         import mios_toml
         live_config = mios_toml.load_merged()
     except Exception:
@@ -1223,9 +1211,6 @@ def _portal_theme_check() -> dict:
 def _portal_config_status() -> dict:
     merged: dict = {}
     try:
-        import sys as _sys
-        if "/usr/lib/mios" not in _sys.path:
-            _sys.path.insert(0, "/usr/lib/mios")
         import mios_toml
         merged = mios_toml.load_merged() or {}
     except Exception:  # noqa: BLE001 -- fall back to the single-file tomllib read

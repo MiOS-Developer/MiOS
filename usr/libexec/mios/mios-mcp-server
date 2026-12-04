@@ -165,12 +165,14 @@ def _http_get(path: str, timeout: int | None = None) -> dict:
 
 
 def _http_post(path: str, body: dict) -> dict:
+    without = mios_callers.without.get()
     req = urllib.request.Request(
         f"{AGENT_PIPE_URL}{path}",
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Accept": "application/json",
             "Content-Type": "application/json",
+            **({mios_callers.WITHOUT: without} if without else {}),
         },
         method="POST",
     )
@@ -1892,6 +1894,8 @@ def _sdk_server(terminal_only=False, http=False):
         )
 
     async def call_tool(_ctx, params):
+        # Passed on to agent-pipe. The header is this request's own: a session has one task for all of them.
+        mios_callers.without.set(_ctx.request.headers.get(mios_callers.WITHOUT, "") if _ctx.request is not None else "")
         if not _scope_allows(str(params.name or "")):
             return types.CallToolResult(content=[types.TextContent(
                 type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
