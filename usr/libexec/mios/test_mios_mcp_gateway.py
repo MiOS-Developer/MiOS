@@ -297,6 +297,7 @@ class TestGateway(GatewayCase):
             got = await self.ask(path="/mcp/computer", token="owner-token", **headers)
             self.assertEqual(got.status_code, status, headers)
         self.assertEqual(len(self.one.seen), len(good))
+        self.assertEqual((await self.ask(path="/mcp/other", token="owner-token")).status_code, 404)
 
     async def test_a_missing_server_does_not_break_the_other(self):
         self.one.stops.pop("computer")()
@@ -322,8 +323,12 @@ class TestGateway(GatewayCase):
     async def test_a_session_stays_with_its_machine_and_its_user(self):
         session = await self.start_session("owner-token")
         listen = {"Mcp-Session-Id": session, "Accept": "application/json, text/event-stream"}
-        self.assertEqual((await self.ask("DELETE", token="guest-token", **listen)).status_code, 404, "another user's session")
-        self.assertEqual((await self.ask("DELETE", "/mcp/computer", "owner-token", **listen)).status_code, 404)
+        reached = len(self.one.seen)
+        for method in ("POST", "GET", "DELETE"):            # GET is the event stream
+            self.assertEqual((await self.ask(method, token="guest-token", **listen)).status_code, 404, "another user's session")
+            self.assertEqual((await self.ask(method, **listen)).status_code, 401, "nobody signed in")
+            self.assertEqual((await self.ask(method, "/mcp/computer", "owner-token", **listen)).status_code, 404)
+        self.assertEqual(len(self.one.seen), reached, "a stolen session id reached an MCP server")
         two = self.machine("two")
         self.publish(two)                                   # the first machine went away
         for method in ("POST", "GET", "DELETE"):
