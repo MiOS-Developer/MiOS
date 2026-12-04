@@ -457,7 +457,7 @@ class _Store:
     def __init__(self, path):
         import re
         import sqlite3
-        self.path, self.down, self.asked = path, False, []
+        self.path, self.down, self.hangs, self.asked = path, False, 0, []
         tables = re.findall(r"CREATE TABLE IF NOT EXISTS portal_\w+ \(.*?\n\);",
                             (_ROOT / "usr/share/mios/postgres/schema-init.sql").read_text(), re.S)
         with sqlite3.connect(path) as con:
@@ -481,6 +481,7 @@ class _Store:
 
     async def answer(self, sql, params=None):
         self.asked.append(sql)
+        await asyncio.sleep(self.hangs)
         return None if self.down else await asyncio.to_thread(self.run, sql, params)
 
 class _LiveAgentPipe:
@@ -513,7 +514,7 @@ class _LiveAgentPipe:
             def __init__(self, config):
                 super().__init__(config)
                 started.append(self)
-        portal = sys.modules["mios_pipe.routing.portal"]
+        from mios_pipe.routing import portal
         self.patches = [
             mock.patch.object(server, "PORT", self.local),
             mock.patch.object(server, "_systemd_listen_sockets", lambda: listeners),
@@ -586,7 +587,7 @@ def test_the_tailnet_signs_in_and_this_machine_does_not():
         data = tomllib.load(fh)
     reported = ("/v1", "/skills/list", "/dci/schema", "/kg/lookup", "/iostest", "/portal/app/webresearch", "ws:/v1/events/ws")
     local_open = ("/v1", "/dci/schema", "/iostest", "ws:/v1/events/ws")     # no database and no model behind them
-    portal = sys.modules["mios_pipe.routing.portal"]
+    from mios_pipe.routing import portal
     with _LiveAgentPipe() as pipe:
         data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
         services, errors, _settings = sync.render_services(data)
@@ -637,7 +638,7 @@ def test_a_session_lasts_only_while_postgresql_says_so():
 
     from mios_pipe import auth
     from mios_pipe.memory import pg
-    portal = sys.modules["mios_pipe.routing.portal"]
+    from mios_pipe.routing import portal
     with _LiveAgentPipe() as pipe:
         paths = "/v1", "ws:/v1/events/ws"
 
@@ -663,6 +664,12 @@ def test_a_session_lasts_only_while_postgresql_says_so():
         check("no answer from PostgreSQL refuses, and says so", got[0] == (503, 403) and got[1][0] == 503 and b"database" in got[1][2], got)
         pipe.store.down = False
         check("the session works again after that", opened(session) == (200, 101))
+
+        pipe.store.hangs, start = 8, time.time()
+        got = pipe.ask(pipe.tailnet, "/v1", Cookie=session, Authorization="Bearer " + session.partition("=")[2])[0], time.time() - start
+        pipe.store.hangs = 0
+        check("a PostgreSQL that hangs counts as no answer after 2 seconds", got[0] == 503 and got[1] < 4
+              and auth.ANSWER_S + 3 == 5, got)
 
         # a terminal and an event stream that are already open
         conn = http.client.HTTPConnection("127.0.0.1", pipe.tailnet, timeout=10)
@@ -715,6 +722,16 @@ def test_a_session_lasts_only_while_postgresql_says_so():
         other = pipe.sign_in()
         pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session, Sec_Fetch_Site="same-site")
         check("another machine's page cannot log out the owner", opened(session) == (200, 101))
+        pipe.store.down = True
+        got = pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)
+        pipe.store.down = False
+        check("logging out without PostgreSQL says so and keeps the cookie", got[0] == 503 and "set-cookie" not in got[1]
+              and opened(session) == (200, 101), got)
+        third = pipe.sign_in()
+        pipe.store.run("UPDATE account SET enabled = 0 WHERE name = 'owner'")
+        pipe.ask(pipe.tailnet, "/portal/logout", Cookie=third)
+        pipe.store.run("UPDATE account SET enabled = 1 WHERE name = 'owner'")
+        check("a login that was ended while the user was disabled does not come back", opened(third) == (401, 403))
         got = pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)
         check("a copy of the cookie is worth nothing after logging out", got[0] == 303 and opened(session) == (401, 403), got[0])
         check("another device stays signed in", opened(other) == (200, 101))
@@ -957,7 +974,8 @@ def test_a_wider_listener_still_tells_the_tailnet_apart():
     from starlette.requests import HTTPConnection
     for want, scheme, host, origin in (
             (True, "https", "portal.t.ts.net", "https://portal.t.ts.net"), (True, "https", "portal.t.ts.net:443", "https://portal.t.ts.net"),
-            (False, "https", "portal.t.ts.net", "http://portal.t.ts.net"), (False, "https", "portal.t.ts.net", "https://portal.t.ts.net:8443"),
+            (False, "https", "portal.t.ts.net", "http://portal.t.ts.net"), (False, "https", "portal.t.ts.net", "http://portal.t.ts.net:443"),
+            (False, "https", "portal.t.ts.net", "https://portal.t.ts.net:8443"),
             (False, "https", "portal.t.ts.net", "null"), (True, "wss", "portal.t.ts.net", "https://portal.t.ts.net"),
             (True, "http", "[fd7a:115c:a1e0::1]:8700", "http://[fd7a:115c:a1e0::1]:8700"),
             (False, "http", "[fd7a:115c:a1e0::1]:8700", "http://[fd7a:115c:a1e0::2]:8700"), (False, "http", "", "http://")):
