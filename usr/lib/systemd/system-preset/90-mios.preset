@@ -162,6 +162,7 @@ enable mios-agents.service
 
 # --- Quadlet Container Services ---
 enable mios-llm-light.service
+enable mios-login-db.service
 enable mios-pgvector.service
 enable mios-cpu-node.service
 enable mios-guacamole.service

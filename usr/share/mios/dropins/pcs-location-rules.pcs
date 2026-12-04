@@ -35,6 +35,7 @@ pcs constraint location mios-llm-light rule score=100 mios-cap-service-plane eq 
 pcs constraint location mios-llm-worker@ rule score=100 mios-cap-gpu-serving eq true and mios-cap-service-plane eq true
 pcs constraint location mios-log-archiver rule score=100 mios-cap-service-plane eq true
 pcs constraint location mios-log-streamer rule score=100 mios-cap-service-plane eq true
+pcs constraint location mios-login-db rule score=100 mios-cap-service-plane eq true
 pcs constraint location mios-mcp rule score=100 mios-cap-service-plane eq true
 pcs constraint location mios-mdns-mesh rule score=100 mios-cap-service-plane eq true
 pcs constraint location mios-model-router rule score=100 mios-cap-service-plane eq true

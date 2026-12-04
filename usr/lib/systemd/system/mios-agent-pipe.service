@@ -34,6 +34,8 @@ ImportCredential=mios.portal.password
 ImportCredential=mios.portal.user
 ImportCredential=mios.ttyd.password
 ImportCredential=mios.ttyd.user
+# This machine's key for the login database. Only root can read the file, so no other service of mios-ai has it.
+OpenFile=/var/lib/mios/login/key:login-key:read-only,graceful
 EnvironmentFile=-/etc/mios/agent-pipe.env
 EnvironmentFile=-/etc/mios/install.env
 Environment=MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}

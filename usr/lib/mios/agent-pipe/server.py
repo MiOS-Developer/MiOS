@@ -4835,6 +4835,7 @@ def _systemd_listen_sockets() -> list[_socket.socket]:
 
     import ctypes
 
+    names = os.environ.get("LISTEN_FDNAMES", "").split(":")
     try:
         systemd = ctypes.CDLL("libsystemd.so.0")
         listen_fds = systemd.sd_listen_fds
@@ -4850,6 +4851,10 @@ def _systemd_listen_sockets() -> list[_socket.socket]:
     listeners = []
     try:
         for fd in range(3, 3 + count):
+            if names[fd - 3:fd - 2] == ["login-key"]:       # OpenFile=: not a listener
+                from mios_pipe import shared_login
+                shared_login.take_key(fd)
+                continue
             duplicate = os.dup(fd)
             try:
                 listener = _socket.socket(fileno=duplicate)

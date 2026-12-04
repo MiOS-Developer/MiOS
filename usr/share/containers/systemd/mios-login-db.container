@@ -1,0 +1,36 @@
+# AI-hint: MiOS mios-login-db container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-login-db] in mios.toml.
+# /usr/share/containers/systemd/mios-login-db.container
+
+[Unit]
+After=network-online.target
+ConditionPathExists=/var/lib/mios/login/crt
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+Description='MiOS' login database, shared by all machines
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-login-db
+Entrypoint=/usr/bin/bash
+Exec=/login-db.sh start
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=826
+Image=docker.io/pgvector/pgvector:pg18
+Label=org.opencontainers.image.title=mios-login-db
+Label=org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/
+Network=host
+RunInit=true
+User=826
+Volume=/var/lib/mios/login:/login:Z
+Volume=/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+ExecStartPre=/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py server
+Restart=always
+RestartSec=10s
+TimeoutStartSec=180s

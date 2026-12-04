@@ -24,6 +24,18 @@ def worker(case):
         s.bind(("127.0.0.1",0))
         s.listen()
         return s
+    if case=="key":                     # OpenFile= adds a file that is no listener
+        import types
+        taken=[]
+        package=sys.modules["mios_pipe"]=types.ModuleType("mios_pipe")
+        package.shared_login=types.SimpleNamespace(take_key=lambda fd:taken.append(os.read(fd,9)))
+        key=tempfile.TemporaryFile();key.write(b"the key");key.seek(0)
+        listener=stream()
+        os.dup2(key.fileno(),5);os.dup2(listener.fileno(),6);os.dup2(6,3);os.dup2(5,4)
+        os.environ.update(LISTEN_PID=str(os.getpid()),LISTEN_FDS="2",LISTEN_FDNAMES="mios-agent-pipe.socket:login-key")
+        assert [s.getsockname() for s in adopt()]==[socket.socket(fileno=6).getsockname()]
+        assert taken==[b"the key"],taken
+        os._exit(0)
     if case in ("valid","invalid_second","http"):
         sockets=[stream(),socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)]
         tmp=tempfile.mkdtemp(prefix="mios-socket-")
@@ -83,7 +95,7 @@ def worker(case):
         shutil.rmtree(tmp)
 class SocketActivation(unittest.TestCase):
     def test_protocol_and_negative_controls(self):
-        cases=("absent","zero","foreign","missing_pid","malformed_pid","malformed_fds","negative","closed","file","datagram","unlistening","invalid_second","valid")
+        cases=("absent","zero","foreign","missing_pid","malformed_pid","malformed_fds","negative","closed","file","datagram","unlistening","invalid_second","valid","key")
         for case in cases:
             with self.subTest(case=case):
                 p=subprocess.run([sys.executable,__file__,"worker",case],capture_output=True,text=True,timeout=10)

@@ -15,14 +15,17 @@ import hashlib
 import hmac
 import importlib.machinery
 import importlib.util
+import json
 import os
 import pwd
 import secrets
 import socket
 import struct
+import urllib.request
 
 WITHOUT = "mios-without"    # a request header: what this one caller may not do ("desktop"). It only ever takes away.
 without = contextvars.ContextVar("mios_without", default="")        # the same, while its request is served
+OWNER_UID = 1000            # the owner's login on every machine, as in mios_access
 OWN_UID = os.geteuid()      # it can already do everything this process can
 RECHECK_S = ANSWER_S = 2    # an open request asks again this often and waits this long for the answer: never 5 seconds
 
@@ -64,7 +67,8 @@ def counted_as(scope, client):
 def _policy():
     import mios_toml
     data = mios_toml.load_host()        # every program can write to the database, and a service to its own user's files
-    return {**data["security"]["local_callers"], "keep": data["accounts"]["keep"]}
+    return {**data["security"]["local_callers"], "keep": data["accounts"]["keep"], "shared": bool(data["shared_login"]["machines"]),
+            "portal": f"http://{data['network']['loopback']}:{data['ports']['agent_pipe']}"}
 
 
 @functools.lru_cache(maxsize=1)
@@ -76,8 +80,23 @@ def _pg():
     return module
 
 
+def _shared_administrator(uid):
+    """The same from the login database all machines share. Only the Portal can ask it. There the owner always is one (a
+    rule of its table), so nobody has to ask, and the owner's own tools work while no machine answers."""
+    if uid == OWNER_UID:
+        return True
+    try:
+        ask = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+        with ask(f"{_policy()['portal']}/portal/administrator?uid={int(uid)}", timeout=ANSWER_S) as answer:
+            return json.load(answer)["admin"]
+    except Exception:  # noqa: BLE001 -- whatever goes wrong there, it is no answer
+        return None
+
+
 def _administrator(uid):
     """Whether PostgreSQL has this person as an enabled administrator; None while it does not answer."""
+    if _policy().get("shared"):
+        return _shared_administrator(uid)
     try:
         connection, rows = _pg()._connect(), []
         if connection is None:

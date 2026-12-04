@@ -1015,6 +1015,8 @@ SupplementaryGroups = "mios-hermes mios-agent-pipe"
 WorkingDirectory = "/var/lib/mios/agent-pipe"
 comment_credential = "# Portal login: mios-credential-apply.service writes the mios.html credential to\n# /run/credstore (0400 root); ImportCredential hands it to this uid."
 ImportCredential = ["mios.portal.password", "mios.portal.user"]
+comment_key = "# This machine's key for the login database. Only root can read the file, so no other service of mios-ai has it."
+OpenFile = "/var/lib/mios/login/key:login-key:read-only,graceful"
 EnvironmentFile = ["-/etc/mios/agent-pipe.env", "-/etc/mios/install.env"]
 Environment = [
   "MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}",
@@ -1742,14 +1744,16 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 # an overlay. The people are not here: PostgreSQL decides who they are. Without servers, every machine asks its own.
 # ----------------------------------------------------------------------------
 [shared_login]
-servers          = []     # vendor/host only: how the Portal reaches the database on each machine (PostgreSQL connection texts)
-certificate_days = 365    # each machine's own certificate
+machine          = ""     # host only: which of the machines below this one is
+machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet. Empty: none
+certificate_days = 3650   # each machine's own certificate. The others know it by heart, so a new one has to reach them all
 
 # Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
 # passwords exist. The socket is inside the container and shared with nobody, so only the machine's root reaches it.
 connections = [
-  "hostssl  login  +portal   all  cert",
-  "local    all    postgres       trust",
+  "hostssl  login        +portal   all  cert",
+  "hostssl  replication  +portal   all  cert",      # the copies
+  "local    all          postgres       trust",
 ]
 
 tables = '''
@@ -1799,7 +1803,7 @@ CREATE TABLE portal_session (
     expires  double precision NOT NULL
 );
 
--- Each machine signs in as itself: CREATE ROLE "<machine>" LOGIN IN ROLE portal
+-- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
@@ -1809,6 +1813,7 @@ COMMIT;
 '''
 
 [shared_login.settings]   # postgresql.conf
+listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] takes it to the other machines
 ssl                      = "on"
 ssl_min_protocol_version = "TLSv1.3"
 synchronous_commit       = "on"     # a login counts only once it is saved
@@ -1831,7 +1836,7 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # asks every program for a password: until then any program on the machine could write itself a login.
 # The Portal's own pages, terminals and tools have the owner's rights, so only the owner and administrators get them.
 # Everyone else can still sign in for the services they may use.
-# Once [shared_login].servers is set, the login database of all machines decides all of this, and everyone uses their own
+# Once [shared_login].machines is set, the login database of all machines decides all of this, and everyone uses their own
 # password. On the machine itself (http://localhost:<[ports].agent_pipe>) the password below keeps working.
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
@@ -12156,6 +12161,7 @@ rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Deskto
 vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
+login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
@@ -12266,9 +12272,9 @@ doc     = "Model-serving lanes: local light and CPU, gated dGPU, proof-gated nat
 [ports.categories.data]
 base    = 8600
 stride  = 10
-members = ["pgvector"]
+members = ["pgvector", "login_db"]
 pinned  = { pgvector_internal = 5432 }
-doc     = "Datastores (the unified agent DB)."
+doc     = "Datastores (the unified agent DB, and the login database that machines share)."
 
 [ports.categories.agent]
 base    = 8700
@@ -13392,7 +13398,7 @@ require_auth = true
 auth_probe_paths = [
   "/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest",
   "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm",
-  "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch",
+  "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch",
   "/portal/app/webresearch/render", "/portal/app/webresearch/stream",
   "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run",
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
@@ -13575,6 +13581,13 @@ credential = "ttyd"
 enabled = false
 proto = "tcp"
 upstream = "k3s_api"
+
+# The login database for the owner's other machines ([shared_login]). It asks for a machine's own certificate. Switched on
+# in the host settings of the machines that hold it.
+[tailscale.serve.routes.login_db]
+enabled = false
+proto = "tcp"
+upstream = "login_db"
 
 [tailscale.serve.routes.pgvector]
 enabled = false
@@ -18182,6 +18195,46 @@ ConditionPathExists = "/etc/mios/hermes/api.env"
 Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
 
+# The login database that all MiOS machines share [shared_login]. mios-login-db.py makes its folder at every start, and
+# login-db.sh decides whether this machine is in charge or holds a copy.
+[containers.mios-login-db.Container]
+ContainerName = "mios-login-db"
+Entrypoint = "/usr/bin/bash"
+Exec = "/login-db.sh start"
+Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
+Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
+Label = [
+  "org.opencontainers.image.title=mios-login-db",
+  "org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/"
+]
+Network = "host"
+RunInit = "true"
+User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
+Volume = [
+  "/var/lib/mios/login:/login:Z",
+  "/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro"
+]
+
+[containers.mios-login-db.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-login-db.Service]
+Delegate = "yes"
+ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py server"
+Restart = "always"
+RestartSec = "10s"
+TimeoutStartSec = "180s"
+
+[containers.mios-login-db.Unit]
+After = "network-online.target"
+ConditionPathExists = "/var/lib/mios/login/crt"
+ConditionVirtualization = [
+  "|!container",
+  "|wsl"
+]
+Description = "'MiOS' login database, shared by all machines"
+Wants = "network-online.target"
+
 [containers.mios-pgvector.Container]
 ContainerName = "mios-pgvector"
 Environment = [
@@ -18954,6 +19007,7 @@ mios-log-streamer              = ["service-plane"]
 mios-mdns-mesh                 = ["service-plane"]
 mios-open-webui                = ["service-plane"]
 mios-otelcol                   = ["service-plane"]
+mios-login-db                  = ["service-plane"]   # only once the machine has its certificate
 mios-pgvector                  = ["service-plane"]
 mios-piper                     = ["service-plane"]
 mios-powerd                    = ["service-plane"]   # pauses the LLM lane on battery
@@ -22208,6 +22262,8 @@ unit = [
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",
     "tests/test-database-signin.py",
+    "tests/test-shared-login.py",
+    "tests/test-login-db.py",
     "tests/test-upstream-latest.sh",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-models-firstboot-latest.py",
@@ -22427,6 +22483,7 @@ tier = "unit"
 "tests/fixtures/tmux/client-focus.py" = "tests/test-tmux-os.py"
 "tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
 "tests/fixtures/database-signin.sh" = "tests/test-database-signin.py"
+"tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 
 [ci.tool_skips]
 "tests/test-composefs-seal.sh" = "mkcomposefs + composefs-info: no Ubuntu 24.04 package (noble, noble-updates, noble-backports universe)"

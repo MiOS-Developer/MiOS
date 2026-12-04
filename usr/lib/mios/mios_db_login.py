@@ -1,12 +1,13 @@
 # AI-hint: How a program on this machine signs in to PostgreSQL (mios-pgvector). Every MiOS program that connects takes its settings from here.
-# AI-related: /usr/libexec/mios/db/mios-db-signin.py, /usr/share/mios/mios.toml [pgvector.signin], /usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py, /usr/libexec/mios/mios-pg-query, tests/test-database-signin.py
-# AI-functions: login, url
+# AI-related: /usr/libexec/mios/db/mios-db-signin.py, /usr/libexec/mios/db/mios-login-db.py, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py, /usr/libexec/mios/mios-pg-query, tests/test-database-signin.py
+# AI-functions: login, url, shared
 """A program that has its own login connects through a socket, and the kernel tells PostgreSQL its Linux account. There is
 no password. mios-db-signin.py writes the list of those programs; all others still connect as before [pgvector.signin]."""
 import os
 from urllib.parse import quote
 
 FOLDER = "/run/mios-pgvector"
+SHARED = "/var/lib/mios/login"      # what belongs to the login database that all machines share
 
 
 def _role():
@@ -44,6 +45,15 @@ def url(c=None):
     c = c or login()
     user, password, host = (quote(str(c[k]), safe="") for k in ("user", "password", "host"))
     return f"postgresql://{user}:{password}@{host}:{c['port']}/{c['dbname']}"
+
+
+def shared(view, folder=SHARED):
+    """{machine: connection text} of the login database all machines share [shared_login], in their order. {} without one.
+    The machine's own server is reached directly, and the others at their address on the tailnet. The key is not in it."""
+    login = view.get("shared_login") or {}
+    return {name: f"host={name} hostaddr={'127.0.0.1' if name == login.get('machine') else address} port={view['ports']['login_db']}"
+                  f" dbname=login user={login.get('machine')} sslmode=verify-full sslcert={folder}/crt sslrootcert={folder}/machines"
+            for name, address in (login.get("machines") or {}).items()}
 
 
 if __name__ == "__main__":      # mios_db_login.py <command...>: runs a program of PostgreSQL with this login

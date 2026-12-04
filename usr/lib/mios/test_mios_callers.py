@@ -4,6 +4,7 @@
 # AI-functions: load, serve, TestOwner, TestWhoIsAllowed, TestServers
 """WHEN a program of this machine calls a tool server THE SYSTEM SHALL serve it only if its account may use the tools."""
 import http.client
+import http.server
 import importlib.machinery
 import importlib.util
 import json
@@ -132,8 +133,28 @@ class TestWhoIsAllowed(unittest.TestCase):
     def test_a_database_that_is_down_gives_no_answer(self):
         with socket.create_server(("127.0.0.1", 0)) as closed:
             port = closed.getsockname()[1]
-        with mock.patch.object(callers._pg(), "PORT", port):
+        with mock.patch.dict(os.environ, MIOS_PORTS_PGVECTOR=str(port)), mock.patch.object(callers._pg().mios_db_login, "FOLDER", "/none"):
             self.assertIsNone(callers._administrator(1000))
+
+    def test_once_the_machines_share_their_people_the_portal_is_asked(self):
+        class Portal(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                uid = self.path.partition("/portal/administrator?uid=")[2]
+                self.send_response(200 if uid in ("2001", "2002") else 503)
+                self.end_headers()
+                self.wfile.write(json.dumps({"admin": uid == "2001"}).encode())
+
+            def log_message(self, *_):
+                pass
+        with http.server.HTTPServer(("127.0.0.1", 0), Portal) as portal:
+            threading.Thread(target=portal.serve_forever, daemon=True).start()
+            policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{portal.server_port}"}
+            with mock.patch.object(callers, "_policy", lambda: policy), mock.patch.object(callers, "_pg", side_effect=AssertionError("this machine's own database")):
+                self.assertEqual([callers._administrator(uid) for uid in (2001, 2002, 2003)], [True, False, None])
+            portal.shutdown()
+        with mock.patch.object(callers, "_policy", lambda: policy):
+            self.assertIsNone(callers._administrator(2001), "no answer is not a yes")
+            self.assertIs(callers._administrator(1000), True, "the owner's own tools need no other machine")
 
     def test_the_vendor_list_has_the_services_and_not_mios_editor(self):
         import tomllib
