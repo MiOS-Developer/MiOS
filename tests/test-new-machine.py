@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: What a machine needs to work straight from the repository, where the first machines were set up by hand: graphics card names, container privileges and settings.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-gpu-roles
+import hashlib
 import os
 import pathlib
 import shutil
@@ -217,6 +218,60 @@ class SecureShell(unittest.TestCase):
             self.assertEqual(allowed("user", "fd7a:115c:a1e0::5"), ("yes", "any"))
             self.assertEqual(allowed("user", "192.168.1.9"), ("no", "publickey"))
             self.assertEqual(allowed("root", "100.64.1.2"), ("no", "publickey"))
+
+
+class RemoteSignIn(unittest.TestCase):
+    """automation/74-bake-remote-login.sh: miosd closes every interactive SSH login without this program."""
+
+    def run_stage(self, cargo, installed=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "bin").mkdir()
+            revision = SSOT["terminal"]["remote_login"]["greetd_source_revision"]
+            stubs = {
+                "git": 'case "$*" in "init -q "*) mkdir -p "$3";; *rev-parse*) echo ' + revision + ";; esac",
+                "cargo": cargo,
+                "dnf": "exit 0", "dnf5": "exit 0", "rpm": "exit 0",
+            }
+            for name, body in stubs.items():
+                (root / "bin" / name).write_text("#!/bin/bash\n" + body + "\n")
+                (root / "bin" / name).chmod(0o755)
+            program = root / SSOT["terminal"]["remote_login"]["greetd"].lstrip("/")
+            getter = root / "bin/getter"
+            getter.write_text("#!/usr/bin/env python3\nimport sys, tomllib\nd = tomllib.load(open(" + repr(str(ROOT / "usr/share/mios/mios.toml"))
+                              + ", 'rb'))\nfor k in sys.argv[1].split('.') + [sys.argv[2]]: d = d[k]\n"
+                              + ("if sys.argv[2] == 'greetd_sha256': import hashlib; d = hashlib.sha256(open(" + repr(str(program)) + ", 'rb').read()).hexdigest()\n" if installed else "")
+                              + "print('/nonexistent' if sys.argv[2] == 'cargo_home' else d)\n")
+            getter.chmod(0o755)
+            if installed:
+                program.parent.mkdir(parents=True)
+                program.write_text(installed)
+            env = dict(os.environ, PATH=f"{tmp}/bin:/usr/bin:/bin", GREETD_DESTDIR=tmp, MIOS_TOML_GET=str(getter))
+            run = subprocess.run(["bash", str(ROOT / "automation/74-bake-remote-login.sh")], env=env, capture_output=True, text=True, timeout=120)
+            policy = root / "usr/lib/mios/mios.d/20-remote-login.toml"
+            return (run, tomllib.loads(policy.read_text())["terminal"]["remote_login"] if policy.exists() else None,
+                    program.read_bytes() if program.exists() else None)
+
+    BUILD = ('[ "$1" = build ] || exit 0; mkdir -p target/release; printf \'#!/bin/bash\\necho "{\\\\"source_revision\\\\":\\\\"%s\\\\"}"\\n\' "'
+             + SSOT["terminal"]["remote_login"]["greetd_source_revision"] + '" > target/release/greetd; chmod +x target/release/greetd')
+
+    def test_a_new_machine_accepts_the_program_it_built(self):
+        run, policy, program = self.run_stage(self.BUILD)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(policy, {"greetd_sha256": hashlib.sha256(program).hexdigest()})
+
+    def test_a_failed_build_does_not_lock_ssh_logins_out(self):
+        run, policy, program = self.run_stage("exit 1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual((policy, program), ({"enabled": False}, None))
+
+    def test_an_accepted_program_is_kept(self):
+        run, policy, program = self.run_stage("exit 1", installed="present")
+        self.assertEqual((run.returncode, policy, program), (0, None, b"present"))
+
+    def test_every_install_runs_the_stage(self):
+        phases = [entry["script"] for entry in SSOT["build"]["phases"]["list"]]
+        self.assertIn("74-bake-remote-login.sh", phases)
 
 
 if __name__ == "__main__":

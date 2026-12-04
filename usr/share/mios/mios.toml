@@ -20400,6 +20400,7 @@ list = [
   { ordinal = "71", name = "bake-rdp-server", script = "71-bake-rdp-server.sh", fatal = false, apply_class = "universal" },
   { ordinal = "72", name = "hermes-agent", script = "72-hermes-agent.sh", fatal = true, apply_class = "universal" },
   { ordinal = "73", name = "model-prep", script = "73-model-prep.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "74", name = "bake-remote-login", script = "74-bake-remote-login.sh", fatal = false, apply_class = "universal" },
   { ordinal = "75", name = "kargs-render", script = "75-kargs-render.sh", fatal = true, apply_class = "universal" },
   { ordinal = "76", name = "uki-render", script = "76-uki-render.sh", fatal = false, apply_class = "universal" },
   { ordinal = "77", name = "composefs-verity", script = "77-composefs-verity.sh", fatal = true, apply_class = "universal" },
