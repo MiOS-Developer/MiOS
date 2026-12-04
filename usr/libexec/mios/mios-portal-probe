@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).
+# AI-hint: MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).
 # AI-related: usr/share/mios/mios.toml, src/mios-portal/install/, usr/share/mios/theme/templates/portal-shared.inc.css.tmpl, tests/test-portal-probe.py
 # AI-doc: usr/share/doc/mios/manual/automation.md
 """Probe a MiOS-Portal build headless, in an instance of its own.
 
   mios-portal-probe layout --out DIR [--app DIR] [--url URL] [--width W] [--height H]
+  mios-portal-probe beyond --out DIR [--app DIR] [--width W] [--height H]
   mios-portal-probe egress --out DIR [--app DIR] [--url URL] [--seconds N] [--plant-url URL]
 
-Both start the app from --app (default [desktop.portal.gecko].install_dir) with a fresh profile in
+They start the app from --app (default [desktop.portal.gecko].install_dir) with a fresh profile in
 DIR, inside `systemd-run --user --scope` (MemoryMax from --memory, no swap), with no display (the
 operator's session is never touched), and stop the scope afterwards. Every expectation comes from
 the SSOT; nothing is defaulted. Exit 0 only when every check passed; each failure is printed and
 recorded in DIR/result.json.
 
-layout: four states (both side panels hidden, the tab panel shown by a pointer at its edge, the chat
-panel shown by a pointer at the other edge, both hidden again), one screenshot each. It checks that a
-hidden panel is not there for the eye or for a click, that a shown one has its SSOT width, stands on
-its side and lies over the page without resizing it, that the page is left out behind it (so the
-desktop's glass shows there), that the tabs are vertical and their panel grows with them, that every
-app and every part of the chat is inside its panel, and that the screenshots of opposite states differ.
+layout: five states (both side panels hidden, the tab panel shown by a pointer at its edge, the same panel
+pinned, the chat panel shown by a pointer at the other edge, both hidden again), one screenshot each. It
+checks that a hidden panel is not there for the eye or for a click, that a shown one has its SSOT share of
+the window, stands on its side and lies on the page, which is seen through its glass, that a pinned one
+fills its whole side beside the page, which goes on under it, that the tabs are vertical, that every app and every part of the
+chat is inside its panel, and that the screenshots of opposite states differ.
 
 egress: loads the URL (default home_url) and watches for --seconds (default 45): every socket of
 every process in the scope's cgroup is sampled twice a second, and Gecko's own resolver log
@@ -79,17 +80,32 @@ def ssot():
             die(f"[desktop.portal.gecko].{key} does not resolve ({v!r})")
         return v
 
-    need = ("vertical_tabs", "tools", "chat_at_end", "tabs_width_px", "chat_width_px", "panel_reveal_px",
-            "panel_reveal_delay_ms", "panel_transition_ms", "uidensity", "hide_window_controls")
+    need = ("vertical_tabs", "tools", "chat_at_end", "tabs_min_width_px", "chat_min_width_px", "panel_min_height_px",
+            "panel_reveal_px", "panel_reveal_delay_ms", "panel_transition_ms", "uidensity", "hide_window_controls")
     missing = [k for k in need if k not in layout]
     if missing:
         die(f"[desktop.portal.gecko.layout] lacks {', '.join(missing)}")
     for k in ("install_dir", "binary"):
         if not gecko.get(k):
             die(f"[desktop.portal.gecko].{k} is unset")
-    hide_ms = mios_toml.section(merged, "theme.shell")["dock_hide_delay_ms"]
+    shell = mios_toml.section(merged, "theme.shell")
+    panes = mios_toml.section(merged, "mcp.tmux.workspace.layout")
+    split = {"height": mios_toml.section(merged, "browser.zen")["compact_height_ratio"],
+             "tabs": panes["monitor_share"], "chat": panes["column_share"], "gap": shell["edge_margin_px"],
+             "paper": mios_toml.section(merged, "desktop.hyprland.placement")["aspect"],
+             "radius": mios_toml.section(merged, "desktop.hyprland.config.decoration")["rounding"]}
     return {"gecko": gecko, "layout": layout, "home_url": url("home_url"), "chat_url": url("chat_url"),
-            "hide_delay_ms": hide_ms, "ai_endpoint": exports["MIOS_AI_ENDPOINT"]}
+            "hide_delay_ms": shell["dock_hide_delay_ms"], "split": split, "ai_endpoint": exports["MIOS_AI_ENDPOINT"]}
+
+
+# A canvas with what the person sees: the pages, and the glass over them. (Without the caret the browser paints it anew,
+# without both.)
+SEEN = """
+const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas"), pen = canvas.getContext("2d");
+canvas.width = innerWidth; canvas.height = innerHeight;
+pen.drawWindow(window, 0, 0, innerWidth, innerHeight, "black",
+               pen.DRAWWINDOW_DRAW_VIEW | pen.DRAWWINDOW_DRAW_CARET | pen.DRAWWINDOW_USE_WIDGET_LAYERS);
+"""
 
 
 # ------------------------------------------------------------------ Marionette (protocol 3)
@@ -142,9 +158,7 @@ class Marionette:
         return r.get("value") if isinstance(r, dict) else r
 
     def screenshot(self):
-        self.cmd("Marionette:SetContext", {"value": "chrome"})
-        r = self.cmd("WebDriver:TakeScreenshot", {"full": False, "hash": False, "scroll": False})
-        return base64.b64decode(r.get("value") if isinstance(r, dict) else r)
+        return base64.b64decode(self.js(SEEN + "return canvas.toDataURL();").split(",")[1])
 
     def quit(self):
         try:
@@ -270,7 +284,10 @@ const box = (sel) => {
   const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
   return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom,
           hidden: cs.display == "none" || cs.visibility == "hidden",
-          opacity: parseFloat(cs.opacity), transform: cs.transform, position: cs.position};
+          opacity: parseFloat(cs.opacity), transform: cs.transform, position: cs.position,
+          // A blur sees the page unless the panel is a picture of its own.
+          glass: cs.backdropFilter.includes("blur") && cs.viewTransitionName == "none",
+          light: getComputedStyle(e, "::after").borderImageSource.startsWith("url("), radius: parseFloat(cs.borderTopLeftRadius)};
 };
 const scBox = box("#sidebar-container");
 const railRight = scBox ? scBox.right : window.innerWidth;
@@ -345,7 +362,7 @@ const chat = (() => {
         label: msLabel,
         brand: (msBtn && msBtn.getAttribute("data-mios-brand")) || "",
         model: (msBtn && msBtn.getAttribute("data-mios-model")) || "",
-        miosAi: msLabel.includes("MiOS-AI") && msItems.some(i => i.label.includes("MiOS-AI")),
+        miosAi: [msLabel, ...msItems.map(i => i.label)].filter(label => /MiOS.AI/.test(label)).length > 1,
         choices: msItems
       }),
       summarizeShown: false,
@@ -387,6 +404,8 @@ const P = Services.prefs;
 const pref = (k) => { const t = P.getPrefType(k); return t == 128 ? P.getBoolPref(k) : t == 64 ? P.getIntPref(k) : t == 32 ? P.getStringPref(k) : null; };
 return {
   inner: {w: window.innerWidth, h: window.innerHeight},
+  // One pixel of the desktop: the SSOT's lengths are the desktop's.
+  px: window.desktopToDeviceScale / window.devicePixelRatio,
   tabCount: (window.gBrowser && window.gBrowser.tabs && window.gBrowser.tabs.length) || 1,
   autoconfig: {file: pref("general.config.filename"), lockedServer: P.prefIsLocked("services.settings.server")},
   expanded: !!(sm && sm.expanded),
@@ -396,7 +415,9 @@ return {
     "sidebar.main.tools", "browser.uidensity", "browser.ml.chat.provider", "browser.smartwindow.enabled",
     "browser.smartwindow.endpoint", "mios.portal.chat.end", "mios.portal.hide-window-controls"].map(k => [k, pref(k)])),
   content: (() => { const r = gBrowser.selectedBrowser.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom}; })(),
+  address: {shown: sm?.shadowRoot?.getElementById("mios-zen-url-input")?.value, page: gBrowser.currentURI.host},
   pageCut: getComputedStyle(page).clipPath != "none",
+  goesOn: [...document.querySelectorAll(".mios-ground canvas")].some(c => c.width > 0),
   // What a click a few pixels from the left and right edge would reach.
   edgesArePage: [3, window.innerWidth - 4].map(x => page.contains(document.elementFromPoint(x, window.innerHeight / 2))),
   boxes: Object.fromEntries(["#sidebar-container", "#vertical-tabs", "#TabsToolbar", "#tabbrowser-tabbox",
@@ -485,39 +506,62 @@ def check_chat_surface(rv_state):
     return errs
 
 
-def check_panels(states, layout):
-    """The two side panels in the four states of `layout`: {name: measurement} -> problems."""
+def panel_size(name, width, height, layout, split):
+    """The SSOT's size of a panel in a landscape window: a golden part of it, never wider than an upright page."""
+    tall = split["height"] * height
+    most = tall / split["paper"] * (1 if name == "chat" else split["height"])
+    return max(min(split[name] * width, most), layout[f"{name}_min_width_px"]), max(tall, layout["panel_min_height_px"])
+
+
+def check_panels(states, layout, split):
+    """The two side panels in the states of `layout`: {name: measurement} -> problems."""
     errs = []
-    width = states["panels-hidden"]["inner"]["w"]
-    height = states["panels-hidden"]["inner"]["h"]
-    tabs, chat = ("#sidebar-container", "left"), ("#sidebar-box", "right")
+    first = states["panels-hidden"]
+    width, height, px = first["inner"]["w"], first["inner"]["h"], first["px"]
+    tabs, chat = ("#sidebar-container", "left", "tabs"), ("#sidebar-box", "right", "chat")
     if not layout["chat_at_end"]:
-        tabs, chat = (tabs[0], "right"), (chat[0], "left")
-    wanted = {"panels-hidden": None, "tabs-shown": (*tabs, layout["tabs_width_px"]),
-              "chat-shown": (*chat, layout["chat_width_px"]), "panels-hidden-again": None}
+        tabs, chat = (tabs[0], "right", "tabs"), (chat[0], "left", "chat")
+    wanted = {"panels-hidden": None, "tabs-shown": tabs, "tabs-pinned": tabs, "chat-shown": chat,
+              "panels-hidden-again": None}
     for name, shown in wanted.items():
         state = states[name]
-        for sel, _side in (tabs, chat):
+        for sel, _side, _name in (tabs, chat):
             box = state["boxes"].get(sel) or {}
             if bool(box) and box["hidden"] != (not shown or shown[0] != sel):
                 errs.append(f"{name}: {sel} is {'hidden' if box['hidden'] else 'shown'}")
+        page = {"x": 0, "w": width}
         if shown:
-            sel, side, want = shown
+            sel, side, panel = shown
+            pinned = name == "tabs-pinned"
             box = state["boxes"].get(sel) or {}
-            if abs(box.get("w", 0) - want) > 1:
-                errs.append(f"{name}: {sel} is {box.get('w')}px wide, SSOT {want}px")
-            middle = box.get("x", 0) + box.get("w", 0) / 2
-            if (middle < width / 2) != (side == "left") or box.get("x", -1) < 0 or box.get("right", width + 1) > width:
+            want = panel_size(panel, width / px, height / px, layout, split)
+            if pinned:
+                want = (want[0], height / px)
+            size = (box.get("w", 0) / px, box.get("h", 0) / px)
+            if max(abs(size[0] - want[0]), abs(size[1] - want[1])) > 1:
+                errs.append(f"{name}: {sel} is {size[0]:.0f}x{size[1]:.0f}, SSOT {want[0]:.0f}x{want[1]:.0f}")
+            if abs(2 * box.get("y", 0) + box.get("h", 0) - height) > 2:
+                errs.append(f"{name}: {sel} is not in the middle of the window's height: {box}")
+            out = box.get("x", -1) if side == "left" else width - box.get("right", width + 1)
+            if abs(out / px - (0 if pinned else split["gap"])) > 1:
                 errs.append(f"{name}: {sel} is not on the {side}: {box}")
-            if not state["pageCut"]:
-                errs.append(f"{name}: the page is painted behind {sel}")
+            if not box.get("light") or abs(box.get("radius", 0) / px - (0 if pinned else split["radius"])) > 0.5:
+                errs.append(f"{name}: {sel} has not the edge of the desktop's windows: {box}")
+            if not str(state["address"]["shown"]).startswith(state["address"]["page"]):
+                errs.append(f"{name}: the address starts with what does not tell pages apart: {state['address']}")
+            if not box.get("glass"):
+                errs.append(f"{name}: the glass of {sel} does not see the page")
+            if pinned:
+                page = {"x": box.get("w", 0) if side == "left" else 0, "w": width - box.get("w", 0)}
+            if state["goesOn"] != pinned:
+                errs.append(f"{name}: {'nothing of the page is' if pinned else 'the page is drawn a second time'} under {sel}")
         elif state["edgesArePage"] != [True, True]:
             errs.append(f"{name}: a hidden panel takes clicks at an edge: {state['edgesArePage']}")
-        elif state["pageCut"]:
-            errs.append(f"{name}: the page is cut although no panel is shown")
+        if state["pageCut"]:
+            errs.append(f"{name}: a part of the page is left out")
         content = state["content"]
-        if abs(content["x"]) > 1 or abs(content["y"]) > 1 or abs(content["w"] - width) > 1 or abs(content["h"] - height) > 1:
-            errs.append(f"{name}: the page does not fill the window {width}x{height}: {content}")
+        if max(abs(content["x"] - page["x"]), abs(content["y"]), abs(content["w"] - page["w"]), abs(content["h"] - height)) > 1:
+            errs.append(f"{name}: the page is not at {page['x']:.0f}, {page['w']:.0f}x{height}: {content}")
     return errs
 
 
@@ -528,7 +572,7 @@ def cmd_layout(args):
     os.makedirs(out, exist_ok=True)
     app = args.app or spec["gecko"]["install_dir"]
     problems, states, shots = [], {}, {}
-    # A hidden panel has waited, slid out and left the page whole again; a shown one has loaded its content.
+    # A hidden panel has waited and slid out; a shown one has loaded its content.
     settle = 1.5 + (spec["hide_delay_ms"] + L["panel_reveal_delay_ms"] + 3 * L["panel_transition_ms"]) / 1000
 
     def check(cond, msg):
@@ -541,31 +585,29 @@ def cmd_layout(args):
         time.sleep(settle + 2)
         near = max(1, L["panel_reveal_px"] // 2)
         tabs_edge, chat_edge = (near, -near) if L["chat_at_end"] else (-near, near)
-        for name, x in (("panels-hidden", 0.5), ("tabs-shown", tabs_edge), ("chat-shown", chat_edge),
+        pin = 'document.querySelector("sidebar-main").shadowRoot.querySelector(".mios-pin").click(); return 1;'
+        for name, x in (("panels-hidden", 0.5), ("tabs-shown", tabs_edge), ("tabs-pinned", None), ("chat-shown", chat_edge),
                         ("panels-hidden-again", 0.5)):
-            inst.hover(0.5, 0.5)
-            time.sleep(settle)
-            inst.hover(x, 0.5)
+            if x is None:
+                inst.m.js(pin)
+            else:
+                inst.hover(0.5, 0.5)
+                time.sleep(settle)
+                inst.hover(x, 0.5)
             time.sleep(settle)
             states[name] = inst.m.js(_MEASURE)
             png = inst.m.screenshot()
             shots[name] = hashlib.sha256(png).hexdigest()
             with open(os.path.join(out, f"{name}.png"), "wb") as fh:
                 fh.write(png)
-        # The tab panel is as tall as its tabs.
-        inst.m.js(
-            "gBrowser.addTab(arguments[0], {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});"
-            "return gBrowser.tabs.length;",
-            [args.url or spec["home_url"]]
-        )
-        time.sleep(0.4)
-        states["tabs-two-tabs"] = inst.m.js(_MEASURE)
+            if x is None:
+                inst.m.js(pin)
         inst.sample_pids()
     scope_after = inst.scope_after
 
-    c, e, rv, t2 = (states["panels-hidden"], states["tabs-shown"], states["chat-shown"], states["tabs-two-tabs"])
+    c, e, rv = (states["panels-hidden"], states["tabs-shown"], states["chat-shown"])
     B = lambda st, k: st["boxes"].get(k) or {}
-    problems.extend(check_panels(states, L))
+    problems.extend(check_panels(states, L, spec["split"]))
     if L["vertical_tabs"]:
         check(c["prefs"]["sidebar.verticalTabs"] is True, f"sidebar.verticalTabs is {c['prefs']['sidebar.verticalTabs']} (SSOT vertical_tabs=true)")
         vt = B(e, "#vertical-tabs")
@@ -573,8 +615,6 @@ def cmd_layout(args):
         ts = B(c, "#TabsToolbar")
         check(not ts or ts.get("hidden") or ts.get("h", 0) <= 1, f"horizontal #TabsToolbar still rendered: {ts}")
     sce = B(e, "#sidebar-container")
-    check(B(t2, "#sidebar-container").get("h", 0) >= B(c, "#sidebar-container").get("h", 0) + 20,
-          "the tab panel did not grow with a second tab")
     problems.extend(check_footer_tools("tabs-shown", e, sce))
     problems.extend(check_chat_surface(rv))
     check(bool((rv.get("chat") or {}).get("smartWindow")),
@@ -603,6 +643,79 @@ def cmd_layout(args):
         sys.stderr.write(f"[mios-portal-probe] layout: {p}\n")
     print(f"[mios-portal-probe] layout {'OK' if not problems else 'FAILED'}: {len(problems)} problem(s); "
           + ", ".join(f"{k}={v[:12]}" for k, v in shots.items()) + f"; scope {scope_after}")
+    return 0 if not problems else 1
+
+
+# ------------------------------------------------------------------ beyond
+# A page of coloured squares, larger than the window in both directions: as a page, and as a list inside a page.
+CELL = 90
+
+
+def grid(kind):
+    rows = []
+    for row in range(60):
+        stops = ", ".join(f"{('red', 'lime', 'blue')[(row + at) % 3]} {at * CELL}px {(at + 1) * CELL}px" for at in range(3))
+        rows.append(f"<p style='background: repeating-linear-gradient(90deg, {stops})'></p>")
+    return "data:text/html," + urllib.parse.quote(
+        f"<style>html, body, main {{ margin: 0; height: 100%; }} .list {{ overflow: auto; }} "
+        f"p {{ margin: 0; width: 3000px; height: {CELL}px; }}</style><main class={kind}>{''.join(rows)}</main>")
+
+
+def check_beyond(name, view, points, colours):
+    """The colour at each point of the window is the one the page has there. view: where the page lies and is scrolled to."""
+    seen = wrong = 0
+    for (x, y), colour in zip(points, colours):
+        cells = [view["x"] + (x - view["left"]) / view["zoom"], view["y"] + y / view["zoom"]]
+        # A blurred edge says nothing, and neither does what lies beyond the page's own end.
+        if min(cells) < 0 or any(abs(at / CELL % 1 - 0.5) > 0.25 for at in cells):
+            continue
+        seen += 1
+        wrong += colour.index(max(colour)) != sum(int(at // CELL) for at in cells) % 3
+    if seen < 5:
+        return [f"{name}: only {seen} points of the page could be compared"]
+    return [f"{name}: {wrong} of {seen} points under the panels are not what the page has there"] if wrong else []
+
+
+def cmd_beyond(args):
+    spec = ssot()
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    problems = []
+    with Instance(args.app or spec["gecko"]["install_dir"], spec["gecko"]["binary"], out, "about:blank", args.width, args.height,
+                  args.memory) as inst:
+        inst.wait_started()
+        time.sleep(3)
+        content = lambda script, *args: inst.m.js(script, list(args), "content")
+        inst.m.js("for (const panel of Object.values(window._miosPanels)) { panel.show(); panel.pin(true); } return 1;")
+        time.sleep(2)
+        for name, kind, x, y, zoom in (("top", "page", 0, 0, 1), ("scrolled", "page", 0, 1234, 1), ("sideways", "page", 700, 2000, 1),
+                                       ("zoomed", "page", 400, 1000, 1.5), ("list", "list", 0, 1500, 1)):
+            inst.m.cmd("Marionette:SetContext", {"value": "content"})
+            inst.m.cmd("WebDriver:Navigate", {"url": grid(kind)})
+            inst.m.cmd("WebDriver:ExecuteScript", {"sandbox": "system", "args": [zoom],
+                                                   "script": "window.windowUtils.setResolutionAndScaleTo(arguments[0]);"})
+            content("(document.querySelector('.list') || window).scrollTo(arguments[0], arguments[1]);", x, y)
+            time.sleep(2.5)
+            view = content("""const list = document.querySelector('.list'), v = visualViewport;
+                return {x: v.pageLeft, y: v.pageTop + (list ? list.scrollTop : 0), zoom: v.scale * devicePixelRatio};""")
+            place = inst.m.js("""
+                const g = [...document.querySelectorAll(".mios-ground")].map(e => e.getBoundingClientRect());
+                return {left: gBrowser.selectedBrowser.getBoundingClientRect().x, dpr: devicePixelRatio,
+                        boxes: g.map(r => [r.x, r.y, r.width, r.height])};""")
+            view.update(left=place["left"], zoom=view["zoom"] / place["dpr"])
+            # Clear of the rows at the top and bottom of a panel, its text and its question box.
+            points = [(bx + w * part, by + h * down) for bx, by, w, h in place["boxes"]
+                      for part in (0.06, 0.12, 0.16, 0.84, 0.88, 0.94) for down in (0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55)]
+            colours = inst.m.js(SEEN + """
+                return arguments[0].map(([x, y]) => [...pen.getImageData(x, y, 1, 1).data].slice(0, 3));""", [points])
+            problems += check_beyond(name, view, points, colours)
+            with open(os.path.join(out, f"{name}.png"), "wb") as fh:
+                fh.write(inst.m.screenshot())
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
+        json.dump({"mode": "beyond", "problems": problems, "ok": not problems}, fh, indent=2)
+    for problem in problems:
+        sys.stderr.write(f"[mios-portal-probe] beyond: {problem}\n")
+    print(f"[mios-portal-probe] beyond {'OK' if not problems else 'FAILED'}: {len(problems)} problem(s)")
     return 0 if not problems else 1
 
 
@@ -744,19 +857,19 @@ def cmd_egress(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="mios-portal-probe", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("layout", "egress"):
+    for name in ("layout", "beyond", "egress"):
         p = sub.add_parser(name)
         p.add_argument("--out", required=True)
         p.add_argument("--app", help="app dir (default [desktop.portal.gecko].install_dir)")
         p.add_argument("--url")
-        p.add_argument("--width", type=int, default=1440)
-        p.add_argument("--height", type=int, default=900)
+        p.add_argument("--width", type=int, default=960 if name == "beyond" else 1440)
+        p.add_argument("--height", type=int, default=964 if name == "beyond" else 900)
         p.add_argument("--memory", default="3G", help="MemoryMax of the probe's scope")
         if name == "egress":
             p.add_argument("--seconds", type=int, default=45)
             p.add_argument("--plant-url", help="negative control: also open this page")
     args = ap.parse_args(argv)
-    return {"layout": cmd_layout, "egress": cmd_egress}[args.cmd](args)
+    return {"layout": cmd_layout, "beyond": cmd_beyond, "egress": cmd_egress}[args.cmd](args)
 
 
 if __name__ == "__main__":

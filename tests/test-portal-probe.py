@@ -234,23 +234,38 @@ class TestLayoutSurfaceChecks(unittest.TestCase):
 
 
 class TestPanelChecks(unittest.TestCase):
-    LAYOUT = {"chat_at_end": True, "tabs_width_px": 260, "chat_width_px": 380}
+    LAYOUT = {"chat_at_end": True, "tabs_min_width_px": 200, "chat_min_width_px": 300, "panel_min_height_px": 224}
+    SPLIT = {"height": 0.618, "tabs": 0.236, "chat": 0.382, "gap": 8, "paper": 1.414, "radius": 28}
 
     def states(self):
         def box(x, w, hidden):
-            return {"x": x, "w": w, "right": x + w, "hidden": hidden}
+            return {"x": x, "y": 155, "w": w, "h": 501, "right": x + w, "hidden": hidden, "glass": True, "light": True, "radius": 28}
 
-        def state(tabs_shown, chat_shown):
-            return {"inner": {"w": 1440, "h": 810}, "content": {"x": 0, "y": 0, "w": 1440, "h": 810},
-                    "edgesArePage": [not tabs_shown, not chat_shown], "pageCut": tabs_shown or chat_shown,
-                    "boxes": {"#sidebar-container": box(8 if tabs_shown else -268, 260, not tabs_shown),
-                              "#sidebar-box": box(1052 if chat_shown else 1448, 380, not chat_shown)}}
+        def state(tabs_shown, chat_shown, page_x=0):
+            return {"inner": {"w": 1440, "h": 810}, "px": 1, "content": {"x": page_x, "y": 0, "w": 1440 - page_x, "h": 810},
+                    "edgesArePage": [not tabs_shown, not chat_shown], "pageCut": False, "goesOn": page_x > 0,
+                    "address": {"shown": "localhost:8700/#/settings", "page": "localhost"},
+                    "boxes": {"#sidebar-container": box(8 if tabs_shown else -235, 219, not tabs_shown),
+                              "#sidebar-box": box(1078 if chat_shown else 1448, 354, not chat_shown)}}
 
-        return {"panels-hidden": state(False, False), "tabs-shown": state(True, False),
-                "chat-shown": state(False, True), "panels-hidden-again": state(False, False)}
+        states = {"panels-hidden": state(False, False), "tabs-shown": state(True, False), "tabs-pinned": state(True, False, 219),
+                  "chat-shown": state(False, True), "panels-hidden-again": state(False, False)}
+        states["tabs-pinned"]["boxes"]["#sidebar-container"].update(x=0, right=219, y=0, h=810, radius=0)
+        return states
 
     def test_positive_hidden_by_default_and_shown_at_their_edges(self):
-        self.assertEqual(P.check_panels(self.states(), self.LAYOUT), [])
+        self.assertEqual(P.check_panels(self.states(), self.LAYOUT, self.SPLIT), [])
+
+    def test_positive_lengths_are_the_desktops(self):
+        # A smaller text size makes the browser's pixels smaller than the desktop's.
+        states = self.states()
+        for state in states.values():
+            state["px"] = 1.25
+            for part in (state["inner"], state["content"], *state["boxes"].values()):
+                for key in ("x", "y", "w", "h", "right", "radius"):
+                    if key in part:
+                        part[key] *= 1.25
+        self.assertEqual(P.check_panels(states, self.LAYOUT, self.SPLIT), [])
 
     def test_negative_each_wrong_state_is_reported(self):
         def shown_at_startup(s):
@@ -262,23 +277,70 @@ class TestPanelChecks(unittest.TestCase):
         def wrong_width(s):
             s["chat-shown"]["boxes"]["#sidebar-box"].update(x=1126, w=306)
 
-        def wrong_side(s):
-            s["tabs-shown"]["boxes"]["#sidebar-container"].update(x=1172, right=1432)
+        def card_in_a_strip(s):
+            s["tabs-pinned"]["boxes"]["#sidebar-container"].update(y=155, h=501)
 
-        def page_behind(s):
-            s["tabs-shown"]["pageCut"] = False
+        def gap_outside_pinned(s):
+            s["tabs-pinned"]["boxes"]["#sidebar-container"].update(x=8, right=227)
+
+        def not_centred(s):
+            s["tabs-shown"]["boxes"]["#sidebar-container"]["y"] = 8
+
+        def wrong_side(s):
+            s["tabs-shown"]["boxes"]["#sidebar-container"].update(x=1213, right=1432)
+
+        def page_left_out(s):
+            s["tabs-shown"]["pageCut"] = True
+
+        def page_not_seen(s):
+            s["chat-shown"]["boxes"]["#sidebar-box"]["glass"] = False
+
+        def small_corners(s):
+            s["tabs-shown"]["boxes"]["#sidebar-container"]["radius"] = 23.7
+
+        def no_edge_light(s):
+            s["chat-shown"]["boxes"]["#sidebar-box"]["light"] = False
+
+        def long_address(s):
+            s["tabs-shown"]["address"]["shown"] = "http://localhost:8700"
+
+        def nothing_under_pinned(s):
+            s["tabs-pinned"]["goesOn"] = False
 
         def page_resized(s):
             s["chat-shown"]["content"]["w"] = 1060
 
+        def page_under_pinned(s):
+            s["tabs-pinned"]["content"].update(x=0, w=1440)
+
         for change, needle in ((shown_at_startup, "panels-hidden: #sidebar-box is shown"), (takes_clicks, "takes clicks"),
-                               (wrong_width, "306px wide, SSOT 380px"), (wrong_side, "not on the left"),
-                               (page_behind, "painted behind"), (page_resized, "does not fill the window")):
+                               (wrong_width, "306x501, SSOT 354x501"), (card_in_a_strip, "219x501, SSOT 219x810"), (gap_outside_pinned, "not on the left"),
+                               (not_centred, "not in the middle"), (wrong_side, "not on the left"),
+                               (page_left_out, "left out"), (page_not_seen, "does not see the page"),
+                               (small_corners, "edge of the desktop's windows"), (no_edge_light, "edge of the desktop's windows"),
+                               (long_address, "the address starts with"), (nothing_under_pinned, "nothing of the page is under"),
+                               (page_resized, "the page is not at 0, 1440x810"),
+                               (page_under_pinned, "the page is not at 219, 1221x810")):
             with self.subTest(change=change.__name__):
                 states = self.states()
                 change(states)
-                errs = P.check_panels(states, self.LAYOUT)
+                errs = P.check_panels(states, self.LAYOUT, self.SPLIT)
                 self.assertTrue(any(needle in e for e in errs), errs)
+
+
+class TestBeyondChecks(unittest.TestCase):
+    """A page at 200, 0, scrolled to 900, 1350: squares of 90, red, green and blue in turn."""
+    VIEW = {"left": 200, "zoom": 1, "x": 900, "y": 1350}
+    POINTS = [(245 + 90 * at, 675) for at in range(6)] + [(155, 45)]
+    # The squares at column 10, 11, ... of row 22, and at column 9 of row 15.
+    SEEN = [(9, 9, 120), (120, 9, 9), (9, 120, 9)] * 2 + [(120, 9, 9)]
+
+    def test_positive_the_glass_shows_what_the_page_has_there(self):
+        self.assertEqual(P.check_beyond("x", self.VIEW, self.POINTS, self.SEEN), [])
+
+    def test_negative_another_part_of_the_page_or_none_is_reported(self):
+        self.assertIn("7 of 7", P.check_beyond("x", {**self.VIEW, "y": 1260}, self.POINTS, self.SEEN)[0])
+        self.assertIn("only 0 points", P.check_beyond("x", self.VIEW, [], [])[0])
 
 
 @unittest.skipUnless(LIVE, "set MIOS_PORTAL_LIVE=1 to launch headless MiOS-Portal instances")
@@ -296,6 +358,10 @@ class TestLive(unittest.TestCase):
         r, res = self.probe("layout")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(res["ok"])
+
+    def test_positive_what_comes_next_in_a_page_lies_under_the_pinned_panels(self):
+        r, res = self.probe("beyond")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_positive_no_egress(self):
         r, res = self.probe("egress")

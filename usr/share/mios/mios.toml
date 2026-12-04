@@ -19585,7 +19585,17 @@ template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
 target   = "src/mios-portal/install/mios-autoconfig.cfg"
 literals = "js"
 
-# The copy of the startup file that a machine installs with the system files.
+# The copies of these three that a machine installs with the system files.
+[dotfiles.registry.portal-policies-installed]
+template = "usr/share/mios/theme/templates/portal-policies.json.tmpl"
+target   = "usr/lib/mios/portal/distribution/policies.json"
+literals = "js"
+
+[dotfiles.registry.portal-prefs-installed]
+template = "usr/share/mios/theme/templates/portal-prefs.js.tmpl"
+target   = "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js"
+literals = "js"
+
 [dotfiles.registry.portal-autoconfig-installed]
 template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
 target   = "usr/lib/mios/portal/mios-autoconfig.cfg"
@@ -21475,19 +21485,30 @@ pipewire_camera = true                 # media.webrtc.camera.allow-pipewire
 # Sketch layout (MP-5): web content edge to edge, tabs and apps in a panel on the left, the chat in a panel on the right,
 # compact density, no window controls. The booleans become sidebar.* and mios.portal.* prefs.
 # Both panels are hidden until the pointer comes near their edge, and hide [theme.shell].dock_hide_delay_ms after it has
-# left them; the pin in a panel keeps it open. Their glass is the shell's ([theme.shell], hyprglass preset "mios").
+# left them.
+# Size: the golden split. Height [browser.zen].compact_height_ratio of the window; width of the chat
+# [mcp.tmux.workspace.layout].column_share, of the tabs monitor_share, and never wider than an upright sheet of paper of
+# that height ([desktop.hyprland.placement].aspect). In a portrait or narrow window the chat is the lower column_share.
+# Pinned: the panel fills its whole side of the window, edge to edge, and the page has the rest.
+# Glass: the shell's, as the dock has it over a window ([theme.shell], hyprglass preset "mios", decoration rounding, blur
+# and shadow), with the page under it: beside a page lies what comes next in it and comes out when it is scrolled.
+# Lengths are the desktop's.
 [desktop.portal.gecko.layout]
 vertical_tabs        = true             # sidebar.verticalTabs
 tabs_at_start        = true             # sidebar.position_start: the tab sidebar on the left (LTR)
 tabs_visibility      = "always-show"    # sidebar.visibility: the tab panel hides as a whole, its rows never shrink to icons
 tools                = "aichat,history,bookmarks"   # sidebar.main.tools: the apps/tools footer of the tab sidebar
 chat_at_end          = true             # mios.portal.chat.end: chat panel right, tab panel left; false swaps them
-tabs_width_px        = 260              # tab panel width
-chat_width_px        = 380              # chat panel width
+tabs_min_width_px    = 200              # the tab panel stays readable in a small window
+chat_min_width_px    = 300              # so does the chat panel
+panel_min_height_px  = 224              # room for the panel's rows in a low window (never more than [desktop.hyprland.placement].max_height_ratio of it)
+chat_below_aspect    = 0.786            # a window narrower than this (width / height, halfway from square to golden portrait) has the chat below the page
 panel_reveal_px      = 24               # a pointer this close to the window's left or right edge shows the panel there
 panel_reveal_delay_ms = 120             # after the pointer has rested there this long
-panel_transition_ms  = 220              # sliding in and out
-panel_page_min_px    = 480              # a pinned panel stands beside the page while the page keeps this width, else over it
+panel_transition_ms  = 220              # sliding in and out, growing and shrinking
+panel_page_min_px    = 400              # the chat is below a page that would be narrower than this beside it
+panel_page_renew_ms  = 1000             # after a change in the page, what a pinned panel shows of it is this old at most; a page at rest is looked at less often
+panel_page_light_pct = 45               # the lightest a page is seen through a panel: its text stays readable over a white page
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
@@ -21501,21 +21522,25 @@ disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
 disable_firefox_accounts  = true        # no Mozilla account / sync cloud
-genai_enabled             = true        # GenerativeAI.Enabled: the local chat sidebar stays available
-genai_chatbot             = true        # GenerativeAI.Chatbot: the sidebar chat, pointed at chat_url
-genai_link_previews       = false       # GenerativeAI.LinkPreviews: Mozilla-model link previews off
-genai_tab_groups          = false       # GenerativeAI.TabGroups: smart tab groups (model download) off
-genai_locked              = true
 
-# Mozilla AI and cloud features that would leave the host (MP-7 / Law 5). false = off.
+# The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
+# true = on until the person turns it off in the browser's settings.
 [desktop.portal.gecko.ai]
-ml_engine          = false              # browser.ml.enable: local inference engine (downloads Mozilla models)
-smart_window       = false              # browser.smartwindow.enabled: the cloud "AI Window"
-page_assist        = false              # browser.ml.pageAssist.enabled
-link_preview       = false              # browser.ml.linkPreview.enabled
-smart_tab_groups   = false              # browser.tabs.groups.smart.enabled
-chat_enabled       = true               # browser.ml.chat.enabled: sidebar chat with chat_url as the provider
-chat_shortcuts     = true               # browser.ml.chat.shortcuts: selection prompts go to chat_url
+smart_window       = true               # browser.smartwindow.enabled: the chat panel is built on it
+page_tools         = false              # true: the chat itself may read open pages and tabs. That makes a question so long that a processor needs many minutes
+memories           = false              # browser.smartwindow.memories.*: learns from chats and visited pages, which keeps MiOS AI busy
+chat_enabled       = true               # browser.ml.chat.enabled
+web_assistants     = true               # the chat bar's menu also offers the assistants on the web that the browser knows. One is contacted when the person chooses it
+search_suggestions = false              # browser.search.suggest.enabled: true sends what is typed into the chat to the search engine, letter by letter
+chat_shortcuts     = true               # browser.ml.chat.shortcuts: questions about a selection or a page
+page_chars         = 8000               # "Summarize page": so much text of the page goes with the question
+page_assist        = false              # browser.ml.pageAssist.enabled: an unfinished panel of the browser's that answers with a placeholder
+link_preview       = true               # browser.ml.linkPreview.*: key points in link previews
+smart_tab_groups   = true               # browser.tabs.groups.smart.*: names and tabs for tab groups
+alt_text           = true               # pdfjs.enableAltText: descriptions of images in PDFs
+translations       = true               # browser.translations.enable
+translate_chars    = 2000               # so much text of a page is translated with one question
+speech_pause_ms    = 1200               # dictation in web pages: a pause this long ends what is written down at once
 
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"
