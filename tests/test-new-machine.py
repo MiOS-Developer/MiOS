@@ -2,6 +2,7 @@
 # AI-hint: What a machine needs to work straight from the repository, where the first machines were set up by hand: graphics card names, container privileges and settings.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-gpu-roles
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -304,6 +305,14 @@ class ProgramTrust(unittest.TestCase):
         for script in stages[place + 1:]:
             text = (ROOT / "automation" / script).read_text(encoding="utf-8")
             self.assertNotRegex(text, r"install [^\n]*(/usr/libexec/mios|/usr/bin)/", script)
+
+
+class CodingAgent(unittest.TestCase):
+    def test_it_asks_the_local_model_not_the_cluster_api(self):
+        """Its settings named port 8450, which is the Kubernetes API; only the X570 had been corrected, by hand."""
+        for path in ("etc/mios/opencode/opencode.json", "usr/share/mios/opencode/opencode.json"):
+            provider = json.loads((ROOT / path).read_text(encoding="utf-8"))["provider"]["local"]
+            self.assertEqual(provider["options"]["baseURL"], f"http://localhost:{SSOT['ports']['llm_light']}/v1", path)
 
 
 if __name__ == "__main__":
