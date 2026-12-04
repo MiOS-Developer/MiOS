@@ -17,17 +17,39 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 fi
 
+# --unlock creates the login keyring with this password, or opens it. --login only remembers the password for a later
+# --start that never comes, so every program that wanted the keyring asked for a password nobody had set.
 if [ "${1:-}" = "--foreground" ]; then
+    # printf, not <<<: a here-string adds a line break, and a keyring made with it has a password nobody can type.
     exec /usr/bin/gnome-keyring-daemon \
         --replace \
         --foreground \
-        --login \
+        --unlock \
         --components=secrets,pkcs11,ssh \
-        <<<"$PW"
+        < <(printf '%s' "$PW")
 else
-    printf '%s' "$PW" | /usr/bin/gnome-keyring-daemon \
-        --replace \
-        --login \
-        --components=secrets,pkcs11,ssh \
-        --daemonize
+    # A program that asks while no keyring runs (after a crash, say) must get this unlocked one, not the stock locked one.
+    if mkdir -p "$XDG_RUNTIME_DIR/dbus-1/services" 2>/dev/null; then
+        printf '[D-BUS Service]\nName=org.freedesktop.secrets\nExec=%s --foreground\n' "$(readlink -f "$0")" \
+            > "$XDG_RUNTIME_DIR/dbus-1/services/org.freedesktop.secrets.service" || true
+        busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 || true
+    fi
+    _start() {
+        printf '%s' "$PW" | /usr/bin/gnome-keyring-daemon \
+            --replace \
+            --unlock \
+            --components=secrets,pkcs11,ssh \
+            --daemonize
+    }
+    _login() {
+        timeout 5 busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
+            org.freedesktop.Secret.Collection "$1" 2>/dev/null || true
+    }
+    _start
+    # An empty keyring made with another password holds nothing to lose: set it aside and make one that opens.
+    if [ "$(_login Locked)" = "b true" ] && [ "$(_login Items)" = "ao 0" ]; then
+        _dir="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
+        mv "$_dir/login.keyring" "$_dir/login.keyring.old-$(date +%Y%m%d%H%M%S)"
+        _start
+    fi
 fi
