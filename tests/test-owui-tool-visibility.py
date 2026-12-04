@@ -31,7 +31,7 @@ def load(path):
 helper=load('usr/libexec/mios/mios-owui-apply-system-prompt')
 
 
-class OpenWebUIOnAnInstalledMachine(unittest.TestCase):
+class MiosAiOnAnInstalledMachine(unittest.TestCase):
     """What a person at the machine opens, and what keeps it answering after an update."""
 
     @classmethod
@@ -62,6 +62,12 @@ class OpenWebUIOnAnInstalledMachine(unittest.TestCase):
         env=dict(row.strip('"').split('=',1) for row in self.config['containers']['mios-open-webui']['Container']['Environment'])
         self.assertEqual(env.get('AUDIO_STT_ENGINE'),'openai')
         self.assertEqual(env.get('AUDIO_STT_OPENAI_API_BASE_URL'),env['OPENAI_API_BASE_URL'])
+
+    def test_the_terminal_coding_assistant_reaches_the_local_models(self):
+        for path in ('usr/share/mios/opencode/opencode.json','etc/mios/opencode/opencode.json'):
+            with self.subTest(path=path):
+                address=json.loads((ROOT/path).read_text())['provider']['local']['options']['baseURL']
+                self.assertEqual(address,f"http://localhost:{self.config['ports']['llm_light']}/v1")
 
     def test_no_launcher_opens_an_api_base(self):
         # GET /v1 on the Hermes gateway is a bare 404.
