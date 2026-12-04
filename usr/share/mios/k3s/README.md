@@ -32,7 +32,7 @@ Run as root, one block at a time, in the same shell. This keeps volumes, secrets
      tar -C /var/lib/rancher/k3s --selinux --xattrs -czf "$B/server.tgz" server && echo saved
    ```
 
-   Go on only after `saved`.
+   Go on only after `saved`. Without it, run `systemctl start mios-k3s` and stop here.
 
 2. Take the files away from K3s and start it:
 
