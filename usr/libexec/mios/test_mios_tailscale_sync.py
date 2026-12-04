@@ -590,6 +590,13 @@ class TestAuthKeyMint(unittest.TestCase):
 
 
 class TestTailscaleSync(unittest.TestCase):
+    def test_an_unknown_argument_applies_nothing(self):
+        """An older copy of the script ignored the --share-project its newer unit passes and synced the node."""
+        self.assertTrue(run_sync(_SCRIPT, _PREFS, {}), "the control run applies the mesh")
+        for args in (("--help",), ("-h",), ("--no-such-option",), ("--no-such-option", "/run/x.json"),
+                     ("status",), ("--dry-run=1",), ("--share-project",), ("--socket",)):
+            self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=args), [], args)
+
     def test_applies_ssot_with_first_preference(self) -> None:
         self.assertIsNone(check_applies(_SCRIPT))
 
