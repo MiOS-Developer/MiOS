@@ -301,6 +301,12 @@ _mios_gen="/usr/bin/mios-gen"
 [[ -x "$_mios_gen" ]] || _mios_gen="/usr/libexec/mios/mios-gen"
 [[ -z "$ROLE" ]] || _remote_provisioners "$_mios_gen" "${STATE_DIR}/presets" "$START_ON_CHANGE"
 
+# An image gets the preset roster at build time; an installed host gets it here, once per unit,
+# so the units an update adds are enabled too.
+if [[ -x /usr/libexec/mios/mios-unit-presets ]]; then
+    /usr/libexec/mios/mios-unit-presets || warn "the unit presets were not fully applied"
+fi
+
 cat > "$STATE_DIR/role.active" <<EOF
 ROLE=$ROLE
 ROLE_SOURCE=$ROLE_SOURCE

@@ -2568,6 +2568,28 @@ max_path_bytes = 400
 enable = false
 
 
+# [security.preset_hold] -- units of the preset roster that mios-unit-presets never turns on
+# on an installed host, because a setting that does not fit the machine locks the owner out,
+# changes disks or Secure Boot, cuts the network, or takes the memory of the running model.
+# An image build still presets them.
+# Turn one on with `systemctl enable --now <unit>`.
+[security.preset_hold]
+units = [
+  # Logins and sshd.
+  "mios-account-sync.service", "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
+  # Keyboards and programs: a policy that does not know them blocks them.
+  "usbguard.service", "fapolicyd.service",
+  # Network.
+  "mios-vpn-killswitch.service", "mios-firewall.service", "crowdsec-firewall-bouncer.service",
+  # Disks.
+  "mios-luks-enroll.service", "mios-luks-rotate.timer",
+  # Secure Boot keys, the boot loader, the next boot's image, and reboots on a failed check.
+  "mios-mok-enroll.service", "bootloader-update.service", "mios-bootc-switch.path", "mios-bootc-switch.service",
+  "mios-oci-delta-apply.service", "greenboot-healthcheck.service", "redboot-auto-reboot.service",
+  # A second model server: it goes on once the machines that share the model are ready.
+  "llama-rpc-server.service", "mios-llm-distributed.service", "mios-primary-inference-proof.timer",
+]
+
 [security.mcp_sandbox]
 enable = false
 write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]

@@ -142,6 +142,9 @@ if [[ "$SKIP_DAEMON_RELOAD" != "1" ]]; then
     $NS systemd-sysusers 2>&1 | tail -2 || true
     $NS systemd-tmpfiles --create 2>&1 | tail -2 || true
     $NS systemctl daemon-reload 2>&1 | tail -2 || true
+    # The role's capability markers and the units this update added (enabled for the next boot).
+    say "applying the role and the unit presets ..."
+    $NS /usr/libexec/mios/role-apply --no-start 2>&1 | tail -8 || warn "role-apply returned non-zero"
 fi
 
 ok "mios-pull complete. / now at $(git -C / rev-parse --short HEAD)"
