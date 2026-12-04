@@ -21,10 +21,12 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
+POSTGRES = ROOT / "usr/share/mios/postgres"
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="shared-login-"))
 NAMES = ("a", "b", "c")
 AI = "ai.tail0000.ts.net"
@@ -56,7 +58,7 @@ class Cable:
     """The way from machine `at` to the server of machine `to`. Cut, it swallows everything, as a lost network does."""
 
     def __init__(self, port):
-        self.to, self.cut = port, False
+        self.to, self.cut, self.open = port, False, []
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.serve, daemon=True).start()
@@ -72,6 +74,7 @@ class Cable:
             except OSError:
                 near.close()
                 continue
+            self.open += [near, far]
             for x, y in ((near, far), (far, near)):
                 threading.Thread(target=self.pump, args=(x, y), daemon=True).start()
 
@@ -88,6 +91,12 @@ class Cable:
         except OSError:
             x.close()
 
+    def drop(self):
+        """Breaks every connection that is open now."""
+        for conn in self.open:
+            with suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
+
 
 class Server:
     """One machine's PostgreSQL. The machines know each other by certificate and confirm each other's saves."""
@@ -95,7 +104,7 @@ class Server:
 
     def __init__(self, name):
         self.name, self.dir = name, TMP / name
-        self.data, self.up = self.dir / "data", False
+        self.data, self.confirmer = self.dir / "data", ""       # the one machine whose copy confirms saves here
         self.dir.mkdir()
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.port = s.getsockname()[1]
@@ -108,7 +117,7 @@ class Server:
     def link(self, other):
         """How this machine reaches the login database on another one: encrypted, with both certificates checked."""
         port = cables[self.name, other.name].port if self is not other else other.port
-        return (f"host={other.name} hostaddr=127.0.0.1 port={port} dbname=mios user={self.name} sslmode=verify-full"
+        return (f"host={other.name} hostaddr=127.0.0.1 port={port} dbname=login user={self.name} sslmode=verify-full"
                 f" sslcert={self.dir}/crt sslkey={self.dir}/key sslrootcert={TMP}/machines")
 
     def configure(self, **more):
@@ -116,27 +125,26 @@ class Server:
                    "ssl_cert_file": self.dir / "crt", "ssl_key_file": self.dir / "key", "ssl_ca_file": TMP / "machines",
                    "shared_buffers": "16MB", "max_connections": 60, "wal_sender_timeout": "5s", "wal_receiver_timeout": "5s",
                    "wal_retrieve_retry_interval": "1s", "wal_log_hints": "on", "cluster_name": self.name,
-                   "synchronous_standby_names": f"ANY 1 ({', '.join(n for n in NAMES if n != self.name)})", **more}
+                   "synchronous_standby_names": self.confirmer, **more}
         (self.data / "postgresql.conf").write_text("".join(f"{k} = '{v}'\n" for k, v in options.items()))
-        (self.data / "pg_hba.conf").write_text(
-            "local all postgres trust\nhostssl mios all all cert\nhostssl replication all all cert\n")
+        (self.data / "pg_hba.conf").write_text((POSTGRES / "login-hba.conf").read_text() + "hostssl replication all all cert\n")
 
     def start(self):
         run("pg_ctl", "-D", self.data, "-l", self.dir / "log", "-w", "start")
 
-    def psql(self, sql, db="mios"):
+    def psql(self, sql, db="login"):
         return run("psql", "-h", self.dir, "-p", self.port, "-U", "postgres", "-d", db, "-XAtqv", "ON_ERROR_STOP=1", "-c", sql)
 
     def copy_of(self, other):
         """Becomes a copy of other, which from then on confirms its saves."""
-        run("pg_basebackup", "-D", self.data, "-c", "fast", "-X", "stream", "-d", self.link(other).replace("dbname=mios", "dbname=replication"))
+        run("pg_basebackup", "-D", self.data, "-c", "fast", "-X", "stream", "-d", self.link(other).replace("dbname=login", "dbname=replication"))
         (self.data / "standby.signal").touch()
         (self.data / "postgresql.auto.conf").write_text("")
         self.configure(primary_conninfo=self.follow(other))
         self.start()
 
     def follow(self, other):
-        return f"{self.link(other)} application_name={self.name}".replace("dbname=mios ", "")
+        return f"{self.link(other)} application_name={self.name}".replace("dbname=login ", "")
 
     def pid(self):
         return int((self.data / "postmaster.pid").read_text().split()[0])
@@ -149,20 +157,23 @@ def split(name, cut=True):
             cable.cut = cut
 
 
-def take_over(new, rest):
-    """Two of the three machines first stop confirming the old server's saves. Only then the one with the newest data goes on."""
-    for server in (new, rest):
-        server.configure(primary_conninfo="")
-        server.psql("SELECT pg_reload_conf()")
-        wait("the old server is let go", lambda s=server: s.psql("SELECT count(*) FROM pg_stat_wal_receiver") == "0")
-    ahead = max((new, rest), key=lambda s: [int(n) for n in s.psql(      # a newer takeover counts more than more data
-        "SELECT timeline_id, greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) - '0/0' FROM pg_control_checkpoint()").split("|")])
-    new, rest = ahead, rest if ahead is new else new
+def confirm(server, copy):
+    """From now on only this copy confirms the server's saves, so only it may take over later."""
+    server.confirmer = copy.name
+    server.configure()
+    server.psql("SELECT pg_reload_conf()")
+    wait("the copy confirms saves", lambda: server.psql("SELECT application_name FROM pg_stat_replication WHERE sync_state = 'sync'") == copy.name)
+
+
+def take_over(new, other):
+    """The copy that confirmed the old server's saves stops doing so. Only then it goes on, confirmed by the other machine."""
+    new.configure(primary_conninfo="")
+    new.psql("SELECT pg_reload_conf()")
+    wait("the old server is let go", lambda: new.psql("SELECT count(*) FROM pg_stat_wal_receiver") == "0")
     new.psql("SELECT pg_promote()")
-    rest.configure(primary_conninfo=rest.follow(new))
-    rest.psql("SELECT pg_reload_conf()")
-    wait("the copy confirms again", lambda: new.psql("SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'quorum'") == "1")
-    return new, rest
+    other.configure(primary_conninfo=other.follow(new))
+    other.psql("SELECT pg_reload_conf()")
+    confirm(new, other)
 
 
 class Portal:
@@ -261,28 +272,24 @@ def portal_process(servers, without):
         sys.stdin.read()
 
 
-def start_machines(**more):
-    """a is in charge; b and c hold copies and confirm its saves."""
+def start_machines(confirmed):
+    """a is in charge; b and c hold copies, and b confirms its saves."""
     a, b, c = (Server(name) for name in NAMES)
     (TMP / "machines").write_text("".join((s.dir / "crt").read_text() for s in (a, b, c)))
     cables.update({(x.name, y.name): Cable(y.port) for x in (a, b, c) for y in (a, b, c) if x is not y})
     run("initdb", "-D", a.data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--locale", "C", "--wal-segsize", "4")
-    a.configure(synchronous_standby_names="")
+    a.configure()
     a.start()
-    a.psql("CREATE DATABASE mios", "postgres")
-    subprocess.run(["psql", "-h", str(a.dir), "-p", str(a.port), "-U", "postgres", "-d", "mios", "-Xqf",
-                    str(ROOT / "usr/share/mios/postgres/schema-init.sql")], capture_output=True)
+    a.psql("CREATE DATABASE login", "postgres")
+    run("psql", "-h", a.dir, "-p", a.port, "-U", "postgres", "-d", "login", "-Xqv", "ON_ERROR_STOP=1", "-f", POSTGRES / "login-schema.sql")
     for name in NAMES:
-        a.psql(f"CREATE ROLE {name} LOGIN REPLICATION; GRANT SELECT ON account TO {name};"
-               f" GRANT SELECT, INSERT, UPDATE, DELETE ON portal_session, portal_client, portal_code TO {name}")
-    a.psql("INSERT INTO account (name, kind, uid, is_admin, password_hash, meta) VALUES ('owner', 'user', 1000, true, 'x', NULL),"
-           " ('anna', 'user', 2001, false, 'x', '{\"services\": [\"portal\", \"ai\"]}')")
+        a.psql(f"CREATE ROLE {name} LOGIN REPLICATION IN ROLE portal")
+    a.psql("INSERT INTO account (name, uid, is_admin, password_hash, meta) VALUES ('owner', 1000, true, '$6$x$x', NULL),"
+           " ('anna', 2001, false, '$6$x$x', '{\"services\": [\"portal\", \"ai\"]}')")
     for copy in (b, c):
         copy.copy_of(a)
-    a.configure(**more)
-    a.psql("SELECT pg_reload_conf()")
-    if more.get("synchronous_standby_names") != "":
-        wait("the copies confirm saves", lambda: a.psql("SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'quorum'") == "2")
+    if confirmed:
+        confirm(a, b)
     return a, b, c
 
 
@@ -301,6 +308,9 @@ def one_login(a, on_a, on_b):
     program = (tokens + [""])[0]
     got = [p.who(program, AI) for p in (on_a, on_b)]
     check("a program registered on one machine gets its token on another, and it works on both", got == [200, 200], got)
+
+    got = [on_b.who(program), on_b.who(program, "forge.tail0000.ts.net"), on_b.who(token, AI)]
+    check("a token works for its own service only", got == [401, 401, 401], got)
 
     anna = on_b.login("anna")
     check("a person PostgreSQL gives the Portal signs in", on_a.who(anna) == 200, anna)
@@ -324,6 +334,68 @@ def one_login(a, on_a, on_b):
     check("and every program's token made under it", [p.who(program, AI) for p in (on_a, on_b)] == [401, 401])
 
 
+def lost_answers(a, b, on_a, on_b):
+    """The connection breaks while a change is being saved, so the server saves it and nobody hears."""
+    a.psql("CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.6); RETURN coalesce(NEW, OLD); END'")
+    for what in ("INSERT OR DELETE ON portal_session", "DELETE ON portal_code"):        # time to catch the change itself
+        a.psql(f"CREATE TRIGGER slow BEFORE {what} FOR EACH ROW EXECUTE FUNCTION slow()")
+
+    def lose(request):
+        receiver = int(b.psql("SELECT pid FROM pg_stat_wal_receiver"))
+        try:
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                answer = pool.submit(request)
+                wait("the change runs", lambda: a.psql("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") != "0", 5)
+                os.kill(receiver, signal.SIGSTOP)               # its save now waits for b
+                wait("the save waits", lambda: a.psql("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep'") != "0", 5)
+                cables["b", "a"].drop()
+                os.kill(receiver, signal.SIGCONT)
+                return answer.result()
+        finally:
+            os.kill(receiver, signal.SIGCONT)
+
+    def settled(sql):
+        wait("the save is finished", lambda: a.psql("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep'") == "0")
+        return int(a.psql(sql))
+    print("-- the answer of a save gets lost")
+    logins = "SELECT count(*) FROM portal_session WHERE host = ''"
+    before = settled(logins)
+    got = lose(on_b.login), settled(logins) - before
+    check("creating a login: the person is told that it failed, and it was saved once, not twice", got == (503, 1), got)
+    token, client = on_b.login(), on_b.register()
+    code = on_b.allow(token, client)
+    tokens = "SELECT count(*) FROM portal_session WHERE host <> ''"
+    before = settled(tokens)
+    got = lose(lambda: on_b.exchange(client, code)), on_a.exchange(client, code), settled(tokens) - before
+    check("using a code: it gives no token, and cannot be used again", got == ("", "", 0), got)
+    got = lose(lambda: on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")[0]), settled(f"{logins} AND id = '{hashlib.sha256(token.encode()).hexdigest()}'")
+    check("logging out: the person is told that it may have failed, and the login is gone", got == (503, 0), got)
+    a.psql("DROP FUNCTION slow() CASCADE")
+
+
+def rules(a):
+    """What the login database refuses, whoever asks."""
+    print("-- the tables")
+    for what, change in (("an empty password", "INSERT INTO account (name, password_hash) VALUES ('x', '')"),
+                         ("a password that is not a hash", "INSERT INTO account (name, password_hash) VALUES ('x', 'secret')"),
+                         ("two people with one user number", "INSERT INTO account (name, uid) VALUES ('x', 2001)"),
+                         ("switching the owner off", "UPDATE account SET enabled = false WHERE uid = 1000"),
+                         ("taking the owner's administrator rights away", "UPDATE account SET is_admin = false WHERE uid = 1000")):
+        done = subprocess.run(["psql", "-h", str(a.dir), "-p", str(a.port), "-U", "postgres", "-d", "login", "-XAtqc", change], capture_output=True, text=True)
+        check(f"{what} is refused", done.returncode == 1 and "constraint" in done.stderr, done.stderr)
+    a.psql("INSERT INTO account (name) VALUES ('nopass')")
+    check("a person without a password has a locked login", a.psql("SELECT password_hash IS NULL FROM account WHERE name = 'nopass'") == "t")
+    check("nothing in this database sends a notification", a.psql("SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal") == "0")
+    for change in ("UPDATE account SET is_admin = true", "DELETE FROM account"):
+        done = subprocess.run(["psql", "-XAtqc", change, Server.all["c"].link(a)], capture_output=True, text=True)
+        check(f"a machine cannot change the people ({change.split()[0]})", "permission denied" in done.stderr, done.stderr)
+
+    def table(file, name):
+        return re.search(rf"CREATE TABLE (?:IF NOT EXISTS )?{name} \((.*?)\n\);", (POSTGRES / file).read_text(), re.S)[1].split()
+    for name in ("portal_client", "portal_code", "portal_session"):
+        check(f"{name} is the same as in schema-init.sql", table("login-schema.sql", name) == table("schema-init.sql", name))
+
+
 def cut_off(a, b, c, on_a, on_b):
     token = on_a.login()
     check("before: the login works on both machines", [p.who(token) for p in (on_a, on_b)] == [200, 200])
@@ -335,13 +407,15 @@ def cut_off(a, b, c, on_a, on_b):
     print(f"   its answer took {time.time() - began:.0f} s")
     got = on_a.login()
     check("nobody can sign in there", got == 503, got)
+    opened = on_a.ask("/portal/login", "POST", urlencode({"password": "planted login"}), local=True)
+    check("its owner still gets in at the machine itself", "mios_portal=" in opened[1].get("set-cookie", ""), opened)
     with concurrent.futures.ThreadPoolExecutor() as pool:
         answer = pool.submit(on_a.who, token)
         wait("the answer waits for a second machine", lambda: a.psql(
             "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE wait_event = 'SyncRep'") != "0", 5)
         got = answer.result()
     check("an answer whose save was interrupted is refused", got == 503, got)
-    b, c = take_over(b, c)
+    take_over(b, c)
     check("the other machines know the login from before", on_b.who(token) == 200, on_b.who(token))
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     later = on_b.login()
@@ -357,12 +431,11 @@ def cut_off(a, b, c, on_a, on_b):
     run("pg_ctl", "-D", a.data, "-m", "immediate", "stop")      # it joins again as a copy; its old data is kept
     shutil.move(a.data, a.dir / "before")
     a.copy_of(b)
-    wait("both copies confirm saves", lambda: b.psql("SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'quorum'") == "2")
-    return b, c
+    confirm(b, a)
 
 
 def crash(a, b, c, on_a, on_b):
-    """a and c are copies; b is in charge."""
+    """b is in charge, and a confirms its saves."""
     print("-- the server in charge dies in the middle of work")
     answered = []
 
@@ -374,16 +447,16 @@ def crash(a, b, c, on_a, on_b):
     time.sleep(3)
     os.kill(b.pid(), signal.SIGKILL)
     thread.join()
-    new, _rest = take_over(a, c)
+    take_over(a, c)
     got = [on_a.who(t) for t in answered]
     check("every login that was answered still works after another machine took over", answered and set(got) == {200},
           f"{len(got)} answered, {len(got) - got.count(200)} lost")
     print(f"   {len(answered)} logins")
 
     print("-- who may connect")
-    link = Server.all["a"].link(new)
-    for what, *change in (("another machine's certificate", "user=a", "user=c"), ("no encryption", "sslmode=verify-full", "sslmode=disable"),
-                          ("no certificate", f"sslcert={TMP}/a/crt sslkey={TMP}/a/key", "sslcert=/none sslkey=/none")):
+    link = c.link(a)
+    for what, *change in (("another machine's certificate", "user=c", "user=b"), ("no encryption", "sslmode=verify-full", "sslmode=disable"),
+                          ("no certificate", f"sslcert={TMP}/c/crt sslkey={TMP}/c/key", "sslcert=/none sslkey=/none")):
         done = subprocess.run(["psql", "-XAtc", "SELECT 1", link.replace(*change)], capture_output=True, text=True)
         check(f"a connection with {what} is refused", done.returncode == 2 and "FATAL" in done.stderr, done.stdout + done.stderr)
     check("the machine's own certificate is not", subprocess.run(["psql", "-XAtc", "SELECT 1", link], capture_output=True).returncode == 0)
@@ -401,13 +474,16 @@ WITHOUT = {
 
 
 def test(without=""):
-    a, b, c = start_machines(**({"synchronous_standby_names": ""} if without == "confirmed-saves" else {}))
+    a, b, c = start_machines(confirmed=without != "confirmed-saves")
     on_a, on_b = [p.ready() for p in [Portal("a", without), Portal("b", without)]]
     outage = without in ("save-after-reading", "interrupted-saves-refused", "confirmed-saves")
     if not outage:
         one_login(a, on_a, on_b)
+    if not without:
+        rules(a)
+        lost_answers(a, b, on_a, on_b)
     if outage or not without:
-        b, c = cut_off(a, b, c, on_a, on_b)
+        cut_off(a, b, c, on_a, on_b)
     if not without:
         crash(a, b, c, on_a, on_b)
 

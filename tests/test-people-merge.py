@@ -80,7 +80,7 @@ def rehearse(sql):
     for db in (*MACHINES, "login", "back"):
         run("createdb", "-h", TMP, "-p", PORT, "-U", "postgres", db)
         if db != "back":
-            run("psql", "-h", TMP, "-p", PORT, "-U", "postgres", "-d", db, "-Xqf", ROOT / "usr/share/mios/postgres/schema-init.sql", ok=False)
+            run("psql", "-h", TMP, "-p", PORT, "-U", "postgres", "-d", db, "-Xqf", ROOT / "usr/share/mios/postgres" / ("login-schema.sql" if db == "login" else "schema-init.sql"), ok=False)
     for db, people in MACHINES.items():
         one = json.dumps([dict(zip(COLUMNS, row)) for row in people]).replace("'", "''")
         psql(db, f"INSERT INTO account ({', '.join(COLUMNS)}) SELECT {', '.join(COLUMNS)} FROM jsonb_populate_recordset(NULL::account, '{one}')")
