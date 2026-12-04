@@ -47,7 +47,9 @@ class BladePortWiring(unittest.TestCase):
         # An older K3s file in /etc still mounts this folder there.
         shipped = {p.name for p in (ROOT / "usr/share/mios/k3s-manifests").iterdir()}
         self.assertEqual(shipped, {"README.md"})
-        self.assertEqual(self.units["k3s.service"]["Unit"]["Conflicts"], "mios-k3s.service")
+        native = self.units["k3s.service"]["Unit"]
+        self.assertEqual(native["Conflicts"], "mios-k3s.service")
+        self.assertIn("mios-k3s.service", native["After"].split())  # one stops before the other starts
         role = self.units["mios-k3s-master.target"]["Unit"]
         self.assertEqual((role["Requires"], role["Wants"]), ("multi-user.target", "mios-k3s.service"))
 

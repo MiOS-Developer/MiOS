@@ -25024,8 +25024,8 @@ comment = "# AI-hint: Systemd unit file defining the K3s Kubernetes server servi
 Description = 'Lightweight Kubernetes (K3s)'
 Documentation = 'https://k3s.io'
 Wants = 'network-online.target'
-After = 'network-online.target'
-comment_1 = '# The container uses the same data folder and port.'
+comment_1 = "# The container uses the same data folder and port. Without After=, systemd starts this\n# while the container is still stopping."
+After = 'network-online.target mios-k3s.service'
 Conflicts = 'mios-k3s.service'
 
 [units."k3s.service".Service]
