@@ -13292,14 +13292,6 @@ proto = "https"
 upstream = "cpu_node"
 require_auth = false
 
-# The agent gateway drives tools: published only while its /v1 asks for a key.
-[tailscale.serve.routes.hermes]
-enabled = false
-proto = "https"
-upstream = "hermes"
-require_auth = true
-auth_probe_paths = ["/v1/models", "post:/v1/chat/completions"]
-
 [tailscale.serve.routes.hermes_dashboard]
 enabled = false
 proto = "https"
@@ -13458,10 +13450,9 @@ enabled = true
 routes  = ["forge_http", "forge_ssh"]
 data    = "per-host"
 
-# Open WebUI, and the agent gateway's /v1 on [ports].hermes.
 [tailscale.services.open-webui]
 enabled = true
-routes  = ["open_webui", "hermes"]
+routes  = ["open_webui"]
 data    = "per-host"
 
 [tailscale.services.code-server]
@@ -13486,12 +13477,13 @@ enabled = true
 routes  = ["ttyd_bash", "ttyd_powershell"]
 data    = "per-host"
 
-# The machine-independent model, search and speech backends: the primary lane's /v1 on the bare
-# name, the others on their own ports. They ask for no login: the tailnet grant is their only gate.
+# MiOS AI: https://ai.<tailnet>.ts.net, its one address from another machine, with the Portal login. The lanes,
+# search and speech behind it keep their own ports, for the other MiOS machines. Those ask for no login: the tailnet
+# grant is their only gate.
 [tailscale.services.ai]
 enabled = true
-routes  = ["llm_light", "cpu_node", "searxng", "whisper", "piper"]
-data    = "stateless"
+routes  = ["portal", "llm_light", "cpu_node", "searxng", "whisper", "piper"]
+data    = "per-host"
 
 # A name of its own: only machines with a GPU lane host it.
 [tailscale.services.llm-heavy]

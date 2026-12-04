@@ -3504,7 +3504,7 @@
         <input type="text" id="f-ts-svc-portal" data-key="tailscale.services.portal.enabled" data-type="bool" placeholder="true">
         <label for="f-ts-svc-forge">forge: Forgejo web + git+ssh; ROOT_URL follows the shared name -- per-host</label>
         <input type="text" id="f-ts-svc-forge" data-key="tailscale.services.forge.enabled" data-type="bool" placeholder="true">
-        <label for="f-ts-svc-owui">open-webui: Open WebUI, and the agent gateway /v1 on its own port -- per-host</label>
+        <label for="f-ts-svc-owui">open-webui: Open WebUI -- per-host</label>
         <input type="text" id="f-ts-svc-owui" data-key="tailscale.services.open-webui.enabled" data-type="bool" placeholder="true">
         <label for="f-ts-svc-code">code-server: code-server IDE -- per-host</label>
         <input type="text" id="f-ts-svc-code" data-key="tailscale.services.code-server.enabled" data-type="bool" placeholder="true">
@@ -3514,7 +3514,7 @@
         <input type="text" id="f-ts-svc-cockpit" data-key="tailscale.services.cockpit.enabled" data-type="bool" placeholder="true">
         <label for="f-ts-svc-ttyd">ttyd: web terminals (bash, and PowerShell on its own port) -- per-host</label>
         <input type="text" id="f-ts-svc-ttyd" data-key="tailscale.services.ttyd.enabled" data-type="bool" placeholder="true">
-        <label for="f-ts-svc-ai">ai: AI backends without a login: light and CPU lanes, search, speech -- stateless</label>
+        <label for="f-ts-svc-ai">ai: MiOS AI, with the Portal login; its lanes, search and speech for the other MiOS machines -- per-host</label>
         <input type="text" id="f-ts-svc-ai" data-key="tailscale.services.ai.enabled" data-type="bool" placeholder="true">
         <label for="f-ts-svc-llm-heavy">llm-heavy: heavy GPU lane /v1 -- stateless</label>
         <input type="text" id="f-ts-svc-llm-heavy" data-key="tailscale.services.llm-heavy.enabled" data-type="bool" placeholder="true">
