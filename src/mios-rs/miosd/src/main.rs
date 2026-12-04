@@ -961,7 +961,7 @@ enum Commands {
         /// Spec name (e.g. agents, forgejo-runner, webtools, ide)
         spec: String,
     },
-    /// Symlink security services into multi-user.target.wants and fix config perms
+    /// Configure security hardening, or refresh native executable trust only
     Harden {
         /// Prefix every system path with this directory. Defaults to "/".
         /// Exists so the hardening can be exercised against a fixture tree --
@@ -970,9 +970,12 @@ enum Commands {
         /// machine running the test.
         #[arg(long, default_value = "/")]
         root: String,
-        /// Refresh native executable hashes after the final image payload is installed.
+        /// After hardening, refresh native executable hashes for the installed payload.
         #[arg(long)]
         refresh_trust: bool,
+        /// Refresh only the managed native trust manifest; skip security hardening.
+        #[arg(long, conflicts_with = "refresh_trust")]
+        refresh_trust_only: bool,
     },
     /// Render /etc/yum.repos.d/fedora-{version}.repo file
     RenderRepos {
@@ -2543,14 +2546,15 @@ async fn main() {
         Commands::Harden {
             root,
             refresh_trust,
+            refresh_trust_only,
         } => {
-            if let Err(e) = run_harden(root).and_then(|()| {
-                if *refresh_trust {
-                    refresh_native_trust(root)
-                } else {
-                    Ok(())
-                }
-            }) {
+            if let Err(e) = dispatch_harden(
+                root,
+                *refresh_trust,
+                *refresh_trust_only,
+                run_harden,
+                refresh_native_trust,
+            ) {
                 eprintln!("[miosd] Harden error: {}", e);
                 std::process::exit(1);
             }
@@ -3055,6 +3059,181 @@ ip_resolve=4
     std::fs::write(p, content)?;
     println!("[miosd] rendered repo file at {}", target_file);
     Ok(())
+}
+
+/// Select trust-only work before any broad hardening operation can run.
+/// The injected operations keep production dispatch and its spy controls identical.
+fn dispatch_harden<H, R>(
+    root: &str,
+    refresh_trust: bool,
+    refresh_trust_only: bool,
+    harden: H,
+    refresh: R,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    H: FnOnce(&str) -> Result<(), Box<dyn std::error::Error>>,
+    R: FnOnce(&str) -> Result<(), Box<dyn std::error::Error>>,
+{
+    if refresh_trust && refresh_trust_only {
+        return Err("--refresh-trust and --refresh-trust-only are mutually exclusive".into());
+    }
+    if !refresh_trust_only {
+        harden(root)?;
+    }
+    if refresh_trust || refresh_trust_only {
+        refresh(root)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod harden_dispatch_tests {
+    use super::{dispatch_harden, Cli, Commands};
+    use clap::{error::ErrorKind, CommandFactory, Parser};
+    use std::cell::RefCell;
+
+    #[test]
+    fn plain_and_legacy_refresh_preserve_hardening_order() {
+        for (refresh_trust, expected) in [
+            (false, vec!["harden"]),
+            (true, vec!["harden", "refresh"]),
+        ] {
+            let calls = RefCell::new(Vec::new());
+            dispatch_harden(
+                "/fixture-root",
+                refresh_trust,
+                false,
+                |root| {
+                    assert_eq!(root, "/fixture-root");
+                    calls.borrow_mut().push("harden");
+                    Ok(())
+                },
+                |root| {
+                    assert_eq!(root, "/fixture-root");
+                    calls.borrow_mut().push("refresh");
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(calls.into_inner(), expected);
+        }
+    }
+
+    #[test]
+    fn trust_only_cannot_call_broad_hardening() {
+        let calls = RefCell::new(Vec::new());
+        dispatch_harden(
+            "/fixture-root",
+            false,
+            true,
+            |_| panic!("trust-only must never call broad hardening"),
+            |root| {
+                calls.borrow_mut().push(root.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.into_inner(), vec!["/fixture-root"]);
+    }
+
+    #[test]
+    fn conflicting_modes_dispatch_nothing() {
+        let error = dispatch_harden(
+            "/fixture-root",
+            true,
+            true,
+            |_| panic!("invalid modes must not harden"),
+            |_| panic!("invalid modes must not refresh"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn hardening_failure_prevents_legacy_refresh() {
+        let error = dispatch_harden(
+            "/fixture-root",
+            true,
+            false,
+            |_| Err("fixture hardening failure".into()),
+            |_| panic!("failed hardening must not refresh"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "fixture hardening failure");
+    }
+
+    #[test]
+    fn trust_only_reports_refresh_failure_without_hardening() {
+        let error = dispatch_harden(
+            "/fixture-root",
+            false,
+            true,
+            |_| panic!("trust-only failure must not harden"),
+            |_| Err("fixture refresh failure".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "fixture refresh failure");
+    }
+
+    #[test]
+    fn cli_modes_keep_the_existing_root_contract() {
+        for (extra, expected) in [
+            (None, (false, false)),
+            (Some("--refresh-trust"), (true, false)),
+            (Some("--refresh-trust-only"), (false, true)),
+        ] {
+            let mut args = vec!["miosd", "harden", "--root", "/fixture-root"];
+            args.extend(extra);
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Commands::Harden {
+                root,
+                refresh_trust,
+                refresh_trust_only,
+            } = cli.command else {
+                panic!("wrong parsed command");
+            };
+            assert_eq!(root, "/fixture-root");
+            assert_eq!((refresh_trust, refresh_trust_only), expected);
+        }
+        let cli = Cli::try_parse_from(["miosd", "harden", "--refresh-trust-only"]).unwrap();
+        assert!(matches!(cli.command, Commands::Harden { root, .. } if root == "/"));
+    }
+
+    #[test]
+    fn cli_rejects_conflicting_and_malformed_flags() {
+        for flags in [
+            ["--refresh-trust", "--refresh-trust-only"],
+            ["--refresh-trust-only", "--refresh-trust"],
+        ] {
+            let error = Cli::try_parse_from(["miosd", "harden", flags[0], flags[1]])
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        }
+        let invalid: &[&[&str]] = &[
+            &["miosd", "harden", "--refresh-trust-onl"],
+            &["miosd", "harden", "--refresh-trust-only=true"],
+            &["miosd", "harden", "--refresh-trust-only", "--root"],
+        ];
+        for args in invalid {
+            assert!(Cli::try_parse_from(args.iter().copied()).is_err());
+        }
+    }
+
+    #[test]
+    fn help_distinguishes_trust_only_from_hardening() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("harden")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("--refresh-trust-only"));
+        assert!(help.contains("managed native trust manifest"));
+        assert!(help.contains("skip security hardening"));
+        assert!(help.contains("After hardening"));
+    }
 }
 
 /// Harden: tighten the usbguard config mode, set fapolicyd trust, enable the
