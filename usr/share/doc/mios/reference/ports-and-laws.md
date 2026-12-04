@@ -43,6 +43,7 @@ is the obvious case, since it cannot float.
 | cluster | ceph_dashboard | 8460 |
 | cluster | radosgw | 8470 |
 | data | pgvector | 8600 |
+| data | login_db | 8610 |
 | data | pgvector_internal (pinned) | 5432 |
 | desktop | rdp | 8300 |
 | desktop | ttyd_bash | 8310 |

@@ -115,6 +115,7 @@ The resolved numbers behind those keys come from the `[ports]` SSOT:
 | Category | Service | Port |
 |---|---|---|
 | data | pgvector | 8600 |
+| data | login_db | 8610 |
 | data | pgvector_internal (pinned) | 5432 |
 
 <!-- derived from usr/share/mios/mios.toml [ports.categories] -->

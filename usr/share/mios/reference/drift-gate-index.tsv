@@ -246,5 +246,5 @@
 245	check_leaked_fixtures	no transient test fixtures or dump files are committed in git
 246	check_native_twinless	every native miosd drift Check with no bash twin in main() runs in this gate
 247	check_portal_product	MiOS-Portal spec, rendered product tree, scoped Gecko linkage exception and phase header verified
-248	check_portal_home_bundle	Portal home bundle usr/share/mios/portal/home.js matches usr/lib/mios/ts/portal
+248	check_portal_home_bundle	Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal
 249	check_llms_txt	llms.txt follows the llms.txt format (llmstxt.org)

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4608,
-  "total_metadata_entries": 3739,
-  "total_hints": 3732,
-  "total_functions_indexed": 2868,
-  "total_related_links": 7973,
+  "total_files_scanned": 4634,
+  "total_metadata_entries": 3765,
+  "total_hints": 3758,
+  "total_functions_indexed": 2925,
+  "total_related_links": 8055,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4290,6 +4290,20 @@
       "has_shebang": false
     },
     {
+      "path": "installation/field-image.sh",
+      "hint": "Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `build` (the whole Ventoy drive) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "installation/mios-common.sh",
+        "tests/test-field-image.py",
+        "usr/share/mios/ventoy/ventoy.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "installation/mios-common.ps1",
       "hint": "Shared library for the mios-install unified dispatcher and its wrapped entrypoints. Contains: 1. Enable-MiosVt / Get-MiosPalette / C / B / Rule / Write-MiosLine /...",
       "related": [],
@@ -6717,6 +6731,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/database-signin.sh",
+      "hint": "Tests who may use PostgreSQL on a real, throwaway server: every program's own login, the three steps of the rollout with their undo, and that everyone else is refused.",
+      "related": [
+        "usr/libexec/mios/db/mios-db-signin.py",
+        "usr/lib/mios/mios_db_login.py",
+        "usr/share/mios/mios.toml [pgvector.signin]",
+        "usr/share/containers/systemd/mios-pgvector.container"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/fixtures/game-clients/x11-game-probe.py",
       "hint": "Representative X11 game client for placement/resize tests: Wine/SDL-style size hints, self-positioning, root-size remaps, fullscreen requests; logs every ConfigureNotify as JSON.",
       "related": [
@@ -6958,6 +6986,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/with-postgres.sh",
+      "hint": "Runs a test against real PostgreSQL servers in a throwaway container: no network, no volumes, no rights, only images that are already here.",
+      "related": [
+        "tests/test-shared-login.py",
+        "tests/test-login-db.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/golden/README.md",
       "hint": "Golden-master CLI cases for the native mios-gen verbs (task_1707 / ADR-0021); every console block below is executed by tools/native/mios-gen/tests/golden.rs.",
       "related": [
@@ -7023,6 +7063,37 @@
         "facts",
         "desktops",
         "at"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/page.ts",
+      "hint": "A small document for tests: as much of the browser's DOM as the Portal's Settings page uses (elements from HTML text, selectors, focus, events), so that setpage.ts runs in node with keys and clicks and without a browser.",
+      "related": [
+        "/tests/portal-home/settings.test.ts",
+        "/usr/lib/mios/ts/portal/setpage.ts"
+      ],
+      "functions": [
+        "El",
+        "openPage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/settings.test.ts",
+      "hint": "The Portal's Settings page at work (usr/lib/mios/ts/portal/setpage.ts) with keys and clicks in a small document: a value that is not allowed stays and is named, what somebody else changed is not overwritten unseen, what another file decides is said, and the keyboard keeps its place.",
+      "related": [
+        "/usr/lib/mios/ts/portal/setpage.ts",
+        "/tests/portal-home/page.ts",
+        "/tests/test-portal-home.sh"
+      ],
+      "functions": [
+        "settings",
+        "open"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -7327,6 +7398,23 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/settings_page.py",
+      "hint": "For tests: what the Settings page offers a person. Runs the page's own code (usr/lib/mios/ts/portal/settings.ts) on this tree's mios.toml in node and reads the fields from the HTML it makes, so a setting the page does not show is a setting that is missing here.",
+      "related": [
+        "/usr/lib/mios/ts/portal/settings.ts",
+        "/usr/lib/mios/ts/portal/toml.ts",
+        "/tests/test-portal-settings.py",
+        "/tools/test_configurator_security.py"
+      ],
+      "functions": [
+        "run_node",
+        "fields"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/templates/golden.snap",
@@ -8314,6 +8402,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-database-signin.py",
+      "hint": "Every kind of installation must make the same files for who may use PostgreSQL, every program must find its own login, and its rights must cover the tables its source uses. Needs no database.",
+      "related": [
+        "usr/libexec/mios/db/mios-db-signin.py",
+        "usr/lib/mios/mios_db_login.py",
+        "usr/share/mios/mios.toml [pgvector.signin]",
+        "tests/fixtures/database-signin.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-db.py",
       "hint": "Consolidated database test suite: backup/retention, db doctor/corruption, migrations/rollback, SSOT materialization, PG events, streaming replica, autovacuum tuner, pgvector halfvec HNSW, and pgvector vacuum/reindexing.",
       "related": [
@@ -8786,6 +8888,17 @@
         "usr/libexec/mios/mios-launch",
         "usr/libexec/mios/mios-open-url",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-flatpak-install-id.py",
+      "hint": "Checks that installing an app by its name or a guessed ID installs the real app, and that unclear names install nothing.",
+      "related": [
+        "/usr/libexec/mios/mios-flatpak"
       ],
       "functions": [],
       "doc": null,
@@ -9722,6 +9835,17 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-keyring-autounlock.py",
+      "hint": "Runs mios-keyring-autounlock on a private session bus and checks that programs can save secrets without a password prompt.",
+      "related": [
+        "/usr/libexec/mios/mios-keyring-autounlock"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-knowledge-graph.py",
       "hint": "Automated unit test suite for WS-RAG / GRAPH-01 recursive CTE knowledge traversal.",
       "related": [
@@ -9770,6 +9894,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-launch-names.py",
+      "hint": "Checks that an app gets the name people use (Spotify, not \"client\") and that mios-launch works through its link in /usr/local/bin.",
+      "related": [
+        "/usr/libexec/mios/mios-apps",
+        "/usr/libexec/mios/mios-launch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-lfs-cache.py",
@@ -9854,6 +9990,20 @@
       "related": [
         "usr/libexec/mios/log/mios-log-streamer",
         "usr/lib/systemd/system/mios-log-streamer.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db.py",
+      "hint": "The login database on two machines, with real PostgreSQL servers and the programs a real machine runs: who is in charge, the copy, the takeover by command and the way back.",
+      "related": [
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "tests/fixtures/with-postgres.sh"
       ],
       "functions": [],
       "doc": null,
@@ -11264,7 +11414,7 @@
     },
     {
       "path": "tests/test-portal-home.sh",
-      "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
+      "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: the Settings page with keys and clicks, sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
       "related": [
         "/usr/share/mios/templates/bash",
         "/tests/portal-home/home.test.ts",
@@ -11319,9 +11469,27 @@
         "TestRender",
         "TestSidePanels",
         "TestChatAnswers",
+        "TestBrowserFeatures",
+        "TestWebAssistants",
         "TestGate",
         "TestStage"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-settings.py",
+      "hint": "The Settings page (Portal, and usr/share/mios/configurator/mios.html as a file): every value of mios.toml is on it, [settings_page] only names things that exist, a save changes what was changed and nothing else, a hidden password is never replaced by its placeholder, and the file edits a person's own mios.toml. Runs the page's own TypeScript in node.",
+      "related": [
+        "/usr/lib/mios/ts/portal/settings.ts",
+        "/usr/lib/mios/ts/portal/setpage.ts",
+        "/usr/lib/mios/ts/portal/editor.ts",
+        "/usr/lib/mios/ts/portal/toml.ts",
+        "/tests/settings_page.py",
+        "/usr/share/mios/mios.toml [settings_page]"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -11920,6 +12088,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch86-shadow-candidate-testing.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-shared-login.py",
+      "hint": "One login on several machines, against real PostgreSQL servers: it continues on another machine, ends everywhere at once, and a machine that is cut off refuses.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -12667,9 +12848,10 @@
     },
     {
       "path": "tests/test-usb-format.py",
-      "hint": "Unit and integration tests for MiOS-Cat removable USB hybrid GPT/MBR partition formatter.",
+      "hint": "Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, replacing the MiOS on a drive).",
       "related": [
         "usr/libexec/mios/deploy/usb_format.py",
+        "installation/field-image.sh",
         "usr/share/mios/mios.toml",
         "https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh"
       ],
@@ -17963,9 +18145,11 @@
     },
     {
       "path": "tools/test_configurator_security.py",
-      "hint": "Execute the configurator's real JavaScript serializers, path banner and status card against hostile strings; validate emitted TOML with the standard parser.",
+      "hint": "The Portal's status and goals card: runs the served /portal/status.js and the Portal's own mount in node against hostile labels, old payloads and failed answers. The settings page has its own tests.",
       "related": [
-        "usr/share/mios/configurator/mios.html"
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/tests/test-portal-settings.py"
       ],
       "functions": [],
       "doc": null,
@@ -20231,6 +20415,23 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+      "hint": "Signs a phone or computer in to the Portal without a password: it shows a number, and the person enters that number where they are already signed in, or on the MiOS machine itself. Their list of signed-in devices locks a lost one.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/lib/mios/agent-pipe/test_mios_devices.py",
+        "usr/share/mios/mios.toml [portal].device_ttl"
+      ],
+      "functions": [
+        "ask",
+        "wait",
+        "devices"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/federation/__init__.py",
       "hint": "federation manager package",
       "related": [],
@@ -20884,6 +21085,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py",
+      "hint": "One question, all machines: the fastest lane writes the answer at once, every other lane thinks about the same question and adds what is missing.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py",
       "hint": "NATIVE single-agent tool-loop responders extracted VERBATIM from server.py AI-related: ./server.py, ./mios_config.py, ./mios_turn.py, ...",
       "related": [],
@@ -21014,7 +21224,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21049,8 +21259,9 @@
         "catalogue_roles",
         "desktop_facts",
         "home_enabled",
+        "plain_list",
         "shell_response",
-        "home_or_classic"
+        "home_page"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -21062,6 +21273,27 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py",
+      "hint": "What the Portal's Settings page reads: the settings in use without their secrets, with a mark by which a save notices that somebody else saved in between (ETag and If-Match of /portal/config); GET /portal/config?about=1 returns the shipped mios.toml with its comments (the page's explanations; secrets masked) and every value the person's own layer changed, with the value below it. Gated and saved by the routes in portal.py.",
+      "related": [
+        "/usr/lib/mios/ts/portal/setpage.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py"
+      ],
+      "functions": [
+        "fresh",
+        "in_use",
+        "own_values",
+        "masked",
+        "about",
+        "about_response"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -21472,7 +21704,8 @@
       ],
       "functions": [
         "ask",
-        "enabled"
+        "enabled",
+        "take_key"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -22546,6 +22779,18 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_devices.py",
+      "hint": "Signing a device in to the Portal without a password, through the real server with the sign-in's tables on SQLite: who gets in, who may allow it, how a lost device is locked, and attacks on all of it by websites, programs, containers and other machines.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+        "usr/lib/mios/agent-pipe/test_mios_portal.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_dispatch.py",
       "hint": "Offline stdlib-assert test for mios_dispatch (the verb->bash dispatch chokepoint).",
       "related": [],
@@ -22905,6 +23150,18 @@
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_mesh_answer.py",
+      "hint": "Tests of mesh_answer: the fastest lane answers at once, the next one goes on when it fails, the others add what is missing.",
+      "related": [
+        "mios_pipe/routing/mesh_answer.py",
+        "mios_pipe/routing/fanout.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_mockname.py",
@@ -24192,6 +24449,26 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_db_login.py",
+      "hint": "How a program on this machine signs in to PostgreSQL (mios-pgvector). Every MiOS program that connects takes its settings from here.",
+      "related": [
+        "/usr/libexec/mios/db/mios-db-signin.py",
+        "/usr/libexec/mios/db/mios-login-db.py",
+        "usr/share/mios/mios.toml",
+        "/usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+        "/usr/libexec/mios/mios-pg-query",
+        "tests/test-database-signin.py"
+      ],
+      "functions": [
+        "login",
+        "url",
+        "shared"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_env.py",
       "hint": "Shared environment helper for stripping empty MIOS_* environment variables.",
       "related": [],
@@ -24396,12 +24673,13 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/app.ts",
-      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, the configurator, PWA install, logout.",
+      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/ts/portal/setpage.ts",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
@@ -24416,7 +24694,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/bundle.ts",
-      "hint": "Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).",
+      "hint": "Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).",
       "related": [
         "/usr/share/mios/portal/home.js",
         "/usr/lib/mios/ts/portal/app.ts",
@@ -24428,6 +24706,8 @@
         "stripTypes",
         "bundleModule",
         "buildBundle",
+        "editorSeed",
+        "buildEditor",
         "main"
       ],
       "doc": null,
@@ -24451,6 +24731,25 @@
         "desktopOptions",
         "filterDelivery",
         "ideTiles"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/editor.ts",
+      "hint": "The Settings page as a file, usr/share/mios/configurator/mios.html: the same page as in the Portal, for a machine without one (before an install, for `mios build`, and behind `miosd config-server`). Opened as a file it edits a mios.toml of the person's choice: only the values they change are written into it. The installers put their staged mios.toml into the page as window.MIOS_BOOTSTRAP_TOML.",
+      "related": [
+        "/usr/lib/mios/ts/portal/setpage.ts",
+        "/usr/lib/mios/ts/portal/bundle.ts",
+        "/usr/share/mios/configurator/mios.html",
+        "/build-mios.ps1",
+        "/usr/libexec/mios/mios-configurator-launch",
+        "/tests/test-portal-settings.sh"
+      ],
+      "functions": [
+        "fileStore",
+        "bootEditor"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24559,6 +24858,69 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/ts/portal/setpage.ts",
+      "hint": "The Settings page at work: shows the pages of settings.ts, keeps what a person changes until it is saved or undone, and saves through a store. The store of the Portal and of `miosd config-server` is GET and POST /portal/config: the settings in use are read again right before saving, only the changed values are written into them, and a save that somebody else's save overtook is made again on top of it, so the server's own checks, sign-in and layers decide as before.",
+      "related": [
+        "/usr/lib/mios/ts/portal/settings.ts",
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/usr/lib/mios/ts/portal/editor.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py"
+      ],
+      "functions": [
+        "serverStore",
+        "mountSettings"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/settings.ts",
+      "hint": "The Settings page's model and HTML (pure strings, every value escaped), built from the settings file itself: every table and value in it is a section and a field, so a new setting appears by itself. [settings_page] adds the groups, the start page, words for people, allowed values and ranges; the comments in the shipped file explain the rest. A secret is never shown and its placeholder is never saved.",
+      "related": [
+        "/usr/lib/mios/ts/portal/toml.ts",
+        "/usr/lib/mios/ts/portal/setpage.ts",
+        "/usr/lib/mios/ts/portal/editor.ts",
+        "/usr/share/mios/mios.toml [settings_page]",
+        "/tests/test-portal-settings.sh"
+      ],
+      "functions": [
+        "REDACTED_VALUE",
+        "splitPath",
+        "wordsOf",
+        "makeModel",
+        "humanName",
+        "fieldOf",
+        "countFields",
+        "groupOf",
+        "searchSettings",
+        "isSecret",
+        "labelOf",
+        "readControl",
+        "checkValue",
+        "checkRules",
+        "shownValue",
+        "valueText",
+        "renderField",
+        "renderTable",
+        "renderSetup",
+        "renderGroup",
+        "renderChanges",
+        "renderFound",
+        "renderSettingsNav",
+        "renderSaveBar",
+        "appliesText",
+        "settingsPage",
+        "withPart",
+        "emptyEntry",
+        "themeVars"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/ts/portal/styles.ts",
       "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data.",
       "related": [
@@ -24568,6 +24930,33 @@
       ],
       "functions": [
         "homeCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/toml.ts",
+      "hint": "TOML for the Settings page: reads a settings file into tables with the place and the comment of every value, and changes single values in the text so that everything else (order, comments, numbers as written) stays as it was. Numbers and dates keep their written form: a 1.0 never comes back as a 1.",
+      "related": [
+        "/usr/lib/mios/ts/portal/settings.ts",
+        "/usr/lib/mios/ts/portal/setpage.ts",
+        "/usr/lib/mios/ts/portal/editor.ts",
+        "/tests/test-portal-settings.sh"
+      ],
+      "functions": [
+        "TomlNum",
+        "newTable",
+        "isTable",
+        "pathId",
+        "parseToml",
+        "emitValue",
+        "emitKey",
+        "valueAt",
+        "copyValue",
+        "sameValue",
+        "equalValue",
+        "editToml"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -29082,16 +29471,38 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/db/mios-db-signin.py",
+      "hint": "Makes the files with which PostgreSQL (mios-pgvector) decides who may connect and what they may do, from [pgvector.signin] in mios.toml. Every kind of installation uses it, so they all end up the same.",
+      "related": [
+        "usr/share/mios/mios.toml [pgvector.signin]",
+        "usr/lib/mios/mios_db_login.py",
+        "usr/share/containers/systemd/mios-pgvector.container",
+        "tests/test-database-signin.py",
+        "tests/fixtures/database-signin.sh"
+      ],
+      "functions": [
+        "files",
+        "rights",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/db/mios-login-db.py",
       "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same.",
       "related": [
         "usr/share/mios/mios.toml [shared_login]",
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/lib/mios/mios_db_login.py",
         "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
       ],
       "functions": [
         "files",
         "certificate",
         "first_account",
+        "server",
         "main"
       ],
       "doc": null,
@@ -30007,7 +30418,6 @@
       "hint": "MiOS system and orchestration module providing materialize-build-ctx capabilities.",
       "related": [],
       "functions": [
-        "get_pg_config",
         "main"
       ],
       "doc": null,
@@ -30019,7 +30429,6 @@
       "hint": "MiOS system and orchestration module providing materialize-config-toml capabilities.",
       "related": [],
       "functions": [
-        "get_pg_config",
         "escape_toml_key",
         "format_toml_value",
         "emit_toml",
@@ -30041,7 +30450,6 @@
         "/usr/share/mios/mios.toml"
       ],
       "functions": [
-        "get_pg_config",
         "dict_to_toml",
         "parse_simple_toml",
         "main"
@@ -32997,7 +33405,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -35231,7 +35639,6 @@
       ],
       "functions": [
         "get_seeded_sections",
-        "get_pg_config",
         "main"
       ],
       "doc": null,
@@ -37318,6 +37725,15 @@
     {
       "path": "usr/share/containers/systemd/mios-llm-worker@.container",
       "hint": "MiOS mios-llm-worker@ container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/containers/systemd/mios-login-db.container",
+      "hint": "MiOS mios-login-db container. (WS-7 pods-as-SSOT).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -43338,33 +43754,9 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "Standalone, dependency-free web interface for editing the /etc/mios/mios.toml configuration file, providing a WYSIWYG UI to modify system identity, hostnames, and themes.",
-      "related": [
-        "automation/34-render-quadlets.sh",
-        "/etc/mios/mios.toml",
-        "/usr/share/mios/configurator/mios.html",
-        "/usr/share/mios/mios.toml.",
-        "/usr/libexec/mios/mios-powershell",
-        "/usr/share/mios/skills",
-        "/usr/share/mios/postgres/schema-init.sql",
-        "/usr/share/mios/ai",
-        "/usr/share/mios/oh-my-posh/mios.omp.json",
-        "/etc/mios/install.env"
-      ],
-      "functions": [
-        "refreshFromData",
-        "renderRaw",
-        "renderFlatpaks",
-        "renderColors",
-        "applyColorsToRoot",
-        "renderPresets",
-        "detectActivePresetId",
-        "syncFlatpakExtraTextarea",
-        "updateFlatpakCount",
-        "gatherFromForm",
-        "detectPlatform",
-        "suggestedPaths"
-      ],
+      "hint": "GENERATED -- the Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server), built from usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} and usr/share/mios/mios.toml by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "related": [],
+      "functions": [],
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
@@ -45036,7 +45428,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
@@ -45063,6 +45455,20 @@
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/postgres/login-db.sh",
+      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Decides at every start which one this is, and steps back when another machine took over.",
+      "related": [
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/share/mios/mios.toml [shared_login]",
+        "usr/share/containers/systemd/mios-login-db.container",
+        "tests/test-login-db.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/share/mios/postgres/schema-init.sql",

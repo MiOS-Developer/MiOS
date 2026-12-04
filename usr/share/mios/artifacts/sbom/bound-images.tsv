@@ -11,10 +11,10 @@ docker.io/guacamole/guacd:latest	local	extra	1.0
 docker.io/headscale/headscale:latest	local	extra	1.0
 docker.io/rancher/k3s:latest	local	extra	1.0
 ghcr.io/mostlygeek/llama-swap:cuda	local	cuda	1.0
+docker.io/pgvector/pgvector:pg18	local	extra	1.0
 ghcr.io/mios-dev/mios-micro:latest	local	extra	1.5
 ghcr.io/open-webui/open-webui:main	local	heavy	1.0
 docker.io/jaegertracing/all-in-one:latest	local	extra	1.0
-docker.io/pgvector/pgvector:pg18	local	extra	1.0
 quay.io/poseidon/matchbox:latest	local	extra	1.0
 quay.io/ceph/ceph:v21	local	heavy	1.0
 docker.io/searxng/searxng:latest	local	extra	1.0

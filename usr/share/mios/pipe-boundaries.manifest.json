@@ -158,7 +158,6 @@
     },
     "usr/lib/mios/agent-pipe/mios_pipe/auth.py": {
       "configure_kwargs": [
-        "allowlist_hosts",
         "api_require_auth",
         "auth_gated_prefixes",
         "auth_open_paths",
@@ -169,7 +168,9 @@
       ],
       "public_symbols": [
         "TailnetSignIn",
-        "address"
+        "address",
+        "own_cookie",
+        "random_text"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py": {
@@ -410,9 +411,11 @@
       "configure_kwargs": [],
       "public_symbols": [
         "AmbiguousRedactedArray",
+        "LowerTiers",
         "TiersUnresolved",
         "has_redacted",
         "is_agent_alias",
+        "lower_tiers",
         "operator_toggles_view",
         "overlay_operator_toggles",
         "portal_post_toml",
@@ -1048,7 +1051,8 @@
       ],
       "public_symbols": [
         "ContextOverflow",
-        "configure_tools_council"
+        "configure_tools_council",
+        "machine"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/hopbudget.py": {
@@ -1091,7 +1095,14 @@
       "public_symbols": [
         "evaluate_output_quality",
         "get_gpu_arbiter_state",
+        "is_compact_lane",
         "is_cpu_node_endpoint"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "for_lane"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py": {
@@ -1211,6 +1222,7 @@
         "parse_tailnet",
         "parse_units",
         "parse_volumes",
+        "plain_list",
         "portal_probe_targets",
         "read_sessions",
         "shell_html",
@@ -1227,6 +1239,18 @@
         "render_terminal_html",
         "render_v1_chat_html",
         "resolve_public_url"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "about",
+        "about_response",
+        "fresh",
+        "in_use",
+        "masked",
+        "own_values",
+        "state"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py": {
@@ -1501,6 +1525,7 @@
         "refusal_correction",
         "reload",
         "scope_names",
+        "time_limit",
         "tool_name",
         "unavailable_text"
       ]
@@ -1827,7 +1852,8 @@
     "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py": {
       "configure_kwargs": [],
       "public_symbols": [
-        "enabled"
+        "enabled",
+        "take_key"
       ]
     }
   }

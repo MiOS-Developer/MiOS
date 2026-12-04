@@ -38,6 +38,7 @@ Type=simple
 # broker got "mios-launch: command not found" (exit 127) and EVERY app launch failed
 # (operator 2026-06-05 "open epiphany"). Put libexec + the mios shim dir on PATH.
 Environment=PATH=/usr/libexec/mios:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+Environment=MIOS_LAUNCHER_CAPTURE_TIMEOUT_S=900
 ExecStart=/usr/libexec/mios/mios-launcher-daemon
 Restart=on-failure
 RestartSec=2s
