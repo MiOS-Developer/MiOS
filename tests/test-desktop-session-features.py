@@ -221,6 +221,29 @@ class OnScreenKeyboard(unittest.TestCase):
                                  [f'hl.dsp.send_shortcut({{mods = "{mods}", key = "{want}", window = "activewindow"}})'])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class AppList(unittest.TestCase):
+    """The app drawer and the search show an app once, although its package brings an entry of its own."""
+
+    def test_an_app_is_shown_once(self):
+        shell = ROOT / "usr/share/mios/quickshell"
+        source = (shell / "AppLaunch.qml").read_text(encoding="utf-8")
+        choices = re.search(r"^    function choices\(.*?^    \}$", source, re.S | re.M).group(0)
+        apps = [{"id": i, "name": n, "noDisplay": i == "hidden"} for i, n in (
+            ("app.zen_browser.zen", "Zen Browser"), ("mios-zen", "Zen Browser"), ("hidden", "Hidden"),
+            ("org.gnome.Nautilus", "Files"), ("org.gnome.Nautilus.Devel", "Files"), ("org.one", "Notes"), ("org.two", "Notes"))]
+        script = f"""const DockLamp = {{isPinned: (e, pinned) => pinned.includes(e.id)}};
+            {choices}
+            console.log(JSON.stringify(choices({json.dumps(apps)}, ["app.zen_browser.zen", "org.gnome.Nautilus.Devel"]).map(e => e.id)))"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ["mios-zen", "org.gnome.Nautilus.Devel", "org.one", "org.two"])
+        for view in ("Search.qml", "Sidebar.qml"):
+            text = (shell / view).read_text(encoding="utf-8")
+            self.assertIn("AppLaunch.choices(QS.DesktopEntries.applications.values", text)
+            self.assertNotIn("applications.values.filter", text)
+
+
 @unittest.skipUnless(shutil.which("hyprlock"), "hyprlock is not installed")
 class LockScreen(unittest.TestCase):
     """hyprlock reads its configuration first and exits without one, so the lock button would do nothing."""
