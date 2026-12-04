@@ -200,6 +200,45 @@ class TestServers(unittest.TestCase):
             cookie = pipe.sign_in()
             self.assertEqual(pipe.ask(pipe.tailnet, "/v1", Cookie=cookie)[0], 200, "the signed-in way stays open to everyone")
 
+    def test_a_program_that_may_use_the_tools_cannot_operate_the_desktop(self):
+        """The gateway says so to MiOS-MCP, and agent-pipe, which knows every name of a tool, refuses the call."""
+        import asyncio
+
+        import httpx2
+        import mios_dispatch
+        import test_mios_portal as live
+        from mcp.client import Client
+        from mcp.client.streamable_http import streamable_http_client
+        from mios_pipe.routing import toolcatalogue
+        reached = []
+
+        async def run(tool, args, **_):
+            reached.append(tool)
+            return {"success": True, "output": ""}
+
+        async def calls(port, headers):
+            async with httpx2.AsyncClient(headers=headers, timeout=20) as http, Client(streamable_http_client(
+                    f"http://127.0.0.1:{port}/mcp", http_client=http)) as client:
+                return [(await client.call_tool(tool, args)).content[0].text for tool, args in (
+                    ("linux_desktop_click", {"x": 1, "y": 1}), ("cu_type()", {"text": "x"}), ("`pc_key`", {"key": "x"}),
+                    ("linux_input", {"action": "type", "text": "x"}), ("linux_input", {"action": "screenshot"}),
+                    ("system_status", {}))]
+        free = {**toolcatalogue._cfg(), "require_approval": False}      # as the owner set it on every machine
+        with live._LiveAgentPipe() as pipe, mock.patch.object(mios_dispatch, "_dispatch_bounded", run), \
+                mock.patch.object(toolcatalogue, "_cfg", lambda: free), mock.patch.dict(
+                os.environ, {"MIOS_AGENT_PIPE_URL": f"http://127.0.0.1:{pipe.local}", "MIOS_MCP_TOOLS_CACHE": f"{pipe.tmp.name}/tools"}):
+            server, started = load("mios-mcp-server"), {}
+            with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs={**kwargs, "lifespan": "on"})):
+                server._serve_http(server._sdk_server(http=True), 1)
+            port = self.port(started)
+            answers = asyncio.run(calls(port, {"Mios-Without": "desktop"}))
+            self.assertEqual(["not operate the desktop" in answer for answer in answers], [True] * 4 + [False] * 2, answers)
+            self.assertEqual(reached, ["linux_input", "system_status"])
+            reached.clear()
+            asyncio.run(calls(port, {}))
+            self.assertEqual(reached, ["cu_click", "cu_type", "pc_key", "linux_input", "linux_input", "system_status"],
+                             "the owner's own programs on this machine")
+
     def test_the_unix_socket_names_its_caller_too(self):
         served = []
 

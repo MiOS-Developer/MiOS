@@ -1,6 +1,6 @@
 # AI-hint: The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people.
 # AI-related: /usr/share/mios/mios.toml [security.local_callers], /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-mcp-gateway, /usr/lib/mios/test_mios_callers.py
-# AI-functions: owner, may_use_tools, counted_as, while_allowed, Seal, LocalCallers
+# AI-functions: owner, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
 """Which account on this machine is calling, and whether it may use the MiOS tools.
 
 A tool runs with the operator's rights, so a loopback port is no sign-in. The answer comes from the kernel
@@ -8,6 +8,7 @@ alone, never from a header. Whoever is not allowed signs in to the Portal and us
 """
 import asyncio
 import contextlib
+import contextvars
 import functools
 import grp
 import hashlib
@@ -20,6 +21,8 @@ import secrets
 import socket
 import struct
 
+WITHOUT = "mios-without"    # a request header: what this one caller may not do ("desktop"). It only ever takes away.
+without = contextvars.ContextVar("mios_without", default="")        # the same, while its request is served
 OWN_UID = os.geteuid()      # it can already do everything this process can
 RECHECK_S = ANSWER_S = 2    # an open request asks again this often and waits this long for the answer: never 5 seconds
 
@@ -164,6 +167,8 @@ class LocalCallers:
         uid, started = found[0], []
         headers = []
         for name, value in scope["headers"]:
+            if name == WITHOUT.encode():
+                without.set(value.decode("latin-1"))
             if name == b"mcp-session-id":
                 value = self.seal.open(value.decode("latin-1"), uid).encode()
                 if not value:

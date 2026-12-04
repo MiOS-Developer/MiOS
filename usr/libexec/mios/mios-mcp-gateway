@@ -155,7 +155,8 @@ class Gateway:
         return await self.forward(request, settings["backends"][path], person["user"], path, authorization[0])
 
     async def forward(self, request, url, user, path, authorization):
-        headers = mcp_headers(request.headers, REQUEST_HEADERS)
+        # A program allowed to use the tools has no say over the desktop: that is another service, with its own token.
+        headers = {**mcp_headers(request.headers, REQUEST_HEADERS), mios_callers.WITHOUT: "desktop"}
         if "mcp-session-id" in headers:
             headers["mcp-session-id"] = self.seal.open(headers["mcp-session-id"], user, path)
             if not headers["mcp-session-id"]:       # 404 tells an MCP client to start a new session

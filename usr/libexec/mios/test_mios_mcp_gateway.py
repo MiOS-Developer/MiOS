@@ -314,11 +314,12 @@ class TestGateway(GatewayCase):
 
     async def test_the_mcp_servers_never_see_who_called_or_the_token(self):
         for _ in range(2):      # the second request would carry a cookie the first answer planted
-            got = await self.ask(path="/mcp/computer", token="owner-token", Cookie="mios_portal=x", **FORGED)
+            got = await self.ask(path="/mcp/computer", token="owner-token", Cookie="mios_portal=x", Mios_Without="", **FORGED)
             self.assertNotIn("set-cookie", got.headers)
         for method, path, headers in self.one.seen:
             self.assertEqual((method, path), ("POST", "/mcp"))
-            self.assertLessEqual(set(headers), {"host", "accept", "content-type", "content-length"})
+            self.assertLessEqual(set(headers), {"host", "accept", "content-type", "content-length", "mios-without"})
+            self.assertEqual(headers["mios-without"], "desktop", "a program with the tools' token may operate the desktop")
             self.assertTrue(headers["host"].startswith("127.0.0.1:"))
 
     async def test_only_the_exact_host_and_origin_are_served(self):
