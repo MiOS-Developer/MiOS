@@ -3,7 +3,6 @@ localhost/mios-sys:latest	local	sys	2.5
 localhost/mios-cuda:latest	local	cuda	4.0
 quay.io/centos-bootc/bootc-image-builder:latest	local	extra	1.0
 docker.io/adguard/adguardhome:latest	local	extra	1.0
-quay.io/ceph/ceph:latest	local	heavy	1.0
 ghcr.io/mostlygeek/llama-swap:cpu	local	extra	1.0
 quay.io/cilium/tetragon:v1.8.0	local	extra	1.0
 code.forgejo.org/forgejo/runner:latest	local	extra	1.0
@@ -17,14 +16,17 @@ ghcr.io/open-webui/open-webui:main	local	heavy	1.0
 docker.io/jaegertracing/all-in-one:latest	local	extra	1.0
 docker.io/pgvector/pgvector:pg18	local	extra	1.0
 quay.io/poseidon/matchbox:latest	local	extra	1.0
+quay.io/ceph/ceph:v21	local	heavy	1.0
 docker.io/searxng/searxng:latest	local	extra	1.0
 docker.io/valkey/valkey:latest	local	extra	1.0
 ghcr.io/ggml-org/whisper.cpp:main	local	extra	1.0
 docker.io/library/registry:3.1.2	local	extra	1.0
+localhost/mios-coderun-sandbox:latest	local	extra	1.0
 localhost/mios-crawl4ai-slim:latest	local	extra	1.0
 localhost/mios-cuda	local	cuda	1.0
 localhost/mios-firecrawl:v1.0.0	local	extra	1.0
 localhost/mios-forge:latest	local	sys	1.0
+localhost/mios-ide:latest	local	extra	1.0
 localhost/mios-llamacpp-native:latest	local	sys	1.0
 localhost/mios-node:latest	local	sys	1.0
 localhost/mios-piper:latest	local	sys	1.0
