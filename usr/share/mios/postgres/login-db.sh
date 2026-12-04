@@ -5,7 +5,7 @@
 # Two machines cannot outvote each other, so a copy takes over only by command. `server/first.sql` (the first people) makes a
 # new, empty database; without it none is ever made, so a machine that lost its disk cannot start a second one.
 set -euo pipefail
-cd "${MIOS_LOGIN_DIR:-/login}/server"
+cd "${LOGIN_DIR:-/login}/server"
 export PGCONNECT_TIMEOUT=3
 here() { psql -h "$PWD" -p "$(sed -n "s/^port = '\(.*\)'/\1/p" ../postgresql.conf)" -U postgres -d login -XAtqv ON_ERROR_STOP=1 "$@"; }
 # Every takeover raises this number. Only the server in charge can tell it.
@@ -43,7 +43,7 @@ create() {
 watch() {
     local lost=0 mine other
     until here -f ../machines.sql >/dev/null 2>&1; do sleep 1; kill -0 "$1" 2>/dev/null || return 0; done
-    while sleep "${MIOS_LOGIN_CHECK_S:-10}" && kill -0 "$1" 2>/dev/null; do
+    while sleep "${LOGIN_CHECK_S:-10}" && kill -0 "$1" 2>/dev/null; do
         mine=$(here -c "SELECT CASE WHEN NOT pg_is_in_recovery() THEN 'in charge' WHEN EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE status = 'streaming') THEN 'copy' END" 2>/dev/null) || continue
         if [ "$mine" = copy ]; then lost=0; continue; fi
         other=$(in_charge)

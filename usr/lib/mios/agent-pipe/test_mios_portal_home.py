@@ -388,7 +388,7 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
                 fh.write('[identity]\nhostname = "neu"\nfullname = "MiOS Operator"\ndefault_password = "fixture-secret"\n[brand_new]\nx = 1\n')
             env = {"MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": tmp + "/none", "MIOS_HOST_TOML": tmp + "/none.toml", "MIOS_HOST_TOML_D": tmp + "/none",
                    "MIOS_USER_TOML": user, "MIOS_USER_TOML_D": tmp + "/none"}
-            with mock.patch.dict(os.environ, env):
+            with mock.patch.dict(os.environ, env), mock.patch.object(config, "operator_toggles_view", return_value={}):
                 mios_toml.clear_cache()
                 got = portal_settings.about()
                 # A save of the whole configuration writes the change, and not what came from elsewhere.

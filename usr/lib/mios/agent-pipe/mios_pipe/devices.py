@@ -1,5 +1,5 @@
 # AI-hint: Signs a phone or computer in to the Portal without a password: it shows a number, and the person enters that number where they are already signed in, or on the MiOS machine itself. Their list of signed-in devices locks a lost one.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/lib/mios/agent-pipe/test_mios_devices.py, usr/share/mios/mios.toml [portal].device_ttl
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/lib/mios/agent-pipe/test_mios_devices.py, usr/share/mios/mios.toml
 # AI-functions: ask, wait, devices
 """The number is no secret and opens nothing by itself: only the browser that shows it gets in, with the random text in its
 cookie, and only after the person allowed it. It waits in portal_code, like the single-use codes of the programs."""

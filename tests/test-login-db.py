@@ -2,6 +2,7 @@
 # AI-hint: The login database on two machines, with real PostgreSQL servers and the programs a real machine runs: who is in charge, the copy, the takeover by command and the way back.
 # AI-related: usr/share/mios/postgres/login-db.sh, usr/libexec/mios/db/mios-login-db.py, usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, tests/fixtures/with-postgres.sh
 """usage: tests/fixtures/with-postgres.sh '$PY tests/test-login-db.py'"""
+import atexit
 import os
 import pathlib
 import shutil
@@ -18,6 +19,7 @@ if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
     os.setuid(65534)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="login-db-"))
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 PROGRAM, SERVER = ROOT / "usr/libexec/mios/db/mios-login-db.py", ROOT / "usr/share/mios/postgres/login-db.sh"
 ADDRESS = {"a": "127.0.0.2", "b": "127.0.0.3"}
 os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
@@ -37,7 +39,7 @@ class Machine:
         (self.dir / "host.toml").write_text(
             f'[shared_login]\nmachine = "{name}"\nmachines = {{ {", ".join(f"{n} = \"{a}\"" for n, a in ADDRESS.items())} }}\n'
             f'[shared_login.settings]\nlisten_addresses = "{ADDRESS[name]}"\nshared_buffers = "16MB"\nmax_connections = "30"\n')
-        self.env = {**os.environ, "MIOS_HOST_TOML": str(self.dir / "host.toml"), "MIOS_LOGIN_DIR": str(self.dir), "MIOS_LOGIN_CHECK_S": "1"}
+        self.env = {**os.environ, "MIOS_HOST_TOML": str(self.dir / "host.toml"), "LOGIN_DIR": str(self.dir), "LOGIN_CHECK_S": "1"}
         self.log = open(self.dir / "log", "a")
         self.prepare()
 

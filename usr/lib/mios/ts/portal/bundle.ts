@@ -96,8 +96,8 @@ export function editorSeed(toml: string): string {
 export function buildEditor(root: string): string {
   // No "<" in the data can end or comment out its script element.
   const seed = editorSeed(readFileSync(join(root, SETTINGS), "utf8")).replace(/</g, "\\u003c");
-  return "<!DOCTYPE html>\n<!-- AI-hint: GENERATED -- the Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server), built from " + SRC_DIR +
-    "/{" + EDITOR_MODULES.join(",") + "} and " + SETTINGS + " by " + SRC_DIR + "/bundle.ts. Do not edit: regenerate with `node " + SRC_DIR + "/bundle.ts`; check_portal_home_bundle diffs it. -->\n" +
+  return "<!DOCTYPE html>\n<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from " + SETTINGS +
+    " and " + SRC_DIR + "/{" + EDITOR_MODULES.join(",") + "} by " + SRC_DIR + "/bundle.ts. Do not edit: regenerate with `node " + SRC_DIR + "/bundle.ts`; check_portal_home_bundle diffs it. -->\n" +
     '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n<title>MiOS Settings</title>\n</head><body><div id="ms-root"></div>\n' +
     '<script type="text/plain" id="ms-seed">\n' + seed + "</script>\n<script>\n" + buildBundle(root, EDITOR_MODULES, "") + "</script>\n</body></html>\n";
 }

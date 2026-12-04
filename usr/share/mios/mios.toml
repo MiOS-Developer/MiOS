@@ -13692,7 +13692,7 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
-  "hermes", "llm_heavy", "llm_light", "llm_distributed", "node", "pgvector", "pgvector_internal",
+  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
@@ -23665,6 +23665,9 @@ unit = [
     "tests/test-ssh-windows-latest.sh",
     "tests/test-everything-no-pin.sh",
     "tests/test-flatpak-run-env-strip.py",
+    "tests/test-flatpak-install-id.py",
+    "tests/test-keyring-autounlock.py",
+    "tests/test-launch-names.py",
     "tests/test-default-apps.py",
     "tests/test-profile-gateway-model.py",
     "tests/test-tmux-oom-policy.py",
@@ -23996,6 +23999,7 @@ theme                  = { images = "all" }
 "theme.windows"        = { images = ["mios-xbox", "mios-xbox-arm"] }
 branding               = { images = "all" }
 "branding.dashboard"   = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
+"branding.windows"     = { images = ["mios-xbox", "mios-xbox-arm"] }
 "windows.xbox"         = { images = ["mios-xbox", "mios-xbox-arm"] }
 
 [spec.coverage.not_applicable.mios-xbox]
@@ -24028,6 +24032,14 @@ branding               = { images = "all" }
 "theme.wallpaper.linux_host"        = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_web_host"    = "the Linux QML wallpaper host"
 "windows.xbox.research"             = "maintainers' research notes kept beside the spec; not image content"
+"branding.wallpaper"                = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.wallpaper_style"          = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.ui_font"                  = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.font_substitute"          = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.cursor"                   = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.cursor_dir"               = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.cursor_scheme"            = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
+"branding.windows"                  = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
 
 [spec.coverage.pending.mios-xbox]
 "theme.unfocused_acrylic"         = "Windows Terminal unfocused look: not in the MiOS WT fragment yet (xbox-bm-39)"

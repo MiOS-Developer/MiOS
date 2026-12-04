@@ -40,7 +40,7 @@
 #   FEWER is also a failure: fixing a name must be paid for by tightening this
 #   number in the same commit, which is how a ledger drains instead of settling.
 #
-#!ceiling 398
+#!ceiling 396
 #
 # name	sample location
 MIOS_ADMIT_ENABLE	usr/lib/mios/agent-pipe/server.py:663
@@ -98,7 +98,6 @@ MIOS_CODE_SERVER_UID	automation/34-render-quadlets.sh:20
 MIOS_COMMENT_LEX_BIN	usr/lib/mios/mios_comments.py:459
 MIOS_COMPACT	usr/libexec/mios/mios-mon.py:1194
 MIOS_CONDUCTOR_STEP_TIMEOUT	usr/lib/mios/agent-pipe/mios_pipe/routing/conductor.py:80
-MIOS_CONFIGURATOR_HTML	usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py:1272
 MIOS_CPU_LANE_HINTS	usr/lib/mios/agent-pipe/server.py:1302
 MIOS_CPU_LANE_MICRO_MODEL	usr/lib/mios/agent-pipe/server.py:1305
 MIOS_CRAWL_BIND	usr/lib/mios/crawl4ai/mios-crawl4ai-service.py:39
@@ -283,7 +282,6 @@ MIOS_PIPE_DIR	tools/pipe-parity-check.py:18
 MIOS_PODMAN_PS_SNAPSHOT	etc/profile.d/mios-podman-ps.sh:15
 MIOS_POLICIES	automation/38-selinux.sh:45
 MIOS_PORT	tools/drift-checks.py:2377
-MIOS_PORT_OWUI	usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py:671
 MIOS_PRINCIPAL_BIND_MODE	usr/lib/mios/agent-pipe/mios_pipe/context/grounding.py:450
 MIOS_PRIORITY_QUEUE	usr/lib/mios/agent-pipe/server.py:543
 MIOS_PRIORITY_STARVATION_MS	usr/lib/mios/agent-pipe/server.py:546

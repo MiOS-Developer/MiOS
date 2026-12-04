@@ -122,7 +122,7 @@ const toggles=[],errors=[];
 const sm={requestUpdate(){},updated(){},getLauncherActions(){return [{view:'viewHistorySidebar'}];},async showView(){}};
 const win={document:{querySelector(){return sm;}},openTrustedLinkIn(){},
   SidebarController:{sidebars:new Map([['viewGenaiChatSidebar',{}]]),async toggle(view){toggles.push(view);}}};
-const ctx={miosHomeUrl:'home',miosConfigUrl:'configure',win,syncSidebarShadow(){},syncTabstripHeight(){},
+const ctx={miosHomeUrl:'home',miosConfigUrl:'configure',win,miosChatOff(){return false;},syncSidebarShadow(){},syncTabstripHeight(){},
   Services:{prefs:{getStringPref(){return 'aichat,history,bookmarks';}}},Cu:{reportError(error){errors.push(String(error));}}};
 vm.createContext(ctx);vm.runInContext(apps,ctx);
 for(const part of source.match(/^function [A-Za-z]*(Launcher|SidebarFooter)[A-Za-z]*\([^\n]*\n[\s\S]*?^}/mg))vm.runInContext(part,ctx);

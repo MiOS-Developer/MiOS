@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `build` (the whole Ventoy drive) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].
-# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-field-image.py, usr/share/mios/ventoy/ventoy.json
+# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, usr/share/mios/ventoy/ventoy.json
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

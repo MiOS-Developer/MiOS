@@ -687,8 +687,7 @@ class LowerTiers(NamedTuple):
     user_d: str
 
 def lower_tiers() -> LowerTiers:
-    """What applies without the person's own layer. TiersUnresolved when a file of it does not parse:
-    an empty base would copy every tier upward."""
+    """What applies without the person's own layer. TiersUnresolved, or an empty base would copy every tier upward."""
     import sys
     if "/usr/lib/mios" not in sys.path:
         sys.path.insert(0, "/usr/lib/mios")
