@@ -559,11 +559,12 @@ detect_host_kind() {
 }
 
 # os-release(5) -> fhs-fedora | unsupported. The FHS path installs Fedora
-# packages, so it needs the Fedora platform: "fedora" as a whole token of ID or
-# ID_LIKE (a MiOS-overlaid host reads ID=mios ID_LIKE="fedora coreos") and a
-# Fedora PLATFORM_ID (platform:f<N>; RHEL-family hosts are platform:el<N>).
+# packages, so it needs the Fedora platform: ID=fedora with a release number (Fedora
+# dropped PLATFORM_ID in 45), or "fedora" as a whole token of ID_LIKE (a MiOS-overlaid host
+# reads ID=mios ID_LIKE="fedora coreos") and a Fedora PLATFORM_ID (platform:f<N>;
+# RHEL-family hosts are platform:el<N>).
 mios_os_release_kind() {
-    local key value id="" like="" platform=""
+    local key value id="" like="" platform="" version=""
     if [[ -r "$1" ]]; then
         while IFS='=' read -r key value || [[ -n "$key" ]]; do
             value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
@@ -571,10 +572,12 @@ mios_os_release_kind() {
                 ID) id="$value" ;;
                 ID_LIKE) like="$value" ;;
                 PLATFORM_ID) platform="$value" ;;
+                VERSION_ID) version="$value" ;;
             esac
         done < "$1"
     fi
-    case " ${id} ${like} " in
+    [[ "$id" == fedora && "$version" =~ ^[0-9]+$ ]] && { echo "fhs-fedora"; return 0; }
+    case " ${like} " in
         *" fedora "*) [[ "$platform" =~ ^platform:f[0-9]+$ ]] && { echo "fhs-fedora"; return 0; } ;;
     esac
     echo "unsupported"

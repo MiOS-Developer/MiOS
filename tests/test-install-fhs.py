@@ -1028,6 +1028,7 @@ dnf() { echo "dnf $*" >> "$MIOS_TEST_TRACE"; [[ "$MIOS_TEST_FAIL" != dnf ]]; }
 
 OS_RELEASE_FIXTURES = {
     "fedora": ('ID=fedora\nVERSION_ID=44\nPLATFORM_ID="platform:f44"\n', True),
+    "fedora-without-platform": ('ID=fedora\nVERSION_ID=45\n', True),
     "mios-overlaid-fedora": ('ID=mios\nID_LIKE="fedora coreos"\nPLATFORM_ID="platform:f44"\n', True),
     "ubuntu": ('ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n', False),
     "rhel-family": ('ID="rhel"\nID_LIKE="fedora"\nPLATFORM_ID="platform:el9"\n', False),

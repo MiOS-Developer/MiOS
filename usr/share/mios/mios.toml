@@ -20583,6 +20583,46 @@ label              = "MiOS-Repo"
 label              = "MiOS-Data"
 min_disk_gb        = 512
 
+# The memory test: `installation/field-image.sh memtest` writes it as a small image of its
+# own, `field-image.sh build` adds it to the field drive. The EFI program is taken from
+# <url>/v<version>/mt86plus_<version>.binaries.zip; its checksum is compared with sha256 and
+# its signature with the publisher's CA certificate, fetched from a second host. Firmware
+# trusts neither by default, so Secure Boot is off during the test. Change version and
+# sha256 together (<url>/v<version>/sha256sum.txt).
+[field.memtest]
+version            = "9.10"
+url                = "https://memtest.org/download"
+sha256             = "a82fbb992639190fa489bf20b2aff79193616fa5ac4637efdc293f7d759f2a93"
+ca_url             = "https://raw.githubusercontent.com/memtest86plus/memtest86plus/main/secureboot/mt86plus-ca.cer"
+ca_sha256          = "b04704005333a771c18aed1b6467711be118cc907ae0ea141bdc1f52457bb155"
+label              = "MEMTEST"
+size_mb            = 128                        # FAT32 needs more than 33; reports are saved here
+
+# The field drive, built by `installation/field-image.sh build`: a Ventoy drive with the
+# files below, the memory test, and a FAT32 volume ([field.repo_partition].label) that holds
+# MiOS itself. `installation/field-image.sh mios <drive or image>` replaces only that volume.
+# size_mb is what a drive sold as 16 GB really holds; a larger drive works too.
+[field.image]
+size_mb            = 14800
+repo_mb            = 2048
+label              = "MiOS-Field"
+ventoy_version     = "1.1.19"
+ventoy_url         = "https://github.com/ventoy/Ventoy/releases/download"
+ventoy_sha256      = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
+
+# One table per start entry: where the file goes, where it comes from, and its menu text.
+[field.image.files.systemrescue]
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+url                = "https://fastly-cdn.system-rescue.org/releases/13.03/systemrescue-13.03-amd64.iso"
+sha256             = "b71b98ba6b92145524cb1a72206b9888a59861ad6fb05d127faf618ca0136891"
+title              = "SystemRescue (repair, disks, file recovery)"
+
+[field.image.files.fedora_server]
+path               = "Live_Operating_Systems/Fedora-Server.iso"
+url                = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/iso/Fedora-Server-dvd-x86_64-45-1.4.iso"
+sha256             = "fcc0f623708ddbd7656df152510ba018bad618bfc99879e73809255fb11a48ff"
+title              = "Install MiOS, step 1: Fedora Server"
+
 [field.live_chat]
 enabled            = true
 model              = "lfm2-700m"
