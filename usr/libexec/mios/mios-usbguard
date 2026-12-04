@@ -8,15 +8,17 @@ import glob
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional
 
 DEFAULT_RULES_PATH = "/etc/usbguard/rules.conf"
 DEFAULT_UDISKS_MOUNT_OPTIONS = "/etc/udisks2/mount_options.conf"
 DEFAULT_SECURITY_LOG = "/var/log/mios/security_events.jsonl"
+APPROVALS = "/var/lib/mios/usb-approvals/list.json"  # this machine's signed list, read by the others
+NAMESPACE = "mios-usb-approvals"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
@@ -193,57 +195,148 @@ def scan_host_devices() -> List[Dict[str, Any]]:
     return devices
 
 
-def _usbguard(args: List[str], ssh: Optional[List[str]] = None) -> str:
-    command = ["usbguard", *args]
-    if ssh:
-        command = [*ssh, shlex.join(command)]
-    return subprocess.run(command, capture_output=True, text=True, timeout=40, check=True).stdout
+_TEXT = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
+# A rule as `usbguard list-rules` prints it for one device that can move to another machine.
+_ONE_DEVICE = re.compile(
+    rf'allow (id [0-9a-f]{{4}}:[0-9a-f]{{4}} serial {_TEXT})(?: name {_TEXT})?( hash "[A-Za-z0-9+/]{{43}}=")'
+    rf'(?: parent-hash {_TEXT})?(?: via-port {_TEXT})?(?: with-interface (?:[a-z-]+ )?(?:\{{[^}}]*\}}|\S+))?'
+    r'(?: with-connect-type "(?:hotplug|unknown)")?')
 
 
-def _rules(text: str) -> List[Any]:
-    """(verdict, vendor:product, interface classes or None for any) of each rule that names one device."""
-    found = []
-    for line in text.splitlines():
-        m = re.match(r"\s*\d+:\s+(allow|block|reject)\s+id\s+([0-9a-f]{4}:[0-9a-f]{4})\b(.*)", line)
-        if m and not m.group(2).startswith("1d6b:"):  # root hubs belong to the hub class
-            w = re.search(r"with-interface\s+(?:[a-z-]+\s+)?(\{[^}]*\}|\S+)", re.sub(r'"(?:\\.|[^"\\])*"', "", m.group(3)))
-            classes = frozenset(c[:2].lower() for c in re.findall(r"[0-9a-fA-F]{2}:[0-9a-fA-F*]{1,2}:[0-9a-fA-F*]{1,2}", w.group(1))) if w else None
-            found.append((m.group(1), m.group(2), classes))
-    return found
+def _exact(rule: str) -> str:
+    """The rule reduced to id, serial and hash, or "" when it is not for exactly one device.
+
+    Nothing about the port: the same device is "hotplug" in one machine and "unknown" behind a hub of the next."""
+    m = _ONE_DEVICE.fullmatch(rule)
+    return "allow " + "".join(m.groups()) if m else ""
+
+
+def _device(rule: str) -> str:
+    """The id and serial of an exact rule. A removal counts for every hash of the device."""
+    return rule.removeprefix("allow ").rpartition(" hash ")[0]
+
+
+def _run(*command: str, text: str = "") -> str:
+    return subprocess.run(command, input=text, capture_output=True, text=True, timeout=40, check=True).stdout
+
+
+def _read_peer(address: str, config: Dict[str, Any]) -> str:
+    """The signed list of another machine, read with the login's mesh SSH key."""
+    sessions = config["terminal"]["sessions"]
+    return _run("runuser", "-u", config["identity"]["username"], "--", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                "-o", "StrictHostKeyChecking=yes", "-o", f"GlobalKnownHostsFile={sessions['known_hosts_file']}",
+                "-o", "UserKnownHostsFile=/dev/null", "-p", str(config["ports"]["ssh"]), "-i", sessions["mesh_identity_file"],
+                address, f"cat {APPROVALS}")
+
+
+def _checked(name: str, address: str, signed: str, config: Dict[str, Any], now: int) -> Dict[str, Dict[str, int]]:
+    """What a machine approved and removed. The list must be recent and signed with the SSH host key this machine knows it by."""
+    envelope = json.loads(signed)
+    try:
+        hosts = _run("ssh-keygen", "-F", f"[{address}]:{config['ports']['ssh']}", "-f", config["terminal"]["sessions"]["known_hosts_file"])
+        with tempfile.TemporaryDirectory() as folder:
+            signers, signature = os.path.join(folder, "signers"), os.path.join(folder, "signature")
+            with open(signers, "w") as f:
+                f.writelines(f"{name} {' '.join(line.split()[1:3])}\n" for line in hosts.splitlines() if not line.startswith(("#", "@")))
+            with open(signature, "w") as f:
+                f.write(envelope["signature"])
+            _run("ssh-keygen", "-Y", "verify", "-f", signers, "-I", name, "-n", NAMESPACE, "-s", signature, text=envelope["payload"])
+    except subprocess.CalledProcessError:
+        raise ValueError("not signed with the SSH host key of this machine") from None
+    theirs = json.loads(envelope["payload"])
+    if abs(now - theirs["time"]) > config["security"]["usb_approvals"]["max_age_s"]:
+        raise ValueError("signed too long ago")
+    # A machine speaks only for what was approved on it, but passes on every removal it knows.
+    return {"approved": {rule: int(when) for rule, (when, source) in theirs["approved"].items() if not source},
+            "removed": {device: int(when) for device, when in theirs["removed"].items()}}
+
+
+def _refuse(machine: str, reason: str) -> None:
+    reason = reason[:300]
+    print(f"[mios-usbguard] refused USB approvals of {machine}: {reason}", file=sys.stderr)
+    log_security_event("usb_approval_refused", {"machine": machine, "reason": reason})
 
 
 def sync_peers() -> int:
-    """Allow here what the owner allowed on another of their own online MiOS machines.
+    """Share which USB devices the owner approved on each of their machines ([security.usb_approvals]).
 
-    Only the device type (vendor:product) and its interface classes are copied; serial numbers, hashes and ports belong to
-    one machine. A device this machine blocks stays blocked. Runs as the login: USBGuard admits the wheel group.
+    Each run notes what was approved or removed here since the last one, takes over the signed lists of the other
+    machines, and signs its own list again. The newest decision about a device wins, and a removal wins a tie.
     """
-    def setting(section: str, key: str) -> str:
-        return subprocess.run(["mios-toml-get", section, key], capture_output=True, text=True, check=True).stdout.strip()
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+    from mios_fleet_peers import eligible_peer, load_policy
 
-    status = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=20, check=True).stdout)
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-p", setting("ports", "ssh"),
-           "-i", os.path.expanduser(setting("terminal.sessions", "mesh_identity_file"))]
-    here = _rules(_usbguard(["list-rules"]))
-    known = {(device, classes) for verdict, device, classes in here if verdict == "allow"}
-    refused = {device for verdict, device, _ in here if verdict != "allow"}
+    config = mios_toml.derive_ports(mios_toml.base_view())  # only settings root wrote
+    now = int(time.time())
+    listed = re.findall(r"^\s*(\d+): (.*)$", _run("usbguard", "list-rules"), re.M)
+    blocked = {rule.split()[2] for _, rule in listed if re.match(r"(block|reject) id ", rule)}
+    here: Dict[str, List[str]] = {}
+    for number, rule in listed:
+        if _exact(rule):
+            here.setdefault(_exact(rule), []).append(number)
+
+    try:
+        with open(APPROVALS, encoding="utf-8") as f:
+            last = json.loads(json.load(f)["payload"])
+        approved, removed, since = last["approved"], last["removed"], now
+    except (OSError, ValueError, KeyError, TypeError):
+        approved, removed, since = {}, {}, 0  # older than any removal elsewhere
+    if approved and not listed:  # MiOS ships rules, and a crash can leave an empty file
+        sys.exit("[mios-usbguard] USBGuard has no rules at all. That does not count as removing every device: restore its rules first.")
+    known = {_device(rule) for rule in here}
+    # Never older than the decision it changes, whatever the clocks of the machines say.
+    for rule in approved.keys() - here.keys():
+        when = approved.pop(rule)[0]
+        if _device(rule) not in known:  # else it only got a new rule: its hash is another one on a slower port
+            removed[_device(rule)] = max(now, when)
+    for rule in here.keys() - approved.keys():
+        approved[rule] = [max(since, removed.get(_device(rule), -1) + 1), ""]  # "": approved on this machine
+
+    status = json.loads(_run("tailscale", "status", "--json"))
+    own, tags, lists = status["Self"], load_policy(), {}
     for peer in (status.get("Peer") or {}).values():
-        if not peer.get("Online") or peer.get("OS") != "linux" or peer.get("Tags") or peer.get("UserID") != status["Self"]["UserID"]:
+        name, _, tailnet = peer["DNSName"].partition(".")
+        named = name in config["security"]["usb_approvals"]["machines"]
+        owned = tailnet == own["DNSName"].partition(".")[2] and eligible_peer(own, peer, tags)
+        if not (named or owned) or not peer.get("Online") or peer.get("OS") != "linux":
+            continue
+        if not (named and owned):
+            _refuse(name, "not in this tailnet or not the owner's" if named else "not named in [security.usb_approvals].machines")
             continue
         try:
-            theirs = _rules(_usbguard(["list-rules"], [*ssh, peer["DNSName"].rstrip(".")]))
-        except (subprocess.SubprocessError, OSError):
-            continue  # not a MiOS machine, or one this login cannot reach
-        for verdict, device, classes in theirs:
-            covered = classes is not None and len(classes) == 1 and classes <= {"03", "08", "09", "0b", "e0"}  # rules.conf
-            if verdict != "allow" or device in refused or covered or {(device, classes), (device, None)} & known:
-                continue
-            rule = f"allow id {device}"
-            if classes is not None:
-                rule += " with-interface match-all { " + " ".join(f"{c}:*:*" for c in sorted(classes)) + " }"
-            _usbguard(["append-rule", rule])
-            known.add((device, classes))
-            print(f"[mios-usbguard] allowed as on {peer['DNSName'].split('.')[0]}: {device}")
+            address = next(a for a in peer["TailscaleIPs"] if "." in a)
+            lists[name] = _checked(name, address, _read_peer(address, config), config, now)
+        except (OSError, subprocess.SubprocessError):
+            print(f"[mios-usbguard] {name} has no list or cannot be reached", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - whatever one machine sends, the others still count
+            _refuse(name, str(exc) or type(exc).__name__)
+
+    for theirs in lists.values():
+        for device, when in theirs["removed"].items():
+            removed[device] = max(removed.get(device, 0), when)
+    for rule in [r for r, (when, _) in approved.items() if when <= removed.get(_device(r), -1)]:
+        for number in here[rule]:
+            _run("usbguard", "remove-rule", number)
+        del approved[rule]
+        print(f"[mios-usbguard] removed: {_device(rule)}")
+    for name, theirs in lists.items():
+        for rule, when in theirs["approved"].items():
+            if _exact(rule) != rule:
+                _refuse(name, f"not a rule for exactly one device: {rule!r}")
+            elif rule not in approved and when > removed.get(_device(rule), -1) and rule.split()[2] not in blocked:
+                try:
+                    _run("usbguard", "append-rule", rule)
+                except (subprocess.CalledProcessError, OSError):  # OSError: too long for a command
+                    _refuse(name, f"USBGuard does not take the rule: {rule!r}")
+                    continue
+                approved[rule] = [when, name]
+                print(f"[mios-usbguard] approved as on {name}: {_device(rule)}")
+
+    payload = json.dumps({"time": now, "approved": approved, "removed": removed}, sort_keys=True)
+    key = config["ssh"]["host_ca"]["host_key_file"].removesuffix(".pub")
+    signature = _run("ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE, text=payload)
+    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o644)
     return 0
 
 
@@ -260,7 +353,7 @@ def main() -> int:
     parser.add_argument("--rules-file", default=DEFAULT_RULES_PATH, help="Path to USBGuard rules.conf")
     parser.add_argument("--udisks-file", default=DEFAULT_UDISKS_MOUNT_OPTIONS, help="Path to udisks mount options")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
-    parser.add_argument("--sync-peers", action="store_true", help="Allow the devices the owner allowed on their other MiOS machines")
+    parser.add_argument("--sync-peers", action="store_true", help="Share USB approvals with the owner's other machines")
 
     args = parser.parse_args()
     if args.sync_peers:

@@ -232,8 +232,26 @@ Off by default. To enable, generate a policy from currently-connected devices:
 sudo usbguard generate-policy > /etc/usbguard/rules.conf
 sudo systemctl restart usbguard
 sudo usbguard list-devices
-sudo usbguard allow-device <id>
+sudo usbguard allow-device -p <id>    # -p keeps the approval
 ```
+
+A device approved on one of your machines is known on the others within about ten minutes, and one
+removed on any of them (`usbguard remove-rule`) is removed on all. The machines are named in
+`[security.usb_approvals]`. Each signs its approvals with its own SSH host key, and the others add one
+exact rule per device: id, serial and hash.
+
+- **A machine is off:** the others keep working with what they know. When it is back, it catches up.
+  Removals are passed on by every machine that has seen them. An approval comes only from the machine
+  it was made on, so one made just before that machine went off arrives when it is back.
+- **A device that is plugged in** notices a change the next time it is plugged in.
+- **A USB 3 device in a USB 2 port** counts as another device, because its hash changes. Approve it there
+  once more. It counts as removed when none of its rules is left.
+- **Rules you replace count as removed:** writing a new `rules.conf` on one machine removes the devices
+  that are missing in it everywhere.
+- **Refused approvals** are in `journalctl -u mios-usb-approvals`.
+
+To add a machine, name it in `machines` on the others, add its host key to `/etc/ssh/ssh_known_hosts`,
+and let its login in with the mesh SSH key.
 
 ## composefs / image integrity
 

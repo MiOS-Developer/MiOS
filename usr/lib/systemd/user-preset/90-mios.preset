@@ -63,6 +63,3 @@ enable mios-status-agents.service
 # sessions --list) to /run/mios/status for the Terminals and Desktops sections.
 # ConditionGroup=mios-ai on both units keeps it inert for every other login.
 enable mios-portal-sessions.timer
-
-# A USB device allowed on one of the owner's machines is allowed on all.
-enable mios-usb-allow-sync.timer

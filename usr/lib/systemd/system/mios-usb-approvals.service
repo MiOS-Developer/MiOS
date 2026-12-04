@@ -1,0 +1,24 @@
+# AI-hint: Shares the USB devices the owner approved between their MiOS machines ([security.usb_approvals]).
+# AI-related: /usr/libexec/mios/mios-usbguard, /etc/usbguard/rules.conf, mios-usb-approvals.timer
+[Unit]
+Description='MiOS' USB approvals of the owner's machines
+After=tailscaled.service
+After=network-online.target
+Wants=network-online.target
+ConditionVirtualization=!container
+ConditionVirtualization=!wsl
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/systemctl --quiet is-active usbguard.service
+ExecStartPre=/bin/sh -c 'old=mios-usb-allow-sync.timer; [ ! -L /etc/systemd/system/timers.target.wants/$$old ] || systemctl disable --now $$old'
+ExecStart=/usr/libexec/mios/mios-usbguard --sync-peers
+TimeoutStartSec=300
+MemoryMax=256M
+ProtectSystem=strict
+StateDirectory=mios/usb-approvals
+ReadWritePaths=-/var/log/mios
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

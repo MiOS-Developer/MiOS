@@ -1,0 +1,11 @@
+# AI-hint: Runs mios-usb-approvals.service every five minutes.
+# AI-related: mios-usb-approvals.service, timers.target
+[Unit]
+Description=Periodic 'MiOS' USB approval sync
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target
