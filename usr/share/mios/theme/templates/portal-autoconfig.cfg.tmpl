@@ -404,31 +404,13 @@ function syncTabstripHeight(win) {
   } catch (e) {}
 }
 
-function miosLauncherActions(win) {
-  let nativeChat = false;
-  try {
-    const tools = Services.prefs.getStringPref("sidebar.main.tools", "").split(",").map(tool => tool.trim());
-    const sidebars = win.SidebarController && win.SidebarController.sidebars;
-    nativeChat = tools.includes("aichat") && sidebars && typeof sidebars.get === "function" &&
-      !!sidebars.get("viewGenaiChatSidebar");
-  } catch (e) {}
-  const seen = new Set();
-  return miosApps.filter(app => {
-    // The native tool and the fallback launcher open the same canonical view.
-    const view = app.miosSidebar || app.view;
-    if ((nativeChat && view === "viewGenaiChatSidebar") || seen.has(view)) return false;
-    seen.add(view);
-    return true;
-  }).map(app => Object.assign({}, app));
-}
-
 function hydrateSidebarFooter(win) {
   try {
     const sm = win.document.querySelector("sidebar-main");
     if (!sm) return;
     if (!sm._miosFooterWired) {
       sm._miosFooterWired = true;
-      sm.getLauncherActions = () => miosLauncherActions(win);
+      sm.getLauncherActions = () => miosApps.map(a => Object.assign({}, a));
       sm.bottomActions = [];
       sm.isToolsOverflowing = () => false;
       Object.defineProperty(sm, "shouldShowOverflowButton", {
@@ -436,10 +418,9 @@ function hydrateSidebarFooter(win) {
         set: () => {},
         configurable: true
       });
-      const originalShowView = typeof sm.showView === "function" ? sm.showView.bind(sm) : null;
-      sm.showView = async function(view, ...args) {
+      sm.showView = async function(view) {
         const app = miosApps.find(a => a.view === view);
-        if (!app) return originalShowView ? originalShowView(view, ...args) : undefined;
+        if (!app) return;
         if (app.miosSidebar && win.SidebarController) {
           await win.SidebarController.toggle(app.miosSidebar);
         } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {
