@@ -353,6 +353,27 @@ jobs:
           source tools/lib/ci-runtime.sh
           mios_ci_verify_portal . .staged-portal
 
+      # Compiling everything again took longer than GitHub's six hours per job, so this job reuses
+      # what the smoke build stored. It only reads the cache.
+      - name: Resolve the bake cache
+        id: bake_cache
+        run: |
+          set -euo pipefail
+          get() { ./usr/libexec/mios/mios-toml-get --vendor build.bake_cache "$1"; }
+          mkdir -p "${RUNNER_TEMP}/mios-bake-cache"
+          {
+              echo "host=${RUNNER_TEMP}/mios-bake-cache"
+              echo "mount=$(get dir)"
+              echo "prefix=mios-bake-cache-s$(get schema)-"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the bake cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.bake_cache.outputs.host }}
+          key: ${{ steps.bake_cache.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.bake_cache.outputs.prefix }}
+
       - name: Build the OCI image
         # GitHub API calls inside the bake (release digests, latest-release lookups)
         # authenticate with this job's token as a build secret: a tmpfs file for the
@@ -393,6 +414,7 @@ jobs:
               --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               "${BUILD_ARGS[@]}" \
               --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+              --volume "${{ steps.bake_cache.outputs.host }}:${{ steps.bake_cache.outputs.mount }}:rw" \
               --device /dev/fuse \
               --cap-add all \
               --security-opt seccomp=unconfined \

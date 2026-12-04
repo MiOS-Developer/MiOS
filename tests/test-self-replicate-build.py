@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_the_published_image_reuses_compiled_outputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import os
@@ -95,6 +95,12 @@ def test_every_builder_gives_the_recipe_its_inputs():
         assert re.search(r"id=mios_rpm_signing_key,|_rpm_signing_mount", text), f"{builder} builds without the package signing key"
         assert "BASE_IMAGE=" in text, f"{builder} names no base image"
 
+def test_the_published_image_reuses_compiled_outputs():
+    """From nothing, the stages alone take about six hours, GitHub's limit for a job."""
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/mios-ci.yml").read_text()
+    job = workflow.split("\n  build:\n", 1)[1].split("\n  build-core:\n", 1)[0]
+    assert job.index("uses: actions/cache/restore@") < job.index("podman build") < job.index("steps.bake_cache.outputs.host }}:${{")
+
 def test_bound_images_hold_only_links():
     """bootc cannot install or switch to an image with any other file in bound-images.d."""
     root = Path(__file__).resolve().parents[1]
@@ -184,6 +190,7 @@ if __name__ == "__main__":
     test_build_context_preserves_tracked_sources()
     test_source_stage_accepts_the_image_build_context()
     test_every_builder_gives_the_recipe_its_inputs()
+    test_the_published_image_reuses_compiled_outputs()
     test_bound_images_hold_only_links()
     test_bound_local_images_are_in_the_image()
     test_the_recipe_runs_only_programs_the_tree_ships()
