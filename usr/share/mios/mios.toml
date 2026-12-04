@@ -21847,6 +21847,7 @@ unit = [
     "tests/test-gpu-p2p-bandwidth.sh",
     "tests/test-storage-segregate.py",
     "tests/test-unit-boot-order.py",
+    "tests/test-unit-preset-evidence.py",
     "tests/test-snapshot-transport-restore.py",
     "tests/test-wol-proxy.py",
     "tests/test-ipkvm-manager.py",

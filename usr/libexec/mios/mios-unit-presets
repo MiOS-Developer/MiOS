@@ -40,7 +40,10 @@ def systemctl(root: pathlib.Path, scope: str, *args: str) -> subprocess.Complete
 
 def installed(root: pathlib.Path, scope: str) -> dict[str, str]:
     """{unit: enablement state} of every unit file under root."""
-    rows = systemctl(root, scope, "list-unit-files", "--no-legend", "--no-pager").stdout.splitlines()
+    done = systemctl(root, scope, "list-unit-files", "--no-legend", "--no-pager")
+    if done.returncode:
+        raise RuntimeError(f"list-unit-files failed for {scope}: {done.stderr.strip()}")
+    rows = done.stdout.splitlines()
     return {row.split()[0]: row.split()[1] for row in rows if len(row.split()) >= 2}
 
 
@@ -66,7 +69,11 @@ def main(args: list[str]) -> int:
         return 3
     found, enabled, held, kept_off, failed = 0, [], [], [], []
     for scope in ("system", "user"):
-        before = installed(root, scope)
+        try:
+            before = installed(root, scope)
+        except RuntimeError as exc:
+            failed.append(str(exc))
+            continue
         seen = root / "var/lib/mios/presets" / ("user" if scope == "user" else "")
         seen.mkdir(parents=True, exist_ok=True)
         preset = []
@@ -88,12 +95,19 @@ def main(args: list[str]) -> int:
                 failed.append(f"{unit}: {done.stderr.strip()}")
             else:
                 preset.append((unit, section))
-        after = installed(root, scope) if preset else {}
+        try:
+            after = installed(root, scope) if preset else {}
+        except RuntimeError as exc:
+            failed.append(str(exc))
+            continue
         for unit, section in preset:
             # A preset of the owner or the distribution that is read first may keep it off. It is
             # not recorded, so it is enabled once that preset is gone.
             if after.get(unit) == "disabled":
                 kept_off.append(unit)
+                continue
+            if after.get(unit) != "enabled":
+                failed.append(f"{unit}: enablement was not confirmed after preset ({after.get(unit, 'missing')})")
                 continue
             (seen / unit).write_text(section)
             enabled += [unit] if before[unit] == "disabled" else []
