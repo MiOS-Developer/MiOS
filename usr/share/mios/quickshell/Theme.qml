@@ -4,9 +4,8 @@
 // [colors]/[theme]/[theme.font] by usr/libexec/mios/mios-sync-theme. The
 // literals below are ONLY the degrade-open fallback used before the first
 // sync runs (or if the bridge file is unreadable) -- they mirror the current
-// mios.toml vendor defaults, they are not a second palette. Run
-// `mios-sync-theme` (or `systemctl start mios-sync-theme.service`) after
-// editing mios.toml [colors] to refresh the bridge this file reads.
+// mios.toml vendor defaults, they are not a second palette.
+// mios-shell-settings.path rewrites the session's bridge when mios.toml changes.
 // AI-related: /etc/mios/theme/theme.json, usr/libexec/mios/mios-sync-theme
 // usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/PanelWindow.qml
 //

@@ -21908,6 +21908,7 @@ unit = [
     "tests/test-mios-xbox-build.py",
     "tests/test-mios-xbox-capture.py",
     "tests/test-mios-xbox-legacy-retired.py",
+    "tests/test-power-profiles.py",
     "tests/test-power-sampler.py",
     "tests/test-hypr3d-quality.py",
     "tests/test-shell-reserve.py",
@@ -23048,7 +23049,7 @@ bevel_alpha = 1.0
 
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-settings.path mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -23128,6 +23129,24 @@ Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-shell.service".Install]
 WantedBy = "mios-desktop.target"
+
+# The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
+[user_units."mios-shell-settings.path".Unit]
+comment = "# AI-hint: Starts mios-shell-settings.service when a mios.toml layer changes, so that the running panel follows it.\n# AI-related: usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml"
+Description = "Watch mios.toml for the MiOS desktop shell"
+PartOf = "mios-desktop.target"
+[user_units."mios-shell-settings.path".Path]
+PathChanged = ["/usr/share/mios/mios.toml", "/usr/lib/mios/mios.d", "/etc/mios/mios.toml", "/etc/mios/mios.d", "%E/mios/mios.toml", "%E/mios/mios.d"]
+[user_units."mios-shell-settings.path".Install]
+WantedBy = "mios-desktop.target"
+[user_units."mios-shell-settings.service".Unit]
+comment = "# AI-hint: Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.\n# AI-related: usr/libexec/mios/mios-sync-theme, usr/share/mios/quickshell/Theme.qml"
+Description = "Write the MiOS desktop shell settings"
+StartLimitIntervalSec = 0   # several quick changes must not stop the path unit
+[user_units."mios-shell-settings.service".Service]
+Type = "oneshot"
+Environment = "MIOS_THEME_OUT_DIR=%S/mios/theme"
+ExecStart = "/usr/libexec/mios/mios-sync-theme --bridge-only"
 
 # Application menu exporter (src/mios-rs/miosd/src/appmenu.rs): writes the focused window's
 # GTK org.gtk.Menus / dbusmenu menus to $XDG_RUNTIME_DIR/mios/appmenu.json for the top bar and owns
@@ -26934,7 +26953,7 @@ Before = 'mios-agent-pipe.service hermes-dashboard.service'
 [units."mios-sync-theme.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-ExecStart = '/usr/libexec/mios/mios-sync-theme'
+ExecStart = '/usr/libexec/mios/mios-sync-theme --bridge-only'
 comment_1 = "# Best-effort: a missing python3/tomllib must never block boot. Consumers\n# (Theme.qml, mios-app-shell.css include sites) all degrade-open to the\n# vendor-default palette when /etc/mios/theme/* is absent."
 SuccessExitStatus = '0 1'
 
