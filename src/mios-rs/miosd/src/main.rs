@@ -364,6 +364,7 @@ mod topbar_runtime {
         "sysmon",
         "date",
         "clock",
+        "notifications",
         "power",
         "fps",
         "shaderglass",
@@ -3415,6 +3416,48 @@ fn webtools_builds_from(
     .collect()
 }
 
+/// The Moonlight host's image ([services.sunshine]). The image bake puts it in the read-only store
+/// beside the system; a host without that store builds it as the user that runs it.
+fn sunshine_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
+    let context = "/usr/share/mios/sunshine";
+    Ok(vec![LocalImageBuild {
+        image: get("services.sunshine", "image")?,
+        context: context.into(),
+        recipe: format!("{context}/Containerfile"),
+        required: true,
+        args: vec![
+            "--build-arg".into(),
+            format!("BASE_IMAGE={}", get("services.sunshine", "base")?),
+            "--build-arg".into(),
+            format!(
+                "MIOS_SERVICES_SUNSHINE_PACKAGES={}",
+                get("services.sunshine", "runtime_packages")?
+            ),
+        ],
+        sources: Vec::new(),
+        base: None,
+    }])
+}
+
+/// The builds whose image is an argument of the unit's `podman run`: a drop-in can point the unit at
+/// another image, and then this one would only fill the disk. All of them when the command is unknown.
+fn builds_the_unit_runs(builds: Vec<LocalImageBuild>, exec_start: &str) -> Vec<LocalImageBuild> {
+    let words: Vec<&str> = exec_start.split_whitespace().collect();
+    builds
+        .into_iter()
+        .filter(|build| words.is_empty() || words.contains(&build.image.as_str()))
+        .collect()
+}
+
+/// `ExecStart` of a unit of the calling user, with every drop-in applied; empty when it cannot be read.
+fn user_unit_exec_start(unit: &str) -> String {
+    std::process::Command::new("/usr/bin/systemctl")
+        .args(["--user", "show", "--property=ExecStart", "--value", unit])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
     let builds = match spec {
         // The war room only: code-server and its bake are the IDE's ("ide").
@@ -3437,6 +3480,10 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
             base: None,
         }],
         "ide" => ide_builds(&toml_get)?,
+        "sunshine" => builds_the_unit_runs(
+            sunshine_builds(&toml_get)?,
+            &user_unit_exec_start("mios-sunshine.service"),
+        ),
         "webtools" => {
             let config = mios_resolver::resolve_merged(None, false)?;
             let mut exports = mios_resolver::emit::build_exports_map(
@@ -3677,6 +3724,61 @@ fi
                 b.recipe
             );
         }
+    }
+
+    #[test]
+    fn sunshine_builds_the_image_its_quadlet_runs() {
+        let builds = sunshine_builds(&vendor_get).unwrap();
+        let doc = vendor_doc();
+        let cfg = &doc["services"]["sunshine"];
+        let b = &builds[0];
+        assert_eq!(b.image, cfg["image"].as_str().unwrap());
+        for (arg, key) in [
+            ("BASE_IMAGE", "base"),
+            ("MIOS_SERVICES_SUNSHINE_PACKAGES", "runtime_packages"),
+        ] {
+            assert!(b
+                .args
+                .contains(&format!("{arg}={}", cfg[key].as_str().unwrap())));
+        }
+        let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        assert!(tree.join(b.recipe.trim_start_matches('/')).is_file());
+        let service = &doc["containers"]["mios-sunshine"]["Service"]["ExecStartPre"];
+        assert!(service
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str() == Some("-/usr/bin/miosd build-if-missing sunshine")));
+    }
+
+    #[test]
+    fn sunshine_builds_nothing_when_its_unit_runs_another_image() {
+        let runs = |image: &str| {
+            let exec_start = format!(
+                "{{ path=/usr/bin/podman ; argv[]=/usr/bin/podman run --name mios-sunshine {image} capture=portal ; ignore_errors=no }}"
+            );
+            builds_the_unit_runs(sunshine_builds(&vendor_get).unwrap(), &exec_start).len()
+        };
+        let own = vendor_get("services.sunshine", "image").unwrap();
+        assert_eq!(runs(&own), 1);
+        assert_eq!(runs("localhost/mios-sunshine-blade:20261126"), 0);
+        let unknown = builds_the_unit_runs(sunshine_builds(&vendor_get).unwrap(), "");
+        assert_eq!(unknown.len(), 1);
+    }
+
+    #[test]
+    fn sunshine_waits_longer_after_every_failed_start() {
+        // Each start can be an image build over the network: RestartSec alone repeats it forever.
+        let doc = vendor_doc();
+        let service = &doc["containers"]["mios-sunshine"]["Service"];
+        let seconds = |key: &str| {
+            let text = service[key].as_str().unwrap();
+            let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+            let unit = if text.ends_with("min") { 60 } else { 1 };
+            digits.parse::<u64>().unwrap() * unit
+        };
+        assert!(seconds("RestartMaxDelaySec") >= 60 * seconds("RestartSec"));
+        assert!(service["RestartSteps"].as_integer().unwrap() > 0);
     }
 
     #[test]

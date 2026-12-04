@@ -1,0 +1,65 @@
+# AI-hint: Lock screen of the MiOS desktop (hyprlock) in the palette, font and corner radius of mios.toml. hyprlock refuses to start without a configuration; this is the system-wide one.
+# AI-related: usr/share/mios/mios.toml [colors] [theme.font] [dotfiles.registry.hyprlock], usr/share/mios/quickshell/PanelWindow.qml
+general {
+    hide_cursor = true
+    ignore_empty_input = true
+}
+
+animations {
+    enabled = true
+    animation = fadeIn, 1, 3, default
+    animation = fadeOut, 1, 3, default
+    animation = inputFieldDots, 1, 2, default
+}
+
+background {
+    monitor =
+    path = screenshot
+    color = rgb(@MIOS:bg.hex@)
+    blur_passes = 3
+    blur_size = 8
+    brightness = 0.7
+}
+
+label {
+    monitor =
+    text = $TIME
+    color = rgb(@MIOS:fg.hex@)
+    font_family = @MIOS:theme.font.family@
+    font_size = 96
+    position = 0, 180
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = cmd[update:60000] date +"%A, %d %B"
+    color = rgb(@MIOS:subtle.hex@)
+    font_family = @MIOS:theme.font.family@
+    font_size = 20
+    position = 0, 80
+    halign = center
+    valign = center
+}
+
+input-field {
+    monitor =
+    size = 360, 56
+    outline_thickness = 1
+    rounding = @MIOS:desktop.hyprland.config.decoration.rounding@
+    inner_color = rgba(@MIOS:bg.hex@b0)
+    outer_color = rgba(@MIOS:fg.hex@60)
+    check_color = rgb(@MIOS:accent.hex@)
+    fail_color = rgb(@MIOS:error.hex@)
+    capslock_color = rgb(@MIOS:warning.hex@)
+    font_color = rgb(@MIOS:fg.hex@)
+    font_family = @MIOS:theme.font.family@
+    placeholder_text = $USER
+    fail_text = $PAMFAIL$FPRINTFAIL
+    fade_on_empty = false
+    dots_spacing = 0.3
+    position = 0, -40
+    halign = center
+    valign = center
+}

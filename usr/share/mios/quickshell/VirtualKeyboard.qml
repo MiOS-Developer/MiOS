@@ -1,6 +1,6 @@
 // AI-hint: Self-contained interactive on-screen keyboard for MiOS Dock and mobile surfaces.
 // Styled with Phosh OSK mobile/terminal navigation bar and complete QWERTY/symbols layout.
-// Dispatches keystrokes directly into focused target inputs or active client windows via Hyprland sendshortcut.
+// Types into the focused search field, else sends each key to the active window through the compositor (hl.dsp.send_shortcut).
 // AI-related: usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Glass.qml
 import QtQuick
 import Quickshell as QS
@@ -334,7 +334,12 @@ Item {
             if (typeof targetInput.cursorPosition === "number")
                 targetInput.cursorPosition = targetInput.text.length
         } else {
-            sendHyprShortcut(buildMods(), xkbKey || charStr)
+            const chord = chordFor(charStr)
+            const mods = buildMods().split(" ").filter(m => m && m !== "SHIFT")
+            // Ctrl+C is the C key even with Caps on: in a shortcut only the Shift key itself adds SHIFT to a letter.
+            const letter = /^[A-Za-z]$/.test(charStr)
+            if (mods.length && letter ? shiftActive : chord.shift) mods.push("SHIFT")
+            sendHyprShortcut(mods.join(" "), chord.key || xkbKey)
         }
         if (shiftActive && !capsActive) shiftActive = false
         clearTemporaryMods()
@@ -385,19 +390,32 @@ Item {
         if (superActive) superActive = false
     }
 
+    // The compositor finds a key by the symbol it gives without modifiers (US layout), so "!" is the 1 key with SHIFT.
+    function chordFor(charStr) {
+        const names = ["grave", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal", "bracketleft",
+                       "bracketright", "backslash", "semicolon", "apostrophe", "comma", "period", "slash", "space"]
+        const c = String(charStr)
+        const plain = "`1234567890-=[]\\;',./ ".indexOf(c), shifted = "~!@#$%^&*()_+{}|:\"<>?".indexOf(c)
+        if (c.length === 1 && plain >= 0) return { key: names[plain], shift: false }
+        if (c.length === 1 && shifted >= 0) return { key: names[shifted], shift: true }
+        if (/^[A-Za-z]$/.test(c)) return { key: c.toLowerCase(), shift: c !== c.toLowerCase() }
+        return { key: "", shift: false }
+    }
+
+    function shortcutExpr(mods, keyName) {
+        // The expanded dock that holds this keyboard has the keyboard focus, so without a window the key comes back to
+        // the dock. The compositor's active window is still the application the person was in.
+        return "hl.dsp.send_shortcut({mods = " + JSON.stringify(mods) + ", key = " + JSON.stringify(keyName) + ", window = \"activewindow\"})"
+    }
+
     function sendHyprShortcut(mods, keyName) {
-        const req = "sendshortcut " + (mods ? mods + "," : ",") + keyName + ","
-        try {
-            Hyprland.dispatch(req)
-        } catch (e) {
-            // Fallback command execution
-            QS.Quickshell.execDetached(["hyprctl", "dispatch", "sendshortcut", (mods ? mods + "," : ",") + keyName + ","])
-        }
+        if (keyName) Hyprland.dispatch(shortcutExpr(mods, keyName))
     }
 
     // Automation / testing IPC endpoint
     IpcHandler {
         target: "virtualkeyboard"
+        enabled: keyboardRoot.visible   // every output has a keyboard; the shown one answers
         function press(k: string): bool {
             if (!k) return false
             if (k === "BackSpace" || k === "backspace") dispatchBackspace()

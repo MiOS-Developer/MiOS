@@ -13,7 +13,11 @@ configuration {
 window {
     border: 1px;
     border-radius: @MIOS:desktop.hyprland.config.decoration.rounding@px;
-    padding: @MIOS:theme.shell.edge_margin_px@px;
+    padding: @MIOS:panel.pad_px@px;
+}
+element {
+    border-radius: @MIOS:panel.inner_radius_px@px;
+    padding: @MIOS:theme.shell.inset_px@px @MIOS:theme.shell.edge_margin_px@px;
 }
 mainbox, inputbar, listview, element, element-text, element-icon {
     background-color: transparent;

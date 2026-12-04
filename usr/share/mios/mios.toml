@@ -7234,7 +7234,7 @@ windows     = "/mnt/c/Windows/System32/shutdown.exe /r /t {delay_sec}"
 description = "Lock the workstation."
 args        = []
 permission  = "read"
-linux       = "loginctl lock-session"
+linux       = "loginctl lock-session auto"   # auto: the caller is usually a service, outside the session on the screen
 windows     = "/mnt/c/Windows/System32/rundll32.exe user32.dll,LockWorkStation"
 
 [recipes.list-drives]
@@ -11586,6 +11586,9 @@ enabled = true
 [desktop.hyprland.config.cursor]
 hide_on_touch = false
 no_hardware_cursors = 0
+# The compositor starts without XCURSOR_THEME, so it would write the cursor theme "default" into every user's GTK
+# settings at login, over the MiOS one that etc/dconf/db/local.d sets for everybody.
+sync_gsettings_theme = false
 # X11 (XWayland: Steam, Proton/Wine, SDL-X11 games) coordinates and configure sizes stay logical px, the units the
 # placement geometry and the window_opening size are computed in, on every output scale; a scaled output upscales
 # the X11 buffer. true would report device px to X11 clients and their positions per output, which the placement
@@ -11598,8 +11601,10 @@ force_zero_scaling = false
 enable = true
 pkgs = [
     "hyprland",
+    "hyprland-guiutils",  # the "application is not responding" dialog; without it the compositor warns at every login
     # The configured glass login uses greetd, cage and the tuigreet fallback.
     "greetd", "cage", "tuigreet",
+    "hyprlock", "hypridle",  # the lock screen and what brings it up; the compositor only recommends them
     "alacritty",
     "plocate",
     "rofi",
@@ -14426,6 +14431,7 @@ batteries  = true
 sysmon     = false
 date       = false
 clock      = true
+notifications = true          # the bell: what past notifications said, and do not disturb
 power      = true
 fps        = false
 
@@ -18399,10 +18405,14 @@ WantedBy = "graphical-session.target"
 
 [containers.mios-sunshine.Service]
 Delegate = "yes"
-ExecStartPre = "/usr/bin/mkdir -p %h/.config/sunshine/cache"
+# The image is local: a host that was not installed from the baked system image has to build it once.
+ExecStartPre = ["/usr/bin/mkdir -p %h/.config/sunshine/cache", "-/usr/bin/miosd build-if-missing sunshine"]
 Restart = "on-failure"
 RestartSec = "5s"
-TimeoutStartSec = "120s"
+# A start that fails can be an image build without a network or disk space: try again ever more slowly.
+RestartSteps = 6
+RestartMaxDelaySec = "15min"
+TimeoutStartSec = "900s"
 
 
 # ─── Editions Matrix ─────────────────────────────────────────────────────────
@@ -19219,6 +19229,13 @@ template = "usr/share/mios/theme/templates/rofi.rasi.tmpl"
 target = "usr/share/mios/rofi/config.rasi"
 [dotfiles.registry.rofi.apply.target]
 linux = "~/.config/rofi/config.rasi"
+
+# The lock screen ([desktop.topbar.commands].lock). hyprlock exits at once when it finds no configuration.
+[dotfiles.registry.hyprlock]
+template = "usr/share/mios/theme/templates/hyprlock.conf.tmpl"
+target   = "etc/xdg/hypr/hyprlock.conf"
+[dotfiles.registry.hyprlock.apply.target]
+linux = "~/.config/hypr/hyprlock.conf"
 
 [dotfiles.registry.quickshell]
 template = "usr/share/mios/theme/templates/quickshell-Theme.qml.tmpl"
@@ -21239,7 +21256,7 @@ scheme = "https"
 title = "MiOS Cockpit"
 generic_name = "System Console"
 comment = "Open the Cockpit host web console at https://localhost:{port}/"
-icon = "utilities-system-monitor-symbolic"
+icon = "cockpit"
 categories = "System;Network;Settings;"
 keywords = "mios;cockpit;admin;console;system;"
 ai_hint = "Desktop entry for the MiOS Cockpit web console, providing a shortcut to the system administration interface at port 9090 for remote management and monitoring."
@@ -21249,7 +21266,7 @@ port_key = "code_server"
 title = "MiOS Code (code-server)"
 generic_name = "VS Code in a Browser"
 comment = "Open code-server at http://localhost:{port}/ in the default browser"
-icon = "visual-studio-code"
+icon = "text-editor-symbolic"
 categories = "Development;IDE;TextEditor;"
 keywords = "mios;code-server;vscode;editor;ide;git;"
 ai_hint = "Desktop entry for the code-server web IDE, providing a launcher for agents to identify and open the MiOS development environment at the local port 8080 via the system's default browser."
@@ -22124,6 +22141,7 @@ unit = [
     "tests/test-owui-preload-context.py",
     "tests/test-ai-tool-catalogue.py",
     "tests/test-arm-blade-ssh-proot.py",
+    "tests/test-desktop-session-features.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -23153,9 +23171,11 @@ fresnel_alpha = 1.0
 palette_bevel = "fg"
 bevel_alpha = 1.0
 
+# Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
+# runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-settings.path mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -23228,6 +23248,9 @@ After = "graphical-session.target"
 Requisite = "graphical-session.target"
 [user_units."mios-shell.service".Service]
 Type = "exec"
+# A session that ends without its shutdown hook leaves mios-desktop.target running: without a compositor the shell
+# aborts, and systemd would start it again every two seconds. Skipped here, it starts with the next session.
+ExecCondition = "/usr/bin/hyprctl -q version"
 ExecStart = "/usr/bin/quickshell --no-duplicate --path /usr/share/mios/quickshell/Config.qml"
 # The shell launches native apps; a HUD refresh must not signal those clients or their tmux servers.
 KillMode = "process"
@@ -23273,6 +23296,24 @@ ExecStart = "/usr/bin/miosd appmenu serve"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-appmenu.service".Install]
+WantedBy = "mios-desktop.target"
+
+# Input methods. GNOME starts an IBus daemon of its own; this session starts this one. Without a daemon the IBus portal
+# that sandboxed apps activate exits at once ("Not connected to the ibus bus"). No panel: IBus's own needs GNOME or X11.
+[user_units."mios-ibus.service".Unit]
+Description = "MiOS input methods (IBus daemon)"
+Documentation = "man:ibus-daemon(1)"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target dbus.socket"
+Requisite = "graphical-session.target"
+ConditionFileIsExecutable = "/usr/bin/ibus-daemon"
+[user_units."mios-ibus.service".Service]
+Type = "dbus"
+BusName = "org.freedesktop.IBus"
+ExecStart = "/usr/bin/ibus-daemon --panel disable"
+Restart = "on-failure"
+RestartSec = 2
+[user_units."mios-ibus.service".Install]
 WantedBy = "mios-desktop.target"
 
 # Float-first window placement daemon (src/mios-rs/miosd/src/placement.rs); tunables in

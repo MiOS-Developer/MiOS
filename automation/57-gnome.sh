@@ -17,7 +17,7 @@ install_packages_optional "gnome-core-apps"
 
 mios_log "Localsearch/tracker indexing disabled via static autostart override files in the usr/share/xdg/autostart/ overlay"
 
-mios_log "Qt Adwaita theming provided by usr/lib/environment.d/60-mios-qt-adwaita.conf overlay"
+mios_log "Qt theming provided by the usr/lib/environment.d/50-mios.conf overlay"
 
 mios_log "Install Bibata-Modern-Classic cursor"
 
@@ -44,11 +44,13 @@ mios_record_resolved Bibata-Modern-Classic "v${mios_pin_version}" \
     "${mios_pin_url} (${mios_pin_source})" "$mios_pin_sha"
 mios_ok "Bibata cursor installed: $(find "$BIBATA_DIR/cursors/" -mindepth 1 -maxdepth 1 | wc -l) cursors"
 
-if [ -d "$BIBATA_DIR/cursors" ]; then
-    update-alternatives --install /usr/share/icons/default/index.theme \
-        x-cursor-theme /usr/share/icons/Bibata-Modern-Classic/cursor.theme 100 2>/dev/null || true
-    mios_ok "X-cursor-theme alternative set to Bibata"
-fi
+# The "default" theme is what the compositor and every client without a cursor setting of its own load. libXcursor owns
+# the file that names it (Inherits=Adwaita), so update-alternatives refuses to link over it: write the file itself.
+install -d -m 0755 /usr/share/icons/default
+printf '[Icon Theme]\nName=Default\nComment=MiOS default cursor\nInherits=%s\n' "${BIBATA_DIR##*/}" \
+    > /usr/share/icons/default/index.theme
+chmod 0644 /usr/share/icons/default/index.theme
+mios_ok "Default cursor theme: ${BIBATA_DIR##*/}"
 
 mkdir -p /usr/share/cursors/xorg-x11
 ln -sf /usr/share/icons/Bibata-Modern-Classic /usr/share/cursors/xorg-x11/Bibata-Modern-Classic 2>/dev/null || true
