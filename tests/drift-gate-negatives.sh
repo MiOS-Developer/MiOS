@@ -6035,9 +6035,13 @@ test_pod_quadlets() {
     _pq_restore
     _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoration: ${_NEG_GATE_OUT}"
 
-    # Planted MIOS_PG_PASS (Law 11) and MIOS_ADGUARD_UID=0 (Law 6)
-    MIOS_PG_PASS="planted-secret-123" _neg_gate check_pod_quadlets && die "check_pod_quadlets passed with planted MIOS_PG_PASS"
-    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring MIOS_PG_PASS: ${_NEG_GATE_OUT}"
+    # A password from the environment in a unit (Law 11; no shipped unit takes one) and MIOS_ADGUARD_UID=0 (Law 6)
+    local toml="${ROOT}/usr/share/mios/mios.toml"; bak="$(mktemp)"; cp "$toml" "$bak"
+    printf '\n[containers.planted.Container]\nImage = "alpine"\nUser = "826"\nGroup = "826"\nEnvironment = ["POSTGRES_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}"]\n' >> "$toml"
+    MIOS_PG_PASS="planted-secret-123" _neg_gate check_pod_quadlets || true
+    cp "$bak" "$toml"; rm -f "$bak"
+    grep -q "Law 11" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets accepted a planted password: ${_NEG_GATE_OUT}"
+    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring the SSOT: ${_NEG_GATE_OUT}"
     MIOS_ADGUARD_UID=0 _neg_gate check_pod_quadlets && die "check_pod_quadlets passed with planted MIOS_ADGUARD_UID=0"
     _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring MIOS_ADGUARD_UID: ${_NEG_GATE_OUT}"
     log "check_pod_quadlets negative test passed"

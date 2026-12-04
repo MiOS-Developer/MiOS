@@ -1001,12 +1001,21 @@ mod pod_quadlets {
             );
         }
 
-        // 6. Negative control 1: Planted MIOS_PG_PASS fails closed with Law 11 violation
+        // 6. Negative control 1: a password that the environment plants into a unit fails closed with Law 11 violation.
+        // No shipped unit takes one, so a small SSOT of its own does.
         {
+            let planted = tempfile::tempdir().expect("create planted root");
+            fs::create_dir_all(planted.path().join("usr/share/mios")).expect("create SSOT dir");
+            fs::write(
+                planted.path().join("usr/share/mios/mios.toml"),
+                "[containers.planted.Container]\nImage = \"alpine\"\nUser = \"826\"\nGroup = \"826\"\n\
+                 Environment = [\"POSTGRES_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}\"]\n",
+            )
+            .expect("write planted SSOT");
             let secret_output = Command::new(bin_path)
                 .arg("pod-quadlets")
                 .arg("--root")
-                .arg(&root)
+                .arg(planted.path())
                 .arg("--check")
                 .env("MIOS_PG_PASS", "planted-secret-123")
                 .output()
