@@ -70,8 +70,7 @@ server() {
             if [ -f /run/mios-pgvector/passwd ] && [ -n "$wrapper" ]; then
                 export LD_PRELOAD=$wrapper NSS_WRAPPER_PASSWD=/run/mios-pgvector/passwd NSS_WRAPPER_GROUP=/etc/group; fi
             exec bash /pg/usr/local/bin/docker-entrypoint.sh "$@" >>/tmp/server.log 2>&1' - "$@"
-    local n
-    for n in $(seq 1 60); do as mios-pgvector pg_isready -q -h 127.0.0.1 -p 8600 && return 0; sleep 1; done
+    for _ in $(seq 1 60); do as mios-pgvector pg_isready -q -h 127.0.0.1 -p 8600 && return 0; sleep 1; done
     as mios-pgvector tail -20 /tmp/server.log; exit 1
 }
 admin() { as mios-pgvector psql -p 8600 -U mios -d mios -v ON_ERROR_STOP=1 -XqAt "$@"; }
@@ -144,7 +143,7 @@ import sys
 sys.path.insert(0, "/usr/lib/mios")
 import mios_db_config
 assert isinstance(mios_db_config.load_db_config(), dict) and mios_db_config._LOAD_DB_CONFIG_CACHE is not None'
-works "mios_backup: the whole database, as in the backup service" may mios_backup root bash -c 'eval "$(python3 /usr/lib/mios/mios_db_login.py)"; pg_dump --no-password | grep -q "^k1"'
+works "mios_backup: the whole database, as in the backup service" may mios_backup root bash -c 'python3 /usr/lib/mios/mios_db_login.py pg_dump --no-password | grep "^k1"'
 works "mios_optimize: the real program" may mios_optimize root python3 /usr/libexec/mios/db/mios-pgvector-optimize.py
 works "mios_account_sync: reads the people" may mios_account_sync root python3 /usr/libexec/mios/mios-pg-query "SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]') FROM account a"
 works "mios_sys_env: the real program" may mios_sys_env root python3 /usr/libexec/mios/mios-sys-env refresh

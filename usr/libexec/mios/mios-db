@@ -119,16 +119,16 @@ print(json.dumps({"model": sys.argv[1], "input": sys.argv[2]}))
 fi
 
 if [ "$MODE" = "pg" ]; then
-    eval "$(python3 "${BASH_SOURCE[0]%/*}/../../lib/mios/mios_db_login.py")"     # PGHOST, PGUSER and the others
+    login=(python3 "${BASH_SOURCE[0]%/*}/../../lib/mios/mios_db_login.py")
     pa=(-w)
     [ "$JSON" = "1" ] && pa+=(-At)
     if [ -n "$FILE" ]; then pa+=(-f -); else pa+=(-c "$PG_SQL"); fi
     if command -v psql >/dev/null 2>&1; then
-        exec psql "${pa[@]}" < "${FILE:-/dev/null}"
+        exec "${login[@]}" psql "${pa[@]}" < "${FILE:-/dev/null}"
     fi
     if command -v podman >/dev/null 2>&1 \
        && podman ps --format '{{.Names}}' 2>/dev/null | grep -q '^mios-pgvector$'; then
-        exec podman exec -i -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector psql "${pa[@]}" < "${FILE:-/dev/null}"
+        exec "${login[@]}" podman exec -i -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector psql "${pa[@]}" < "${FILE:-/dev/null}"
     fi
     if [ -x /usr/libexec/mios/mios-pg-query ]; then
         if [ -n "$FILE" ]; then

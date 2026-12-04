@@ -46,7 +46,8 @@ def url(c=None):
     return f"postgresql://{user}:{password}@{host}:{c['port']}/{c['dbname']}"
 
 
-if __name__ == "__main__":      # for shell programs: eval "$(python3 /usr/lib/mios/mios_db_login.py)"
-    import shlex
+if __name__ == "__main__":      # mios_db_login.py <command...>: runs a program of PostgreSQL with this login
+    import sys
     names = {"host": "PGHOST", "port": "PGPORT", "user": "PGUSER", "password": "PGPASSWORD", "dbname": "PGDATABASE"}
-    print("export", *(f"{names[key]}={shlex.quote(str(value))}" for key, value in login().items()))
+    os.environ.update({names[key]: str(value) for key, value in login().items()})
+    os.execvp(sys.argv[1], sys.argv[1:])

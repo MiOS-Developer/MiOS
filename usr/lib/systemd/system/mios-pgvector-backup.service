@@ -33,7 +33,7 @@ Environment=MIOS_PORTS_PGVECTOR=8600
 # ReadWritePaths are dropped; keep the light hardening below.
 ProtectHome=true
 PrivateTmp=true
-# Logical dump over loopback-trust, gzip'd + timestamped, then prune to the
+# Logical dump, gzip'd + timestamped, then prune to the
 # newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0
 # (degrade-open): gate-off, missing client, or a dump error logs and succeeds.
 ExecStart=/bin/sh -c '\
@@ -44,7 +44,6 @@ ExecStart=/bin/sh -c '\
   KEEP="$$MIOS_PGVECTOR_BACKUP_KEEP"; [ -z "$$KEEP" ] && KEEP="7"; \
   case "$$KEEP" in *[!0-9]*|"") KEEP=7 ;; esac; \
   [ "$$KEEP" -lt 1 ] && KEEP=1; \
-  eval "$$(python3 /usr/lib/mios/mios_db_login.py)"; \
   if ! command -v podman >/dev/null 2>&1; then \
     echo "mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)"; \
     exit 0; \
@@ -55,7 +54,7 @@ ExecStart=/bin/sh -c '\
   RAW="$$DIR/.mios-pgvector-$$TS.sql.partial"; \
   ERR="$$DIR/.mios-pgbackup.err"; \
   rc=0; \
-  podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > "$$RAW" 2>"$$ERR" || rc=$$?; \
+  python3 /usr/lib/mios/mios_db_login.py podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > "$$RAW" 2>"$$ERR" || rc=$$?; \
   if [ "$$rc" -ne 0 ] || [ ! -s "$$RAW" ]; then \
     echo "mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 "$$ERR" 2>/dev/null)"; \
     rm -f "$$RAW" "$$ERR" 2>/dev/null || true; \
