@@ -1532,6 +1532,30 @@ class TestTailscaleServices(unittest.TestCase):
         self.assertEqual(self._run(_S_LLM), [])
         self.assertEqual(self.out["rc"], 0, "a service that does not run here failed the run")
 
+    def test_a_wsl_guest_hosts_services_on_its_windows_host_and_changes_nothing_else(self):
+        release = os.path.join(self.d, "osrelease")
+        with open(release, "w") as f:
+            f.write("6.18.0-microsoft-standard-WSL2\n")
+        guest = (f"m.OSRELEASE = {release!r}\n"
+                 "view = m.mios_toml.operator_view\n"
+                 "def patched(*a, **k):\n"
+                 "    got = view(*a, **k)\n"
+                 "    got[0]['tailscale']['status'] = {'wsl_source': 'windows-host', 'windows_cli': CLI}\n"
+                 "    return got\n"
+                 "m.mios_toml.operator_view = patched\n")
+        want = [f"serve --bg --service=svc:llm-light --https=443 --set-path=/ {self.web}"]
+        route = "[tailscale.serve.routes.llm_light]\nenabled = false"
+        toml = _svc_toml(self.d, self.up, _S_LLM).replace("[tailscale.serve]\nenabled = false", "[tailscale.serve]\nenabled = true")
+        toml = toml.replace(route, route.replace("false", "true"))
+        self._run("", toml=toml, code="import os\nCLI = os.environ['PATH'].split(':')[0] + '/tailscale'\n" + guest)
+        self.assertEqual(self.calls, want, "the guest changed its Windows host's own Tailscale settings or routes")
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        self._run("", toml=toml, code="CLI = '/nonexistent/tailscale.exe'\n" + guest)
+        self.assertEqual((self.calls, self.out["rc"]), ([], 0), "a guest without interop fell back to its own tailscale")
+        self._run("", toml=toml)                      # control: the same SSOT on a machine with its own tailscaled
+        self.assertTrue([c for c in self.calls if c.startswith("set ")])
+        self.assertIn(f"serve --bg --https={self.up} --set-path=/ {self.web}", self.calls)
+
     def test_post_and_tls_upstreams_are_probed_as_such(self):
         from unittest import mock
         mod = load_sync(_SCRIPT)

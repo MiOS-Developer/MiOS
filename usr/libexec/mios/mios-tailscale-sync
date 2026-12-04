@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies and the [tailscale.services.*] svc: named services it owns (advertise / drain / clear for failover across every matching host), prints the tailnet policy they need (--policy) and serves the read-only agent share (--share-serve).
 # AI-related: /usr/share/mios/mios.toml, /etc/mios/mios.toml, tailscaled.service, mios-headscale, mios-tailscale-sync.timer, test_mios_tailscale_sync.py, usr/share/mios/windows/mios-tailscale-serve.ps1
-# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, plan_services, svc_cmd, gate_service, sync_services, render_policy, sync_serve, share_serve
+# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, machine_ahead, windows_host_cli, plan_services, svc_cmd, gate_service, sync_services, render_policy, sync_serve, share_serve
 """'MiOS' Tailscale mesh client synchronization daemon/helper.
 
 Derives Tailscale connection settings from layered mios.toml SSOT:
@@ -87,6 +87,10 @@ require_auth, a vendor-default login) is withdrawn at once. Ownership is the sam
 serve-owned.json record; a hand-made or foreign handler is never touched, a service
 drained by hand stays drained, and `serve reset` is never run. When this node serves the
 forge_http endpoint of a service, the Forgejo drop-in follows that service's name.
+A WSL guest whose tailnet node is its Windows host ([tailscale.status].wsl_source)
+publishes its services there, through that host's tailscale.exe, and nothing else of that
+node is read or changed. A service or route that a machine cannot offer (its upstream is
+not running, or asks for no login) is logged; only one it already offered fails the run.
 --policy prints the tagOwners, autoApprovers.services, grants and service definitions
 the SSOT needs, for the operator to review -- this sync never edits tailnet policy.
 
@@ -213,6 +217,25 @@ def _load_config(data: dict | None = None) -> dict:
 
 
 _SOCKET = ""  # --socket=PATH: a tailscaled on its own socket
+_CLI = ""     # the Windows host's tailscale.exe while a WSL guest publishes its services there
+OSRELEASE = "/proc/sys/kernel/osrelease"
+
+
+def windows_host_cli(data: dict) -> str | None:
+    """None on a machine with a tailscaled of its own. On a WSL guest whose tailnet node is its Windows
+    host ([tailscale.status].wsl_source = "windows-host"): that host's tailscale.exe, or "" when WSL
+    cannot run it. Windows forwards its own 127.0.0.1:<port> to the guest's listener on that port, so a
+    service proxy to [network].loopback reaches the guest's upstream from either side."""
+    status = (data.get("tailscale") or {}).get("status") or {}
+    try:
+        with open(OSRELEASE, encoding="ascii", errors="replace") as f:
+            wsl = "microsoft" in f.read().lower()
+    except OSError:
+        wsl = False
+    if not wsl or status.get("wsl_source") != "windows-host":
+        return None
+    cli = str(status.get("windows_cli") or "")
+    return cli if os.path.isabs(cli) and os.path.isfile(cli) and os.access(cli, os.X_OK) else ""
 
 
 def _ts(ts_bin: str, *args: str) -> list[str]:
@@ -220,6 +243,8 @@ def _ts(ts_bin: str, *args: str) -> list[str]:
 
 
 def find_tailscale() -> str:
+    if _CLI:
+        return _CLI
     for b in ("tailscale", "/usr/bin/tailscale", "/usr/sbin/tailscale"):
         if shutil.which(b) or os.path.isfile(b):
             return b
@@ -511,6 +536,10 @@ def _fmt(path: tuple[float, float]) -> str:
 
 
 def sync_mesh(dry_run: bool = False, data: dict | None = None) -> int:
+    data = _load_data() if data is None else data
+    if windows_host_cli(data) is not None:
+        _log("the Windows host is this guest's tailnet node -- its Tailscale settings are left as they are")
+        return 0
     cfg = _load_config(data)
     if not cfg["enabled"]:
         _log("Tailscale is disabled in SSOT [tailscale].enabled=false")
@@ -1514,10 +1543,19 @@ def render_policy(data: dict) -> dict:
 
 
 def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = None) -> int:
+    global _CLI
     data = _load_data() if data is None else data
     state = _owned_state_path(data)
     owned = _read_json(state) if state else {}
-    desired, errors = render_routes(data)
+    guest = windows_host_cli(data)
+    if guest == "":
+        _log("serve: WSL cannot run the Windows host's tailscale ([tailscale.status].windows_cli) -- nothing published")
+        return 0
+    if guest:
+        # The Windows host's port forward carries the node-name ports ([firewall.windows].expose).
+        _CLI, desired, errors = guest, [], []
+    else:
+        desired, errors = render_routes(data)
     for r in list(desired):
         why = _vendor_default_login(data, r["credential"]) if r.get("credential") else ""
         why = why or (_auth_refusal(r) if r.get("require_auth") else "")
@@ -1530,7 +1568,7 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
             desired.remove(r)
     for e in errors:
         _log(f"serve: route {e}")
-    migrate = bool(state) and LEGACY_TTYD_MARK not in owned
+    migrate = bool(state) and not guest and LEGACY_TTYD_MARK not in owned
     services, svc_errors, _settings = render_services(data)       # logged by sync_services
     in_play = (bool(desired) or any(_is_rkey(k) for k in owned) or bool(services) or bool(svc_errors)
                or any(k.startswith("svc:") for k in owned))

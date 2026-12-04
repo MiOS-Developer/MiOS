@@ -240,13 +240,11 @@ OnUnitActiveSec = "1h"
 WantedBy = "timers.target"
 
 [units."mios-tailscale-sync.service".Unit]
-comment = "# AI-hint: Oneshot that applies SSOT [tailscale] to the live node with `tailscale set` and fails the exit node over along [tailscale].exit_nodes.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, mios-tailscale-sync.timer, tailscaled.service"
+comment = "# AI-hint: Oneshot that applies SSOT [tailscale] to the live node with `tailscale set`, fails the exit node over along [tailscale].exit_nodes and hosts [tailscale.services]. On a WSL guest it hosts the services on the Windows host's Tailscale and changes nothing else there.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, mios-tailscale-sync.timer, tailscaled.service"
 Description = "'MiOS' Tailscale SSOT sync and exit-node failover"
 After = ["tailscaled.service", "network-online.target"]
 Wants = ["network-online.target"]
 ConditionPathExists = "/usr/bin/tailscale"
-# The Windows host owns the WSL guest's mesh identity and forwarded routes.
-ConditionVirtualization = "!wsl"
 
 [units."mios-tailscale-sync.service".Service]
 Type = "oneshot"
@@ -13069,7 +13067,8 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 # [ports].tailnet_https under its path. Only the enabled toggles follow the operator tier
 # ([security.operator_tier]); everything else is vendor/host.
 # Serve is ON (operator decision) where tailscaled runs (Blades, Linux nodes). MiOS-DEV has none: a Windows host
-# serves it through its portproxy and the direct host:port ([firewall.windows] tailnet_only), never `tailscale serve`.
+# publishes its node-name ports through its portproxy ([firewall.windows] tailnet_only), never with a serve route;
+# only the shared names of [tailscale.services] are served there, by the guest's mios-tailscale-sync.
 [tailscale.serve]
 enabled    = true
 
