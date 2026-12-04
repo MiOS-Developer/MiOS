@@ -145,6 +145,37 @@ class RuntimeEnvironment(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("flatpak run", result.stdout)
 
+    def test_zen_start_themes_only_a_zen_profile_without_the_current_theme(self):
+        gecko = {}
+        for name, home in (("zen", ".var/app/app.zen_browser.zen/.zen"), ("firefox", ".mozilla/firefox")):
+            gecko[name] = self.root / home / "fixture.default"
+            gecko[name].mkdir(parents=True)
+            gecko[name].with_name("profiles.ini").write_text(
+                "[Profile0]\nPath=fixture.default\nIsRelative=1\n[Profile1]\nPath=deleted\nIsRelative=1\n")
+        css, user_js = gecko["zen"] / "chrome/userChrome.css", gecko["zen"] / "user.js"
+
+        def start(app):
+            # `flatpak run --help APP` prints its help instead of starting the app.
+            subprocess.run([str(ROOT / "usr/libexec/mios/mios-flatpak-run"), "--help", app], timeout=60,
+                           env={"HOME": str(self.root), "PATH": os.defpath, "LANG": "C.UTF-8",
+                                "MIOS_TOML_ROOT": str(ROOT), "MIOS_VENDOR_TOML": str(ROOT / "usr/share/mios/mios.toml"),
+                                "MIOS_AI_ENDPOINT": "https://elsewhere.invalid/v1"}, capture_output=True, text=True)
+
+        start("org.gnome.Epiphany")
+        self.assertFalse(css.exists())
+        start("app.zen_browser.zen")
+        self.assertIn("BEGIN MiOS managed theme", css.read_text())
+        self.assertIn("zen.view.compact.enable-at-startup", user_js.read_text())
+        self.assertNotIn("elsewhere.invalid", user_js.read_text())
+        # A themed profile keeps what the user changed; an outdated theme is replaced.
+        user_js.write_text("// mine\n")
+        start("app.zen_browser.zen")
+        self.assertEqual(user_js.read_text(), "// mine\n")
+        css.write_text(css.read_text().replace("{", "{ /* old */", 1))
+        start("app.zen_browser.zen")
+        self.assertNotIn("/* old */", css.read_text())
+        self.assertEqual(sorted(p.name for p in gecko["firefox"].iterdir()), [])
+
     def test_every_compatibility_launch_uses_shared_boundary(self):
         for relative in ("flatpak-launch", "mios-flatpak-preflight", "mios-hermes-browser", "mios-launch"):
             text = (ROOT / "usr/libexec/mios" / relative).read_text()

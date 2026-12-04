@@ -27,6 +27,28 @@ if [ -z "${TERM:-}" ] && [ "${MIOS_KEEP_STDIO:-0}" != "1" ]; then
     fi
 fi
 
+# Zen creates its profiles at its first start, and only mios-theme-render themes them ([browser.zen]).
+_here="$(dirname "$(readlink -f "$0")")"
+_unthemed() {  # PROFILES_INI: the first of its profiles without the current theme, found without Python
+    sed -n 's/^Path=//p' "$1" | while IFS= read -r _p; do
+        case "$_p" in /*) ;; *) _p="${1%/*}/$_p" ;; esac
+        [ -d "$_p" ] || continue
+        for _css in userChrome.css:gecko-userChrome.css userContent.css:mios-web.css; do
+            case "$(cat "$_p/chrome/${_css%:*}" 2>/dev/null)" in
+                *"$(cat "$_here/../../share/mios/theme/${_css#*:}")"*) ;;
+                *) printf '%s\n' "$_p"; break 2 ;;
+            esac
+        done
+    done
+}
+for _ini in "${HOME:-}"/.var/app/*/.zen/profiles.ini; do
+    _app="${_ini%/.zen/profiles.ini}"; _app="${_app##*/}"
+    case " $* " in
+        *" $_app "*) [ -z "$(_unthemed "$_ini")" ] ||
+            "$_here/mios-theme-render" --web --flatpak "$_app" >/dev/null || : ;;
+    esac
+done
+
 # Shared native boundary retains runtime/API and explicit operator values while
 # removing unneeded generated configuration. The resolver remains available on demand.
 exec mios-gen application-exec --root "${MIOS_TOML_ROOT:-/}" -- /usr/bin/flatpak run "$@"
