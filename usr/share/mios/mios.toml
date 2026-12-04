@@ -21424,6 +21424,7 @@ smart_window       = true               # browser.smartwindow.enabled: the chat 
 page_tools         = false              # true: the chat itself may read open pages and tabs. That makes a question so long that a processor needs many minutes
 memories           = false              # browser.smartwindow.memories.*: learns from chats and visited pages, which keeps MiOS AI busy
 chat_enabled       = true               # browser.ml.chat.enabled
+web_assistants     = true               # the chat bar's menu also offers the assistants on the web that the browser knows. One is contacted when the person chooses it
 search_suggestions = false              # browser.search.suggest.enabled: true sends what is typed into the chat to the search engine, letter by letter
 chat_shortcuts     = true               # browser.ml.chat.shortcuts: questions about a selection or a page
 page_chars         = 8000               # "Summarize page": so much text of the page goes with the question
