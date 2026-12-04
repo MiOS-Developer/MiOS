@@ -261,6 +261,10 @@ def _ssot_domain_override(user_text: str, model_dom: Optional[str]) -> Optional[
     tok_set = set(toks)
     scores: dict[str, float] = {d: 0.0 for d in _ROUTING_DOMAINS}
     for dom, ex_list in d2examples.items():
+        # One word is a request only if it names an action of the domain ("screenshot"). "hello" is just
+        # conversation, also when an example types it into a window.
+        if len(tok_set) == 1 and not tok_set & d2words.get(dom, set()):
+            continue
         for ex in ex_list:
             if not ex:
                 continue

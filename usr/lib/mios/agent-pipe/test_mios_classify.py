@@ -154,6 +154,22 @@ class TestRouteDomain(unittest.TestCase):
         self.assertIsNone(M._ssot_domain_override("What was the last item number acknowledged?", None))
 
 
+class TestConversationStaysConversation(unittest.TestCase):
+    def test_a_greeting_is_not_a_desktop_task(self):
+        """The shipped verbs have examples that type "hello" somewhere; saying hello must not start a desktop task."""
+        ssot = tomllib.loads((Path(__file__).resolve().parents[3] / "share/mios/mios.toml").read_text())
+        catalog = {name: cfg for name, cfg in ssot["verbs"].items() if isinstance(cfg, dict)}
+        _configure(domains=ssot["routing"]["domains"])
+        M.configure(verb_catalog=catalog)
+        try:
+            for text in ("hello", "Hello!", "thanks", "ok", "good morning"):
+                self.assertIsNone(M._ssot_domain_override(text, None), text)
+            self.assertEqual(M._ssot_domain_override("take a screenshot", "computer_use"), "computer_use")
+            self.assertEqual(M._ssot_domain_override("screenshot", "computer_use"), "computer_use")
+        finally:
+            _configure()
+
+
 class TestCanonicalMicroModel(unittest.TestCase):
     """Exercise the shipped TOML, real config reader and both classifier payloads."""
 
