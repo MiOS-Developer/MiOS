@@ -20,6 +20,19 @@ compositor, Hypr3D, the glass and the wallpaper. The first match wins:
 - The numbers are in `[desktop.framerate.tiers]`. The configurator lists them under Displays.
 - `miosd framerate status` shows the running tier.
 
+## Power profiles
+
+Choose one in the power menu of the top bar, or in Settings > Power, which lists the first three.
+
+| Profile | TuneD profile | What it does |
+|---|---|---|
+| MiOS Power Saver | `mios-host-powersave` | no CPU boost; NVIDIA GPUs get 55 % of their default power limit |
+| MiOS Balanced | `mios-host` | the CPU idles and boosts as needed |
+| MiOS Performance | `mios-host-performance` | full CPU clocks and short idle states; on an AMD X3D CPU, the large-cache cores first |
+| MiOS Gaming | `mios-host-performance` | the same, plus GameMode and its frame-rate tier |
+
+The profiles are in `[host.tuning.profiles]`, their names in `[desktop.topbar] power_profiles`. `tuned-adm active` shows the running one.
+
 ## How D is held on an output
 
 | Output | Mechanism |

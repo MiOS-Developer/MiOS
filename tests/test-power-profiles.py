@@ -185,6 +185,27 @@ class ThermalGovernor(unittest.TestCase):
         self.assertLessEqual(len(queries), 10)
 
 
+class SettingsNames(unittest.TestCase):
+    def test_gnome_settings_shows_the_mios_names(self):
+        rows = [r for r in ssot()["desktop"]["topbar"]["power_profiles"] if "settings" in r]
+        self.assertEqual({r["profile"] for r in rows}, {"power-saver", "balanced", "performance"})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "en_US/LC_MESSAGES/gnome-control-center-2.0.mo")
+            env = dict(os.environ, MIOS_VENDOR_TOML=f"{ROOT}/usr/share/mios/mios.toml", MIOS_HOST_TOML="/nonexistent",
+                       MIOS_USER_TOML="/nonexistent")
+            subprocess.run([sys.executable, f"{ROOT}/usr/libexec/mios/mios-settings-names", out], env=env, check=True, timeout=60)
+            names = gettext.translation("gnome-control-center-2.0", tmp, ["en_US"])
+        for r in rows:
+            self.assertEqual(names.pgettext("Power profile", r["settings"]).replace("_", ""), r["label"])
+        self.assertEqual(names.gettext("Power Mode"), "Power Mode", "every other text stays")
+
+    @unittest.skipUnless(shutil.which("gnome-control-center"), "GNOME Settings missing")
+    def test_the_installed_settings_app_still_uses_these_names(self):
+        app = Path(shutil.which("gnome-control-center")).read_bytes()
+        names = [r["settings"] for r in ssot()["desktop"]["topbar"]["power_profiles"] if "settings" in r]
+        self.assertEqual([n for n in names if f"Power profile\x04{n}\0".encode() not in app], [])
+
+
 # A power-profiles service and a GameMode service on a private bus. Each write and call is appended to the log.
 SERVICES = r"""
 import sys
