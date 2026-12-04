@@ -1730,6 +1730,83 @@ improvable_targets = ["prompt", "skill", "config"]
 protected_targets  = ["evaluator", "eval_data", "lane_config", "selfimprove"]
 max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded change)
 
+# ----------------------------------------------------------------------------
+# [shared_login] -- the one login database of all MiOS machines: the people, their logins, programs and codes.
+# mios-login-db.py makes its files from this table, the same way on an image, a package installation, Windows and
+# an overlay. The people are not here: PostgreSQL decides who they are. Without servers, every machine asks its own.
+# ----------------------------------------------------------------------------
+[shared_login]
+servers          = []     # how the Portal reaches the database on each machine: PostgreSQL connection texts
+certificate_days = 365    # each machine's own certificate
+
+# Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
+# passwords exist. The socket is inside the container and shared with nobody, so only the machine's root reaches it.
+connections = [
+  "hostssl  login  +portal   all  cert",
+  "local    all    postgres       trust",
+]
+
+tables = '''
+BEGIN;
+
+CREATE TABLE account (
+    name          text PRIMARY KEY CHECK (name ~ '^[a-z_][a-z0-9_-]{0,30}$'),
+    kind          text NOT NULL DEFAULT 'user' CHECK (kind = 'user'),
+    display       text,
+    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine
+    gid           integer,
+    groups        text,
+    is_admin      boolean NOT NULL DEFAULT false,
+    os_targets    text NOT NULL DEFAULT 'none',             -- both | linux | windows | none
+    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.
+    password_hash text CHECK (password_hash ~ '^\$[0-9a-z]+\$[A-Za-z0-9./$=,+-]+$'),
+    enabled       boolean NOT NULL DEFAULT true,
+    home_dir      text,
+    shell         text,
+    meta          jsonb,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))
+);
+
+-- As in schema-init.sql. tests/test-shared-login.py compares the two.
+CREATE TABLE portal_client (
+    client_id     text PRIMARY KEY,
+    redirect_uris text NOT NULL,
+    created       double precision NOT NULL,
+    allowed       integer NOT NULL
+);
+CREATE TABLE portal_code (
+    code_hash    text PRIMARY KEY,
+    client_id    text NOT NULL,
+    redirect_uri text NOT NULL,
+    resource     text NOT NULL,
+    challenge    text NOT NULL,
+    login        text NOT NULL,
+    expires      double precision NOT NULL
+);
+CREATE TABLE portal_session (
+    id       text PRIMARY KEY,
+    login    text NOT NULL,
+    host     text NOT NULL,
+    username text NOT NULL,
+    password text NOT NULL,
+    expires  double precision NOT NULL
+);
+
+-- Each machine signs in as itself: CREATE ROLE "<machine>" LOGIN IN ROLE portal
+-- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
+CREATE ROLE portal NOLOGIN;
+GRANT SELECT ON account TO portal;
+GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+
+COMMIT;
+'''
+
+[shared_login.settings]   # postgresql.conf
+ssl                      = "on"
+ssl_min_protocol_version = "TLSv1.3"
+synchronous_commit       = "on"     # a login counts only once it is saved
+
 [portal]
 # Externally-reachable name for the portal's service tiles (e.g. a Tailscale
 # MagicDNS name whose HTTPS cert `tailscale serve` binds to). EMPTY by default:

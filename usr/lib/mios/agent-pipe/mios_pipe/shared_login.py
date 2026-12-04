@@ -48,19 +48,23 @@ class _NothingSaved(Exception):
 
 
 async def _answer(conn, sql, params):
-    conn.warnings.clear()
     try:
-        await conn.execute("BEGIN")
-        cur = await conn.execute(sql, params or {})
-        rows = await cur.fetchall() if cur.description else []
-        await conn.execute(_SAVE)
-    except Exception as exc:
-        raise _NothingSaved from exc
-    await conn.execute("COMMIT")
-    # A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
-    if conn.warnings:
-        raise RuntimeError("the save was not confirmed")
-    return rows
+        conn.warnings.clear()
+        try:
+            await conn.execute("BEGIN")
+            cur = await conn.execute(sql, params or {})
+            rows = await cur.fetchall() if cur.description else []
+            await conn.execute(_SAVE)
+        except Exception as exc:
+            raise _NothingSaved from exc
+        await conn.execute("COMMIT")
+        # A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
+        if conn.warnings:
+            raise RuntimeError("the save was not confirmed")
+        return rows
+    except BaseException:
+        conn.pgconn.finish()
+        raise
 
 
 async def ask(sql, params=None):
@@ -79,7 +83,7 @@ async def _ask(sql, params):
         for reuse in (True, False):         # a free connection may have ended meanwhile
             if reuse and not _free.get(server):
                 continue
-            conn, late, rows = _free[server].pop() if reuse else None, None, None
+            conn, late = _free[server].pop() if reuse else None, None
             try:
                 if not conn:
                     async with asyncio.timeout_at(end):
@@ -97,6 +101,4 @@ async def _ask(sql, params):
             finally:
                 if late:
                     late.cancel()
-                if conn and rows is None:
-                    conn.pgconn.finish()
     return None

@@ -26,11 +26,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
-POSTGRES = ROOT / "usr/share/mios/postgres"
+LOGIN_DB = ROOT / "usr/libexec/mios/db/mios-login-db.py"       # makes the files a real machine has, from mios.toml
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="shared-login-"))
 NAMES = ("a", "b", "c")
 AI = "ai.tail0000.ts.net"
 failed = []
+os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
 
 
 def check(name, ok, detail=""):
@@ -108,10 +109,7 @@ class Server:
         self.dir.mkdir()
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.port = s.getsockname()[1]
-        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "30",
-            "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}", "-addext", "basicConstraints=critical,CA:FALSE",
-            "-keyout", self.dir / "key", "-out", self.dir / "crt")
-        os.chmod(self.dir / "key", 0o600)
+        run(sys.executable, LOGIN_DB, "certificate", self.dir, name)
         Server.all[name] = self
 
     def link(self, other):
@@ -121,13 +119,13 @@ class Server:
                 f" sslcert={self.dir}/crt sslkey={self.dir}/key sslrootcert={TMP}/machines")
 
     def configure(self, **more):
-        options = {"listen_addresses": "127.0.0.1", "port": self.port, "unix_socket_directories": self.dir, "ssl": "on",
+        options = {"listen_addresses": "127.0.0.1", "port": self.port, "unix_socket_directories": self.dir,
                    "ssl_cert_file": self.dir / "crt", "ssl_key_file": self.dir / "key", "ssl_ca_file": TMP / "machines",
                    "shared_buffers": "16MB", "max_connections": 60, "wal_sender_timeout": "5s", "wal_receiver_timeout": "5s",
                    "wal_retrieve_retry_interval": "1s", "wal_log_hints": "on", "cluster_name": self.name,
                    "synchronous_standby_names": self.confirmer, **more}
-        (self.data / "postgresql.conf").write_text("".join(f"{k} = '{v}'\n" for k, v in options.items()))
-        (self.data / "pg_hba.conf").write_text((POSTGRES / "login-hba.conf").read_text() + "hostssl replication all all cert\n")
+        (self.data / "postgresql.conf").write_text((TMP / "postgresql.conf").read_text() + "".join(f"{k} = '{v}'\n" for k, v in options.items()))
+        (self.data / "pg_hba.conf").write_text((TMP / "pg_hba.conf").read_text() + "hostssl replication all all cert\n")
 
     def start(self):
         run("pg_ctl", "-D", self.data, "-l", self.dir / "log", "-w", "start")
@@ -274,6 +272,7 @@ def portal_process(servers, without):
 
 def start_machines(confirmed):
     """a is in charge; b and c hold copies, and b confirms its saves."""
+    run(sys.executable, LOGIN_DB, "files", TMP)
     a, b, c = (Server(name) for name in NAMES)
     (TMP / "machines").write_text("".join((s.dir / "crt").read_text() for s in (a, b, c)))
     cables.update({(x.name, y.name): Cable(y.port) for x in (a, b, c) for y in (a, b, c) if x is not y})
@@ -281,11 +280,12 @@ def start_machines(confirmed):
     a.configure()
     a.start()
     a.psql("CREATE DATABASE login", "postgres")
-    run("psql", "-h", a.dir, "-p", a.port, "-U", "postgres", "-d", "login", "-Xqv", "ON_ERROR_STOP=1", "-f", POSTGRES / "login-schema.sql")
+    run("psql", "-h", a.dir, "-p", a.port, "-U", "postgres", "-d", "login", "-Xqv", "ON_ERROR_STOP=1", "-f", TMP / "tables.sql")
     for name in NAMES:
         a.psql(f"CREATE ROLE {name} LOGIN REPLICATION IN ROLE portal")
-    a.psql("INSERT INTO account (name, uid, is_admin, password_hash, meta) VALUES ('owner', 1000, true, '$6$x$x', NULL),"
-           " ('anna', 2001, false, '$6$x$x', '{\"services\": [\"portal\", \"ai\"]}')")
+    a.psql(run(sys.executable, LOGIN_DB, "first-account", input="$6$x$x"))
+    a.psql("UPDATE account SET name = 'owner' WHERE uid = 1000;"
+           "INSERT INTO account (name, uid, password_hash, meta) VALUES ('anna', 2001, '$6$x$x', '{\"services\": [\"portal\", \"ai\"]}')")
     for copy in (b, c):
         copy.copy_of(a)
     if confirmed:
@@ -391,9 +391,9 @@ def rules(a):
         check(f"a machine cannot change the people ({change.split()[0]})", "permission denied" in done.stderr, done.stderr)
 
     def table(file, name):
-        return re.search(rf"CREATE TABLE (?:IF NOT EXISTS )?{name} \((.*?)\n\);", (POSTGRES / file).read_text(), re.S)[1].split()
+        return re.search(rf"CREATE TABLE (?:IF NOT EXISTS )?{name} \((.*?)\n\);", file.read_text(), re.S)[1].split()
     for name in ("portal_client", "portal_code", "portal_session"):
-        check(f"{name} is the same as in schema-init.sql", table("login-schema.sql", name) == table("schema-init.sql", name))
+        check(f"{name} is the same as in schema-init.sql", table(TMP / "tables.sql", name) == table(ROOT / "usr/share/mios/postgres/schema-init.sql", name))
 
 
 def cut_off(a, b, c, on_a, on_b):

@@ -3,6 +3,7 @@
 # AI-related: usr/libexec/mios/db/mios-people-merge.py, tests/with-postgres.sh, usr/share/mios/postgres/schema-init.sql
 """tests/with-postgres.sh '$PY tests/test-people-merge.py'"""
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ EXPORT = "SELECT jsonb_agg(to_jsonb(a)) FROM account a"
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="people-merge-"))
 PORT = "6100"
 failed = []
+os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
 
 
 def check(name, ok, detail=""):
@@ -76,11 +78,12 @@ def rehearse():
     """The whole move on throwaway databases: dump, load, sign out, go back."""
     run("initdb", "-D", TMP / "data", "-U", "postgres", "-A", "trust", "-E", "UTF8", "--locale", "C")
     run("pg_ctl", "-D", TMP / "data", "-o", f"-p {PORT} -k {TMP} -c listen_addresses=", "-l", TMP / "log", "-w", "start")
+    run(sys.executable, ROOT / "usr/libexec/mios/db/mios-login-db.py", "files", TMP)
     for db in (*MACHINES, "login", "back"):
         run("createdb", "-h", TMP, "-p", PORT, "-U", "postgres", db)
         if db != "back":
-            schema = "login-schema.sql" if db == "login" else "schema-init.sql"
-            run("psql", "-h", TMP, "-p", PORT, "-U", "postgres", "-d", db, "-Xqf", ROOT / "usr/share/mios/postgres" / schema, ok=False)
+            tables = TMP / "tables.sql" if db == "login" else ROOT / "usr/share/mios/postgres/schema-init.sql"
+            run("psql", "-h", TMP, "-p", PORT, "-U", "postgres", "-d", db, "-Xqf", tables, ok=False)
     for db, people in MACHINES.items():
         one = json.dumps([dict(zip(COLUMNS, row)) for row in people]).replace("'", "''")
         psql(db, f"INSERT INTO account ({', '.join(COLUMNS)}) SELECT {', '.join(COLUMNS)} FROM jsonb_populate_recordset(NULL::account, '{one}')")
