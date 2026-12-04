@@ -22,25 +22,26 @@ import mios_toml  # noqa: E402
 
 def rights(roles):
     """The SQL that gives every role exactly the rights in mios.toml. A table that does not exist yet is left out."""
-    def rows(found):
-        return "(VALUES\n  " + ",\n  ".join("('" + "', '".join(row) + "')" for row in found) + ")"
-    names = rows((name, "LOGIN" if "account" in role else "NOLOGIN", role.get("with", "")) for name, role in roles.items())
-    tables = rows((name, may, table) for name, role in roles.items() for text in role.get("may", [])
-                  for may, _, found in [text.partition(" ON ")] for table in found.split(", "))
-    members = rows((name, group) for name, role in roles.items() for group in role.get("in", []))
-    mine = f"member IN (SELECT r::regrole FROM {names} AS n(r, l, w))"
-    return f"""\\set ON_ERROR_STOP on
-BEGIN;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-SELECT format('CREATE ROLE %I', r) FROM {names} AS n(r, l, w) WHERE to_regrole(r) IS NULL \\gexec
-SELECT format('ALTER ROLE %I %s %s', r, l, w) FROM {names} AS n(r, l, w) \\gexec
-SELECT format('REVOKE ALL ON ALL %s IN SCHEMA %I FROM %I', k, s, r) FROM {names} AS n(r, l, w),
-  unnest(ARRAY['TABLES', 'SEQUENCES']) k, unnest(ARRAY['public', 'mios_identity', 'mios_security']) s WHERE to_regnamespace(s) IS NOT NULL \\gexec
-SELECT format('REVOKE %s FROM %s', roleid::regrole, member::regrole) FROM pg_auth_members WHERE {mine} \\gexec
-SELECT format('GRANT %I TO %I', g, r) FROM {members} AS m(r, g) \\gexec
-SELECT format('GRANT %s ON %s TO %I', m, t, r) FROM {tables} AS t(r, m, t) WHERE to_regclass(t) IS NOT NULL \\gexec
-SELECT DISTINCT format('GRANT USAGE ON SEQUENCE %s TO %I', d.objid::regclass, r) FROM {tables} AS t(r, m, t)
-  JOIN pg_depend d ON d.refobjid = to_regclass(t) AND d.deptype = 'a' JOIN pg_class c ON c.oid = d.objid AND c.relkind = 'S' WHERE m LIKE '%INSERT%' \\gexec
+    def table(name, columns, rows):
+        return f"CREATE TEMP TABLE {name} ({columns}) ON COMMIT DROP;\nINSERT INTO {name} VALUES\n  " + ",\n  ".join(
+            "('" + "', '".join(row) + "')" for row in rows) + ";\n"
+    return "\\set ON_ERROR_STOP on\nBEGIN;\nREVOKE CREATE ON SCHEMA public FROM PUBLIC;\n" + table(
+        "login", "role text, may text, rows text",
+        [(name, "LOGIN" if "account" in role else "NOLOGIN", role.get("with", "NOBYPASSRLS")) for name, role in roles.items()]
+    ) + table("groups", "role text, member text", [(group, name) for name, role in roles.items() for group in role.get("in", [])]
+    ) + table("rights", "role text, may text, tab text",
+              [(name, may, tab) for name, role in roles.items() for text in role.get("may", [])
+               for may, _, tabs in [text.partition(" ON ")] for tab in tabs.split(", ")]
+    ) + """SELECT format('CREATE ROLE %I', role) FROM login WHERE to_regrole(role) IS NULL \\gexec
+SELECT format('ALTER ROLE %I %s %s', role, may, rows) FROM login \\gexec
+SELECT format('REVOKE ALL ON ALL %s IN SCHEMA %I FROM %I', kind, nspname, role) FROM login, unnest(ARRAY['TABLES', 'SEQUENCES']) kind, pg_namespace
+  WHERE nspname IN ('public', 'mios_identity', 'mios_security') \\gexec
+SELECT format('REVOKE %s FROM %s', roleid::regrole, member::regrole) FROM pg_auth_members JOIN login ON member = to_regrole(role) \\gexec
+SELECT format('GRANT %I TO %I', role, member) FROM groups \\gexec
+SELECT format('GRANT %s ON %s TO %I', may, tab, role) FROM rights WHERE to_regclass(tab) IS NOT NULL \\gexec
+-- The numbers of new rows
+SELECT DISTINCT format('GRANT USAGE ON SEQUENCE %s TO %I', objid::regclass, role) FROM rights
+  JOIN pg_depend ON refobjid = to_regclass(tab) AND deptype = 'a' JOIN pg_class s ON s.oid = objid AND relkind = 'S' WHERE may LIKE '%INSERT%' \\gexec
 COMMIT;
 """
 
