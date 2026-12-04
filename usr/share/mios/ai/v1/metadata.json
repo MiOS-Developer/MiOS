@@ -4295,7 +4295,7 @@
       "related": [
         "usr/share/mios/mios.toml",
         "installation/mios-common.sh",
-        "tests/test-field-image.py",
+        "tests/test-usb-format.py",
         "usr/share/mios/ventoy/ventoy.json"
       ],
       "functions": [],
@@ -20420,7 +20420,7 @@
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
         "usr/lib/mios/agent-pipe/test_mios_devices.py",
-        "usr/share/mios/mios.toml [portal].device_ttl"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [
         "ask",
@@ -43754,7 +43754,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "GENERATED -- the Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server), built from usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} and usr/share/mios/mios.toml by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
