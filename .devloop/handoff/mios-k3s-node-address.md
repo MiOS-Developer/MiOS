@@ -16,9 +16,9 @@ retained in `tests/fixtures/k3s/node-ip-flag.go`; live `server --help` agrees.
 The server therefore selected the LAN address despite that OCI environment.
 
 Read-only API evidence found the **same existing Node `mios-system`** with
-status InternalIP `192.168.2.48`, while the host/container interface was
-`192.168.2.50`. The Node's `k3s.io/internal-ip` and Flannel public-IP
-annotations had already advanced to `.50`; the kubelet started with `.50`.
+status InternalIP `192.0.2.10`, while the host/container interface was
+`192.0.2.20`. The Node's `k3s.io/internal-ip` and Flannel public-IP
+annotations had already advanced to `.20`; the kubelet started with `.20`.
 About 3.3 seconds later network policy initialization fatally failed to find
 an interface for the stale Node status address. This is an inherited restart
 loop, not a result of source convergence. PodCIDR was `10.42.0.0/24`.
@@ -37,7 +37,7 @@ a mesh enrollment/address-selection policy.
 
 ## Held runtime plan (not executed)
 
-The lead's previously witnessed mesh address was `100.67.64.122` on
+The lead's previously witnessed mesh address was `100.64.0.1` on
 `tailscale0`. Fresh SSH from B550 subsequently timed out after eight seconds;
 the operator then confirmed that this node was restarting. Do not poll it or
 apply a pre-reboot status plan. Re-read the new boot's startup state first;

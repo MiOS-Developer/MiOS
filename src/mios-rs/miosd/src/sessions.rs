@@ -5394,8 +5394,8 @@ mod tests {
                     "TailscaleIPs": ["100.64.0.114"]
                 },
                 "p4": {
-                    "DNSName": "kvm-492c.example.ts.net.",
-                    "HostName": "kvm-492c",
+                    "DNSName": "kvm-0000.example.ts.net.",
+                    "HostName": "kvm-0000",
                     "OS": "linux",
                     "Online": true,
                     "TailscaleIPs": ["100.64.0.117"]
@@ -5419,7 +5419,7 @@ mod tests {
             .any(|(n, _, _)| n.contains("codex-environment")));
         assert!(!names.iter().any(|(n, _, _)| *n == "mios-full"));
         assert!(names.contains(&("mios-ps5", true, false)));
-        assert!(names.contains(&("kvm-492c", true, false)));
+        assert!(names.contains(&("kvm-0000", true, false)));
         assert!(names.contains(&("mios-1 Â· Windows", false, true)));
     }
 
@@ -5486,7 +5486,7 @@ mod tests {
         let candidates = vec![
             (
                 Node {
-                    name: "kvm-492c".into(),
+                    name: "kvm-0000".into(),
                     address: "100.64.0.117".into(),
                     local: false,
                     online: true,
@@ -5541,7 +5541,7 @@ mod tests {
                 }
             },
         );
-        assert!(!result.iter().any(|n| n.name == "kvm-492c"));
+        assert!(!result.iter().any(|n| n.name == "kvm-0000"));
         let ps5 = result.iter().find(|n| n.name == "mios-ps5").unwrap();
         assert_eq!(ps5.sessions.len(), 1);
         let win = result

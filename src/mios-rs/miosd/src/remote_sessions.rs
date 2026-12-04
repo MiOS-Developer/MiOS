@@ -2529,11 +2529,11 @@ delivery = ["both", "app", "browser"]
     #[test]
     fn terminal_and_vnc_targets_and_unreachable_hosts() {
         let c = catalogue();
-        let node = host("kvm-492c", &["node"]);
+        let node = host("kvm-0000", &["node"]);
         let t = c
             .resolve("tmux-os", Some(Kind::Terminal), &node, &Mesh::default())
             .unwrap();
-        assert_eq!(t.app.as_deref(), Some("ssh://kvm-492c.tailnet.ts.net:8100"));
+        assert_eq!(t.app.as_deref(), Some("ssh://kvm-0000.tailnet.ts.net:8100"));
         assert_eq!(
             t.browser, None,
             "a disabled ttyd route only drops the web terminal"
@@ -2549,7 +2549,7 @@ delivery = ["both", "app", "browser"]
                 .unwrap()
                 .browser
                 .as_deref(),
-            Some("https://kvm-492c.tailnet.ts.net:8310/")
+            Some("https://kvm-0000.tailnet.ts.net:8310/")
         );
         let vnc = fixture().replacen(
             "enabled = false\nroles = [\"blade\", \"dev\"]",
