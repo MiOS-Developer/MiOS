@@ -44,8 +44,21 @@ def directives(path):
         elif "=" in line and not line.startswith(("#", ";")):
             key, value = line.split("=", 1)
             if section in ("[Unit]", "[Install]"):
-                out.setdefault(key.strip(), []).extend(value.split())
+                key = key.strip()
+                if not value.strip():
+                    out[key] = []
+                else:
+                    out.setdefault(key, []).extend(value.split())
     return out
+
+
+class UnitDirectives(unittest.TestCase):
+    def test_empty_values_reset_dependencies(self):
+        with tempfile.TemporaryDirectory(prefix="mios-unit-directives-") as tmp:
+            path = pathlib.Path(tmp) / "fixture.service"
+            path.write_text("[Unit]\nWants=old.service\nWants=\nWants=new.service\n"
+                            "[Install]\nWantedBy=old.target\nWantedBy=\n")
+            self.assertEqual(directives(path), {"Wants": ["new.service"], "WantedBy": []})
 
 
 class BootGraph(unittest.TestCase):
