@@ -286,7 +286,7 @@ WantedBy = "timers.target"
 [units."mios-usb-approvals.service".Unit]
 comment = "# AI-hint: Shares the USB devices the owner approved between their MiOS machines ([security.usb_approvals]).\n# AI-related: /usr/libexec/mios/mios-usbguard, /etc/usbguard/rules.conf, mios-usb-approvals.timer"
 Description = "'MiOS' USB approvals of the owner's machines"
-After = ["usbguard.service", "tailscaled.service", "network-online.target"]
+After = ["tailscaled.service", "network-online.target"]
 Wants = ["network-online.target"]
 ConditionVirtualization = ["!container", "!wsl"]
 
@@ -302,6 +302,9 @@ ProtectSystem = "strict"
 StateDirectory = "mios/usb-approvals"
 ReadWritePaths = "-/var/log/mios"
 PrivateTmp = "yes"
+
+[units."mios-usb-approvals.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-usb-approvals.timer".Unit]
 comment = "# AI-hint: Runs mios-usb-approvals.service every five minutes.\n# AI-related: mios-usb-approvals.service, timers.target"
@@ -2789,12 +2792,8 @@ group      = "wheel"
 forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 
 [security.usb_approvals]
-# A USB device the owner approves on one of these machines (`usbguard allow-device -p`) is approved on the others, and
-# one removed on any of them is removed on all (mios-usbguard --sync-peers, every five minutes). Each machine signs its
-# list with its SSH host key. The others take it only from a named machine of the same owner and tailnet, whose key
-# [terminal.sessions].known_hosts_file has, and only within max_age_s. Every device is one exact rule: id, serial
-# and hash. An approval that fails a check is refused and logged.
-# A machine that is off keeps what it knows and catches up when it is back.
+# These machines share the USB devices the owner approved, each signed with the machine's SSH host key.
+# How it works, and how to add a machine: usr/share/doc/mios/guides/security.md, "USBGuard". A list older than max_age_s is refused.
 machines  = ["mios-b550", "mios-x870e"]
 max_age_s = 3600
 

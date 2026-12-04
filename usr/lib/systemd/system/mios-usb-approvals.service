@@ -2,7 +2,6 @@
 # AI-related: /usr/libexec/mios/mios-usbguard, /etc/usbguard/rules.conf, mios-usb-approvals.timer
 [Unit]
 Description='MiOS' USB approvals of the owner's machines
-After=usbguard.service
 After=tailscaled.service
 After=network-online.target
 Wants=network-online.target
@@ -20,3 +19,6 @@ ProtectSystem=strict
 StateDirectory=mios/usb-approvals
 ReadWritePaths=-/var/log/mios
 PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
