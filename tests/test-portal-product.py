@@ -264,6 +264,13 @@ class Case(unittest.TestCase):
         self.assertIn(needle, proc.stdout + proc.stderr)
 
 
+class TestBuilder(Case):
+    def test_the_build_lock_is_in_the_build_folder(self):
+        """heavy-lock.sh refuses a missing folder, and a person's home folder is not on every machine."""
+        builder = self.root.ssot()["desktop"]["portal"]["builder"]
+        self.assertEqual(os.path.dirname(builder["heavy_lock"]), builder["work_root"])
+
+
 class TestRender(Case):
     def test_positive_committed_tree_is_the_ssot_projection(self):
         self.assertOk(self.root.check())

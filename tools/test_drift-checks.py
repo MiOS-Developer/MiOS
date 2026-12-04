@@ -104,20 +104,14 @@ max_retired_code_exemptions = {ceiling}
         self.assertEqual((0, ""), self.check())
 
     def test_real_elf_font_png_and_valid_zipapp_are_not_source(self):
-        for rel in ("usr/libexec/mios/wayvnc/wayvnc",
-                    "usr/lib/mios/portal/fonts/TwemojiMozilla.ttf",
-                    "usr/lib/mios/portal/browser/chrome/icons/default/default16.png"):
+        # Shipped artifacts rather than fake UTF-8 bytes with a binary extension. Embed retired
+        # digits to make the control fail under the former lossy text scanner.
+        retired = b"\n11450\n8888\n"
+        for rel in ("usr/libexec/mios/wayvnc/wayvnc", "usr/share/mios/portal/icon-512.png"):
             source = Path(_ROOT) / rel
-            # These are shipped artifacts, rather than fake UTF-8 bytes with
-            # a binary extension. Embed retired digits to make the control fail
-            # under the former lossy text scanner, regardless of build contents.
-            if not source.is_file():
-                if rel.endswith("default16.png"):
-                    source = next((Path(_ROOT) / "usr/lib/mios/portal").rglob("*.png"))
-                else:
-                    self.fail(f"required artifact fixture absent: {source}")
-            self.write("usr/lib/mios/artifacts/" + source.name,
-                       source.read_bytes() + b"\n11450\n8888\n")
+            self.write("usr/lib/mios/artifacts/" + source.name, source.read_bytes() + retired)
+        # No font is source: the start of a TrueType file stands in for one.
+        self.write("usr/lib/mios/artifacts/font.ttf", b"\x00\x01\x00\x00\x00\x0b\x00\x80" + retired)
         # The dashboard entry is now source. Keep the archive decoder control
         # using a real executable ZIP instead of disguising its new shell adapter.
         payload = io.BytesIO()
