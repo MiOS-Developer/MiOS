@@ -5,10 +5,17 @@ set -euo pipefail
 
 TOML_GET="${MIOS_TOML_GET:-/usr/libexec/mios/mios-toml-get}"
 STAGING="${MIOS_SHARED_STAGING:-/run/mios-shared-data}"
-WAIT_S="${MIOS_SHARED_WAIT_S:-600}"   # at boot the storage daemons need a while
+NEWEST="${MIOS_SHARED_NEWEST:-/var/lib/mios/shared-data}"   # <service>: which folder has the newest data, "cephfs" or "local"
+WAIT_S="${MIOS_SHARED_WAIT_S:-300}"     # at boot the storage daemons need a while
+CHECK_S="${MIOS_SHARED_CHECK_S:-60}"
 
 log() { printf '[mios-shared-data] %s\n' "$*" >&2; }
 refuse() { log "ERROR: $*"; exit 75; }   # 75: systemd does not try again
+
+newest() { cat "$NEWEST/$SVC" 2>/dev/null || :; }
+
+# Nothing starts the service while its data is being copied.
+copy_lock() { exec 8>"$STAGING-$SVC.lock"; flock --nonblock "$1" 8; } # --shared | --exclusive
 
 on_ceph() { [[ "$(findmnt -n -o FSTYPE --mountpoint "$1" 2>/dev/null)" == ceph ]]; }
 mount_ceph() { # <CephFS folder> <folder>
@@ -20,28 +27,47 @@ lock() { # <folder>
     local wait_s=0
     exec 9<>"$1/.mios-writer"
     # After a power cut CephFS still knows this machine's own lock for up to five minutes.
-    [[ "$(cat "$1/.mios-writer")" != "$(hostname)" ]] || wait_s="$WAIT_S"
+    [[ "$(cat "$1/.mios-writer")" != "$(hostname)" ]] || wait_s=$(( 2 * WAIT_S ))
     flock --timeout "$wait_s" 9 || refuse "$SVC already runs on $(cat "$1/.mios-writer"); stop it there first"
     hostname > "$1/.mios-writer"
 }
 
 hold() {
-    local waited=0
+    copy_lock --shared || refuse "the data of $SVC is being copied"
+    exec 8>&-
     if [[ "$SHARED" != true ]]; then
+        # What the service writes to the old folder after a copy would be missing on CephFS.
+        [[ "$(newest)" != cephfs ]] || refuse "the data of $SVC was copied to CephFS: add it to [storage.shared].services, or delete $NEWEST/$SVC to keep the old folder"
         # Switched back: the old folder is under the CephFS one, as it was on the day of the switch.
         if on_ceph "$DIR"; then umount "$DIR" || refuse "$DIR is still in use on CephFS"; fi
+        mkdir -p "$NEWEST"; echo local > "$NEWEST/$SVC"
         systemd-notify --ready --status="$SVC keeps its data in $DIR on this machine"
         return 0
     fi
+    [[ "$(newest)" != local ]] || refuse "$SVC has newer data in its old folder: take it out of [storage.shared].services and run 'mios-shared-data copy $SVC --replace', or delete $NEWEST/$SVC to use what is on CephFS"
     until on_ceph "$DIR" || mount_ceph "/services/$SVC" "$DIR"; do
         # Never fall back to the old folder: new data would end up in two places.
-        (( waited < WAIT_S )) || { log "ERROR: CephFS is not available"; exit 1; }
-        sleep 10; waited=$(( waited + 10 ))
+        (( SECONDS < WAIT_S )) || { log "ERROR: CephFS is not available"; exit 1; }
+        sleep 10
     done
-    [[ -s "$DIR/.mios-copied" ]] || refuse "the data of $SVC was never copied: run 'mios-shared-data copy $SVC'"
+    [[ -s "$DIR/.mios-copied" ]] || refuse "the data of $SVC was never copied: take it out of [storage.shared].services, then run 'mios-shared-data copy $SVC'"
     lock "$DIR"
+    rm -f "$NEWEST/$SVC"
     systemd-notify --ready --status="$SVC keeps its data on CephFS; only this machine runs it"
-    exec sleep infinity
+    # CephFS drops a machine that froze for minutes, and its lock. The folder then fails until it is mounted again.
+    while sleep "$CHECK_S" 9>&- && flock --nonblock 9 && [[ "$(cat "$DIR/.mios-writer")" == "$(hostname)" ]]; do :; done
+    log "ERROR: CephFS dropped this machine; $SVC starts again"
+    exit 1
+}
+
+# systemd does not start a service again whose folder came too late. This does, once the folder is back.
+resume() {
+    local unit units=("mios-$SVC.service")
+    (( $(systemctl show -p NRestarts --value "mios-shared-data@$SVC.service") > 0 )) || return 0
+    for unit in $(systemctl show -p RequiredBy --value "mios-$SVC.service"); do
+        [[ "$(systemctl is-enabled "$unit" || :)" != enabled ]] || units+=("$unit")
+    done
+    systemctl start --no-block "${units[@]}"
 }
 
 release() { ! on_ceph "$DIR" || timeout 60 umount "$DIR" || log "$DIR stays mounted: it is in use"; }
@@ -54,11 +80,12 @@ copy() { # [--replace] [folder]   the folder: another machine's copy, brought he
     [[ "${1:-}" != --replace ]] || { replace=1; shift; }
     from="$(realpath -e "${1:-$DIR}")"
     if [[ "$SHARED" == true ]] || on_ceph "$DIR"; then refuse "$SVC is already on CephFS"; fi
+    copy_lock --exclusive || refuse "$SVC is starting or being copied: try again"
     stopped || refuse "stop mios-$SVC.service first"
-    systemctl show -p Requires --value "mios-$SVC.service" | grep -qF "mios-shared-data@$SVC.service" ||
+    [[ "$(systemctl show -p Requires --value "mios-$SVC.service")" == *"mios-shared-data@$SVC.service"* ]] ||
         refuse "mios-$SVC.service does not require mios-shared-data@$SVC.service, so two machines could run it"
     mkdir -p "$STAGING"
-    mount_ceph /services "$STAGING"
+    on_ceph "$STAGING" || mount_ceph /services "$STAGING"
     trap 'exec 9>&-; umount "$STAGING"' EXIT
     mkdir -p "$to"
     lock "$to"
@@ -72,6 +99,7 @@ copy() { # [--replace] [folder]   the folder: another machine's copy, brought he
     changes="$(rsync -aHAXnc --numeric-ids --delete --itemize-changes --exclude='/.mios-*' "$from/" "$to/")"
     [[ -z "$changes" ]] || { printf '%s\n' "$changes" >&2; refuse "the copy differs from $from"; }
     stopped || refuse "mios-$SVC.service was started during the copy: stop it and copy again"
+    mkdir -p "$NEWEST"; echo cephfs > "$NEWEST/$SVC"
     printf 'copied from %s:%s on %s\n' "$(hostname)" "$from" "$(date -Is)" > "$to/.mios-copied"
     log "copied and compared: $from. Nothing in it was changed"
 }
@@ -86,8 +114,9 @@ main() {
     case "${1:-}" in
         hold) hold ;;
         release) release ;;
+        resume) resume ;;
         copy) copy "${@:3}" ;;
-        *) refuse "usage: mios-shared-data hold|release|copy <service>" ;;
+        *) refuse "usage: mios-shared-data hold|release|resume|copy <service>" ;;
     esac
 }
 

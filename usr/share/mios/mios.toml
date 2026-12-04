@@ -25406,19 +25406,23 @@ comment_1 = "# After: at shutdown the folder is unmounted before the storage dae
 After = 'network-online.target ceph.target'
 Wants = 'network-online.target'
 StopWhenUnneeded = 'yes'
+StartLimitIntervalSec = '0'
 
 [units."mios-shared-data@.service".Service]
 Type = 'notify'
 NotifyAccess = 'all'
 ExecStart = '/usr/libexec/mios/mios-shared-data hold %i'
+ExecStartPost = '-/usr/libexec/mios/mios-shared-data resume %i'
 ExecStopPost = '/usr/libexec/mios/mios-shared-data release %i'
 Restart = 'on-failure'
 RestartPreventExitStatus = '75'
+RestartSec = '5'
 TimeoutStartSec = '1500'
 OOMScoreAdjust = '-1000'
 comment_1 = "# No Protect* or Private*: the mount must be visible to the service"
 NoNewPrivileges = 'yes'
-CapabilityBoundingSet = 'CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH'
+comment_2 = "# CAP_SETPCAP: mount.ceph drops its rights to read the key, and fails when it cannot"
+CapabilityBoundingSet = 'CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETPCAP'
 RestrictRealtime = 'yes'
 RestrictNamespaces = 'yes'
 LockPersonality = 'yes'
@@ -26827,13 +26831,14 @@ Description = "'MiOS' pgvector PostgreSQL-major migration guard"
 Documentation = 'file:///usr/lib/systemd/system/mios-pgvector-major-upgrade.service'
 comment_1 = '# Must settle the data dir BEFORE the container touches it.'
 Before = 'mios-pgvector.service'
+comment_3 = '# Without its folder on CephFS this would migrate the old folder underneath.'
+Requires = 'mios-shared-data@pgvector.service'
 After = 'mios-shared-data@pgvector.service'
 comment_2 = '# Same virtualization guard as the pgvector container itself.'
 ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-pgvector-major-upgrade.service".Service]
 Type = 'oneshot'
-RemainAfterExit = 'yes'
 comment_1 = "# SSOT env: MIOS_PGVECTOR_IMAGE / MIOS_PGVECTOR_DATA_DIR / MIOS_PGVECTOR_RESTORE_SQL /\n# MIOS_PGVECTOR_USER / MIOS_PGVECTOR_DB all flow from mios.toml [pgvector] + [image.sidecars]\n# -> userenv.sh. '-' tolerates absence (the script defaults every knob inline)."
 EnvironmentFile = '-/etc/mios/userenv.sh'
 comment_2 = '# Root because it must podman-run the old-major image and move a 0750 data dir.'

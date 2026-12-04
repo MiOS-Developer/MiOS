@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import functools
 import importlib.machinery
 import importlib.util
@@ -325,7 +326,7 @@ class _Machine:
         self.write("meminfo", "MemAvailable: 8388608 kB\n")
         self.env = dict(os.environ, STUB=tmp, PATH=f"{tmp}/bin:{os.environ['PATH']}", MIOS_TOML_GET=f"{tmp}/bin/toml-get",
                         MIOS_MEMINFO=f"{tmp}/meminfo", MIOS_CEPH_ETC=f"{tmp}/etc", MIOS_CEPH_VAR=f"{tmp}/var", MIOS_UNIT_DIR=f"{tmp}/units",
-                        MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0", MIOS_SHARED_MOVED=f"{tmp}/moved",
+                        MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0", MIOS_SHARED_NEWEST=f"{tmp}/newest",
                         MIOS_CEPH_WAIT_S="0")
         os.makedirs(os.path.join(tmp, "etc"))
 
@@ -617,12 +618,40 @@ class TestSharedData(_MachineTest):
         self.assertEqual(self.hold(m).wait(30), 75)                            # mios.toml cannot be read
         self.assertNotIn("systemd-notify", m.calls())
 
+    def test_a_dropped_machine_starts_over(self):
+        m = self.service(on_cephfs=True)
+        m.env["MIOS_SHARED_CHECK_S"] = "0.2"
+        with open(os.path.join(m.folder, ".mios-copied"), "w", encoding="utf-8") as fh:
+            fh.write("copied\n")
+        running = self.hold(m)
+        time.sleep(1)
+        self.assertIsNone(running.poll())
+        with open(os.path.join(m.folder, ".mios-writer"), "w", encoding="utf-8") as fh:
+            fh.write("x870e\n")                                                # another machine took over
+        self.assertEqual(running.wait(30), 1)                                  # systemd restarts it, and the service with it
+
+    def test_a_service_that_gave_up_waiting_starts_later(self):
+        m = self.service(on_cephfs=True)
+        m.write("systemctl.sh", '#!/usr/bin/env bash\ncase "$*" in *NRestarts*) cat "$STUB/restarts";; *RequiredBy*) echo "mios-a.service mios-b.service";; '
+                '"is-enabled mios-a.service") echo enabled;; is-enabled*) echo static; exit 1;; esac\n', 0o755)
+        m.write("restarts", "0\n")
+        self.assertEqual(m.run("mios-shared-data", "resume", "forge").returncode, 0)
+        self.assertNotIn("--no-block", m.calls())                              # a normal start: nothing to add
+        m.write("restarts", "1\n")
+        self.assertEqual(m.run("mios-shared-data", "resume", "forge").returncode, 0)
+        self.assertIn("systemctl start --no-block mios-forge.service mios-a.service\n", m.calls())
+
     def test_switching_back(self):
         m = self.service(on_cephfs=False)
         m.write("mounts", m.folder + "\n")                                     # still on CephFS from before
         self.assertEqual(self.hold(m).wait(30), 0)
         self.assertIn(f"umount {m.folder}", m.calls())
         self.assertEqual(m.read("mounts"), "")
+        m.conf["storage"]["shared"]["services"] = ["forge"]                    # and to CephFS again, without a new copy
+        m.write("mios.json", json.dumps(m.conf, default=str))
+        stale = self.hold(m)
+        self.assertEqual(stale.wait(30), 75)
+        self.assertIn("newer data in its old folder", stale.stderr.read())
 
     def test_copy(self):
         m = self.service(on_cephfs=False)
@@ -636,7 +665,14 @@ class TestSharedData(_MachineTest):
         m.write("requires", "sysinit.target\n")
         self.assertRefused(copy(), "two machines could run it")
         m.remove("requires")
+        with open(os.path.join(m.dir, "staging-forge.lock"), "w", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            self.assertEqual(self.hold(m).wait(30), 75)                        # nothing starts during a copy
+            self.assertRefused(copy(), "try again")
         self.assertEqual(copy().returncode, 0)
+        late = self.hold(m)                                                    # nor on the old folder after it
+        self.assertEqual(late.wait(30), 75)
+        self.assertIn("was copied to CephFS", late.stderr.read())
         self.assertEqual(m.read("staging/forge/forgejo.db"), "first")
         self.assertIn("copied from b550", m.read("staging/forge/.mios-copied"))
         self.assertEqual(os.listdir(m.folder), ["forgejo.db"])                 # the old folder is as it was
@@ -668,6 +704,18 @@ class TestSharedData(_MachineTest):
             self.assertIn(lock, unit["Unit"]["Requires"].split())
             self.assertIn(lock, unit["Unit"]["After"].split())
             self.assertTrue(any(v.startswith((folder + ":", "${MIOS_PGVECTOR_DATA_DIR")) for v in unit["Container"]["Volume"]))
+
+    def test_the_units_around_it(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            units = tomllib.load(fh)["units"]
+        holder = units["mios-shared-data@.service"]["Service"]
+        # mount.ceph reads the key in a child that gives up its rights; without CAP_SETPCAP that fails, and so does every mount.
+        self.assertLessEqual({"CAP_SYS_ADMIN", "CAP_SETPCAP"}, set(holder["CapabilityBoundingSet"].split()))
+        self.assertIn("mios-shared-data resume %i", holder["ExecStartPost"])
+        # The migration guard must not touch the old folder when CephFS is down, nor hold the lock after it has run.
+        guard = units["mios-pgvector-major-upgrade.service"]
+        self.assertEqual(guard["Unit"]["Requires"], "mios-shared-data@pgvector.service")
+        self.assertNotIn("RemainAfterExit", guard["Service"])
 
 
 if __name__ == "__main__":
