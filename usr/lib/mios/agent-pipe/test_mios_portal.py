@@ -496,7 +496,7 @@ class _LiveAgentPipe:
             patch.stop()
 
     def ask(self, port, path, method="GET", body=None, **headers):
-        """(status, headers) of one request; a "ws:" path is a websocket handshake (101 = accepted)."""
+        """(status, headers, body) of one request; a "ws:" path is a websocket handshake (101 = accepted)."""
         import http.client
         hdrs = {k.replace("_", "-"): v for k, v in headers.items()}
         if path.startswith("ws:"):
@@ -507,7 +507,7 @@ class _LiveAgentPipe:
         try:
             conn.request(method, path, body=body, headers=hdrs)
             resp = conn.getresponse()
-            return resp.status, dict(resp.getheaders())
+            return resp.status, dict(resp.getheaders()), b"" if resp.status == 101 else resp.read()
         finally:
             conn.close()
 
@@ -575,6 +575,80 @@ def test_the_tailnet_signs_in_and_this_machine_does_not():
                 check(f"the Portal login signs in (require_login {label})",
                       pipe.ask(pipe.tailnet, "/v1", Cookie=cookie)[0] == 200, got)
 
+def test_the_portal_is_the_login_of_other_services():
+    """/portal/session names the signed-in PostgreSQL user, and the MCP authorization flow makes a token for one host."""
+    import base64
+    import hashlib
+    from unittest import mock
+    from urllib.parse import parse_qs, urlsplit
+
+    from mios_pipe.memory import pg
+    portal = sys.modules["mios_pipe.routing.portal"]
+    ai, back, verifier = "ai.tail0000.ts.net", "http://127.0.0.1:5999/callback", "v" * 43
+    page = "/portal/authorize?" + urlencode({
+        "response_type": "code", "client_id": "mios", "redirect_uri": back, "state": "s1", "resource": f"https://{ai}/mcp",
+        "code_challenge_method": "S256",
+        "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()})
+    users = {"owner": [{"name": "owner"}]}         # what PostgreSQL answers: rows, no rows, or None when it is down
+
+    async def execute(_sql, params, fetch):
+        return users.get(params["user"], [])
+    with _LiveAgentPipe() as pipe, mock.patch.object(pg, "execute", execute):
+        token = portal._portal_make_token("owner")
+        session = "mios_portal=" + token
+
+        def asked(host="", bearer="", **headers):
+            path = "/portal/session" + (f"?host={host}" if host else "")
+            return pipe.ask(pipe.local, path, **({"Authorization": f"Bearer {bearer}"} if bearer else {}), **headers)
+        got = asked(Cookie=session)
+        check("a service learns who is signed in", got[0] == 200 and json.loads(got[2]) == {"signed_in": True, "user": "owner"}, got)
+        check("nobody signed in is refused", asked()[0] == 401)
+        check("a session of a user PostgreSQL does not have is refused",
+              asked(Cookie="mios_portal=" + portal._portal_make_token("gone"))[0] == 401)
+        users["owner"] = None
+        check("no answer from PostgreSQL refuses", asked(Cookie=session)[0] == 503)
+        users["owner"] = [{"name": "owner"}]
+        check("the check answers this machine only", pipe.ask(pipe.tailnet, "/portal/session", Cookie=session)[0] == 404)
+
+        got = pipe.ask(pipe.tailnet, page)
+        cookie = got[1].get("set-cookie", "").partition(";")[0]
+        check("a program's request sends the person to the login", (got[0], got[1].get("location")) == (303, "/login"), got)
+        got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "planted login"}), Cookie=cookie)
+        check("the login returns to that request", got[1].get("location") == page, got)
+        got = pipe.ask(pipe.tailnet, page, Cookie=session)
+        check("the person is asked first", got[0] == 200 and ai.encode() in got[2] and "frame-ancestors 'none'" in got[1].get("content-security-policy", ""), got)
+        got = pipe.ask(pipe.tailnet, page, "POST", Cookie=session, Host="portal.tail0000.ts.net", Origin="https://other.tail0000.ts.net")
+        check("another machine's page cannot allow it", got[0] != 303, got)
+        got = pipe.ask(pipe.tailnet, page.replace("127.0.0.1%3A5999", "other.tail0000.ts.net"), "POST", Cookie=session)
+        check("a code only goes to the person's own device", got[0] == 400, got)
+
+        def code():
+            return parse_qs(urlsplit(pipe.ask(pipe.tailnet, page, "POST", Cookie=session)[1]["location"]).query)["code"][0]
+
+        def exchange(value, proof=verifier):
+            got = pipe.ask(pipe.tailnet, "/portal/token", "POST", urlencode({
+                "grant_type": "authorization_code", "code": value, "redirect_uri": back, "code_verifier": proof}))
+            return got[0], json.loads(got[2])
+        once = code()
+        first, second = exchange(once), exchange(once)
+        check("a handoff code works once", (first[0], second[0]) == (200, 400), (first[0], second))
+        once = code()
+        check("a stolen code without its proof is refused, and spent",
+              (exchange(once, "x" * 43)[0], exchange(once)[0]) == (400, 400))
+        once = code()
+        with mock.patch.object(sys.modules["mios_pipe.auth"].time, "time", lambda now=__import__("time").time(): now + 61):
+            late = exchange(once)[0]
+        check("a code expires after a minute", late == 400, late)
+
+        made = first[1].get("access_token", "")
+        check("the token works on its own host", asked(ai, made)[0] == 200)
+        for label, got in (("another host", asked("forge.tail0000.ts.net", made)), ("the Portal check", asked("", made)),
+                           ("the Portal", pipe.ask(pipe.tailnet, "/v1", Authorization=f"Bearer {made}")),
+                           ("the Portal as a cookie", pipe.ask(pipe.tailnet, "/v1", Cookie=f"mios_portal={made}"))):
+            check(f"a token for {ai} is refused by {label}", got[0] == 401, got[0])
+        check("the Portal's own session is refused on another host",
+              (asked(ai, token)[0], asked(ai, Cookie=session)[0]) == (401, 401))
+
 def test_a_wider_listener_still_tells_the_tailnet_apart():
     """[ports].agent_pipe bound to every address: the socket's own addresses decide who signs in."""
     from mios_pipe.auth import TailnetSignIn
@@ -594,6 +668,7 @@ def test_a_wider_listener_still_tells_the_tailnet_apart():
 def main():
     test_portal_login_reads_the_applied_operator_credential()
     test_the_tailnet_signs_in_and_this_machine_does_not()
+    test_the_portal_is_the_login_of_other_services()
     test_a_wider_listener_still_tells_the_tailnet_apart()
     test_token_roundtrip()
     test_authed_flag()

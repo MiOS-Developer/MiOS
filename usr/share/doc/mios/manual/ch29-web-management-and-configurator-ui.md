@@ -45,6 +45,21 @@ The web panel monitors resource usages and active containers.
 - **Service Management**: Allows quick container restarts.
 - **Host View**: Integrates with Cockpit metrics interfaces.
 
+#### One login for MiOS services
+
+The Portal is the login of the other MiOS services. Through the tailnet, every request to the Portal needs it. Programs on the machine itself do not.
+
+A service on the same machine asks the Portal about each of its requests: `GET /portal/session` on `[ports].agent_pipe`.
+
+| Caller | Send | Accepted |
+|---|---|---|
+| A page under the Portal's own name | its `Cookie` header | the Portal's session |
+| A program that uses another name, such as `ai.<tailnet>.ts.net` | its `Authorization` header and `?host=<that name>` | a token made for that name only |
+
+`200 {"signed_in": true, "user": "..."}` names an enabled PostgreSQL user. Refuse the request on every other answer. Take `host` from configuration, never from the request.
+
+A program gets its token through the MCP authorization flow (OAuth 2.1 with PKCE). It starts at `/.well-known/oauth-authorization-server` on the Portal. The person signs in once and allows each program once. The code works once and for one minute.
+
 #### System References
 
 - Relevant configurations: `mios.toml`

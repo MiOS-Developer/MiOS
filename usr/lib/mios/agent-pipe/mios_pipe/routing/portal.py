@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request, WebSocket, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from mios_jsonsalvage import loads_lenient as _loads_lenient
+from mios_pipe.auth import after_login
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
 from mios_pipe.routing import portal_proxy
 
@@ -891,10 +892,9 @@ async def portal_login_logic(request: Request):
     if wants_json:
         return JSONResponse({"token": token, "user": PORTAL_USER,
                               "expires_in": PORTAL_SESSION_TTL})
-    resp = RedirectResponse("/", status_code=303)
-    resp.set_cookie(PORTAL_COOKIE, token,
-                    max_age=PORTAL_SESSION_TTL, httponly=True,
-                    samesite="lax", path="/")
+    resp = RedirectResponse(after_login(request), status_code=303)
+    resp.set_cookie(PORTAL_COOKIE, token, max_age=PORTAL_SESSION_TTL,
+                    httponly=True, samesite="lax", path="/")
     return resp
 
 async def portal_page_logic(request: Request):

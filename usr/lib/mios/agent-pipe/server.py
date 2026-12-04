@@ -4353,6 +4353,7 @@ from mios_pipe.auth import (
     inbound_auth_mw as _inbound_auth_mw,
     peercred_auth_mw as _peercred_auth_mw,
     TailnetSignIn as _TailnetSignIn,
+    signin_router as _signin_router,
     configure as _configure_auth
 )
 
@@ -4399,6 +4400,7 @@ _configure_auth(
     check_inbound_principal=globals().get("_check_inbound_principal"),
 )
 
+app.include_router(_signin_router)
 app.middleware("http")(_usage_completeness_mw)
 app.middleware("http")(_inbound_auth_mw)
 

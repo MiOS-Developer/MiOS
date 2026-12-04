@@ -1736,7 +1736,11 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 # the vendor image bakes NO specific host -> agent-pipe degrades to this
 # machine's own hostname. Set to YOUR public name to link tiles to it.
 public_host = ""
-require_login = true     # false ONLY if a reverse proxy already authenticates
+require_login = true     # false ONLY if a reverse proxy already authenticates; the tailnet always signs in
+# The Portal is the login of the other MiOS services. For each of its requests a service on this machine asks
+# GET http://<[network].loopback>:<[ports].agent_pipe>/portal/session: 200 {"signed_in": true, "user": "..."}, and any
+# other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's host> and the
+# caller's Authorization, a token made for that host, which a program gets through the MCP authorization flow.
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
 session_ttl   = 604800   # signed-cookie lifetime in seconds (default 7 days)
@@ -13202,7 +13206,7 @@ auth_probe_paths = [
   "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run",
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
-  "/portal/proxy/0", "/portal/proxy/0/0",
+  "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
