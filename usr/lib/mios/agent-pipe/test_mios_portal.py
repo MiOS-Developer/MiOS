@@ -1570,7 +1570,7 @@ def test_portal_status_js_safe():
     check("status.js: no innerHTML data, no host/port literal, relative no-store fetch", not _js_unsafe(js),
           str(_js_unsafe(js)))
     check("status.js (negative): a planted innerHTML sink is caught",
-          bool(_js_unsafe(js.replace('sec.textContent=""', "sec.innerHTML=j.node"))))
+          bool(_js_unsafe(js.replace("ui.ver.textContent=", "ui.ver.innerHTML="))))
     check("status.js (negative): a planted absolute URL is caught",
           bool(_js_unsafe(js.replace('"/portal/status"', '"http://localhost:8640/portal/status"'))))
     with _StatusEnv(_copy.deepcopy(_VENDOR)):

@@ -825,6 +825,7 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-toast.open{opacity:1}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:12.5px;margin-top:24px}
+.mh-file{flex:1;padding-left:10px}
 .mh-settings{container-type:inline-size}
 .mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
 .mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
@@ -898,8 +899,10 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 :is(.mh-essentials,.mh-guide) progress::-webkit-progress-bar{background:var(--mh-hover)}
 :is(.mh-essentials,.mh-guide) progress::-webkit-progress-value{background:var(--c-ok)}
 :is(.mh-essentials,.mh-guide) progress::-moz-progress-bar{background:var(--c-ok)}
-.mh-set-foot{position:sticky;bottom:-24px;z-index:20;margin-top:16px;min-width:0}
+.mh-set-foot{position:sticky;bottom:-36px;z-index:20;margin-top:16px;min-width:0}
 .mh-savebar,.mh-problems{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px 10px 18px;background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:var(--mh-rad);box-shadow:0 8px 30px var(--mh-shadow);font-size:14px}
+.mh-savebar{flex-wrap:nowrap;border-radius:var(--mh-rad) var(--mh-rad) 0 0;border-bottom:0;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+.mh-savebar a{flex:1;min-width:0}
 .mh-problems{display:block;margin-bottom:8px;border-color:var(--c-bad);max-height:40vh;overflow:auto}
 .mh-problems ul{margin:4px 0 0;padding-left:20px}
 @container (min-width:560px){.mh-field:not(.wide){grid-template-columns:minmax(0,1fr) minmax(0,21rem);align-items:start}}
@@ -927,7 +930,7 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-sha
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:44px}
 .mh-page-head h1{font-size:23px}
-.mh-set-foot{bottom:-14px}
+.mh-set-foot{bottom:calc(-24px - env(safe-area-inset-bottom))}
 .mh-home{padding-top:2vh;gap:14px}
 .mh-home h1{font-size:23px}
 .mh-ask-row .mh-btn{padding:0 18px}
@@ -1952,7 +1955,7 @@ function countFields(v                       )         {
   return isTable(v) ? Object.keys(v).reduce((n, k) => n + countFields(v[k]), 0) : 1;
 }
 
-const REST_GROUP                = { id: "more", label: "Everything else", text: "Settings that belong to no other group.", applies: "", tables: [] };
+const REST_GROUP                = { id: "more", label: "Technical settings", text: "How MiOS is built and checked. Change these only when you know what they do.", applies: "", tables: [] };
 
 const groupsOf = new WeakMap                          ();
 
@@ -2060,6 +2063,10 @@ function crumbOf(m               , path          )         {
   return path.slice(0, -1).map((_p, n) => labelOf(m, path.slice(0, n + 1))).join(" › ");
 }
 
+function isFixed(m               , path          )          {
+  return path.some((_p, n) => m.words.fixed.includes(pathId(path.slice(0, n + 1))));
+}
+
 function childrenOf(m               , path          )           {
   const t = path.length ? valueAt(m.doc.root, path) : m.doc.root;
   const have = isTable(t) ? Object.keys(t) : [];
@@ -2073,7 +2080,7 @@ function childrenOf(m               , path          )           {
   }
   const order = path.length ? valueAt(m.order, path) : m.order;
   const rank = new Map(isTable(order) ? Object.keys(order).map((k, n) => [k, n]                    ) : []);
-  return have.filter((k) => !m.words.fixed.includes(pathId(path.concat(k)))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
+  return have.filter((k) => !isFixed(m, path.concat(k))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
 }
 
 function isSection(m               , path          )          {
@@ -2167,7 +2174,7 @@ function searchSettings(m               , query        )                        
   const walk = (t           , path          ) => {
     for (const k of Object.keys(t)) {
       const at = path.concat(k), id = pathId(at), w = m.words.fields.get(id);
-      if (m.words.fixed.includes(id)) continue;
+      if (isFixed(m, at)) continue;
       const name = ((w && w.label) || humanName(k)).toLowerCase() + " " + k.toLowerCase();
       const rest = id.toLowerCase() + " " + ((w && w.text) || "").toLowerCase();
       const section = isTable(t[k]);
@@ -2202,7 +2209,7 @@ function renderSaveBar(m               , busy         , problems          , base
   const n = m.edits.size;
   if (!n && !problems.length) return "";
   return (problems.length ? '<div class="mh-problems" role="alert"><b>Nothing was saved.</b><ul>' + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") +
-    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a><span class="mh-spacer"></span>' +
+    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a>' +
     '<button class="mh-btn" type="button" data-act="set-undo-all"' + (busy ? " disabled" : "") + ">Undo all</button>" +
     '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>";
 }

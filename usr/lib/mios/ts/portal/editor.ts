@@ -7,7 +7,7 @@ import { esc } from "./render.ts";
 import { copyValue, editToml, isTable, parseToml, pathId, sameValue, valueAt } from "./toml.ts";
 import type { TomlEdit, TomlTable } from "./toml.ts";
 import type { OwnValues } from "./settings.ts";
-import { themeVars } from "./settings.ts";
+import { splitPath, themeVars } from "./settings.ts";
 import { mountSettings, serverStore } from "./setpage.ts";
 import type { SettingsStore } from "./setpage.ts";
 
@@ -42,7 +42,7 @@ export function fileStore(seed: string, start: string, save: (text: string, hand
   let handle: FileHandle | null = null;
   const base = parseToml(seed).root;
   // The whole settings file of an install is shown and changed as it is; a person's own file holds only their changes.
-  const whole = (): boolean => isTable(valueAt(parseToml(file).root, ["settings_page"]));
+  const whole = (): boolean => valueAt(parseToml(file).root, splitPath("settings_page.groups")) !== undefined;
   return {
     base: "#", saved: "Saved as mios.toml.",
     open: (text, h) => { parseToml(text); file = text; handle = h; },
@@ -99,7 +99,7 @@ export function bootEditor(): void {
   style.textContent = homeCss(0);
   document.head.appendChild(style);
   root.innerHTML = '<div class="mh-shell" data-nav-hidden="true"><header class="mh-top"><a class="mh-brand" href="' + (local ? "#" : "/") + '">Mi<b>OS</b></a>' +
-    (local ? '<span class="mh-note mh-t" data-file></span><span class="mh-spacer"></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
+    (local ? '<span class="mh-note mh-t mh-file" data-file></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
     '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header><div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
   const toast = root.querySelector<HTMLElement>("[data-toast]") as HTMLElement;
   const say = (text: string): void => {

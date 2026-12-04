@@ -17,9 +17,9 @@ superseded_by: []
 # ADR-0009: Unified config surface — `mios.toml` ⇄ Portal + configurator + OpenAI `/v1`, all on the `agent_pipe` port
 
 ## Status
-Accepted — 2026-07-16 (Laws 5, 7, 8). The decision is in force; the folding of
-`mios.html` into the Portal is PLANNED (WS-CONFIG / task_3235) — see Consequences
-for the honest DONE-vs-PLANNED split. This ADR converges with ADR-0006 (the single
+Accepted — 2026-07-16 (Laws 5, 7, 8). The decision is in force. `mios.html` is
+folded into the Portal (2026-12-04): its Settings page and the file are built from the
+same code (`usr/lib/mios/ts/portal`) and from `mios.toml`. This ADR converges with ADR-0006 (the single
 OpenAI front door on the `agent_pipe` port) and ADR-0007 (governance): the same
 port is now the single **web** front door (Portal + configurator) *and* the single
 **API** front door (`/v1`).

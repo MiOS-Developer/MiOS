@@ -277,7 +277,7 @@ export function countFields(v: TomlValue | undefined): number {
   return isTable(v) ? Object.keys(v).reduce((n, k) => n + countFields(v[k]), 0) : 1;
 }
 
-const REST_GROUP: SettingsGroup = { id: "more", label: "Everything else", text: "Settings that belong to no other group.", applies: "", tables: [] };
+const REST_GROUP: SettingsGroup = { id: "more", label: "Technical settings", text: "How MiOS is built and checked. Change these only when you know what they do.", applies: "", tables: [] };
 
 const groupsOf = new WeakMap<TomlDoc, SettingsGroup[]>();
 
@@ -395,6 +395,11 @@ function crumbOf(m: SettingsModel, path: string[]): string {
   return path.slice(0, -1).map((_p, n) => labelOf(m, path.slice(0, n + 1))).join(" › ");
 }
 
+/** Part of what only the machine's own files may set? */
+function isFixed(m: SettingsModel, path: string[]): boolean {
+  return path.some((_p, n) => m.words.fixed.includes(pathId(path.slice(0, n + 1))));
+}
+
 function childrenOf(m: SettingsModel, path: string[]): string[] {
   const t = path.length ? valueAt(m.doc.root, path) : m.doc.root;
   const have = isTable(t) ? Object.keys(t) : [];
@@ -408,7 +413,7 @@ function childrenOf(m: SettingsModel, path: string[]): string[] {
   }
   const order = path.length ? valueAt(m.order, path) : m.order;
   const rank = new Map(isTable(order) ? Object.keys(order).map((k, n) => [k, n] as [string, number]) : []);
-  return have.filter((k) => !m.words.fixed.includes(pathId(path.concat(k)))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
+  return have.filter((k) => !isFixed(m, path.concat(k))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
 }
 
 function isSection(m: SettingsModel, path: string[]): boolean {
@@ -507,7 +512,7 @@ export function searchSettings(m: SettingsModel, query: string): { fields: strin
   const walk = (t: TomlTable, path: string[]) => {
     for (const k of Object.keys(t)) {
       const at = path.concat(k), id = pathId(at), w = m.words.fields.get(id);
-      if (m.words.fixed.includes(id)) continue;
+      if (isFixed(m, at)) continue;
       const name = ((w && w.label) || humanName(k)).toLowerCase() + " " + k.toLowerCase();
       const rest = id.toLowerCase() + " " + ((w && w.text) || "").toLowerCase();
       const section = isTable(t[k]);
@@ -544,7 +549,7 @@ export function renderSaveBar(m: SettingsModel, busy: boolean, problems: string[
   const n = m.edits.size;
   if (!n && !problems.length) return "";
   return (problems.length ? '<div class="mh-problems" role="alert"><b>Nothing was saved.</b><ul>' + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") +
-    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a><span class="mh-spacer"></span>' +
+    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a>' +
     '<button class="mh-btn" type="button" data-act="set-undo-all"' + (busy ? " disabled" : "") + ">Undo all</button>" +
     '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>";
 }

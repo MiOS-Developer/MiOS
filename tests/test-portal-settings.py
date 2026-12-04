@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # AI-hint: The Settings page (Portal, and usr/share/mios/configurator/mios.html as a file): every value of mios.toml is on it, [settings_page] only names things that exist, a save changes what was changed and nothing else, a hidden password is never replaced by its placeholder, and the file edits a person's own mios.toml. Runs the page's own TypeScript in node.
 # AI-related: /usr/lib/mios/ts/portal/settings.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /usr/lib/mios/ts/portal/toml.ts, /tests/settings_page.py, /usr/share/mios/mios.toml [settings_page]
+import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -56,6 +58,7 @@ out({ missing: missing.slice(0, 20), shown: shown.size, pages: seen.size });
     def test_a_person_can_click_to_every_value_of_the_settings_file(self):
         got = run_node(self.WALK)
         self.assertEqual(got["missing"], [])
+        self.assertFalse(fields("settings_page.essentials", "portal.status.snapshot_dir"), "the page offers what only the machine's own files may set")
         self.assertGreater(got["shown"], 10000)
 
     def test_a_new_setting_appears_without_touching_the_page(self):
@@ -260,6 +263,26 @@ out({ written, problems, shown, own: about.own ? [...about.own.keys()] : null })
         got = run_node(self.STORE, {"refuse": True})
         self.assertIn("disk full", got["problems"][0])
         self.assertNotEqual(got["shown"], "laptop")
+
+    def test_the_launcher_puts_the_settings_in_use_into_the_page(self):
+        with open(os.path.join(ROOT, "usr/libexec/mios/mios-configurator-launch"), encoding="utf-8") as fh:
+            stage = re.search(r"<<'PY'[^\n]*\n(.*?)\nPY\n", fh.read(), re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            mine, page = os.path.join(tmp, "mios.toml"), os.path.join(tmp, "page.html")
+            with open(mine, "w", encoding="utf-8") as fh:
+                fh.write('[user]\nname = "a</script>b"\n')
+            subprocess.run([sys.executable, "-", HTML, mine, page], input=stage, text=True, check=True)
+            with open(page, encoding="utf-8") as fh:
+                head = fh.read().split("</head>")[0]
+        staged = re.search(r"window\.MIOS_BOOTSTRAP_TOML = (.*);</script>", head).group(1)
+        self.assertEqual(json.loads(staged), '[user]\nname = "a</script>b"\n')
+        self.assertNotIn("</script>", staged)
+
+    def test_the_portal_shows_the_page_itself_and_no_frame(self):
+        with open(os.path.join(ROOT, "usr/share/mios/portal/home.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        self.assertIn("view: mountSettings(box, store, toast)", js)
+        self.assertNotIn("/portal/configurator", js)
 
     def test_the_file_is_built_from_the_same_code_and_holds_no_password(self):
         with open(HTML, encoding="utf-8") as fh:

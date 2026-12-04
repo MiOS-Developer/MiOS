@@ -1711,50 +1711,50 @@ palettes = [
 { label = "Monokai", colors = { bg = "#272822", fg = "#F8F8F2", accent = "#3E3D32", cursor = "#F92672", success = "#A6E22E", warning = "#FD971F", error = "#F92672", info = "#66D9EF", muted = "#75715E", subtle = "#CFCFC2", earth = "#FD971F", silver = "#F8F8F0", ansi_0_black = "#272822", ansi_1_red = "#F92672", ansi_2_green = "#A6E22E", ansi_3_yellow = "#F4BF75", ansi_4_blue = "#66D9EF", ansi_5_magenta = "#AE81FF", ansi_6_cyan = "#A1EFE4", ansi_7_white = "#F8F8F2", ansi_8_bright_black = "#75715E", ansi_9_bright_red = "#F92672", ansi_10_bright_green = "#A6E22E", ansi_11_bright_yellow = "#FD971F", ansi_12_bright_blue = "#66D9EF", ansi_13_bright_magenta = "#AE81FF", ansi_14_bright_cyan = "#A1EFE4", ansi_15_bright_white = "#F9F8F5" } },
 ]
 apps = [
-{ id = "fedora:org.gnome.Epiphany", label = "Epiphany", text = "GNOME Web (default browser; fedora remote = 50.x current)", group = "Default session apps (pre-selected)" },
-{ id = "app.devsuite.Ptyxis", label = "Ptyxis", text = "Terminal emulator (renamed from org.gnome.Ptyxis)", group = "Default session apps (pre-selected)" },
-{ id = "gnome-nightly:org.gnome.Nautilus.Devel", label = "Nautilus", text = "File manager (Devel build; Flathub stable is EOL on GNOME 3.28)", group = "Default session apps (pre-selected)" },
-{ id = "com.google.ChromeDev", label = "Chrome Dev", text = "Chrome Dev channel — operator alt browser + Hermes CDP target", group = "Default session apps (pre-selected)" },
-{ id = "org.gtk.Gtk3theme.adw-gtk3-dark", label = "adw-gtk3-dark", text = "GTK3 theme extension (dark Adwaita for flatpak sandboxes)", group = "Default session apps (pre-selected)" },
-{ id = "org.gtk.Gtk3theme.adw-gtk3", label = "adw-gtk3", text = "GTK3 theme extension (light variant)", group = "Default session apps (pre-selected)" },
-{ id = "com.github.tchx84.Flatseal", label = "Flatseal", text = "Flatpak permissions UI", group = "App management / Flatpak tooling (pre-selected)" },
-{ id = "com.mattjakeman.ExtensionManager", label = "Extension Manager", text = "GNOME Shell extensions (replaces gnome-tweaks)", group = "App management / Flatpak tooling (pre-selected)" },
-{ id = "org.virt_manager.Manager", label = "virt-manager", text = "VM manager GUI", group = "Virtualization GUIs (opt-in)" },
-{ id = "org.remmina.Remmina", label = "Remmina", text = "RDP/SPICE/VNC viewer", group = "Virtualization GUIs (opt-in)" },
-{ id = "com.valvesoftware.Steam", label = "Steam", text = "Bundles Proton (replaces RPM)", group = "Gaming (opt-in)" },
-{ id = "net.lutris.Lutris", label = "Lutris", text = "Game launcher (replaces RPM)", group = "Gaming (opt-in)" },
-{ id = "com.usebottles.bottles", label = "Bottles", text = "Wine/DXVK/winetricks for non-Steam apps", group = "Gaming (opt-in)" },
-{ id = "io.github.dosbox_staging.dosbox-staging", label = "DOSBox Staging", text = "Replaces dosbox-staging RPM", group = "Gaming (opt-in)" },
-{ id = "com.github.Matoking.protontricks", label = "protontricks", text = "Replaces RPM", group = "Gaming (opt-in)" },
-{ id = "org.freedesktop.Platform.VulkanLayer.MangoHud", label = "MangoHud", text = "Vulkan overlay extension", group = "Gaming (opt-in)" },
-{ id = "org.gamescope.Session", label = "Gamescope Session", text = "Standalone gaming session (when published)", group = "Gaming (opt-in)" },
-{ id = "org.gnome.TextEditor", label = "Text Editor", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Papers", label = "Papers", text = "PDF reader", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Loupe", label = "Loupe", text = "Image viewer", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Showtime", label = "Showtime", text = "Video player", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.DiskUtility", label = "Disks", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.baobab", label = "Disk Usage Analyzer", text = "baobab", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Connections", label = "Connections", text = "RDP/VNC client", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.FileRoller", label = "Archive Manager", text = "file-roller", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Calculator", label = "Calculator", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Calendar", label = "Calendar", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Contacts", label = "Contacts", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.clocks", label = "Clocks", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Weather", label = "Weather", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Maps", label = "Maps", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Characters", label = "Characters", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.FontManager", label = "Font Viewer", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Music", label = "Music", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Snapshot", label = "Snapshot", text = "Camera", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Decibels", label = "Decibels", text = "Audio player", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Cheese", label = "Cheese", text = "Webcam", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Logs", label = "Logs", text = "", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.DejaDup", label = "Deja Dup", text = "Backups", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.SimpleScan", label = "Document Scanner", text = "simple-scan", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.seahorse.Application", label = "Passwords and Keys", text = "seahorse", group = "GNOME core apps (opt-in)" },
-{ id = "org.gnome.Boxes", label = "Boxes", text = "Lightweight VMs (alt to virt-manager)", group = "GNOME core apps (opt-in)" },
-{ id = "org.mozilla.firefox", label = "Firefox", text = "Alternative browser", group = "Alternatives (opt-in)" },
-{ id = "com.spotify.Client", label = "Spotify", text = "Music streaming", group = "Alternatives (opt-in)" },
+{ id = "fedora:org.gnome.Epiphany", label = "Epiphany", text = "Web browser", group = "Basics" },
+{ id = "app.devsuite.Ptyxis", label = "Ptyxis", text = "Terminal", group = "Basics" },
+{ id = "gnome-nightly:org.gnome.Nautilus.Devel", label = "Nautilus", text = "Files", group = "Basics" },
+{ id = "com.google.ChromeDev", label = "Chrome Dev", text = "Web browser, also used by MiOS AI", group = "Basics" },
+{ id = "org.gtk.Gtk3theme.adw-gtk3-dark", label = "adw-gtk3-dark", text = "Dark look for older programs", group = "Basics" },
+{ id = "org.gtk.Gtk3theme.adw-gtk3", label = "adw-gtk3", text = "Light look for older programs", group = "Basics" },
+{ id = "com.github.tchx84.Flatseal", label = "Flatseal", text = "What each program may do", group = "Managing programs" },
+{ id = "com.mattjakeman.ExtensionManager", label = "Extension Manager", text = "Additions to the desktop", group = "Managing programs" },
+{ id = "org.virt_manager.Manager", label = "virt-manager", text = "Virtual machines", group = "Virtual machines and remote desktops" },
+{ id = "org.remmina.Remmina", label = "Remmina", text = "Remote desktops", group = "Virtual machines and remote desktops" },
+{ id = "com.valvesoftware.Steam", label = "Steam", text = "Games", group = "Games" },
+{ id = "net.lutris.Lutris", label = "Lutris", text = "Games from many stores", group = "Games" },
+{ id = "com.usebottles.bottles", label = "Bottles", text = "Windows programs", group = "Games" },
+{ id = "io.github.dosbox_staging.dosbox-staging", label = "DOSBox Staging", text = "DOS programs and games", group = "Games" },
+{ id = "com.github.Matoking.protontricks", label = "protontricks", text = "Adjusts Windows games", group = "Games" },
+{ id = "org.freedesktop.Platform.VulkanLayer.MangoHud", label = "MangoHud", text = "Frame rate and load in games", group = "Games" },
+{ id = "org.gamescope.Session", label = "Gamescope Session", text = "A desktop only for games", group = "Games" },
+{ id = "org.gnome.TextEditor", label = "Text Editor", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Papers", label = "Papers", text = "PDF reader", group = "Everyday programs" },
+{ id = "org.gnome.Loupe", label = "Loupe", text = "Image viewer", group = "Everyday programs" },
+{ id = "org.gnome.Showtime", label = "Showtime", text = "Video player", group = "Everyday programs" },
+{ id = "org.gnome.DiskUtility", label = "Disks", text = "", group = "Everyday programs" },
+{ id = "org.gnome.baobab", label = "Disk Usage Analyzer", text = "What takes up space", group = "Everyday programs" },
+{ id = "org.gnome.Connections", label = "Connections", text = "Remote desktops", group = "Everyday programs" },
+{ id = "org.gnome.FileRoller", label = "Archive Manager", text = "ZIP and other archives", group = "Everyday programs" },
+{ id = "org.gnome.Calculator", label = "Calculator", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Calendar", label = "Calendar", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Contacts", label = "Contacts", text = "", group = "Everyday programs" },
+{ id = "org.gnome.clocks", label = "Clocks", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Weather", label = "Weather", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Maps", label = "Maps", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Characters", label = "Characters", text = "", group = "Everyday programs" },
+{ id = "org.gnome.FontManager", label = "Font Viewer", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Music", label = "Music", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Snapshot", label = "Snapshot", text = "Camera", group = "Everyday programs" },
+{ id = "org.gnome.Decibels", label = "Decibels", text = "Audio player", group = "Everyday programs" },
+{ id = "org.gnome.Cheese", label = "Cheese", text = "Webcam", group = "Everyday programs" },
+{ id = "org.gnome.Logs", label = "Logs", text = "", group = "Everyday programs" },
+{ id = "org.gnome.DejaDup", label = "Deja Dup", text = "Backups", group = "Everyday programs" },
+{ id = "org.gnome.SimpleScan", label = "Document Scanner", text = "", group = "Everyday programs" },
+{ id = "org.gnome.seahorse.Application", label = "Passwords and Keys", text = "", group = "Everyday programs" },
+{ id = "org.gnome.Boxes", label = "Boxes", text = "Simple virtual machines", group = "Everyday programs" },
+{ id = "org.mozilla.firefox", label = "Firefox", text = "Alternative browser", group = "More" },
+{ id = "com.spotify.Client", label = "Spotify", text = "Music streaming", group = "More" },
 ]
 [security.secret_keys]
 min_keys = 9
@@ -2106,6 +2106,7 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-toast.open{opacity:1}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:12.5px;margin-top:24px}
+.mh-file{flex:1;padding-left:10px}
 .mh-settings{container-type:inline-size}
 .mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
 .mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
@@ -2179,8 +2180,10 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 :is(.mh-essentials,.mh-guide) progress::-webkit-progress-bar{background:var(--mh-hover)}
 :is(.mh-essentials,.mh-guide) progress::-webkit-progress-value{background:var(--c-ok)}
 :is(.mh-essentials,.mh-guide) progress::-moz-progress-bar{background:var(--c-ok)}
-.mh-set-foot{position:sticky;bottom:-24px;z-index:20;margin-top:16px;min-width:0}
+.mh-set-foot{position:sticky;bottom:-36px;z-index:20;margin-top:16px;min-width:0}
 .mh-savebar,.mh-problems{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px 10px 18px;background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:var(--mh-rad);box-shadow:0 8px 30px var(--mh-shadow);font-size:14px}
+.mh-savebar{flex-wrap:nowrap;border-radius:var(--mh-rad) var(--mh-rad) 0 0;border-bottom:0;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+.mh-savebar a{flex:1;min-width:0}
 .mh-problems{display:block;margin-bottom:8px;border-color:var(--c-bad);max-height:40vh;overflow:auto}
 .mh-problems ul{margin:4px 0 0;padding-left:20px}
 @container (min-width:560px){.mh-field:not(.wide){grid-template-columns:minmax(0,1fr) minmax(0,21rem);align-items:start}}
@@ -2208,7 +2211,7 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-sha
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:44px}
 .mh-page-head h1{font-size:23px}
-.mh-set-foot{bottom:-14px}
+.mh-set-foot{bottom:calc(-24px - env(safe-area-inset-bottom))}
 .mh-home{padding-top:2vh;gap:14px}
 .mh-home h1{font-size:23px}
 .mh-ask-row .mh-btn{padding:0 18px}
@@ -3233,7 +3236,7 @@ function countFields(v                       )         {
   return isTable(v) ? Object.keys(v).reduce((n, k) => n + countFields(v[k]), 0) : 1;
 }
 
-const REST_GROUP                = { id: "more", label: "Everything else", text: "Settings that belong to no other group.", applies: "", tables: [] };
+const REST_GROUP                = { id: "more", label: "Technical settings", text: "How MiOS is built and checked. Change these only when you know what they do.", applies: "", tables: [] };
 
 const groupsOf = new WeakMap                          ();
 
@@ -3341,6 +3344,10 @@ function crumbOf(m               , path          )         {
   return path.slice(0, -1).map((_p, n) => labelOf(m, path.slice(0, n + 1))).join(" › ");
 }
 
+function isFixed(m               , path          )          {
+  return path.some((_p, n) => m.words.fixed.includes(pathId(path.slice(0, n + 1))));
+}
+
 function childrenOf(m               , path          )           {
   const t = path.length ? valueAt(m.doc.root, path) : m.doc.root;
   const have = isTable(t) ? Object.keys(t) : [];
@@ -3354,7 +3361,7 @@ function childrenOf(m               , path          )           {
   }
   const order = path.length ? valueAt(m.order, path) : m.order;
   const rank = new Map(isTable(order) ? Object.keys(order).map((k, n) => [k, n]                    ) : []);
-  return have.filter((k) => !m.words.fixed.includes(pathId(path.concat(k)))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
+  return have.filter((k) => !isFixed(m, path.concat(k))).sort((a, b) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
 }
 
 function isSection(m               , path          )          {
@@ -3448,7 +3455,7 @@ function searchSettings(m               , query        )                        
   const walk = (t           , path          ) => {
     for (const k of Object.keys(t)) {
       const at = path.concat(k), id = pathId(at), w = m.words.fields.get(id);
-      if (m.words.fixed.includes(id)) continue;
+      if (isFixed(m, at)) continue;
       const name = ((w && w.label) || humanName(k)).toLowerCase() + " " + k.toLowerCase();
       const rest = id.toLowerCase() + " " + ((w && w.text) || "").toLowerCase();
       const section = isTable(t[k]);
@@ -3483,7 +3490,7 @@ function renderSaveBar(m               , busy         , problems          , base
   const n = m.edits.size;
   if (!n && !problems.length) return "";
   return (problems.length ? '<div class="mh-problems" role="alert"><b>Nothing was saved.</b><ul>' + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") +
-    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a><span class="mh-spacer"></span>' +
+    '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a>' +
     '<button class="mh-btn" type="button" data-act="set-undo-all"' + (busy ? " disabled" : "") + ">Undo all</button>" +
     '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>";
 }
@@ -3753,7 +3760,7 @@ function fileStore(seed        , start        , save                            
   let file = start;
   let handle                    = null;
   const base = parseToml(seed).root;
-  const whole = ()          => isTable(valueAt(parseToml(file).root, ["settings_page"]));
+  const whole = ()          => valueAt(parseToml(file).root, splitPath("settings_page.groups")) !== undefined;
   return {
     base: "#", saved: "Saved as mios.toml.",
     open: (text, h) => { parseToml(text); file = text; handle = h; },
@@ -3809,7 +3816,7 @@ function bootEditor()       {
   style.textContent = homeCss(0);
   document.head.appendChild(style);
   root.innerHTML = '<div class="mh-shell" data-nav-hidden="true"><header class="mh-top"><a class="mh-brand" href="' + (local ? "#" : "/") + '">Mi<b>OS</b></a>' +
-    (local ? '<span class="mh-note mh-t" data-file></span><span class="mh-spacer"></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
+    (local ? '<span class="mh-note mh-t mh-file" data-file></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
     '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header><div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
   const toast = root.querySelector             ("[data-toast]")               ;
   const say = (text        )       => {
