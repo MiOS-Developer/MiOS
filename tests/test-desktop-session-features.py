@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt, Packages, ShellParts
+# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt, Packages, ShellParts
 import importlib.machinery
 import importlib.util
 import json
@@ -95,6 +95,12 @@ class SystemThemeDefaults(Sandbox):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Inherits={theme}\n", (icons / "default/index.theme").read_text())
 
+
+class SessionEnvironment(unittest.TestCase):
+    """What the session tells every application about the MiOS look has to exist, and has to last past the login."""
+
+    def test_the_compositor_does_not_replace_the_cursor_setting(self):
+        self.assertIs(SSOT["desktop"]["hyprland"]["config"]["cursor"].get("sync_gsettings_theme"), False)
 
 class SteamNotifications(unittest.TestCase):
     """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""

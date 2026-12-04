@@ -11549,6 +11549,9 @@ enabled = true
 [desktop.hyprland.config.cursor]
 hide_on_touch = false
 no_hardware_cursors = 0
+# The compositor starts without XCURSOR_THEME, so it would write the cursor theme "default" into every user's GTK
+# settings at login, over the MiOS one that etc/dconf/db/local.d sets for everybody.
+sync_gsettings_theme = false
 # X11 (XWayland: Steam, Proton/Wine, SDL-X11 games) coordinates and configure sizes stay logical px, the units the
 # placement geometry and the window_opening size are computed in, on every output scale; a scaled output upscales
 # the X11 buffer. true would report device px to X11 clients and their positions per output, which the placement
