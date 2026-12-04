@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Every app a file role names in mios.toml is in [desktop].flatpaks, and a Hyprland session opens each common file type with it and leaves folders and archives alone.
+# AI-hint: Every app a file role names in mios.toml is in [desktop].flatpaks, and a Hyprland session opens each common file type with it and leaves folders and archives alone. The programs and fonts the desktop uses are declared packages.
 # AI-related: usr/share/mios/mios.toml [desktop] [mios-find.aliases], usr/share/applications/hyprland-mimeapps.list, etc/xdg/mimeapps.list
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import os
@@ -65,6 +65,29 @@ class DefaultApps(unittest.TestCase):
         self.assertEqual(got, want)
         named = {line.split("=")[1] for line in LIST.read_text().splitlines() if "=" in line and line[0] != "#"}
         self.assertEqual(named, set(want.values()) - {"org.example.Files.desktop"})
+
+
+class DesktopPackages(unittest.TestCase):
+    """Programs mios.toml runs or lists, and the section that has to bring each one."""
+
+    def declared(self, section, names):
+        self.assertEqual(sorted(set(names) - set(SSOT["packages"][section]["pkgs"])), [], section)
+
+    def test_track_keys_have_their_program(self):
+        argv = SSOT["keybindings"]["global"]["action_argv"].values()
+        self.assertIn("playerctl", {os.path.basename(a[0]) for a in argv})
+        self.declared("hyprland", ["playerctl"])
+
+    def test_every_launcher_section_has_an_installed_program(self):
+        owners = {"htop": "htop", "mc": "mc", "ranger": "ranger", "ncdu": "ncdu", "lazygit": "lazygit",
+                  "nmtui": "NetworkManager-tui"}
+        self.assertLessEqual(set(owners), {row["argv"][0] for row in SSOT["terminal"]["tuis"]})
+        self.declared("gnome-core-apps", owners.values())
+        # automation/05-repos.sh installs utils strictly in every image: one missing program would stop the build.
+        self.assertFalse(set(owners.values()) & set(SSOT["packages"]["utils"]["pkgs"]))
+
+    def test_fonts_cover_emoji_and_east_asian_text(self):
+        self.declared("gnome", ["google-noto-color-emoji-fonts", "google-noto-sans-cjk-vf-fonts"])
 
 
 if __name__ == "__main__":

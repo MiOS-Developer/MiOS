@@ -9914,6 +9914,9 @@ pkgs = [
     "qt6-qtwayland",
     "qadwaitadecorations-qt5",
     "adw-gtk3-theme",
+    # Geist covers Latin only: without these, emoji and Chinese, Japanese and Korean text are boxes.
+    "google-noto-color-emoji-fonts",
+    "google-noto-sans-cjk-vf-fonts",
 ]
 
 [packages.gnome-flatpak-runtime]
@@ -9953,6 +9956,13 @@ pkgs = [
     "gnome-software",
     "grim",
     "gnome-screenshot",
+    # The Apps and TUIs launcher ([[terminal.tuis]]) hides a row whose program is missing.
+    "htop",
+    "mc",
+    "ranger",
+    "ncdu",
+    "lazygit",
+    "NetworkManager-tui",
 ]
 
 [packages.gpu-mesa]
@@ -11584,7 +11594,8 @@ pkgs = [
     "wl-clipboard",
     "swappy",        # mios-shot annotation fallback editor ([desktop.screenshot].editors); satty is baked from upstream
     "python3-evdev",
-    "python3-gobject"
+    "python3-gobject",
+    "playerctl",     # the previous and next track keys ([keybindings.global.action_argv])
 ]
 
 [packages.quickshell-build]
