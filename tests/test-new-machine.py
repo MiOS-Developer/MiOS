@@ -151,5 +151,13 @@ class PageReader(unittest.TestCase):
             self.assertGreaterEqual(float(values.get("MAX_CPU", 0.8)), 0.95, name)
 
 
+class Conversations(unittest.TestCase):
+    def test_a_long_conversation_fits_the_models_that_answer_it(self):
+        """Old turns are dropped at [memory].n_ctx; 8000 forgot a conversation the models could still hold."""
+        limit = SSOT["memory"]["n_ctx"]
+        self.assertGreaterEqual(limit, 24576)
+        self.assertLessEqual(limit, min(SSOT["llamacpp"]["cpu_node_context"], SSOT["llamacpp"]["heavy_context"]))
+
+
 if __name__ == "__main__":
     unittest.main()

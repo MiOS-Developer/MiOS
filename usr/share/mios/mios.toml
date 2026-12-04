@@ -3344,7 +3344,7 @@ verbs  = ""        # CSV override of gated verbs; blank = _HIGH_PRIVILEGE_VERBS
 consolidate            = true    # run the sweep at all
 consolidate_interval_s = 3600    # seconds between sweeps (first sweep is one interval after boot)
 consolidate_max_groups = 200     # duplicate groups merged per sweep; bounds one pass's DB work
-n_ctx = 8000
+n_ctx = 24576                    # tokens a conversation may fill before old turns are summarized; must fit every chat lane
 compaction_interval = 20
 tool_result_ttl_turns = 5
 compaction_threshold_pct = 80
