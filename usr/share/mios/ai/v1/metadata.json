@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4587,
-  "total_metadata_entries": 3721,
-  "total_hints": 3714,
+  "total_files_scanned": 4591,
+  "total_metadata_entries": 3725,
+  "total_hints": 3718,
   "total_functions_indexed": 2778,
-  "total_related_links": 7892,
+  "total_related_links": 7897,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -25774,6 +25774,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-gpu-roles.service",
+      "hint": "Names this boot's graphics cards /dev/dri/igpu and /dev/dri/dgpu before the login screen, so the MiOS desktop session finds its card on any machine.",
+      "related": [
+        "/usr/libexec/mios/mios-gpu-roles",
+        "/usr/share/mios/mios.toml [desktop.hyprland.hardware_profiles]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-gpu-status.service",
       "hint": "Systemd unit that detects GPU hardware (NVIDIA, AMD, Intel) and virtualization status, exporting the results to /run/mios/gpu-passthrough.status and enabling the container_use_devices SELinux boolean.",
       "related": [],
@@ -26973,6 +26985,17 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-wsl-keepalive.service",
+      "hint": "Applies [wsl2].keep_alive to the Windows host of a WSL guest at each boot: the guest starts at the Windows logon and stays open.",
+      "related": [
+        "/usr/share/mios/windows/mios-wsl-keepalive.ps1"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-wsl-kms.service",
       "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
       "related": [
@@ -27666,6 +27689,27 @@
         "mios.toml [portal.status]",
         "[mcp.agents.observation]"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-usb-allow-sync.service",
+      "hint": "Takes over the USB devices the owner allowed on their other MiOS machines.",
+      "related": [
+        "/usr/libexec/mios/mios-usbguard",
+        "/etc/usbguard/rules.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-usb-allow-sync.timer",
+      "hint": "Runs mios-usb-allow-sync.service every five minutes.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",

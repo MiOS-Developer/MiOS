@@ -94,6 +94,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-gpu-intel.service` | `usr/lib/systemd/system` | MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu) |
 | `mios-gpu-nvidia.service` | `usr/lib/systemd/system` | MiOS' NVIDIA GPU container plumbing |
 | `mios-gpu-pv-detect.service` | `usr/lib/systemd/system` | MiOS' Hyper-V GPU-PV Guest Detection |
+| `mios-gpu-roles.service` | `usr/lib/systemd/system` | MiOS' graphics card names for the desktop session |
 | `mios-gpu-status.service` | `usr/lib/systemd/system` | MiOS' GPU passthrough detection and status |
 | `mios-grd-setup.service` | `usr/lib/systemd/system` | MiOS' GNOME Remote Desktop Setup |
 | `mios-guacamole.container` | `usr/share/containers/systemd` | MiOS' Apache Guacamole Web |
@@ -225,6 +226,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-tmpfs-spill.timer` | `usr/lib/systemd/system` | MiOS Periodic Memory Pressure & tmpfs Spillover Monitor Timer |
 | `mios-ttyd-bash.service` | `usr/lib/systemd/system` | MiOS' ttyd -- browser pty bridge (Linux bash session) |
 | `mios-ttyd-powershell.service` | `usr/lib/systemd/system` | MiOS' ttyd -- browser pty bridge (Windows PowerShell session) |
+| `mios-usb-allow-sync.service` | `usr/lib/systemd/user` | Allow the USB devices that are allowed on the owner's other MiOS machines |
+| `mios-usb-allow-sync.timer` | `usr/lib/systemd/user` | Share USB device approvals between the owner's MiOS machines |
 | `mios-user-snapshot@.service` | `usr/lib/systemd/system` | Hourly CephFS delta snapshot and mesh replication for user %i |
 | `mios-user-snapshot@.timer` | `usr/lib/systemd/system` | Hourly CephFS delta snapshot schedule for user %i |
 | `mios-userdb-render.service` | `usr/lib/systemd/system` | MiOS' PostgreSQL account systemd userdb drop-in renderer |
@@ -256,6 +259,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-wsl-graphical-session.service` | `usr/lib/systemd/user` | MiOS': pull in graphical-session.target on WSLg |
 | `mios-wsl-init.service` | `usr/lib/systemd/system` | MiOS' WSL2 Runtime Bridge |
 | `mios-wsl-interop-priority.service` | `usr/lib/systemd/system` | MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe) |
+| `mios-wsl-keepalive.service` | `usr/lib/systemd/system` | MiOS WSL keep-alive: start this guest at the Windows logon and keep it open ([wsl2].keep_alive) |
 | `mios-wsl-kms.service` | `usr/lib/systemd/system` | MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel]) |
 | `mios-wsl-runtime-dir.service` | `usr/lib/systemd/system` | MiOS' WSL2 user-runtime-dir fallback |
 | `mios-wsl-theme-bridge.service` | `usr/lib/systemd/user` | MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme) |
@@ -269,5 +273,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (261 unit(s)) -->
+<!-- derived from tracked unit files (265 unit(s)) -->
 <!-- /MIOS-GEN:units -->

@@ -31865,6 +31865,8 @@ usr/lib/systemd/system/mios-gpu-nvidia.service	12	16	5	49	646d559a42d5	STAY	mids
 usr/lib/systemd/system/mios-gpu-nvidia.service	22	22	1	6	5bc5c1811043	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-gpu-nvidia.service.d/10-cycle-fix.conf	1	1	1	29	b5fe285a190e	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-gpu-pv-detect.service	1	2	2	26	e8a7c7f63a8c	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-gpu-roles.service	1	2	2	29	086642e6bc63	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-gpu-roles.service	10	10	1	10	064e40afb700	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-gpu-status.service	1	2	2	26	73fd97b437c8	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-gpu-status.service	9	14	6	52	2b6b463d5603	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/system.md	mios-src:2b6b463d5603	52	0
 usr/lib/systemd/system/mios-gpu-status.service	28	28	1	8	157f4000115a	STAY	local-scoped		0				0
@@ -31997,6 +31999,7 @@ usr/lib/systemd/system/mios-rdp-priv@.service	6	9	4	56	f5b6a792fbef	MIGRATE	mids
 usr/lib/systemd/system/mios-rdp-usb@.service	5	8	4	54	2ff3bedf6731	STAY	midsize-why		0				0
 usr/lib/systemd/system/mios-registry.service	1	2	2	18	9d40ad734158	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-registry.service	14	15	2	24	fca4771500b7	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-registry.service	19	19	1	13	ef9c6ff540e2	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-role.service	1	2	2	26	ac7d5898e7f7	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-role.service	5	7	3	28	d4e286ea7cb1	STAY	midsize-why		0				0
 usr/lib/systemd/system/mios-secret-init.service	1	2	2	12	1811ec32dd01	STAY	ai-header		0				0
@@ -32095,6 +32098,8 @@ usr/lib/systemd/system/mios-wsl-flatpak-export-sync.service	20	21	2	18	c01d23778
 usr/lib/systemd/system/mios-wsl-init.service	1	2	2	26	d4035c8fd1fb	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-interop-priority.service	1	2	2	31	339c54cb5d9a	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-interop-priority.service	6	19	14	130	735884b1b343	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/system.md	mios-src:735884b1b343	130	0
+usr/lib/systemd/system/mios-wsl-keepalive.service	1	2	2	27	ddf1fb2bc954	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-wsl-keepalive.service	11	11	1	10	81ad5aef3e02	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-wsl-kms.service	1	2	2	47	4a768efa19a2	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/systemd/system/mios-wsl-runtime-dir.service	1	2	2	29	95de38edce7a	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-runtime-dir.service	4	13	10	92	16e0a3f4b96c	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/system.md	mios-src:16e0a3f4b96c	92	0
@@ -32198,8 +32203,8 @@ usr/lib/systemd/user/localsearch-control-3.service.d/10-mios-allow-system-uid.co
 usr/lib/systemd/user/localsearch-writeback-3.service.d/10-mios-allow-system-uid.conf	1	13	13	110	72c0d7c0daed	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/localsearch-writeback-3.service.d.md	mios-src:72c0d7c0daed	110	0
 usr/lib/systemd/user/mios-computer-use-server.service	1	2	2	31	38a819dab796	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/user.md	mios-src:38a819dab796	31	0
 usr/lib/systemd/user/mios-computer-use-server.service	4	30	27	217	adb750389465	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:adb750389465	217	0
-usr/lib/systemd/user/mios-computer-use-server.service	38	43	6	52	37f3f3d02cf6	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:37f3f3d02cf6	52	0
-usr/lib/systemd/user/mios-computer-use-server.service	48	54	7	40	c432b58dda41	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:c432b58dda41	40	0
+usr/lib/systemd/user/mios-computer-use-server.service	39	44	6	52	37f3f3d02cf6	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:37f3f3d02cf6	52	0
+usr/lib/systemd/user/mios-computer-use-server.service	49	55	7	40	c432b58dda41	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:c432b58dda41	40	0
 usr/lib/systemd/user/mios-hardware-fallback.service	1	2	2	16	e3a56415c66c	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-keyring-autounlock.service	1	2	2	25	39fb2cb043fc	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-keyring-autounlock.service	6	9	4	33	a4c63679eb14	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/user.md	mios-src:a4c63679eb14	33	0
@@ -32215,6 +32220,8 @@ usr/lib/systemd/user/mios-portal-sessions.timer	1	2	2	23	a3336c959f7c	STAY	ai-he
 usr/lib/systemd/user/mios-shell-settings.service	1	2	2	17	17943305bec3	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-shell.service.d/10-mios-memory.conf	1	2	2	26	95c195ac7787	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-status-agents.service	1	2	2	32	8b62242cb9e9	STAY	ai-header		0				0
+usr/lib/systemd/user/mios-usb-allow-sync.service	1	2	2	17	67a457f29e1c	STAY	ai-header		0				0
+usr/lib/systemd/user/mios-usb-allow-sync.timer	1	1	1	6	6eadcd3c44ee	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-vnc.service	1	2	2	35	8800916eb8e5	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-wakeword.service	1	1	1	19	612f0502690b	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-wakeword.service	3	15	13	74	c3f267aca45a	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/user.md	mios-src:c3f267aca45a	74	0
