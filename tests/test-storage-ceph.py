@@ -300,7 +300,7 @@ else:
 class _Machine:
     """A pretend machine: the real settings from mios.toml, and stubs for every system command."""
 
-    commands = ("ip", "lvs", "vgs", "lvcreate", "wipefs", "cephadm", "ceph", "podman", "systemctl", "firewall-cmd",
+    commands = ("ip", "lvs", "vgs", "lvcreate", "lvchange", "wipefs", "cephadm", "ceph", "podman", "systemctl", "firewall-cmd",
                 "mount", "umount", "findmnt", "systemd-notify", "hostname")
 
     def __init__(self, tmp, changes):
@@ -325,7 +325,8 @@ class _Machine:
         self.write("meminfo", "MemAvailable: 8388608 kB\n")
         self.env = dict(os.environ, STUB=tmp, PATH=f"{tmp}/bin:{os.environ['PATH']}", MIOS_TOML_GET=f"{tmp}/bin/toml-get",
                         MIOS_MEMINFO=f"{tmp}/meminfo", MIOS_CEPH_ETC=f"{tmp}/etc", MIOS_CEPH_VAR=f"{tmp}/var", MIOS_UNIT_DIR=f"{tmp}/units",
-                        MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0")
+                        MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0", MIOS_SHARED_MOVED=f"{tmp}/moved",
+                        MIOS_CEPH_WAIT_S="0")
         os.makedirs(os.path.join(tmp, "etc"))
 
     def write(self, name, text, mode=0o644):
@@ -393,13 +394,28 @@ class TestCephBootstrapDecisions(_MachineTest):
         self.assertEqual(m.decide("volume_state", "fedora/mios-osd", "100").stdout, "prepare\n")
         m.write("wipefs.out", "mios-osd 0x0 xfs\n")
         self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "data Ceph did not write")
+        m.remove("wipefs.out")
+        m.write("wipefs.rc", "1")                                              # no answer is not "empty"
+        self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "cannot be read")
 
     def test_a_finished_volume_is_used_again(self):
         m = self.machine()
         m.remove("lvs.rc")
-        m.write("lvs.out", "  ceph.osd_fsid=1,ceph.osd_id=0,mios-osd\n")
+        m.write("lvs.out", "  ceph.osd_fsid=1,ceph.osd_id=0,mios-osd,mios-osd-ready\n")
         m.write("wipefs.out", "mios-osd 0x0 crypto_LUKS\n")
         self.assertEqual(m.decide("volume_state", "fedora/mios-osd", "100").stdout, "ready\n")
+        m.write("lvs.out", "  ceph.osd_fsid=1,ceph.osd_id=0,mios-osd\n")        # the power went while Ceph prepared it
+        self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "never held data")
+
+    def test_no_second_cluster_beside_an_older_one(self):
+        m = self.machine({"storage.cephfs.osd_volume": "fedora/mios-osd"})
+        self.assertEqual(m.decide("first_cluster", "create").returncode, 0)
+        lost = m.decide("first_cluster", "ready")
+        self.assertRefused(lost, "Do not remove the volume")
+        os.makedirs(os.path.join(m.dir, "var", "bootstrap-osd"))
+        self.assertEqual(m.decide("first_cluster", "create").returncode, 0)
+        os.makedirs(os.path.join(m.dir, "var", "0f3c1d2e-aaaa-bbbb-cccc-0123456789ab"))
+        self.assertRefused(m.decide("first_cluster", "create"), "a cluster without keys: 0f3c1d2e-aaaa-bbbb-cccc-0123456789ab")
 
     def test_a_full_volume_group_is_refused(self):
         m = self.machine()
@@ -443,6 +459,7 @@ case "$*" in
     fsid) echo f5 ;;
     "auth get "*) printf '[%s]\n\tkey = SECRET\n' "$3" ;;
     "osd dump"*) echo '{"osds": [{"osd": 0, "uuid": "u-1", "up": 1}]}' ;;
+    "config-key get dm-crypt/osd/u-1/luks") echo SECRET ;;
     "osd pool ls") ;;
     "fs ls"*) echo '[]' ;;
     "fs status"*) echo '{"mdsmap": [{"state": "active"}]}' ;;
@@ -462,13 +479,29 @@ esac
         self.assertRefused(m.run("ceph-bootstrap.sh"), "nothing was changed")
         self.assertEqual(m.calls(), "")
 
+    def test_a_volume_of_another_cluster_is_never_called_empty(self):
+        m = self.machine(self.ON_B550)
+        m.remove("lvs.rc")
+        m.write("lvs.out", "  ceph.osd_fsid=u-9,ceph.osd_id=0,mios-osd,mios-osd-ready\n")
+        m.write("ceph.sh", self.CEPH, 0o755)
+        refused = m.decide("add_osd")
+        self.assertRefused(refused, "may hold its data")
+        m.write("ceph.sh", "#!/usr/bin/env bash\nexit 1\n", 0o755)
+        unreachable = m.decide("add_osd")
+        self.assertRefused(unreachable, "does not answer")
+        self.assertNotIn("lvremove", refused.stderr + unreachable.stderr)
+
+    def test_the_weekly_cleanup_keeps_the_ceph_image(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:    # the image carries this label
+            self.assertIn("--filter label!=ceph=True", tomllib.load(fh)["units"]["mios-podman-gc.service"]["Service"]["ExecStart"])
+
     def test_a_whole_run(self):
         m = self.machine(self.ON_B550)
         m.write("ceph.sh", self.CEPH, 0o755)
         m.write("cephadm.sh", '#!/usr/bin/env bash\ncase "$*" in *bootstrap*) printf "[global]\\nfsid = f5\\n" > "$STUB/etc/ceph.conf"; '
                 'echo SECRET > "$STUB/etc/ceph.client.admin.keyring"; while [[ "$1" != --config ]]; do shift; done; cp "$2" "$STUB/settings";; '
                 '*) cat >> "$STUB/stdin";; esac\n', 0o755)
-        m.write("lvcreate.sh", '#!/usr/bin/env bash\nrm -f "$STUB/lvs.rc"; echo "  ceph.osd_fsid=u-1,ceph.osd_id=0,mios-osd" > "$STUB/lvs.out"\n', 0o755)
+        m.write("lvcreate.sh", '#!/usr/bin/env bash\nrm -f "$STUB/lvs.rc"; echo "  ceph.encrypted=1,ceph.osd_fsid=u-1,ceph.osd_id=0,mios-osd" > "$STUB/lvs.out"\n', 0o755)
         m.write("systemctl.sh", '#!/usr/bin/env bash\n[[ "$1" != is-active ]]\n', 0o755)
         m.write("umount.sh", '#!/usr/bin/env bash\nrm -rf "${1:?}/services"\n', 0o755)
         m.write("firewall-cmd.sh", '#!/usr/bin/env bash\ncase "$*" in *--get-zone*) echo public;; *--list-rich-rules*) '
@@ -481,18 +514,22 @@ esac
             self.assertIn(part, boot)
         self.assertNotIn("--single-host-defaults", boot)
         self.assertIn("lvcreate --yes --wipesignatures y --addtag mios-osd --size 100g --name mios-osd fedora", calls)
-        self.assertIn("lvm prepare --data fedora/mios-osd --dmcrypt", calls)
+        self.assertRegex(calls, r"lvm prepare --data fedora/mios-osd --dmcrypt\n(.*\n)*?lvchange --quiet --addtag mios-osd-ready fedora/mios-osd\n")
         for daemon in ("osd.0", "mds.cephfs.b550"):
             self.assertRegex(calls, rf"deploy --fsid f5 --name {daemon} --skip-firewalld --config-json -")
         self.assertIn("MemoryMax=4G", calls)
-        self.assertIn('grep -qF " 192.0.2.10/"', m.read("units/ceph-f5@.service.d/10-mios-address.conf"))
+        starts = m.read("units/ceph-f5@.service.d/10-mios.conf")
+        for line in ('grep -qF " 192.0.2.10/"', "StartLimitIntervalSec=0\n[Service]", f"RequiresMountsFor={m.dir}/var\n", "OOMScoreAdjust=-900\n"):
+            self.assertIn(line, starts)
         settings = m.read("settings")
         for line in ("osd_pool_default_size = 1", "osd_memory_target = 1073741824", "osd_memory_target_autotune = false",
                      "mon_memory_target = 536870912", "mds_cache_memory_limit = 1073741824"):
             self.assertIn(line + "\n", settings)
         self.assertNotIn("SECRET", calls + done.stdout + done.stderr)      # keys go through a pipe only
         self.assertIn("SECRET", m.read("stdin"))
-        self.assertEqual(os.stat(os.path.join(m.dir, "etc", "ceph.client.mios-shared.keyring")).st_mode & 0o777, 0o600)
+        for key in ("ceph.client.mios-shared.keyring", "osd-u-1.luks"):        # the disk key, outside the monitor's records
+            self.assertIn("SECRET", m.read("etc/" + key))
+            self.assertEqual(os.stat(os.path.join(m.dir, "etc", key)).st_mode & 0o777, 0o600)
         self.assertIn('--remove-rich-rule=rule family="ipv4" source address="192.0.2.99" service name="ceph" accept', calls)
         self.assertNotIn('service name="ssh"', calls)                      # other rules stay
 

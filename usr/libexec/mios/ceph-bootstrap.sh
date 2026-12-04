@@ -31,7 +31,7 @@ mon_address() {
 # create | prepare | ready. Ceph only gets a volume this script created, so a disk, a partition or
 # a volume that may hold data can never be chosen.
 volume_state() { # <volume group>/<volume> <GiB>
-    local vol="$1" size="$2" tags free
+    local vol="$1" size="$2" tags free old
     if [[ ! "$vol" =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*/[A-Za-z0-9_][A-Za-z0-9_.+-]*$ ]]; then
         log "[storage.cephfs].osd_volume must be <volume group>/<volume>, never a disk or partition: '$vol'"
         return 1
@@ -42,9 +42,13 @@ volume_state() { # <volume group>/<volume> <GiB>
             log "$vol already exists and was not created for Ceph: it may hold data"
             return 1
         fi
-        [[ "$tags" == *,ceph.osd_id=* ]] && { echo ready; return 0; }
-        if [[ -n "$(wipefs --noheadings "/dev/$vol")" ]]; then
-            log "$vol holds data Ceph did not write"
+        [[ "$tags" == *,mios-osd-ready,* ]] && { echo ready; return 0; }
+        if [[ "$tags" == *,ceph.osd_id=* ]]; then
+            log "$vol was not finished and never held data: run 'lvremove $vol', then this again"
+            return 1
+        fi
+        if ! old="$(wipefs --noheadings "/dev/$vol")" || [[ -n "$old" ]]; then
+            log "$vol holds data Ceph did not write, or cannot be read"
             return 1
         fi
         echo prepare
@@ -111,6 +115,20 @@ ceph_image() {
     echo "${image%:*}:$tag"
 }
 
+# A second cluster beside an older one would leave the older one's data unreadable.
+first_cluster() { # <state of the data volume>
+    local old
+    if [[ "$1" == ready ]]; then
+        log "$(cfg osd_volume) holds CephFS data, but the keys in $CEPH_ETC are missing: restore $CEPH_ETC and $CEPH_VAR from a backup. Do not remove the volume"
+        return 1
+    fi
+    old="$(find "$CEPH_VAR" -mindepth 1 -maxdepth 1 -type d -name '????????-????-????-????-????????????' -printf '%f ' 2>/dev/null || :)"
+    if [[ -n "$old" ]]; then
+        log "$CEPH_VAR has a cluster without keys: $old. If CephFS never ran here, remove it: cephadm rm-cluster --force --fsid $old"
+        return 1
+    fi
+}
+
 cluster_exists() { [[ -s "$ADMIN_KEY" ]] && grep -q '^[[:space:]]*fsid' "$CONF" 2>/dev/null; }
 
 # ---- Steps. Each one is skipped when it is already done.
@@ -151,12 +169,19 @@ create_cluster() {
     chmod 0600 "$ADMIN_KEY"
 }
 
-limits() { # one memory limit for all daemons, and no start before the monitor's address exists
+limits() { # one memory limit for all daemons, and how they start with the machine
     local addr slice
     addr="$(mon_address)"
     install -d -m 0755 "$UNITS/ceph-$FSID@.service.d"
-    cat > "$UNITS/ceph-$FSID@.service.d/10-mios-address.conf" <<EOF
+    # They start once the monitor's address exists, and never give up: by default systemd stops trying after
+    # five failures, and the services on CephFS would stay off. At shutdown the address goes last.
+    cat > "$UNITS/ceph-$FSID@.service.d/10-mios.conf" <<EOF
+[Unit]
+After=tailscaled.service
+RequiresMountsFor=$CEPH_VAR
+StartLimitIntervalSec=0
 [Service]
+OOMScoreAdjust=-900
 ExecStartPre=/usr/bin/bash -c 'until ip -4 -o addr | grep -qF " ${addr%/*}/"; do sleep 2; done'
 EOF
     systemctl daemon-reload
@@ -165,9 +190,11 @@ EOF
 }
 
 wait_for() { # <what> <command...>
-    local what="$1" i; shift
-    for (( i = 0; i < 60; i++ )); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done
-    die "$what did not start within 5 minutes; see: journalctl -u 'ceph-*'"
+    local what="$1" end=$(( SECONDS + ${MIOS_CEPH_WAIT_S:-300} )); shift
+    until "$@" >/dev/null 2>&1; do
+        (( SECONDS < end )) || die "$what did not start within 5 minutes; see: journalctl -u 'ceph-*'"
+        sleep 5
+    done
 }
 
 # The configuration and one daemon's key, on a pipe: never in a file, an argument or the log.
@@ -177,7 +204,7 @@ deploy() { # <daemon> [options]
 }
 
 add_osd() {
-    local vol size state uuid id crypt=()
+    local vol size state uuid id osds crypt=()
     vol="$(cfg osd_volume)"; size="$(cfg osd_size_gib)"
     state="$(volume_state "$vol" "$size")"
     if [[ "$state" == create ]]; then
@@ -188,15 +215,22 @@ add_osd() {
         [[ "$("$TOML_GET" blade.storage at_rest dmcrypt)" != dmcrypt ]] || crypt=(--dmcrypt)
         credentials client.bootstrap-osd |
             cephadm --image "$IMAGE" ceph-volume --fsid "$FSID" --config-json - -- lvm prepare --data "$vol" "${crypt[@]}"
+        lvchange --quiet --addtag mios-osd-ready "$vol"
     fi
     uuid="$(lvs --noheadings -o lv_tags "$vol" | tr ', ' '\n' | sed -n 's/^ceph\.osd_fsid=//p')"
-    id="$(ceph osd dump -f json | jq -er --arg u "$uuid" '.osds[] | select(.uuid == $u) | .osd')" ||
-        die "$vol was not finished; remove it with 'lvremove $vol' and run this again"
+    osds="$(ceph osd dump -f json)" || die "the monitor does not answer"
+    id="$(jq -er --arg u "$uuid" '.osds[] | select(.uuid == $u) | .osd' <<<"$osds")" ||
+        die "$vol belongs to another Ceph cluster and may hold its data"
+    # The only other copy of the disk key is in the monitor's records. Without it the data cannot be read.
+    if [[ ! -s "$CEPH_ETC/osd-$uuid.luks" && "$(lvs --noheadings -o lv_tags "$vol")" == *ceph.encrypted=1* ]]; then
+        (umask 077; ceph config-key get "dm-crypt/osd/$uuid/luks" > "$CEPH_ETC/osd-$uuid.luks.new")
+        mv "$CEPH_ETC/osd-$uuid.luks.new" "$CEPH_ETC/osd-$uuid.luks"
+    fi
     systemctl is-active --quiet "ceph-$FSID@osd.$id.service" || deploy "osd.$id" --osd-fsid "$uuid"
     wait_for "the storage daemon" ceph_has osd dump ".osds | any(.osd == $id and .up == 1)"
 }
 
-ceph_has() { ceph "$1" "$2" -f json 2>/dev/null | jq -e "$3" >/dev/null; } # <command> <subcommand> <test>
+ceph_has() { timeout 20 ceph "$1" "$2" -f json 2>/dev/null | jq -e "$3" >/dev/null; } # <command> <subcommand> <test>
 
 set_copies() {
     local copies machines pool
@@ -261,6 +295,7 @@ check() {
     if cluster_exists; then
         log "cluster: exists"
     else
+        first_cluster "$state" || failed=1
         mon_address >/dev/null && log "address: $(mon_address)" || failed=1
         memory_fits && log "memory: enough" || failed=1
         copies_fit "$(cfg copies 1)" 1 || failed=1
@@ -280,8 +315,9 @@ main() {
         run)
             check || die "nothing was changed"
             cluster_exists || create_cluster
-            FSID="$(ceph fsid)"
+            FSID="$(sed -n 's/^[[:space:]]*fsid[[:space:]]*=[[:space:]]*//p' "$CONF")"
             limits
+            wait_for "the monitor" timeout 20 ceph mon stat
             # Nothing here can log in to a machine, so the manager's own deployment module stays off.
             ceph orch set backend '' 2>/dev/null || :
             ceph mgr module disable cephadm
