@@ -88,7 +88,6 @@ open_ports = [
   "rpc_igpu",
   "ssh_ca",
   "agent_pipe",
-  "ai_legacy",
   "cockpit_internal",
   "whisper",
   "piper",
@@ -1738,7 +1737,15 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 # the vendor image bakes NO specific host -> agent-pipe degrades to this
 # machine's own hostname. Set to YOUR public name to link tiles to it.
 public_host = ""
-require_login = true     # false ONLY if a reverse proxy already authenticates
+require_login = true     # false ONLY if a reverse proxy already authenticates; the tailnet always signs in
+# The Portal is the login of the other MiOS services. For each of its requests a service on this machine asks
+# GET http://<[network].loopback>:<[ports].agent_pipe>/portal/session: 200 {"signed_in": true, "user": "..."}, and any
+# other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's host> and the
+# caller's Authorization, a token made for that host, which a program gets through the MCP authorization flow.
+# Through the tailnet a login also needs an enabled user in PostgreSQL who may use the Portal (account.meta, or the
+# owner). It ends when they log out, are disabled or get a new password. The password is the one below until
+# [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
+# asks every program for a password: until then any program on the machine could write itself a login.
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
 session_ttl   = 604800   # signed-cookie lifetime in seconds (default 7 days)
@@ -11982,6 +11989,7 @@ llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
 cpu_node           = 8510    # mios-cpu-node: the always-on / gaming-immune CPU llama-server lane (granite brain on -ngl 0). Rendered into mios-cpu-node.container's --port (was a DEAD key -> empty --port -> llama.cpp stoi crash-loop; SSOT-wired).
 agent_pipe         = 8700     # 'MiOS' standalone Agent Pipe (router + refine + critic; fronts hermes for every gateway)
+portal_tailnet     = 8730     # the Portal for the tailnet: agent-pipe's second listener, where every request signs in. Loopback, published by [tailscale.serve.routes.portal]
 open_terminal      = 8330     # authenticated Open WebUI terminal backend, loopback only
 ttyd_bash          = 8310     # ttyd browser pty -- Linux bash session
 ttyd_powershell    = 8320     # ttyd browser pty -- Windows-side PowerShell session
@@ -12095,8 +12103,8 @@ doc     = "Datastores (the unified agent DB)."
 [ports.categories.agent]
 base    = 8700
 stride  = 10
-members = ["agent_pipe", "mcp_gateway", "hermes", "", "daemon_agent", "model_router", "arbiter", "mcp", "opencode_gateway", "agent_share"]
-doc     = "Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 is the MCP gateway), then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes."
+members = ["agent_pipe", "mcp_gateway", "hermes", "portal_tailnet", "daemon_agent", "model_router", "arbiter", "mcp", "opencode_gateway", "agent_share"]
+doc     = "Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 is the MCP gateway), then the MCP host, the /v1 gateway shims and the read-only agent share. Index 3 is the Portal's tailnet listener on the pipe. All LOOPBACK-only except hermes."
 
 [ports.categories.webtools]
 base    = 8800
@@ -12206,8 +12214,8 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # [ports].devpod_agent and forwards; igpu and win_llm_light are the Windows
 # host's iGPU Vulkan llama.cpp listener and llama-swap proxy. All three serve an
 # API, not a page. agent_share is the loopback upstream of the tailnet /share/
-# route and tailnet_https the listener `tailscale serve` opens on the node's
-# MagicDNS name: both are addressed through [tailscale.serve.routes.*].
+# route, portal_tailnet that of the Portal, and tailnet_https the listener `tailscale serve`
+# opens on the node's MagicDNS name: all are addressed through [tailscale.serve.routes.*].
 # ssh_ca is the user SSH CA signer: a POST-only certificate API, not a page.
 # The stream band ([ports.categories.stream]) is Moonlight's and Steam Remote
 # Play's own protocols, addressed by the [streaming.hosts.*] launch hints; the one
@@ -12222,7 +12230,7 @@ non_addressable = [
   "firecrawl",
   "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
-  "otelcol_otlp", "piper", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
+  "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
   "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
@@ -13200,13 +13208,14 @@ enabled    = true
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
 # handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
-# agent-pipe's route table; anonymous agent-pipe routes keep it refused (task_3809).
+# agent-pipe's route table. The Portal is published from [ports].portal_tailnet, where agent-pipe
+# asks every request for the Portal login; never from agent_pipe, which is for this machine's own programs.
 [tailscale.serve.routes.portal]
 enabled = true
 proto = "https"
 front_door = true
 path = "/"
-upstream = "agent_pipe"
+upstream = "portal_tailnet"
 require_auth = true
 auth_probe_paths = [
   "/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest",
@@ -13216,7 +13225,7 @@ auth_probe_paths = [
   "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run",
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
-  "/portal/proxy/0", "/portal/proxy/0/0",
+  "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
@@ -13472,7 +13481,6 @@ host_access = ["*"]
 order       = []
 drain_s     = 300
 
-# Refused, and so not published, until agent-pipe asks for a login everywhere (task_3809).
 [tailscale.services.portal]
 enabled = true
 routes  = ["portal"]
@@ -23912,7 +23920,7 @@ Documentation = 'man:agent-pipe(1) file:///usr/share/doc/mios/manual/ch87-socket
 SocketUser = 'mios-ai'
 SocketGroup = 'mios-ai'
 DirectoryMode = '0750'
-ListenStream = ['${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}', '/run/mios-agent-pipe/agent-pipe.sock']
+ListenStream = ['${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}', '/run/mios-agent-pipe/agent-pipe.sock', '${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_PORTAL_TAILNET:-8730}']
 SocketMode = '0660'
 Backlog = '128'
 Service = 'mios-agent-pipe.service'
@@ -25217,6 +25225,8 @@ Wants = 'network.target'
 [units."mios-ai-legacy-forward.service".Service]
 Type = 'simple'
 ExecStart = '/usr/bin/socat TCP-LISTEN:${MIOS_PORTS_AI_LEGACY:-8640},fork,reuseaddr TCP:${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}'
+comment_1 = "# socat hides its caller from agent-pipe, which would take a tailnet request for a local one."
+IPAddressDeny = '100.64.0.0/10 fd7a:115c:a1e0::/48'
 Restart = 'always'
 RestartSec = '5s'
 NoNewPrivileges = 'yes'
