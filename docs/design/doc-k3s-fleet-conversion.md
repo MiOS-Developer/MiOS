@@ -1,5 +1,5 @@
 <!-- AI-hint: Design (docs only, nothing implemented) for converting every non-hardware MiOS service to k3s across 2-6 Blades with failover, and publishing each as a MagicDNS-named service on the tailnet. Companion to ADR-0031. -->
-<!-- AI-related: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, usr/share/mios/mios.toml, docs/design/doc-mios-metal-blade.md, automation/36-ceph-k3s.sh, tools/generate-k3s-manifests.sh -->
+<!-- AI-related: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, usr/share/mios/mios.toml, docs/design/doc-mios-metal-blade.md, automation/36-ceph-k3s.sh -->
 # Design: every MiOS service on k3s, with failover and tailnet names
 
 Status: **draft for operator approval. Nothing here is implemented.** Building waits for approval of ADR-0031 and for the image build (PR #70) to go green.

@@ -1,5 +1,5 @@
 <!-- AI-hint: ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md. -->
-<!-- AI-related: docs/design/doc-k3s-fleet-conversion.md, usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, usr/share/mios/mios.toml, tools/generate-k3s-manifests.sh -->
+<!-- AI-related: docs/design/doc-k3s-fleet-conversion.md, usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, usr/share/mios/mios.toml -->
 ---
 adr: 0031
 title: Non-hardware services run on k3s across the Blades, named by Tailscale Services
