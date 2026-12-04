@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-# AI-hint: Unit and integration tests for MiOS-Cat removable USB hybrid GPT/MBR partition formatter.
-# AI-related: usr/libexec/mios/deploy/usb_format.py, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
+# AI-hint: Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, replacing the MiOS on a drive).
+# AI-related: usr/libexec/mios/deploy/usb_format.py, installation/field-image.sh, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
 """Unit and integration test suite for UsbFormatEngine and CLI."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -102,8 +107,129 @@ class TestUsbFormat(unittest.TestCase):
             exit_code = usb_format.main()
             self.assertEqual(exit_code, 0)
 
+FIELD_IMAGE = os.path.join(_ROOT, "installation", "field-image.sh")
+EFI_PROGRAM = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
+TOOLS = ("curl", "git", "jq", "mcopy", "mformat", "mkfs.vfat", "openssl", "sbsign", "sbverify", "sfdisk", "unzip")
+
+
+@unittest.skipUnless(all(shutil.which(c, path=os.environ["PATH"] + ":/usr/sbin") for c in TOOLS), "image tools missing")
+class TestFieldImage(unittest.TestCase):
+    """installation/field-image.sh, against a publisher and repositories made here (no network)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.env = dict(os.environ, HOME=self.path("home"), MIOS_FIELD_CACHE=self.path("cache"), MIOS_NO_COLOR="1",
+                        GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+    def path(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+    def run_cmd(self, *cmd, check=True, **env):
+        r = subprocess.run(cmd, capture_output=True, text=True, env={**self.env, **env}, check=False)
+        if check:
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def write(self, text, *parts):
+        os.makedirs(os.path.dirname(self.path(*parts)), exist_ok=True)
+        with open(self.path(*parts), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def key(self, name):
+        self.run_cmd("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
+                     "-keyout", self.path(name + ".key"), "-out", self.path(name + ".pem"))
+        self.run_cmd("openssl", "x509", "-in", self.path(name + ".pem"), "-outform", "der", "-out", self.path(name + ".cer"))
+
+    def publish(self, signer, sha256=None):
+        """A memory test release signed by `signer`; the settings trust the key `good`."""
+        os.makedirs(self.path("site", "v1.0"), exist_ok=True)
+        self.run_cmd("sbsign", "--key", self.path(signer + ".key"), "--cert", self.path(signer + ".pem"),
+                     "--output", self.path("signed.efi"), EFI_PROGRAM)
+        archive = self.path("site", "v1.0", "mt86plus_1.0.binaries.zip")
+        with zipfile.ZipFile(archive, "w") as z:
+            z.write(self.path("signed.efi"), "mt86p_10_x86_64")
+        digest = {f: hashlib.sha256(open(f, "rb").read()).hexdigest() for f in (archive, self.path("good.cer"))}
+        self.write(f"""[field.memtest]
+version = "1.0"
+url = "file://{self.path('site')}"
+sha256 = "{sha256 or digest[archive]}"
+ca_url = "file://{self.path('good.cer')}"
+ca_sha256 = "{digest[self.path('good.cer')]}"
+""", "home", ".config", "mios", "mios.toml")
+
+    @unittest.skipUnless(os.path.exists(EFI_PROGRAM), "no EFI program to sign")
+    def test_memory_test_image_starts_with_uefi(self):
+        self.key("good")
+        self.publish("good")
+        self.write("steps", "README.TXT")
+        self.run_cmd("bash", FIELD_IMAGE, "memtest", self.path("m.img"), self.path("README.TXT"))
+        table = json.loads(self.run_cmd("sfdisk", "-J", self.path("m.img")).stdout)["partitiontable"]
+        # Memtest86+ saves reports only to a FAT partition that is not an EFI system partition.
+        self.assertEqual([(p["start"], p["type"]) for p in table["partitions"]], [(2048, "c")])
+        part = self.path("m.img") + "@@1M"
+        self.run_cmd("mcopy", "-n", "-i", part, "::/EFI/BOOT/BOOTX64.EFI", "::/README.TXT", self.path("home"))
+        with open(self.path("home", "BOOTX64.EFI"), "rb") as a, open(self.path("signed.efi"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    @unittest.skipUnless(os.path.exists(EFI_PROGRAM), "no EFI program to sign")
+    def test_memory_test_refuses_a_wrong_checksum_or_signature(self):
+        self.key("good")
+        self.key("other")
+        for signer, sha256, words in (("good", "0" * 64, "wrong checksum"), ("other", None, "signature is not valid")):
+            with self.subTest(words):
+                self.publish(signer, sha256)
+                r = self.run_cmd("bash", FIELD_IMAGE, "memtest", self.path("m.img"), check=False)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(words, r.stderr)
+                self.assertFalse(os.path.exists(self.path("m.img")))
+
+    def repo(self, name, files):
+        self.run_cmd("git", "init", "-q", "-b", "work", self.path(name))
+        for file, text in files.items():
+            self.write(text, name, file)
+        self.run_cmd("git", "-C", self.path(name), "add", "-A")
+        self.run_cmd("git", "-C", self.path(name), "commit", "-q", "-m", "x")
+        return self.run_cmd("git", "-C", self.path(name), "rev-parse", "HEAD").stdout.strip()
+
+    def test_mios_on_the_drive_is_replaced_and_installed_from_the_drive(self):
+        url = "https://github.com/example-org/MiOS.git"
+        boot = {"installation/mios-install.sh": 'BOOTSTRAP_REPO="https://github.com/example-org/mios-bootstrap.git"\n'}
+        self.repo("boot", boot)
+        img = self.path("drive.img")
+        self.run_cmd("truncate", "-s", "80M", img)
+        subprocess.run(["sfdisk", "-q", img], input='label: gpt\nstart=2048, size=8192\nstart=10240, size=143360, name="MiOS-Repo"\n',
+                       text=True, check=True)
+        self.run_cmd("mformat", "-i", img + "@@5M", "-F", "-T", "143360", "-h", "64", "-s", "32", "::")
+        for text in ("one", "two"):
+            head = self.repo("mios", {"usr/share/mios/mios.toml": f'mios_repo = "{url}"\n', "a": text})
+            self.run_cmd("bash", FIELD_IMAGE, "mios", img, self.path("mios"), self.path("boot"))
+        os.makedirs(self.path("stick"))
+        self.run_cmd("mcopy", "-s", "-n", "-i", img + "@@5M", "::/repos", "::/gitconfig", "::/RELEASE.txt", "::/install-mios.sh", self.path("stick"))
+        packs = os.listdir(self.path("stick", "repos", "MiOS.git", "objects", "pack"))
+        self.assertEqual(len([p for p in packs if p.endswith(".pack")]), 1, "the old release is still on the drive")
+        # What install-mios.sh does: the installer asks for the published address, the drive answers.
+        with open(self.path("stick", "gitconfig"), encoding="utf-8") as fh:
+            self.write(fh.read().replace("/root/mios-field-drive", self.path("stick")), "gitconfig")
+        self.run_cmd("bash", "-c", '. "$1"; mios_root_merge "$2" "$3" main', "_", os.path.join(_ROOT, "installation", "mios-common.sh"),
+                     self.path("root"), url, GIT_CONFIG_SYSTEM=self.path("gitconfig"))
+        self.assertEqual(self.run_cmd("git", "-C", self.path("root"), "rev-parse", "HEAD").stdout.strip(), head)
+        self.assertEqual(self.run_cmd("git", "-C", self.path("root"), "remote", "get-url", "origin").stdout.strip(), url)
+        with open(self.path("root", "a"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "two")
+
+    def test_mios_refuses_a_folder_that_is_not_the_drive(self):
+        self.repo("boot", {"a": "x"})
+        self.repo("mios", {"usr/share/mios/mios.toml": "x\n"})
+        r = self.run_cmd("bash", FIELD_IMAGE, "mios", self.path("mios"), self.path("mios"), self.path("boot"), check=False)
+        self.assertIn("is not the MiOS-Repo volume", r.stderr)
+        self.assertFalse(os.path.exists(self.path("mios", "install-mios.sh")))
+
+
 def main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(TestUsbFormat)
+    suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() else 1
 

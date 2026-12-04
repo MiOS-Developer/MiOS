@@ -59,6 +59,10 @@ fetch the repo, then hand straight into `mios-install`. See
   self-elevate, and one repo-fetch (`Ensure-MiosRepo` / `mios_ensure_repo`).
   This is what replaced the per-entrypoint copies of elevation / toml-resolve /
   theme. Other entrypoints migrate onto it incrementally (see UNIFY.md).
+- `field-image.sh` — builds field drive images as an ordinary user, from
+  `mios.toml` `[field.*]`. `memtest IMAGE` writes a small UEFI memory test,
+  `build IMAGE` the whole drive, and `mios DRIVE-OR-IMAGE` replaces only the
+  MiOS on an existing one. Test: `tests/test-usb-format.py`.
 - `README.md` — this file. Human-readable target table + examples. The
   mapping data itself should not be hand-maintained twice — see
   "SSOT alignment" below.
