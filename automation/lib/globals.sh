@@ -6004,7 +6004,7 @@ _mios_input MIOS_RUST_CATEGORIES_MONS_DESCRIPTION MIOS_RUST_CATEGORIES_TAMAGOTCH
 : "${MIOS_RUST_CATEGORIES_RESOLVER_BINARY:=mios-resolver}"
 : "${MIOS_RUST_CATEGORIES_RESOLVER_CRATES:=mios-toml-get,mios-ai-config,mios-ssot-walk,mios-config}"
 : "${MIOS_RUST_CATEGORIES_RESOLVER_DESCRIPTION:=Authoritative layered SSOT configuration reader and emitter}"
-: "${MIOS_RUST_CATEGORIES_RESOLVER_SCOPE:=usr/lib/mios/mios_toml.py,tools/lib/userenv.sh,tools/read-ssot-key.py,tools/refresh-env.py,usr/lib/mios/userenv.sh,usr/lib/mios/paths.sh,automation/lib/globals.ps1,usr/lib/mios/mios_credentials.py,usr/lib/mios/mios_db_config.py,usr/lib/mios/mios_env.py,usr/libexec/mios/materialize-config-toml.py,usr/libexec/mios/materialize-user-config.py,usr/libexec/mios/seed-db-config.py,usr/libexec/mios/cfg/drift_reconciler.py}"
+: "${MIOS_RUST_CATEGORIES_RESOLVER_SCOPE:=usr/lib/mios/mios_toml.py,tools/lib/userenv.sh,tools/read-ssot-key.py,tools/refresh-env.py,usr/lib/mios/userenv.sh,usr/lib/mios/paths.sh,automation/lib/globals.ps1,usr/lib/mios/mios_credentials.py,usr/lib/mios/mios_db_config.py,usr/lib/mios/mios_db_login.py,usr/lib/mios/mios_env.py,usr/libexec/mios/materialize-config-toml.py,usr/libexec/mios/materialize-user-config.py,usr/libexec/mios/seed-db-config.py,usr/libexec/mios/cfg/drift_reconciler.py}"
 : "${MIOS_RUST_CATEGORIES_ROLES_APPS:=apps,mons}"
 : "${MIOS_RUST_CATEGORIES_ROLES_CLI:=gate,gen,resolver,probe,install,build,task,daemon_meta,fan,shot,displays,controls}"
 : "${MIOS_RUST_CATEGORIES_ROLES_DAEMONS:=node,wallpaperd,input,pip_gravity}"
