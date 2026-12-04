@@ -14,6 +14,8 @@ import uuid
 import inspect
 from typing import Any, Optional
 
+from mios_pipe.routing.participant_display import ParticipantDisplay
+
 
 class ChatStreamError(ValueError):
     """Public stream failure code; never carries an upstream body or secret."""
@@ -507,7 +509,7 @@ def disconnect_aware_response(response):
                 await self.background()
 
     wrapped = DisconnectAwareStreamingResponse(
-        response.body_iterator, status_code=response.status_code,
+        ParticipantDisplay(response.body_iterator), status_code=response.status_code,
         media_type=response.media_type, background=response.background)
     wrapped.raw_headers = response.raw_headers
     return wrapped
@@ -560,13 +562,8 @@ def _sse_participant(event, *, chat_id, model):
     """
     metadata = {key: value for key, value in event.items() if key != "text"}
     text = event.get("text") if event.get("kind") in {"content", "reasoning"} else None
-    if text:
-        # Truthful wire labels survive clients that ignore extension metadata.
-        # Labels never enter the model's clean merge input or final answer.
-        def label(value):
-            return str(value or "unknown").replace("\n", " ").replace("\r", " ")[:120]
-        heading = " · ".join(label(event.get(key)) for key in ("model", "agent", "lane", "stage", "kind"))
-        text = f"\n[{heading}] {text}"
+    # ParticipantDisplay adds the headings when the text is sent. The text that the
+    # producers use, and that models merge later, has none.
     status = None
     if event.get("kind") in {"start", "done", "error"}:
         status = {"label": f"{event['stage']} · {event['model']}",

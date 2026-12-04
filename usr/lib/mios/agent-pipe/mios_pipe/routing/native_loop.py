@@ -549,13 +549,20 @@ async def _respond_native_loop_direct(
             yield _sse_status_phase(chat_id=chat_id, model=model, phase="prompt")
             yield _sse_status_phase(chat_id=chat_id, model=model, phase="route")
             _q: asyncio.Queue = asyncio.Queue(maxsize=1)
+            _late: list = []  # progress that came while the queue was full
             _holder: dict = {}
 
             def progress(value):
                 try:
                     _q.put_nowait(value)
                 except asyncio.QueueFull:
-                    pass  # Only optional status; real deltas use the awaited sink.
+                    _late.append(value)
+
+            async def _events():
+                async for _item in drain_stream_task(_wtask, _q):
+                    yield _item
+                    while _late:
+                        yield _late.pop(0)
 
             async def _work() -> None:
                 try:
@@ -574,7 +581,7 @@ async def _respond_native_loop_direct(
                 yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
                 _streamed_parts: list = []
                 _open_participants = {}
-                async for _s in drain_stream_task(_wtask, _q):
+                async for _s in _events():
                     if _s is None:
                         yield b": keepalive\n\n"
                         continue

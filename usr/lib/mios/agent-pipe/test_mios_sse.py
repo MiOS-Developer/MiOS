@@ -528,7 +528,7 @@ def t_real_stream_deltas_backpressure_and_partial_failure():
     assert all(v["model"] == "mios-ai" and v["choices"][0]["finish_reason"] is None for v in wire)
     assert all("content" not in v["choices"][0]["delta"] for v in wire)
     assert wire[1]["choices"][0]["delta"]["reasoning_content"].endswith("real draft")
-    assert "actual-model" in wire[1]["choices"][0]["delta"]["reasoning_content"]
+    assert wire[1]["mios_participant"]["model"] == "actual-model"
     assert [v["mios_participant"]["sequence"] for v in wire] == [0, 1, 2]
     assert len({v["mios_participant"]["id"] for v in wire}) == 1
     assert not any(b'[DONE]' in e._sse_participant(v, chat_id="turn", model="mios-ai") for v in events)
@@ -613,7 +613,7 @@ def t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback():
     pipe=next(node for node in ast.walk(tree) if isinstance(node,ast.AsyncFunctionDef) and node.name=="pipe")
     close=next(node for node in ast.walk(pipe) if isinstance(node,ast.FunctionDef) and node.name=="_think_close")
     loop=next(node for node in ast.walk(pipe) if isinstance(node,ast.AsyncFor) and isinstance(node.target,ast.Name) and node.target.id=="raw_line")
-    wrapper=ast.parse("async def consume(resp,self,__event_emitter__=None):\n _think_open=False\n _answer_started=False\n raw_buffer=''\n reasoning_buffer=''\n any_text=False\n _stream_error=False\n _aggregate_finish=None\n _tool_handoff=False\n _stream_bytes=0\n").body[0]
+    wrapper=ast.parse("async def consume(resp,self,__event_emitter__=None):\n _think_open=False\n _answer_started=False\n raw_buffer=''\n reasoning_buffer=''\n any_text=False\n _stream_error=False\n _aggregate_finish=None\n _tool_handoff=False\n _stream_bytes=0\n _draft_open=False\n").body[0]
     wrapper.body += [copy.deepcopy(close),copy.deepcopy(loop)]
     wrapper.body += ast.parse("if _think_open:\n yield _think_close()\nif _aggregate_finish == 'stop' and not _stream_error:\n yield raw_buffer\n").body
     ns={"json":json};exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper],type_ignores=[])),str(source),"exec"),ns)
@@ -624,8 +624,12 @@ def t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback():
             e._sse_participant(a.event("reasoning",text="A reason two"),chat_id="ui",model="mios-ai"),
             e._sse_chunk("One final answer.",chat_id="ui",model="mios-ai"),
             e._sse_chunk("",chat_id="ui",model="mios-ai",finish_reason="stop"),e._sse_done()]
+    async def managed():
+        for block in blocks: yield block
+    from starlette.responses import StreamingResponse
     async def lines():
-        for block in blocks:
+        response=e.disconnect_aware_response(StreamingResponse(managed()))
+        async for block in response.body_iterator:
             if b"[DONE]" not in block:
                 body=json.loads(block.decode()[6:]);body.pop("mios_participant",None);body.pop("mios_status",None)
                 block=("data: "+json.dumps(body)+"\n\n").encode()
@@ -716,18 +720,20 @@ def t_actual_pipe_final_ack_and_error_contract():
     pipe=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=="pipe")
     close=next(n for n in ast.walk(pipe) if isinstance(n,ast.FunctionDef) and n.name=="_think_close")
     main=next(n for n in pipe.body if isinstance(n,ast.Try) and any(isinstance(v,ast.AsyncWith) and "ClientSession" in ast.dump(v) for v in n.body))
-    wrapper=ast.parse("async def consume(self,frames):\n raw_buffer=''\n reasoning_buffer=''\n any_text=False\n _think_open=False\n _answer_started=False\n _stream_error=False\n _aggregate_finish=None\n _tool_handoff=False\n _stream_bytes=0\n __event_emitter__=None\n __event_call__=None\n body={}\n messages=[]\n url='https://fixture.invalid/'\n headers={}\n timeout=None\n _dispatch_ts=0\n stop_tail=asyncio.Event()\n async def tail():\n  await stop_tail.wait()\n tail_task=asyncio.create_task(tail())\n").body[0]
+    wrapper=ast.parse("async def consume(self,frames):\n raw_buffer=''\n reasoning_buffer=''\n any_text=False\n _think_open=False\n _answer_started=False\n _stream_error=False\n _aggregate_finish=None\n _tool_handoff=False\n _stream_bytes=0\n _draft_open=False\n __event_emitter__=None\n __event_call__=None\n body={}\n messages=[]\n url='https://fixture.invalid/'\n headers={}\n timeout=None\n _dispatch_ts=0\n stop_tail=asyncio.Event()\n async def tail():\n  await stop_tail.wait()\n tail_task=asyncio.create_task(tail())\n").body[0]
     wrapper.body += [copy.deepcopy(close),copy.deepcopy(main)]
     async def case(mode):
         calls=[];emitted=[];closed=[]
         reason=e._sse_participant(e.ParticipantStream("x","review",model="actual-review",lane="cpu",stage="council").event("reasoning",text="Advisory only"),chat_id="x",model="mios-ai")
         partial=e._sse_chunk("Unacknowledged partial",chat_id="x",model="mios-ai")
-        final=e._sse_chunk("Acknowledged final.",chat_id="x",model="mios-ai")
+        final=e._sse_chunk("Acknowledged ",chat_id="x",model="mios-ai")
+        final_tail=e._sse_chunk("final.",chat_id="x",model="mios-ai")
         finish=e._sse_chunk("",chat_id="x",model="mios-ai",finish_reason="stop")
         error=b'data: {"error":{"message":"private diagnostic"}}\n\n'
         tool=b'data: {"choices":[{"delta":{"tool_calls":[{"id":"read","function":{"name":"system_status","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n'
         frames={"advisory-error":[reason,error],"partial-error":[partial,error],"unack-eof":[partial],
-            "late-error":[partial,finish,error],"normal":[reason,final,finish,e._sse_done()],
+            "late-error":[partial,finish,error],"normal":[reason,final,final_tail,finish,e._sse_done()],
+            "normal-interleaved":[final,reason,final_tail,finish,e._sse_done()],
             "tool-ack":[tool,e._sse_done()]}[mode]
         async def lines():
             for frame in frames:yield frame
@@ -747,24 +753,258 @@ def t_actual_pipe_final_ack_and_error_contract():
             if False:yield ""
         ns={"asyncio":asyncio,"json":json,"aiohttp":types.SimpleNamespace(ClientSession=lambda **kwargs:Session())}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(wrapper)],type_ignores=[])),str(source),"exec"),ns)
-        instance=types.SimpleNamespace(valves=types.SimpleNamespace(POLISH_ENABLED=mode!="normal",TIMEOUT_S=0),
+        instance=types.SimpleNamespace(valves=types.SimpleNamespace(POLISH_ENABLED=not mode.startswith("normal"),TIMEOUT_S=0),
             _emit=emit,_polish_via_cpu=polish,_confirm_and_followup=confirm)
         before=set(asyncio.all_tasks())
         output="".join([text async for text in ns["consume"](instance,frames)])
         assert closed and set(asyncio.all_tasks())==before
         assert "private diagnostic" not in output
         outside=output.rsplit("</think>",1)[-1]
-        if mode=="normal":
+        if mode.startswith("normal"):
             assert outside.strip()=="Acknowledged final." and len(calls)==1 and calls[0][0]=="confirm"
             assert calls[0][1][0]=="Acknowledged final." and "Advisory" not in calls[0][1][0]
+            assert output.count("[Unconfirmed final draft]") == (2 if mode=="normal-interleaved" else 1)
         elif mode=="tool-ack":
             assert "Tool handoff acknowledged" in output and not calls and "Inference unfinished" not in emitted
         else:
             assert not calls and "unfinished" in outside and "Unacknowledged partial" not in outside
             assert not any(value=="✅" for value in emitted)
-    for mode in ("advisory-error","partial-error","unack-eof","late-error","normal","tool-ack"):
+    for mode in ("advisory-error","partial-error","unack-eof","late-error","normal","normal-interleaved","tool-ack"):
         asyncio.run(case(mode))
     check("actual Pipe rejects advisory/error and unacknowledged partial finals before polish/storage; normal final/tool ack and own cleanup remain honest",True)
+
+
+def t_request_local_participant_headings_asgi():
+    """Real aggregate output orders sibling producers and isolates same-chat turns."""
+    from starlette.responses import StreamingResponse
+
+    scope={"type":"http","asgi":{"version":"3.0","spec_version":"2.4"},
+        "method":"POST","path":"/v1/chat/completions","headers":[]}
+
+    class Exchange:
+        def __init__(self, chunks):
+            self.sent=[];self.received=asyncio.Queue();self.first=asyncio.Event()
+            async def send(message):
+                self.sent.append(message)
+                if b"first" in message.get("body",b""):self.first.set()
+            response=e.disconnect_aware_response(StreamingResponse(chunks))
+            self.task=asyncio.create_task(response(scope,self.received.get,send))
+        async def finish(self):
+            await asyncio.wait_for(self.task,1)
+            return [message["body"] for message in self.sent if message.get("body")]
+
+    async def scenario():
+        before=set(asyncio.all_tasks());release=asyncio.Event();closed=[]
+        expected=[]
+        def chunks(request):
+            # Both overlapping requests deliberately use the SAME chat and IDs.
+            a=e.ParticipantStream("same","a",model="model-a",lane="cpu",stage="council")
+            b=e.ParticipantStream("same","b",model="model-b",lane="gpu",stage="dag")
+            events=[a.event("start"),a.event("reasoning",text=""),
+                a.event("reasoning",text="first"),a.event("reasoning",text=" second"),
+                b.event("reasoning",text="other"),a.event("reasoning",text="return"),
+                a.event("content",text="channel"),
+                {**a.event("content",text="stage"),"stage":"refine"},
+                {**a.event("content",text="model",model="model-new"),"stage":"refine"},
+                {**a.event("content",text="lane"),"stage":"refine","lane":"gpu"}]
+            expected.append([ {key:value for key,value in event.items() if key!="text"} for event in events])
+            # B is serialized BEFORE A, but queued AFTER A's adjacent pieces.
+            other=e._sse_participant(events[4],chat_id="same",model="mios-ai")
+            raw=[e._sse_participant(event,chat_id="same",model="mios-ai") for event in events]
+            async def stream():
+                queue=asyncio.Queue(maxsize=1);second=asyncio.Event();other_queued=asyncio.Event()
+                async def producer_a():
+                    for frame in raw[:3]:await queue.put(frame)
+                    await release.wait()
+                    await queue.put(e._sse_chunk(None,chat_id="same",model="mios-ai",
+                        mios_status={"label":"metadata only","done":False}))
+                    await queue.put(raw[3]);second.set()
+                    await other_queued.wait()
+                    for frame in raw[5:]:await queue.put(frame)
+                    await queue.put(None)
+                async def producer_b():
+                    await second.wait()
+                    await queue.put(other);other_queued.set()
+                tasks=[asyncio.create_task(producer_a()),asyncio.create_task(producer_b())]
+                try:
+                    while True:
+                        frame=await queue.get()
+                        if frame is None:break
+                        yield frame
+                    await asyncio.gather(*tasks)
+                    yield e._sse_chunk("Clean final.",chat_id="same",model="mios-ai")
+                    yield e._sse_chunk("",chat_id="same",model="mios-ai",finish_reason="stop")
+                    yield e._sse_done()
+                finally:
+                    for task in tasks:
+                        if not task.done():task.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+                    closed.append(request)
+            return stream()
+        exchanges=[Exchange(chunks(name)) for name in ("one","two")]
+        try:
+            await asyncio.wait_for(asyncio.gather(*(exchange.first.wait() for exchange in exchanges)),1)
+            assert not release.is_set() and not any(exchange.task.done() for exchange in exchanges)
+            release.set()
+            for exchange,metadata in zip(exchanges,expected):
+                frames=await exchange.finish()
+                rows=[_decode(frame) for frame in frames if frame!=e._sse_done()]
+                participants=[row for row in rows if "mios_participant" in row]
+                assert [row["mios_participant"] for row in participants]==metadata
+                deltas=[row["choices"][0]["delta"] for row in participants]
+                texts=[delta.get("reasoning_content") for delta in deltas]
+                assert texts[:2]==[None,""] and texts[3]==" second",texts
+                for index,word in ((2,"first"),(4,"other"),(5,"return"),(6,"channel"),(7,"stage"),(8,"model"),(9,"lane")):
+                    assert texts[index].startswith("\n[") and texts[index].endswith(word),texts
+                assert "model-a · a · cpu · council · content" in texts[6]
+                assert "model-a · a · cpu · refine · content" in texts[7]
+                assert "model-new · a · cpu · refine · content" in texts[8]
+                assert "model-new · a · gpu · refine · content" in texts[9]
+                assert all(delta.get("reasoning")==delta.get("reasoning_content") for delta in deltas)
+                assert rows[-2]["choices"][0]["delta"]=={"content":"Clean final."}
+                assert rows[-1]["choices"][0]["finish_reason"]=="stop" and frames.count(e._sse_done())==1
+            assert sorted(closed)==["one","two"] and set(asyncio.all_tasks())==before
+        finally:
+            for exchange in exchanges:
+                if not exchange.task.done():exchange.task.cancel()
+            await asyncio.gather(*(exchange.task for exchange in exchanges),return_exceptions=True)
+
+    async def cancel_and_reuse():
+        before=set(asyncio.all_tasks());closed=[];foreign=asyncio.create_task(asyncio.Event().wait())
+        async def stream(block):
+            participant=e.ParticipantStream("same","a",model="model-a",lane="cpu",stage="council")
+            try:
+                yield e._sse_participant(participant.event("reasoning",text="first"),chat_id="same",model="mios-ai")
+                if block:await asyncio.Event().wait()
+                else:raise RuntimeError("owned producer failed")
+            finally:closed.append(block)
+        async def factory():return StreamingResponse(stream(False))
+        exchange=Exchange(stream(True))
+        try:
+            await asyncio.wait_for(exchange.first.wait(),1)
+            await exchange.received.put({"type":"http.disconnect"})
+            cancelled=await exchange.finish()
+            assert b"[DONE]" not in b"".join(cancelled) and closed==[True]
+            # Deferred error framing stays honest; a prior cancelled same-chat
+            # request must not suppress this new invocation's first heading.
+            response=e.deferred_chat_response(factory,keepalive_s=.01,model="mios-ai")
+            sent=[];receive=asyncio.Queue()
+            async def send(message):sent.append(message)
+            await asyncio.wait_for(response(scope,receive.get,send),1)
+            frames=[m["body"] for m in sent if m.get("body",b"").startswith(b"data: ")]
+            assert _decode(frames[0])["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a")
+            assert "error" in _decode(frames[1]) and frames[-1]==e._sse_done()
+            assert not foreign.done() and closed==[True,False]
+        finally:
+            if not exchange.task.done():exchange.task.cancel()
+            foreign.cancel();await asyncio.gather(exchange.task,foreign,return_exceptions=True)
+        assert set(asyncio.all_tasks())==before
+
+    async def aclose_and_passthrough():
+        from starlette.background import BackgroundTask
+        before=set(asyncio.all_tasks());closed=[];background=[]
+        async def chunks():
+            try:
+                participant=e.ParticipantStream("same","a",model="model-a",lane="cpu",stage="council")
+                yield e._sse_participant(participant.event("reasoning",text="first"),chat_id="same",model="mios-ai")
+                await asyncio.Event().wait()
+            finally:closed.append(True)
+        async def cleanup():background.append(True)
+        async def factory():return StreamingResponse(chunks(),background=BackgroundTask(cleanup))
+        response=e.deferred_chat_response(factory,keepalive_s=.01,model="mios-ai")
+        iterator=response.body_iterator;seen=[]
+        try:
+            while True:
+                frame=await asyncio.wait_for(anext(iterator),1);seen.append(frame)
+                if frame.startswith(b"data: "):break
+            assert _decode(frame)["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a")
+        finally:
+            await iterator.aclose()
+        assert closed==background==[True] and set(asyncio.all_tasks())==before
+        assert not any(b"[DONE]" in frame or b'"finish_reason": "stop"' in frame for frame in seen)
+
+        unknown=[b": keepalive\n\n",b'data: {"not":"a managed frame"}\n\n',
+            b'data: not-json\n\n',b'data: {"choices":{"0":{}}}\n\n',
+            b'event: response.created\ndata: {"type":"response.created"}\n\n',
+            b'data: {"choices":[]}',b'data: {}\n\ndata: {}\n\n']
+        async def passthrough():
+            for frame in unknown:yield frame
+        wrapped=e.disconnect_aware_response(StreamingResponse(passthrough()))
+        assert [frame async for frame in wrapped.body_iterator]==unknown
+        participant=e.ParticipantStream("same","a",model="model-a",lane="cpu",stage="council")
+        first=e._sse_participant(participant.event("reasoning",text="first"),chat_id="same",model="mios-ai")
+        returning=e._sse_participant(participant.event("reasoning",text="return"),chat_id="same",model="mios-ai")
+        interrupt=e._sse_chunk(None,chat_id="same",model="mios-ai",reasoning="aggregate reason")
+        async def interrupted():
+            for frame in (first,interrupt,returning,unknown[-1],returning):yield frame
+        wrapped=e.disconnect_aware_response(StreamingResponse(interrupted()))
+        rendered=[frame async for frame in wrapped.body_iterator]
+        assert rendered[1]==interrupt and rendered[3]==unknown[-1]
+        assert all(_decode(rendered[index])["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a") for index in (0,2,4))
+        assert set(asyncio.all_tasks())==before
+
+    from mios_pipe.routing import participant_display as display
+    hold,display.HOLD_S=display.HOLD_S,0  # every piece at once: this test is about the order in which they came
+    try:
+        asyncio.run(scenario());asyncio.run(cancel_and_reuse());asyncio.run(aclose_and_passthrough())
+    finally:display.HOLD_S=hold
+    check("aggregate headings follow emitted participant/stage/channel transitions; concurrent same-chat requests and cancel/error reuse stay isolated",True)
+
+
+def t_many_models_speak_in_turns():
+    """Eight models that answer at the same time, word by word."""
+    import itertools
+    from mios_pipe.routing import participant_display as display
+    names=[f"node-{n}" for n in range(8)]
+    now=[0.0];sent={}                                   # when the server had each piece
+    def frames():
+        people={n:e.ParticipantStream("turn",n,model="m",lane="cpu",stage="council") for n in names}
+        for n in names:yield e._sse_participant(people[n].event("start"),chat_id="c",model="mios-ai")
+        for word,n in itertools.product(range(40),names):
+            now[0]+=.05
+            sent[n,word]=now[0]
+            yield e._sse_participant(people[n].event("content",text=f"w{word} "),chat_id="c",model="mios-ai")
+        for n in names:yield e._sse_participant(people[n].event("done"),chat_id="c",model="mios-ai")
+        yield e._sse_chunk("The answer.",chat_id="c",model="mios-ai")
+        yield e._sse_done()
+    async def source():
+        for frame in frames():yield frame
+    async def read():
+        return [(now[0],frame) async for frame in display.ParticipantDisplay(source())]
+    clock,display.clock=display.clock,lambda:now[0]
+    try:got=asyncio.run(read())
+    finally:display.clock=clock
+    rows=[(at,json.loads(frame[6:])) for at,frame in got[:-1]]
+    text,order,headings,latest={n:"" for n in names},{n:[] for n in names},0,0
+    for at,row in rows[:-1]:
+        who=row["mios_participant"];order[who["agent"]].append((who["sequence"],who["kind"]))
+        piece=row["choices"][0]["delta"].get("reasoning_content") or ""
+        if piece.startswith("\n["):
+            headings+=1;piece=piece.split("] ",1)[1]
+        if piece:latest=max(latest,at-sent[who["agent"],int(piece[1:])])
+        text[who["agent"]]+=piece
+    check("many models: every piece arrives, in each model's own order",
+          all(text[n].split()==[f"w{w}" for w in range(40)] for n in names)
+          and all(order[n]==[(0,"start")]+[(i+1,"content") for i in range(40)]+[(41,"done")] for n in names))
+    check("many models: one heading per block, not per word",headings<=8*(16/display.HOLD_S+2),f"{headings} headings, 320 words")
+    check("many models: nobody waits longer than the limit",latest<=display.HOLD_S+.1,f"{latest:.2f}s")
+    check("many models: the answer comes last, without a heading",
+          rows[-1][1]["choices"][0]["delta"]=={"content":"The answer."} and got[-1][1]==e._sse_done())
+
+
+def t_a_stream_is_closed_when_the_client_leaves_before_it_starts():
+    from starlette.responses import StreamingResponse
+    closed=[]
+    class Upstream:                                     # an open connection to a model server
+        def __aiter__(self):return self
+        async def __anext__(self):await asyncio.Event().wait()
+        async def aclose(self):closed.append(True)
+    async def run():
+        async def receive():return {"type":"http.disconnect"}
+        async def send(message):await asyncio.Event().wait()
+        await asyncio.wait_for(e.disconnect_aware_response(StreamingResponse(Upstream()))({"type":"http"},receive,send),1)
+    asyncio.run(run())
+    check("stream: closed when the client leaves before the first piece",closed==[True])
 
 
 def t_standard_sse_line_endings_and_split_utf8():
@@ -834,6 +1074,9 @@ def _run_all_folded_sse_suites():
     t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback()
     t_stage_callback_deadlines_reap_only_owned_work()
     t_actual_pipe_final_ack_and_error_contract()
+    t_request_local_participant_headings_asgi()
+    t_many_models_speak_in_turns()
+    t_a_stream_is_closed_when_the_client_leaves_before_it_starts()
     t_standard_sse_line_endings_and_split_utf8()
     t_identity_encoding_rejected_before_decoder_or_body()
     t_deferred_chat_response_asgi()

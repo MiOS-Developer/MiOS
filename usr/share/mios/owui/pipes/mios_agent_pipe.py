@@ -2097,6 +2097,7 @@ class Pipe:
         _aggregate_finish = None
         _tool_handoff = False
         _stream_bytes = 0
+        _draft_open = False
         any_text = False
         _details_opened = False
 
@@ -2212,6 +2213,7 @@ class Pipe:
                             _aggregate_finish = choice["finish_reason"]
                         _rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
                         if _rc:
+                            _draft_open = False
                             if not _think_open:
                                 _think_open = True
                                 yield "<think>\n"
@@ -2227,7 +2229,10 @@ class Pipe:
                         if not _think_open:
                             _think_open = True
                             yield "<think>\n"
-                        yield "\n[Unconfirmed final draft] " + text_piece
+                        if not _draft_open:
+                            _draft_open = True
+                            yield "\n[Unconfirmed final draft] "
+                        yield text_piece
                         any_text = True
                         raw_buffer += text_piece
 

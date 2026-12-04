@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import copy
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -36,6 +37,11 @@ SRC_CANDIDATES = [
 MARKER = "MiOS-managed"
 DESCRIPTION = "MiOS AI -- the local agentic AI of this MiOS workstation (front-door agent-pipe over local inference lanes + live web)."
 LEGACY_PIPE_SRC = Path("/usr/share/mios/owui/pipes/mios_agent_pipe.py")
+# SHA-256 of the versions that MiOS shipped before. A machine still has the one it was set up with.
+LEGACY_PIPE_SHIPPED = {
+    "5e1182ad72249ad6ed9636ccfd4e3a4bdcccdecf354578e695999835d8422c9b",
+    "aa7a32403a2a2e4c372db52ea4ce1e166cf3b06180165ea81a06bb27cd6aed4e",
+}
 
 
 def _log(message):
@@ -130,8 +136,9 @@ def identity_plan(model_id, legacy_id, hide=True):
                 aliases.append({"before": tuple(row), "base_model_id": model_id, "meta": after})
         function = conn.execute("SELECT id,name,content,type,is_active,is_global FROM function WHERE id='mios_agent'").fetchone()
         if function and (function[4] or function[5]):
-            source = LEGACY_PIPE_SRC.read_text()
-            if function[1] != legacy_id or function[2] != source or function[3] != "pipe":
+            shipped = (function[2] == LEGACY_PIPE_SRC.read_text()
+                       or hashlib.sha256(function[2].encode()).hexdigest() in LEGACY_PIPE_SHIPPED)
+            if function[1] != legacy_id or not shipped or function[3] != "pipe":
                 raise ValueError("active legacy pipe has unreviewed customization")
         else:
             function = None
