@@ -28,7 +28,8 @@ def _publish(path: str, lines: List[str]) -> None:
         os.chmod(staged, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             fd = -1
-            f.writelines(lines)
+            for line in lines:
+                f.write(line)
             f.flush()
             os.fsync(f.fileno())
         os.replace(staged, path)
