@@ -13282,7 +13282,10 @@ token_file    = ""
 timeout_s     = 20
 
 # The AI lanes of the owner's other MiOS machines: mios-mesh-lanes looks for tailnet machines named `hosts`
-# that belong to this one's account (or share its tag) and adds the lanes `nodes` ([nodes.*]) that answer.
+# in the same positive untagged account, or in the declared MiOS role relationship
+# ([remote.sessions.roles] intersect [tailscale.services].host_tags, under its owner-only declaration).
+# Tags select candidates, not human ownership or access: existing ACLs and command authentication still apply.
+# Adds the lanes `nodes` ([nodes.*]) that answer; operator tiers cannot widen peer membership.
 # No tailnet address is in the vendor file. A lane a host file already names is left to that file.
 [tailscale.ai_lanes]
 enabled   = true

@@ -20,7 +20,8 @@ import sys
 import tomllib
 import urllib.request
 
-sys.path.insert(0, "/usr/lib/mios")
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "lib", "mios")))
+from mios_fleet_peers import load_policy, eligible_peer
 OUT = "/etc/mios/mios.d/67-mesh-lanes.toml"
 
 
@@ -33,23 +34,20 @@ def tailnet_status(config: dict) -> dict:
     return json.loads(result.stdout)
 
 
-def machines(status: dict, pattern: str, host_tags: list[str]) -> dict[str, str]:
+def machines(status: dict, pattern: str, trusted_tags=frozenset()) -> dict[str, str]:
     """{name: tailnet IPv4} of the owner's other MiOS machines. Prompts go to these lanes, so a machine of another
-    account or tailnet never counts. A tag hides the owner: a tagged machine counts when this one and it both have a
-    tag of MiOS machines ([tailscale.services].host_tags), which the tailnet policy lets only the owner give."""
-    own, trusted = status["Self"], set(host_tags)
+    account or tailnet never counts. Untagged machines need the same positive account ID. A tag hides the owner: a
+    tagged machine counts when this one and it both have a declared MiOS role tag and are in the same tailnet."""
+    own = status["Self"]
     tailnet = str(own.get("DNSName") or "").partition(".")[2]
     found = {}
     for peer in (status.get("Peer") or {}).values():
         name = str(peer.get("DNSName") or peer.get("HostName") or "").split(".")[0].lower()
-        tags = set(peer.get("Tags") or ())
         if not re.fullmatch(r"[a-z0-9-]+", name) or not fnmatch.fnmatch(name, pattern):
             continue
-        if tags:
-            same_tailnet = tailnet and str(peer.get("DNSName") or "").partition(".")[2] == tailnet
-            if not (same_tailnet and tags & trusted and set(own.get("Tags") or ()) & trusted):
-                continue
-        elif peer.get("UserID") != own.get("UserID"):
+        if not eligible_peer(own, peer, trusted_tags):
+            continue
+        if peer.get("Tags") and not (tailnet and str(peer.get("DNSName") or "").partition(".")[2] == tailnet):
             continue
         for address in peer.get("TailscaleIPs") or ():
             if ipaddress.ip_address(address).version == 4:
@@ -75,10 +73,10 @@ def served_models(endpoint: str, timeout: float) -> list[str]:
         return []
 
 
-def render(config: dict, status: dict, previous: dict, others: set[str], models=served_models) -> str:
+def render(config: dict, status: dict, previous: dict, others: set[str], models=served_models, *, trusted_tags=frozenset()) -> str:
     settings = config["tailscale"]["ai_lanes"]
     nodes = {}
-    for machine, address in sorted(machines(status, settings["hosts"], config["tailscale"]["services"]["host_tags"]).items()):
+    for machine, address in sorted(machines(status, settings["hosts"], trusted_tags).items()):
         for lane, (port, template) in lane_templates(config).items():
             name, endpoint = f"{machine}-{lane}", f"http://{address}:{port}/v1"
             if endpoint in others:
@@ -103,6 +101,11 @@ def main() -> int:
     if not config["tailscale"]["ai_lanes"]["enabled"]:
         return 0
     try:
+        trusted_tags = load_policy()
+    except (OSError, ValueError, KeyError, TypeError):
+        print("mios-mesh-lanes: trusted fleet policy is unavailable", file=sys.stderr)
+        return 1
+    try:
         status = tailnet_status(config)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"mios-mesh-lanes: this machine is not on the tailnet ({type(exc).__name__})")
@@ -117,7 +120,7 @@ def main() -> int:
                 previous, before = nodes, text
             else:
                 others |= {str(node.get("endpoint", "")).rstrip("/") for node in nodes.values()}
-    after = render(config, status, previous, others)
+    after = render(config, status, previous, others, trusted_tags=trusted_tags)
     if after != before:
         with open(OUT + ".new", "w", encoding="utf-8") as handle:
             handle.write(after)
