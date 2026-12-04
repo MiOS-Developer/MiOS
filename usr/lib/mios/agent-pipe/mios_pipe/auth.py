@@ -398,10 +398,7 @@ def _password_ok(user, password, stored):
     if not password or password in _published_passwords():
         return False
     if shared_login.enabled() or "portal" in (_toml_section("accounts").get("apply") or []):
-        try:
-            return mios_credentials._hash_of(password, stored)
-        except mios_credentials.CredentialError:
-            return False
+        return mios_credentials.crypt_accepts(password, stored)
     return user == portal.PORTAL_USER and bool(portal.PORTAL_PASSWORD) and portal._cteq(password, portal.PORTAL_PASSWORD)
 
 

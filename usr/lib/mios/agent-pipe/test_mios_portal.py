@@ -1076,6 +1076,11 @@ def test_the_shared_login_database_decides_everything():
         session, anna = own_login(pipe), own_login(pipe, "anna")
         check("everyone signs in with their own", bool(session and anna), (session, anna))
         check("nobody signs in with another person's", pipe.sign_in("owner's own", "anna") == "")
+        stored = "$y$j9T$abcdefghijklmnopqrstu.$L0YYRZsQ65SDT2LzX6DQlHOVYjz6dgdt7SsJHM2JV9D"     # as Fedora writes it
+        pipe.store.run("UPDATE account SET password_hash = :h WHERE name = 'anna'", {"h": stored})
+        got = [bool(pipe.sign_in(pw, "anna")) for pw in ("own phrase", "own phrasE")]
+        check("a password set on a Fedora machine works too", got == [True, False], got)
+        anna = pipe.sign_in("own phrase", "anna")
         got = [b'name="username"' in pipe.ask(port, "/login")[2] for port in (pipe.tailnet, pipe.local)]
         check("the login page asks who it is, except on the machine itself", got == [True, False], got)
         with another_machine():
