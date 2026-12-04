@@ -181,7 +181,8 @@ SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/sw.js", "/portal/manifest.webmanifest",
     "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
-RECHECK_S = 5       # how long a stream or terminal that is already open outlives its session
+# A stream or terminal that is already open outlives its session by at most these two together, 5 seconds.
+RECHECK_S, ANSWER_S = 3, 2      # between two checks, and for one check
 
 
 async def _db(sql, params=None):
@@ -269,7 +270,8 @@ class TailnetSignIn:
             if path == "/portal/login" and scope["method"] == "POST":
                 return await (await tailnet_login(Request(scope, receive)))(scope, receive, send)
             if path == "/portal/logout" and conn.headers.get("sec-fetch-site", "none") in ("none", "same-origin"):
-                await _log_out(conn)
+                if not await _log_out(conn):        # keep the cookie: the person can try again
+                    return await _page(NO_ANSWER, 503)(scope, receive, send)
             return await self.app(scope, receive, send)
         session = await _signed_in(conn) if own else {}
         if session:
@@ -287,7 +289,7 @@ class TailnetSignIn:
         await response(scope, receive, send)
 
     async def _while_signed_in(self, conn, scope, receive, send):
-        """Serve the request, and end it within RECHECK_S when its session ends: a terminal can stay open for days."""
+        """Serve the request, and end it within 5 seconds when its session ends: a terminal can stay open for days."""
         app = asyncio.ensure_future(self.app(scope, receive, send))
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
@@ -344,21 +346,31 @@ def _may_use(person, service):
     return person["uid"] == OWNER_UID or service in ((person["meta"] or {}).get("services") or [])
 
 
-async def _signed_in(conn):
-    """The login behind a request to the Portal, from its cookie or the same token as a bearer."""
+def _tokens(conn):
+    """The Portal's cookie, and the same token as a bearer."""
     from mios_pipe.routing import portal
-    for token in (conn.cookies.get(portal.PORTAL_COOKIE), conn.headers.get("authorization", "")[len("Bearer "):].strip()):
-        session = await _session(token)
-        if session != {}:
-            return session
-    return {}
+    return [t for t in (conn.cookies.get(portal.PORTAL_COOKIE), conn.headers.get("authorization", "")[len("Bearer "):].strip()) if t]
+
+
+async def _signed_in(conn):
+    """The login behind a request to the Portal; None, too, when PostgreSQL takes longer than ANSWER_S."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(ANSWER_S):
+            for token in _tokens(conn):
+                session = await _session(token)
+                if session != {}:
+                    return session
+            return {}
+    return None
 
 
 async def _log_out(conn):
-    """End the login, and with it every token that was made under it."""
-    session = await _signed_in(conn)
-    if session:
-        await _db("DELETE FROM portal_session WHERE id = %(id)s", {"id": session["id"]})
+    """End the login, and with it every token that was made under it, even while the user is disabled. False when
+    PostgreSQL gives no answer."""
+    for token in _tokens(conn):
+        if await _db("DELETE FROM portal_session WHERE id = %(id)s", {"id": _hash(token)}) is None:
+            return False
+    return True
 
 
 @functools.lru_cache(maxsize=1)
