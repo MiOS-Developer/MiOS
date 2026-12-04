@@ -13122,8 +13122,8 @@ proto = "tcp"
 upstream = "forge_ssh"
 
 # The IDE ([ide]) on the host's own MagicDNS name, behind code-server's login (never the published
-# default: the reconciler generates one, `sudo mios ide credentials --show`). svc:code-server stays
-# off by default: each host's IDE is its own (per-host) and the service needs the operator's ACL.
+# default: the reconciler generates one, `sudo mios ide credentials --show`). svc:code-server
+# carries it on the shared name, one machine at a time ([tailscale.services].order).
 [tailscale.serve.routes.code_server]
 enabled = true
 proto = "https"
@@ -13152,7 +13152,7 @@ require_auth = true
 auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
 
 # The primary inference lane's OpenAI-compatible /v1. It has no login of its own: the
-# tailnet grant for svc:llm-light (clients + host tags, mios-tailscale-sync --policy) is
+# tailnet grant for svc:ai (clients + host tags, mios-tailscale-sync --policy) is
 # its only gate, which is what lets one Blade's agents fail over to another's lane.
 [tailscale.serve.routes.llm_light]
 enabled = false
@@ -13286,11 +13286,12 @@ proto = "tcp"
 upstream = "rdp_gnome"
 
 # Tailscale Services: [tailscale.services.<label>] is the tailnet-wide named service
-# svc:<label> -- its own TailVIP and MagicDNS name <label>.<tailnet>.ts.net, the <label>
-# being the table key (a lowercase DNS label). `routes` names the [tailscale.serve.routes.*]
-# definitions it carries (their proto, [ports] upstream, path and login rules; the route's
-# own `enabled` is the node-name route and independent of the service): https endpoints
-# listen on [ports].tailnet_https under their path, tcp ones on their upstream's port.
+# svc:<label> -- its own TailVIP and MagicDNS name <label>.<tailnet>.ts.net, the same on every
+# machine, the <label> being the table key (a lowercase DNS label). `routes` names the
+# [tailscale.serve.routes.*] definitions it carries (their proto, [ports] upstream, path and login
+# rules; the route's own `enabled` is the node-name route and independent of the service): the
+# first https one under a path listens on [ports].tailnet_https, so https://<label>.<tailnet>.ts.net
+# is enough; a later one under the same path, and every tcp one, on its upstream's port.
 # `hosts` says which nodes may host it -- tag:<role> (a Tailscale tag every node of that
 # role carries) or host:<node> (one Blade) -- defaulting to host_tags, i.e. every MiOS Blade
 # and node. mios-tailscale-sync on EVERY matching node whose upstreams answer advertises it
@@ -13298,152 +13299,95 @@ upstream = "rdp_gnome"
 # host it and the tailnet fails over between the ones that are up; a host whose upstream
 # stops answering drains (open connections finish) and advertises again once it answers; a
 # host that no longer matches drains, then clears drain_s later. Tailscale requires a
-# TAGGED host.
+# TAGGED host: until a machine is tagged it hosts none of these.
 #
 # `data` is the explicit failover choice for the service's state, required on every entry:
 #   stateless  -- any host is interchangeable (inference lanes, search, speech);
-#   replicated -- its hosts share one replicated backend (Ceph for the dashboard and S3);
-#   per-host   -- each host serves its own copy (Forgejo repos, Open WebUI chats, the
-#                 pgvector agent store, shells, desktops), so a client that fails over
-#                 lands on another host's data; the sync says so when it publishes one.
-#                 Make it "replicated" once that data replicates (the Ceph lane,
-#                 mios-forge-mirror, [blade.reconcile]), or
+#   replicated -- its hosts share one replicated backend; nothing here does today;
+#   per-host   -- each host serves its own copy (Forgejo repos, Open WebUI chats, IDE
+#                 workspaces, shells, desktops). `order` makes one machine answer at a time:
+#                 the first of its node names that is online. The others stand by, and the next
+#                 one takes over, with its own copy, while the machines before it are offline.
+#                 order = [] lets every host answer, so a visitor may meet another host's data.
+#                 Set it alike on every machine, in /etc/mios/mios.toml.
 #   pinned     -- exactly one host: set hosts = ["host:<blade>"] in /etc/mios/mios.toml.
 #
-# `clients` (default the table's) is who the tailnet grant lets reach it; host_access is
-# what the rendered policy grants `clients` on every host tag, so tagging a node keeps the
-# direct access a member had to it. `mios-tailscale-sync --policy` prints the tagOwners /
-# autoApprovers.services / grants / service definitions these need, for the operator to
+# `clients` (default the table's) is who the tailnet grant lets reach it: the tailnet's owner,
+# because these are terminals, an IDE and consoles; "autogroup:member" opens them to everyone in
+# the tailnet. host_access is what the rendered policy grants `clients` on every host tag, so
+# tagging a node keeps the direct access its owner had. `mios-tailscale-sync --policy` prints the
+# tagOwners / autoApprovers.services / grants / service definitions these need, for the operator to
 # apply in the admin console. Only the enabled toggles follow the operator tier.
+#
+# A tailnet may define 10 Tailscale Services, so the catalogue has at most 10 entries. No name of
+# their own: agent_share, adguard, otelcol_ui and hermes_dashboard (one machine's own settings and
+# records, or no login), pgvector and k3s_api (a write or a kubectl must never land on another
+# machine's database or cluster), ceph_dashboard and radosgw (no Ceph cluster runs yet), and rdp
+# (mios-rdp-server binds tailscale0 only, so a proxy on loopback never reaches it).
 [tailscale.services]
 enabled     = true
 host_tags   = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]
-clients     = ["autogroup:member"]
-tag_owners  = ["autogroup:admin"]
+clients     = ["autogroup:owner"]
+tag_owners  = ["autogroup:owner"]
 host_access = ["*"]
 order       = []
 drain_s     = 300
 
+# Refused, and so not published, until agent-pipe asks for a login everywhere (task_3809).
 [tailscale.services.portal]
-enabled = false
-routes  = ["portal", "agent_share"]
+enabled = true
+routes  = ["portal"]
 data    = "per-host"
 
 [tailscale.services.forge]
-enabled = false
+enabled = true
 routes  = ["forge_http", "forge_ssh"]
 data    = "per-host"
 
+# Open WebUI, and the agent gateway's /v1 on [ports].hermes.
 [tailscale.services.open-webui]
-enabled = false
-routes  = ["open_webui"]
-data    = "per-host"
-
-[tailscale.services.llm-light]
-enabled = false
-routes  = ["llm_light"]
-data    = "stateless"
-
-[tailscale.services.llm-heavy]
-enabled = false
-routes  = ["llm_heavy"]
-data    = "stateless"
-
-[tailscale.services.cpu-node]
-enabled = false
-routes  = ["cpu_node"]
-data    = "stateless"
-
-[tailscale.services.hermes]
-enabled = false
-routes  = ["hermes"]
-data    = "per-host"
-
-[tailscale.services.hermes-dashboard]
-enabled = false
-routes  = ["hermes_dashboard"]
+enabled = true
+routes  = ["open_webui", "hermes"]
 data    = "per-host"
 
 [tailscale.services.code-server]
-enabled = false
+enabled = true
 routes  = ["code_server"]
 data    = "per-host"
 
-[tailscale.services.ttyd]
-enabled = false
-routes  = ["ttyd_bash"]
-data    = "per-host"
-
-[tailscale.services.ttyd-powershell]
-enabled = false
-routes  = ["ttyd_powershell"]
-data    = "per-host"
-
-[tailscale.services.cockpit]
-enabled = false
-routes  = ["cockpit"]
-data    = "per-host"
-
+# Off until the tailnet defines svc:guacamole and its hosts are tagged: miosd and mios-gen name it in
+# every browser desktop link as soon as it is on, and those links work today on the node's own name.
 [tailscale.services.guacamole]
 enabled = false
 routes  = ["guacamole"]
 data    = "per-host"
 
-[tailscale.services.adguard]
-enabled = false
-routes  = ["adguard"]
+[tailscale.services.cockpit]
+enabled = true
+routes  = ["cockpit"]
 data    = "per-host"
 
-[tailscale.services.ceph-dashboard]
-enabled = false
-routes  = ["ceph_dashboard"]
-data    = "replicated"
-
-[tailscale.services.radosgw]
-enabled = false
-routes  = ["radosgw"]
-data    = "replicated"
-
-# Each k3s server is its own cluster until servers join ([blades.hazards] k3s-multi-server).
-[tailscale.services.k3s]
-enabled = false
-routes  = ["k3s_api"]
+[tailscale.services.ttyd]
+enabled = true
+routes  = ["ttyd_bash", "ttyd_powershell"]
 data    = "per-host"
 
-[tailscale.services.pgvector]
-enabled = false
-routes  = ["pgvector"]
-data    = "per-host"
+# The machine-independent model, search and speech backends: the primary lane's /v1 on the bare
+# name, the others on their own ports. They ask for no login: the tailnet grant is their only gate.
+[tailscale.services.ai]
+enabled = true
+routes  = ["llm_light", "cpu_node", "searxng", "whisper", "piper"]
+data    = "stateless"
 
-# svc:rdp stays off: mios-rdp-server binds tailscale0 only, so a service's loopback proxy never reaches it.
-[tailscale.services.rdp]
-enabled = false
-routes  = ["rdp"]
-data    = "per-host"
+# A name of its own: only machines with a GPU lane host it.
+[tailscale.services.llm-heavy]
+enabled = true
+routes  = ["llm_heavy"]
+data    = "stateless"
 
 [tailscale.services.rdp-gnome]
 enabled = true
 routes  = ["rdp_gnome"]
-data    = "per-host"
-
-[tailscale.services.searxng]
-enabled = false
-routes  = ["searxng"]
-data    = "stateless"
-
-[tailscale.services.whisper]
-enabled = false
-routes  = ["whisper"]
-data    = "stateless"
-
-[tailscale.services.piper]
-enabled = false
-routes  = ["piper"]
-data    = "stateless"
-
-[tailscale.services.otelcol]
-enabled = false
-routes  = ["otelcol_ui"]
 data    = "per-host"
 
 # Per-vendor enable gate for the [gpu.cdi.<vendor>] wiring above. false here

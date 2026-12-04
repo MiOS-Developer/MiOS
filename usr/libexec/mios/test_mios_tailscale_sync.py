@@ -1679,7 +1679,19 @@ class TestTailscaleServices(unittest.TestCase):
         self.assertTrue(all(s["data"] in mod.SERVICE_DATA for s in services))
         self.assertTrue(all(s["hosts"] == settings["host_tags"] for s in services),
                         "a vendor service is pinned to fewer than every MiOS Blade and node")
-        self.assertTrue(mod.render_policy(data)["serviceDefinitions"])
+        policy = mod.render_policy(data)
+        # A tailnet may define 10 Tailscale Services: an eleventh entry could never get its name.
+        self.assertLessEqual(len(policy["serviceDefinitions"]), 10)
+        self.assertGreaterEqual(len([v for v in ts["services"].values() if isinstance(v, dict) and v["enabled"]]), 9)
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "configurator", "mios.html"), encoding="utf-8") as f:
+            toggles = re.findall(r'data-key="tailscale\.services\.([a-z0-9-]+)\.enabled"', f.read())
+        self.assertEqual(sorted(toggles), declared, "mios.html offers a service that does not exist, or misses one")
+        # Terminals, an IDE and consoles: the tailnet's owner alone reaches them by default.
+        sources = {src for g in policy["grants"] for src in g["src"] if not src.startswith("tag:")}
+        self.assertEqual(sources, {"autogroup:owner"})
+        self.assertNotIn("replicated", {s["data"] for s in services}, "nothing here replicates its data yet")
+        self.assertNotIn("ConditionVirtualization", data["units"]["mios-tailscale-sync.service"]["Unit"],
+                         "a WSL guest never hosts a service")
         loopback_only = set()
         with open(toml_path, encoding="utf-8") as f:
             in_ports = False
