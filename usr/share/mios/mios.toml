@@ -18042,7 +18042,10 @@ Environment = [
   "BULL_AUTH_KEY=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_BULL_KEY:-mios}",
   "LOGGING_LEVEL=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_LOG_LEVEL:-INFO}",
   "NODE_ENV=production",
-  "ENV=local"
+  "ENV=local",
+  # A machine that runs models is always above the default limit of 80 percent, and every page request was refused.
+  "MAX_RAM=0.98",
+  "MAX_CPU=0.98"
 ]
 Exec = "node dist/src/index.js"
 Group = "0"
@@ -18084,7 +18087,10 @@ Environment = [
   "BULL_AUTH_KEY=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_BULL_KEY:-mios}",
   "LOGGING_LEVEL=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_LOG_LEVEL:-INFO}",
   "NODE_ENV=production",
-  "ENV=local"
+  "ENV=local",
+  # A machine that runs models is always above the default limit of 80 percent, and every page request was refused.
+  "MAX_RAM=0.98",
+  "MAX_CPU=0.98"
 ]
 Exec = "node dist/src/services/queue-worker.js"
 Group = "0"

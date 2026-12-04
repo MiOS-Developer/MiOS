@@ -142,5 +142,14 @@ class PodmanServices(unittest.TestCase):
         self.assertEqual(blocked, [])
 
 
+class PageReader(unittest.TestCase):
+    def test_a_machine_busy_with_models_still_reads_web_pages(self):
+        """The page reader refuses work above MAX_RAM and MAX_CPU (80% unless set); a loaded model alone exceeds that."""
+        for name in ("mios-webtools-firecrawl-api", "mios-webtools-firecrawl-worker"):
+            values = dict(entry.split("=", 1) for entry in SSOT["containers"][name]["Container"]["Environment"])
+            self.assertGreaterEqual(float(values.get("MAX_RAM", 0.8)), 0.95, name)
+            self.assertGreaterEqual(float(values.get("MAX_CPU", 0.8)), 0.95, name)
+
+
 if __name__ == "__main__":
     unittest.main()
