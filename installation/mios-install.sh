@@ -1320,7 +1320,7 @@ EOF
     if [[ -f "${PROFILE_CARD}" && "${INSTALL_MODE}" == "fhs" ]]; then
         log_info "Configuring FHS profile: disabling bare-metal/cluster services in $(basename "${PROFILE_CARD}")"
         local svc
-        for svc in mios-ceph mios-k3s mios-guacamole mios-pxe-hub mios-guacamole-postgres mios-guacd mios-cockpit-link; do
+        for svc in mios-k3s mios-guacamole mios-pxe-hub mios-guacamole-postgres mios-guacd mios-cockpit-link; do
             sed -i -E "s/^([[:space:]]*${svc}[[:space:]]*=[[:space:]]*)true/\1false/g" "${PROFILE_CARD}"
         done
     fi

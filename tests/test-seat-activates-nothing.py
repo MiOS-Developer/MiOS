@@ -301,8 +301,7 @@ class TestSeatActivatesNothing(unittest.TestCase):
 
     # Containers that are off on a new machine, each with the reason.
     OFF = {
-        "mios-ceph": "no Ceph cluster: it needs disks of its own",
-        "mios-radosgw": "no Ceph cluster",
+        "mios-radosgw": "no Ceph cluster: it needs disks of its own",
         "mios-code-server": "replaced by mios-ide",
         "mios-headscale": "the owner uses Tailscale's own control server",
         "mios-llm-worker@": "a template that mios-llm starts per worker",

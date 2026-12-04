@@ -88,7 +88,7 @@ The services these Quadlets deliver span the whole system:
 Every Quadlet declares `User=`, `Group=`, `Delegate=yes`. Documented
 exceptions — each justified in its unit header — run as `User=root` / uid 0:
 
-- `mios-ceph` — Ceph requires privileged storage access (uid 0).
+- `mios-radosgw` — the Ceph gateway reads the cluster keys (uid 0).
 - `mios-k3s` — needs full kernel namespaces + eBPF.
 - `mios-forgejo-runner` — must run `podman build` against `/Containerfile` and
   write to the rootful `/var/lib/containers/storage/` so the built image is
@@ -112,9 +112,9 @@ that can't run on a given host (no cluster, nested container, no GPU) skips
 cleanly at pre-boot rather than crash-looping:
 
 ```ini
-# usr/share/containers/systemd/mios-ceph.container excerpt
+# usr/share/containers/systemd/mios-radosgw.container excerpt
 [Unit]
-ConditionPathExists=/etc/ceph/ceph.conf
+ConditionPathExists=/etc/ceph/ceph.client.rgw.gateway.keyring
 ConditionVirtualization=!container
 
 [Container]

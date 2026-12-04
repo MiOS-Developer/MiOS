@@ -2460,9 +2460,8 @@ key_paths = ["/usr/share/pki/containers/mios-cosign.pub", "/usr/share/pki/contai
 signed_identity = "matchRepository"
 
 [security.privileged_quadlets]
-max_privileged_root = 13
+max_privileged_root = 12
 root = [
-  "mios-ceph.container",                    # Ceph OSD/MON -- uid 0 for block devices
   "mios-radosgw.container",                 # Ceph RADOS Gateway -- uid 0 for ceph admin/storage access
   "mios-k3s.container",                     # k3s server -- uid 0 (CNI, kubelet mounts)
   "mios-forge.container",                   # Forgejo data bootstrap as 0
@@ -12218,7 +12217,7 @@ forge_runner       = "mios-forgejo-runner.service"
 llm_light          = "mios-llm-light.service"
 pgvector           = "mios-pgvector.service"
 agent_pipe         = "mios-agent-pipe.service"
-ceph               = "mios-ceph.service"
+ceph               = "ceph.target"
 k3s                = "mios-k3s.service"
 cockpit_link       = "mios-cockpit-link.service"
 searxng            = "mios-searxng.service"
@@ -12305,7 +12304,7 @@ placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FED
 fedora                   = "45"   # the base image's Fedora release; 05-repos.sh refuses a build where they differ
 k3s                      = "latest"
 forgejo                  = "latest"
-ceph                     = "latest"
+ceph                     = "v21"     # quay.io has no "latest"; must be the release of the cephadm package
 
 # ----------------------------------------------------------------------------
 # [image.sidecars] -- pinned upstream container references for every
@@ -12464,7 +12463,6 @@ wants       = ["network-online.target"]
 wanted_by   = ["multi-user.target", "default.target"]
 members     = [
   "mios-adguard",
-  "mios-ceph",
   "mios-pxe-hub",
   "mios-k3s",
   "mios-guacamole",
@@ -12998,7 +12996,7 @@ core = [
   "ghcr.io/mios-dev/mios-micro:latest",
   "ghcr.io/open-webui/open-webui:main",
   "quay.io/centos-bootc/bootc-image-builder:latest",
-  "quay.io/ceph/ceph:latest",
+  "quay.io/ceph/ceph:v21",
   "quay.io/cilium/tetragon:v1.8.0",
   "quay.io/poseidon/matchbox:latest"
 ]
@@ -16217,7 +16215,6 @@ total_timeout_sec   = 120
 user = ["mios-sunshine", "mios-ide"]
 
 [quadlets.enable]
-mios-ceph             = true
 mios-k3s              = true
 mios-forge            = true
 mios-open-webui       = true
@@ -16782,9 +16779,9 @@ cmd        = "mios-app-default {type} {app}"
 # SSOT for mios-cephfs-provision, automount templates, and ceph.conf generation.
 # ----------------------------------------------------------------------------
 [storage.cephfs]
-enable                          = false          # Operator sets true after cluster is live
+enable                          = false          # home folders on CephFS; service data is [storage.shared]
 cluster_name                    = "ceph"
-monitors                        = ["127.0.0.1:6789"]   # Override with actual MON IPs in /etc/mios/install.env
+monitors                        = ["127.0.0.1:6789"]   # set in /etc/mios/mios.d: the addresses the machines reach each other on
 fs_name                         = "cephfs"
 tenant_id                       = "mios"                # Subvolume group name prefix
 
@@ -16793,8 +16790,17 @@ metadata_pool                   = "cephfs_metadata"
 data_pool_hot                   = "cephfs_data_hot"
 data_pool_bulk                  = "cephfs_data_bulk"
 
+# This machine's part, read by ceph-bootstrap.sh. Nothing starts while osd_volume is empty.
+osd_volume                      = ""     # "<volume group>/<volume>": a new volume Ceph makes from unassigned space
+osd_size_gib                    = 100
+copies                          = 1      # of every file, each on another machine; after a change run: ceph-bootstrap.sh copies
+peers                           = []     # IPv4 addresses of the other machines: the firewall opens Ceph to these only
+osd_memory_target_mib           = 1024   # Ceph accepts 896 or more
+mon_memory_target_mib           = 512
+memory_limit_gib                = 4      # all Ceph daemons of this machine together
+
 # MDS tuning
-mds_cache_memory_limit_gib      = 4
+mds_cache_memory_limit_gib      = 1
 mds_session_cap_max             = 1024
 
 # Client-side mount options (rendered into /etc/fstab / systemd .mount units)
@@ -16814,6 +16820,19 @@ provision_script                = "/usr/libexec/mios/mios-cephfs-provision"
 # Automount
 automount_enable                = true
 automount_idle_timeout_s        = 600    # Unmount idle home dirs after 10 min
+
+# ----------------------------------------------------------------------------
+# [storage.shared] -- services whose data folder is on CephFS, so that every machine shows the same data.
+# The CephFS folder is mounted over the folder the service already uses. The old folder stays untouched
+# underneath; removing the name switches back to it. Copy first: mios-shared-data copy <service>.
+# ----------------------------------------------------------------------------
+[storage.shared]
+services = []   # of the names below; mios-shared-data@<service>.service lets one machine at a time run each
+
+[storage.shared.folders]
+pgvector   = "/var/lib/mios/pgvector"
+forge      = "/srv/mios/forge"
+open-webui = "/var/lib/mios/open-webui"
 
 # ----------------------------------------------------------------------------
 # [storage.ledger] -- task_346: Transactional ledger replication across CephFS pools
@@ -17122,32 +17141,6 @@ Description = "'MiOS' Headscale Mesh VPN Control Plane Coordinator"
 Requires = "mios-headscale-firstboot.service"
 Wants = "network-online.target"
 
-[containers.mios-ceph.Container]
-ContainerName = "mios-ceph"
-Exec = "mon"
-Group = "root"
-Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:latest}"
-Pod = "mios-system.pod"
-User = "root"
-Volume = [
-  "/var/lib/ceph:/var/lib/ceph:Z",
-  "/etc/ceph:/etc/ceph:Z"
-]
-
-[containers.mios-ceph.Install]
-WantedBy = "multi-user.target"
-
-[containers.mios-ceph.Service]
-Delegate = "yes"
-Restart = "always"
-
-[containers.mios-ceph.Unit]
-After = "network-online.target"
-ConditionPathExists = "/etc/ceph/ceph.conf"
-ConditionVirtualization = "!container"
-Description = "'MiOS' Ceph Monitor (Podman-native)"
-Wants = "network-online.target"
-
 [containers.mios-radosgw.Container]
 ContainerName = "mios-radosgw"
 Exec = 'radosgw -d --cluster ceph --name client.rgw.gateway --rgw-frontends="beast endpoint=127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}"'
@@ -17156,7 +17149,7 @@ HealthCmd = "/usr/bin/curl -sf http://127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}/ || 
 HealthInterval = "30s"
 HealthRetries = 3
 HealthTimeout = "5s"
-Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:latest}"
+Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:v21}"
 Label = [
   "io.podman_desktop.openInBrowser=http://127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}/",
   "org.opencontainers.image.title=mios-radosgw",
@@ -17166,8 +17159,7 @@ Pod = "mios-system.pod"
 PublishPort = "127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}:${MIOS_PORTS_RADOSGW:-8470}"
 User = "root"
 Volume = [
-  "/etc/ceph:/etc/ceph:Z",
-  "/var/lib/ceph:/var/lib/ceph:Z",
+  "/etc/ceph:/etc/ceph:ro,z",
   "/var/lib/mios/radosgw:/var/lib/radosgw:Z"
 ]
 
@@ -17180,8 +17172,8 @@ Restart = "always"
 RestartSec = "10s"
 
 [containers.mios-radosgw.Unit]
-After = "network-online.target mios-ceph.service"
-ConditionPathExists = "/etc/ceph/ceph.conf"
+After = "network-online.target ceph.target"
+ConditionPathExists = "/etc/ceph/ceph.client.rgw.gateway.keyring"
 ConditionVirtualization = "!container"
 Description = "'MiOS' Ceph RADOS Gateway (S3 Object Storage)"
 Documentation = "file:///usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md"
@@ -17448,7 +17440,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-forge.Unit]
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target mios-webtools-firstboot.service mios-shared-data@forge.service"
+Requires = "mios-shared-data@forge.service"
 ConditionPathIsDirectory = "/etc/mios/forge"
 ConditionVirtualization = [
   "|!container",
@@ -18056,7 +18049,8 @@ TimeoutStartSec = "300s"
 # not found" flap on a GPU-less/non-NVIDIA host. Mirrors mios-llm-light.
 # After mios-wsl-init.service: on WSL it writes the drive drop-in and reloads
 # before this starts; the unit is skipped elsewhere, so ordering is a no-op there.
-After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service"
+After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service mios-shared-data@open-webui.service"
+Requires = "mios-shared-data@open-webui.service"
 ConditionPathExists = "/etc/mios/hermes/api.env"
 Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
@@ -18097,7 +18091,8 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-pgvector.Unit]
-After = "network-online.target"
+After = "network-online.target mios-shared-data@pgvector.service"
+Requires = "mios-shared-data@pgvector.service"
 ConditionVirtualization = [
   "|!container",
   "|wsl"
@@ -18726,7 +18721,7 @@ wired_by = ""
 role     = "CephFS -- a NATIVE service of the Mini platform, on bare metal. Never travels to a transient OCI image"
 owner    = "mini"
 markers  = ["ceph-common", "cephadm"]
-wired_by = "usr/share/containers/systemd/mios-ceph.container"
+wired_by = "usr/lib/systemd/system/mios-ceph-bootstrap.service"
 
 [blade.planes.orchestrator]
 role     = "k3s: places containers. One server per box serving [blade.cluster].localhost_hosts logical hosts; boxes federate over the mesh and sync by hand (ADR-0016 D14)"
@@ -18804,7 +18799,6 @@ mios-llm-heavy     = ["gpu-serving", "service-plane"]
 "mios-llm-worker@" = ["gpu-serving", "service-plane"]
 # The rest of the service plane: offloaded wholesale on a seat.
 mios-adguard                   = ["service-plane"]
-mios-ceph                      = ["service-plane"]
 mios-cockpit-link              = ["service-plane"]
 mios-code-server               = ["service-plane"]
 mios-cpu-node                  = ["service-plane"]
@@ -25443,8 +25437,8 @@ comment = "# AI-hint: Systemd unit to execute /usr/libexec/mios/ceph-bootstrap.s
 Description = "'MiOS' Ceph Cluster Bootstrap"
 Documentation = 'https://docs.ceph.com/en/latest/cephadm/'
 ConditionVirtualization = 'no'
-comment_1 = "# Only run if the cluster hasn't been bootstrapped yet"
-ConditionPathExists = ['!/etc/ceph/ceph.conf', '!/var/lib/ceph/.bootstrapped']
+comment_1 = "# The script writes this file once everything runs; until then it continues where it stopped"
+ConditionPathExists = '!/var/lib/ceph/.bootstrapped'
 After = 'network-online.target podman.socket'
 Wants = 'network-online.target podman.socket'
 StartLimitIntervalSec = '0'
@@ -25452,16 +25446,43 @@ StartLimitIntervalSec = '0'
 [units."mios-ceph-bootstrap.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-comment_1 = "# Execute the full workstation-optimized bootstrap script. Lives in\n# /usr/libexec/mios (immutable composefs surface)."
 ExecStart = '/usr/libexec/mios/ceph-bootstrap.sh'
-comment_2 = "\n# Touch sentinel flag and secure admin keyring after generation."
-ExecStartPost = ['/usr/bin/touch /var/lib/ceph/.bootstrapped', '-/bin/chmod 0600 /etc/ceph/ceph.client.admin.keyring']
-TimeoutStartSec = '600'
+TimeoutStartSec = '1800'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
 
 [units."mios-ceph-bootstrap.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-shared-data@.service".Unit]
+comment = "# AI-hint: Holds the data folder of mios-<name> on CephFS and its one-machine lock while that service runs; skipped on a machine without the CephFS key, where the service keeps its own folder.\n# AI-related: /usr/libexec/mios/mios-shared-data, usr/share/mios/mios.toml [storage.shared]"
+Description = "'MiOS' shared data of mios-%i"
+ConditionPathExists = '/etc/ceph/ceph.client.mios-shared.keyring'
+comment_1 = "# After: at shutdown the folder is unmounted before the storage daemons stop"
+After = 'network-online.target ceph.target'
+Wants = 'network-online.target'
+StopWhenUnneeded = 'yes'
+StartLimitIntervalSec = '0'
+
+[units."mios-shared-data@.service".Service]
+Type = 'notify'
+NotifyAccess = 'all'
+ExecStart = '/usr/libexec/mios/mios-shared-data hold %i'
+ExecStartPost = '-/usr/libexec/mios/mios-shared-data resume %i'
+ExecStopPost = '/usr/libexec/mios/mios-shared-data release %i'
+Restart = 'on-failure'
+RestartPreventExitStatus = '75'
+RestartSec = '5'
+TimeoutStartSec = '1500'
+OOMScoreAdjust = '-1000'
+comment_1 = "# No Protect* or Private*: the mount must be visible to the service"
+NoNewPrivileges = 'yes'
+comment_2 = "# CAP_SETPCAP: mount.ceph drops its rights to read the key, and fails when it cannot"
+CapabilityBoundingSet = 'CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETPCAP'
+RestrictRealtime = 'yes'
+RestrictNamespaces = 'yes'
+LockPersonality = 'yes'
+SystemCallArchitectures = 'native'
 
 [units."mios-ceph-snap.service".Unit]
 comment = "# AI-hint: Systemd service for periodic CephFS atomic subvolume snapshotting and retention management (task_738).\n# AI-related: usr/lib/systemd/system/mios-ceph-snap.timer, usr/libexec/mios/mios-ceph-snap\n\n"
@@ -26895,12 +26916,14 @@ Description = "'MiOS' pgvector PostgreSQL-major migration guard"
 Documentation = 'file:///usr/lib/systemd/system/mios-pgvector-major-upgrade.service'
 comment_1 = '# Must settle the data dir BEFORE the container touches it.'
 Before = 'mios-pgvector.service'
+comment_3 = '# Without its folder on CephFS this would migrate the old folder underneath.'
+Requires = 'mios-shared-data@pgvector.service'
+After = 'mios-shared-data@pgvector.service'
 comment_2 = '# Same virtualization guard as the pgvector container itself.'
 ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-pgvector-major-upgrade.service".Service]
 Type = 'oneshot'
-RemainAfterExit = 'yes'
 comment_1 = "# SSOT env: MIOS_PGVECTOR_IMAGE / MIOS_PGVECTOR_DATA_DIR / MIOS_PGVECTOR_RESTORE_SQL /\n# MIOS_PGVECTOR_USER / MIOS_PGVECTOR_DB all flow from mios.toml [pgvector] + [image.sidecars]\n# -> userenv.sh. '-' tolerates absence (the script defaults every knob inline)."
 EnvironmentFile = '-/etc/mios/userenv.sh'
 comment_2 = '# Root because it must podman-run the old-major image and move a 0750 data dir.'
@@ -26949,7 +26972,8 @@ ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-podman-gc.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/bin/podman system prune -a -f'
+comment_1 = "# The Ceph image stays: without it CephFS cannot start when the internet is down"
+ExecStart = '/usr/bin/podman system prune -a -f --filter label!=ceph=True'
 
 [units."mios-policy-arbiter.service".Unit]
 comment = "# AI-hint: Systemd unit for the WS-9 out-of-process HITL policy arbiter -- runs /usr/libexec/mios/mios-policy-arbiter (a stdlib loopback HTTP service) as the mios-ai user, answering the agent-pipe's HITL arbiter client with allow/deny...\n# AI-doc: usr/share/doc/mios/manual/system.md"

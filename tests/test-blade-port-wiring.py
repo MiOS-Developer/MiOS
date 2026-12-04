@@ -69,8 +69,7 @@ class BladePortWiring(unittest.TestCase):
     # Containers a WSL guest cannot run, each with the part of the machine it lacks.
     NOT_ON_WSL = {
         "mios-enforcer": "kernel tracepoints are restricted in the WSL kernel",
-        "mios-ceph": "Ceph needs disks of its own",
-        "mios-radosgw": "serves the Ceph cluster of mios-ceph",
+        "mios-radosgw": "serves a Ceph cluster, which needs disks of its own",
     }
 
     @staticmethod

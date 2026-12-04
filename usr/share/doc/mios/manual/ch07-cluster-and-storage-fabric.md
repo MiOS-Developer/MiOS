@@ -45,7 +45,7 @@ This section links back to the authoritative [Attribution Registry (credits.md)]
 
 Distributed storage clustering on MiOS is provisioned via containerized CephFS data planes and privileged exemptions.
 
-- **Service quadlet**: Managed via `mios-ceph.service`.
+- **Services**: `cephadm` runs the Ceph daemons; `ceph.target` starts and stops them together.
 - **Permissions**: Ceph requires low-level block device access, making it one of the few services exempt from Law 6 (running as host root).
 - **User Integration**: User desktop directories (e.g. `~/Documents`) can be mapped directly onto local CephFS shares, enabling automated, encrypted background backups across the storage network.
 

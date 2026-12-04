@@ -205,7 +205,7 @@ Every `Image=` ref is a pinned upstream reference resolved at build time by
 
 | Image (upstream) | Quadlet (MiOS unit) |
 |---|---|
-| `quay.io/ceph/ceph:v19` | `usr/share/containers/systemd/mios-ceph.container` |
+| `quay.io/ceph/ceph:v21` | `usr/share/containers/systemd/mios-radosgw.container` |
 | `docker.io/rancher/k3s:<pinned>` | `usr/share/containers/systemd/mios-k3s.container` |
 | `ghcr.io/mostlygeek/llama-swap:cuda` | `usr/share/containers/systemd/mios-llm-light.container` |
 | `docker.io/vllm/vllm-openai:latest` | `usr/share/containers/systemd/mios-llm-heavy.container` |
@@ -574,7 +574,6 @@ the historical `/etc/containers/systemd/` path.
 
 | Unit | Container | User/Group | Notes |
 |---|---|---|---|
-| `mios-ceph.container` | `mios-ceph` | `root`/`root` | Documented exception -- Ceph requires uid 0 |
 | `mios-k3s.container` | `mios-k3s` | `root`/`root` | Documented exception -- k3s requires uid 0 |
 | `mios-pxe-hub.container` | `mios-pxe-hub` | `mios-pxe-hub` | `!wsl, !container` |
 | `mios-guacamole.container` | `mios-guacamole` | `mios-guacamole` | After `mios-guacamole-postgres.service` |

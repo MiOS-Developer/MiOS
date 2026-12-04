@@ -1,5 +1,5 @@
 <!-- AI-hint: Documentation for the K3s + Cockpit (+ Ceph, libvirt/QEMU) cluster/admin surface of MiOS; explains how the same immutable bootc image that ships the desktop and the local agent stack can also grow in-place into a one-node Kubernetes+Ceph cluster, the K3s native-service vs Podman-Quadlet paths, the Cockpit web console on :9090 (and the mios-cockpit-link discovery shim on :19090), and the LAW 6 (UNPRIVILEGED-QUADLETS) exceptions for the root-privileged mios-k3s/mios-ceph containers.
-     AI-related: mios-k3s, mios-ceph, mios-k3s.container, mios-ceph.container, mios-cockpit-link, mios-cockpit-link.container, k3s.service, mios-k3s-init.service, cockpit.socket, 36-ceph-k3s.sh, 37-k3s-selinux.sh -->
+     AI-related: mios-k3s, mios-k3s.container, ceph-bootstrap.sh, mios-cockpit-link, mios-cockpit-link.container, k3s.service, mios-k3s-init.service, cockpit.socket, 36-ceph-k3s.sh, 37-k3s-selinux.sh -->
 # K3s + Cockpit on MiOS
 
 > **What this is.** The cluster-and-administration face of MiOS. MiOS is one
@@ -153,32 +153,15 @@ firewall-cmd --list-services | grep -q cockpit
 
 - Project: <https://ceph.io/>
 - cephadm: <https://docs.ceph.com/en/latest/cephadm/>
-- Version pin: `quay.io/ceph/ceph:v19` (Squid; `ceph_version = "v19"`).
-- Dashboard: `https://<host>:8443` after bootstrap (`ceph_dashboard = 8443`).
+- Release: `quay.io/ceph/ceph:v21` (`[versions].ceph`), the release of the packaged `cephadm`.
 - Install step: `automation/36-ceph-k3s.sh` bakes only the **client tools +
   cephadm** (`ceph-common`, `cephadm`, `ceph-fuse`, `ceph-selinux`); cephadm
   runs all server daemons as Podman containers.
-- Bootstrap: `/usr/libexec/mios/ceph-bootstrap.sh` (driven by
-  `mios-ceph-bootstrap.service`); the minimal monitor runs via the
-  `mios-ceph.container` Quadlet under the dedicated `mios-ceph` service user.
-
-### Gating and the LAW 6 exception
-
-`mios-ceph.container` requires a configured cluster — without
-`/etc/ceph/ceph.conf` the monitor cannot bootstrap — so the Quadlet gates on:
-
-```
-ConditionPathExists=/etc/ceph/ceph.conf
-ConditionVirtualization=!container
-```
-
-When that file is absent (the default workstation profile), the `Condition*`
-no-ops the unit cleanly. Like K3s, the Quadlet declares `User=root`/`Group=root`
-explicitly: a documented exception to **LAW 6 (UNPRIVILEGED-QUADLETS)** because
-Ceph requires uid 0 and privileged storage access. Multi-node deployments use
-cephadm; single-node MiOS workstations typically use BlueStore on a dedicated
-disk via a separate bootstrap step. Profile control: `mios.toml [quadlets.enable]`
-(`mios-ceph = true`).
+- Bootstrap: `/usr/libexec/mios/ceph-bootstrap.sh`, driven by
+  `mios-ceph-bootstrap.service`. It does nothing until `[storage.cephfs].osd_volume`
+  names a volume, and only uses a volume it created itself.
+- Service data: `[storage.shared].services` names the services whose data folder is on
+  CephFS. `mios-shared-data@<service>.service` lets one machine at a time run each of them.
 
 ## libvirt / QEMU — the virtualization plane Cockpit fronts
 
@@ -209,8 +192,8 @@ products.
 
 - `usr/share/doc/mios/reference/api.md` (the unified AI surface this admin
   plane sits alongside)
-- `usr/share/doc/mios/upstream/podman.md` (Quadlets — how `mios-k3s`,
-  `mios-ceph`, `mios-cockpit-link` are generated and gated)
+- `usr/share/doc/mios/upstream/podman.md` (Quadlets — how `mios-k3s`
+  and `mios-cockpit-link` are generated and gated)
 - `usr/share/doc/mios/upstream/looking-glass-kvmfr.md` (VFIO passthrough +
   cross-VM display, the consumer side of the libvirt/QEMU plane)
 - `usr/share/doc/mios/upstream/ucore-hci.md` (the base that supplies Cockpit and

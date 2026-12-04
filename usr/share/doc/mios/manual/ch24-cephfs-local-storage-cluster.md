@@ -15,7 +15,7 @@ This chapter covers the documentation for **CephFS Local Storage Cluster** under
 Ceph storage daemons are orchestrated inside unprivileged containers.
 
 ## Orchestration
-- **Service**: Managed via `mios-ceph.service` Quadlet.
+- **Service**: `ceph.target`; the daemons are started by `cephadm`, never by a Quadlet.
 - **Containers**: Includes Ceph monitors and OSD engines.
 - **Mounts**: Exposes storage block paths.
 

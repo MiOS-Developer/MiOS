@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS provisioning, active-active MDS, and RADOS Gateway).
+# AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap and provisioning, shared service data, active-active MDS, and RADOS Gateway).
 # AI-related: usr/libexec/mios/storage/, usr/libexec/mios/mios-cephfs-provision, usr/share/containers/systemd/mios-radosgw.container
 """Consolidated Storage & Ceph Domain Test Suite."""
 
 from __future__ import annotations
 
+import fcntl
+import functools
 import importlib.machinery
 import importlib.util
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import threading
+import time
+import tomllib
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -249,7 +258,6 @@ class TestRADOSGWGateway(unittest.TestCase):
 
         vol_lines = [l.split("=", 1)[1].strip() for l in lines if l.startswith("Volume=")]
         self.assertTrue(any("/etc/ceph" in v for v in vol_lines), "Missing /etc/ceph volume mount")
-        self.assertTrue(any("/var/lib/ceph" in v for v in vol_lines), "Missing /var/lib/ceph volume mount")
         self.assertTrue(any("radosgw" in v for v in vol_lines), "Missing radosgw data volume mount")
 
     def test_healthcheck_configuration(self):
@@ -259,6 +267,455 @@ class TestRADOSGWGateway(unittest.TestCase):
         self.assertIn("HealthCmd=", content)
         self.assertIn("curl", content)
         self.assertIn("8470", content)
+
+
+# ============================================================================
+# Domain 1.5: CephFS bootstrap (usr/libexec/mios/ceph-bootstrap.sh)
+# Every command that could change a machine is a stub that only writes down its arguments.
+# ============================================================================
+
+_STUB = r"""#!/usr/bin/env bash
+name="${0##*/}"
+[[ "$name" == lvs || "$name" == vgs || "$name" == ip ]] || printf '%s\n' "$name $*" >> "$STUB/calls"
+[[ -x "$STUB/$name.sh" ]] && exec "$STUB/$name.sh" "$@"
+[[ ! -f "$STUB/$name.out" ]] || cat "$STUB/$name.out"
+exit "$(cat "$STUB/$name.rc" 2>/dev/null || echo 0)"
+"""
+_TOML_GET = r"""#!/usr/bin/env python3
+import json, os, sys
+data = json.load(open(os.environ["STUB"] + "/mios.json"))
+args = sys.argv[1:]
+def table(name):
+    cur = data
+    for part in name.split("."):
+        cur = cur.get(part, {})
+    return cur
+if args[0] == "--section":
+    print(json.dumps(table(args[1])))
+else:
+    v = table(args[0]).get(args[1], args[2] if len(args) > 2 else "")
+    print(v if isinstance(v, str) else json.dumps(v))
+"""
+
+
+class _Machine:
+    """A pretend machine: the real settings from mios.toml, and stubs for every system command."""
+
+    commands = ("ip", "lvs", "vgs", "lvcreate", "lvchange", "wipefs", "cephadm", "ceph", "podman", "systemctl", "firewall-cmd",
+                "mount", "umount", "findmnt", "systemd-notify", "hostname")
+
+    def __init__(self, tmp, changes):
+        self.dir = tmp
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            self.conf = tomllib.load(fh)
+        for dotted, value in changes.items():
+            *tables, key = dotted.split(".")
+            functools.reduce(dict.__getitem__, tables, self.conf)[key] = value
+        os.makedirs(os.path.join(tmp, "bin"))
+        for name in self.commands:
+            self.write(f"bin/{name}", _STUB, 0o755)
+        self.write("bin/toml-get", _TOML_GET, 0o755)
+        self.write("mios.json", json.dumps(self.conf, default=str))
+        self.write("hostname.out", "b550\n")
+        self.write("ip.out", json.dumps([
+            {"ifname": "lo", "addr_info": [{"local": "127.0.0.1", "prefixlen": 8, "scope": "host"}]},
+            {"ifname": "usb0", "addr_info": [{"local": "10.9.9.2", "prefixlen": 24, "scope": "global"}]},
+            {"ifname": "lan0", "addr_info": [{"local": "192.0.2.10", "prefixlen": 24, "scope": "global"}]}]))
+        self.write("vgs.out", f"  {700 * 2**30}\n")
+        self.write("lvs.rc", "5")
+        self.write("meminfo", "MemAvailable: 8388608 kB\n")
+        self.env = dict(os.environ, STUB=tmp, PATH=f"{tmp}/bin:{os.environ['PATH']}", MIOS_TOML_GET=f"{tmp}/bin/toml-get",
+                        MIOS_MEMINFO=f"{tmp}/meminfo", MIOS_CEPH_ETC=f"{tmp}/etc", MIOS_CEPH_VAR=f"{tmp}/var", MIOS_UNIT_DIR=f"{tmp}/units",
+                        MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0", MIOS_SHARED_NEWEST=f"{tmp}/newest",
+                        MIOS_CEPH_WAIT_S="0")
+        os.makedirs(os.path.join(tmp, "etc"))
+
+    def write(self, name, text, mode=0o644):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(path, mode)
+
+    def remove(self, name):
+        os.remove(os.path.join(self.dir, name))
+
+    def read(self, name):
+        path = os.path.join(self.dir, name)
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def calls(self):
+        return self.read("calls")
+
+    def run(self, script, *args, stdin=""):
+        return subprocess.run(["bash", os.path.join(_ROOT, "usr/libexec/mios", script), *args],
+                              env=self.env, input=stdin, text=True, capture_output=True, timeout=60)
+
+    def decide(self, *call, stdin=""):
+        """One decision of ceph-bootstrap.sh, without running anything else in it."""
+        path = os.path.join(_ROOT, "usr/libexec/mios/ceph-bootstrap.sh")
+        return subprocess.run(["bash", "-c", 'source "$1"; shift; "$@"', "bash", path, *call],
+                              env=self.env, input=stdin, text=True, capture_output=True, timeout=60)
+
+
+class _MachineTest(unittest.TestCase):
+    def machine(self, changes=None):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        return _Machine(tmp, changes or {})
+
+    def assertRefused(self, result, reason):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(reason, result.stderr)
+
+
+class TestCephBootstrapDecisions(_MachineTest):
+    """Which disk, how much memory, how many copies, which address, whom the firewall lets in."""
+
+    def test_unassigned_space_becomes_a_new_volume(self):
+        self.assertEqual(self.machine().decide("volume_state", "fedora/mios-osd", "100").stdout, "create\n")
+
+    def test_disks_and_partitions_are_refused(self):
+        for name in ("/dev/sdb", "/dev/sdb1", "sdb", "/dev/fedora/root", "", "a/b/c", "--all/x"):
+            self.assertRefused(self.machine().decide("volume_state", name, "100"), "never a disk or partition")
+
+    def test_a_volume_not_created_for_ceph_is_refused(self):
+        for tags in ("", "someone-elses", "ceph.osd_id=0,ceph.osd_fsid=1"):
+            m = self.machine()
+            m.remove("lvs.rc")
+            m.write("lvs.out", f"  {tags}\n")
+            self.assertRefused(m.decide("volume_state", "fedora/root", "100"), "may hold data")
+
+    def test_a_volume_with_foreign_data_is_refused(self):
+        m = self.machine()
+        m.remove("lvs.rc")
+        m.write("lvs.out", "  mios-osd\n")
+        self.assertEqual(m.decide("volume_state", "fedora/mios-osd", "100").stdout, "prepare\n")
+        m.write("wipefs.out", "mios-osd 0x0 xfs\n")
+        self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "data Ceph did not write")
+        m.remove("wipefs.out")
+        m.write("wipefs.rc", "1")                                              # no answer is not "empty"
+        self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "cannot be read")
+
+    def test_a_finished_volume_is_used_again(self):
+        m = self.machine()
+        m.remove("lvs.rc")
+        m.write("lvs.out", "  ceph.osd_fsid=1,ceph.osd_id=0,mios-osd,mios-osd-ready\n")
+        m.write("wipefs.out", "mios-osd 0x0 crypto_LUKS\n")
+        self.assertEqual(m.decide("volume_state", "fedora/mios-osd", "100").stdout, "ready\n")
+        m.write("lvs.out", "  ceph.osd_fsid=1,ceph.osd_id=0,mios-osd\n")        # the power went while Ceph prepared it
+        self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "never held data")
+
+    def test_no_second_cluster_beside_an_older_one(self):
+        m = self.machine({"storage.cephfs.osd_volume": "fedora/mios-osd"})
+        self.assertEqual(m.decide("first_cluster", "create").returncode, 0)
+        lost = m.decide("first_cluster", "ready")
+        self.assertRefused(lost, "Do not remove the volume")
+        os.makedirs(os.path.join(m.dir, "var", "bootstrap-osd"))
+        self.assertEqual(m.decide("first_cluster", "create").returncode, 0)
+        os.makedirs(os.path.join(m.dir, "var", "0f3c1d2e-aaaa-bbbb-cccc-0123456789ab"))
+        self.assertRefused(m.decide("first_cluster", "create"), "a cluster without keys: 0f3c1d2e-aaaa-bbbb-cccc-0123456789ab")
+
+    def test_a_full_volume_group_is_refused(self):
+        m = self.machine()
+        m.write("vgs.out", f"  {99 * 2**30}\n")
+        self.assertRefused(m.decide("volume_state", "fedora/mios-osd", "100"), "does not have 100 GiB unassigned")
+
+    def test_memory_limits(self):
+        self.assertEqual(self.machine().decide("memory_fits").returncode, 0)
+        self.assertRefused(self.machine({"storage.cephfs.osd_memory_target_mib": 512}).decide("memory_fits"), "896 or more")
+        self.assertRefused(self.machine({"storage.cephfs.osd_memory_target_mib": 4096}).decide("memory_fits"), "more than memory_limit_gib")
+        m = self.machine()
+        m.write("meminfo", f"MemAvailable: {4300 * 1024} kB\n")
+        self.assertRefused(m.decide("memory_fits"), "free 820 MiB of memory first")
+
+    def test_never_more_copies_than_machines(self):
+        m = self.machine()
+        for copies, machines, ok in (("1", "1", True), ("2", "1", False), ("3", "3", True), ("3", "2", False), ("0", "3", False), ("x", "3", False)):
+            self.assertEqual(m.decide("copies_fit", copies, machines).returncode == 0, ok, (copies, machines))
+
+    def test_the_address_is_never_guessed(self):
+        self.assertRefused(self.machine().decide("mon_address"), "set [storage.cephfs].monitors")
+        m = self.machine({"storage.cephfs.monitors": ["203.0.113.5", "192.0.2.10:6789"]})
+        self.assertEqual(m.decide("mon_address").stdout, "192.0.2.10/24\n")
+
+    def test_the_firewall_names_machines_not_networks(self):
+        m = self.machine()
+        rules = m.decide("peer_rules", stdin="192.0.2.11\n").stdout.splitlines()
+        self.assertEqual(rules, ['rule family="ipv4" source address="192.0.2.11" service name="%s" accept' % s for s in ("ceph", "ceph-mon")])
+        for wide in ("0.0.0.0", "0.0.0.0/0", "192.0.2.0/24", "any"):
+            self.assertRefused(m.decide("peer_rules", stdin=wide + "\n"), "single IPv4 addresses")
+
+    def test_the_image_is_a_release(self):
+        self.assertEqual(self.machine().decide("ceph_image").stdout, "quay.io/ceph/ceph:v21\n")
+        self.assertRefused(self.machine({"versions.ceph": "latest"}).decide("ceph_image"), "must name a release")
+
+
+class TestCephBootstrapRun(_MachineTest):
+    ON_B550 = {"storage.cephfs.osd_volume": "fedora/mios-osd", "storage.cephfs.monitors": ["192.0.2.10"]}
+    CEPH = r"""#!/usr/bin/env bash
+case "$*" in
+    fsid) echo f5 ;;
+    "auth get "*) printf '[%s]\n\tkey = SECRET\n' "$3" ;;
+    "osd dump"*) echo '{"osds": [{"osd": 0, "uuid": "u-1", "up": 1}]}' ;;
+    "config-key get dm-crypt/osd/u-1/luks") echo SECRET ;;
+    "osd pool ls") ;;
+    "fs ls"*) echo '[]' ;;
+    "fs status"*) echo '{"mdsmap": [{"state": "active"}]}' ;;
+    "fs authorize"*) printf '[client.mios-shared]\n\tkey = SECRET\n' ;;
+esac
+"""
+
+    def test_nothing_runs_until_a_volume_is_named(self):
+        m = self.machine()
+        self.assertEqual(m.run("ceph-bootstrap.sh").returncode, 0)
+        self.assertEqual(m.calls(), "")
+        self.assertFalse(os.path.exists(os.path.join(m.dir, "var", ".bootstrapped")))
+
+    def test_a_refusal_changes_nothing(self):
+        m = self.machine(self.ON_B550)
+        m.write("meminfo", "MemAvailable: 1048576 kB\n")
+        self.assertRefused(m.run("ceph-bootstrap.sh"), "nothing was changed")
+        self.assertEqual(m.calls(), "")
+
+    def test_a_volume_of_another_cluster_is_never_called_empty(self):
+        m = self.machine(self.ON_B550)
+        m.remove("lvs.rc")
+        m.write("lvs.out", "  ceph.osd_fsid=u-9,ceph.osd_id=0,mios-osd,mios-osd-ready\n")
+        m.write("ceph.sh", self.CEPH, 0o755)
+        refused = m.decide("add_osd")
+        self.assertRefused(refused, "may hold its data")
+        m.write("ceph.sh", "#!/usr/bin/env bash\nexit 1\n", 0o755)
+        unreachable = m.decide("add_osd")
+        self.assertRefused(unreachable, "does not answer")
+        self.assertNotIn("lvremove", refused.stderr + unreachable.stderr)
+
+    def test_the_weekly_cleanup_keeps_the_ceph_image(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:    # the image carries this label
+            self.assertIn("--filter label!=ceph=True", tomllib.load(fh)["units"]["mios-podman-gc.service"]["Service"]["ExecStart"])
+
+    def test_a_whole_run(self):
+        m = self.machine(self.ON_B550)
+        m.write("ceph.sh", self.CEPH, 0o755)
+        m.write("cephadm.sh", '#!/usr/bin/env bash\ncase "$*" in *bootstrap*) printf "[global]\\nfsid = f5\\n" > "$STUB/etc/ceph.conf"; '
+                'echo SECRET > "$STUB/etc/ceph.client.admin.keyring"; while [[ "$1" != --config ]]; do shift; done; cp "$2" "$STUB/settings";; '
+                '*) cat >> "$STUB/stdin";; esac\n', 0o755)
+        m.write("lvcreate.sh", '#!/usr/bin/env bash\nrm -f "$STUB/lvs.rc"; echo "  ceph.encrypted=1,ceph.osd_fsid=u-1,ceph.osd_id=0,mios-osd" > "$STUB/lvs.out"\n', 0o755)
+        m.write("systemctl.sh", '#!/usr/bin/env bash\n[[ "$1" != is-active ]]\n', 0o755)
+        m.write("umount.sh", '#!/usr/bin/env bash\nrm -rf "${1:?}/services"\n', 0o755)
+        m.write("firewall-cmd.sh", '#!/usr/bin/env bash\ncase "$*" in *--get-zone*) echo public;; *--list-rich-rules*) '
+                'for s in ceph ssh; do echo "rule family=\\"ipv4\\" source address=\\"192.0.2.99\\" service name=\\"$s\\" accept"; done;; esac\n', 0o755)
+        done = m.run("ceph-bootstrap.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = m.calls()
+        boot = next(line for line in calls.splitlines() if " bootstrap " in line)
+        for part in ("--image quay.io/ceph/ceph:v21", "--mon-ip 192.0.2.10 ", "--skip-firewalld", "--skip-ssh"):
+            self.assertIn(part, boot)
+        self.assertNotIn("--single-host-defaults", boot)
+        self.assertIn("lvcreate --yes --wipesignatures y --addtag mios-osd --size 100g --name mios-osd fedora", calls)
+        self.assertRegex(calls, r"lvm prepare --data fedora/mios-osd --dmcrypt\n(.*\n)*?lvchange --quiet --addtag mios-osd-ready fedora/mios-osd\n")
+        for daemon in ("osd.0", "mds.cephfs.b550"):
+            self.assertRegex(calls, rf"deploy --fsid f5 --name {daemon} --skip-firewalld --config-json -")
+        self.assertIn("MemoryMax=4G", calls)
+        starts = m.read("units/ceph-f5@.service.d/10-mios.conf")
+        for line in ('grep -qF " 192.0.2.10/"', "StartLimitIntervalSec=0\n[Service]", f"RequiresMountsFor={m.dir}/var\n", "OOMScoreAdjust=-900\n"):
+            self.assertIn(line, starts)
+        settings = m.read("settings")
+        for line in ("osd_pool_default_size = 1", "osd_memory_target = 1073741824", "osd_memory_target_autotune = false",
+                     "mon_memory_target = 536870912", "mds_cache_memory_limit = 1073741824"):
+            self.assertIn(line + "\n", settings)
+        self.assertNotIn("SECRET", calls + done.stdout + done.stderr)      # keys go through a pipe only
+        self.assertIn("SECRET", m.read("stdin"))
+        for key in ("ceph.client.mios-shared.keyring", "osd-u-1.luks"):        # the disk key, outside the monitor's records
+            self.assertIn("SECRET", m.read("etc/" + key))
+            self.assertEqual(os.stat(os.path.join(m.dir, "etc", key)).st_mode & 0o777, 0o600)
+        self.assertIn('--remove-rich-rule=rule family="ipv4" source address="192.0.2.99" service name="ceph" accept', calls)
+        self.assertNotIn('service name="ssh"', calls)                      # other rules stay
+
+# ============================================================================
+# Domain 1.6: Service data on CephFS (usr/libexec/mios/mios-shared-data)
+# `mount` and `findmnt` pretend that a folder is on CephFS; the lock and the copy are real.
+# ============================================================================
+
+class TestSharedData(_MachineTest):
+    def service(self, on_cephfs, name="forge"):
+        """A machine whose [storage.shared] puts the service's folder in a scratch directory."""
+        folder = os.path.join(tempfile.mkdtemp(), "data")
+        self.addCleanup(shutil.rmtree, os.path.dirname(folder), ignore_errors=True)
+        os.makedirs(folder)
+        m = self.machine({"storage.shared.services": [name] if on_cephfs else [], f"storage.shared.folders.{name}": folder})
+        m.folder = folder
+        # mounts: one line per folder that is on CephFS now
+        m.write("mount.sh", '#!/usr/bin/env bash\n[[ ! -e "$STUB/no-ceph" ]] && echo "$4" >> "$STUB/mounts"\n', 0o755)
+        m.write("umount.sh", '#!/usr/bin/env bash\nsed -i "\\|^$1\\$|d" "$STUB/mounts"\n', 0o755)
+        m.write("findmnt.sh", '#!/usr/bin/env bash\ngrep -qxF "${@: -1}" "$STUB/mounts" 2>/dev/null && echo ceph\n', 0o755)
+        # The service is stopped, and has the one-machine check.
+        m.write("systemctl.sh", '#!/usr/bin/env bash\n[[ "$1" == is-active ]] && { cat "$STUB/active" 2>/dev/null || echo inactive; exit 3; }\n'
+                'cat "$STUB/requires" 2>/dev/null || echo "mios-shared-data@forge.service"\n', 0o755)
+        return m
+
+    def hold(self, m):
+        """Start the lock holder as systemd would, and wait until it is ready or gives up."""
+        proc = subprocess.Popen(["bash", os.path.join(_ROOT, "usr/libexec/mios/mios-shared-data"), "hold", "forge"],
+                                env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        while proc.poll() is None and "systemd-notify" not in m.calls() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return proc
+
+    def test_the_old_folder_is_the_default(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            self.assertEqual(tomllib.load(fh)["storage"]["shared"]["services"], [])
+        m = self.service(on_cephfs=False)
+        self.assertEqual(self.hold(m).wait(30), 0)
+        self.assertIn("systemd-notify --ready", m.calls())
+        self.assertNotIn("mount -t ceph", m.calls())
+
+    def test_one_machine_at_a_time(self):
+        first = self.service(on_cephfs=True)
+        with open(os.path.join(first.folder, ".mios-copied"), "w", encoding="utf-8") as fh:
+            fh.write("copied\n")
+        second = self.service(on_cephfs=True)
+        second.conf["storage"]["shared"]["folders"]["forge"] = first.folder    # the same CephFS folder
+        second.write("mios.json", json.dumps(second.conf, default=str))
+        second.write("hostname.out", "x870e\n")
+        running = self.hold(first)
+        self.assertIsNone(running.poll())
+        refused = self.hold(second)
+        self.assertEqual(refused.wait(30), 75)
+        self.assertIn("already runs on b550", refused.stderr.read())
+        self.assertNotIn("systemd-notify", second.calls())
+        running.kill()                                                         # the machine dies: its lock goes with it
+        running.wait()
+        self.assertIsNone(self.hold(second).poll())
+
+    def test_its_own_lock_from_before_a_power_cut(self):
+        before = self.service(on_cephfs=True)
+        with open(os.path.join(before.folder, ".mios-copied"), "w", encoding="utf-8") as fh:
+            fh.write("copied\n")
+        old = self.hold(before)
+        after = self.service(on_cephfs=True)
+        after.conf["storage"]["shared"]["folders"]["forge"] = before.folder
+        after.write("mios.json", json.dumps(after.conf, default=str))
+        after.env["MIOS_SHARED_WAIT_S"] = "20"
+        threading.Timer(2, old.kill).start()                                   # CephFS gives the old lock up
+        self.assertIsNone(self.hold(after).poll())
+        self.assertIn("systemd-notify --ready", after.calls())
+
+    def test_never_back_to_the_old_folder_by_accident(self):
+        m = self.service(on_cephfs=True)
+        m.write("no-ceph", "")
+        self.assertEqual(self.hold(m).wait(30), 1)                             # CephFS is down
+        m.remove("no-ceph")
+        self.assertEqual(self.hold(m).wait(30), 75)                            # nothing was copied there
+        m.write("mios.json", "{}")
+        self.assertEqual(self.hold(m).wait(30), 75)                            # mios.toml cannot be read
+        self.assertNotIn("systemd-notify", m.calls())
+
+    def test_a_dropped_machine_starts_over(self):
+        m = self.service(on_cephfs=True)
+        m.env["MIOS_SHARED_CHECK_S"] = "0.2"
+        with open(os.path.join(m.folder, ".mios-copied"), "w", encoding="utf-8") as fh:
+            fh.write("copied\n")
+        running = self.hold(m)
+        time.sleep(1)
+        self.assertIsNone(running.poll())
+        with open(os.path.join(m.folder, ".mios-writer"), "w", encoding="utf-8") as fh:
+            fh.write("x870e\n")                                                # another machine took over
+        self.assertEqual(running.wait(30), 1)                                  # systemd restarts it, and the service with it
+
+    def test_a_service_that_gave_up_waiting_starts_later(self):
+        m = self.service(on_cephfs=True)
+        m.write("systemctl.sh", '#!/usr/bin/env bash\ncase "$*" in *NRestarts*) cat "$STUB/restarts";; *RequiredBy*) echo "mios-a.service mios-b.service";; '
+                '"is-enabled mios-a.service") echo enabled;; is-enabled*) echo static; exit 1;; esac\n', 0o755)
+        m.write("restarts", "0\n")
+        self.assertEqual(m.run("mios-shared-data", "resume", "forge").returncode, 0)
+        self.assertNotIn("--no-block", m.calls())                              # a normal start: nothing to add
+        m.write("restarts", "1\n")
+        self.assertEqual(m.run("mios-shared-data", "resume", "forge").returncode, 0)
+        self.assertIn("systemctl start --no-block mios-forge.service mios-a.service\n", m.calls())
+
+    def test_switching_back(self):
+        m = self.service(on_cephfs=False)
+        m.write("mounts", m.folder + "\n")                                     # still on CephFS from before
+        self.assertEqual(self.hold(m).wait(30), 0)
+        self.assertIn(f"umount {m.folder}", m.calls())
+        self.assertEqual(m.read("mounts"), "")
+        m.conf["storage"]["shared"]["services"] = ["forge"]                    # and to CephFS again, without a new copy
+        m.write("mios.json", json.dumps(m.conf, default=str))
+        stale = self.hold(m)
+        self.assertEqual(stale.wait(30), 75)
+        self.assertIn("newer data in its old folder", stale.stderr.read())
+
+    def test_copy(self):
+        m = self.service(on_cephfs=False)
+        with open(os.path.join(m.folder, "forgejo.db"), "w", encoding="utf-8") as fh:
+            fh.write("first")
+        copy = lambda *more: m.run("mios-shared-data", "copy", "forge", *more)
+        for state in ("active", "activating"):
+            m.write("active", state + "\n")
+            self.assertRefused(copy(), "stop mios-forge.service first")
+        m.remove("active")
+        m.write("requires", "sysinit.target\n")
+        self.assertRefused(copy(), "two machines could run it")
+        m.remove("requires")
+        with open(os.path.join(m.dir, "staging-forge.lock"), "w", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            self.assertEqual(self.hold(m).wait(30), 75)                        # nothing starts during a copy
+            self.assertRefused(copy(), "try again")
+        self.assertEqual(copy().returncode, 0)
+        late = self.hold(m)                                                    # nor on the old folder after it
+        self.assertEqual(late.wait(30), 75)
+        self.assertIn("was copied to CephFS", late.stderr.read())
+        self.assertEqual(m.read("staging/forge/forgejo.db"), "first")
+        self.assertIn("copied from b550", m.read("staging/forge/.mios-copied"))
+        self.assertEqual(os.listdir(m.folder), ["forgejo.db"])                 # the old folder is as it was
+        with open(os.path.join(m.folder, "forgejo.db"), "w", encoding="utf-8") as fh:
+            fh.write("second")
+        self.assertRefused(copy(), "--replace keeps that copy aside")
+        self.assertEqual(copy("--replace").returncode, 0)
+        self.assertEqual(m.read("staging/forge/forgejo.db"), "second")
+        aside = [d for d in os.listdir(os.path.join(m.dir, "staging")) if d.startswith("forge.")]
+        self.assertEqual(m.read(f"staging/{aside[0]}/forgejo.db"), "first")
+        other = os.path.join(m.dir, "from-x870e")                              # another machine's copy
+        os.makedirs(other)
+        with open(os.path.join(other, "forgejo.db"), "w", encoding="utf-8") as fh:
+            fh.write("third")
+        self.assertEqual(copy("--replace", other).returncode, 0)
+        self.assertEqual(m.read("staging/forge/forgejo.db"), "third")
+
+    def test_a_service_on_cephfs_is_not_copied_over(self):
+        self.assertRefused(self.service(on_cephfs=True).run("mios-shared-data", "copy", "forge"), "already on CephFS")
+
+    def test_the_three_services_use_it(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            conf = tomllib.load(fh)
+        folders = conf["storage"]["shared"]["folders"]
+        self.assertEqual(set(folders), {"pgvector", "forge", "open-webui"})
+        self.assertEqual(folders["pgvector"], conf["pgvector"]["data_dir"])
+        for name, folder in folders.items():
+            unit, lock = conf["containers"][f"mios-{name}"], f"mios-shared-data@{name}.service"
+            self.assertIn(lock, unit["Unit"]["Requires"].split())
+            self.assertIn(lock, unit["Unit"]["After"].split())
+            self.assertTrue(any(v.startswith((folder + ":", "${MIOS_PGVECTOR_DATA_DIR")) for v in unit["Container"]["Volume"]))
+
+    def test_the_units_around_it(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            units = tomllib.load(fh)["units"]
+        holder = units["mios-shared-data@.service"]["Service"]
+        # mount.ceph reads the key in a child that gives up its rights; without CAP_SETPCAP that fails, and so does every mount.
+        self.assertLessEqual({"CAP_SYS_ADMIN", "CAP_SETPCAP"}, set(holder["CapabilityBoundingSet"].split()))
+        self.assertIn("mios-shared-data resume %i", holder["ExecStartPost"])
+        # The migration guard must not touch the old folder when CephFS is down, nor hold the lock after it has run.
+        guard = units["mios-pgvector-major-upgrade.service"]
+        self.assertEqual(guard["Unit"]["Requires"], "mios-shared-data@pgvector.service")
+        self.assertNotIn("RemainAfterExit", guard["Service"])
 
 
 if __name__ == "__main__":
