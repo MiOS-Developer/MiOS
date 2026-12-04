@@ -1,26 +1,22 @@
 #!/usr/bin/env python3
 # AI-hint: Unit and regression test suite for test-uid-enforcement functionality.
-# AI-functions: test_generate_sysusers_remediation, test_audit_user_environment_mock_valid, test_audit_user_environment_mock_system_uid, test_subuid_subgid_parsing, TestUidEnforcement, TestIdentityGuard, TestRootExtractOwner, TestMiosAccountPrivilege, TestOwnershipByName
+# AI-functions: TestMachineAccounts, TestClaimLogin, TestIdentityGuard, TestRootExtractOwner, TestMiosAccountPrivilege, TestOwnershipByName
 
 """
-Unit Test Suite for MiOS UID 1000 Enforcement & Systemd User Session Boundary.
-Implements task_909 / task_3142.
+The accounts of every MiOS machine: the person's login ([identity].username) has uid 1000, and "mios"
+is a system account with a fixed uid.
 """
 
 import os
+import pathlib
+import re
+import subprocess
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "user")))
-try:
-    import uid_enforce
-except ImportError:
-    # fallback direct import
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("uid_enforce", os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "user", "uid_enforce.py")))
-    uid_enforce = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(uid_enforce)
+import uid_enforce
 
 class TestIdentityGuard(unittest.TestCase):
     """The MiOS login is the vendor/host [identity].username, resolved through one guard, never uid 1000."""
@@ -80,61 +76,126 @@ class TestIdentityGuard(unittest.TestCase):
             res = run(good)
             self.assertEqual((res.returncode, res.stdout.strip()), (0, good), res.stderr)
 
-class TestUidEnforcement(unittest.TestCase):
-    def test_generate_sysusers_remediation(self):
-        conf = uid_enforce.generate_sysusers_remediation("mios", 1000)
-        self.assertIn("g mios 1000", conf)
-        self.assertIn("u mios 1000:mios", conf)
-        self.assertIn("m mios wheel", conf)
-        self.assertIn("m mios video", conf)
+class TestMachineAccounts(unittest.TestCase):
+    ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-    def test_audit_user_environment_mock_valid(self):
-        with patch.object(uid_enforce, "check_user_uid", return_value={
-            "exists": True, "username": "mios", "uid": 1000, "gid": 1000,
-            "home": "/var/home/mios", "shell": "/bin/bash",
-            "is_system_uid": False, "valid_uid": True, "valid_gid": True
-        }), patch.object(uid_enforce, "check_subuid_subgid", return_value={
-            "subuid_valid": True, "subuid_start": 100000, "subuid_count": 65536,
-            "subgid_valid": True, "subgid_start": 100000, "subgid_count": 65536
-        }):
-            audit = uid_enforce.audit_user_environment("mios")
-            self.assertEqual(audit["status"], "PASS")
-            self.assertEqual(len(audit["issues"]), 0)
+    def stage(self, root, login):
+        """Run automation/11-user.sh's login block (image branch) with every path under root."""
+        source = (self.ROOT / "automation/11-user.sh").read_text()
+        block = source.split('mios_log "Creating login', 1)[1].split("\n", 1)[1].split("systemd-sysusers --root=/", 1)[0]
+        for path in ("/usr/lib/sysusers.d", "/usr/lib/tmpfiles.d"):
+            block = block.replace(f"> {path}", f"> {root}{path}")
+        subprocess.run(["bash", "-euc", 'C_USER="$1"\n' + block, "stage", login], check=True)
 
-    def test_audit_user_environment_mock_system_uid(self):
-        with patch.object(uid_enforce, "check_user_uid", return_value={
-            "exists": True, "username": "mios", "uid": 992, "gid": 992,
-            "home": "/var/home/mios", "shell": "/bin/bash",
-            "is_system_uid": True, "valid_uid": False, "valid_gid": False
-        }), patch.object(uid_enforce, "check_subuid_subgid", return_value={
-            "subuid_valid": False, "subuid_start": None, "subuid_count": 0,
-            "subgid_valid": False, "subgid_start": None, "subgid_count": 0
-        }):
-            audit = uid_enforce.audit_user_environment("mios")
-            self.assertEqual(audit["status"], "FAIL")
-            self.assertTrue(any("system UID 992" in issue for issue in audit["issues"]))
+    def test_every_machine_has_the_login_and_the_system_account(self):
+        with tempfile.TemporaryDirectory(prefix="mios-accounts-") as tmp:
+            for directory in ("etc", "usr/lib/sysusers.d", "usr/lib/tmpfiles.d"):
+                os.makedirs(os.path.join(tmp, directory))
+            for conf in (self.ROOT / "usr/lib/sysusers.d").glob("*.conf"):
+                pathlib.Path(tmp, "usr/lib/sysusers.d", conf.name).write_text(conf.read_text())
+            self.stage(tmp, "user")
+            result = subprocess.run(["systemd-sysusers", f"--root={tmp}"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            users = {row[0]: row for row in (line.split(":") for line in pathlib.Path(tmp, "etc/passwd").read_text().splitlines())}
+            groups = {row[0]: row[3].split(",") for row in (line.split(":") for line in pathlib.Path(tmp, "etc/group").read_text().splitlines())}
+            self.assertEqual((users["user"][2], users["user"][5], users["user"][6]), ("1000", "/var/home/user", "/bin/bash"))
+            self.assertEqual((users["mios"][2], users["mios"][3], users["mios"][6]), ("799", "798", "/usr/sbin/nologin"))
+            member = lambda name: {group for group, names in groups.items() if name in names}
+            self.assertEqual(member("mios"), {"mios-ai", "mios-sys", "mios-hermes"})
+            # Group mios may use the rootful podman socket.
+            self.assertEqual(member("user"), {"wheel", "libvirt", "kvm", "video", "render", "input", "dialout", "docker",
+                                              "mios", "mios-ai", "mios-sys", "mios-hermes"})
+            rows = [line.split() for line in pathlib.Path(tmp, "usr/lib/tmpfiles.d/15-mios-login.conf").read_text().splitlines()]
+            self.assertIn(["f", "/var/lib/systemd/linger/user", "0644", "root", "root", "-"], rows)
+            self.assertTrue(all(row[3:5] == ["user", "user"] for row in rows if row[1].startswith("/var/home/")), rows)
 
-    def test_subuid_subgid_parsing(self):
-        res = uid_enforce.check_subuid_subgid("nonexistent_user_xyz")
-        self.assertFalse(res["subuid_valid"])
+    def test_the_stage_never_removes_an_account(self):
+        source = (self.ROOT / "automation/11-user.sh").read_text()
+        for command in ("userdel", "groupdel"):
+            self.assertNotIn(command, source)
 
-    def test_sysusers_consolidation_and_security_groups(self):
-        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-        conf_50 = os.path.join(root_dir, "usr", "lib", "sysusers.d", "50-mios.conf")
+    def test_the_login_cannot_be_the_system_account(self):
+        with tempfile.TemporaryDirectory(prefix="mios-accounts-") as tmp:
+            os.symlink(self.ROOT / "usr", os.path.join(tmp, "usr"))
+            os.mkdir(os.path.join(tmp, "automation"))
+            stage = pathlib.Path(tmp, "automation/11-user.sh")
+            stage.write_text((self.ROOT / "automation/11-user.sh").read_text().replace("command -v authselect", "false"))
+            result = subprocess.run(["bash", str(stage)], capture_output=True, text=True, timeout=60,
+                                    env={"PATH": os.environ["PATH"], "MIOS_IDENTITY_USERNAME": "mios"})
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn("system account", result.stdout + result.stderr)
 
-        self.assertTrue(os.path.isfile(conf_50), f"Missing {conf_50}")
+    def test_wsl_opens_terminals_as_the_login(self):
+        import tomllib
+        with open(self.ROOT / "usr/share/mios/mios.toml", "rb") as fh:
+            login = tomllib.load(fh)["identity"]["username"]
+        self.assertIn(f"default={login}", (self.ROOT / "etc/wsl.conf").read_text().splitlines())
 
-        with open(conf_50, "r", encoding="utf-8") as f:
-            content_50 = f.read()
+    def test_no_program_takes_the_system_account_for_the_person(self):
+        pattern = re.compile(r"\b(?:id(?: -[a-zA-Z]+)? |getent passwd |usermod -aG \S+ |(?:su|sudo|runuser) (?:- |-u ))mios\b(?![-.])")
+        hits = []
+        for directory in ("usr/libexec/mios", "usr/bin", "automation"):
+            for path in (self.ROOT / directory).iterdir():
+                if path.is_file() and not path.is_symlink() and path.name != "manifest.json":
+                    text = path.read_text(encoding="utf-8", errors="ignore")
+                    hits += [f"{directory}/{path.name}: {match}" for match in pattern.findall(text)]
+        self.assertEqual(hits, [])
 
-        # Must declare GECOS "'MiOS' User"
-        expected_u = 'u mios 1000:mios "\'MiOS\' User" /var/home/mios /bin/bash'
-        self.assertIn(expected_u, content_50)
 
-        # Must include all supplementary security groups
-        security_groups = ["mios-hermes", "mios-ai", "mios-sys"]
-        for grp in security_groups:
-            self.assertIn(f"m mios {grp}", content_50)
+class TestClaimLogin(unittest.TestCase):
+    """A plain Fedora installation has a uid-1000 login under another name: it becomes the MiOS login."""
+
+    def machine(self, tmp, *accounts):
+        root = pathlib.Path(tmp)
+        for directory in ("etc", "home/alice", "var/lib/systemd/linger"):
+            (root / directory).mkdir(parents=True)
+        (root / "var/lib/systemd/linger/alice").write_text("")
+        (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/bash\n" + "".join(f"{row}\n" for row in accounts))
+        (root / "etc/shadow").write_text("root:!:1::::::\nalice:$6$hash:20000:0:99999:7:::\n")
+        (root / "etc/group").write_text("root:x:0:\nwheel:x:10:bob,alice\nalice:x:1000:\n")
+        (root / "etc/gshadow").write_text("wheel:::bob,alice\nalice:!::\n")
+        (root / "etc/subuid").write_text("alice:524288:65536\n")
+        (root / "etc/shadow").chmod(0o600)
+        return root
+
+    def claim(self, root, login="user"):
+        return subprocess.run([sys.executable, uid_enforce.__file__, login, "--root", str(root)], capture_output=True, text=True)
+
+    def test_the_login_takes_the_name_and_keeps_everything_else(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.machine(tmp, "alice:x:1000:1000:Alice:/home/alice:/bin/zsh", "bob:x:1001:1001::/home/bob:/bin/bash")
+            result = self.claim(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            read = lambda name: (root / "etc" / name).read_text().splitlines()
+            self.assertIn("user:x:1000:1000:Alice:/home/alice:/bin/zsh", read("passwd"))
+            self.assertIn("bob:x:1001:1001::/home/bob:/bin/bash", read("passwd"))
+            self.assertIn("user:$6$hash:20000:0:99999:7:::", read("shadow"))
+            self.assertEqual(read("group"), ["root:x:0:", "wheel:x:10:bob,user", "user:x:1000:"])
+            self.assertEqual(read("gshadow"), ["wheel:::bob,user", "user:!::"])
+            self.assertEqual(read("subuid"), ["user:524288:65536"])
+            self.assertEqual((root / "etc/shadow").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(os.readlink(root / "home/user"), "/home/alice")
+            self.assertEqual(os.listdir(root / "var/lib/systemd/linger"), ["user"])
+            before = (root / "etc/passwd").read_bytes()
+            self.assertEqual(self.claim(root).returncode, 0)
+            self.assertEqual((root / "etc/passwd").read_bytes(), before)
+
+    def test_nothing_changes_when_the_name_is_taken_or_reserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.machine(tmp, "alice:x:1000:1000::/home/alice:/bin/bash", "user:x:1002:1002::/home/user:/bin/bash")
+            before = (root / "etc/passwd").read_bytes()
+            for login, reason in (("user", "already exists"), ("mios", "belongs to the system"), ("root", "belongs to the system"), ("a b", "not a login name")):
+                result = self.claim(root, login)
+                self.assertEqual(result.returncode, 1, login)
+                self.assertIn(reason, result.stderr)
+            self.assertEqual((root / "etc/passwd").read_bytes(), before)
+
+    def test_a_machine_without_a_login_is_left_to_the_user_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.machine(tmp)
+            before = (root / "etc/passwd").read_bytes()
+            self.assertEqual(self.claim(root).returncode, 0)
+            self.assertEqual((root / "etc/passwd").read_bytes(), before)
 
 class TestRootExtractOwner(unittest.TestCase):
     """A tar extract that runs as root never keeps the archive's numeric owner (uid 1000) on a system path."""
@@ -238,63 +299,8 @@ class TestMiosAccountPrivilege(unittest.TestCase):
                                  "Defaults:mios-ai !requiretty", "mios-ai ALL=(ALL) NOPASSWD: ALL"])
 
 
-class TestOperatorTmpfilesRetarget(unittest.TestCase):
-    def run_retarget(self,path,user="fixture-user"):
-        import subprocess
-        from pathlib import Path
-        source=(Path(__file__).resolve().parents[1]/"automation/11-user.sh").read_text()
-        body=source.split("_retarget_operator_tmpfiles() {",1)[1].split('mios_log "Creating user',1)[0]
-        return subprocess.run(["bash","-c","_retarget_operator_tmpfiles() {"+body+'\nC_USER="$1"; _retarget_operator_tmpfiles "$2"',"fixture",user,str(path)],capture_output=True,text=True,timeout=10)
-
-    def test_only_exact_operator_paths_and_owners_are_retargeted(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory(prefix="mios-tmpfiles-user-") as root:
-            path=Path(root)/"fixture.conf"
-            path.write_text("# preserved\nd /var/home/mios/.cache 0700 mios mios -\nd /var/home/mios-ai 0700 mios-ai mios-ai -\nf /var/lib/systemd/linger/mios 0644 root root -\nd /srv/mios 0755 mios mios -\n")
-            result=self.run_retarget(path);self.assertEqual(result.returncode,0,result.stderr)
-            after=path.read_text();self.assertIn("/var/home/fixture-user/.cache 0700 fixture-user fixture-user",after)
-            self.assertIn("/var/home/mios-ai 0700 mios-ai mios-ai",after)
-            self.assertIn("/var/lib/systemd/linger/fixture-user 0644 root root",after)
-            self.assertIn("/srv/mios 0755 mios mios",after)
-            before=path.stat().st_mtime_ns;self.assertEqual(self.run_retarget(path).returncode,0);self.assertEqual(path.stat().st_mtime_ns,before)
-
-    def test_links_and_invalid_names_do_not_write_targets(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory(prefix="mios-tmpfiles-negative-") as root:
-            target=Path(root)/"target";target.write_text("d /var/home/mios 0700 mios mios -\n")
-            link=Path(root)/"link";link.symlink_to(target);before=target.read_bytes()
-            self.assertNotEqual(self.run_retarget(link).returncode,0);self.assertEqual(target.read_bytes(),before)
-            self.assertNotEqual(self.run_retarget(target,"bad/name").returncode,0);self.assertEqual(target.read_bytes(),before)
-            planted=Path(str(target)+".mios-user.tmp");planted.write_text("other process")
-            self.assertNotEqual(self.run_retarget(target).returncode,0);self.assertEqual(planted.read_text(),"other process");self.assertEqual(target.read_bytes(),before)
-
-
 class TestOwnershipByName(unittest.TestCase):
-    """uid 1000 is a preference, not a guarantee: a base image whose own user already holds 1000 gives
-    mios another uid, so anything that names mios's files by number hands them to that other account."""
-
     ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-
-    def tmpfiles_entries(self):
-        tmpfiles_dir = os.path.join(self.ROOT, "usr", "lib", "tmpfiles.d")
-        for name in sorted(os.listdir(tmpfiles_dir)):
-            if not name.endswith(".conf"):
-                continue
-            with open(os.path.join(tmpfiles_dir, name), encoding="utf-8") as fh:
-                for number, line in enumerate(fh, 1):
-                    fields = line.split()
-                    if len(fields) >= 5 and not fields[0].startswith("#"):
-                        yield name, number, fields
-
-    def test_mios_home_is_owned_by_name(self):
-        home = [(n, i, f) for n, i, f in self.tmpfiles_entries()
-                if f[1] == "/var/home/mios" or f[1].startswith("/var/home/mios/")]
-        self.assertGreaterEqual(len(home), 9, "the /var/home/mios tmpfiles entries went missing")
-        for name, number, fields in home:
-            self.assertEqual((fields[3], fields[4]), ("mios", "mios"),
-                             f"{name}:{number} {fields[1]} must be owned by name, not {fields[3]}:{fields[4]}")
 
     def test_bibata_tree_is_refused_unless_root_owned(self):
         # TestRootExtractOwner pins --no-same-owner on the extract; this is the build's own check of the result.

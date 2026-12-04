@@ -46,14 +46,10 @@ if [ -z "$_op_user" ] && [ -r /usr/share/mios/mios.toml ]; then
     _op_user="$(awk -F\" '/^[[:space:]]*mios_user[[:space:]]*=/{print $2; exit}' /usr/share/mios/mios.toml 2>/dev/null)"
 fi
 if [ -z "$_op_user" ] || ! id -u "$_op_user" >/dev/null 2>&1; then
-    if id -u mios >/dev/null 2>&1; then
-        _op_user="mios"
-    elif id -u user >/dev/null 2>&1; then
-        _op_user="user"
-    fi
+    _op_user="$(id -un 1000 2>/dev/null || true)" # the login; mios is the system account
 fi
-[ -z "$_op_user" ] && _op_user="mios"
-_op_uid="$(id -u "$_op_user" 2>/dev/null || echo 992)"
+[ -z "$_op_user" ] && _op_user="user"
+_op_uid="$(id -u "$_op_user" 2>/dev/null || echo 1000)"
 _my_uid="$(id -u)"
 
 _NEED_REEXEC=0
