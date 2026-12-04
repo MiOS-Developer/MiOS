@@ -26,6 +26,8 @@
     "GET /portal/config -> get_portal_config",
     "GET /portal/config/status -> get_portal_config_status",
     "GET /portal/configurator -> portal_configurator_iframe",
+    "GET /portal/device -> wait",
+    "GET /portal/devices -> devices",
     "GET /portal/home.js -> portal_home_js",
     "GET /portal/home.json -> portal_home_facts",
     "GET /portal/home/desktops -> portal_home_desktops",
@@ -97,6 +99,8 @@
     "POST /passport/verify -> passport_verify",
     "POST /portal/authorize -> oauth_authorize",
     "POST /portal/config -> post_portal_config",
+    "POST /portal/device -> ask",
+    "POST /portal/devices -> devices",
     "POST /portal/login -> portal_login",
     "POST /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "POST /portal/register -> oauth_register",
@@ -909,6 +913,7 @@
     "_deepen_until_barrier",
     "_depth_exhausted",
     "_deterministic_action_route",
+    "_device_router",
     "_discover_portal_services",
     "_dispatch_agent_var",
     "_dispatch_bounded",
@@ -1497,7 +1502,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 122,
-    "provided": 1371
+    "routes": 126,
+    "provided": 1372
   }
 }

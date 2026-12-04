@@ -542,7 +542,7 @@ class TestOneSignIn(GatewayCase):
             cookies = {c.domain for c in device.browser.cookies.jar}
             self.assertEqual({d.lstrip(".") for d in cookies}, {f"portal.{SUFFIX}"}, "a cookie left the Portal's own name")
             session = "; ".join(f"{c.name}={c.value}" for c in device.browser.cookies.jar)
-            value = next(c.value for c in device.browser.cookies.jar if c.name == "mios_portal")
+            value = next(c.value for c in device.browser.cookies.jar if c.name == "__Host-mios_portal")
             self.assertEqual((await self.ask(path="/mcp/computer", token=token)).status_code, 200)
             for label, got in (
                     ("the Portal's cookie at ai", await self.ask(Cookie=session)),

@@ -19,6 +19,7 @@ import httpx
 from fastapi import APIRouter, Request, WebSocket, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+import mios_credentials
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
 from mios_pipe.routing import portal_proxy
@@ -80,7 +81,6 @@ def _portal_port(env: str, key: str, default: int) -> int:
 def _portal_login() -> tuple:
     """(password, user) from mios_credentials.portal_login: the imported credstore, then the
     process environment unless install.env carries it; never a tier default -- none refuses all."""
-    import mios_credentials
     return mios_credentials.portal_login(_PORTAL_TOML, log)
 
 PORTAL_PASSWORD, PORTAL_USER = _portal_login()
@@ -96,14 +96,14 @@ _portal_secret_cfg = (os.environ.get("MIOS_PORTAL_SECRET")
                       or _pcfg("portal", "secret") or "")
 
 def _portal_session_key() -> bytes:
-    """Stretch password-derived keys once per worker; explicit secrets stay stable.
-
-    A fixed, versioned domain separator preserves restart/multiworker agreement
-    without storing another secret. Changing the password or work factor revokes
-    derived sessions. Upgrade from the old single-hash key requires a new login.
-    """
+    """Stretch password-derived keys once per worker; explicit secrets stay stable. A fixed, versioned domain separator
+    preserves restart/multiworker agreement without storing another secret. Changing the password or work factor revokes
+    derived sessions. Upgrade from the old single-hash key requires a new login."""
     if _portal_secret_cfg or not PORTAL_PASSWORD:  # no credential: a "" key would be public
         return _portal_secret_cfg.encode("utf-8") if _portal_secret_cfg else os.urandom(32)
+    # Everybody can compute a key from a published password, so that machine has its own.
+    if key := mios_credentials.session_key(PORTAL_PASSWORD):
+        return key
     raw = os.environ.get("MIOS_PORTAL_SESSION_KDF_ITERATIONS")
     if raw in (None, ""):
         raw = _pcfg("portal", "session_kdf_iterations", 600000)
@@ -120,9 +120,9 @@ def _portal_session_key() -> bytes:
 
 _PORTAL_SECRET = _portal_session_key()
 
-def _portal_make_token(user: str) -> str:
+def _portal_make_token(user: str, ttl: Optional[int] = None) -> str:
     """Stateless signed session token: b64(user|exp).hmac(secret)."""
-    exp = int(time.time()) + PORTAL_SESSION_TTL
+    exp = int(time.time()) + (ttl or PORTAL_SESSION_TTL)
     body = base64.urlsafe_b64encode(
         f"{user}|{exp}".encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(_PORTAL_SECRET, body.encode("ascii"),
@@ -139,8 +139,8 @@ def _portal_token_ok(tok: Optional[str]) -> bool:
         return False
     try:
         pad = "=" * (-len(body) % 4)
-        _, _, exp = base64.urlsafe_b64decode(
-            body + pad).decode("utf-8").partition("|")
+        # Strictly: the same key signs other texts (auth._signature), and each of those has a "|".
+        _, _, exp = base64.b64decode(body + pad, b"-_", validate=True).decode("utf-8").partition("|")
         return int(exp) > int(time.time())
     except Exception:
         return False
@@ -149,7 +149,7 @@ def _login_required(request: Any) -> bool:
     """[portal].require_login, and always for a request auth.TailnetSignIn marked as coming through the tailnet."""
     return PORTAL_REQUIRE_LOGIN or "mios_tailnet" in (getattr(request, "scope", None) or {})
 
-def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn took a login that all machines share
+def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn has signed this request in
     return bool((getattr(conn, "scope", None) or {}).get("mios_signed_in")) or _portal_token_ok(conn.cookies.get(PORTAL_COOKIE))
 
 def _portal_authed(request: Request) -> bool:
@@ -878,7 +878,7 @@ async def portal_login_page_logic(request: Request, e: int = 0):
     err = '<div class="err">Incorrect password &mdash; try again.</div>' if e else ""
     if (getattr(request, "scope", None) or {}).get("mios_people"):
         err += '<input name="username" placeholder="Name" autocomplete="username">'
-    html = _PORTAL_LOGIN_HTML.replace("{ERR}", err)
+    html = _PORTAL_LOGIN_HTML.replace("{ERR}", err).replace("{OTHER}", (getattr(request, "scope", None) or {}).get("mios_offer", ""))
     return HTMLResponse(html.replace("</head>", _portal_theme_css() + "</head>"),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 

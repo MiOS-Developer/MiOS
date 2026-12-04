@@ -88,7 +88,7 @@ def _strip_portal_cookie(cookie_hdr: str) -> str:
         item = part.strip()
         if not item:
             continue
-        if item.split("=", 1)[0].strip() == "mios_portal":
+        if item.split("=", 1)[0].strip().removeprefix("__Host-") in ("mios_portal", "mios_device"):
             continue
         kept.append(item)
     return "; ".join(kept)
@@ -301,7 +301,8 @@ async def proxy_http(
     raw_items = up.headers.multi_items() if hasattr(up.headers, "multi_items") else list(up.headers.items())
     for k, v in raw_items:
         kl = k.lower()
-        if kl in _HOP_BY_HOP or kl in {"x-frame-options", "content-length", "content-encoding"}:
+        # The last two would take over the whole Portal, or sign the person out of it.
+        if kl in _HOP_BY_HOP or kl in {"x-frame-options", "content-length", "content-encoding", "service-worker-allowed", "clear-site-data"}:
             continue
         if kl == "content-security-policy":
             out_headers.append((k, _rewrite_csp(v, int(port))))

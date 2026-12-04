@@ -776,60 +776,6 @@ def _run_extra_dispatch_redos():
 
 
 
-def test_host_origin_middleware():
-    from mios_pipe.auth import host_origin_validation_mw, configure as configure_auth
-    from starlette.requests import Request
-    from starlette.responses import Response
-    import asyncio
-
-    configure_auth(allowlist_hosts=["localhost", "127.0.0.1", "host.containers.internal"])
-
-    async def call_next(req):
-        return Response("ok", status_code=200)
-
-    # 1. Allowed host & origin pass
-    scope_good = {
-        "type": "http",
-        "method": "POST",
-        "path": "/v1/dispatch",
-        "headers": [
-            (b"host", b"localhost:8700"),
-            (b"origin", b"http://localhost:3000")
-        ]
-    }
-    resp_good = asyncio.run(host_origin_validation_mw(Request(scope_good), call_next))
-    assert resp_good.status_code == 200, f"expected 200, got {resp_good.status_code}"
-
-    # 2. Negative: Disallowed Host -> 403
-    scope_evil_host = {
-        "type": "http",
-        "method": "POST",
-        "path": "/v1/dispatch",
-        "headers": [
-            (b"host", b"evil.example"),
-            (b"origin", b"http://localhost:3000")
-        ]
-    }
-    resp_evil_host = asyncio.run(host_origin_validation_mw(Request(scope_evil_host), call_next))
-    assert resp_evil_host.status_code == 403, f"expected 403, got {resp_evil_host.status_code}"
-    assert b"Host" in resp_evil_host.body, "expected Host in error body"
-
-    # 3. Negative: Disallowed Origin -> 403
-    scope_evil_origin = {
-        "type": "http",
-        "method": "POST",
-        "path": "/v1/dispatch",
-        "headers": [
-            (b"host", b"localhost:8700"),
-            (b"origin", b"http://evil.example")
-        ]
-    }
-    resp_evil_origin = asyncio.run(host_origin_validation_mw(Request(scope_evil_origin), call_next))
-    assert resp_evil_origin.status_code == 403, f"expected 403, got {resp_evil_origin.status_code}"
-    assert b"Origin" in resp_evil_origin.body, "expected Origin in error body"
-
-    print("[PASS] Host and Origin header validation rejects evil.example with 403 (P1-15 / task_3562)")
-
 def test_socket_unit_loopback_only():
     import importlib.util
     import ipaddress
@@ -999,7 +945,6 @@ def test_path_basename_does_not_collide_with_verb_catalog_and_open_url_blocks_un
 
 
 def _run_all_folded_dispatch_suites():
-    test_host_origin_middleware()
     test_socket_unit_loopback_only()
     test_prompt_injection_ssot_defaults()
     rc = _run_extra_dispatch_cmd()

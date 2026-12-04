@@ -23,6 +23,7 @@ import struct
 
 WITHOUT = "mios-without"    # a request header: what this one caller may not do ("desktop"). It only ever takes away.
 without = contextvars.ContextVar("mios_without", default="")        # the same, while its request is served
+OWNER_UID = 1000            # the owner's login on every machine, as in mios_access
 OWN_UID = os.geteuid()      # it can already do everything this process can
 RECHECK_S = ANSWER_S = 2    # an open request asks again this often and waits this long for the answer: never 5 seconds
 
@@ -109,9 +110,9 @@ def may_use_tools(uid, group):
         return True
     if name in _policy().get("keep", ()):       # PostgreSQL does not decide about these logins, so it never makes one an administrator
         return False
-    # Every program here can write to PostgreSQL, so its word alone makes nobody an administrator.
+    # Every program here can write to PostgreSQL, so its word alone makes nobody an administrator, nor does it lock the owner out.
     try:
-        return grp.getgrnam(_policy()["group"]).gr_gid in groups and _administrator(uid)
+        return grp.getgrnam(_policy()["group"]).gr_gid in groups and (uid == OWNER_UID or _administrator(uid))
     except KeyError:
         return False
 
