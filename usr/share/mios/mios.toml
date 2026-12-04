@@ -18799,7 +18799,6 @@ mios-passport-provision        = ["service-plane"]
 mios-pgvector-backup           = ["service-plane"]
 mios-skills-miner              = ["service-plane"]
 mios-sys-env-refresh           = ["service-plane"]
-mios-userdb-render             = ["service-plane"]
 
 [blade.cpu_fallbacks]
 # GPU-gated service -> CPU lane, same /v1 contract. ADR-0017 D2, task_2237.
@@ -27374,23 +27373,6 @@ RandomizedDelaySec = '120'
 
 [units."mios-user-snapshot@.timer".Install]
 WantedBy = 'timers.target'
-
-[units."mios-userdb-render.service".Unit]
-comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-userdb-render to project PostgreSQL account records into systemd userdb JSON drop-ins.\n# AI-related: /usr/libexec/mios/mios-userdb-render, mios-pgvector.service, multi-user.target\n\n"
-Description = "'MiOS' PostgreSQL account systemd userdb drop-in renderer"
-Documentation = 'file:///usr/libexec/mios/mios-userdb-render'
-After = 'mios-pgvector.service'
-Requires = 'mios-pgvector.service'
-
-[units."mios-userdb-render.service".Service]
-Type = 'oneshot'
-EnvironmentFile = '-/etc/mios/install.env'
-ExecStartPre = '-/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p ${MIOS_PORTS_PGVECTOR} -U mios -d mios'
-ExecStart = '/usr/libexec/mios/mios-userdb-render'
-RemainAfterExit = 'yes'
-
-[units."mios-userdb-render.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-verify-root.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/verify-root.sh to validate the integrity of the root filesystem during early boot, gated by the presence of /run/ostree-booted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
