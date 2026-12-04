@@ -315,6 +315,12 @@ class TestSeatActivatesNothing(unittest.TestCase):
                and presets.get(name + ".service") != "enable"}
         self.assertEqual(off, set(self.OFF))
 
+    def test_no_container_stays_off_because_another_one_started_late(self):
+        # A container that fails once is retried; systemd does not start what Requires= it again.
+        for name, spec in self.d["containers"].items():
+            requires = spec.get("Unit", {}).get("Requires", "").split()
+            self.assertEqual([r for r in requires if r[:-len(".service")] in self.d["containers"]], [], name)
+
     def test_what_the_person_touches_is_on(self):
         presets = self._presets()
         for name in self.d["blade"]["seat_side"]:

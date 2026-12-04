@@ -17329,8 +17329,9 @@ ConditionVirtualization = [
 ]
 Description = "'MiOS' Forgejo Runner (self-hosted CI for /=git working tree)"
 Documentation = "https://forgejo.org/docs/latest/admin/actions/"
-Requires = "mios-forge.service"
-Wants = "network-online.target mios-forgejo-runner-firstboot.service"
+# Wants, not Requires: a first start of the forge that fails and is retried must not
+# leave the runner off until the next boot. The runner retries until the forge answers.
+Wants = "network-online.target mios-forge.service mios-forgejo-runner-firstboot.service"
 
 [containers.mios-guacamole.Container]
 AutoUpdate = "registry"
