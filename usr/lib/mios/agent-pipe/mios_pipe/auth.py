@@ -280,7 +280,7 @@ class TailnetSignIn:
                     return await _page(NO_ANSWER, 503)(scope, receive, send)
             return await self.app(scope, receive, send)
         session = await _signed_in(conn) if own else {}
-        if session:
+        if _operates(session):
             scope["mios_signed_in"] = shared_login.enabled()        # that login has no signature portal.py could check
             return await self._while_signed_in(conn, scope, receive, send)
         if not http:
@@ -288,6 +288,9 @@ class TailnetSignIn:
         browser = scope["method"] == "GET" and "text/html" in conn.headers.get("accept", "")
         if session is None:
             response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
+        elif session:
+            response = _page("<p>Only an administrator may use the Portal. Its pages run with the owner's rights.</p>", 403
+                             ) if browser else _refuse("administrators only", 403)
         elif browser:
             response = RedirectResponse("/login", status_code=303)
             response.delete_cookie("mios_portal", path="/")     # ended, so the login page must not trust it either
@@ -300,7 +303,7 @@ class TailnetSignIn:
         app = asyncio.ensure_future(self.app(scope, receive, send))
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
-                if not await _signed_in(conn):
+                if not _operates(await _signed_in(conn)):
                     app.cancel()
                     await asyncio.wait({app})
                     if scope["type"] == "websocket":
@@ -371,6 +374,11 @@ async def _signed_in(conn):
                     return session
             return {}
     return None
+
+
+def _operates(session):
+    """Whether this person may use the Portal itself: its settings, terminals and tools all have the owner's rights."""
+    return bool(session) and (session["uid"] == OWNER_UID or bool(session["is_admin"]))
 
 
 async def _log_out(conn):

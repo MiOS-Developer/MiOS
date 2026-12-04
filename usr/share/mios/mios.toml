@@ -1831,6 +1831,8 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # owner). It ends when they log out, are disabled or get a new password. The password is the one below until
 # [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
 # asks every program for a password: until then any program on the machine could write itself a login.
+# The Portal's own pages, terminals and tools have the owner's rights, so only the owner and administrators get them.
+# Everyone else can still sign in for the services they may use.
 # Once [shared_login].servers is set, the login database of all machines decides all of this, and everyone uses their own
 # password. On the machine itself (http://localhost:<[ports].agent_pipe>) the password below keeps working.
 user          = ""       # empty = inherits [identity].username
