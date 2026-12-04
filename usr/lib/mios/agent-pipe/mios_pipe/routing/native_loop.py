@@ -1272,6 +1272,8 @@ async def _respond_native_loop_direct(
         _visible_template = visible_thinking_payload({}, model_config=target_thinking_config(
             _backend, _backend_model, _get_agent_registry() if _get_agent_registry else {}),
             caller_template=kwargs.get("chat_template_kwargs"))["chat_template_kwargs"]
+        if _cpu_compact:
+            _visible_template = {**_visible_template, "enable_thinking": False}
         _primary_stream = ParticipantStream(chat_id, str(force_delegate or "primary"),
             model=_backend_model, lane="cpu" if _is_cpu_node(_backend) else "backend", stage="primary",
             endpoint=_backend)
