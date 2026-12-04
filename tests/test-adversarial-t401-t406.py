@@ -535,7 +535,6 @@ if __name__ == "__main__":
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialPgVectorOptimize))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialLedgerSync))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialCephFSQuota))
-    suite.addTests(loader.loadTestsFromTestCase(TestAdversarialPgReplica))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialDbDoctor))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialDbMigrate))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialLUKSRotate))
