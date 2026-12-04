@@ -32,6 +32,7 @@ Description='MiOS' computer-use server (dual MCP + A2A + executor for this deskt
 Documentation=file:///usr/libexec/mios/mios-computer-use-server
 After=graphical-session.target
 PartOf=graphical-session.target
+ConditionUser=!@system
 
 [Service]
 Type=simple

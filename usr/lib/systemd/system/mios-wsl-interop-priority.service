@@ -19,7 +19,7 @@ Documentation=https://github.com/mios-dev/MiOS
 # is real-Windows interop.
 ConditionVirtualization=wsl
 After=systemd-binfmt.service
-Wants=systemd-binfmt.service
+Wants=systemd-binfmt.service mios-wsl-keepalive.service
 
 [Service]
 Type=oneshot

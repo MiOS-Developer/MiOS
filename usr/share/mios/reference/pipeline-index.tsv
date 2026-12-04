@@ -62,6 +62,7 @@
 71	script	bake-rdp-server	automation/71-bake-rdp-server.sh	MIOS_APPLY_CLASS=bake-only
 72	script	hermes-agent	automation/72-hermes-agent.sh	MIOS_APPLY_CLASS=universal
 73	script	model-prep	automation/73-model-prep.sh	MIOS_APPLY_CLASS=universal
+74	script	bake-remote-login	automation/74-bake-remote-login.sh	MIOS_APPLY_CLASS=universal
 75	script	kargs-render	automation/75-kargs-render.sh	MIOS_APPLY_CLASS=bake-only
 76	script	uki-render	automation/76-uki-render.sh	MIOS_APPLY_CLASS=bake-only
 77	script	composefs-verity	automation/77-composefs-verity.sh	MIOS_APPLY_CLASS=bake-only
@@ -70,6 +71,7 @@
 80	script	distribution	automation/80-distribution.sh	MIOS_APPLY_CLASS=bake-only
 85	script	bake-plan	automation/85-bake-plan.sh	MIOS_APPLY_CLASS=bake-only
 86	script	oscap-compliance	automation/86-oscap-compliance.sh	MIOS_APPLY_CLASS=bake-only
+87	script	program-trust	automation/87-program-trust.sh	MIOS_APPLY_CLASS=universal
 88	script	finalize	automation/88-finalize.sh	MIOS_APPLY_CLASS=bake-only
 90	script	generate-sbom	automation/90-generate-sbom.sh	MIOS_APPLY_CLASS=bake-only
 91	script	strip-build-toolchain	automation/91-strip-build-toolchain.sh	MIOS_APPLY_CLASS=bake-only

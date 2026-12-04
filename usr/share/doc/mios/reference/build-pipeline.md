@@ -90,6 +90,7 @@ Two columns below are worth reading carefully:
 | 71 | bake-rdp-server | `71-bake-rdp-server.sh` | no | bake-only |
 | 72 | hermes-agent | `72-hermes-agent.sh` | yes | universal |
 | 73 | model-prep | `73-model-prep.sh` | yes | universal |
+| 74 | bake-remote-login | `74-bake-remote-login.sh` | no | universal |
 | 75 | kargs-render | `75-kargs-render.sh` | yes | bake-only |
 | 76 | uki-render | `76-uki-render.sh` | no | bake-only |
 | 77 | composefs-verity | `77-composefs-verity.sh` | yes | bake-only |
@@ -98,6 +99,7 @@ Two columns below are worth reading carefully:
 | 80 | distribution | `80-distribution.sh` | yes | bake-only |
 | 85 | bake-plan | `85-bake-plan.sh` | yes | bake-only |
 | 86 | oscap-compliance | `86-oscap-compliance.sh` | yes | bake-only |
+| 87 | program-trust | `87-program-trust.sh` | yes | universal |
 | 88 | finalize | `88-finalize.sh` | yes | bake-only |
 | 90 | generate-sbom | `90-generate-sbom.sh` | yes | bake-only |
 | 91 | strip-build-toolchain | `91-strip-build-toolchain.sh` | no | bake-only |
@@ -108,7 +110,7 @@ Two columns below are worth reading carefully:
 | 98 | drift-checks | `98-drift-checks.sh` | yes | containerfile |
 | 99 | postcheck | `99-postcheck.sh` | yes | containerfile |
 
-<!-- derived from usr/share/mios/mios.toml [build.phases].list (80 phases) -->
+<!-- derived from usr/share/mios/mios.toml [build.phases].list (82 phases) -->
 <!-- /MIOS-GEN:pipeline -->
 
 ## Root Quadlet exceptions (Law 6)

@@ -21,6 +21,8 @@ Environment=BULL_AUTH_KEY=mios
 Environment=LOGGING_LEVEL=INFO
 Environment=NODE_ENV=production
 Environment=ENV=local
+Environment=MAX_RAM=0.98
+Environment=MAX_CPU=0.98
 Exec=node dist/src/index.js
 Group=0
 Image=localhost/mios-firecrawl:v1.0.0

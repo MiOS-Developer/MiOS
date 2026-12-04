@@ -1,0 +1,11 @@
+# AI-hint: Runs mios-usb-allow-sync.service every five minutes.
+[Unit]
+Description=Share USB device approvals between the owner's MiOS machines
+ConditionUser=!@system
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,18 @@
+# AI-hint: Names this boot's graphics cards /dev/dri/igpu and /dev/dri/dgpu before the login screen, so the MiOS desktop session finds its card on any machine.
+# AI-related: /usr/libexec/mios/mios-gpu-roles, /usr/share/mios/mios.toml [desktop.hyprland.hardware_profiles]
+[Unit]
+Description='MiOS' graphics card names for the desktop session
+ConditionVirtualization=!container
+ConditionVirtualization=!wsl
+After=systemd-udev-trigger.service systemd-modules-load.service
+Before=display-manager.service
+
+# The kernel driver of each card must be bound first.
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/udevadm settle --timeout=30
+ExecStart=/usr/libexec/mios/mios-gpu-roles aliases
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

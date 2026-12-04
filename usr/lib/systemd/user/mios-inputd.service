@@ -2,6 +2,7 @@
 Description=MiOS native global input controller bridge
 After=graphical-session.target mios-gamepad-hypr3d.service
 Conflicts=mios-gamepad-hypr3d.service
+ConditionUser=!@system
 ConditionFileIsExecutable=/usr/libexec/mios/mios-inputd
 StartLimitIntervalSec=60
 StartLimitBurst=5

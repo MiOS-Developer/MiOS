@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4582,
-  "total_metadata_entries": 3716,
-  "total_hints": 3709,
-  "total_functions_indexed": 2777,
-  "total_related_links": 7873,
+  "total_files_scanned": 4587,
+  "total_metadata_entries": 3721,
+  "total_hints": 3714,
+  "total_functions_indexed": 2778,
+  "total_related_links": 7892,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1857,6 +1857,19 @@
       "has_shebang": true
     },
     {
+      "path": "automation/74-bake-remote-login.sh",
+      "hint": "Builds the sign-in program behind SSH and web terminal logins ([terminal.remote_login].greetd: upstream greetd at greetd_source_revision plus tools/patches/greetd-remote.patch) and records the digest of that build for miosd, which runs no other copy. Without the program miosd closes every interactive SSH login, so a machine that cannot build it gets the logon turned off instead: sshd has already authenticated the account.",
+      "related": [
+        "tools/patches/greetd-remote.patch",
+        "src/mios-rs/miosd/src/remote_login.rs",
+        "/usr/share/mios/mios.toml [terminal.remote_login]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "automation/75-kargs-render.sh",
       "hint": "Projects kernel arguments from mios.toml [kargs] SSOT into /usr/lib/bootc/kargs.d via miosd, resolved by absolute path.",
       "related": [
@@ -1928,6 +1941,19 @@
       "path": "automation/86-oscap-compliance.sh",
       "hint": "BOOT-02 OpenSCAP scan-only build gate.",
       "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/87-program-trust.sh",
+      "hint": "Records every MiOS program in the fapolicyd trust list of a machine that was installed from the repository. fapolicyd refuses all other programs from the next boot on. An image build records them in the Containerfile, after the last file is in place.",
+      "related": [
+        "src/mios-rs/miosd/src/main.rs",
+        "automation/40-fapolicyd-trust.sh",
+        "/usr/share/mios/mios.toml [security.fapolicyd_trust]"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
       "comment_style": "hash",
@@ -7154,6 +7180,19 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/WslKeepAlive.Tests.ps1",
+      "hint": "Pester unit tests for the MiOS-DEV keep-alive on a Windows host ([wsl2].keep_alive): usr/share/mios/windows/mios-wsl-keepalive.ps1 installs without elevation in the calling account's own profile, registers a Run value Windows accepts (260 characters), turns the idle shutdown of a distribution off in .wslconfig and keeps every other line, starts the guest again after it stops, waits for a running installer and ends after an uninstall, which lasts; build-mios.ps1 Set-MiosGuestKeepAlive calls it, and both uninstallers remove it before the distribution. Runs against TestDrive and mocks only: no registry, WSL, .wslconfig or process of the host is read or written.",
+      "related": [
+        "usr/share/mios/windows/mios-wsl-keepalive.ps1",
+        "build-mios.ps1",
+        "usr/share/mios/mios.toml [wsl2]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/WslKernel.Tests.ps1",
       "hint": "Pester unit tests for build-mios.ps1 Set-MiosWslKernel -- mios.toml [wsl2.kernel] mode \"kernel\" on the Windows host: the MiOS WSL kernel MiOS-DEV installed is copied under %LOCALAPPDATA%\\<windows_dir>\\<release>\\ and checked against its manifest sha256, .wslconfig kernel= / kernelModules= point at it with the prior values recorded once, -Revert (or any other mode) restores them, every other .wslconfig line is kept, a bad copy changes nothing, and mode \"modules\" is a no-op. Runs against TestDrive only: no .wslconfig, WSL or LOCALAPPDATA of the host is read or written.",
       "related": [
@@ -10763,6 +10802,18 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test-new-machine.py",
+      "hint": "What a machine needs to work straight from the repository, where the first machines were set up by hand: graphics card names, container privileges and settings.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-gpu-roles"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-nix-project.py",
       "hint": "Automated unit test suite for Task task_525/task_526 Nix Subsystem and Declarative Flake Projection Generator.",
       "related": [
@@ -12828,6 +12879,20 @@
         "usr/share/mios/mios.toml",
         ".devcontainer/README.md",
         ".devcontainer/boot-mios-systems.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-wsl-guest.py",
+      "hint": "Regression tests for a WSL guest: mios-wsl-keepalive.service applies [wsl2].keep_alive to the Windows host as the operator on every boot, and a login shell finds nvidia-smi (etc/profile.d/50-mios.sh, Snippet: mios-wslg-gpu.sh).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/windows/mios-wsl-keepalive.ps1",
+        "usr/lib/systemd/system-preset/90-mios.preset",
+        "etc/profile.d/50-mios.sh"
       ],
       "functions": [],
       "doc": null,
@@ -31393,6 +31458,7 @@
         "igpu_connected",
         "group_ids",
         "cmd_status",
+        "cmd_aliases",
         "cmd_igpu_desktop",
         "cmd_reserve_dgpu"
       ],
@@ -46669,8 +46735,13 @@
     },
     {
       "path": "usr/share/mios/windows/mios-wsl-keepalive.ps1",
-      "hint": "Registers a Windows Scheduled Task to run a hidden PowerShell process that maintains a persistent WSL session via `sleep infinity`, preventing th...",
-      "related": [],
+      "hint": "Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.",
+      "related": [
+        "usr/share/mios/mios.toml [wsl2]",
+        "build-mios.ps1 (Set-MiosGuestKeepAlive)",
+        "mios-wsl-keepalive.service",
+        "tests/powershell/WslKeepAlive.Tests.ps1"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/windows.md",
       "comment_style": "hash",

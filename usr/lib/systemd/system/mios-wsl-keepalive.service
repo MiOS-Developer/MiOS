@@ -1,0 +1,23 @@
+# AI-hint: Applies [wsl2].keep_alive to the Windows host of a WSL guest at each boot: the guest starts at the Windows logon and stays open.
+# AI-related: /usr/share/mios/windows/mios-wsl-keepalive.ps1
+[Unit]
+Description=MiOS WSL keep-alive: start this guest at the Windows logon and keep it open ([wsl2].keep_alive)
+ConditionVirtualization=wsl
+After=mios-operator-identity.service mios-wsl-interop-priority.service
+Requires=mios-operator-identity.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# WSL interop and the Windows profile belong to the operator.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=user
+Group=user
+TimeoutStartSec=120
+Restart=on-failure
+RestartSec=30
+ExecStart=/bin/bash -c 'action=-Install; [[ $(mios-toml-get wsl2 keep_alive true) == false ]] && action=-Uninstall; "$(mios-toml-get paths powershell_exe)" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w /usr/share/mios/windows/mios-wsl-keepalive.ps1)" $action -FromConfig -Distro "$(wslpath -m / | cut -d/ -f4)" </dev/null'
+
+[Install]
+WantedBy=multi-user.target

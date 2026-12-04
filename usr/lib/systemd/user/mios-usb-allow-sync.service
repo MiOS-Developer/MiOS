@@ -1,0 +1,13 @@
+# AI-hint: Takes over the USB devices the owner allowed on their other MiOS machines.
+# AI-related: /usr/libexec/mios/mios-usbguard, /etc/usbguard/rules.conf
+[Unit]
+Description=Allow the USB devices that are allowed on the owner's other MiOS machines
+ConditionUser=!@system
+ConditionGroup=wheel
+ConditionVirtualization=!container
+ConditionVirtualization=!wsl
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-usbguard --sync-peers
+TimeoutStartSec=300

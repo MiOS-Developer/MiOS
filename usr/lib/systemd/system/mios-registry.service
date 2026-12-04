@@ -16,7 +16,7 @@ Type=exec
 EnvironmentFile=-/etc/mios/install.env
 Restart=on-failure
 RestartSec=5s
-NoNewPrivileges=yes
+# No NoNewPrivileges: it blocks podman's SELinux transition (init_t -> container_runtime_t), as in mios-agents.service.
 ProtectSystem=full
 ProtectHome=read-only
 PrivateTmp=yes
