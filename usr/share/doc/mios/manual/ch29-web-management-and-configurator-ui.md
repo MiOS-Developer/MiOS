@@ -47,7 +47,7 @@ The web panel monitors resource usages and active containers.
 
 #### One login for MiOS services
 
-The Portal is the login of the other MiOS services. Through the tailnet, every request to the Portal needs it. Programs on the machine itself do not.
+The Portal is the login of the other MiOS services. Through the tailnet, every request to the Portal needs it.
 
 A service on the same machine asks the Portal about each of its requests: `GET /portal/session` on `[ports].agent_pipe`.
 
