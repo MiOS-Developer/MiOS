@@ -149,8 +149,11 @@ def _login_required(request: Any) -> bool:
     """[portal].require_login, and always for a request auth.TailnetSignIn marked as coming through the tailnet."""
     return PORTAL_REQUIRE_LOGIN or "mios_tailnet" in (getattr(request, "scope", None) or {})
 
+def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn took a login that all machines share
+    return bool((getattr(conn, "scope", None) or {}).get("mios_signed_in")) or _portal_token_ok(conn.cookies.get(PORTAL_COOKIE))
+
 def _portal_authed(request: Request) -> bool:
-    if not _login_required(request) or _portal_token_ok(request.cookies.get(PORTAL_COOKIE)):
+    if not _login_required(request) or _cookie_ok(request):
         return True
     auth = request.headers.get("authorization", "")
     return auth.lower().startswith("bearer ") and _portal_token_ok(auth[7:].strip())
@@ -849,8 +852,7 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
     reaches the portal but NOT ttyd directly (a private socket,
     not tailscale-served), so the native xterm embed connects here and we proxy
     to ttyd inside the VM -- works from any device with no per-port serve."""
-    if PORTAL_REQUIRE_LOGIN and not _portal_token_ok(
-            ws.cookies.get(PORTAL_COOKIE)):
+    if PORTAL_REQUIRE_LOGIN and not _cookie_ok(ws):
         await ws.close(code=1008)
         return
     if port not in {s["port"] for s in _PORTAL_SERVICES
@@ -873,8 +875,9 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
 async def portal_login_page_logic(request: Request, e: int = 0):
     if _portal_authed(request):
         return RedirectResponse("/", status_code=303)
-    err = ('<div class="err">Incorrect password &mdash; try again.</div>'
-           if e else "")
+    err = '<div class="err">Incorrect password &mdash; try again.</div>' if e else ""
+    if (getattr(request, "scope", None) or {}).get("mios_people"):
+        err += '<input name="username" placeholder="Name" autocomplete="username">'
     html = _PORTAL_LOGIN_HTML.replace("{ERR}", err)
     return HTMLResponse(html.replace("</head>", _portal_theme_css() + "</head>"),
                         headers={"Cache-Control": "no-store, must-revalidate"})
@@ -897,12 +900,9 @@ async def portal_login_logic(request: Request):
         return RedirectResponse("/login?e=1", status_code=303)
     token = _portal_make_token(PORTAL_USER)
     if wants_json:
-        return JSONResponse({"token": token, "user": PORTAL_USER,
-                              "expires_in": PORTAL_SESSION_TTL})
+        return JSONResponse({"token": token, "user": PORTAL_USER, "expires_in": PORTAL_SESSION_TTL})
     resp = RedirectResponse("/", status_code=303)
-    resp.set_cookie(PORTAL_COOKIE, token,
-                    max_age=PORTAL_SESSION_TTL, httponly=True,
-                    samesite="lax", path="/")
+    resp.set_cookie(PORTAL_COOKIE, token, max_age=PORTAL_SESSION_TTL, httponly=True, samesite="lax", path="/")
     return resp
 
 async def portal_page_logic(request: Request):
@@ -1071,7 +1071,7 @@ async def portal_proxy_http_route(port: int, path: str, request: Request):
 
 @portal_router.websocket("/portal/proxy/{port}/{path:path}")
 async def portal_proxy_ws_route(ws: WebSocket, port: int, path: str):
-    if PORTAL_REQUIRE_LOGIN and not _portal_token_ok(ws.cookies.get(PORTAL_COOKIE)):
+    if PORTAL_REQUIRE_LOGIN and not _cookie_ok(ws):
         await ws.close(code=1008)
         return
     await portal_proxy.proxy_ws(ws, port, path, {int(s["port"]): s for s in _PORTAL_SERVICES},

@@ -12,14 +12,38 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+from contextlib import suppress
 
-from mios_pipe.kernel.config import _toml_section
+import mios_toml
 from mios_pipe.memory import pg
 
 TIMEOUT_S = 2       # for one question, over all servers
 _SAVE = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')"      # a save that changes no table
 
-SERVERS = list((_toml_section("shared_login") or {}).get("servers") or [])
+
+USED = "/var/lib/mios/agent-pipe/shared-login"          # this machine shares its logins
+
+
+def _servers():
+    """[shared_login].servers from the files that only root writes: the Portal's own settings page could name another
+    database there, and with it another owner. While one of the files is broken, nobody knows whether it names them. Then
+    a machine that shared its logins refuses them all: its own database still has the ones from before."""
+    try:
+        servers = list(mios_toml.section(mios_toml.base_view(), "shared_login").get("servers") or [])
+    except mios_toml.LayerError as exc:
+        if os.path.exists(USED):
+            pg.log.error("shared login: nobody can sign in through the tailnet until this file is repaired: %s", exc)
+            return ["unknown"]          # no PostgreSQL connection text, so no server answers
+        return list(mios_toml.section(mios_toml.load_host(), "shared_login").get("servers") or [])
+    with suppress(OSError):
+        if servers:
+            open(USED, "w").close()
+        else:
+            os.unlink(USED)
+    return servers
+
+
+SERVERS = _servers()
 _free: dict[str, list] = {}         # server -> connections nobody is using
 _asked = set()                      # questions that are not finished
 

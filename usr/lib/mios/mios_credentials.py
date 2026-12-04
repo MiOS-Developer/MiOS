@@ -43,6 +43,7 @@ import stat
 import shutil
 import subprocess
 import sys
+import threading
 
 PERSISTENT_LOGON_COUNT = 9999999
 
@@ -1289,28 +1290,37 @@ def _shadow_targets(user: str) -> list[str]:
     return [user] + ([account[0]] if account and account[0] != user else [])
 
 
-def _shadow_accepts(user: str, secret: str) -> bool:
-    """True when the account's current shadow hash already verifies `secret` (libcrypt's
-    crypt(3) over the stored setting -- yescrypt or sha512-crypt alike). Unreadable shadow,
-    a locked or empty field, or no libcrypt: False, so the caller sets the login."""
+_CRYPT = threading.Lock()       # crypt(3) answers in one buffer: without this, two logins at once could get each other's answer
+
+
+def crypt_accepts(secret: str, have: str) -> bool:
+    """True when the stored hash is the one of `secret` (libcrypt's crypt(3) over it -- yescrypt or sha512-crypt alike).
+    A locked or empty field, or no libcrypt: False."""
     import ctypes
     import ctypes.util
-    try:
-        with open(SHADOW_FILE, encoding="utf-8", errors="replace") as fh:
-            have = next((ln.split(":")[1] for ln in fh if ln.split(":")[0] == user and ln.count(":") >= 2), "")
-    except OSError:
-        return False
+    import hmac
     if not have.startswith("$"):
         return False
     try:
         lib = ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.1")
         lib.crypt.restype = ctypes.c_char_p
         lib.crypt.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
-        got = lib.crypt(secret.encode("utf-8"), have.encode("ascii"))
+        with _CRYPT:
+            got = lib.crypt(secret.encode("utf-8"), have.encode("ascii"))
     except (OSError, AttributeError, UnicodeError):
         return False
-    import hmac
     return bool(got) and hmac.compare_digest(got, have.encode("ascii"))
+
+
+def _shadow_accepts(user: str, secret: str) -> bool:
+    """True when the account's current shadow hash already verifies `secret`. Unreadable shadow: False, so the
+    caller sets the login."""
+    try:
+        with open(SHADOW_FILE, encoding="utf-8", errors="replace") as fh:
+            have = next((ln.split(":")[1] for ln in fh if ln.split(":")[0] == user and ln.count(":") >= 2), "")
+    except OSError:
+        return False
+    return crypt_accepts(secret, have)
 
 
 def _apply_shadow(data, user, secret, ctx):

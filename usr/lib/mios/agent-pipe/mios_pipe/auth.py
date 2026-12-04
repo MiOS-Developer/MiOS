@@ -22,6 +22,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
+from mios_pipe import shared_login
+
 _loads_lenient = None
 _usage_estimate = None
 _council_mode_var = None
@@ -187,7 +189,10 @@ RECHECK_S, ANSWER_S = 3, 2      # between two checks, and for one check
 
 async def _db(sql, params=None):
     """The rows PostgreSQL answers ([] for a statement without any), or None without an answer. Not pg.execute: after
-    anyone's failed statement that gives no answers for a while, which here would sign everybody out."""
+    anyone's failed statement that gives no answers for a while, which here would sign everybody out.
+    Once the machines share a login database, only that one is asked."""
+    if shared_login.enabled():
+        return await shared_login.ask(sql, params)
     from mios_pipe.memory import pg
     try:
         from psycopg.rows import dict_row
@@ -264,6 +269,7 @@ class TailnetSignIn:
         if scope["type"] == "lifespan" or not self._through_tailnet(scope):
             return await self.app(scope, receive, send)
         scope["mios_tailnet"] = True        # [portal].require_login = false never applies here (portal.py)
+        scope["mios_people"] = shared_login.enabled()       # the login page asks for a name
         conn, http, path = HTTPConnection(scope), scope["type"] == "http", scope["path"]
         own = _own_page(conn)
         if own and http and path in SIGN_IN_PATHS:
@@ -274,13 +280,17 @@ class TailnetSignIn:
                     return await _page(NO_ANSWER, 503)(scope, receive, send)
             return await self.app(scope, receive, send)
         session = await _signed_in(conn) if own else {}
-        if session:
+        if _operates(session):
+            scope["mios_signed_in"] = shared_login.enabled()        # that login has no signature portal.py could check
             return await self._while_signed_in(conn, scope, receive, send)
         if not http:
             return await send({"type": "websocket.close", "code": 1008})
         browser = scope["method"] == "GET" and "text/html" in conn.headers.get("accept", "")
         if session is None:
             response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
+        elif session:
+            response = _page("<p>Only an administrator may use the Portal. Its pages run with the owner's rights.</p>", 403
+                             ) if browser else _refuse("administrators only", 403)
         elif browser:
             response = RedirectResponse("/login", status_code=303)
             response.delete_cookie("mios_portal", path="/")     # ended, so the login page must not trust it either
@@ -293,7 +303,7 @@ class TailnetSignIn:
         app = asyncio.ensure_future(self.app(scope, receive, send))
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
-                if not await _signed_in(conn):
+                if not _operates(await _signed_in(conn)):
                     app.cancel()
                     await asyncio.wait({app})
                     if scope["type"] == "websocket":
@@ -306,7 +316,9 @@ class TailnetSignIn:
 
 
 # Who is signed in. A token is signed, and PostgreSQL must still have its login (portal_session) and its enabled user:
-# a row without the signature, or a signature without the row, signs nobody in.
+# a row without the signature, or a signature without the row, signs nobody in. Any program can write to this machine's
+# own database. The shared one opens only with a machine's certificate, so there a token is just a random text, which
+# works on every machine.
 OWNER_UID = 1000                        # the owner's login on every machine, as in mios_access
 MAX_ATTEMPTS, ATTEMPTS_S = 5, 900       # wrong passwords from one address, and for how long they count
 _ATTEMPTS: dict[str, list[float]] = {}
@@ -326,8 +338,8 @@ async def _session(token, host=""):
     own without it. {} when it does not count (any more), None when PostgreSQL gives no answer."""
     from mios_pipe.routing import portal
     text, _, signature = (token or "").partition(".")
-    if not token or not token.isascii() or not (
-            hmac.compare_digest(signature, _signature(text, host)) if host else portal._portal_token_ok(token)):
+    if not token or not token.isascii() or not (shared_login.enabled() or (
+            hmac.compare_digest(signature, _signature(text, host)) if host else portal._portal_token_ok(token))):
         return {}
     rows = await _db("SELECT l.id, l.username, l.password, l.expires, t.host, a.uid, a.is_admin, a.meta,"
                  " a.password_hash"
@@ -364,6 +376,11 @@ async def _signed_in(conn):
     return None
 
 
+def _operates(session):
+    """Whether this person may use the Portal itself: its settings, terminals and tools all have the owner's rights."""
+    return bool(session) and (session["uid"] == OWNER_UID or bool(session["is_admin"]))
+
+
 async def _log_out(conn):
     """End the login, and with it every token that was made under it, even while the user is disabled. False when
     PostgreSQL gives no answer."""
@@ -381,17 +398,15 @@ def _published_passwords():
 
 def _password_ok(user, password, stored):
     """The operator's own password, or, once [accounts].apply names "portal", the one PostgreSQL has for the user. Any
-    program on the machine can write to a database that asks for no password, so that is the owner's decision."""
+    program on the machine can write to a database that asks for no password, so that is the owner's decision. In the
+    shared database one machine's password would open every machine, so there it is always the person's own."""
     import mios_credentials
     from mios_pipe.kernel.config import _toml_section
     from mios_pipe.routing import portal
     if not password or password in _published_passwords():
         return False
-    if "portal" in (_toml_section("accounts").get("apply") or []):
-        try:
-            return mios_credentials._hash_of(password, stored)
-        except mios_credentials.CredentialError:
-            return False
+    if shared_login.enabled() or "portal" in (_toml_section("accounts").get("apply") or []):
+        return mios_credentials.crypt_accepts(password, stored)
     return user == portal.PORTAL_USER and bool(portal.PORTAL_PASSWORD) and portal._cteq(password, portal.PORTAL_PASSWORD)
 
 
@@ -423,7 +438,8 @@ async def tailnet_login(request):
     if not (rows and _may_use(rows[0], "portal")
             and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
         return _refuse("incorrect password", 401) if wants_json else RedirectResponse("/login?e=1", status_code=303)
-    token, now = portal._portal_make_token(secrets.token_urlsafe(16)), time.time()
+    token = secrets.token_urlsafe(32) if shared_login.enabled() else portal._portal_make_token(secrets.token_urlsafe(16))
+    now = time.time()
     await _db("DELETE FROM portal_session WHERE expires < %(now)s", {"now": now})
     if await _db("INSERT INTO portal_session (id, login, host, username, password, expires) VALUES"
                  " (%(id)s, %(id)s, '', %(user)s, %(password)s, %(expires)s)",
@@ -542,7 +558,8 @@ async def oauth_authorize(request: Request) -> Response:
     if rows is None:
         return _page(NO_ANSWER, 503)
     if not rows:
-        return _page("<p>This MiOS machine does not know this program. Each machine keeps its own list of programs.</p>"
+        own_list = "" if shared_login.enabled() else " Each machine keeps its own list of programs."
+        return _page(f"<p>This MiOS machine does not know this program.{own_list}</p>"
                      "<p>Remove the saved MiOS login in the program, then connect it again.</p>", 400)
     if not any(_same_redirect(back, uri) for uri in json.loads(rows[0]["redirect_uris"])):
         return _page("<p>This program asked for an answer at an address it did not register.</p>", 400)
@@ -591,7 +608,7 @@ async def oauth_token(request: Request) -> JSONResponse:
             and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier) and hmac.compare_digest(proof, rows[0]["challenge"])):
         return _refuse("invalid_grant")
     service, text = rows[0]["resource"].removeprefix("https://"), secrets.token_urlsafe(32)
-    token = f"{text}.{_signature(text, service)}"
+    token = text if shared_login.enabled() else f"{text}.{_signature(text, service)}"
     made = await _db("INSERT INTO portal_session (id, login, host, username, password, expires) SELECT CAST(%(id)s AS text),"
                      " id, CAST(%(host)s AS text), username, password, expires FROM portal_session"
                      " WHERE id = %(login)s AND expires > %(now)s RETURNING expires",

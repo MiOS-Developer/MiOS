@@ -488,6 +488,9 @@ class _LiveAgentPipe:
     """server.main() over the two TCP listeners systemd hands it: [ports].agent_pipe and [ports].portal_tailnet."""
     AI, PORTAL = "ai.tail0000.ts.net", "https://portal.tail0000.ts.net"
 
+    def __init__(self, shared=False):
+        self.shared = shared        # the store is the login database of all machines
+
     def __enter__(self):
         import functools
         import socket
@@ -496,7 +499,7 @@ class _LiveAgentPipe:
         from unittest import mock
 
         import uvicorn
-        from mios_pipe import auth
+        from mios_pipe import auth, shared_login
         from mios_pipe.kernel import config
         from test_server_import import _resolve_toml
         _resolve_toml()
@@ -522,7 +525,8 @@ class _LiveAgentPipe:
             mock.patch.object(uvicorn, "Server", Server),
             mock.patch.object(portal, "PORTAL_PASSWORD", "planted login"),
             mock.patch.object(portal, "PORTAL_USER", "owner"),
-            mock.patch.object(auth, "_db", self.store.answer),
+            mock.patch.object(shared_login, "SERVERS", ["one"] if self.shared else []),
+            mock.patch.object(*((shared_login, "ask") if self.shared else (auth, "_db")), self.store.answer),
             mock.patch.object(auth, "RECHECK_S", 0.2),
             mock.patch("mios_callers.counted_as", lambda _scope, client: client),     # these tests are tailscaled, which is root
             mock.patch.object(config, "_toml_section", lambda name: {"gateway": {"settings": str(settings)}} if name == "mcp"
@@ -996,6 +1000,118 @@ def test_the_portal_is_the_login_of_other_services():
         store.run("UPDATE account SET uid = 1006, meta = '{\"services\": [\"portal\"]}' WHERE name = 'owner'")
         check("a person with the Portal but not ai is refused there", (asked(Cookie=session)[0], asked(tools, made)[0]) == (200, 401))
 
+def mcp_token(pipe, session, service):
+    """What a program gets for https://<ai><service> when the signed-in person allows it: (status, token)."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+    back, verifier = "http://127.0.0.1:5999/callback", "v" * 43
+    program = {"redirect_uri": back, "resource": f"https://{pipe.AI}{service}",
+               "client_id": json.loads(pipe.ask(pipe.tailnet, "/portal/register", "POST", json.dumps({"redirect_uris": [back]}))[2]).get("client_id", "")}
+    proof = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    got = pipe.ask(pipe.tailnet, "/portal/authorize?" + urlencode({**program, "response_type": "code", "code_challenge_method": "S256",
+                                                                   "code_challenge": proof}), "POST", Cookie=session)
+    code = parse_qs(urlsplit(got[1].get("location", "")).query).get("code", [""])[0]
+    got = pipe.ask(pipe.tailnet, "/portal/token", "POST", urlencode(
+        {**program, "grant_type": "authorization_code", "code": code, "code_verifier": verifier}))
+    return got[0], json.loads(got[2]).get("access_token", "")
+
+def own_login(pipe, user="owner"):
+    """Signs in with a password only PostgreSQL knows."""
+    import mios_credentials
+    pipe.store.run("UPDATE account SET password_hash = :h WHERE name = :n", {"h": mios_credentials._sha512_crypt(f"{user}'s own"), "n": user})
+    return pipe.sign_in(f"{user}'s own", user)
+
+def test_each_service_needs_its_own_token():
+    """ai has two services. The Portal takes only the token made for the one it is asked about."""
+    from mios_pipe import auth
+    for shared in (False, True):
+        with _LiveAgentPipe(shared) as pipe:
+            session = own_login(pipe) if shared else pipe.sign_in()
+            tokens = {service: mcp_token(pipe, session, service)[1] for service in ("/mcp", "/mcp/computer")}
+            tokens["the Portal"] = session.partition("=")[2]
+
+            def opens(host):
+                return [name for name, token in tokens.items() if pipe.ask(
+                    pipe.local, f"/portal/session?host={host}", Authorization=f"Bearer {token}")[0] == 200]
+            got = [opens(pipe.AI + path) for path in ("/mcp", "/mcp/computer", "", "/")] + [opens("forge.tail0000.ts.net/mcp")]
+            check(f"a token opens the service it was made for (shared login: {shared})",
+                  got == [["/mcp"], ["/mcp/computer"], [], [], []], got)
+            if not shared:
+                pipe.store.run("UPDATE portal_session SET host = :h WHERE id = :id", {"h": pipe.AI + "/mcp/computer", "id": auth._hash(tokens["/mcp"])})
+                got = opens(pipe.AI + "/mcp/computer")
+                check("a program that writes to this machine's database cannot change what a token is for", got == ["/mcp/computer"], got)
+
+def test_the_shared_login_database_decides_everything():
+    """With [shared_login].servers every sign-in decision is the shared database's, on every machine, and no answer is a no."""
+    from unittest import mock
+
+    from mios_pipe import auth, shared_login
+    from mios_pipe.memory import pg
+    from mios_pipe.routing import portal
+
+    async def no_answer(_sql, _params=None):
+        return None
+    for servers, want in ((["one"], (False, True)), ([], (True, False))):
+        with mock.patch.object(shared_login, "SERVERS", servers), mock.patch.object(pg, "_conn") as own, \
+             mock.patch.object(shared_login, "ask", mock.Mock(side_effect=no_answer)) as shared:
+            got = asyncio.run(auth._db("SELECT 1")), (own.called, shared.called)
+        check(f"with {len(servers)} servers only {'the shared' if servers else 'this machine\'s own'} database is asked",
+              got[1] == want and not (servers and got[0] is not None), got)
+
+    with _LiveAgentPipe(shared=True) as pipe:
+        def another_machine():
+            return mock.patch.object(portal, "_PORTAL_SECRET", b"another machine's key")
+
+        def opened(session):        # the gate, a page behind it (404: there is no such terminal) and a websocket
+            return tuple(pipe.ask(pipe.tailnet, path, Cookie=session)[0] for path in ("/v1", "/portal/terminal/0", "ws:/v1/events/ws"))
+
+        def on_the_machine(session):
+            return pipe.ask(pipe.local, "/portal/terminal/0", Cookie=session)[0]
+
+        def program():
+            return pipe.ask(pipe.local, f"/portal/session?host={pipe.AI}/mcp", Authorization=f"Bearer {token}")[0]
+        everything, nothing = (200, 404, 101), (401, 401, 403)
+        check("a machine's own password signs nobody in", pipe.sign_in() == "")
+        session, anna = own_login(pipe), own_login(pipe, "anna")
+        check("everyone signs in with their own", bool(session and anna), (session, anna))
+        check("nobody signs in with another person's", pipe.sign_in("owner's own", "anna") == "")
+        got = opened(anna), b"Only an administrator" in pipe.ask(pipe.tailnet, "/", Cookie=anna, Accept="text/html")[2]
+        check("someone who is no administrator cannot use the Portal's pages, terminals and tools", got == ((403, 403, 403), True), got)
+        pipe.store.run("UPDATE account SET is_admin = 1 WHERE name = 'anna'")
+        check("an administrator can", opened(anna) == everything)
+        stored = "$y$j9T$abcdefghijklmnopqrstu.$L0YYRZsQ65SDT2LzX6DQlHOVYjz6dgdt7SsJHM2JV9D"     # as Fedora writes it
+        pipe.store.run("UPDATE account SET password_hash = :h WHERE name = 'anna'", {"h": stored})
+        got = [bool(pipe.sign_in(pw, "anna")) for pw in ("own phrase", "own phrasE")]
+        check("a password set on a Fedora machine works too", got == [True, False], got)
+        anna = pipe.sign_in("own phrase", "anna")
+        got = [b'name="username"' in pipe.ask(port, "/login")[2] for port in (pipe.tailnet, pipe.local)]
+        check("the login page asks who it is, except on the machine itself", got == [True, False], got)
+        with another_machine():
+            got = opened(session)
+            check("a login works on another machine, with the Portal's pages", got == everything, got)
+            status, token = mcp_token(pipe, session, "/mcp")
+        got = status, program()
+        check("a program gets its token on one machine and uses it on another", got == (200, 200), got)
+        check("that token does not open the Portal", opened(f"mios_portal={token}") == nothing)
+
+        got = pipe.ask(pipe.local, "/portal/login", "POST", urlencode({"password": "planted login"}))[1].get("set-cookie", "").partition(";")[0]
+        got = on_the_machine(got), opened(got), on_the_machine(session)
+        check("a machine's own password opens that machine itself and nothing else", got == (404, nothing, 303), got)
+
+        pipe.store.run("UPDATE account SET enabled = 0 WHERE name = 'anna'")
+        check("a person who is switched off is out", opened(anna) == nothing)
+        pipe.store.down = True
+        got = (opened(session), program(), mcp_token(pipe, session, "/mcp")[0], pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)[0],
+               pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"username": "owner", "password": "owner's own"}))[0])
+        pipe.store.down = False
+        check("no answer is a no to everything", got == ((503, 503, 403), 503, 503, 503, 503), got)
+        check("the login is still there after that", opened(session) == everything)
+        with another_machine():
+            pipe.ask(pipe.tailnet, "/portal/logout", Cookie=session)
+        got = opened(session), program()
+        check("logging out on one machine ends the login and its programs' tokens on all", got == (nothing, 401), got)
+
 def test_a_wider_listener_still_tells_the_tailnet_apart():
     """[ports].agent_pipe bound to every address: the socket's own addresses decide who signs in."""
     from mios_pipe.auth import TailnetSignIn
@@ -1038,6 +1154,8 @@ def main():
     test_a_session_lasts_only_while_postgresql_says_so()
     test_who_may_sign_in_through_the_tailnet()
     test_the_portal_is_the_login_of_other_services()
+    test_each_service_needs_its_own_token()
+    test_the_shared_login_database_decides_everything()
     test_a_wider_listener_still_tells_the_tailnet_apart()
     test_token_roundtrip()
     test_authed_flag()

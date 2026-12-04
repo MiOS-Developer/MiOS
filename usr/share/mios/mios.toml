@@ -1753,7 +1753,7 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 # an overlay. The people are not here: PostgreSQL decides who they are. Without servers, every machine asks its own.
 # ----------------------------------------------------------------------------
 [shared_login]
-servers          = []     # how the Portal reaches the database on each machine: PostgreSQL connection texts
+servers          = []     # vendor/host only: how the Portal reaches the database on each machine (PostgreSQL connection texts)
 certificate_days = 365    # each machine's own certificate
 
 # Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
@@ -1840,6 +1840,10 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # owner). It ends when they log out, are disabled or get a new password. The password is the one below until
 # [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
 # asks every program for a password: until then any program on the machine could write itself a login.
+# The Portal's own pages, terminals and tools have the owner's rights, so only the owner and administrators get them.
+# Everyone else can still sign in for the services they may use.
+# Once [shared_login].servers is set, the login database of all machines decides all of this, and everyone uses their own
+# password. On the machine itself (http://localhost:<[ports].agent_pipe>) the password below keeps working.
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
 session_ttl   = 604800   # signed-cookie lifetime in seconds (default 7 days)
