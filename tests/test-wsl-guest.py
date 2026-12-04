@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# AI-hint: Regression tests for a WSL guest: mios-wsl-keepalive.service applies [wsl2].keep_alive to the Windows host as the operator on every boot.
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/windows/mios-wsl-keepalive.ps1, usr/lib/systemd/system-preset/90-mios.preset
+# AI-hint: Regression tests for a WSL guest: mios-wsl-keepalive.service applies [wsl2].keep_alive to the Windows host as the operator on every boot, and a login shell finds nvidia-smi (etc/profile.d/50-mios.sh, Snippet: mios-wslg-gpu.sh).
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/windows/mios-wsl-keepalive.ps1, usr/lib/systemd/system-preset/90-mios.preset, etc/profile.d/50-mios.sh
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 import tomllib
 import unittest
 
@@ -45,6 +46,27 @@ class KeepAlive(unittest.TestCase):
         self.assertIn("\nenable mios-wsl-keepalive.service\n", preset)
         # A guest that is updated with git never replays the presets: a unit it has enabled already starts this one.
         self.assertIn("mios-wsl-keepalive.service", self.ssot["units"]["mios-wsl-interop-priority.service"]["Unit"]["Wants"].split())
+
+
+class GpuPath(unittest.TestCase):
+    def path_after(self, wslg):
+        text = (ROOT / "etc/profile.d/50-mios.sh").read_text()
+        start = text.index("# Snippet: mios-wslg-gpu.sh")
+        snippet = text[start:text.index("# Snippet: mios-wslg.sh", start)]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "lib").mkdir()
+            (Path(tmp) / "wslg").mkdir()
+            snippet = (snippet.replace("/mnt/wslg", f"{tmp}/wslg" if wslg else f"{tmp}/none")
+                       .replace("/usr/lib/wsl/lib", f"{tmp}/lib"))
+            run = subprocess.run(["sh", "-c", f"{snippet}\n_mios_profile_step\nprintf %s \"$PATH\""],
+                                 env={"PATH": "/usr/bin"}, capture_output=True, text=True, check=True)
+            return run.stdout.replace(tmp, "")
+
+    def test_a_wsl_login_shell_finds_the_host_gpu_tools(self):
+        self.assertEqual(self.path_after(wslg=True), "/usr/bin:/lib")
+
+    def test_other_hosts_keep_their_path(self):
+        self.assertEqual(self.path_after(wslg=False), "/usr/bin")
 
 
 if __name__ == "__main__":
