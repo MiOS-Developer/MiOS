@@ -63,7 +63,8 @@ def counted_as(scope, client):
 @functools.lru_cache(maxsize=1)
 def _policy():
     import mios_toml
-    return mios_toml.load_merged()["security"]["local_callers"]
+    data = mios_toml.load_host()        # every program can write to the database, and a service to its own user's files
+    return {**data["security"]["local_callers"], "keep": data["accounts"]["keep"]}
 
 
 @functools.lru_cache(maxsize=1)
@@ -94,7 +95,7 @@ def may_use_tools(uid, group):
     if uid == 0:        # a forwarder runs as root for anyone who connects to it
         for unit in _policy()["forwarders"]:
             try:
-                if os.stat(f"/sys/fs/cgroup/system.slice/{unit}").st_ino == group:
+                if os.stat(f"/sys/fs/cgroup/{unit if '/' in unit else f'system.slice/{unit}'}").st_ino == group:
                     return False
             except OSError:
                 pass
@@ -103,8 +104,11 @@ def may_use_tools(uid, group):
         groups = os.getgrouplist(account.pw_name, account.pw_gid)
     except KeyError:
         account, groups = None, []
-    if uid == OWN_UID or (account.pw_name if account else str(uid)) in _policy()["accounts"]:
+    name = account.pw_name if account else str(uid)
+    if uid == OWN_UID or name in _policy()["accounts"]:
         return True
+    if name in _policy().get("keep", ()):       # PostgreSQL does not decide about these logins, so it never makes one an administrator
+        return False
     # Every program here can write to PostgreSQL, so its word alone makes nobody an administrator.
     try:
         return grp.getgrnam(_policy()["group"]).gr_gid in groups and _administrator(uid)

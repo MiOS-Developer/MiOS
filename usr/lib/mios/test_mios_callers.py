@@ -101,7 +101,7 @@ class TestWhoIsAllowed(unittest.TestCase):
     def allowed(self, uid, groups=(), administrator=False, group=0, accounts=("root", "mios-ai")):
         account = mock.Mock(pw_name="mios-editor" if uid == 1006 else f"name-{uid}", pw_gid=uid)
         with mock.patch.object(callers, "OWN_UID", -1), mock.patch.object(callers, "_policy", lambda: {
-                **POLICY, "accounts": list(accounts)}), mock.patch.object(callers.pwd, "getpwuid", lambda _uid: account), \
+                **POLICY, "accounts": list(accounts), "keep": ["mios-editor"]}), mock.patch.object(callers.pwd, "getpwuid", lambda _uid: account), \
                 mock.patch.object(callers.os, "getgrouplist", lambda *_: list(groups)), \
                 mock.patch.object(callers.grp, "getgrnam", lambda _name: mock.Mock(gr_gid=10)), \
                 mock.patch.object(callers, "_administrator", lambda _uid: administrator):
@@ -113,6 +113,8 @@ class TestWhoIsAllowed(unittest.TestCase):
         self.assertIs(self.allowed(1006, groups=[1006], administrator=True), False,
                       "mios-editor made itself an administrator in PostgreSQL")
         self.assertIsNone(self.allowed(1000, groups=[10], administrator=None), "no answer from PostgreSQL is not a yes")
+        self.assertIs(self.allowed(1006, groups=[10], administrator=True), False,
+                      "the login of the cloud machines is in the admin group on one machine, and made itself an administrator")
 
     def test_services_are_named_and_need_no_database(self):
         self.assertIs(self.allowed(850, accounts=["name-850"], administrator=None), True)
@@ -122,6 +124,10 @@ class TestWhoIsAllowed(unittest.TestCase):
         with mock.patch.object(callers.os, "stat", lambda path: mock.Mock(st_ino=77 if "tailscaled" in path else 0)):
             self.assertIs(self.allowed(0, group=77, accounts=["name-0"]), False)
             self.assertIs(self.allowed(0, group=78, accounts=["name-0"]), True)
+        with mock.patch.object(callers.os, "stat", lambda path: mock.Mock(st_ino=1 if path == "/sys/fs/cgroup//" else 0)):
+            self.assertIs(self.allowed(0, group=1, accounts=["name-0"]), True)
+            with mock.patch.dict(POLICY, forwarders=["/"]):         # a Windows program, through the relay of WSL
+                self.assertIs(self.allowed(0, group=1, accounts=["name-0"]), False)
 
     def test_a_database_that_is_down_gives_no_answer(self):
         with socket.create_server(("127.0.0.1", 0)) as closed:
@@ -136,9 +142,23 @@ class TestWhoIsAllowed(unittest.TestCase):
         policy = data["security"]["local_callers"]
         self.assertLessEqual({"mios-ai", "mios-open-webui", "mios-mcp-gateway"}, set(policy["accounts"]))
         self.assertFalse({"mios-editor", "agent", "nobody"} & set(policy["accounts"]))
+        self.assertIn("mios-editor", data["accounts"]["keep"])
         for unit in ("mios-mcp.service", "mios-agent-pipe.service"):
             self.assertIn(data["units"][unit]["Service"]["User"], policy["accounts"])
         self.assertIn("mios-ai-legacy-forward.service", policy["forwarders"], "socat runs as root for every caller")
+
+    def test_only_files_of_root_say_who_is_allowed(self):
+        import mios_db_config
+        with tempfile.TemporaryDirectory() as tmp:
+            for tier, name in (("HOST", "root's"), ("USER", "someone's")):
+                Path(tmp, tier).write_text(f'[security.local_callers]\naccounts = ["{name}"]\n')
+            with mock.patch.dict(os.environ, {f"MIOS_{tier}_TOML": f"{tmp}/{tier}" for tier in ("HOST", "USER")}), \
+                    mock.patch.object(mios_db_config, "is_db_authoritative", lambda: True), \
+                    mock.patch.object(mios_db_config, "load_db_config", lambda: {
+                        "security": {"local_callers": {"accounts": ["mios-editor"]}}}):
+                callers._policy.cache_clear()
+                self.assertEqual(callers._policy()["accounts"], ["root's"])
+        callers._policy.cache_clear()
 
 
 class TestServers(unittest.TestCase):

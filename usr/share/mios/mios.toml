@@ -2746,7 +2746,8 @@ units = [
 [security.local_callers]
 # Who on this machine may use the tools of MiOS-MCP, the desktop control server and agent-pipe without the Portal's
 # sign-in (usr/lib/mios/mios_callers.py; the kernel names the caller). `accounts` are the machine's own services.
-# A person is an enabled administrator in PostgreSQL who is also in `group`. Everyone else signs in to the Portal.
+# A person is an enabled administrator in PostgreSQL who is also in `group`, and not in [accounts].keep. Everyone else
+# signs in to the Portal.
 accounts   = [
   "root",
   "mios-ai",                   # agent-pipe, MiOS-MCP, Hermes, the opencode gateway, the daemon
@@ -2756,6 +2757,8 @@ accounts   = [
 ]
 group      = "wheel"
 # Units that connect as root for whoever connects to them: a connection from one of these counts for nobody.
+# On Windows (WSL), every Windows program arrives as root too, whichever Windows account runs it. Add "/" there (the control
+# group of that relay) to refuse them all: they then use http://localhost:<[ports].portal_tailnet> and sign in.
 forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 
 [security.mcp_sandbox]
