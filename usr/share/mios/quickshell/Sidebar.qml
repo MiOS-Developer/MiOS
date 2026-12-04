@@ -53,7 +53,7 @@ QS.Scope {
     // Mobile output: auto-hide is off so the dock keeps its reserved row below the window.
     readonly property bool mobile: !!screen && Mobile.isMobile(screen.name)
     readonly property bool autohide: theme.dockAutohide && !mobile
-    property var applications: QS.DesktopEntries.applications.values.filter(e => !e.noDisplay).sort((a,b) => a.name.localeCompare(b.name))
+    property var applications: AppLaunch.choices(QS.DesktopEntries.applications.values, theme.dockPinned).sort((a,b) => a.name.localeCompare(b.name))
     readonly property var hyprMonitor: screen ? Hyprland.monitorFor(screen) : null
     readonly property real monX: (hyprMonitor && typeof hyprMonitor.x === "number") ? hyprMonitor.x : (screen ? screen.x : 0)
     readonly property real monY: (hyprMonitor && typeof hyprMonitor.y === "number") ? hyprMonitor.y : (screen ? screen.y : 0)

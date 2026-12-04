@@ -787,6 +787,9 @@ class TestSshCert(unittest.TestCase):
         self.assertEqual(os.path.join(self.fx, "usr/share/mios/mios.toml"), call["env"]["MIOS_VENDOR_TOML"])
         self.assertEqual(os.path.join(self.state, "tailscale/mios.d"), call["env"]["MIOS_HOST_TOML_D"])
         self.assertEqual(0o700, os.stat(ssh_dir).st_mode & 0o777)
+        if os.geteuid() != 0:  # only root can add to the system's ssh_config
+            self.assertIn(f"use ssh -F {ssh_dir}/ssh_config", r.stderr)
+            return
         with open(self.dropin, encoding="utf-8") as fh:
             self.assertIn(f"\nInclude {ssh_dir}/ssh_config\n", fh.read())
 

@@ -18,7 +18,7 @@ QS.PanelWindow {
         const q = query.toLowerCase()
         if (!q) return []
         let rows = []
-        QS.DesktopEntries.applications.values.filter(e => !e.noDisplay).forEach(e => {
+        AppLaunch.choices(QS.DesktopEntries.applications.values, theme.dockPinned).forEach(e => {
             const terms = e.name + " " + e.genericName + " " + (e.keywords || []).join(" ")
             if (!q || terms.toLowerCase().includes(q))
                 rows.push({kind: "Application", label: e.name, detail: e.genericName || e.id, icon: e.icon, entry: e})

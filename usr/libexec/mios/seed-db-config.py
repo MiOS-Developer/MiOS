@@ -38,9 +38,10 @@ def get_build_phases(toml_path):
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     override = os.environ.get("MIOS_MIOSD_BIN")
     candidates = [override] if override is not None else [
+        # The installed one first: /src of a machine can hold an old build, which fapolicyd refuses to start.
+        "/usr/libexec/mios/miosd", "/usr/bin/miosd",
         os.path.join(root, "src/mios-rs/target/release/miosd"),
         os.path.join(root, "src/mios-rs/target/debug/miosd"),
-        "/usr/libexec/mios/miosd", "/usr/bin/miosd",
     ]
     binary = next((path for path in candidates if path and os.path.isfile(path) and os.access(path, os.X_OK)), None)
     if not binary:

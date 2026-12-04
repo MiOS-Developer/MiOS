@@ -70,7 +70,6 @@ export DISPLAY="${DISPLAY:-:0}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-GNOME}"
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
-export GTK_THEME="${GTK_THEME:-Adwaita}"
 
 echo "[mios-gui-launch] dispatch: $APP $*" >> "$LOG_FILE"
 echo "[mios-gui-launch] env: DISPLAY=$DISPLAY WAYLAND_DISPLAY=$WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=$XDG_CURRENT_DESKTOP" >> "$LOG_FILE"

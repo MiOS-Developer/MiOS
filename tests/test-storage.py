@@ -1268,6 +1268,7 @@ class ec2_TestAdversarialTmpfsSpill(unittest.TestCase):
 
         # Trigger spill under high PSI
         res = ec2_mod_spill.evaluate_and_spill(
+            min_idle_seconds=0,
             source_dir=self.src_dir,
             target_dir=self.tgt_dir,
             mock_psi=75.0,  # > 60%
@@ -1284,8 +1285,8 @@ class ec2_TestAdversarialTmpfsSpill(unittest.TestCase):
             self.assertTrue(os.path.exists(p))
             self.assertFalse(os.path.islink(p), f"Security sensitive file {sname} was improperly symlinked/spilled!")
 
-    def test_lru_quota_eviction_and_broken_symlink_cleanup(self):
-        """Verify oldest spilled files are evicted when exceeding max_spill_bytes and broken symlinks purged."""
+    def test_the_quota_leaves_files_where_they_are(self):
+        """A file that no longer fits stays in tmpfs. Nothing that was moved is deleted for it."""
         # Create 3 files of 1MB each
         f1 = os.path.join(self.src_dir, "file1.dat")
         f2 = os.path.join(self.src_dir, "file2.dat")
@@ -1300,8 +1301,9 @@ class ec2_TestAdversarialTmpfsSpill(unittest.TestCase):
         with open(f3, "wb") as f:
             f.write(b"C" * (1024 * 1024))
 
-        # Set quota to 2.5MB (file1 + file2 + file3 = 3.0MB -> file1 must be evicted)
+        # 2.5 MB of room: two of the three files fit.
         res = ec2_mod_spill.evaluate_and_spill(
+            min_idle_seconds=0,
             source_dir=self.src_dir,
             target_dir=self.tgt_dir,
             mock_psi=80.0,
@@ -1310,8 +1312,9 @@ class ec2_TestAdversarialTmpfsSpill(unittest.TestCase):
         )
 
         self.assertTrue(res["spill_action_taken"])
-        self.assertEqual(res["files_spilled"], 3)
-        self.assertEqual(res["evicted_files"], 1)
+        self.assertEqual(res["files_spilled"], 2)
+        self.assertEqual(res["evicted_files"], 0)
+        self.assertEqual(sum(os.path.islink(f) for f in (f1, f2, f3)), 2)
 
         ledger = ec2_mod_spill.load_spill_ledger(self.tgt_dir)
         self.assertLessEqual(ledger["total_spilled_bytes"], int(2.5 * 1024 * 1024))
@@ -1324,6 +1327,7 @@ class ec2_TestAdversarialTmpfsSpill(unittest.TestCase):
             f.write(test_content)
 
         ec2_mod_spill.evaluate_and_spill(
+            min_idle_seconds=0,
             source_dir=self.src_dir,
             target_dir=self.tgt_dir,
             mock_psi=90.0,

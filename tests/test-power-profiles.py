@@ -265,7 +265,11 @@ class Panel(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="mios-power-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.log = Path(self.tmp, "log")
-        bus = self.spawn(["dbus-daemon", "--session", "--nofork", "--print-address"], stdout=subprocess.PIPE, text=True)
+        runtime = os.path.join(self.tmp, "run")
+        os.mkdir(runtime, 0o700)
+        # Its own runtime folder: a second document portal would unmount the one of the running desktop.
+        bus = self.spawn(["dbus-daemon", "--session", "--nofork", "--print-address"],
+                         env=dict(os.environ, XDG_RUNTIME_DIR=runtime), stdout=subprocess.PIPE, text=True)
         self.addCleanup(bus.stdout.close)
         address = bus.stdout.readline().strip()
         self.spawn([sys.executable, "-c", SERVICES, address, str(self.log)])
@@ -273,11 +277,10 @@ class Panel(unittest.TestCase):
         shutil.copy(f"{ROOT}/usr/share/mios/quickshell/PowerModes.qml", self.tmp)
         self.shell = os.path.join(self.tmp, "shell.qml")
         Path(self.shell).write_text(SHELL)
-        os.mkdir(os.path.join(self.tmp, "run"), 0o700)
         tuned_adm = Path(self.tmp, "tuned-adm")
         tuned_adm.write_text(f"#!/bin/sh\necho tuned-adm $1 >> {self.log}\n")
         tuned_adm.chmod(0o755)
-        self.env = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_RUNTIME_DIR=os.path.join(self.tmp, "run"),
+        self.env = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_RUNTIME_DIR=runtime,
                         PATH=f"{self.tmp}:{os.environ['PATH']}",
                         DBUS_SYSTEM_BUS_ADDRESS=address, DBUS_SESSION_BUS_ADDRESS=address)
         self.panel = self.spawn(["quickshell", "--path", self.shell], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
