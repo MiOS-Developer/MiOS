@@ -9,6 +9,7 @@ import sys
 import types
 
 import mios_fanout as f
+from mios_pipe.routing import participant_display
 
 _fails = 0
 
@@ -250,6 +251,7 @@ TC_REG = {
 }
 
 def tc_setup(stream, live=None, timeout_s=2.0):
+    participant_display.configure(TC_REG, {}, {}, "", debug_headings="on")
     f._TC["binding"] = None
     f.configure(agent_registry=TC_REG, council_max_default=4,
                 lane_sem_key=lambda c: (c or {}).get("sub_lane") or (c or {}).get("lane", "gpu"))
@@ -305,7 +307,7 @@ def t_tools_council_stream():
     check("tools-council: missing node has explicit cancellation evidence",
           "cancelled" in dict(out).get("node:local-cpu", ""), str(out))
     check("tools-council: fragments streamed to Thinking with node label",
-          "b550-cpu (mios-4ae60" in text and "fact one." in text, text[:200])
+          "CPU · mios-4ae60 · b550-cpu · council" in text and "fact one." in text, text[:200])
     check("tools-council: late node cancelled and reported silent", "No reply within" in text and "local-cpu" in text)
     out2 = asyncio.run(f.tools_council([{"role": "assistant", "content": "x"}], seen.append))
     check("tools-council: no council when the last turn is not a user message", out2 == [])
@@ -602,9 +604,9 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
     check("tools-council include_gpu=True fires GPU concurrently with mesh nodes",
           names_gpu == {"node:local-heavy", "node:b550-light", "node:x570-cpu"}, str(names_gpu))
     check("sticky-speaker streaming emits each node heading ONCE (zero newline ping-pong)",
-          txt_gpu.count("**local-heavy (") == 1
-          and txt_gpu.count("**b550-light (") == 1
-          and txt_gpu.count("**x570-cpu (") == 1,
+          txt_gpu.count("node:local-heavy**\n") == 1
+          and txt_gpu.count("node:b550-light**\n") == 1
+          and txt_gpu.count("node:x570-cpu**\n") == 1,
           txt_gpu)
     out_nogpu = asyncio.run(f.tools_council(
         [{"role": "user", "content": "latest JDM cars"}], None, include_gpu=False))
@@ -771,6 +773,10 @@ def t_council_live_node_deltas():
 
 
 def t_council_configured_deadline_and_failure_status():
+    import tomllib
+    from pathlib import Path
+    with open(Path(__file__).parents[3] / "share/mios/mios.toml", "rb") as handle:
+        wait = tomllib.load(handle)["dispatch"]["council_review_timeout_s"]
     async def scenario():
         from types import SimpleNamespace
         original_loop = asyncio.get_running_loop
@@ -789,7 +795,7 @@ def t_council_configured_deadline_and_failure_status():
             if name == "node:local-cpu" and "before deadline" in text:
                 advance[0] = 14.5
                 ready.set()
-        tc_setup(stream, timeout_s=15)
+        tc_setup(stream, timeout_s=wait)
         asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: real_loop.time() + advance[0])
         try:
             notes = await f.tools_council(_failed_history(1), followup=True, emit_node=emit)

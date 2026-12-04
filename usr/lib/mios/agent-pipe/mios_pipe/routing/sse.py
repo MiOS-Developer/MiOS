@@ -14,7 +14,7 @@ import uuid
 import inspect
 from typing import Any, Optional
 
-from mios_pipe.routing.participant_display import ParticipantDisplay
+from mios_pipe.routing.participant_display import ParticipantDisplay, hardware
 
 
 class ChatStreamError(ValueError):
@@ -62,16 +62,19 @@ def target_thinking_config(endpoint, model, registry=None, binding=None):
 
 class ParticipantStream:
     """Stable identity and monotonic sequence for one real model/stage stream."""
-    def __init__(self, turn, key, *, model, lane, stage):
+    def __init__(self, turn, key, *, model, lane, stage, endpoint=""):
         self.id = "ps_" + uuid.uuid5(uuid.NAMESPACE_URL, f"mios:{turn}:{stage}:{key}").hex
         self.agent, self.model, self.lane, self.stage = str(key), str(model), str(lane), str(stage)
+        self.hardware = hardware(endpoint, lane)
         self.sequence = 0
 
-    def event(self, kind, *, text=None, model=None, finish_reason=None, error=None):
+    def event(self, kind, *, text=None, model=None, finish_reason=None, error=None, endpoint=""):
         if model:
             self.model = str(model)
+        if endpoint:
+            self.hardware = hardware(endpoint, self.lane)
         result = {"id": self.id, "agent": self.agent, "model": str(model or self.model),
-                  "lane": self.lane, "stage": self.stage,
+                  "lane": self.lane, "stage": self.stage, **self.hardware,
                   "sequence": self.sequence, "kind": kind}
         self.sequence += 1
         if text is not None:

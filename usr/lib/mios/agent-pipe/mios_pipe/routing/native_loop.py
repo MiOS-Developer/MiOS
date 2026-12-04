@@ -43,7 +43,7 @@ from mios_sse import (ParticipantStream, emit_stream_event, drain_stream_task,
 log = logging.getLogger("mios-agent-pipe")
 
 COUNCIL_REVIEW_TIMEOUT_S = _cfg_num(
-    _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_TIMEOUT_S", "council_review_timeout_s", 8.0, cast=float)
+    _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_TIMEOUT_S", "council_review_timeout_s", 15.0, cast=float)
 COUNCIL_REVIEW_MAX_TOKENS = _cfg_num(
     _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_MAX_TOKENS", "council_review_max_tokens", 96, cast=int)
 
@@ -416,7 +416,8 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                         return await _call_agent_complete(name, cfg, body,
                             {"Content-Type": "application/json"}, client, prefer_cpu=False)
                     participant = ParticipantStream(turn_id, name, model=cfg["model"],
-                        lane=(_agent_lane(cfg) if _agent_lane else cfg.get("lane") or ""), stage="council")
+                        lane=(_agent_lane(cfg) if _agent_lane else cfg.get("lane") or ""), stage="council",
+                        endpoint=cfg.get("endpoint"))
                     state = {"terminal": False, "participant": participant}
                     streams.append(state)
                     async def publish(kind, value=None):
@@ -1242,7 +1243,8 @@ async def _respond_native_loop_direct(
             _backend, _backend_model, _get_agent_registry() if _get_agent_registry else {}),
             caller_template=kwargs.get("chat_template_kwargs"))["chat_template_kwargs"]
         _primary_stream = ParticipantStream(chat_id, str(force_delegate or "primary"),
-            model=_backend_model, lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="primary")
+            model=_backend_model, lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="primary",
+            endpoint=_backend)
         _primary_state = {"terminal": False}
         async def primary_delta(value):
             if _primary_state["terminal"]:
@@ -1324,7 +1326,7 @@ async def _respond_native_loop_direct(
         _buffer_protocol = None
         _recovered_final = False
         _final_stream = ParticipantStream(chat_id, "combined", model=_backend_model,
-            lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="final")
+            lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="final", endpoint=_backend)
         if emit is not None:
             _pb["stream"] = True
 
@@ -1452,7 +1454,7 @@ async def _respond_native_loop_direct(
             _polish_stream = ParticipantStream(chat_id, "combined-polish", model="", lane="polish", stage="synthesis")
             async def polish_delta(value):
                 event = _polish_stream.event(value["kind"], text=value.get("text"), model=value.get("model"),
-                    finish_reason=value.get("finish_reason"), error=value.get("error"))
+                    finish_reason=value.get("finish_reason"), error=value.get("error"), endpoint=value.get("endpoint"))
                 if value.get("buffered"):
                     event["buffered"] = True
                 await send_stream({"participant": event})

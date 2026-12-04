@@ -1011,7 +1011,8 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
                 if participant is None:
                     participant = ParticipantStream(chat_id, ":".join(map(str, key)),
                         model=data.get("model") or cfg.get("model") or "",
-                        lane=data.get("lane") or (_agent_lane(cfg) if _agent_lane else ""), stage="dag")
+                        lane=data.get("lane") or (_agent_lane(cfg) if _agent_lane else ""), stage="dag",
+                        endpoint=cfg.get("endpoint"))
                     participant.agent = name
                     _participant_streams[key] = participant
                     if data.get("kind") != "start":
@@ -1044,7 +1045,8 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
                 if node_id not in _streamed_nodes:
                     output = str(res.get("output") or "").strip() if isinstance(res, dict) else ""
                     participant = ParticipantStream(chat_id, node_id + ":" + name,
-                        model=cfg.get("model") or "", lane=cfg.get("lane") or "", stage="dag")
+                        model=cfg.get("model") or "", lane=cfg.get("lane") or "", stage="dag",
+                        endpoint=cfg.get("endpoint"))
                     participant.agent = name
                     if output:
                         event = participant.event("content", text=_sanitize_tool_text(output))

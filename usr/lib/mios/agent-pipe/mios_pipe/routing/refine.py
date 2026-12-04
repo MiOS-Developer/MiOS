@@ -774,7 +774,7 @@ async def _refine_intent(user_text: str,
             if on_event is not None:
                 from mios_sse import collect_chat_stream, emit_stream_event
                 await emit_stream_event(on_event, {"kind": "start", "model": selected_model,
-                    "lane": "refine", "attempt": _attempt})
+                    "lane": "refine", "attempt": _attempt, "endpoint": endpoint})
                 async def delta(value):
                     await emit_stream_event(on_event, {**value, "lane": "refine", "attempt": _attempt})
                 async with httpx.AsyncClient(timeout=_eff_timeout) as s:

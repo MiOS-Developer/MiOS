@@ -1434,6 +1434,7 @@
     "mios_trace",
     "offline_status",
     "os",
+    "participant_display",
     "passport_public_key",
     "passport_verify",
     "polish_response",
@@ -1497,6 +1498,6 @@
   ],
   "counts": {
     "routes": 122,
-    "provided": 1370
+    "provided": 1371
   }
 }

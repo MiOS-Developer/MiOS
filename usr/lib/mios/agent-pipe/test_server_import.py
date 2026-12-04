@@ -575,6 +575,8 @@ def _check_scheduler_wiring(server):
     check("scheduler.vram received endpoint_key via configure", sv._endpoint_key is server._endpoint_key)
     check("scheduler.vram received blade_pool via configure", sv._BLADE_POOL is server._BLADE_POOL)
     check("scheduler.vram received endpoint_blade via configure", sv._ENDPOINT_BLADE is server._ENDPOINT_BLADE)
+    from mios_pipe.routing import participant_display
+    check("the headings of MiOS AI know the lanes", participant_display._registry is server._AGENT_REGISTRY)
     check("scheduler.vram received local_blade via configure", sv._LOCAL_BLADE == server._LOCAL_BLADE)
     check("scheduler.vram received vram_budget_mb via configure", sv.VRAM_BUDGET_MB == server.VRAM_BUDGET_MB)
     check("scheduler.vram received admit_load_ceil via configure", sv.ADMIT_LOAD_CEIL == server.ADMIT_LOAD_CEIL)

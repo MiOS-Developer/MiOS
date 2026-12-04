@@ -240,6 +240,25 @@ async def _stream_happy():
 
 asyncio.run(_stream_happy())
 
+print("[helper agents only read]")
+
+async def _helpers_only_read():
+    allowed = []
+    async def loop(_client, _ep, _model, headers, *args, allow_write=False, terminal_response=None, **kwargs):
+        allowed.append((allow_write, headers.get("X-MiOS-Read-Only")))
+        terminal_response["content"] = "read"
+        return []
+    T.configure(secondary_tool_loop=True, v1_secondary_tool_loop=loop)
+    try:
+        body = {**BODY, "_allow_write": True}   # nothing in a request may widen it
+        await T._call_agent_stream_inner("secondary", CFG, dict(body), {}, None, asyncio.Queue())
+        await T._call_agent_complete("secondary", CFG, dict(body), {}, None)
+    finally:
+        _configure()
+    ok(allowed == [(False, "1")] * 2, "streamed or not, a helper agent gets no tool that writes")
+
+asyncio.run(_helpers_only_read())
+
 print("[streaming error path]")
 
 async def _stream_err():

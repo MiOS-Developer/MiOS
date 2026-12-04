@@ -524,11 +524,14 @@ async def _call_agent_complete_inner(name: str, cfg: dict, body: dict,
             prefer_cpu=prefer_cpu, _failover_depth=_failover_depth
         )
 
+READ_ONLY = {"X-MiOS-Read-Only": "1"}  # for a helper agent with tools of its own (the opencode gateway)
+
 async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
                                headers: dict, client,
                                *, prefer_cpu: bool = True,
                                _failover_depth: int = 0) -> tuple:
     _dispatch_agent_var.set(name)  # WS-A9: scope the dispatching agent for the PDP gate
+    headers = {**(headers or {}), **READ_ONLY}
     _eng = _agent_offload_engine(cfg) if prefer_cpu else None
     ep, _mdl = _agent_binding(cfg, _eng)
     async def _try_failover(reason: str) -> tuple:
@@ -681,6 +684,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                                    *, prefer_cpu: bool = True) -> tuple:
     from mios_sse import collect_chat_stream, ChatStreamError, visible_thinking_payload
     _dispatch_agent_var.set(name)
+    headers = {**(headers or {}), **READ_ONLY}
     engine = _agent_offload_engine(cfg) if prefer_cpu else None
     ep, served_model = _agent_binding(cfg, engine)
     lane = str(cfg.get("_stream_lane") or cfg.get("lane") or engine or "")

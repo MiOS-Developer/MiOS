@@ -442,7 +442,8 @@ async def _polish_response(raw_text: str,
         async with httpx.AsyncClient(timeout=POLISH_TIMEOUT_S) as s:
             if on_delta is not None:
                 from mios_sse import collect_chat_stream, emit_stream_event
-                await emit_stream_event(on_delta, {"kind": "start", "model": selected_model, "lane": "polish"})
+                await emit_stream_event(on_delta, {"kind": "start", "model": selected_model, "lane": "polish",
+                                                   "endpoint": endpoint})
                 async with asyncio.timeout(POLISH_TIMEOUT_S):
                     body = await collect_chat_stream(s, url, payload,
                         headers=_inference_headers(endpoint), timeout=POLISH_TIMEOUT_S,
