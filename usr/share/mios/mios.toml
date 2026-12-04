@@ -210,6 +210,16 @@ ConditionVirtualization = "!container"
 comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
+[units."valkey.service.d/10-mios-damaged-data.conf".Unit]
+comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, tests/test-valkey-damaged-data.py"
+StartLimitIntervalSec = "300"
+StartLimitBurst = "5"
+
+[units."valkey.service.d/10-mios-damaged-data.conf".Service]
+comment_1 = "# Only status 1 of the check means damaged data: a check that was killed says nothing."
+ExecStopPost = "/bin/sh -c '[ \"$$SERVICE_RESULT\" = exit-code ] && [ -r dump.rdb ] || exit 0; /usr/bin/valkey-check-rdb dump.rdb >/dev/null; [ $$? != 1 ] || mv --backup=numbered dump.rdb dump.rdb.damaged'"
+Restart = "on-failure"
+
 [units."mios-ras-check.service".Unit]
 comment = "# AI-hint: Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.\n# AI-related: /usr/bin/mios-probe, src/mios-rs/mios-probe/src/ras.rs, mios-ras-check.timer, rasdaemon.service"
 Description = "'MiOS' hardware error check"
@@ -27193,7 +27203,8 @@ comment = "# AI-hint: First-boot initialization of /etc/mios/secrets.env (0600) 
 Description = 'MiOS Quadlet Secrets Environment Initialization'
 Before = 'basic.target'
 DefaultDependencies = 'no'
-After = 'local-fs.target'
+comment_1 = "# The root is read-only until systemd-remount-fs.service. local-fs.target alone is not enough:\n# systemd drops it from the boot when any unit makes a cycle with it."
+After = 'local-fs.target systemd-remount-fs.service'
 
 [units."mios-secret-init.service".Service]
 Type = 'oneshot'
