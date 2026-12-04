@@ -4256,6 +4256,51 @@ def check_secret_handling() -> int:
 
     violations = []
 
+    # Only credential-named Kubernetes env.value slots get the opaque-token
+    # heuristic. Image/SandboxID hashes and ordinary source strings do not.
+    credential_key = re.compile(r"(?:^|_)(?:PASSWORD|SECRET|TOKEN|API_?KEY|API_SERVER_KEY)(?:_|$)")
+    opaque_value = re.compile(r"[A-Za-z0-9_./+=-]{24,}")
+
+    def kubernetes_credentials(content, rel):
+        try:
+            import yaml             # Already in the canonical SDK package sets.
+        except ImportError:
+            return [f"{rel}: python3-pyyaml is required for Kubernetes credential checks"]
+        try:
+            documents = list(yaml.safe_load_all(content))
+        except yaml.YAMLError:
+            # Parser exceptions quote input lines, which may contain a secret.
+            return [f"{rel}: cannot parse Kubernetes YAML for credential checks"]
+        findings = []
+        for document in documents:
+            if not isinstance(document, dict) or not {"apiVersion", "kind"} <= document.keys():
+                continue
+            pending, seen = [document], set()
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, (dict, list)) or id(node) in seen:
+                    continue
+                seen.add(id(node))  # YAML aliases may form recursive structures.
+                if isinstance(node, list):
+                    pending.extend(node)
+                    continue
+                env = node.get("env")
+                for pair in env if isinstance(env, list) else []:
+                    if not isinstance(pair, dict) or not isinstance(pair.get("name"), str):
+                        continue
+                    key = pair["name"].upper()
+                    if (not credential_key.search(key) or key.startswith("ENABLE_")
+                            or key.endswith(("_ENABLED", "_TOKENS", "_LIMIT"))
+                            or "MAX_TOKENS" in key or key.startswith("NUM_")):
+                        continue
+                    value = pair.get("value")  # valueFrom/secretKeyRef has no literal.
+                    if (isinstance(value, str)
+                            and value != "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"
+                            and opaque_value.fullmatch(value)):
+                        findings.append(f"{rel}: Kubernetes env {pair['name']} contains a credential-shaped literal <redacted>")
+                pending.extend(node.values())
+        return findings
+
     for dirpath, dirnames, filenames in os.walk(root):
         # `.git` below root marks a nested checkout: another repo's source.
         if dirpath != root and (".git" in dirnames or ".git" in filenames):
@@ -4277,6 +4322,9 @@ def check_secret_handling() -> int:
                 violations.append(f"{rel}: writes/reads secrets in plaintext %TEMP%\\mios-secrets.env")
             if rel in EXEMPT_PATHS or rel.startswith("tests/") or rel.startswith("scratch/") or rel.startswith(".agents/"):
                 continue
+
+            if f.lower().endswith((".yaml", ".yml")) and re.search(r"(?m)^\s*apiVersion\s*:|[\"']apiVersion[\"']\s*:", content):
+                violations.extend(kubernetes_credentials(content, rel))
 
             if key_regex.search(content):
                 violations.append(f"{rel}: contains un-allowlisted Private Key block")

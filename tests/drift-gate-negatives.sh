@@ -4583,17 +4583,80 @@ test_ps_irm_iex_entry() {
 }
 
 test_secret_handling() {
-    log "Testing check_secret_handling"
-    local probe="${ROOT}/tests/mios-negtest-secrets.ps1"
-    printf '$SecretsFile = Join-Path $env:TEMP "mios-secrets.env"\n' > "$probe"
-    if _neg_gate check_secret_handling; then
-        git -C "$ROOT" rm -q --cached --force -- "$probe" >/dev/null 2>&1 || true; rm -f "$probe"
-        die "check_secret_handling passed despite a plaintext %TEMP% secrets path"
-    fi
-    git -C "$ROOT" rm -q --cached --force -- "$probe" >/dev/null 2>&1 || true; rm -f "$probe"
-    _neg_gate check_secret_handling \
-        || die "check_secret_handling failed after restoration"
-    log "check_secret_handling negative test passed"
+    log "Testing check_secret_handling with private Kubernetes fixtures"
+    MIOS_SECRET_GATE_SOURCE="$ROOT" python3 - <<'PYTEST' || die "check_secret_handling isolated controls failed"
+import json, os, pathlib, shutil, subprocess, sys, tempfile
+
+source = pathlib.Path(os.environ["MIOS_SECRET_GATE_SOURCE"])
+relative = "usr/share/mios/k3s/generated/probe.yaml"
+opaque = "a1" * 32                 # Synthetic only; never copy a historical value.
+alphanumeric = "Ab1_" * 10
+marker = "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"
+with tempfile.TemporaryDirectory(prefix="mios-secret-gate-") as directory:
+    root = pathlib.Path(directory)
+    target = root / relative
+    target.parent.mkdir(parents=True)
+    for original in (source / "usr/share/mios/k3s/generated").glob("*.yaml"):
+        shutil.copyfile(original, target.parent / original.name)
+    assert sum(p.read_text().count(marker) for p in target.parent.glob("*.yaml")) == 9
+    env = {**os.environ, "MIOS_DRIFT_ROOT": str(root)}
+
+    def check(expected, name=None, no_site=False):
+        command = [sys.executable, "-I", *(["-S"] if no_site else []),
+                   str(source / "tools/drift-checks.py"), "secret-handling"]
+        result = subprocess.run(command, cwd=root, env=env, capture_output=True,
+                                text=True, timeout=15)
+        output = result.stdout + result.stderr
+        assert result.returncode == expected, (result.returncode, output)
+        assert all(value not in output for value in (opaque, alphanumeric)), "a credential value leaked into a diagnostic"
+        if name:
+            assert relative in output and name in output, output
+        return output
+
+    def pod(value, key="FIXTURE_API_TOKEN", section="containers"):
+        return {"apiVersion": "v1", "kind": "Pod", "spec": {
+            section: [{"name": "fixture", "env": [{"name": key, **value}]}]}}
+
+    def write(document):
+        # JSON is valid YAML; also exercise the block-style form below.
+        target.write_text(json.dumps(document))
+
+    check(0)                       # All four restored snapshots and nine dummies.
+    target.write_text("apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: fixture\n"
+                      "    env:\n    - name: FIXTURE_API_TOKEN\n      value: \"" + opaque + "\"\n")
+    assert "<redacted>" in check(1, "FIXTURE_API_TOKEN")
+    check(1, "python3-pyyaml", no_site=True)
+    for section in ("containers", "initContainers", "ephemeralContainers"):
+        write(pod({"value": alphanumeric}, "FIXTURE_PASSWORD", section))
+        assert "<redacted>" in check(1, "FIXTURE_PASSWORD")
+    write({"apiVersion": "v1", "kind": "List", "items": [pod({"value": opaque})]})
+    check(1, "FIXTURE_API_TOKEN")
+    target.write_text("apiVersion: v1\nkind: Pod\nspec: {}\n---\n" + json.dumps(pod({"value": opaque})))
+    check(1, "FIXTURE_API_TOKEN")
+    write({"unrelated": {"env": [{"name": "FIXTURE_API_TOKEN", "value": opaque}]}}); check(0)
+    write(pod({"value": marker})); check(0)
+    write(pod({"valueFrom": {"secretKeyRef": {"name": "fixture", "key": "token"}}})); check(0)
+    write(pod({"valueFrom": {"configMapKeyRef": {"name": "fixture", "key": "setting"}}})); check(0)
+    for key, value in (("ENABLE_API_KEYS", "true"), ("ENABLE_TOKEN_RESTRICTIONS", opaque),
+                       ("MAX_TOKENS", "12345678901234567890123456789012"),
+                       ("MODEL_TOKENS", "Ab1_" * 10), ("IMAGE_DIGEST", opaque),
+                       ("TOKENIZER_MODEL", "/usr/share/mios/models/long-tokenizer-fixture.json")):
+        write(pod({"value": value}, key)); check(0)
+    document = pod({"value": marker})
+    document["metadata"] = {"annotations": {"io.kubernetes.cri-o.SandboxID/fixture": opaque}}
+    document["spec"]["containers"][0]["image"] = "example.invalid/image@sha256:" + opaque
+    write(document); check(0)
+    target.write_text("apiVersion: v1\nkind: Pod\nspec: [\n# " + opaque)
+    output = check(1, "cannot parse Kubernetes YAML")
+    assert opaque not in output
+    target.unlink(); check(0)       # Restoration must pass again.
+    probe = root / "tests/probe.ps1"
+    probe.parent.mkdir(); probe.write_text('$SecretsFile = Join-Path $env:TEMP "mios-secrets.env"\n')
+    assert "plaintext" in check(1)
+    probe.unlink(); check(0)        # Keep the original plaintext-temp control.
+print("secret-handling: isolated Kubernetes and plaintext-temp controls passed")
+PYTEST
+    log "check_secret_handling isolated controls passed"
 }
 
 test_wsl_distro_resolution() {

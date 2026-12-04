@@ -37,6 +37,13 @@ git add usr/share/mios/k3s/generated && git commit
 
 ## Status: generated, not yet deployed (inert)
 
+The committed snapshots use `DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET` in credential
+slots. These are explicit public fixtures, not deployable credentials. The live
+exporter resolves container environment values: its output needs credential
+review before any commit. The deterministic secret-reference projection and
+retirement of the live exporter remain K3S-01 work. Replacing these fixtures
+makes no claim to rotate a credential that appeared in earlier history.
+
 These manifests are a faithful **starting point**, not turnkey k3s specs. MiOS
 workloads use host networking, CDI GPU, rootful podman, and hostPath bind-mounts,
 which need k3s-specific wiring before they deploy:

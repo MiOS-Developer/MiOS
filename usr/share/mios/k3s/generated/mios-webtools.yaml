@@ -224,7 +224,7 @@ spec:
     - 0.0.0.0:8800
     env:
     - name: PASSWORD
-      value: mios
+      value: "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"
     - name: BIND_ADDR
       value: 0.0.0.0:8800
     - name: DEFAULT_WORKSPACE
@@ -234,7 +234,7 @@ spec:
     - name: GIT_CONFIG_VALUE_0
       value: /mnt/mios-root
     - name: SUDO_PASSWORD
-      value: mios
+      value: "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"
     - name: GIT_CONFIG_COUNT
       value: "1"
     image: ghcr.io/coder/code-server:latest
