@@ -263,10 +263,17 @@ class TestRender(Case):
         auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
         sheet = auto[auto.index("\nfunction miosPanelSheet("):auto.index("\nfunction ensureMiOSChatProvider(")]
         self.assertNotIn("clip-path", sheet)
-        self.assertIn('#browser::before, #browser::after { content: "" !important; background: var(--mios-bg) !important; }', sheet)
+        self.assertRegex(sheet, r"\.mios-ground \{[^}]*background: var\(--mios-bg\);")
         panel = next(rule for rule in sheet.split("}\n") if rule.lstrip().startswith("[mios-side] {") and "z-index" in rule)
         self.assertRegex(panel, r"backdrop-filter: [^;]*blur\(")
         self.assertIn("view-transition-name: none !important;", panel)
+
+    def test_a_long_conversation_fades_out_under_the_chats_top_row(self):
+        # The browser paints the theme's colour over both ends of the messages.
+        self.assertOk(self.root.render("portal-autoconfig"))
+        sheet = self.root.read(f"{TREE}/install/mios-autoconfig.cfg").partition('url("about:aichatcontent")')[2][:600]
+        self.assertIn(".chat-content-wrapper::before, .chat-content-wrapper::after { display: none !important; }", sheet)
+        self.assertRegex(sheet, r"\[overflowing\] \{\s*mask-image: linear-gradient\(transparent, black \d+px")
 
     def test_the_side_panels_take_their_sizes_and_glass_from_the_ssot(self):
         for key, new, rendered in (("panel_reveal_px      = 24", "31", "revealPx: 31,"),
@@ -274,7 +281,8 @@ class TestRender(Case):
                                    ("panel_transition_ms  = 220", "234", "transition: 234,"),
                                    ("panel_page_min_px    = 400", "407", "pageMinPx: 407,"),
                                    ("panel_min_height_px  = 224", "231", "minHeightPx: 231,"),
-                                   ("panel_page_light_pct = 45", "47", "light = 47;"),
+                                   ("panel_page_light_pct = 45", "47", "pageLight: 47 / 100,"),
+                                   ("panel_page_renew_ms  = 1000", "1100", "pageRenew: 1100,"),
                                    ("dock_hide_delay_ms       = 600", "613", "hideDelay: 613,"),
                                    ("tabs_min_width_px    = 200", "211", "tabsMinPx: 211,"),
                                    ("chat_min_width_px    = 300", "311", "chatMinPx: 311,"),
@@ -417,87 +425,136 @@ class TestPanelPlaces(Case):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
-    def test_a_panel_has_its_part_of_the_window_and_never_the_full_height(self):
-        # Window -> height of both panels, width of the tabs, width of the chat.
-        wanted = {(1920, 964): (596, 260, 421), (960, 964): (596, 227, 367), (950, 685): (423, 200, 300)}
-        for how in (OPEN, PINNED):
-            got = self.places(*[[*size, how, how if size[0] > 1000 else None] for size in wanted])
-            for (size, (height, tabs, chat)), place in zip(wanted.items(), got):
-                with self.subTest(size=size, how=how):
-                    self.assertFalse(place["below"])
-                    for name, width in (("tabs", tabs), ("chat", chat)):
-                        box = place[name]
-                        self.assertEqual((round(box["width"]), round(box["height"])), (width, height))
-                        self.assertAlmostEqual(box["top"], (size[1] - box["height"]) / 2)
+    # Window -> height of a floating panel, width of the tabs, width of the chat.
+    SIZES = {(1920, 964): (596, 260, 421), (960, 964): (596, 227, 367), (950, 685): (423, 200, 300)}
+
+    def test_a_panel_floats_over_its_part_of_the_window(self):
+        for (size, (height, tabs, chat)), place in zip(self.SIZES.items(), self.places(*[[*size, OPEN, OPEN if size[0] > 1000 else None]
+                                                                                        for size in self.SIZES])):
+            with self.subTest(size=size):
+                self.assertFalse(place["below"])
+                for name, width in (("tabs", tabs), ("chat", chat)):
+                    box = place[name]
+                    self.assertEqual((round(box["width"]), round(box["height"]), box["out"], box["beside"]), (width, height, 8, False))
+                    self.assertAlmostEqual(box["top"], (size[1] - box["height"]) / 2)
+
+    def test_a_pinned_panel_fills_its_whole_side(self):
+        for (size, (_height, tabs, chat)), (left, right) in zip(self.SIZES.items(), zip(
+                self.places(*[[*size, PINNED, None] for size in self.SIZES]), self.places(*[[*size, None, PINNED] for size in self.SIZES]))):
+            with self.subTest(size=size):
+                for box, width in ((left["tabs"], tabs), (right["chat"], chat)):
+                    self.assertEqual((round(box["width"]), box["height"], box["top"], box["out"], box["beside"]), (width, size[1], 0, 0, True))
 
     def test_a_portrait_or_narrow_window_has_the_chat_as_its_lower_pane(self):
-        for (width, height), place in zip(((768, 1024), (412, 900)), self.places([768, 1024, OPEN, OPEN], [412, 900, OPEN, OPEN])):
+        for (width, height) in ((768, 1024), (412, 900), (960, 964)):
             with self.subTest(width=width):
-                chat, tabs = place["chat"], place["tabs"]
-                self.assertTrue(place["below"])
-                self.assertEqual((round(chat["height"]), chat["width"]), (round(0.382 * height), width - 16))
-                self.assertAlmostEqual(chat["top"] + chat["height"], height - 8)
-                self.assertLess(tabs["top"] + tabs["height"], chat["top"])
-                self.assertGreater(tabs["height"], 0.58 * height)
+                pinned, = self.places([width, height, PINNED, PINNED])
+                chat, tabs = pinned["chat"], pinned["tabs"]
+                self.assertTrue(pinned["below"])
+                # Edge to edge, the tabs above the chat.
+                self.assertEqual((round(chat["height"]), chat["width"], chat["out"]), (round(0.382 * height), width, 0))
+                self.assertAlmostEqual(chat["top"] + chat["height"], height)
+                self.assertEqual((tabs["top"], tabs["height"], tabs["out"]), (0, chat["top"], 0))
+                if width < 900:
+                    floating, = self.places([width, height, OPEN, OPEN])
+                    chat, tabs = floating["chat"], floating["tabs"]
+                    self.assertEqual((round(chat["height"]), chat["width"]), (round(0.382 * height), width - 16))
+                    self.assertAlmostEqual(chat["top"] + chat["height"], height - 8)
+                    self.assertLess(tabs["top"] + tabs["height"], chat["top"])
+                    self.assertGreater(tabs["height"], 0.58 * height)
+                # A chat that only floats by lies beside pinned tabs and leaves them as they are.
+                mixed, = self.places([width, 2 * width, PINNED, OPEN])
+                self.assertEqual((mixed["tabs"]["height"], mixed["chat"]["width"]), (2 * width, width - mixed["tabs"]["width"] - 16))
 
     def test_a_low_window_keeps_the_chat_at_its_side(self):
         place, = self.places([563, 296, None, OPEN])
         self.assertFalse(place["below"])
         self.assertLess(place["chat"]["height"], 296 - 2 * 8)
 
-    def test_a_pinned_panel_stands_beside_the_page_while_that_has_room(self):
-        both, narrow, phone = self.places([950, 685, PINNED, PINNED], [960, 964, PINNED, PINNED], [412, 900, PINNED, None])
+    def test_a_pinned_panel_floats_where_it_would_leave_no_page(self):
+        both, phone, tiny = self.places([950, 685, PINNED, PINNED], [412, 900, PINNED, None], [390, 900, PINNED, None])
         self.assertEqual([both["tabs"]["beside"], both["chat"]["beside"], both["below"]], [True, True, False])
-        # Beside both there would be no page left to use: the chat goes below it.
-        self.assertEqual([narrow["tabs"]["beside"], narrow["chat"]["beside"], narrow["below"]], [True, True, True])
-        self.assertFalse(phone["tabs"]["beside"])
+        self.assertEqual([phone["tabs"]["beside"], tiny["tabs"]["beside"], tiny["tabs"]["out"]], [True, False, 8])
 
     def test_the_lower_pane_answers_to_the_bottom_edge_and_to_its_side(self):
         chat = {"side": "right", "edge": "bottom"}
         self.assertEqual(self.places([chat, [500, 590]], [chat, [980, 300]], [{**chat, "edge": "right"}, [500, 590]]), [10, 20, 500])
 
 
-PICTURE_NODE = r'''
+BEYOND_NODE = r'''
 const fs=require('fs'),vm=require('vm');
-const match=fs.readFileSync(process.argv[1],'utf8').match(/^function miosPagePicture\([\s\S]*?\n}\n/m);
-if(!match)throw new Error('missing miosPagePicture');
-const drawn=[],due=[],heard={};
-const pen={setTransform(){},drawImage:image=>drawn.push(image)};
-const canvas={style:{},toggleAttribute(){},getContext:()=>pen,set width(value){drawn.length=0;},get width(){return 0;}};
-const element={prepend(){},addEventListener(){}};
+const match=fs.readFileSync(process.argv[1],'utf8').match(/^function miosPageBeyond\([\s\S]*?\n}\n/m);
+if(!match)throw new Error('missing miosPageBeyond');
+const due=[],heard={},asked=[],taken=[],grounds=[];
+const element=()=>{
+  const self={style:{},width:0,height:0,appendChild:child=>self.child=child,scrollTo:at=>self.at=[at.left,at.top],
+    getContext:()=>({save(){},restore(){},beginPath(){},rect(){},clip(){},clearRect(){self.shows=null;},putImageData(){},
+      getImageData:()=>({data:[255,255,255,255]}),drawImage:from=>{self.shows=from.shows||from.tab;}})};
+  return self;
+};
 let tab='first';
-const browser=()=>({browsingContext:{currentWindowGlobal:{drawSnapshot:async()=>tab}}});
-const tabs={first:browser(),second:browser()};
-const win={innerWidth:1000,innerHeight:600,gBrowser:{get selectedBrowser(){return tabs[tab];}},
-  document:{createElementNS:()=>canvas,getElementById:()=>element},
-  addEventListener(type,fn){heard[type]=fn;},clearTimeout(){due.length=0;},setTimeout(fn,ms){due.push([fn,ms]);return 1;}};
-const ctx={win,miosPanelOptions:{pageBlur:20,pageRenew:1000,transition:220}};
-vm.createContext(ctx);vm.runInContext(match[0]+';this.picture=miosPagePicture(win)',ctx);
-const run=async()=>{const [[fn]]=due.splice(0);await fn();};
-const seen=()=>[...new Set(drawn)];
+const browser=name=>({messageManager:{sendAsyncMessage:(m,data)=>asked.push([name,data.ahead])},browsingContext:{isActive:true,
+  currentWindowGlobal:{drawSnapshot:async(rect,scale)=>{taken.push([name,...rect.at]);return {tab:name,width:rect.at[2]*scale,height:rect.at[3]*scale,close(){}};}}}});
+const tabs={first:browser('first'),second:browser('second')};
+const win={innerWidth:1000,innerHeight:600,devicePixelRatio:1,performance:{now:()=>0},DOMRect:class{constructor(...at){this.at=at;}},
+  windowUtils:{setDisplayPortMarginsForElement(){}},gBrowser:{get selectedBrowser(){return tabs[tab];}},
+  getGroupMessageManager:()=>({addMessageListener(name,fn){heard[name]=fn;},loadFrameScript(){}}),
+  document:{documentElement:{hasAttribute:()=>false},createElementNS:element,getElementById:()=>({prepend:box=>grounds.push(box)})},
+  addEventListener(type,fn){heard[type]=fn;},clearTimeout(){},clearInterval(){},setInterval(){},
+  setTimeout(fn,ms){if(ms!==1000||fn.name!=='done')due.push([fn,ms]);return 1;}};
+const ctx={win,miosPageView(){},miosPanelOptions:{pageBlur:20,pageRenew:1000,pageLight:0.45,transition:220}};
+vm.createContext(ctx);vm.runInContext(match[0]+';this.beyond=miosPageBeyond(win)',ctx);
+const view=(y,more)=>({x:0,y,inner:0,size:[800,400],zoom:1,page:1,laid:false,moves:false,left:0,right:0,top:y,bottom:5000-y,...more});
+const say=(name,data)=>heard['mios:view']({target:tabs[name],data});
+const settle=()=>new Promise(done=>setImmediate(done));
+// The last timer is the one that counts.
+const run=async(data)=>{const [fn]=due.at(-1);due.length=0;fn();say(tab,{...data,laid:true});await settle();};
+const shown=()=>grounds.map(box=>box.child.width?box.child.shows:null);
 (async()=>{
   const out={};
-  ctx.picture({left:200,width:800,height:600});await run();
-  out.pinned=seen();out.next=due.map(([,ms])=>ms);
-  tab='second';heard.TabSelect();
-  out.other=seen();await run();out.then=seen();
-  // A picture that was still on its way when the tab was left.
-  const [[late]]=due.splice(0);tab='first';const pending=late();tab='second';heard.TabSelect();await pending;out.late=seen();
-  ctx.picture(false);out.hidden=[seen(),due.length,canvas.hidden];
+  say('first',view(1000));
+  // The tabs fill the left side of the upper pane, the chat the whole lower one.
+  ctx.beyond(200,{left:{left:0,top:0,width:200,height:400},right:{left:0,top:400,width:1000,height:200}});
+  await run(view(1000));
+  out.taken=taken.splice(0);out.shown=shown();out.at=grounds.map(box=>box.at);
+  say('first',view(1150));await settle();
+  out.moved=grounds.map(box=>box.at);out.still=taken.length;
+  // Further than the picture goes: the old one stays until the new one is there.
+  const far=view(3000);say('first',far);out.jump=[shown(),asked.at(-1)[0]];say('first',{...far,laid:true});await settle();
+  out.after=taken.splice(0).map(rect=>rect[2]);out.next=due.at(-1)[1];
+  // A picture that is still on its way when the tab is left is not shown, and the old tab stops.
+  say('first',view(3000));due.at(-1)[0]();asked.length=0;tab='second';heard.TabSelect({detail:{previousTab:{linkedBrowser:tabs.first}}});
+  out.other=shown();out.stopped=asked[0];
+  say('first',{...far,laid:true});await settle();out.late=shown();
+  ctx.beyond(0,{});out.hidden=[shown(),asked.at(-1)];
   process.stdout.write(JSON.stringify(out));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 '''
 
 
-class TestPagePicture(unittest.TestCase):
-    def test_the_picture_under_a_pinned_panel_is_only_ever_of_the_tab_that_is_shown(self):
-        proc = subprocess.run(["node", "-e", PICTURE_NODE, os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl")],
+class TestPageBeyond(unittest.TestCase):
+    def beyond(self):
+        proc = subprocess.run(["node", "-e", BEYOND_NODE, os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl")],
                               capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        out = json.loads(proc.stdout)
-        self.assertEqual((out["pinned"], out["next"]), (["first"], [1000]))
-        self.assertEqual((out["other"], out["then"], out["late"]), ([], ["second"], []))
-        self.assertEqual(out["hidden"], [[], 0, True])
+        return json.loads(proc.stdout)
+
+    def test_what_comes_next_in_the_page_lies_under_a_pinned_panel(self):
+        out = self.beyond()
+        # The page is at 1000 and 400 high. The lower pane shows it from 1400 on, with a window's height to spare each way;
+        # beside the tabs the page has ended, and its last strip gives them its light.
+        self.assertEqual(out["taken"], [["first", 0, 400, 20, 1600], ["first", 0, 800, 800, 1400]])
+        self.assertEqual((out["shown"], out["at"]), (["first", "first"], [[0, 600], [0, 600]]))
+        # It moves with the page, and a new picture is only taken where the old one ends.
+        self.assertEqual((out["moved"], out["still"]), ([[0, 750], [0, 750]], 0))
+        self.assertEqual((out["jump"], out["after"]), ([["first", "first"], "first"], [2400, 2800]))
+        # At rest pictures get rarer.
+        self.assertEqual(out["next"], 2000)
+
+    def test_it_never_outlives_its_tab(self):
+        out = self.beyond()
+        self.assertEqual((out["other"], out["late"], out["stopped"]), ([None, None], [None, None], ["first", 0]))
+        self.assertEqual(out["hidden"], [[None, None], ["second", 0]])
 
 
 STARTUP_NODE = r'''

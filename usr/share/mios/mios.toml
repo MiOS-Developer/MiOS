@@ -21390,12 +21390,14 @@ pipewire_camera = true                 # media.webrtc.camera.allow-pipewire
 # Sketch layout (MP-5): web content edge to edge, tabs and apps in a panel on the left, the chat in a panel on the right,
 # compact density, no window controls. The booleans become sidebar.* and mios.portal.* prefs.
 # Both panels are hidden until the pointer comes near their edge, and hide [theme.shell].dock_hide_delay_ms after it has
-# left them; the pin in a panel keeps it open and makes room for it beside the page.
+# left them.
 # Size: the golden split. Height [browser.zen].compact_height_ratio of the window; width of the chat
 # [mcp.tmux.workspace.layout].column_share, of the tabs monitor_share, and never wider than an upright sheet of paper of
 # that height ([desktop.hyprland.placement].aspect). In a portrait or narrow window the chat is the lower column_share.
+# Pinned: the panel fills its whole side of the window, edge to edge, and the page has the rest.
 # Glass: the shell's, as the dock has it over a window ([theme.shell], hyprglass preset "mios", decoration rounding, blur
-# and shadow), with the page under it. Lengths are the desktop's.
+# and shadow), with the page under it: beside a page lies what comes next in it and comes out when it is scrolled.
+# Lengths are the desktop's.
 [desktop.portal.gecko.layout]
 vertical_tabs        = true             # sidebar.verticalTabs
 tabs_at_start        = true             # sidebar.position_start: the tab sidebar on the left (LTR)
@@ -21408,9 +21410,9 @@ panel_min_height_px  = 224              # room for the panel's rows in a low win
 chat_below_aspect    = 0.786            # a window narrower than this (width / height, halfway from square to golden portrait) has the chat below the page
 panel_reveal_px      = 24               # a pointer this close to the window's left or right edge shows the panel there
 panel_reveal_delay_ms = 120             # after the pointer has rested there this long
-panel_transition_ms  = 220              # sliding in and out
-panel_page_min_px    = 400              # a pinned panel stands beside the page while the page keeps this width, else over it
-panel_page_renew_ms  = 1000             # the page's picture under a pinned panel is this old at most while nothing is done in the page
+panel_transition_ms  = 220              # sliding in and out, growing and shrinking
+panel_page_min_px    = 400              # the chat is below a page that would be narrower than this beside it
+panel_page_renew_ms  = 1000             # after a change in the page, what a pinned panel shows of it is this old at most; a page at rest is looked at less often
 panel_page_light_pct = 45               # the lightest a page is seen through a panel: its text stays readable over a white page
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
