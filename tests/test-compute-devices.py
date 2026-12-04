@@ -90,6 +90,14 @@ class TestDevices(unittest.TestCase):
         self.m.file("sys/bus/pci/devices/0000:01:00.4/physfn/class", "0x030000")
         self.assertEqual([d["id"] for d in self.m.read()], ["cpu", NVIDIA, AMD, NPU])
 
+    def test_wsl_uses_the_nvidia_gpu_of_the_windows_machine(self):
+        wsl = Machine(self)
+        wsl.pci("44b7:00:00.0", "0x1414", "dxgkrnl", cls="0x030200", render=False)
+        wsl.nvidia[NVIDIA] = 8192
+        self.assertEqual([(d["id"], d["kind"], d["driver"], d["apis"], d["memory_mib"]) for d in wsl.read()[1:]],
+                         [(NVIDIA, "gpu", "dxgkrnl", ["cuda"], 8192)])
+        self.assertEqual(cd.refused(wsl.read(), wsl.read()), [])
+
     def test_a_gpu_that_is_not_ready_offers_nothing(self):
         self.m.nvidia.clear()                       # its driver does not answer
         self.m.bind(AMD, "vfio-pci")                # given to a virtual machine
@@ -126,6 +134,10 @@ class TestRefused(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertEqual(cd.refused([cpu, entry], self.m.read()), [entry])
+
+    def test_a_file_without_a_list_is_refused(self):
+        for text in ({}, None, {"cpu": self.saved[0]}, "cpu"):
+            self.assertEqual(cd.refused(text, self.m.read()), [text])
 
     def test_one_gpu_does_not_count_twice(self):
         gpu = self.saved[1]

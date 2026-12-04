@@ -5,7 +5,8 @@
 
 Every fact comes from the kernel or the GPU's driver, never from an inference engine: OpenVINO and
 Hexagon call an NPU a GPU, and the free memory they report is not the device's free memory.
-In a virtual machine or WSL, a GPU that belongs to the host is not listed.
+WSL has no PCI entry for the Windows machine's GPU. An NVIDIA GPU is listed there too, because
+MiOS AI uses it; another GPU is not, because llama.cpp cannot use it from WSL.
 """
 import argparse
 import json
@@ -15,7 +16,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 # What llama.cpp can use through each kernel driver. An NPU, or a GPU with another driver, offers nothing yet.
-APIS = {"nvidia": ["cuda", "vulkan"], "amdgpu": ["vulkan"]}
+WSL = "dxgkrnl"
+APIS = {"nvidia": ["cuda", "vulkan"], "amdgpu": ["vulkan"], WSL: ["cuda"]}
 GPU_VENDORS = ("0x10de", "0x1002", "0x8086")  # NVIDIA, AMD, Intel: the others are virtual or only show a picture
 
 
@@ -53,6 +55,10 @@ def devices(root, apu_max_vram_mib, nvidia_mib):
             apis = [api for api in apis if api != "vulkan"]
         separate = bool(memory) and (name == "nvidia" or memory > apu_max_vram_mib)
         found.append(Device(boot, device.name, "gpu", name, apis, memory or None, separate))
+    if (root / "sys/bus/pci/drivers" / WSL).exists():
+        listed = {device.id for device in found}
+        found += [Device(boot, address, "gpu", WSL, APIS[WSL], memory, True)
+                  for address, memory in sorted(nvidia_mib.items()) if address not in listed]
     for link in sorted((root / "sys/class/accel").glob("accel*/device")):
         found.append(Device(boot, link.resolve().name, "npu", driver(link), [], None, False))
     return [asdict(device) for device in found]
@@ -60,6 +66,8 @@ def devices(root, apu_max_vram_mib, nvidia_mib):
 
 def refused(entries, real):
     """The entries that are not exactly what this machine has now, or that are there twice."""
+    if not isinstance(entries, list):
+        return [entries]
     left = [json.dumps(device, sort_keys=True) for device in real]
     wrong = []
     for entry in entries:
