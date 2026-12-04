@@ -159,5 +159,23 @@ class Conversations(unittest.TestCase):
         self.assertLessEqual(limit, min(SSOT["llamacpp"]["cpu_node_context"], SSOT["llamacpp"]["heavy_context"]))
 
 
+class RemoteDesktopCertificate(unittest.TestCase):
+    def test_apple_clients_accept_the_certificate_a_new_machine_makes(self):
+        """They refuse a TLS server certificate that is valid for more than 825 days or is marked as an authority."""
+        text = (ROOT / "usr/libexec/mios/mios-rdp").read_text(encoding="utf-8")
+        function = text[text.index("ensure_cert() {"):]
+        function = function[:function.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+            days = str(SSOT["remote"]["rdp"]["cert_days"])
+            subprocess.run(["bash", "-euo", "pipefail", "-c", "log() { :; }; RDP_CERT_DIR=; RDP_CERT_DAYS=\n" + function
+                            + '\nensure_cert "$1/tls" "$2" "$3"', "_", tmp, user, days], check=True, timeout=120)
+            cert = tmp + "/tls/cert.pem"
+            show = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-text"], capture_output=True, text=True, check=True).stdout
+            self.assertIn("CA:FALSE", show)
+            long = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-checkend", str(826 * 86400)], capture_output=True)
+            self.assertNotEqual(long.returncode, 0, "valid for more than 825 days")
+
+
 if __name__ == "__main__":
     unittest.main()

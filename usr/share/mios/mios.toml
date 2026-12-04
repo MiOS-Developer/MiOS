@@ -8051,7 +8051,7 @@ allow_wsl_host      = true          # WSL NAT guest only: accept [ports].rdp and
 security_layer      = "tls"         # xrdp security_layer: "tls" refuses legacy RDP-standard encryption
 tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
-cert_days           = 3650
+cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
 mode                = "virtual"     # "virtual" = client-sized headless output of the live session | "mirror" = share a physical output
 # Single seat: Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
@@ -8319,7 +8319,7 @@ keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
 capture_dmabuf      = true          # wayvnc -g: capture into GPU dmabufs (no CPU readback on the Hyprland main loop)
 auth                = "pam"         # the only mode: the operator's account password over TLS
 cert_dir            = "mios/vnc"    # relative to $XDG_STATE_HOME (~/.local/state): cert.pem + key.pem (VeNCrypt X.509 TLS)
-cert_days           = 3650
+cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 wayvnc_binary       = "auto"        # "auto" = /usr/libexec/mios/wayvnc/wayvnc (upstream build) when installed, else /usr/bin/wayvnc; or an absolute path
 allow_tailscale     = true
 allow_lan           = false         # opt-in: also accept VNC from [remote.rdp].lan_cidrs (source-restricted rich rules)
