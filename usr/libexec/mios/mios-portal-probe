@@ -699,7 +699,7 @@ def cmd_beyond(args):
             view = content("""const list = document.querySelector('.list'), v = visualViewport;
                 return {x: v.pageLeft, y: v.pageTop + (list ? list.scrollTop : 0), zoom: v.scale * devicePixelRatio};""")
             place = inst.m.js("""
-                const g = [...document.querySelectorAll(".mios-ground")].map(e => e.getBoundingClientRect());
+                const g = [...document.querySelectorAll(".mios-ground:not(.around)")].map(e => e.getBoundingClientRect());
                 return {left: gBrowser.selectedBrowser.getBoundingClientRect().x, dpr: devicePixelRatio,
                         boxes: g.map(r => [r.x, r.y, r.width, r.height])};""")
             view.update(left=place["left"], zoom=view["zoom"] / place["dpr"])

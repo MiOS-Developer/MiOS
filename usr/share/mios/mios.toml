@@ -22880,6 +22880,7 @@ chat_below_aspect    = 0.786            # a window narrower than this (width / h
 panel_reveal_px      = 24               # a pointer this close to the window's left or right edge shows the panel there
 panel_reveal_delay_ms = 120             # after the pointer has rested there this long
 panel_transition_ms  = 220              # sliding in and out, growing and shrinking
+panel_pinned_gap_px  = 2                # what is left free around a pinned panel: it stays a round panel of glass
 panel_page_min_px    = 400              # the chat is below a page that would be narrower than this beside it
 panel_page_renew_ms  = 1000             # after a change in the page, what a pinned panel shows of it is this old at most; a page at rest is looked at less often
 panel_page_light_pct = 45               # the lightest a page is seen through a panel: its text stays readable over a white page
