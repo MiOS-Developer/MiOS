@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-hint: Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.
+# AI-hint: Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: the Settings page with keys and clicks, sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.
 # AI-related: /usr/share/mios/templates/bash, /tests/portal-home/home.test.ts, /usr/lib/mios/ts/portal/bundle.ts, /usr/share/mios/portal/home.js, /usr/share/mios/mios.toml [ci.tiers]
 # AI-functions: main
 
