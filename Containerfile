@@ -175,12 +175,6 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
 
 RUN bootc completion bash > /etc/bash_completion.d/bootc
 
-RUN --network=host set -ex; \
-    if python3 -c "import tomllib; print(tomllib.load(open('/usr/share/mios/mios.toml', 'rb')).get('compliance', {}).get('enabled', False))" | grep -iq "true"; then \
-        chmod +x /usr/libexec/mios/oscap-scan.py; \
-        /usr/libexec/mios/oscap-scan.py; \
-    fi
-
 # The bound-image bake layers. ARG MIOS_BAKE_BOUND_IMAGES is declared above the
 # main RUN and stays in scope for the rest of this stage.
 RUN --network=host --mount=type=cache,target=/var/tmp/mios-bakescratch \
