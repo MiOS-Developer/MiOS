@@ -202,8 +202,8 @@ class Portal:
         finally:
             conn.close()
 
-    def login(self, user="owner"):
-        status, _, body = self.ask("/portal/login", "POST", urlencode({"username": user, "password": "planted login"}), Accept="application/json")
+    def login(self, user="owner", password="owner's password"):
+        status, _, body = self.ask("/portal/login", "POST", urlencode({"username": user, "password": password}), Accept="application/json")
         return json.loads(body)["token"] if status == 200 else status
 
     def who(self, token, host=""):
@@ -251,6 +251,8 @@ def portal_process(servers, without):
             conn.warnings = type("Deaf", (list,), {"append": lambda *_: None})()
             return conn
         shared_login._connect = deaf
+    if without == "changes-sent-once":      # whatever went wrong, the next server or connection gets the same change
+        shared_login._NothingSaved = Exception
     if without == "shared-database":        # as today: every machine has its own
         shared_login.SERVERS[1:] = []
     if without == "single-step-code":       # a code is looked up first and deleted later
@@ -264,6 +266,7 @@ def portal_process(servers, without):
             return await shared_login.ask(sql, params)
     with test_mios_portal._LiveAgentPipe() as pipe:
         auth._db = ask
+        pipe.apply.append("portal")         # everybody signs in with their own password from PostgreSQL
         if without != "random-tokens":      # the Portal drops the signature once the database is shared
             portal._PORTAL_SECRET = b""
         print("READY", json.dumps([pipe.local, pipe.tailnet]), flush=True)
@@ -283,9 +286,10 @@ def start_machines(confirmed):
     run("psql", "-h", a.dir, "-p", a.port, "-U", "postgres", "-d", "login", "-Xqv", "ON_ERROR_STOP=1", "-f", TMP / "tables.sql")
     for name in NAMES:
         a.psql(f"CREATE ROLE {name} LOGIN REPLICATION IN ROLE portal")
-    a.psql(run(sys.executable, LOGIN_DB, "first-account", input="$6$x$x"))
+    owner, anna = (run("openssl", "passwd", "-6", f"{name}'s password") for name in ("owner", "anna"))
+    a.psql(run(sys.executable, LOGIN_DB, "first-account", input=owner))
     a.psql("UPDATE account SET name = 'owner' WHERE uid = 1000;"
-           "INSERT INTO account (name, uid, password_hash, meta) VALUES ('anna', 2001, '$6$x$x', '{\"services\": [\"portal\", \"ai\"]}')")
+           f"INSERT INTO account (name, uid, password_hash, meta) VALUES ('anna', 2001, '{anna}', '{{\"services\": [\"portal\", \"ai\"]}}')")
     for copy in (b, c):
         copy.copy_of(a)
     if confirmed:
@@ -312,12 +316,13 @@ def one_login(a, on_a, on_b):
     got = [on_b.who(program), on_b.who(program, "forge.tail0000.ts.net"), on_b.who(token, AI)]
     check("a token works for its own service only", got == [401, 401, 401], got)
 
-    anna = on_b.login("anna")
-    check("a person PostgreSQL gives the Portal signs in", on_a.who(anna) == 200, anna)
+    anna = on_b.login("anna", "anna's password")
+    check("another person signs in with their own password", on_a.who(anna) == 200, anna)
+    check("and not with somebody else's", on_a.login("anna") == 401)
     a.psql("UPDATE account SET enabled = false WHERE name = 'anna'")
     got = [p.who(anna) for p in (on_a, on_b)]
     check("a person who is switched off is refused on both machines at once", got == [401, 401], got)
-    check("and cannot sign in again", on_a.login("anna") == on_b.login("anna") == 401)
+    check("and cannot sign in again", on_a.login("anna", "anna's password") == on_b.login("anna", "anna's password") == 401)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
         left = 0
@@ -416,7 +421,8 @@ def cut_off(a, b, c, on_a, on_b):
         got = answer.result()
     check("an answer whose save was interrupted is refused", got == 503, got)
     take_over(b, c)
-    check("the other machines know the login from before", on_b.who(token) == 200, on_b.who(token))
+    got = [on_b.who(token) for _ in range(2)]       # the first question may still go to the old server, and is refused then
+    check("the other machines know the login from before, at the latest at the second question", got[1] == 200, got)
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     later = on_b.login()
     check("a login that ends there", on_b.who(token) == 401)
@@ -462,29 +468,31 @@ def crash(a, b, c, on_a, on_b):
     check("the machine's own certificate is not", subprocess.run(["psql", "-XAtc", "SELECT 1", link], capture_output=True).returncode == 0)
 
 
-# A protection that is taken away, and the check that must fail then.
+# A protection that is taken away, the part of the test that needs it, and the check that must fail then.
 WITHOUT = {
-    "shared-database": "it continues on another machine",
-    "random-tokens": "it continues on another machine",
-    "single-step-code": "ten tries at once on both machines change a sign-in code for one token",
-    "save-after-reading": "is refused on the cut-off machine as well",
-    "interrupted-saves-refused": "an answer whose save was interrupted is refused",
-    "confirmed-saves": "nobody can sign in there",
+    "shared-database": ("login", "it continues on another machine"),
+    "random-tokens": ("login", "it continues on another machine"),
+    "single-step-code": ("login", "ten tries at once on both machines change a sign-in code for one token"),
+    "changes-sent-once": ("answers", "creating a login: the person is told that it failed, and it was saved once, not twice"),
+    "save-after-reading": ("outage", "is refused on the cut-off machine as well"),
+    "interrupted-saves-refused": ("outage", "an answer whose save was interrupted is refused"),
+    "confirmed-saves": ("outage", "nobody can sign in there"),
 }
 
 
 def test(without=""):
     a, b, c = start_machines(confirmed=without != "confirmed-saves")
     on_a, on_b = [p.ready() for p in [Portal("a", without), Portal("b", without)]]
-    outage = without in ("save-after-reading", "interrupted-saves-refused", "confirmed-saves")
-    if not outage:
+    part = WITHOUT[without][0] if without else "all"
+    if part in ("all", "login"):
         one_login(a, on_a, on_b)
-    if not without:
+    if part == "all":
         rules(a)
+    if part in ("all", "answers"):
         lost_answers(a, b, on_a, on_b)
-    if outage or not without:
+    if part in ("all", "outage"):
         cut_off(a, b, c, on_a, on_b)
-    if not without:
+    if part == "all":
         crash(a, b, c, on_a, on_b)
 
 
@@ -494,8 +502,9 @@ def main():
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/with-postgres.sh")
         return 77
-    if sys.argv[1:] == ["without"]:
-        for protection, expected in WITHOUT.items():
+    if sys.argv[1:2] == ["without"]:
+        for protection in sys.argv[2:] or WITHOUT:
+            expected = WITHOUT[protection][1]
             out = subprocess.run([sys.executable, __file__, protection], capture_output=True, text=True)
             lost = [line[7:] for line in out.stdout.splitlines() if line.startswith("[FAIL]")]
             check(f"without {protection}: \"{expected}\" fails", any(line.startswith(expected) for line in lost), out.stdout[-1500:] + out.stderr[-1500:])
