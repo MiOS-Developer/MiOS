@@ -3387,7 +3387,7 @@ verbs  = ""        # CSV override of gated verbs; blank = _HIGH_PRIVILEGE_VERBS
 consolidate            = true    # run the sweep at all
 consolidate_interval_s = 3600    # seconds between sweeps (first sweep is one interval after boot)
 consolidate_max_groups = 200     # duplicate groups merged per sweep; bounds one pass's DB work
-n_ctx = 8000
+n_ctx = 24576                    # tokens a conversation may fill before old turns are summarized; must fit every chat lane
 compaction_interval = 20
 tool_result_ttl_turns = 5
 compaction_threshold_pct = 80
@@ -8095,7 +8095,7 @@ allow_wsl_host      = true          # WSL NAT guest only: accept [ports].rdp and
 security_layer      = "tls"         # xrdp security_layer: "tls" refuses legacy RDP-standard encryption
 tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
-cert_days           = 3650
+cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
 mode                = "virtual"     # "virtual" = client-sized headless output of the live session | "mirror" = share a physical output
 # Single seat: Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
@@ -8363,7 +8363,7 @@ keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
 capture_dmabuf      = true          # wayvnc -g: capture into GPU dmabufs (no CPU readback on the Hyprland main loop)
 auth                = "pam"         # the only mode: the operator's account password over TLS
 cert_dir            = "mios/vnc"    # relative to $XDG_STATE_HOME (~/.local/state): cert.pem + key.pem (VeNCrypt X.509 TLS)
-cert_days           = 3650
+cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 wayvnc_binary       = "auto"        # "auto" = /usr/libexec/mios/wayvnc/wayvnc (upstream build) when installed, else /usr/bin/wayvnc; or an absolute path
 allow_tailscale     = true
 allow_lan           = false         # opt-in: also accept VNC from [remote.rdp].lan_cidrs (source-restricted rich rules)
@@ -18105,7 +18105,10 @@ Environment = [
   "BULL_AUTH_KEY=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_BULL_KEY:-mios}",
   "LOGGING_LEVEL=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_LOG_LEVEL:-INFO}",
   "NODE_ENV=production",
-  "ENV=local"
+  "ENV=local",
+  # A machine that runs models is always above the default limit of 80 percent, and every page request was refused.
+  "MAX_RAM=0.98",
+  "MAX_CPU=0.98"
 ]
 Exec = "node dist/src/index.js"
 Group = "0"
@@ -18147,7 +18150,10 @@ Environment = [
   "BULL_AUTH_KEY=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_BULL_KEY:-mios}",
   "LOGGING_LEVEL=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_LOG_LEVEL:-INFO}",
   "NODE_ENV=production",
-  "ENV=local"
+  "ENV=local",
+  # A machine that runs models is always above the default limit of 80 percent, and every page request was refused.
+  "MAX_RAM=0.98",
+  "MAX_CPU=0.98"
 ]
 Exec = "node dist/src/services/queue-worker.js"
 Group = "0"
@@ -19442,6 +19448,9 @@ host          = "mios-*"
 user          = "agent"
 port          = 2222
 identity_file = "~/.ssh/agent_ssh_key"
+# sshd accepts keys only. Logins from these networks may use the account's password as well, on every machine that
+# reads this value; root never may. The tailnet is ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]. [] = keys only.
+login_networks = []
 
 # The MiOS user CA. One Blade (signer: the singleton that holds the CA key until the
 # mesh-coordinator role exists in SSOT, task_929..935) signs short-lived certificates
@@ -20477,6 +20486,7 @@ list = [
   { ordinal = "71", name = "bake-rdp-server", script = "71-bake-rdp-server.sh", fatal = false, apply_class = "bake-only", product = "/usr/libexec/mios/rdp-native/build.json" },
   { ordinal = "72", name = "hermes-agent", script = "72-hermes-agent.sh", fatal = true, apply_class = "universal" },
   { ordinal = "73", name = "model-prep", script = "73-model-prep.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "74", name = "bake-remote-login", script = "74-bake-remote-login.sh", fatal = false, apply_class = "universal", access = true },
   { ordinal = "75", name = "kargs-render", script = "75-kargs-render.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "76", name = "uki-render", script = "76-uki-render.sh", fatal = false, apply_class = "bake-only" },
   { ordinal = "77", name = "composefs-verity", script = "77-composefs-verity.sh", fatal = true, apply_class = "bake-only" },
@@ -20485,6 +20495,7 @@ list = [
   { ordinal = "80", name = "distribution", script = "80-distribution.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "85", name = "bake-plan", script = "85-bake-plan.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "86", name = "oscap-compliance", script = "86-oscap-compliance.sh", fatal = true, apply_class = "bake-only" },
+  { ordinal = "87", name = "program-trust", script = "87-program-trust.sh", fatal = true, apply_class = "universal" },
   { ordinal = "88", name = "finalize", script = "88-finalize.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "90", name = "generate-sbom", script = "90-generate-sbom.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "91", name = "strip-build-toolchain", script = "91-strip-build-toolchain.sh", fatal = false, apply_class = "bake-only" },
@@ -20497,7 +20508,7 @@ list = [
 ]
 
 [build.ratchet]
-max_phase_scripts = 78   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
+max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 
 # ----------------------------------------------------------------------------
 # [templates.placeholders] -- Unified SSOT token vocabulary for scaffolding
@@ -22114,6 +22125,7 @@ unit = [
     "tests/test-model-router-disconnect.py",
     "tests/test-owui-native-mcp.py",
     "tests/test-owui-tool-visibility.py",
+    "tests/test-new-machine.py",
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
@@ -23196,6 +23208,28 @@ Nice = 10
 [user_units."mios-status-agents.service".Install]
 WantedBy = "default.target"
 
+# Owner decision: a USB device allowed on one machine is allowed on all.
+[user_units."mios-usb-allow-sync.service".Unit]
+comment = "# AI-hint: Takes over the USB devices the owner allowed on their other MiOS machines.\n# AI-related: /usr/libexec/mios/mios-usbguard, /etc/usbguard/rules.conf"
+Description = "Allow the USB devices that are allowed on the owner's other MiOS machines"
+ConditionUser = "!@system"
+ConditionGroup = "wheel"
+ConditionVirtualization = ["!container", "!wsl"]
+[user_units."mios-usb-allow-sync.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-usbguard --sync-peers"
+TimeoutStartSec = 300
+
+[user_units."mios-usb-allow-sync.timer".Unit]
+comment = "# AI-hint: Runs mios-usb-allow-sync.service every five minutes."
+Description = "Share USB device approvals between the owner's MiOS machines"
+ConditionUser = "!@system"
+[user_units."mios-usb-allow-sync.timer".Timer]
+OnBootSec = "2min"
+OnUnitInactiveSec = "5min"
+[user_units."mios-usb-allow-sync.timer".Install]
+WantedBy = "timers.target"
+
 [user_units."mios-portal-sessions.service".Unit]
 comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (/usr/bin/miosd), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
 Description = "MiOS session inventory for the Portal home"
@@ -23554,6 +23588,7 @@ file_min_chars = 2
 Description = "MiOS native global input controller bridge"
 After = "graphical-session.target mios-gamepad-hypr3d.service"
 Conflicts = "mios-gamepad-hypr3d.service"
+ConditionUser = "!@system"
 ConditionFileIsExecutable = "/usr/libexec/mios/mios-inputd"
 StartLimitIntervalSec = "60"
 StartLimitBurst = "5"
@@ -25922,6 +25957,24 @@ RemainAfterExit = 'yes'
 [units."mios-gpu-detect.service".Install]
 WantedBy = 'sysinit.target'
 
+# The desktop session picks its card by /dev/dri/igpu or /dev/dri/dgpu; nothing else names them on a new machine.
+[units."mios-gpu-roles.service".Unit]
+comment = "# AI-hint: Names this boot's graphics cards /dev/dri/igpu and /dev/dri/dgpu before the login screen, so the MiOS desktop session finds its card on any machine.\n# AI-related: /usr/libexec/mios/mios-gpu-roles, /usr/share/mios/mios.toml [desktop.hyprland.hardware_profiles]"
+Description = "'MiOS' graphics card names for the desktop session"
+ConditionVirtualization = ['!container', '!wsl']
+After = 'systemd-udev-trigger.service systemd-modules-load.service'
+Before = 'display-manager.service'
+
+[units."mios-gpu-roles.service".Service]
+Type = 'oneshot'
+comment = "# The kernel driver of each card must be bound first."
+ExecStartPre = '-/usr/bin/udevadm settle --timeout=30'
+ExecStart = '/usr/libexec/mios/mios-gpu-roles aliases'
+RemainAfterExit = 'yes'
+
+[units."mios-gpu-roles.service".Install]
+WantedBy = 'multi-user.target'
+
 [units."mios-gpu-intel.service".Unit]
 comment = "# AI-hint: Systemd unit that initializes iGPU drivers (i915/xe/amdgpu) and configures permissions for /dev/dri/renderD128 to enable hardware acceleration and unified render node access for Intel/AMD hardware.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu)"
@@ -26892,7 +26945,7 @@ comment_1 = "# install.env supplies the ports at start (host tier wins); the loo
 EnvironmentFile = '-/etc/mios/install.env'
 Restart = 'on-failure'
 RestartSec = '5s'
-NoNewPrivileges = 'yes'
+comment_2 = "# No NoNewPrivileges: it blocks podman's SELinux transition (init_t -> container_runtime_t), as in mios-agents.service."
 ProtectSystem = 'full'
 ProtectHome = 'read-only'
 PrivateTmp = 'yes'
@@ -27912,6 +27965,7 @@ Description = "'MiOS' computer-use server (dual MCP + A2A + executor for this de
 Documentation = 'file:///usr/libexec/mios/mios-computer-use-server'
 After = 'graphical-session.target'
 PartOf = 'graphical-session.target'
+ConditionUser = '!@system'
 
 [user_units."mios-computer-use-server.service".Service]
 Type = 'simple'

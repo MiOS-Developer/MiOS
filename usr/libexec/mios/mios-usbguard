@@ -8,6 +8,8 @@ import glob
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional
@@ -191,6 +193,60 @@ def scan_host_devices() -> List[Dict[str, Any]]:
     return devices
 
 
+def _usbguard(args: List[str], ssh: Optional[List[str]] = None) -> str:
+    command = ["usbguard", *args]
+    if ssh:
+        command = [*ssh, shlex.join(command)]
+    return subprocess.run(command, capture_output=True, text=True, timeout=40, check=True).stdout
+
+
+def _rules(text: str) -> List[Any]:
+    """(verdict, vendor:product, interface classes or None for any) of each rule that names one device."""
+    found = []
+    for line in text.splitlines():
+        m = re.match(r"\s*\d+:\s+(allow|block|reject)\s+id\s+([0-9a-f]{4}:[0-9a-f]{4})\b(.*)", line)
+        if m and not m.group(2).startswith("1d6b:"):  # root hubs belong to the hub class
+            w = re.search(r"with-interface\s+(?:[a-z-]+\s+)?(\{[^}]*\}|\S+)", re.sub(r'"(?:\\.|[^"\\])*"', "", m.group(3)))
+            classes = frozenset(c[:2].lower() for c in re.findall(r"[0-9a-fA-F]{2}:[0-9a-fA-F*]{1,2}:[0-9a-fA-F*]{1,2}", w.group(1))) if w else None
+            found.append((m.group(1), m.group(2), classes))
+    return found
+
+
+def sync_peers() -> int:
+    """Allow here what the owner allowed on another of their own online MiOS machines.
+
+    Only the device type (vendor:product) and its interface classes are copied; serial numbers, hashes and ports belong to
+    one machine. A device this machine blocks stays blocked. Runs as the login: USBGuard admits the wheel group.
+    """
+    def setting(section: str, key: str) -> str:
+        return subprocess.run(["mios-toml-get", section, key], capture_output=True, text=True, check=True).stdout.strip()
+
+    status = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=20, check=True).stdout)
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-p", setting("ports", "ssh"),
+           "-i", os.path.expanduser(setting("terminal.sessions", "mesh_identity_file"))]
+    here = _rules(_usbguard(["list-rules"]))
+    known = {(device, classes) for verdict, device, classes in here if verdict == "allow"}
+    refused = {device for verdict, device, _ in here if verdict != "allow"}
+    for peer in (status.get("Peer") or {}).values():
+        if not peer.get("Online") or peer.get("OS") != "linux" or peer.get("Tags") or peer.get("UserID") != status["Self"]["UserID"]:
+            continue
+        try:
+            theirs = _rules(_usbguard(["list-rules"], [*ssh, peer["DNSName"].rstrip(".")]))
+        except (subprocess.SubprocessError, OSError):
+            continue  # not a MiOS machine, or one this login cannot reach
+        for verdict, device, classes in theirs:
+            covered = classes is not None and len(classes) == 1 and classes <= {"03", "08", "09", "0b", "e0"}  # rules.conf
+            if verdict != "allow" or device in refused or covered or {(device, classes), (device, None)} & known:
+                continue
+            rule = f"allow id {device}"
+            if classes is not None:
+                rule += " with-interface match-all { " + " ".join(f"{c}:*:*" for c in sorted(classes)) + " }"
+            _usbguard(["append-rule", rule])
+            known.add((device, classes))
+            print(f"[mios-usbguard] allowed as on {peer['DNSName'].split('.')[0]}: {device}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="MiOS USBGuard device authorization daemon and security policy manager (task_742)"
@@ -204,8 +260,11 @@ def main() -> int:
     parser.add_argument("--rules-file", default=DEFAULT_RULES_PATH, help="Path to USBGuard rules.conf")
     parser.add_argument("--udisks-file", default=DEFAULT_UDISKS_MOUNT_OPTIONS, help="Path to udisks mount options")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
+    parser.add_argument("--sync-peers", action="store_true", help="Allow the devices the owner allowed on their other MiOS machines")
 
     args = parser.parse_args()
+    if args.sync_peers:
+        return sync_peers()
 
     if args.evaluate:
         ifaces = [i.strip() for i in args.interfaces.split(",") if i.strip()]

@@ -39,7 +39,7 @@ defaults = {
     "tailscale_cidrs": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
     "allow_lan": False, "lan_cidrs": [], "allow_wsl_host": True, "security_layer": "tls",
     "tls_protocols": "TLSv1.2, TLSv1.3", "cert_dir": "/var/lib/mios-rdp",
-    "cert_days": 3650, "keyboard_layout": "us", "output": "",
+    "cert_days": 397, "keyboard_layout": "us", "output": "",
     "target_hz": 90, "refresh_pacing": "adaptive", "min_hz": 30,
     "capture_dmabuf": True, "render_cursor": "auto", "stats_seconds": 60,
     "max_bpp": 32, "gfx": False, "dynamic_resize": True,
@@ -169,7 +169,7 @@ ensure_cert() { # [dir owner days]: a per-host self-signed TLS cert + key, gener
     ( umask 077
       openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$days" \
           -subj "/CN=${cn}" -addext "subjectAltName=${san}" \
-          -addext "extendedKeyUsage=serverAuth" \
+          -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:FALSE" \
           -keyout "${KEY}.new" -out "${CERT}.new" >/dev/null 2>&1 )
     mv -f "${KEY}.new" "$KEY"; mv -f "${CERT}.new" "$CERT"
     chmod 0600 "$KEY"; chmod 0644 "$CERT"
@@ -573,7 +573,7 @@ except ValueError:
 if isinstance(t, dict) and "unit" in t:
     d = dict(d, grd_service=t["unit"])
 defaults = {
-    "enabled": True, "state_dir": "/var/lib/gnome-remote-desktop/mios-tls", "cert_days": 3650,
+    "enabled": True, "state_dir": "/var/lib/gnome-remote-desktop/mios-tls", "cert_days": 397,
     "credentials_file": "/etc/mios/secrets.env", "username_key": "MIOS_RDP_GNOME_USER",
     "password_key": "MIOS_RDP_GNOME_PASSWORD", "generate_credentials": True,
     "grd_user": "gnome-remote-desktop",

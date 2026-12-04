@@ -1,7 +1,7 @@
 #!/bin/bash
 # AI-hint: Classify the host's GPUs into iGPU (desktop) and dGPU (reserved for VMs and containers), put the graphical desktop on the iGPU through a mutter udev tag, and stage or arm whole-device vfio-pci reservation of the dGPU(s) with an IOMMU-group-aware ID list. Arming refuses unless a display is already connected to the iGPU.
 # AI-related: /usr/libexec/mios/vfio-config.sh, /usr/libexec/mios/vfio-toggle.sh, /usr/libexec/mios/vfio-check.sh, /usr/lib/udev/rules.d/61-mutter.rules, /etc/modprobe.d/vfio.conf, /usr/lib/tuned/profiles/mios-host/tuned.conf
-# AI-functions: main, parse_args, show_help, log_info, log_error, detect_gpus, igpu_connected, group_ids, cmd_status, cmd_igpu_desktop, cmd_reserve_dgpu
+# AI-functions: main, parse_args, show_help, log_info, log_error, detect_gpus, igpu_connected, group_ids, cmd_status, cmd_aliases, cmd_igpu_desktop, cmd_reserve_dgpu
 
 set -euo pipefail
 
@@ -11,6 +11,8 @@ UDEV_RULE="${MIOS_GPU_UDEV_RULE:-/etc/udev/rules.d/61-mios-mutter-primary-gpu.ru
 VFIO_CONF="${MIOS_VFIO_CONF:-/etc/modprobe.d/vfio.conf}"
 DRACUT_CONF="${MIOS_VFIO_DRACUT_CONF:-/etc/dracut.conf.d/mios-vfio.conf}"
 SYSFS="${MIOS_SYSFS:-/sys}"
+DEV="${MIOS_DEV:-/dev}"
+ALIAS_RULE="${MIOS_GPU_ALIAS_RULE:-/run/udev/rules.d/61-mios-gpu-aliases.rules}"
 IGPU_MAX_VRAM_MIB="${MIOS_IGPU_MAX_VRAM_MIB:-2048}"
 
 # Optional host overrides (PCI addresses, space separated): MIOS_IGPU_PCI, MIOS_DGPU_PCI.
@@ -26,6 +28,7 @@ Usage: $NAME <command> [options]
 
 Commands:
   status                    List GPUs with role, driver, display state and IOMMU group
+  aliases                   Name this boot's cards /dev/dri/igpu (the desktop's) and /dev/dri/dgpu (mios-gpu-roles.service)
   igpu-desktop [--remove]   Make mutter render the desktop on the iGPU (effective at next login)
   reserve-dgpu --plan       Show the vfio-pci reservation that would be written
   reserve-dgpu --arm --yes [--no-display-check]
@@ -95,6 +98,39 @@ cmd_status() {
     done < <(detect_gpus)
     [[ -f "$UDEV_RULE" ]] && echo "desktop-on-iGPU rule: $UDEV_RULE" || echo "desktop-on-iGPU rule: not installed"
     [[ -f "$VFIO_CONF" ]] && echo "vfio reservation:    $VFIO_CONF ($(grep -c . "$VFIO_CONF") lines)" || echo "vfio reservation:    not armed"
+}
+
+# The MiOS desktop session opens /dev/dri/igpu or /dev/dri/dgpu ([desktop.hyprland.hardware_profiles]) and refuses to
+# start when neither the alias nor a pci_file names a card. Name them from the hardware at every boot: the iGPU, else the
+# card the firmware shows the boot on, else the first card. An alias a host rule already made is left alone.
+cmd_aliases() {
+    local addr vendor device role driver vram card parent name desktop="" discrete="" boot="" first="" rules=""
+    while read -r addr vendor device role driver vram card; do
+        [[ "$card" != "-" ]] || continue
+        if [[ "$role" == igpu ]]; then desktop="${desktop:-$addr}"; else discrete="${discrete:-$addr}"; fi
+    done < <(detect_gpus)
+    if [[ -z "$desktop" ]]; then
+        for card in "$SYSFS"/class/drm/card[0-9]*; do
+            [[ "${card##*/}" != *-* && -e "$card/device" ]] || continue
+            parent="$(basename "$(readlink -f "$card/device")")"
+            first="${first:-$parent}"
+            if [[ -r "$card/device/boot_vga" && "$(<"$card/device/boot_vga")" == 1 ]]; then boot="${boot:-$parent}"; fi
+        done
+        desktop="${boot:-$first}"
+    fi
+    [[ -n "$desktop" ]] || { log_info "no graphics card; nothing to name"; return 0; }
+    for name in "igpu $desktop" "dgpu $discrete"; do
+        read -r name addr <<<"$name"
+        [[ -n "$addr" && ! -e "$DEV/dri/$name" ]] || continue
+        rules+="SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", KERNELS==\"$addr\", SYMLINK+=\"dri/$name\""$'\n'
+        log_info "$DEV/dri/$name is the card at $addr"
+    done
+    [[ -n "$rules" ]] || return 0
+    install -d "$(dirname "$ALIAS_RULE")"
+    printf '# AI-hint: Written by mios-gpu-roles aliases at this boot.\n%s' "$rules" >"$ALIAS_RULE"
+    udevadm control --reload
+    udevadm trigger --action=change --subsystem-match=drm
+    udevadm settle --timeout=10 || true
 }
 
 cmd_igpu_desktop() {
@@ -210,7 +246,7 @@ parse_args() {
     ARGS=("$@")
     case "$CMD" in
         -h|--help|"") show_help; exit 0 ;;
-        status|igpu-desktop|reserve-dgpu) ;;
+        status|aliases|igpu-desktop|reserve-dgpu) ;;
         *) log_error "Unknown command: $CMD"; exit 1 ;;
     esac
 }
@@ -218,6 +254,7 @@ parse_args() {
 main() {
     case "$CMD" in
         status) cmd_status ;;
+        aliases) cmd_aliases ;;
         igpu-desktop) cmd_igpu_desktop "${ARGS[@]:-}" ;;
         reserve-dgpu) cmd_reserve_dgpu "${ARGS[@]:-}" ;;
     esac
