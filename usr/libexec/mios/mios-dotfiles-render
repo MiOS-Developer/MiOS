@@ -115,6 +115,14 @@ def _panel_tokens(merged):
     return {"panel.pad_px": str(pad), "panel.inner_radius_px": str(max(0, rounding - pad))}
 
 
+def _home_app_rules(merged):
+    """One fapolicyd rule per folder. fapolicyd knows no ~ and no wildcard for subfolders, so every depth has its pattern."""
+    apps = merged["security"]["fapolicyd_apps"]
+    return "\n".join("allow perm=execute uid=1000 : path=" + ",".join(
+        f"glob:{home}/*/{folder}" + "/*" * depth for home in apps["homes"] for depth in range(1, apps["depth"] + 1))
+        for folder in apps["folders"])
+
+
 def _token_map(resolved):
     """value(UPPER) -> canonical token. Semantic names win over ansi_* (dict order)."""
     m = {}
@@ -167,6 +175,8 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
                 return edge[tok]
         if tok.startswith("panel.") and merged is not None:
             return _panel_tokens(merged)[tok]
+        if tok == "fapolicyd.home_apps" and merged is not None:
+            return _home_app_rules(merged)
         if tok.endswith(".hex") and _HEX.fullmatch(resolved.get(tok[:-4], "")):
             return resolved[tok[:-4]][1:]   # "#" starts a comment in some formats (hyprlang): the bare RRGGBB
         if tok not in resolved:

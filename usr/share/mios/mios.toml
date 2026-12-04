@@ -2760,9 +2760,28 @@ exempt_patterns = [
 
 [security.fapolicyd_trust]
 # Rebuilt after the final payload; writable trees, symlinks and ordinary data are excluded.
-roots = ["/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec", "/usr/lib/tuned/profiles"]
+roots = [
+  "/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec", "/usr/lib/tuned/profiles",
+  "/usr/local/lib/steam",   # Steam installed from Valve's archive instead of the package
+  # Scripts that services start: checks after boot, boot menu, new kernels, failing disks, power profiles, after sleep.
+  "/etc/greenboot", "/usr/lib/greenboot", "/etc/grub.d", "/etc/kernel/install.d", "/etc/smartmontools", "/etc/tuned", "/usr/lib/systemd/system-sleep",
+]
 manifest_path = "/etc/fapolicyd/trust.d/mios-native"
 max_path_bytes = 400
+
+[security.fapolicyd_apps]
+# Folders of a home from which the owner's login (UID 1000) may start programs that fapolicyd does not know.
+# The rest of the home, /tmp and everybody else's login stay blocked.
+folders = [
+  ".local/share/Steam",           # Steam, its games and Proton
+  ".local/share/lutris", "Games", # Lutris
+  ".local/share/umu",             # Proton for games outside Steam
+  ".cache/protontricks",
+  "AppImages",
+  ".local/share/mios",            # apps MiOS keeps for one login
+]
+homes = ["/home", "/var/home"]    # image installs use the second one
+depth = 12                        # levels of subfolders
 
 [security.fapolicyd_observe]
 enable = false
@@ -12710,6 +12729,8 @@ admin_password_bcrypt = ""
 [paths]
 var_root_git_dir = "${MIOS_VAR_DIR}/root-git"
 blade_env           = "/run/mios/blade.env"
+# Programs compiled here may run although fapolicyd does not know them, for the owner's login only (etc/fapolicyd/fapolicyd.rules).
+build_dir           = "/var/lib/mios/build"
 ai_dir              = "/usr/share/mios/ai"
 ai_models_dir       = "/srv/ai/models"
 ai_mcp_dir          = "/srv/ai/mcp"
@@ -19565,6 +19586,11 @@ literals = "js"
 template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
 target   = "usr/lib/mios/portal/mios-autoconfig.cfg"
 literals = "js"
+
+# The program policy of every machine; the build folder comes from [paths].build_dir.
+[dotfiles.registry.fapolicyd-rules]
+template = "usr/share/mios/theme/templates/fapolicyd.rules.tmpl"
+target   = "etc/fapolicyd/fapolicyd.rules"
 
 # Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 [dotfiles.registry.cockpit-branding]
