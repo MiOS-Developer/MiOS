@@ -264,6 +264,9 @@ class TestRender(Case):
         sheet = auto[auto.index("\nfunction miosPanelSheet("):auto.index("\nfunction ensureMiOSChatProvider(")]
         self.assertNotIn("clip-path", sheet)
         self.assertRegex(sheet, r"\.mios-ground \{[^}]*background: var\(--mios-bg\);")
+        # A square of it would stand out around the round panel.
+        self.assertIn(".mios-ground.around { background: none; }", sheet)
+        self.assertRegex(sheet, r"\.mios-ground\.right:not\(\.around\) \{\s*clip-path: inset\(.* round")
         panel = next(rule for rule in sheet.split("}\n") if rule.lstrip().startswith("[mios-side] {") and "z-index" in rule)
         self.assertRegex(panel, r"backdrop-filter: [^;]*blur\(")
         self.assertIn("view-transition-name: none !important;", panel)
@@ -281,6 +284,7 @@ class TestRender(Case):
                                    ("panel_transition_ms  = 220", "234", "transition: 234,"),
                                    ("panel_page_min_px    = 400", "407", "pageMinPx: 407,"),
                                    ("panel_min_height_px  = 224", "231", "minHeightPx: 231,"),
+                                   ("panel_pinned_gap_px  = 2", "3", "pinnedGap: 3,"),
                                    ("panel_page_light_pct = 45", "47", "pageLight: 47 / 100,"),
                                    ("panel_page_renew_ms  = 1000", "1100", "pageRenew: 1100,"),
                                    ("dock_hide_delay_ms       = 600", "613", "hideDelay: 613,"),

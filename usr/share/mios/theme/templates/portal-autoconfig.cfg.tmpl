@@ -149,6 +149,7 @@ const miosPanelOptions = {
   minHeightPx: @MIOS:desktop.portal.gecko.layout.panel_min_height_px@,
   maxHeightShare: @MIOS:desktop.hyprland.placement.max_height_ratio@,
   pageMinPx: @MIOS:desktop.portal.gecko.layout.panel_page_min_px@,
+  pinnedGap: @MIOS:desktop.portal.gecko.layout.panel_pinned_gap_px@,
   pageRenew: @MIOS:desktop.portal.gecko.layout.panel_page_renew_ms@,
   pageBlur: @MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@,
   pageLight: @MIOS:desktop.portal.gecko.layout.panel_page_light_pct@ / 100,
@@ -387,11 +388,19 @@ function miosPanelSheet() {
       border-radius: var(--mios-radius) !important;
       transition: translate ${time}, inset ${time}, border-radius ${time}, visibility ${time} !important;
     }
-    :is([mios-side="left"], .mios-ground.left) { inset: var(--mios-left-inset) !important; translate: var(--mios-left-away) !important; }
-    :is([mios-side="right"], .mios-ground.right) { inset: var(--mios-right-inset) !important; translate: var(--mios-right-away) !important; }
-    /* At the window's corners the window itself is round. */
-    :root[mios-left="beside"] :is([mios-side="left"], .mios-ground.left),
-    :root[mios-right="beside"] :is([mios-side="right"], .mios-ground.right) { border-radius: 0 !important; }
+    [mios-side="left"] { inset: var(--mios-left-inset) !important; translate: var(--mios-left-away) !important; }
+    [mios-side="right"] { inset: var(--mios-right-inset) !important; translate: var(--mios-right-away) !important; }
+    .mios-ground.left { inset: var(--mios-left-ground) !important; translate: var(--mios-left-away) !important; }
+    .mios-ground.right { inset: var(--mios-right-ground) !important; translate: var(--mios-right-away) !important; }
+    /* A pinned panel stays round, its corners inside those of the window. The page goes on under it and around them. */
+    :root[mios-left="beside"] [mios-side="left"], :root[mios-right="beside"] [mios-side="right"] {
+      --mios-radius: calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px));
+    }
+    :root[mios-left="beside"] .mios-ground.left, :root[mios-right="beside"] .mios-ground.right { border-radius: 0 !important; }
+    :root[mios-left="beside"] .mios-ground.left:not(.around), :root[mios-right="beside"] .mios-ground.right:not(.around) {
+      clip-path: inset(calc(${miosPanelOptions.pinnedGap} * var(--mios-px)) round
+        calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px))) !important;
+    }
     [mios-side] { visibility: hidden !important; }
     /* Visible at once, so that it can take the focus. */
     :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"] {
@@ -400,6 +409,8 @@ function miosPanelSheet() {
     }
     :root[mios-resizing] :is([mios-side][mios-side], .mios-ground) { transition-property: translate, visibility !important; }
     .mios-ground { overflow: scroll; scrollbar-width: none; background: var(--mios-bg); }
+    /* Around a panel there is only the page: behind a clear one, what is behind the window. */
+    .mios-ground.around { background: none; }
     .mios-ground canvas { display: block; }
     [mios-side] {
       z-index: 20 !important;
@@ -429,12 +440,10 @@ function miosPanelSheet() {
       view-transition-name: none !important;
     }
     [mios-side]::before { display: none !important; }
-    [mios-side="left"] { --mios-light: var(--mios-left-light); }
-    [mios-side="right"] { --mios-light: var(--mios-right-light); }
     [mios-side]::after {
       content: "" !important;
       position: absolute !important;
-      inset: var(--mios-light) !important;
+      inset: 0 !important;
       z-index: 1 !important;
       border: var(--mios-radius) solid transparent !important;
       border-image: url("${miosEdgeLight()}") @MIOS:desktop.hyprland.config.decoration.rounding@ stretch !important;
@@ -1197,13 +1206,12 @@ function hydrateMainWindowChrome(win) {
         panel.edge = name === "chat" && now.below ? "bottom" : side;
         const away = { left: [-out - width, 0], right: [out + width, 0], bottom: [0, height + out] }[panel.edge]
           .map(length => length + Math.sign(length) * miosPanelOptions.gap);
-        root.style.setProperty(`--mios-${side}-inset`, css(top, right, bottom, left));
+        const free = beside ? miosPanelOptions.pinnedGap : 0;
+        root.style.setProperty(`--mios-${side}-inset`, css(...[top, right, bottom, left].map(length => length + free)));
+        root.style.setProperty(`--mios-${side}-ground`, css(top, right, bottom, left));
         root.style.setProperty(`--mios-${side}-away`, panel.shown ? "none" : css(...away));
-        // The edge of a pane is lit where it is the window's.
-        root.style.setProperty(`--mios-${side}-light`,
-          css(...[top, right, bottom, left].map(length => beside && length > 0 ? -miosPanelOptions.radius : 0)));
         if (beside) {
-          page[panel.edge] = panel.edge === "bottom" ? height : width;
+          page[panel.edge] = (panel.edge === "bottom" ? height : width) - miosPanelOptions.pinnedGap;
           under[side] = { left: left * now.px, top: top * now.px, width: width * now.px, height: height * now.px };
         }
         if (panel.shown) root.setAttribute("mios-" + side, beside ? "beside" : "over");
@@ -1358,15 +1366,19 @@ function miosPageBeyond(win) {
   const doc = win.document;
   const views = new WeakMap();
   const grounds = ["left", "right"].map(side => {
-    const box = doc.createElementNS(html, "div");
-    box.className = "mios-ground " + side;
-    box.inert = true;
-    const canvas = box.appendChild(doc.createElementNS(html, "canvas"));
-    canvas.width = 0;
-    doc.getElementById("browser").prepend(box);
-    // All of the picture is kept ready: it moves without being drawn again.
-    win.windowUtils.setDisplayPortMarginsForElement(1e4, 1e4, 1e4, 1e4, box, 1);
-    return { side, box, canvas, place: null, part: null };
+    // Dimmed under the glass, and behind that as bright as the page, for what is seen around the panel.
+    const layers = ["", " around"].map(kind => {
+      const box = doc.createElementNS(html, "div");
+      box.className = "mios-ground " + side + kind;
+      box.inert = true;
+      const canvas = box.appendChild(doc.createElementNS(html, "canvas"));
+      canvas.width = 0;
+      doc.getElementById("browser").prepend(box);
+      // All of the picture is kept ready: it moves without being drawn again.
+      win.windowUtils.setDisplayPortMarginsForElement(1e4, 1e4, 1e4, 1e4, box, 1);
+      return { box, canvas };
+    });
+    return { side, layers, place: null, part: null };
   });
   const sketch = (width, height) => {
     const canvas = Object.assign(doc.createElementNS(html, "canvas"), { width, height });
@@ -1383,23 +1395,24 @@ function miosPageBeyond(win) {
   const drop = ground => {
     win.clearInterval(ground.flow);
     ground.part = null;
-    ground.canvas.width = 0;
+    for (const { canvas } of ground.layers) canvas.width = 0;
   };
-  // Shows a picture. The light of a video flows from one to the next.
-  const show = (ground, part, picture, flows) => {
-    const { canvas, part: last } = ground;
-    const { width, height } = picture;
-    const pen = canvas.getContext("2d");
+  // Shows a picture in each layer. The light of a video flows from one to the next.
+  const show = (ground, part, pictures, flows) => {
+    const { layers, part: last } = ground;
+    const { width, height } = pictures[0];
     let steps = flows && last && ["left", "top", "right", "bottom", "scale"].every(key => part[key] === last[key]) ? 12 : 1;
-    if (steps === 1) Object.assign(canvas, { width, height });
+    if (steps === 1) for (const { canvas } of layers) Object.assign(canvas, { width, height });
     ground.part = part;
     const step = () => {
-      if (steps === 1) {
-        win.clearInterval(ground.flow);
-        pen.clearRect(0, 0, width, height);
-      }
-      pen.globalAlpha = 1 / steps--;
-      pen.drawImage(picture, 0, 0);
+      if (steps === 1) win.clearInterval(ground.flow);
+      layers.forEach(({ canvas }, at) => {
+        const pen = canvas.getContext("2d");
+        if (steps === 1) pen.clearRect(0, 0, width, height);
+        pen.globalAlpha = 1 / steps;
+        pen.drawImage(pictures[at], 0, 0);
+      });
+      steps--;
     };
     win.clearInterval(ground.flow);
     ground.flow = win.setInterval(step, miosPanelOptions.pageRenew / 12);
@@ -1418,16 +1431,18 @@ function miosPageBeyond(win) {
   };
   const follow = view => {
     for (const ground of grounds) {
-      const { box, canvas, part } = ground;
+      const { layers, part } = ground;
       if (!part) continue;
       const { zoom, left, top } = shows(ground, view);
-      if (part.zoom !== zoom) {
-        part.zoom = zoom;
-        canvas.style.width = canvas.width * zoom / part.scale + "px";
-        canvas.style.height = canvas.height * zoom / part.scale + "px";
+      for (const { box, canvas } of layers) {
+        if (part.zoom !== zoom) {
+          canvas.style.width = canvas.width * zoom / part.scale + "px";
+          canvas.style.height = canvas.height * zoom / part.scale + "px";
+        }
+        // After a jump the old picture stays until the new one is there.
+        box.scrollTo({ left: (left - part.left) * zoom, top: (top - part.top) * zoom, behavior: "instant" });
       }
-      // After a jump the old picture stays until the new one is there.
-      box.scrollTo({ left: (left - part.left) * zoom, top: (top - part.top) * zoom, behavior: "instant" });
+      part.zoom = zoom;
     }
   };
   const covered = view => grounds.every(ground => {
@@ -1496,7 +1511,7 @@ function miosPageBeyond(win) {
         dim.pen.fillRect(0, 0, width, height);
       }
     }
-    show(ground, part, dim.canvas, view.moves);
+    show(ground, part, [dim.canvas, canvas], view.moves);
   };
   const renew = async () => {
     again = busy;
