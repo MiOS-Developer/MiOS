@@ -271,6 +271,7 @@ class TestConfiguratorSecurity(unittest.TestCase):
         parser = Controls()
         parser.feed(html.read_text())
         vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["browser"]["zen"]["chat_metadata"]
+        self.assertIs(vendor["enabled"], False, "private cohort launch needs explicit post-admission opt-in")
         self.assertEqual(set(parser.by_key), set(vendor))
         for key, value in vendor.items():
             control = parser.by_key[key]

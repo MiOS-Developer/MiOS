@@ -5807,7 +5807,9 @@ ai_sidebar_peek_px   = 6       # visible edge strip of the hidden AI sidebar; ho
 # application-exec stages a private, verified copy for the next natural Zen
 # launch. Only the GenAI provider metadata member changes; package, profile,
 # sandbox, enterprise policy and browser security preferences stay untouched.
-enabled = true
+# Opt in only after the published native cohort and exact private browser cohort
+# pass normal-policy execution and effective disposable-instance resource admission.
+enabled = false
 launcher = "launch-script.sh"
 launcher_file = "bin/launch-script.sh"
 app_dir = "zen"

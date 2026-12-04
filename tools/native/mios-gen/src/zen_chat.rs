@@ -1149,6 +1149,33 @@ max_files=10000
     }
 
     #[test]
+    fn disabled_metadata_preserves_launch_without_resource_preparation() {
+        // No launcher/resource settings exist and the root is unreadable as a
+        // source tree. Disabled launch must return before consulting either,
+        // querying Flatpak or creating a browser cache/cohort.
+        let doc: toml::Value = r#"[browser.zen]
+flatpak="app.zen_browser.zen"
+[browser.zen.chat_metadata]
+enabled=false
+"#
+        .parse()
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let unavailable_root = temp.path().join("unavailable-root");
+        let args = vec![
+            "/usr/bin/flatpak".into(),
+            "run".into(),
+            "--arch=x86_64".into(),
+            "app.zen_browser.zen".into(),
+            "--new-window".into(),
+            "about:blank".into(),
+        ];
+        assert!(Policy::parse(&doc).unwrap().is_none());
+        assert_eq!(prepare_launch(&unavailable_root, &doc, &args).unwrap(), args);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn policy_and_provider_boundaries_preserve_foreign_launches() {
         let mut doc = settings();
         assert!(Policy::parse(&doc).unwrap().is_some());
