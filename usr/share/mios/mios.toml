@@ -7213,7 +7213,7 @@ windows     = "/mnt/c/Windows/System32/shutdown.exe /r /t {delay_sec}"
 description = "Lock the workstation."
 args        = []
 permission  = "read"
-linux       = "loginctl lock-session"
+linux       = "loginctl lock-session auto"   # auto: the caller is usually a service, outside the session on the screen
 windows     = "/mnt/c/Windows/System32/rundll32.exe user32.dll,LockWorkStation"
 
 [recipes.list-drives]
@@ -11567,6 +11567,7 @@ pkgs = [
     "hyprland-guiutils",  # the "application is not responding" dialog; without it the compositor warns at every login
     # The configured glass login uses greetd, cage and the tuigreet fallback.
     "greetd", "cage", "tuigreet",
+    "hyprlock", "hypridle",  # the lock screen and what brings it up; the compositor only recommends them
     "alacritty",
     "plocate",
     "rofi",
@@ -23066,7 +23067,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"

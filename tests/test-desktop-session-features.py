@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt, Packages, ShellParts
+# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
 import importlib.machinery
 import importlib.util
 import json
@@ -234,6 +234,29 @@ class LockScreen(unittest.TestCase):
         said = result.stdout + result.stderr
         self.assertIn("Couldn't connect to a wayland compositor", said)
         self.assertNotIn("Config", said)
+
+
+class LockingOnRequest(unittest.TestCase):
+    """The session locks when logind asks it to and before the machine sleeps; hypridle is what listens."""
+
+    def test_the_lock_programs_are_installed_and_started(self):
+        self.assertLessEqual({"hyprlock", "hypridle"}, set(SSOT["packages"]["hyprland"]["pkgs"]))
+        self.assertIn("hypridle.service", SSOT["user_units"]["mios-desktop.target"]["Unit"]["Wants"].split())
+
+    @unittest.skipUnless(shutil.which("hypridle"), "hypridle is not installed")
+    def test_the_listener_finds_a_configuration_that_starts_the_locker(self):
+        with tempfile.TemporaryDirectory(prefix="mios-idle-") as home:  # no compositor here: it stops after reading it
+            env = {"PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "XDG_CONFIG_DIRS": str(ROOT / "etc/xdg")}
+            result = subprocess.run(["timeout", "10", "hypridle"], env=env, capture_output=True, text=True, timeout=20)
+        said = result.stdout + result.stderr
+        self.assertIn("Couldn't connect to a wayland compositor", said)
+        # "No rules configured" is right: it locks on request, not after a while.
+        errors = re.search(r"Config has errors:\n(.*?)\nProceeding", said, re.S)
+        self.assertEqual(errors.group(1) if errors else "No rules configured", "No rules configured")
+        settings = dict(re.findall(r"^\s*(\w+) = (.*)$", (ROOT / "etc/xdg/hypr/hypridle.conf").read_text(encoding="utf-8"), re.M))
+        self.assertTrue(settings["lock_cmd"].endswith("|| " + SSOT["desktop"]["topbar"]["commands"]["lock"]))
+        # Sleep and the assistant ask from outside the session on the screen: without "auto" logind finds no session to lock.
+        self.assertEqual({settings["before_sleep_cmd"], SSOT["recipes"]["lock-screen"]["linux"]}, {"loginctl lock-session auto"})
 
 
 class Launchers(unittest.TestCase):
