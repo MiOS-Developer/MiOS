@@ -277,7 +277,7 @@ resolve_seed() {
 
 resolve_config() {
     local port
-    port="$(mios_ssot_value ports agent_pipe 8640)"
+    port="$(mios_ssot_value ports agent_pipe 8700)"
     local url="http://localhost:${port}/configure"
     local html_path="${ROOT}/usr/share/mios/configurator/mios.html"
     log_info "Opening MiOS Configurator at ${url} ..."

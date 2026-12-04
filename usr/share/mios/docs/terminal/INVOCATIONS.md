@@ -25,18 +25,18 @@ Where the request goes once you press Enter:
         │  (verb? → exec the wrapper directly)
         │  (deterministic "open <app>" → mios-launch)
         ▼  (everything else → chat)
-  MIOS_AI_ENDPOINT  (resolves to the hermes port)
+  MIOS_AI_ENDPOINT  — agent-pipe (port key agent_pipe), the one address of MiOS AI
         ▼
-  MiOS-Hermes  — OpenAI-compatible agent gateway, tool-loop, sessions, skills
-        ▼  (front-ends route through it; agent-pipe (port key agent_pipe) orchestrates fan-out)
-  inference lanes (mios-llm-light on the llm_light port, gated heavy lanes)
+  MiOS-Hermes  — agent gateway: tool-loop, sessions, skills
+        ▼
+  inference lanes (CPU and GPU, this machine's and the mesh's)
         ▼
   pgvector memory (:5432)  ·  tools over MCP  ·  peers over A2A
 ```
 
 The CLI is intentionally thin: it resolves the layered system prompt, loads the
 tool schemas, streams tokens, and runs the function-calling roundtrip against
-**MiOS-Hermes** — the one gateway every front-end (Open WebUI, the chat
+**agent-pipe** — the one address every front-end (Open WebUI, the chat
 gateways, this CLI) targets. Per **Architectural Law 5 (UNIFIED-AI-REDIRECTS)**,
 it never hard-codes a vendor URL: it resolves the brain from `MIOS_AI_ENDPOINT`.
 

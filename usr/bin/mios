@@ -993,19 +993,12 @@ def main(argv: list[str]) -> int:
         _ep_port = urlsplit(ENDPOINT).port
     except ValueError:
         _ep_port = None
-    _orch_ports: set[int] = set()
     try:
         _, _, _exports = _ai_configuration()
-        for _pkey in ("MIOS_PORTS_AGENT_PIPE", "MIOS_PORTS_AI_LEGACY"):
-            _pval = str(_exports.get(_pkey) or "").strip()
-            if _pval.isascii() and _pval.isdecimal():
-                _orch_ports.add(int(_pval))
+        _orch_port = str(_exports.get("MIOS_PORTS_AGENT_PIPE") or "").strip()
     except Exception:
-        pass
-    is_orchestrator = (
-        "/agent-pipe" in ENDPOINT
-        or (_ep_port is not None and _ep_port in _orch_ports)
-    )
+        _orch_port = ""
+    is_orchestrator = "/agent-pipe" in ENDPOINT or (_ep_port is not None and str(_ep_port) == _orch_port)
     msgs: list[dict[str, Any]] = []
     if not is_orchestrator:
         msgs.append({"role": "system", "content": resolve_system_prompt()})

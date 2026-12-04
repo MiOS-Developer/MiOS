@@ -642,7 +642,7 @@ environments details now!!!!)"
 Architecture:
 
   OWUI                     ──┐
-  Hermes Discord gateway   ──┼──> :8640 (this service)
+  Hermes Discord gateway   ──┼──> agent-pipe (this service)
   future Slack/Telegram    ──┘        │
                                        ▼
                               :8642 (hermes-agent)

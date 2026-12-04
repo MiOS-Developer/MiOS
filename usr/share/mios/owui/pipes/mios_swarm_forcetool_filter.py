@@ -12,7 +12,7 @@ description: |
   natural/automatic (tool_choice=auto, the default).
 
   Mechanism: the inlet injects body.mios_flags.force_tool = true; the MiOS
-  Agent Pipe (:8640) sets tool_choice=required on the executor proxy for
+  Agent Pipe sets tool_choice=required on the executor proxy for
   this request. Honoured by tool-calling executors; a model that ignores
   it just behaves as auto. The inlet runs ONLY when the chip is selected.
 """

@@ -35,7 +35,7 @@ MiOS is already ~70% of this landscape. The agent plane (`CLAUDE.md` "AI stack")
 
 | Digest strategy | Existing MiOS mechanism |
 |---|---|
-| Triage & Handoff (front-desk router) | agent-pipe **router + refine** (`:8640`, `_env_grounding` + route hop) |
+| Triage & Handoff (front-desk router) | agent-pipe **router + refine** (port key `agent_pipe`, `_env_grounding` + route hop) |
 | Orchestrator-Worker / Agents-as-Tools | agent-pipe **council/swarm fan-out**; Hermes tool-loop (`:8642`); `delegation-prefilter` (`:8641`) injects `tool_choice=delegate_task` |
 | Creator-Verifier / critic loop | agent-pipe **critic/polish** hop |
 | Swarm topology + global tool surface | swarm agents get the **global verb/tool surface** (see `mios_swarm_tooluse_mcp_hybrid_fix`) |

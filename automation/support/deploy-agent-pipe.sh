@@ -35,9 +35,10 @@ else
 fi
 
 "$VENV" - <<'PY'
-import json, urllib.request
+import json, os, urllib.request
 try:
-    with urllib.request.urlopen("http://127.0.0.1:8640/v1/scheduler", timeout=6) as r:
+    port = os.environ.get("MIOS_PORTS_AGENT_PIPE") or "8700"
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/scheduler", timeout=6) as r:
         d = json.load(r)
     print("[deploy] /v1/scheduler priority_gate:",
           "PRESENT" if "priority_gate" in d else "ABSENT (old code still loaded?)")

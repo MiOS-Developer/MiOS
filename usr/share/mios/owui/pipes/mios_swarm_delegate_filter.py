@@ -14,7 +14,7 @@ description: |
   agent. OFF = natural/automatic (the default).
 
   Mechanism: the inlet injects body.mios_flags.force_delegate = true; the
-  MiOS Agent Pipe (:8640) reads it and runs _plan_swarm -> per-agent DAG
+  MiOS Agent Pipe reads it and runs _plan_swarm -> per-agent DAG
   (or the council fallback). The inlet runs ONLY when the chip is selected.
 """
 

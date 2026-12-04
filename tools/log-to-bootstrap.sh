@@ -202,7 +202,7 @@ Located in: \`../wiki/${MIOS_VERSION}/ai-integration/\`
 \`\`\`bash
 tar -xzf mios-context-*.tar.gz -C ~/mios-rag
 
-export OPENAI_BASE_URL="http://localhost:8642/v1"
+export OPENAI_BASE_URL="http://localhost:8700/v1"
 export OPENAI_API_KEY="\${MIOS_AI_KEY:-mios-local}"
 
 pip install langchain langchain-community pgvector psycopg
@@ -212,7 +212,7 @@ pip install langchain langchain-community pgvector psycopg
 Load knowledge graph into AI:
 
 \`\`\`bash
-curl --retry 5 --retry-delay 3 --connect-timeout 20 "\${OPENAI_BASE_URL:-http://localhost:8642/v1}/chat/completions" -H "Authorization: Bearer \${OPENAI_API_KEY:-mios-local}" -H "Content-Type: application/json" -d '{
+curl --retry 5 --retry-delay 3 --connect-timeout 20 "\${OPENAI_BASE_URL:-http://localhost:8700/v1}/chat/completions" -H "Authorization: Bearer \${OPENAI_API_KEY:-mios-local}" -H "Content-Type: application/json" -d '{
   "model": "mios-llm-light",
   "messages": [
     {"role": "system", "content": "You are grounded in the MiOS knowledge graph."},

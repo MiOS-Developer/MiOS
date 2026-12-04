@@ -388,7 +388,7 @@ if ($Action -ne 'Default') {
 
     if ($Action -eq 'Configure') {
         # Same door, straight to the one SSOT editor: mios-install's `configure`
-        # target opens the MiOS Portal / configurator (:8640/configure, else the
+        # target opens the MiOS Portal / configurator (/configure, else the
         # MiOS-DEV launcher, else the offline HTML).
         Write-Host "[*] Action: Configure. Fetching the repo and opening the MiOS configurator (Portal)..." -ForegroundColor Cyan
         $installer = Join-Path (Ensure-MiosBootstrapRepo) "installation\mios-install.ps1"

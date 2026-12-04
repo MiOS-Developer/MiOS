@@ -12,7 +12,7 @@ description: |
   the chat short-circuit. OFF = natural/automatic dispatch (the default).
 
   Mechanism: the inlet injects body.mios_flags.force_council = true; the
-  MiOS Agent Pipe (:8640) reads it per-request and overrides _pick_fanout_
+  MiOS Agent Pipe reads it per-request and overrides _pick_fanout_
   agents(force_council=True). The toggle-filter inlet runs ONLY when the
   operator has the chip selected, so OFF leaves every request untouched.
 """

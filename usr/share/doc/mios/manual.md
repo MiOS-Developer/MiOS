@@ -26,7 +26,7 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
 
 ### Part II: The Agentic AI Stack
 * **[Chapter 04: The Agentic AI Stack](manual/ch04-the-agentic-ai-stack.md)**
-  * [Unified AI Endpoint](manual/ch04-the-agentic-ai-stack.md#04_unified_ai_endpoint): Describes the routing of all AI interactions through the MIOS_AI_ENDPOINT (Hermes gateway, port key `hermes`).
+  * [Unified AI Endpoint](manual/ch04-the-agentic-ai-stack.md#04_unified_ai_endpoint): Describes the routing of all AI interactions through the MIOS_AI_ENDPOINT (agent-pipe, port key `agent_pipe`).
   * [Agent Pipe Orchestrator](manual/ch04-the-agentic-ai-stack.md#04_agent_pipe_orchestrator): Details the primary front door on the `agent_pipe` port used to route requests and fan out tasks.
   * [MiOS Hermes Gateway](manual/ch04-the-agentic-ai-stack.md#04_mios_hermes_gateway): Outlines the operation of the tool-loop gateway and session manager running on the `hermes` port.
   * [Inference Lanes](manual/ch04-the-agentic-ai-stack.md#04_inference_lanes): Maps the local token generation engines, llama.cpp proxy, and VRAM-gated heavy lanes.

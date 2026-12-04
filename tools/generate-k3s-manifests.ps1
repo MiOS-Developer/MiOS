@@ -21,6 +21,11 @@ if (-not (Test-Path $OutDir)) {
 
 Write-Host "🔍 [generate-k3s] Output directory: $OutDir"
 
+if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
+    . (Join-Path $Root 'installation\mios-common.ps1')
+}
+$agentPipePort = Get-MiosSsotValue -Section 'ports' -Key 'agent_pipe' -Default '8700' -TomlPath (Join-Path $Root 'usr\share\mios\mios.toml')
+
 $nodeYaml = Join-Path $OutDir "mios-node.yaml"
 $nodeManifestContent = @"
 # AI-hint: GENERATED k3s/k8s manifest for the MiOS mios-node pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh or generate-k3s-manifests.ps1.
@@ -47,7 +52,7 @@ spec:
     - name: MIOS_PORT
       value: "8650"
     - name: MIOS_AI_ENDPOINT
-      value: "http://127.0.0.1:8640"
+      value: "http://127.0.0.1:$agentPipePort/v1"
     ports:
     - containerPort: 8650
       hostPort: 8650

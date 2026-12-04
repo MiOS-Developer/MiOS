@@ -77,7 +77,6 @@ function Get-PortFromSsot([string]$envVar, [string]$key, [int]$default) {
 # Last-resort defaults MUST equal mios.toml [ports]; check_ps_port_fallback_ssot
 # in 98-drift-checks.sh fails the gate if any literal here drifts from the SSOT.
 $openWebuiPort = Get-PortFromSsot 'MIOS_PORTS_OPEN_WEBUI' 'open_webui' 8200
-$hermesPort    = Get-PortFromSsot 'MIOS_PORTS_HERMES' 'hermes' 8720
 # Where agent-pipe asks for the Portal login. Its own port asks this machine's programs for none: never served.
 $portalPort    = Get-PortFromSsot 'MIOS_PORTS_PORTAL_TAILNET' 'portal_tailnet' 8730
 $hermesDashPort= Get-PortFromSsot 'MIOS_PORTS_HERMES_DASHBOARD' 'hermes_dashboard' 8210
@@ -108,7 +107,6 @@ if ($searxngPort -lt 1 -or $searxngPort -gt 65535) {
 
 $SERVICES = @(
     @{ port=$openWebuiPort;  name='open-webui';  label='Open WebUI' }
-    @{ port=$hermesPort;     name='hermes';      label='Hermes-Agent (/v1 + agent)' }
     @{ port=$hermesDashPort; name='hermes-dash'; label='Hermes Dashboard' }
     @{ port=$forgePort;      name='forgejo';     label='Forgejo (git web)' }
     @{ port=$cockpitPort;    name='cockpit';     label='Cockpit (host console)' }

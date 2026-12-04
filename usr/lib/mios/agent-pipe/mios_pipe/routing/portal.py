@@ -194,7 +194,7 @@ def _discover_portal_services() -> list[dict]:
             except OSError:
                 continue
             m = re.search(r"(https?)://[^:/]+:(\d+)(/\S*)?", url)
-            if not m:
+            if not m or (m.group(3) or "").startswith("/v1"):   # an API behind MiOS AI, no page of its own
                 continue
             scheme, port, path = m.group(1), m.group(2), (m.group(3) or "/")
             if port in seen:

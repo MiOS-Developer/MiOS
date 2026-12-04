@@ -220,15 +220,11 @@ agent would hit.
 ## Switching to a different local runtime
 
 `MIOS_AI_ENDPOINT` is the only thing that moves; the pgvector store and the
-recipe above are unchanged. The MiOS lanes are named by *function*, not by
-upstream tool:
+recipe above are unchanged. MiOS AI has one address and picks the lane itself:
 
 | Runtime | `MIOS_AI_ENDPOINT` | `MIOS_AI_MODEL` |
 | --- | --- | --- |
-| MiOS unified endpoint (canonical) | `http://localhost:<[ports].hermes>/v1` | `granite4.1:8b` (mios.toml `[ai].model`) |
-| `mios-llm-light` lane direct (llama.cpp via the upstream llama-swap proxy) | `http://localhost:<[ports].llm_light>/v1` | per `mios-llm-light.yaml` model map |
-| `mios-llm-heavy` lane (vLLM, gated) | `http://localhost:<[ports].vllm>/v1` | `mios-heavy` (served-name) |
-| `mios-llm-heavy-alt` lane (SGLang, gated) | `http://localhost:<[ports].sglang>/v1` | `mios-heavy` |
+| MiOS AI (the default) | `http://localhost:<[ports].agent_pipe>/v1` | `granite4.1:8b` (mios.toml `[ai].model`) |
 | vLLM (generic) | `http://localhost:8000/v1` | (per served model id) |
 | SGLang (generic) | `http://localhost:30000/v1` | (per served model id) |
 | LM Studio | `http://localhost:1234/v1` | (per LM Studio loaded model) |

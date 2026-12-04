@@ -108,12 +108,12 @@ class TestSeatActivatesNothing(unittest.TestCase):
         seat = set(self.d["blade"].get("seat_side") or [])
         self.assertEqual(seat, {
             "mios-agent-pipe",        # the front door every client dials
-            "mios-ai-legacy-forward", # the same front door on the legacy port
             "hermes-dashboard",       # the UI
             "mios-hermes-browser",    # the browser the person watches
             "mios-hermes-tail",       # the journal view
             "mios-ttyd-bash",         # a pty
             "mios-ttyd-powershell",   # a pty
+            "mios-gdm-remote",        # the remote login, on demand
         })
 
     def test_the_ungated_register_is_drained(self):

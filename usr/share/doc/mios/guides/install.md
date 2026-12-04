@@ -46,14 +46,13 @@ This is the endpoint MiOS itself uses. Two unit identities matter:
 
 The KB ingestion only needs an OpenAI-compatible `/embeddings` surface (for
 chunk vectors) and a `/chat/completions` surface (for queries and evals). On
-MiOS, embeddings come from `mios-llm-light` and chat from the Hermes gateway —
-both reachable through `MIOS_AI_ENDPOINT`.
+MiOS, both are at `MIOS_AI_ENDPOINT`.
 
 ```bash
 # 0. Set the unified env vars (or rely on /etc/profile.d/mios-env.sh).
 #    MIOS_AI_ENDPOINT is the single OpenAI-compat endpoint every MiOS agent/tool
 #    targets (Architectural Law 5). The canonical default is the unified surface:
-export MIOS_AI_ENDPOINT=${MIOS_AI_ENDPOINT:-http://localhost:${MIOS_PORTS_HERMES}/v1}
+export MIOS_AI_ENDPOINT=${MIOS_AI_ENDPOINT:-http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1}
 export MIOS_AI_KEY=${MIOS_AI_KEY:-}                          # empty key accepted locally
 export MIOS_AI_MODEL=${MIOS_AI_MODEL:-mios-hermes}           # canonical mios.toml [ai] model
 export MIOS_AI_EMBED_MODEL=${MIOS_AI_EMBED_MODEL:-nomic-embed-text}  # served by mios-llm-light on the llm_light port
