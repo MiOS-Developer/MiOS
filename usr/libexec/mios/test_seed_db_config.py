@@ -42,6 +42,18 @@ class TestLogicalPhaseCatalog(unittest.TestCase):
             self.assertEqual(row["deps"], [rows[index-1]["script"]] if index else [])
             self.assertEqual(row["stage"], "container")
 
+    def test_a_build_left_in_the_source_folder_does_not_replace_the_installed_program(self):
+        from unittest.mock import patch
+        started = []
+        def run(argv, **_):
+            started.append(argv[0])
+            return type("Result", (), {"stdout": '[{"name": "phase"}]'})
+        with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True), \
+                patch.object(seed_db_config.subprocess, "run", run), patch.dict(os.environ):
+            os.environ.pop("MIOS_MIOSD_BIN", None)
+            seed_db_config.get_build_phases(str(self.manifest))
+        self.assertEqual(started, ["/usr/libexec/mios/miosd"])
+
     def test_catalog_error_and_explicit_missing_native_binary_fail_before_connection(self):
         from unittest.mock import MagicMock, patch
         import types
