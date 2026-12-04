@@ -771,6 +771,33 @@ def test_unit_presets_enable_the_roster():
           f"disabled before, at their preset after, {len(held)} held; a later disable and the host's own units stay")
 
 
+def test_pull_lets_fapolicyd_run_new_programs():
+    """fapolicyd refuses a program that is not in its trust list, as every program an update adds."""
+    pull = pathlib.Path(_ROOT, "usr/bin/mios-pull").read_text()
+    assert pull.index("\n    trust_new_programs") < pull.index("/usr/libexec/mios/role-apply --no-start")
+    function = _function(pull, "trust_new_programs")
+    harness = """set -euo pipefail
+trusted=0 NS=run
+warn() { echo "WARN $*"; }
+sleep() { trusted=$((trusted + 1)); }
+run() {
+    case "$*" in
+        "systemctl -q is-active fapolicyd.service") [[ "$ACTIVE" == 1 ]] ;;
+        */mios-unit-presets*) (( trusted > 2 )) && echo "presets can run" >&2 ;;
+        *) echo "$*" >&2; [[ "$*" != "$FAILS"* ]] ;;
+    esac
+}
+""" + function + "\ntrust_new_programs\necho done\n"
+    steps = ["/usr/libexec/mios/miosd harden --refresh-trust", "fapolicyd-cli --update"]
+    for active, fails, want in (("0", "none", []), ("1", "none", steps), ("1", "/usr", steps[:1])):
+        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ACTIVE=active, FAILS=fails))
+        assert result.returncode == 0 and result.stdout.endswith("done\n"), result
+        assert result.stderr.splitlines() == want, result
+        assert ("WARN" in result.stdout) == (fails != "none"), result
+    print("PASS mios-pull: fapolicyd learns the new programs before they run")
+
+
 def test_native_runtime_check_rejects_dynamic_or_missing():
     """The installer's last native gate: miosd native-runtime-check over a disposable root.
 
@@ -1593,6 +1620,7 @@ def main() -> int:
     test_linux_install_failure_propagation()
     test_unsupported_host_rejected_before_mutation()
     test_unit_presets_enable_the_roster()
+    test_pull_lets_fapolicyd_run_new_programs()
     test_native_runtime_check_rejects_dynamic_or_missing()
     test_target_prerequisite_failures_stop_the_target()
     test_bootstrap_launchers_reach_the_installer()

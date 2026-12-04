@@ -127,6 +127,21 @@ if [[ "$SKIP_AUTOMATION" != "1" ]]; then
     done
 fi
 
+# fapolicyd refuses a program that is not in its trust list, as every program this update added.
+trust_new_programs() {
+    $NS systemctl -q is-active fapolicyd.service 2>/dev/null || return 0
+    if ! { $NS /usr/libexec/mios/miosd harden --refresh-trust && $NS fapolicyd-cli --update; } >/dev/null; then
+        warn "fapolicyd did not get the new trust list: it blocks the programs this update added"
+        return 0
+    fi
+    # fapolicyd reads the list in the background.
+    for _ in {1..30}; do
+        $NS /usr/libexec/mios/mios-unit-presets --help >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    warn "fapolicyd still blocks the programs this update added"
+}
+
 if [[ "$SKIP_DAEMON_RELOAD" != "1" ]]; then
     say "refreshing sysusers / tmpfiles / daemon-reload ..."
     SYSTEMD_PID=$(pidof systemd 2>/dev/null | tr ' ' '\n' | head -1)
@@ -142,6 +157,7 @@ if [[ "$SKIP_DAEMON_RELOAD" != "1" ]]; then
     $NS systemd-sysusers 2>&1 | tail -2 || true
     $NS systemd-tmpfiles --create 2>&1 | tail -2 || true
     $NS systemctl daemon-reload 2>&1 | tail -2 || true
+    trust_new_programs
     # The role's capability markers and the units this update added (enabled for the next boot).
     say "applying the role and the unit presets ..."
     $NS /usr/libexec/mios/role-apply --no-start 2>&1 | tail -8 || warn "role-apply returned non-zero"
