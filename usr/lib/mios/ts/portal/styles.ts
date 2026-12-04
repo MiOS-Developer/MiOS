@@ -16,7 +16,7 @@ export function homeCss(phoneMaxPx: number, glass?: Glass): string {
   return `
 :root{color-scheme:dark;--mh-side-w:16rem;--mh-top-h:3.5rem;--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-gap:16px;
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) 62%,var(--fg));
---c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) 62%,var(--fg));--c-warn:var(--warn);
+--c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) 50%,var(--fg));--c-warn:color-mix(in srgb,var(--warn) 74%,var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) 13%,transparent);--c-shade:color-mix(in srgb,var(--bg) 60%,transparent)}
 :root[data-theme=light]{color-scheme:light;--c-page:var(--fg);--c-text:var(--bg);--c-tint:var(--c-page);--c-link:var(--panel);
 --c-ok:color-mix(in srgb,var(--ok) 82%,var(--bg));--c-bad:color-mix(in srgb,var(--bad) 78%,var(--bg));--c-warn:color-mix(in srgb,var(--warn) 58%,var(--bg));
@@ -95,7 +95,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-grid{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));align-items:start}
 .mh-grid.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));align-items:stretch}
 .mh-grid+.mh-section,.mh-actions+.mh-grid{margin-top:26px}
-.mh-actions+.mh-grid{margin-top:14px;align-items:start}
+.mh-actions+:is(.mh-grid,.mh-hostcard){margin-top:14px;align-items:start}
 .mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:16px 18px;min-width:0}
 .mh-card.full{grid-column:1/-1}
 .mh-card>h2{font-size:17px;font-weight:600;margin:0 0 12px}
@@ -125,8 +125,8 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .mh-btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 16px;border-radius:999px;border:1px solid var(--mh-line);background:var(--mh-hover);color:var(--c-text);font:inherit;font-size:14px;cursor:pointer;white-space:nowrap}
 .mh-btn:hover{border-color:var(--c-link);text-decoration:none}
-.mh-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
-.mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 82%,var(--fg))}
+.mh-btn.primary{background:color-mix(in srgb,var(--accent) 84%,var(--fg));border-color:transparent;color:var(--bg);font-weight:600}
+.mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 70%,var(--fg))}
 .mh-btn.danger{border-color:var(--c-bad)}
 .mh-links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:10px}
 .mh-state{border:1px dashed var(--mh-line);border-radius:var(--mh-rad);padding:18px 20px;font-size:14px;color:var(--mh-dim)}
@@ -134,6 +134,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-state p{margin-top:4px}
 .mh-state:is(.off,.error){border-style:solid;border-color:color-mix(in srgb,var(--c-bad) 45%,var(--mh-line))}
 .mh-card .mh-state,.mh-foot .mh-state{padding:0;border:0}
+.mh-frame>.mh-state{border:0}
 .mh-wrap{position:relative;overflow-x:auto;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-table{width:100%;border-collapse:collapse;font-size:14px}
 .mh-table th{text-align:left;font-weight:600;color:var(--mh-dim);font-size:13px;padding:10px 16px}
@@ -182,9 +183,9 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-form{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 16px}
 .mh-form :is(input,select){flex:1;min-width:12rem;max-width:34rem}
 .mh-empty{color:var(--mh-dim);font-size:14px}
-.mh-home{max-width:46rem;margin:0 auto;padding-top:9vh;display:grid;gap:18px}
+.mh-home{max-width:46rem;margin:0 auto;padding-top:9vh;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 .mh-home h1{font-size:30px;font-weight:600;line-height:1.2;text-align:center;text-wrap:balance}
-.mh-ask{display:grid;gap:14px;justify-items:center}
+.mh-ask{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;justify-items:center}
 .mh-ask-row{display:flex;gap:8px;width:100%;padding:8px;border:1px solid var(--mh-line);border-radius:999px;background:var(--mh-solid);box-shadow:0 12px 34px var(--mh-shadow)}
 .mh-ask-row:focus-within{border-color:var(--c-link)}
 .mh-ask-row input{flex:1;min-width:0;min-height:48px;padding:0 18px;border:0;background:transparent;color:var(--c-text);font:inherit;font-size:18px;outline:none}

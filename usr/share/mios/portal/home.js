@@ -2,51 +2,10 @@
 (function () {
 "use strict";
 // ---- facts.ts
-// AI-hint: The MiOS Portal home's data contract: the facts agent-pipe serves at GET /portal/home.json (a whitelisted projection of the layered mios.toml plus live probes) and GET /portal/home/desktops, and the view model the Portal builds from them. Types only, plus the payload object names.
-// AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home]
-// AI-functions: FACTS_OBJECT, DESKTOPS_OBJECT
-
 const FACTS_OBJECT = "mios.portal.home.facts";
 const DESKTOPS_OBJECT = "mios.portal.home.desktops";
 
-/** One [tailscale.serve.routes.<id>] row, credential names and probe lists dropped. */
-
-/** One [portal.home].nav page: its sidebar group, the [ports] keys whose web app lives there, its Cockpit page. */
-
-/** The glass tokens of [theme.shell] and the window rounding, as the page uses them. */
-
-/** [portal.home] as agent-pipe resolves it from the layered SSOT. */
-
-/** One [[terminal.sessions.peers]] row: identity files and known_hosts paths never leave the server. */
-
-/** A mounted file system; size_gb and used_pct are null for a network one (a dead server would hang the probe). */
-
-/** One node of `miosd sessions --list` (the global selector's inventory). */
-
-/** The operator's published session inventory: state is ok, stale, absent, refused, corrupt or unavailable. */
-
-/** What GET /portal/status tells the Updates page about this machine's image. */
-
-/** A credential-free launch target from `miosd remote-session resolve` ([remote.sessions]). */
-
-/** One option of `mios-rdp windows-sessions`: stream first, then RDP as the console user, then other accounts. */
-
-/** How a resolved link reaches its upstream. */
-
-/** Something on this machine a person should know about, with the page that shows more. */
-
-/** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command. */
-
-/** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
-
 // ---- links.ts
-// AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).
-// AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
-// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, parseRoute, startPlace, frameHref
-
-/** What the Portal knows about where it is answering from. */
-
-/** A MagicDNS name without its trailing root dot; "" for anything that is not a plain DNS name. */
 function bareDns(name        )         {
   const s = String(name || "").trim().replace(/\.$/, "");
   return /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(s) ? s : "";
@@ -57,7 +16,6 @@ function isLoopback(host        )          {
   return h === "" || h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h) || h === "0.0.0.0";
 }
 
-/** A host for a URL authority: IPv6 literals are bracketed; anything with URL syntax in it is refused. */
 function hostPart(host        )         {
   const h = String(host || "").trim();
   if (!h || /[\s/@?#\\]/.test(h)) return "";
@@ -65,7 +23,6 @@ function hostPart(host        )         {
   return h;
 }
 
-/** A route mount path joined with an app path: "/" + "/guacamole/" is "/guacamole/", "/share/" + "/" is "/share/". */
 function joinPath(base        , path        )         {
   const b = String(base || "/").replace(/\/+$/, "");
   const p = String(path || "/");
@@ -76,10 +33,6 @@ function portSuffix(scheme        , port        )         {
   return (scheme === "https" && port === 443) || (scheme === "http" && port === 80) ? "" : ":" + port;
 }
 
-/**
- * The tailnet URL of a serve route on `dns`: a front_door route listens on [ports].tailnet_https under its
- * path; any other https route listens at its upstream's port number. "" when serve or the route is off.
- */
 function serveHref(ssot      , routeId        , dns        , appPath        )         {
   const route                    = ssot.serve.routes[routeId];
   const name = bareDns(dns);
@@ -89,17 +42,12 @@ function serveHref(ssot      , routeId        , dns        , appPath        )   
   return "https://" + name + portSuffix("https", port) + joinPath(route.path || "/", appPath);
 }
 
-/** A [urls] value "scheme://localhost:${MIOS_PORTS_<KEY>}/path" -> its scheme, [ports] key and path. */
 function parseUrlTemplate(value        )                                                           {
   const m = /^(https?):\/\/(?:localhost|127\.0\.0\.1):\$\{MIOS_PORTS_([A-Z0-9_]+)\}(\/[^\s]*)?$/.exec(String(value || ""));
   if (!m) return null;
   return { scheme: m[1], portKey: m[2].toLowerCase(), path: m[3] || "/" };
 }
 
-/**
- * The named Tailscale Service carrying a route, as svc:<label> at <label>.<tailnet>: the first https route of a
- * service under a path answers on the bare name, a later one on its upstream's port (mios-tailscale-sync).
- */
 function serviceHref(ssot      , routeId        , suffix        , appPath        )         {
   const sfx = bareDns(suffix);
   if (!ssot.services.enabled || !sfx) return "";
@@ -117,11 +65,6 @@ function serviceHref(ssot      , routeId        , suffix        , appPath       
   return "";
 }
 
-/**
- * Every link of one app, best first. The primary is the serve route on this node's MagicDNS name, else
- * [portal].public_host:port, else the host the client reached the Portal by with the app's port, else
- * localhost. Alternates: the tailnet-wide named service, then agent-pipe's same-origin proxy.
- */
 function appLinks(ctx             , app                                                                    )         {
   const { ssot } = ctx;
   const port = ssot.ports[app.portKey];
@@ -143,10 +86,6 @@ function appLinks(ctx             , app                                         
   return out;
 }
 
-/**
- * A mesh host's own Portal root. Every MiOS host resolves the same vendor SSOT, so a peer's Portal answers
- * where this node's does: its MagicDNS root while the portal route is a front door, else agent-pipe's port.
- */
 function portalRoot(ssot      , dns        , address        , self         )         {
   if (self) return "/";
   const front = serveHref(ssot, "portal", dns, "/");
@@ -156,10 +95,6 @@ function portalRoot(ssot      , dns        , address        , self         )    
   return host && typeof port === "number" ? "http://" + host + ":" + port + "/" : "";
 }
 
-/**
- * A host's browser terminal: its [tailscale.serve.routes.ttyd_bash] route when on, else the terminal page of
- * its own Portal (the same-origin ttyd bridge; this host's opens inline).
- */
 function webTerminal(ssot      , dns        , portal        , self         )         {
   const port = ssot.ports["ttyd_bash"];
   if (typeof port !== "number") return "";
@@ -169,7 +104,6 @@ function webTerminal(ssot      , dns        , portal        , self         )    
   return portal ? portal.replace(/\/$/, "") + "/portal/terminal/" + port : "";
 }
 
-/** ssh://host:[ports].ssh -- the client's SSH app signs in; the remote logon opens the session selector. */
 function sshHref(ssot      , dns        , address        )         {
   const host = hostPart(bareDns(dns) || address);
   const port = ssot.ports["ssh"];
@@ -177,14 +111,10 @@ function sshHref(ssot      , dns        , address        )         {
   return "ssh://" + host + ":" + port;
 }
 
-/** Where the Portal stands: a machine ("" = all machines), a page, and one service on it. */
-
-/** "#/storage", "#/@mios-b550/storage", "#/files/forge_http". */
 function routeHref(host        , page        , item = "")         {
   return "#/" + [host ? "@" + encodeURIComponent(host) : "", encodeURIComponent(page), encodeURIComponent(item)].filter(Boolean).join("/");
 }
 
-/** A page address back to its parts; null for no address, an unknown page or a broken escape. */
 function parseRoute(hash        , pages          )               {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
   try {
@@ -196,10 +126,6 @@ function parseRoute(hash        , pages          )               {
   }
 }
 
-/**
- * The first page: the address in the link, else the last page and machine of someone who comes back. Right after
- * signing in it is the first page (search and chat), still for the chosen machine.
- */
 function startPlace(hash        , pathname        , saved        , signedIn         , pages          )        {
   const linked = parseRoute(hash, pages);
   if (linked) return linked;
@@ -208,10 +134,6 @@ function startPlace(hash        , pathname        , saved        , signedIn     
   return signedIn ? { host: last.host, page: pages[0] || "", item: "" } : last;
 }
 
-/**
- * Another machine's page inside this one, or "" when the browser would not keep its sign-in there: both pages must be
- * https names of the same tailnet. That machine signs the person in itself; no session is passed on.
- */
 function frameHref(portal        , page        , here                                        , suffix        )         {
   const tail = "." + bareDns(suffix).toLowerCase();
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
@@ -220,10 +142,6 @@ function frameHref(portal        , page        , here                           
 }
 
 // ---- desktops.ts
-// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
-// AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery, ideTiles
-
 const APP_LABELS                                  = [
   ["rdp:", "Remote Desktop app"],
   ["moonlight:", "Moonlight"],
@@ -232,20 +150,17 @@ const APP_LABELS                                  = [
   ["vnc:", "VNC app"],
 ];
 
-/** The button label for an app URI, by scheme. */
 function appLabel(uri        )         {
   const lower = String(uri || "").toLowerCase();
   for (const [scheme, label] of APP_LABELS) if (lower.startsWith(scheme)) return label;
   return "Default app";
 }
 
-/** A safe download name for a generated .rdp file. */
 function rdpFilename(host        , id        )         {
   const stem = (String(host || "host") + "-" + String(id || "session")).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   return (stem || "session") + ".rdp";
 }
 
-/** Only launch schemes a session can use; anything else (javascript:, data:, file:) is dropped. */
 function safeUri(uri                           )         {
   const u = String(uri || "");
   return /^(rdp|moonlight|steam|ssh|vnc):\/\//i.test(u) || /^https:\/\//i.test(u) ? u : "";
@@ -276,7 +191,6 @@ function windowsActions(host        , o               )                  {
   return out;
 }
 
-/** Where graphical sessions may open, from the catalogue's options entry; the first is the default. */
 function deliveryChoices(facts              )           {
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const opts = entries.find((e) => e.type === "options");
@@ -285,12 +199,6 @@ function deliveryChoices(facts              )           {
   return got.length ? got : allowed;
 }
 
-/**
- * The host's desktop options. Catalogue targets keep catalogue order (entry, then transport); without any,
- * the Windows probe's options keep theirs (stream, console reconnect, other accounts). Either way an option
- * that carries a warning (it disconnects a signed-in user) is moved after every option that does not, and
- * terminal entries are left to the Terminals section.
- */
 function desktopOptions(facts              )              {
   const host = facts.host;
   const entries = facts.catalogue ? facts.catalogue.entries : [];
@@ -350,12 +258,6 @@ function desktopOptions(facts              )              {
   };
 }
 
-/**
- * The host's IDE rows ([remote.sessions] entries of type ide), in catalogue order: the https tailnet URL while its
- * serve route is on, the ssh port forward with the localhost URL it opens, and the phone client's command. Anything
- * else in those fields (another scheme, a command that is no port forward) is dropped, and a row left with no way
- * in is not shown. The delivery choice is for graphical sessions: it never hides the IDE.
- */
 function ideTiles(facts              )            {
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const out            = [];
@@ -381,7 +283,6 @@ function ideTiles(facts              )            {
   return out;
 }
 
-/** Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. */
 function filterDelivery(view             , delivery        )                  {
   const keep = (a               ) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
   return view.options
@@ -390,11 +291,6 @@ function filterDelivery(view             , delivery        )                  {
 }
 
 // ---- view.ts
-// AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.
-// AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
-// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, stubView, buildView
-
-/** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
 function titleCase(key        )         {
   return String(key || "").split(/[_\-\s]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 }
@@ -406,7 +302,6 @@ function unitTone(active        )       {
   return "muted";
 }
 
-/** Why a service is off on this machine, in words a person can act on; "" while it runs or starts. */
 function offReason(st                       )         {
   if (!st) return "systemd did not answer.";
   if (["active", "activating", "reloading"].includes(st.active)) return "";
@@ -445,11 +340,6 @@ function linkContext(f       )              {
 
 const WINDOWS_BACKENDS = ["windows-interop", "native-windows"];
 
-/**
- * The mesh: this node, every tailnet peer that is a MiOS node ([terminal.sessions].node_os, a
- * [tailscale.services].host_tags tag) or a Windows host, every configured [[terminal.sessions.peers]] row
- * and every node the global selector found. This node first, then online hosts, then by name.
- */
 function hostRows(f       )            {
   const { ssot } = f;
   const tn = f.probes.tailnet;
@@ -528,13 +418,11 @@ function hostRows(f       )            {
   return out.sort((a, b) => Number(b.self) - Number(a.self) || Number(b.online) - Number(a.online) || lc(a.label).localeCompare(lc(b.label)));
 }
 
-/** The page that lists a web app: the one [portal.home].nav names it on, else Apps. */
 function pageOf(nav           , portKey        )         {
   const owner = nav.find((n) => (n.services || []).includes(portKey));
   return owner ? owner.id : "apps";
 }
 
-/** Why a web app is off: its unit's reason, its container's state, or that nothing answers. */
 function appOff(f       , port        , ok                , unit                )         {
   if (ok !== false) return "";
   if (unit && unit.reason) return unit.reason;
@@ -543,11 +431,6 @@ function appOff(f       , port        , ok                , unit                
   return unit ? "It is running but does not answer yet." : "Nothing answers on port " + port + ".";
 }
 
-/**
- * Every web app and hosted UI the SSOT declares: each https [tailscale.serve.routes.*] row and each [urls]
- * entry that templates a [ports] key, merged on that key, minus [portal.home].hide_apps, grouped by the
- * [ports.categories] table that lists the key (in SSOT order).
- */
 function appGroups(f       )             {
   const { ssot } = f;
   const hide = ssot.home.hide_apps;
@@ -608,7 +491,6 @@ function appGroups(f       )             {
   return groups;
 }
 
-/** The AI lanes [portal.home].lanes names ([ports] keys), probed on their OpenAI /v1. */
 function laneRows(f       )            {
   const { ssot } = f;
   return ssot.home.lanes.filter((k) => typeof ssot.ports[k] === "number").map((key) => {
@@ -628,12 +510,10 @@ function laneRows(f       )            {
   });
 }
 
-/** Every [units] service with its systemd state (template rows such as user@${MIOS_UID} are skipped). */
 function unitRows(f       )            {
   return Object.keys(f.ssot.units).map((k) => unitRow(f, k)).filter((r)               => r !== null);
 }
 
-/** tmux-os sessions on every node the global selector reached, with each node's web terminal and ssh link. */
 function terminalView(f       , hosts           )                    {
   const snap = f.probes.sessions;
   const byName = (name        ) => hosts.find((h) => lc(h.name) === lc(name) || lc(h.dns.split(".")[0]) === lc(name) || lc(h.label) === lc(name));
@@ -661,16 +541,11 @@ function terminalView(f       , hosts           )                    {
   return { state: snap.state, detail: snap.detail, age_s: snap.age_s, nodes, local };
 }
 
-/**
- * The chat pane's page. Open WebUI loads its code and API from the site root, so it never starts under the
- * Portal's /portal/proxy/<port>/ and opens at its own address. Without it, the Portal's own chat page answers.
- */
 function chatHref(groups            )         {
   const owui = groups.flatMap((g) => g.tiles).find((t) => t.id === "open_webui");
   return owui ? owui.primary.href : "/v1";
 }
 
-/** What a person should know about this machine, worst first. */
 function noticesFor(f       , lanes           , spec                             )           {
   const out           = [];
   const p = f.probes;
@@ -690,9 +565,6 @@ function noticesFor(f       , lanes           , spec                            
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
 }
 
-/** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
-
-/** The empty view the shell renders at once from #mh-boot, so the navigation answers before any probe. */
 function stubView(boot      )       {
   const self          = {
     name: boot.host, label: boot.host, dns: "", address: "", os: "", kind: "mios", tags: [], online: true,
@@ -752,15 +624,10 @@ function buildView(f       , spec                  )       {
 }
 
 // ---- styles.ts
-// AI-hint: The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data.
-// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css), /usr/share/mios/mios.toml [colors] [theme.shell] [portal.home]
-// AI-functions: homeCss
-
 function bounded(n                    , low        , high        , fallback        )         {
   return typeof n === "number" && Number.isFinite(n) && n >= low && n <= high ? Math.round(n) : fallback;
 }
 
-/** The stylesheet for a phone breakpoint and the glass tokens; each is bounded so a bad SSOT value cannot break a rule. */
 function homeCss(phoneMaxPx        , glass        )         {
   const phone = bounded(phoneMaxPx, 320, 2000, 760);
   const rad = bounded(glass && glass.radius, 0, 40, 20), inset = bounded(glass && glass.inset, 0, 24, 6);
@@ -768,7 +635,7 @@ function homeCss(phoneMaxPx        , glass        )         {
   return `
 :root{color-scheme:dark;--mh-side-w:16rem;--mh-top-h:3.5rem;--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-gap:16px;
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) 62%,var(--fg));
---c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) 62%,var(--fg));--c-warn:var(--warn);
+--c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) 50%,var(--fg));--c-warn:color-mix(in srgb,var(--warn) 74%,var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) 13%,transparent);--c-shade:color-mix(in srgb,var(--bg) 60%,transparent)}
 :root[data-theme=light]{color-scheme:light;--c-page:var(--fg);--c-text:var(--bg);--c-tint:var(--c-page);--c-link:var(--panel);
 --c-ok:color-mix(in srgb,var(--ok) 82%,var(--bg));--c-bad:color-mix(in srgb,var(--bad) 78%,var(--bg));--c-warn:color-mix(in srgb,var(--warn) 58%,var(--bg));
@@ -847,7 +714,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-grid{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));align-items:start}
 .mh-grid.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));align-items:stretch}
 .mh-grid+.mh-section,.mh-actions+.mh-grid{margin-top:26px}
-.mh-actions+.mh-grid{margin-top:14px;align-items:start}
+.mh-actions+:is(.mh-grid,.mh-hostcard){margin-top:14px;align-items:start}
 .mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:16px 18px;min-width:0}
 .mh-card.full{grid-column:1/-1}
 .mh-card>h2{font-size:17px;font-weight:600;margin:0 0 12px}
@@ -877,8 +744,8 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .mh-btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 16px;border-radius:999px;border:1px solid var(--mh-line);background:var(--mh-hover);color:var(--c-text);font:inherit;font-size:14px;cursor:pointer;white-space:nowrap}
 .mh-btn:hover{border-color:var(--c-link);text-decoration:none}
-.mh-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
-.mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 82%,var(--fg))}
+.mh-btn.primary{background:color-mix(in srgb,var(--accent) 84%,var(--fg));border-color:transparent;color:var(--bg);font-weight:600}
+.mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 70%,var(--fg))}
 .mh-btn.danger{border-color:var(--c-bad)}
 .mh-links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:10px}
 .mh-state{border:1px dashed var(--mh-line);border-radius:var(--mh-rad);padding:18px 20px;font-size:14px;color:var(--mh-dim)}
@@ -886,6 +753,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-state p{margin-top:4px}
 .mh-state:is(.off,.error){border-style:solid;border-color:color-mix(in srgb,var(--c-bad) 45%,var(--mh-line))}
 .mh-card .mh-state,.mh-foot .mh-state{padding:0;border:0}
+.mh-frame>.mh-state{border:0}
 .mh-wrap{position:relative;overflow-x:auto;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-table{width:100%;border-collapse:collapse;font-size:14px}
 .mh-table th{text-align:left;font-weight:600;color:var(--mh-dim);font-size:13px;padding:10px 16px}
@@ -934,9 +802,9 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-form{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 16px}
 .mh-form :is(input,select){flex:1;min-width:12rem;max-width:34rem}
 .mh-empty{color:var(--mh-dim);font-size:14px}
-.mh-home{max-width:46rem;margin:0 auto;padding-top:9vh;display:grid;gap:18px}
+.mh-home{max-width:46rem;margin:0 auto;padding-top:9vh;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 .mh-home h1{font-size:30px;font-weight:600;line-height:1.2;text-align:center;text-wrap:balance}
-.mh-ask{display:grid;gap:14px;justify-items:center}
+.mh-ask{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;justify-items:center}
 .mh-ask-row{display:flex;gap:8px;width:100%;padding:8px;border:1px solid var(--mh-line);border-radius:999px;background:var(--mh-solid);box-shadow:0 12px 34px var(--mh-shadow)}
 .mh-ask-row:focus-within{border-color:var(--c-link)}
 .mh-ask-row input{flex:1;min-width:0;min-height:48px;padding:0 18px;border:0;background:transparent;color:var(--c-text);font:inherit;font-size:18px;outline:none}
@@ -991,10 +859,6 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-sha
 }
 
 // ---- render.ts
-// AI-hint: MiOS Portal HTML renderers (pure strings, every value escaped), laid out like Cockpit: top bar with the machine switcher, sidebar with search and pinned services, cards and tables, and one clear state (loading, off, empty, error) for every page. Home is web search and AI chat; every other page is a topic ([portal.home].nav) and lists the services that belong to it.
-// AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderMachines, renderPeer, renderSection, renderBlockedFrame
-
 function esc(value         )         {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
 }
@@ -1020,14 +884,12 @@ function fmtBytes(n        )         {
   return (n < 10 && i ? n.toFixed(1) : Math.round(n)) + " " + units[i];
 }
 
-/** An outbound link: same-origin paths and pages stay in the tab, anything else opens a new one. */
 function anchor(href        , label        , cls = "", extra = "")         {
   if (!href) return "";
   const external = !/^(\/(?!\/)|#)/.test(href);
   return '<a class="' + esc(cls) + '" href="' + esc(href) + '"' + (external ? ' target="_blank" rel="noopener"' : "") + extra + ">" + esc(label) + "</a>";
 }
 
-/** The one way a page says it has nothing to show, and why. */
 function renderState(kind                                       , title        , text = "", actions = "")         {
   return '<div class="mh-state ' + kind + '" data-state="' + kind + '"' + (kind === "error" ? ' role="alert"' : "") + '><h3>' + esc(title) + "</h3>" +
     (text ? "<p>" + esc(text) + "</p>" : "") + (actions ? '<div class="mh-actions">' + actions + "</div>" : "") + "</div>";
@@ -1042,7 +904,6 @@ function kv(k        , v         )         {
   return '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v == null || v === "" ? "-" : v) + "</code></div>";
 }
 
-/** The rows of a list from a probe: null means it did not answer, which is not the same as none. */
 function table   (view      , rows            , what        , empty        , heads          , row                    )         {
   if (!rows) {
     return view.ready ? renderState("error", "The list of " + what + " could not be read.", "This machine did not answer in time. The page tries again by itself.")
@@ -1053,7 +914,6 @@ function table   (view      , rows            , what        , empty        , hea
     rows.map((r) => "<tr>" + row(r).map((c, i) => '<td data-label="' + esc(heads[i]) + '">' + c + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
 }
 
-/** The pages that show one machine; the others show the whole mesh. */
 const MACHINE_PAGES = ["overview", "services", "storage", "network", "logs", "accounts", "updates"];
 
 function findHost(view      , name        )                      {
@@ -1065,9 +925,6 @@ function tilesOf(view      , page = "")            {
   return view.groups.flatMap((g) => g.tiles).filter((t) => !page || t.page === page);
 }
 
-// ---------------------------------------------------------------- shell
-
-/** The machine switcher's list: all machines, then every machine, the chosen one marked. */
 function renderHostList(view      , place       )         {
   const row = (host        , on         , tone      , label        , sub        ) =>
     '<li><a class="mh-host-item" href="' + esc(routeHref(host, place.page)) + '"' + (on ? ' aria-current="true"' : "") + ">" + dot(tone) +
@@ -1079,7 +936,6 @@ function renderHostList(view      , place       )         {
       h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.portalUp === false ? "Portal off" : "on")).join("");
 }
 
-/** What the menu button does: on a phone the sidebar is a drawer over the page, which then takes no input; else it folds away. */
 function drawer(phone         , open         )                                                               {
   return { navOpen: phone && open, navHidden: !phone && !open, pageInert: phone && open };
 }
@@ -1092,12 +948,10 @@ function navGroup(title        , items        )         {
   return items ? '<section class="mh-nav-group">' + (title ? "<h2>" + esc(title) + "</h2>" : "") + "<ul>" + items + "</ul></section>" : "";
 }
 
-/** A pinned service opens itself while it is up, else the page that says why it is off. */
 function pinLink(t         )         {
   return t.off ? routeHref("", t.page, t.id) : t.primary.href;
 }
 
-/** The sidebar: pinned services, then the pages of [portal.home].nav under their groups, the open one marked. */
 function renderNav(view      , place       )         {
   const pins = view.pins.map((id) => tilesOf(view).find((t) => t.id === id)).filter((t)               => Boolean(t));
   const groups           = [];
@@ -1109,7 +963,6 @@ function renderNav(view      , place       )         {
   return groups.map((g, i) => section(g) + (i ? "" : pinned)).join("");
 }
 
-/** What the sidebar search finds: pages, services (each on its own page) and machines. */
 function renderNavSearch(view      , place       , query        )         {
   const q = query.trim().toLowerCase();
   const has = (...words          ) => words.join(" ").toLowerCase().includes(q);
@@ -1126,14 +979,13 @@ function pinButton(view      , t                     )         {
   return t ? '<button class="mh-pin" type="button" data-act="pin" data-id="' + esc(t.id) + '" aria-pressed="' + on + '" aria-label="Pin ' + esc(t.label) + '">' + (on ? "Pinned" : "Pin") + "</button>" : "";
 }
 
-/** The page's machine and its way into Cockpit, which goes deeper; for AI chat, the chat itself. */
 function renderHead(view      , place       )         {
   const n                      = view.nav.find((x) => x.id === place.page);
   if (n && n.id === "chat") {
     return tilesOf(view, "chat").map((t) => '<span class="mh-note">' + esc(t.label + (t.off ? " is off: " + t.off : "")) + '</span><span class="mh-spacer"></span>' + pinButton(view, t) + (t.off ? "" : anchor(t.primary.href, "Open in a new tab", "mh-btn"))).join("");
   }
   if (!n || !MACHINE_PAGES.concat("terminals", "files").includes(n.id)) return "";
-  const self = onSelf(view, place);
+  const self = onSelf(view, place) || !MACHINE_PAGES.includes(n.id);
   const cockpit = tilesOf(view).find((t) => t.id === "cockpit");
   let more = "";
   if (self && n.cockpit && cockpit) {
@@ -1143,7 +995,6 @@ function renderHead(view      , place       )         {
   return '<span class="mh-note">' + esc(self ? view.self.label : "All machines") + '</span><span class="mh-spacer"></span>' + more;
 }
 
-/** Is this page about this machine? "All machines" of a lone machine is that machine. */
 function onSelf(view      , place       )          {
   const h = place.host ? findHost(view, place.host) : undefined;
   return h ? h.self : !place.host && view.ready && view.hosts.length === 1;
@@ -1156,13 +1007,11 @@ function hostTitle(view      , place       )                                    
   return { name: h ? h.label : place.host, sub: h ? (h.online ? h.dns || h.address || "this machine" : "off") : "unknown", tone: h && h.online ? "ok" : "muted" };
 }
 
-/** The switcher button: which machine the pages show. */
 function renderHostTitle(view      , place       )         {
   const t = hostTitle(view, place);
   return dot(t.tone) + '<span class="mh-hostname"><b>' + esc(t.name) + "</b><small>" + esc(t.sub) + '</small></span><span class="mh-caret" aria-hidden="true">&#9662;</span>';
 }
 
-/** The shell: top bar (menu button, machine switcher, session menu), the sidebar and one container per page. */
 function renderShell(view      , place       )         {
   const pages = view.nav.map((n, i) => '<section class="mh-page" data-page="' + esc(n.id) + '"' + (n.id === place.page ? "" : " hidden") + ">" +
     (i ? '<header class="mh-page-head"><h1 tabindex="-1">' + esc(n.label) + '</h1><span class="mh-head" data-head="' + esc(n.id) + '"></span></header>' : "") +
@@ -1193,14 +1042,12 @@ function renderShell(view      , place       )         {
     '<div class="mh-toast" data-toast role="status"></div></div>';
 }
 
-/** A browser refuses to show an http page inside an https one, so the pane links to it instead; "" when it may be framed. */
 function renderBlockedFrame(src        , pageProtocol        )         {
   if (pageProtocol !== "https:" || !src.startsWith("http:")) return "";
   return renderState("empty", "This page opens in its own tab.", "It has no secure address on this machine, so the Portal cannot show it here.",
     '<a class="mh-btn primary" href="' + esc(src) + '" target="_blank" rel="noopener">Open</a>');
 }
 
-/** Containers a refresh never re-renders: typed text, live embeds and frames keep their state. */
 function persistent(id        )         {
   if (id === "home") return HOME;
   if (id === "overview") return '<section class="mh-section" data-keep="status" data-self hidden><h2>Status and goals <span class="mh-badge" data-status-note></span></h2><div class="mh-grid" data-status-grid></div></section>';
@@ -1215,15 +1062,17 @@ function renderSection(title        , body        , doc = "")         {
   return '<section class="mh-section"><h2>' + esc(title) + "</h2>" + (doc ? '<p class="mh-doc">' + esc(doc) + "</p>" : "") + body + "</section>";
 }
 
-// ---------------------------------------------------------------- home: web search and AI chat
-
 const HOME = '<div class="mh-home"><h1 tabindex="-1">Search the web or ask MiOS AI</h1>' +
   '<form class="mh-ask" data-act="ask" role="search"><div class="mh-seg" role="radiogroup" aria-label="Search the web or ask MiOS AI">' +
   '<label><input type="radio" name="mode" value="web" checked><span>Web search</span></label><label><input type="radio" name="mode" value="ai"><span>MiOS AI</span></label></div>' +
   '<div class="mh-ask-row"><input name="q" type="text" enterkeyhint="search" autocomplete="off" aria-label="Search the web"><button class="mh-btn primary" type="submit">Search</button></div></form>' +
   '<div data-home-note role="status"></div><div data-home-out hidden></div><div class="mh-frame" data-home-chat hidden></div><div data-home-more></div></div>';
 
-/** Why the chosen way to ask is off, with the other one in reach; "" while it works. */
+function renderChatOff(view      )         {
+  const off = tilesOf(view, "chat").find((t) => t.off);
+  return off ? renderState("off", off.label + " is off.", off.off, anchor(routeHref("", "home"), "Ask MiOS AI on Home", "mh-btn primary") + anchor(routeHref(view.self.name, "services"), "Services", "mh-btn")) : "";
+}
+
 function renderHomeNote(view      , mode        )         {
   if (!view.ready) return "";
   if (mode === "ai") {
@@ -1237,7 +1086,6 @@ function renderHomeNote(view      , mode        )         {
     '<button class="mh-btn" type="button" data-act="ask-mode" data-value="ai">Ask MiOS AI instead</button>' + anchor(routeHref(view.self.name, "services"), "Services", "mh-btn"));
 }
 
-/** Under the input: pinned services, then what was asked before. */
 function renderHomeMore(view      , recent          )         {
   const pins = view.pins.map((id) => tilesOf(view).find((t) => t.id === id)).filter((t)               => Boolean(t));
   return (pins.length ? renderSection("Pinned", '<div class="mh-chips">' + pins.map((t) => anchor(pinLink(t), t.label + (t.off ? " (off)" : ""), "mh-chip" + (t.off ? " off" : ""))).join("") + "</div>") : "") +
@@ -1247,7 +1095,6 @@ function renderHomeMore(view      , recent          )         {
       : '<p class="mh-empty" data-state="empty">Your searches and chats in this browser will be listed here.</p>') + "</section>";
 }
 
-/** The results a person can open: http(s) addresses only. */
 function hitsOf(o               )                           {
   return o.results.filter((r) => /^https?:\/\//i.test(String(r.url || ""))).slice(0, 10);
 }
@@ -1263,8 +1110,6 @@ function renderResults(o               )         {
     '</ol><div class="mh-actions"><a class="mh-btn" href="' + esc(all) + '" target="_blank" rel="noopener">All results</a></div></section>';
 }
 
-// ---------------------------------------------------------------- services
-
 function linkLabel(l      )         {
   return VIA_LABEL[l.via] || l.via;
 }
@@ -1279,7 +1124,6 @@ function tile(view      , t         )         {
     (extra && !t.off ? '<div class="mh-links">' + extra + "</div>" : "") + "</div>";
 }
 
-/** The services that live on this page. */
 function placed(view      , page        , title        )         {
   const mine = tilesOf(view, page);
   return mine.length ? renderSection(title, '<div class="mh-grid">' + mine.map((t) => tile(view, t)).join("") + "</div>") : "";
@@ -1296,9 +1140,6 @@ function renderFiles(view      )         {
   return placed(view, "files", "Files, code and repositories") || renderState("empty", "No file or code service is set up on this machine.");
 }
 
-// ---------------------------------------------------------------- one machine
-
-/** Counters between two facts as one sample: CPU %, memory %, and bytes per second; null without a usable pair. */
 function sampleOf(prev                                    , t        , h           )                {
   const dt = prev ? t - prev.t : 0;
   const a = prev ? prev.h : {};
@@ -1309,7 +1150,6 @@ function sampleOf(prev                                    , t        , h        
     net: rate(a.net_bytes, h.net_bytes), disk: rate(a.disk_bytes, h.disk_bytes) };
 }
 
-/** One measure over time: a line from zero, its value now in words, and each value for the pointer. */
 function renderChart(title        , samples          , key                                )         {
   const pct = key === "cpu" || key === "mem";
   const fmt = (n        ) => (pct ? n + "%" : fmtBytes(n) + "/s");
@@ -1348,7 +1188,6 @@ function renderOverview(view      , samples           = [])         {
       renderChart("Network", samples, "net") + renderChart("Disk", samples, "disk") + "</div>", " full") + "</div>" + placed(view, "overview", "Administration");
 }
 
-/** Every [units] service, off ones with their reason, then the containers. */
 function renderServices(view      )         {
   const rest = (view.failed || []).filter((u) => !view.units.some((r) => r.unit === u));
   const rank = (u         ) => ["bad", "warn", "ok", "muted"].indexOf(u.tone);
@@ -1376,7 +1215,6 @@ function renderNetwork(view      )         {
       : view.ready ? renderState("empty", "This machine publishes no page on the tailnet.") : renderState("loading", "Loading..."), "Addresses other machines can open.") + placed(view, "network", "Network services");
 }
 
-/** The services whose log can be read; null while they load. */
 function renderLogPicker(list                    , port        )         {
   if (!list) return renderState("loading", "Loading the list of services...");
   if (!list.length) return renderState("empty", "No service on this machine keeps a log the Portal can read.");
@@ -1422,8 +1260,6 @@ function renderModels(view      )         {
       "<code>" + esc(l.models.slice(0, 4).join(", ") || "-") + "</code>", l.ms == null || l.tone !== "ok" ? "-" : esc(l.ms) + " ms"])) +
     renderSection("Agents and nodes", '<div class="mh-grid" data-fill="swarm">' + renderState("loading", "Loading agents...") + "</div>") + placed(view, "models", "Dashboards");
 }
-
-// ---------------------------------------------------------------- terminals and desktops
 
 function snapshotBanner(view      )         {
   const t = view.terminals;
@@ -1481,7 +1317,6 @@ function renderDesktops(view      )         {
     renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway");
 }
 
-/** One host's desktop options; an option with a warning asks before it opens. */
 function renderDesktopOptions(options                 , state        , detail        )         {
   if (!options.length) return '<p class="mh-empty">' + esc(state === "ok" ? "No graphical session is offered on this host." : detail || state) + "</p>";
   let group = "";
@@ -1497,7 +1332,6 @@ function renderDesktopOptions(options                 , state        , detail   
   }).join("");
 }
 
-/** One host's IDE tiles: open it on the tailnet, the phone client's command, the ssh tunnel and the URL it opens. */
 function renderIdeTiles(tiles           )         {
   return tiles.map((t) => '<div class="mh-option-group">' + esc(t.label) + "</div>" +
     '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
@@ -1526,7 +1360,6 @@ function renderHosts(view      )         {
     (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "");
 }
 
-/** A machine page while all machines are chosen: the machines themselves, or the choice of one. */
 function renderMachines(view      , page        )         {
   if (page === "overview" || !view.ready) return renderHosts(view);
   const label = (view.nav.find((n) => n.id === page) || { label: page }).label;
@@ -1534,7 +1367,6 @@ function renderMachines(view      , page        )         {
     view.hosts.filter((h) => h.kind === "mios" && h.online).map((h) => anchor(routeHref(h.name, page), h.label, "mh-btn")).join(""));
 }
 
-/** Another machine's page: why it cannot be shown and the ways left, or "" when that machine's own Portal shows it here. */
 function renderPeer(view      , place       , frame        )         {
   const h = findHost(view, place.host);
   const label = (view.nav.find((n) => n.id === place.page) || { label: place.page }).label;
@@ -1554,17 +1386,12 @@ function renderPeer(view      , place       , frame        )         {
 }
 
 // ---- app.ts
-// AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, the configurator, PWA install, logout.
-// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
-// AI-functions: bootPortalHome
-
 const RENDERERS                                                   = {
   overview: renderOverview, services: renderServices, storage: renderStorage, network: renderNetwork, logs: renderTracing, accounts: renderAccounts,
   updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: renderDesktops,
 };
 const FOCUSABLE = "a[href],button,summary,select,input,[tabindex]";
 const RECENT_MAX = 8;
-/** Shown inside another machine's Portal: that one has the bar, the sidebar and the memory. */
 const embedded = typeof window !== "undefined" && window.parent !== window;
 
 function q(sel        , root             = document)                     {
@@ -1589,7 +1416,6 @@ function stored   (key        )             {
   }
 }
 
-/** Tell a screen reader, and unless quiet show it for a moment too. */
 function toast(text        , quiet = false)       {
   const t = q("[data-toast]");
   if (!t) return;
@@ -1607,7 +1433,6 @@ async function getJson(url        )                                          {
   return r.ok ? ((await r.json())                           ) : null;
 }
 
-/** Replace a part of the page only when it changed, and keep the keyboard where it was. */
 function paint(el                    , html        )       {
   if (!el || (el                                  ).mhHtml === html) return;
   const at = el.contains(document.activeElement) ? Array.from(el.querySelectorAll(FOCUSABLE)).indexOf(document.activeElement           ) : -1;
@@ -1627,7 +1452,6 @@ function setStyle(boot      , px        )       {
   if (el.textContent !== css) el.textContent = css;
 }
 
-/** Colors: the person's choice, else [theme].mode; "auto" follows the device. */
 function setMode(boot      , given = "")       {
   const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
   const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
@@ -1638,7 +1462,6 @@ function setMode(boot      , given = "")       {
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f                     ));
 }
 
-/** Another machine's page in the frame takes the colors chosen here. */
 function tellPeer(f                   )       {
   if (f.src) f.contentWindow?.postMessage({ mios: "mode", mode: document.documentElement.getAttribute("data-theme") }, new URL(f.src).origin);
 }
@@ -1647,7 +1470,6 @@ function isPhone(s           )          {
   return window.matchMedia("(max-width:" + s.view.phone_max_px + "px)").matches;
 }
 
-/** On a phone the sidebar is a drawer over the page; on a wide screen the button folds it away for good. */
 function setDrawer(s           , open         )       {
   const shell = q(".mh-shell");
   const burger = q("[data-act=nav-toggle]");
@@ -1670,7 +1492,6 @@ function navShown(s           )          {
   return isPhone(s) ? q(".mh-shell")?.getAttribute("data-nav-open") === "true" : store("nav") !== "hidden";
 }
 
-/** The other machine whose page is open, or null for this one and for all machines. */
 function peerOf(s           )                                       {
   if (!s.place.host || s.place.page === (s.view.nav[0] || { id: "" }).id) return null;
   const host = findHost(s.view, s.place.host);
@@ -1702,6 +1523,7 @@ function renderPage(s           )       {
   const slot = q('[data-slot="' + id + '"]');
   if (id === "home") paintHome(s);
   if (id === "logs") paintLogs(s);
+  if (id === "chat" && !q('[data-frame="chat"] iframe')) openFrame("chat", s.view.chat, "Loading MiOS AI...", renderChatOff(s.view));
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
@@ -1722,7 +1544,6 @@ function loadOpenDesktops(s           )       {
   document.querySelectorAll(".mh-page:not([hidden]) details[data-desktop-host][open]").forEach((d) => void loadDesktops(s, d.getAttribute("data-desktop-host") || ""));
 }
 
-/** Another machine: its own Portal in a frame, signed in there; or the reason it cannot be shown. */
 function showPeer(s           )       {
   const peer = peerOf(s);
   const box = q("[data-peer-frame]");
@@ -1747,7 +1568,6 @@ function showPeer(s           )       {
   if (f.getAttribute("src") !== src) f.src = src;
 }
 
-/** Status and goals: status.js's own renderer, mounted on this shell's classes. */
 function mountStatus()       {
   const sec = q('[data-keep="status"]');
   const grid = q("[data-status-grid]");
@@ -1771,7 +1591,6 @@ function go(s           , place       , moveFocus = true)       {
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
-  if (place.page === "chat" && !peerOf(s)) openFrame("chat", s.view.chat, "Loading MiOS AI...");
   if (place.page === "settings" && !peerOf(s)) openFrame("settings", "/portal/configurator", "");
   if (moveFocus) {
     q('.mh-page[data-page="' + open + '"] h1')?.focus({ preventScroll: true });
@@ -1788,15 +1607,15 @@ function go(s           , place       , moveFocus = true)       {
   else if (moveFocus) window.parent.postMessage({ mios: "page", page: place.page }, "*");
 }
 
-function openFrame(name        , src        , empty        )       {
+function openFrame(name        , src        , empty        , off = "")       {
   const box = q('[data-frame="' + name + '"]');
-  if (!box || box.getAttribute("data-src") === src) return;
-  box.setAttribute("data-src", src);
+  if (!box || box.getAttribute("data-src") === src + off) return;
+  box.setAttribute("data-src", src + off);
   if (!src) {
     box.innerHTML = renderState("loading", empty);
     return;
   }
-  const blocked = renderBlockedFrame(src, window.location.protocol);
+  const blocked = off || renderBlockedFrame(src, window.location.protocol);
   if (blocked) {
     box.innerHTML = blocked;
     return;
@@ -1808,8 +1627,6 @@ function openFrame(name        , src        , empty        )       {
   box.textContent = "";
   box.appendChild(f);
 }
-
-// ---------------------------------------------------------------- home
 
 function askForm()                                                   {
   const form = q("form[data-act=ask]")                          ;
@@ -1842,7 +1659,6 @@ function paintHome(s           )       {
 
 function saveRecent(s           , add         )       {
   if (add) s.recent = [add, ...s.recent.filter((r) => r.kind !== add.kind || r.q !== add.q)].slice(0, RECENT_MAX);
-  // A long conversation keeps its question and drops its text, so the list always fits.
   store("recent", JSON.stringify(s.recent.map((r) => (JSON.stringify(r.turns || []).length > 60000 ? { kind: r.kind, q: r.q } : r))));
   paint(q("[data-home-more]"), renderHomeMore(s.view, s.recent));
 }
@@ -1867,7 +1683,6 @@ async function webSearch(s           , text        )                {
   toast(ok ? hitsOf(outcome).length + " results" : "The web search did not answer", true);
 }
 
-/** The chat pane is this Portal's own page, so it takes the colors of the mode in use. */
 function tintChat(f                   )       {
   const root = f.contentDocument && f.contentDocument.documentElement;
   if (!root) return;
@@ -1876,7 +1691,6 @@ function tintChat(f                   )       {
   root.style.colorScheme = css.colorScheme;
 }
 
-/** A new question opens the existing chat pane (/v1) afresh; the pane keeps the conversation and reports it for the recent list. */
 function askChat(text        , turns                 )       {
   const box = q("[data-home-chat]");
   const out = q("[data-home-out]");
@@ -1903,9 +1717,6 @@ function submitAsk(s           )       {
   askChat(text, []);
 }
 
-// ---------------------------------------------------------------- pages with feeds of their own
-
-/** What a page needs beside the facts; fetched while it is open. */
 function loadFeeds(s           )       {
   const id = peerOf(s) ? "" : s.place.page;
   const then = (url        , done                                             ) => void getJson(url).then(done, () => done(null));
@@ -1945,7 +1756,6 @@ function fillSwarm(s           )       {
   }).join("") || renderState("empty", "No agents are registered."));
 }
 
-/** Discovered services that no page lists yet, so each service stays in one place. */
 function fillServices(s           )       {
   const box = q('[data-keep="services"]');
   if (!box) return;
@@ -2147,8 +1957,9 @@ function wire(s           )       {
       return;
     }
     if (t.closest(".mh-nav-link") && isPhone(s)) setDrawer(s, false);
-    document.querySelectorAll("details.mh-menu[open]").forEach((d) => { if (!d.contains(t)) d.removeAttribute("open"); });
+    document.querySelectorAll("details.mh-menu[open]").forEach((d) => { if (!d.contains(t) || t.closest(".mh-host-item")) d.removeAttribute("open"); });
   });
+  window.addEventListener("blur", () => document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open")));
   document.addEventListener("submit", (e) => {
     const form = e.target                   ;
     const act = form.getAttribute("data-act");
@@ -2169,7 +1980,6 @@ function wire(s           )       {
     const host = d.getAttribute && d.getAttribute("data-desktop-host");
     if (host && (d                      ).open) void loadDesktops(s, host);
   }, true);
-  // A chart tells the value under the pointer.
   document.addEventListener("pointermove", (e) => {
     const chart = (e.target           ).closest ? (e.target           ).closest(".mh-chart[data-values]") : null;
     document.querySelectorAll(".mh-chart[data-values]").forEach((c) => {
@@ -2197,7 +2007,6 @@ function wire(s           )       {
     }
     if (embedded && e.source === window.parent && (d.mode === "dark" || d.mode === "light")) setMode(s.boot, d.mode);
     if (!peer || e.source !== peer.contentWindow || !peerOf(s)) return;
-    // After signing in, that machine opens its own first page: lead it back to the one asked for.
     if (d.mios === "ready") { tellPeer(peer); peer.src = peer.src; }
     else if (d.mios === "page" && d.page !== s.place.page && s.view.nav.some((n) => n.id === d.page)) window.location.hash = routeHref(s.place.host, String(d.page));
   });
@@ -2211,7 +2020,6 @@ function wire(s           )       {
     }
     if (e.key === "Enter" && (e.target           ).getAttribute("data-act") === "nav-filter") q(".mh-nav a")?.click();
   });
-  // In a frame the scheme is the outer page's, which says what it wants itself.
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
   window.addEventListener("resize", () => {
     const main = q("#mh-main");
@@ -2241,7 +2049,6 @@ async function tick(s           )                {
     if (sample) s.samples = s.samples.concat(sample).slice(-120);
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
     setStyle(s.boot, s.view.phone_max_px);
-    // The first facts say which machine is which, so the chosen one can now open.
     if (first) go(s, s.place, false);
     else { renderChrome(s); renderPage(s); loadFeeds(s); }
     if (foot) foot.textContent = "Updated " + new Date(s.facts.ts * 1000).toLocaleTimeString();
@@ -2252,7 +2059,6 @@ async function tick(s           )                {
   if (!document.hidden) s.timer = window.setTimeout(() => void tick(s), every);
 }
 
-/** Boot: shell from #mh-boot now, facts and the existing Portal feeds next. */
 function bootPortalHome()       {
   const root = document.getElementById("mh-root");
   const bootEl = document.getElementById("mh-boot");
@@ -2281,7 +2087,6 @@ function bootPortalHome()       {
   go(s, place, false);
   setAskMode(s, store("ask") === "ai" ? "ai" : "web", false);
   if (embedded) window.parent.postMessage({ mios: "ready" }, "*");
-  // A pointer means a keyboard is at hand; on a phone the keys would cover the page.
   else if (place.page === "home" && window.matchMedia("(pointer:fine)").matches) askForm()?.input.focus();
   const status = document.createElement("script");
   status.src = "/portal/status.js";

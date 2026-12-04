@@ -8,7 +8,7 @@ import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss } from "./styles.ts";
-import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
+import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
 import { buildView, stubView } from "./view.ts";
 import type { Boot } from "./view.ts";
@@ -176,6 +176,8 @@ function renderPage(s: HomeState): void {
   const slot = q('[data-slot="' + id + '"]');
   if (id === "home") paintHome(s);
   if (id === "logs") paintLogs(s);
+  // An open chat stays: one missed answer must not take the conversation away.
+  if (id === "chat" && !q('[data-frame="chat"] iframe')) openFrame("chat", s.view.chat, "Loading MiOS AI...", renderChatOff(s.view));
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
@@ -245,7 +247,6 @@ function go(s: HomeState, place: Place, moveFocus = true): void {
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
-  if (place.page === "chat" && !peerOf(s)) openFrame("chat", s.view.chat, "Loading MiOS AI...");
   if (place.page === "settings" && !peerOf(s)) openFrame("settings", "/portal/configurator", "");
   if (moveFocus) {
     q('.mh-page[data-page="' + open + '"] h1')?.focus({ preventScroll: true });
@@ -262,15 +263,15 @@ function go(s: HomeState, place: Place, moveFocus = true): void {
   else if (moveFocus) window.parent.postMessage({ mios: "page", page: place.page }, "*");
 }
 
-function openFrame(name: string, src: string, empty: string): void {
+function openFrame(name: string, src: string, empty: string, off = ""): void {
   const box = q('[data-frame="' + name + '"]');
-  if (!box || box.getAttribute("data-src") === src) return;
-  box.setAttribute("data-src", src);
+  if (!box || box.getAttribute("data-src") === src + off) return;
+  box.setAttribute("data-src", src + off);
   if (!src) {
     box.innerHTML = renderState("loading", empty);
     return;
   }
-  const blocked = renderBlockedFrame(src, window.location.protocol);
+  const blocked = off || renderBlockedFrame(src, window.location.protocol);
   if (blocked) {
     box.innerHTML = blocked;
     return;
@@ -621,8 +622,10 @@ function wire(s: HomeState): void {
       return;
     }
     if (t.closest(".mh-nav-link") && isPhone(s)) setDrawer(s, false);
-    document.querySelectorAll("details.mh-menu[open]").forEach((d) => { if (!d.contains(t)) d.removeAttribute("open"); });
+    document.querySelectorAll("details.mh-menu[open]").forEach((d) => { if (!d.contains(t) || t.closest(".mh-host-item")) d.removeAttribute("open"); });
   });
+  // A click inside a frame reaches this page only as a lost focus.
+  window.addEventListener("blur", () => document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open")));
   document.addEventListener("submit", (e) => {
     const form = e.target as HTMLFormElement;
     const act = form.getAttribute("data-act");

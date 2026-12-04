@@ -1772,8 +1772,9 @@ probe_timeout_s = 20  # host constant read by the root spec writer, per probe (b
 request_timeout_s = 4 # host constant, per request-path probe (mios-task next/check, systemctl is-active): 3x < refresh_s
 
 # The Portal home: what / serves (agent-pipe, so https://<host>.<tailnet>.ts.net/ behind
-# [tailscale.serve.routes.portal]). A Cockpit-style shell -- host switcher, navigation, top bar,
-# page -- written in Bun/TS (usr/lib/mios/ts/portal, bundled into usr/share/mios/portal/home.js)
+# [tailscale.serve.routes.portal]). Search and AI chat first, then one page per topic, laid out like
+# Cockpit: sidebar, machine switcher, cards. Another machine's pages come from its own Portal, which
+# signs the person in itself. Written in Bun/TS (usr/lib/mios/ts/portal, bundled into usr/share/mios/portal/home.js)
 # over GET /portal/home.json, agent-pipe's whitelisted projection of this SSOT plus live probes
 # (mios_pipe/routing/portal_home.py). Every list comes from a catalogue: web apps from the https
 # [tailscale.serve.routes] and [urls], grouped by [ports.categories]; services from [units]; hosts

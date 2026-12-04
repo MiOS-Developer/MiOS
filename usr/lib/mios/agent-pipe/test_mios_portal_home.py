@@ -83,7 +83,7 @@ class TestPortalHome(unittest.TestCase):
         vendor_route = merged["tailscale"]["serve"]["routes"]["portal"]
         self.assertEqual(ssot["serve"]["routes"]["portal"],
                          {"enabled": vendor_route["enabled"], "proto": "https", "path": "/", "front_door": True,
-                          "upstream": "agent_pipe", "require_auth": True})
+                          "upstream": vendor_route["upstream"], "require_auth": True})
         self.assertEqual(ssot["ports"]["tailnet_https"], 443)
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])

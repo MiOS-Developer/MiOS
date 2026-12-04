@@ -12,7 +12,7 @@ import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/
 import { appLinks, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
+import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
@@ -313,6 +313,10 @@ test("home: an off search or chat says so and offers the other one", () => {
   f.probes.lanes.agent_pipe = { ok: false, ms: 9 };
   assert.equal(renderHomeNote(buildView(f), "web"), "");
   assert.match(renderHomeNote(buildView(f), "ai"), /data-state="off"><h3>MiOS AI is off on mios-1/);
+  assert.equal(renderChatOff(buildView(f)), "");
+  f.probes.apps.open_webui = { ok: false, ms: 9 };
+  f.probes.units["mios-open-webui.service"].active = "inactive";
+  assert.match(renderChatOff(buildView(f)), /data-state="off"><h3>Open WebUI is off\.<\/h3><p>Stopped\./);
   f.ssot.home.hide_apps = f.ssot.home.hide_apps.concat("searxng");
   assert.match(renderHomeNote(buildView(f), "web"), /not installed on this machine/);
 });
@@ -548,6 +552,7 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.ok(!/\.mh-hostswitch\{[^}]*display:none/.test(phone), "the phone top bar still names the machine");
   assert.match(phone, /\.mh-home\{padding-top:2vh/, "the search input is at the top of the screen");
   assert.match(css, /\.mh-main\{grid-area:main;min-width:0/, "the page column can shrink below its content");
+  for (const rule of ["mh-home", "mh-ask"]) assert.match(css, new RegExp("\\." + rule + "\\{[^}]*grid-template-columns:minmax\\(0,1fr\\)"), "the search row never runs past a narrow screen");
   assert.match(homeCss(Number.NaN), /@media \(max-width:760px\)/, "a bad breakpoint falls back");
   assert.match(homeCss(414), /@media \(max-width:414px\)/);
   assert.match(homeCss(760, { radius: 12, inset: 4, fill: 30, outline: 10 }), /--mh-rad:12px;--mh-inset:4px/, "the glass tokens reach the page");
