@@ -262,7 +262,8 @@ class TestRender(Case):
         self.assertOk(self.root.render("portal-autoconfig"))
         auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
         sheet = auto[auto.index("\nfunction miosPanelSheet("):auto.index("\nfunction ensureMiOSChatProvider(")]
-        self.assertNotIn("clip-path", sheet)
+        # Only the dimmed picture under a round panel has its shape.
+        self.assertEqual([rule.strip()[:60] for rule in sheet.split("}\n") if "clip-path" in rule and ".mios-ground" not in rule], [])
         self.assertRegex(sheet, r"\.mios-ground \{[^}]*background: var\(--mios-bg\);")
         # A square of it would stand out around the round panel.
         self.assertIn(".mios-ground.around { background: none; }", sheet)
@@ -543,21 +544,22 @@ class TestPageBeyond(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_what_comes_next_in_the_page_lies_under_a_pinned_panel(self):
+        # Each panel has two pictures: dimmed under its glass, and as bright as the page around it.
         out = self.beyond()
         # The page is at 1000 and 400 high. The lower pane shows it from 1400 on, with a window's height to spare each way;
         # beside the tabs the page has ended, and its last strip gives them its light.
         self.assertEqual(out["taken"], [["first", 0, 400, 20, 1600], ["first", 0, 800, 800, 1400]])
-        self.assertEqual((out["shown"], out["at"]), (["first", "first"], [[0, 600], [0, 600]]))
+        self.assertEqual((out["shown"], out["at"]), (4 * ["first"], 4 * [[0, 600]]))
         # It moves with the page, and a new picture is only taken where the old one ends.
-        self.assertEqual((out["moved"], out["still"]), ([[0, 750], [0, 750]], 0))
-        self.assertEqual((out["jump"], out["after"]), ([["first", "first"], "first"], [2400, 2800]))
+        self.assertEqual((out["moved"], out["still"]), (4 * [[0, 750]], 0))
+        self.assertEqual((out["jump"], out["after"]), ([4 * ["first"], "first"], [2400, 2800]))
         # At rest pictures get rarer.
         self.assertEqual(out["next"], 2000)
 
     def test_it_never_outlives_its_tab(self):
         out = self.beyond()
-        self.assertEqual((out["other"], out["late"], out["stopped"]), ([None, None], [None, None], ["first", 0]))
-        self.assertEqual(out["hidden"], [[None, None], ["second", 0]])
+        self.assertEqual((out["other"], out["late"], out["stopped"]), (4 * [None], 4 * [None], ["first", 0]))
+        self.assertEqual(out["hidden"], [4 * [None], ["second", 0]])
 
 
 STARTUP_NODE = r'''
