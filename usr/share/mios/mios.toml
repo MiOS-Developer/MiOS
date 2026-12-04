@@ -17409,10 +17409,9 @@ Image = "${MIOS_K3S_IMAGE:-docker.io/rancher/k3s:latest}"
 Pod = "mios-system.pod"
 PodmanArgs = "--privileged"
 User = "root"
-Volume = [
-  "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z",
-  "/usr/share/mios/k3s-manifests:/var/lib/rancher/k3s/server/manifests:O"
-]
+# K3s starts whatever is in server/manifests, so usr/share/mios/k3s/generated is not
+# mounted there: its pods are second copies of services this machine already runs.
+Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
 
 [containers.mios-k3s.Install]
 WantedBy = "multi-user.target"

@@ -25,6 +25,8 @@ class BladePortWiring(unittest.TestCase):
             ssot = tomllib.load(f)
         cls.ports = ssot["ports"]
         cls.guacamole = ssot["guacamole"]
+        cls.containers = ssot["containers"]
+        cls.units = ssot["units"]
 
     def quadlet_exec(self, name: str) -> str:
         execs = directive((QUADLETS / name).read_text(encoding="utf-8"), "Exec")
@@ -34,6 +36,13 @@ class BladePortWiring(unittest.TestCase):
     def test_k3s_quadlet_listens_on_ssot_port(self):
         e = self.quadlet_exec("mios-k3s.container")
         self.assertIn(f"--https-listen-port={self.ports['k3s_api']}", e.split())
+
+    def test_k3s_does_not_start_second_copies_of_the_services(self):
+        # K3s deploys every file in server/manifests at start.
+        volumes = self.containers["mios-k3s"]["Container"]["Volume"]
+        volumes = [volumes] if isinstance(volumes, str) else volumes
+        self.assertIn("/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z", volumes)
+        self.assertEqual([v for v in volumes if "server/manifests" in v], [])
 
     def test_k3s_native_unit_listens_on_ssot_port(self):
         text = (UNITS / "k3s.service").read_text(encoding="utf-8")
