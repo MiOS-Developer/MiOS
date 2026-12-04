@@ -208,6 +208,15 @@ curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NE
         self.assert_store_kept(home)
         self.assertEqual((home / "embed.gguf").read_text(), "weights\n")
 
+    def test_a_vendored_model_belongs_to_the_store_like_a_downloaded_one(self):
+        """Copied with root's own mode and label, it was unreadable for the confined inference lane."""
+        self.put("usr/share/mios/vendored/models/embed.gguf", "vendored\n").chmod(0o600)
+        home, result = self.models(self.spec, ("head.gguf",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        model = home / "embed.gguf"
+        self.assertEqual((model.read_text(), model.stat().st_mode & 0o777), ("vendored\n", 0o640))
+        self.assertIn("label embed.gguf", self.calls.read_text())
+
     def test_failed_download_reports_failure_and_keeps_the_lane(self):
         home, result = self.models(self.spec, ("head.gguf",))
         self.assertNotEqual(result.returncode, 0)

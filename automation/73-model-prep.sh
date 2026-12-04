@@ -61,13 +61,13 @@ for entry in "${_entries[@]}"; do
         continue
     fi
     _url="https://huggingface.co/${repo}/resolve/main/${file}"
-    if [ -f "/usr/share/mios/vendored/models/${dest}" ]; then
-        mios_log "Found offline vendored model ${dest}, using it"
-        cp "/usr/share/mios/vendored/models/${dest}" "${SEED_DIR}/${dest}"
-        baked=$((baked + 1))
-    elif curl -fL -C - --retry 3 --max-time 1800 \
-            -o "${SEED_DIR}/${dest}.part" "$_url" \
-       && [[ -s "${SEED_DIR}/${dest}.part" ]]; then
+    _vendored="/usr/share/mios/vendored/models/${dest}"
+    if if [[ -f "$_vendored" ]]; then
+            mios_log "Found offline vendored model ${dest}, using it"
+            cp "$_vendored" "${SEED_DIR}/${dest}.part"
+        else
+            curl -fL -C - --retry 3 --max-time 1800 -o "${SEED_DIR}/${dest}.part" "$_url"
+        fi && [[ -s "${SEED_DIR}/${dest}.part" ]]; then
         if [[ "$_live" == 1 ]]; then
             # The store belongs to the inference user and carries its own SELinux label.
             chown --reference="$SEED_DIR" -- "${SEED_DIR}/${dest}.part"
