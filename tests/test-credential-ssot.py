@@ -3268,18 +3268,18 @@ class TestReconcilerUnit(unittest.TestCase):
 
 
 class TestConfiguratorNeverSavesABlankCredential(unittest.TestCase):
-    """mios.html omits a blank credential key (data-inherit) instead of saving ""."""
+    """The settings page leaves a blank credential alone instead of saving ""."""
 
     def test_credential_fields_inherit_when_blank(self):
-        with open(os.path.join(ROOT, "usr", "share", "mios", "configurator", "mios.html"), encoding="utf-8") as fh:
-            html = fh.read()
-        for key in ("identity.default_password", "ttyd.auth_pass"):
-            tag = re.search(r'<input[^>]*data-key="' + re.escape(key) + r'"[^>]*>', html)
-            self.assertTrue(tag, key)
-            self.assertIn('data-inherit="true"', tag.group(0), f"a blank {key} is saved as an empty string")
-        gather = re.search(r"(?s)function gatherFromForm\(\) \{.*?\n\}", html).group(0)
-        self.assertRegex(gather, r'el\.dataset\.inherit === "true" && !el\.value\.trim\(\)\) \{\s*if \(DATA\[sec\]\) delete DATA\[sec\]\[key\]')
-        self.assertNotIn("ttyd.require_auth", html, "the configurator offers a setting nothing reads")
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        from settings_page import fields, run_node
+        keys = ["identity.default_password", "ttyd.auth_pass"]
+        self.assertEqual({k: f["kind"] for k, f in fields(*keys).items()}, dict.fromkeys(keys, "secret"))
+        self.assertEqual(run_node("""
+const m = settings.makeModel(shipped, null, null);
+out(input.keys.map((k) => settings.readControl(settings.fieldOf(m, settings.splitPath(k)), "", "<redacted>")));
+""", {"keys": keys}), ["<redacted>"] * 2, "a blank credential is saved as an empty string")
+        self.assertEqual(fields("ttyd.require_auth"), {}, "the settings page offers a setting nothing reads")
 
 
 class TestInstallEnvCarriesNoCredential(unittest.TestCase):

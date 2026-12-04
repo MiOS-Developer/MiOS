@@ -10,6 +10,9 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,9 +196,8 @@ class HeavyResourceGuardTests(unittest.TestCase):
         self.assertEqual(artifacts["win.count"], "3\n")
 
     def test_configurator_has_every_guard_setting(self):
-        html = (ROOT / "usr/share/mios/configurator/mios.html").read_text()
-        for key in DEFAULTS:
-            self.assertEqual(html.count(f'data-key="{SECTION}.{key}"'), 1, key)
+        keys = {f"{SECTION}.{key}" for key in DEFAULTS}
+        self.assertEqual(set(fields(*keys)), keys)
 
 
 class HeavyGuardEntryPointTests(unittest.TestCase):

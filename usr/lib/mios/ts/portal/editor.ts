@@ -42,7 +42,7 @@ export function fileStore(seed: string, start: string, save: (text: string, hand
   let handle: FileHandle | null = null;
   const base = parseToml(seed).root;
   // The whole settings file of an install is shown and changed as it is; a person's own file holds only their changes.
-  const whole = (): boolean => isTable(valueAt(parseToml(file).root, ["portal", "settings"]));
+  const whole = (): boolean => isTable(valueAt(parseToml(file).root, ["settings_page"]));
   return {
     base: "#", saved: "Saved as mios.toml.",
     open: (text, h) => { parseToml(text); file = text; handle = h; },

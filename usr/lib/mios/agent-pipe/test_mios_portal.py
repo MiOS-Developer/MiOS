@@ -133,17 +133,13 @@ def test_portal_assets_reexport():
     server.py and the checks above read them as mios_portal.<name>. Pin that the
     re-export hands over the very same objects."""
     from mios_pipe.routing import portal_assets
-    names = ("_PORTAL_STYLE", "_PORTAL_ICON", "_read_portal_asset", "_PORTAL_ICON_192", "_PORTAL_ICON_512",
+    names = ("_PORTAL_ICON", "_read_portal_asset", "_PORTAL_ICON_192", "_PORTAL_ICON_512",
              "_PORTAL_MANIFEST", "_PORTAL_SW", "_PORTAL_LOGIN_HTML", "_IOSTEST_HTML")
     stale = [n for n in names if getattr(mios_portal, n, None) is not getattr(portal_assets, n)]
     check("assets: mios_portal re-exports portal_assets' own objects", not stale, str(stale))
     check("assets: the PNG icons are bytes (b'' when not baked)",
           isinstance(portal_assets._PORTAL_ICON_192, bytes)
           and isinstance(portal_assets._PORTAL_ICON_512, bytes))
-    check("assets: the complete static style is composed once into the dashboard HTML",
-          portal_assets._PORTAL_STYLE.startswith("<style>") and portal_assets._PORTAL_STYLE.endswith("</style>")
-          and mios_portal._PORTAL_HTML.count(portal_assets._PORTAL_STYLE) == 1
-          and "__MIOS_PORTAL_STYLE__" not in mios_portal._PORTAL_HTML)
 
 def test_host_stats_shape():
     s = mios_portal._host_stats()
@@ -351,18 +347,18 @@ def test_portal_login_page_logic():
     finally:
         mios_portal.PORTAL_REQUIRE_LOGIN = saved
 
-def test_portal_page_logic():
+def test_portal_page():
     saved = mios_portal.PORTAL_REQUIRE_LOGIN
     try:
         mios_portal.PORTAL_REQUIRE_LOGIN = True
-        red = asyncio.run(mios_portal.portal_page_logic(_Req(None)))
+        red = asyncio.run(mios_portal.portal_page(_Req(None)))
         check("portal page unauthed -> /login",
               getattr(red, "status_code", None) == 303
               and red.headers.get("location") == "/login")
         mios_portal.PORTAL_REQUIRE_LOGIN = False
-        page = asyncio.run(mios_portal.portal_page_logic(_Req(None)))
+        page = asyncio.run(mios_portal.portal_page(_Req(None)))
         html = bytes(page.body).decode("utf-8")
-        check("portal page authed -> dashboard HTML",
+        check("portal page authed -> the Portal's HTML",
               getattr(page, "status_code", 200) == 200
               and "<!DOCTYPE html>" in html)
     finally:
@@ -1172,7 +1168,7 @@ def main():
     test_portal_unicode_login_logic()
     test_portal_unencodable_login_logic()
     test_portal_login_page_logic()
-    test_portal_page_logic()
+    test_portal_page()
     test_portal_v1_chat_page()
     test_portal_status_positive()
     test_portal_status_ready_from_mios_task()
@@ -1535,6 +1531,8 @@ function node(tag) {
   return n;
 }
 const ids = {statussec: node('statussec'), 'mios-ver': node('sup')};
+const [head, note, grid] = ['div', 'span', 'div'].map(node);
+head.appendChild(node('h2')); head.appendChild(note); ids.statussec.appendChild(head); ids.statussec.appendChild(grid);
 const ctx = {console, Date, Math, String,
   document: {hidden: false, getElementById: id => ids[id] || null, createElement: node, addEventListener() {}},
   setTimeout: (fn, ms) => { events.timers.push(ms); pending = fn; return 1; }, clearTimeout() {},
@@ -1545,6 +1543,7 @@ const ctx = {console, Date, Math, String,
 ctx.window = ctx;
 vm.createContext(ctx);
 vm.runInContext(input.js, ctx);
+ctx.MiosStatus.mount({grid, note, ver: ids['mios-ver'], reveal: () => { ids.statussec.hidden = false; }});
 const settle = () => new Promise(r => setImmediate(() => setImmediate(() => setImmediate(r))));
 const sec = ids.statussec;
 const snap = () => { const head = sec.children[0], grid = sec.children[1];
@@ -1612,15 +1611,9 @@ def _portal_lines(text):
     return len(text.splitlines())
 
 def test_portal_page_status_mount():
-    saved = mios_portal.PORTAL_REQUIRE_LOGIN
-    try:
-        mios_portal.PORTAL_REQUIRE_LOGIN = False
-        html = bytes(asyncio.run(mios_portal.portal_page_logic(_Req(None))).body).decode("utf-8")
-    finally:
-        mios_portal.PORTAL_REQUIRE_LOGIN = saved
-    check("portal page: mounts /portal/status.js + #statussec + #mios-ver",
-          '<script src="/portal/status.js" defer></script>' in html and 'id="statussec"' in html
-          and 'id="mios-ver"' in html)
+    html = (_ROOT / "usr/share/mios/portal/home.js").read_text()
+    check("portal page: loads /portal/status.js and mounts it on its own classes",
+          'status.src = "/portal/status.js"' in html and "api.mount({" in html and "data-status-grid" in html)
     check("portal page: the build18 literal is gone", "build18" not in html)
     text = (_ROOT / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py").read_text()
     registered = next(row["lines"] for row in _VENDOR["refactor"]["oversize"]
@@ -2074,11 +2067,14 @@ def test_portal_status_producer_units():
         check(f"snapshot_dir: {path.name} may write {st['snapshot_dir']}",
               (svc.get("ProtectSystem") or [""])[-1] != "strict" or st["snapshot_dir"] in grants,
               f"ProtectSystem=strict without ReadWritePaths={st['snapshot_dir']} (grants {grants})")
-    html = (_ROOT / "usr/share/mios/configurator/mios.html").read_text()
-    offered = [k for k in ("snapshot_dir", "repo_root", "probe_timeout_s", "request_timeout_s")
-               if f'data-key="portal.status.{k}"' in html]
-    check("snapshot_dir/repo_root/probe_timeout_s/request_timeout_s: no mios.html input offers the host constants",
-          offered == [], str(offered))
+    if not _shutil.which("node"):
+        print("[SKIP] the settings page: node is not installed")
+        return
+    sys.path.insert(0, str(_ROOT / "tests"))
+    from settings_page import fields
+    offered = fields(*(f"portal.status.{k}" for k in ("snapshot_dir", "repo_root", "probe_timeout_s", "request_timeout_s", "refresh_s")))
+    check("snapshot_dir/repo_root/probe_timeout_s/request_timeout_s: the settings page does not offer the host constants",
+          list(offered) == ["portal.status.refresh_s"], str(offered))
 
 _SW_NODE = r'''
 const vm = require('vm'), fs = require('fs');

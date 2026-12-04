@@ -20,6 +20,8 @@ import tomllib
 import unittest
 import uuid
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = Path(os.environ.get("MIOS_TEST_ROOT") or Path(__file__).resolve().parents[1])
 SSOT = Path(os.environ.get("MIOS_VENDOR_TOML_UNDER_TEST") or ROOT / "usr/share/mios/mios.toml")
@@ -148,18 +150,11 @@ class Source(unittest.TestCase):
         cycle = [b for b in self.sg["bindings"] if b["args"] == "cycle"]
         self.assertEqual(len(cycle), 1, "SUPER+SHIFT+G cycles")
 
-    def test_every_configurator_shaderglass_input_names_an_ssot_key(self) -> None:
-        html = (ROOT / "usr/share/mios/configurator/mios.html").read_text(encoding="utf-8")
-        keys = re.findall(r'data-key="(desktop\.shaderglass\.[^"]+)"', html)
-        for need in ("desktop.shaderglass.state.persist", "desktop.shaderglass.state.restart_limit",
+    def test_the_settings_page_offers_the_shaderglass_settings(self) -> None:
+        keys = ("desktop.shaderglass.state.persist", "desktop.shaderglass.state.restart_limit",
                      "desktop.shaderglass.state.resume", "desktop.shaderglass.state.save_timeout_ms",
-                     "desktop.shaderglass.wine.driver", "desktop.shaderglass.launch.cycle_shortcut"):
-            self.assertIn(need, keys)
-        for k in keys:
-            cur = self.d
-            for part in k.split("."):
-                self.assertIn(part, cur, f"configurator input {k} has no SSOT key")
-                cur = cur[part]
+                     "desktop.shaderglass.wine.driver", "desktop.shaderglass.launch.cycle_shortcut")
+        self.assertEqual(set(fields(*keys, "desktop.shaderglass.no_such_setting")), set(keys))
 
     def test_winecap_command_channel_uses_shaderglass_menu_ids(self) -> None:
         text = PATCH.read_text(encoding="utf-8")

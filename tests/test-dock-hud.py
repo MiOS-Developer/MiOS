@@ -7,7 +7,10 @@
 #          (NEG_REF, default main's merge-base) and must FAIL there: the negative control.
 # AI-related: usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml, DockPreview.qml, DockConfig.qml, DockPopup.qml,
 #             PanelWindow.qml, usr/share/mios/mios.toml [desktop.dock], usr/share/mios/configurator/mios.html
-import os, re, subprocess, sys, tomllib, unittest
+import os, re, subprocess, sys, tempfile, tomllib, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QS = "usr/share/mios/quickshell"
@@ -71,21 +74,30 @@ def config_fallbacks_match_ssot(ref=None):
     return p
 
 
+def settings_fields(ref, *keys):
+    """What the Settings page offers for these keys of the settings file at ref."""
+    with tempfile.NamedTemporaryFile("w", suffix=".toml", encoding="utf-8") as tmp:
+        tmp.write(read("usr/share/mios/mios.toml", ref))
+        tmp.flush()
+        return fields(*keys, toml=tmp.name)
+
+
 def configurator_has_every_scalar(ref=None):
     d = ssot(ref).get("desktop", {}).get("dock")
-    h = read("usr/share/mios/configurator/mios.html", ref)
     if not d:
         return ["no [desktop.dock]"]
-    p = []
+    keys = []
     def walk(t, prefix):
         for k, v in t.items():
             if isinstance(v, dict):
                 walk(v, f"{prefix}.{k}")
-            elif not isinstance(v, list) and k not in ("command", "layer", "namespace"):
-                if f'data-key="{prefix}.{k}"' not in h:
-                    p.append(f"{prefix}.{k} missing from the configurator")
+            else:
+                keys.append(f"{prefix}.{k}")
     walk(d, "desktop.dock")
-    return p
+    got = settings_fields(ref, *keys)
+    if not ref:
+        return [f"{k} missing from the settings page" for k in keys if k not in got]
+    return ["no description of the dock's settings"] if "settings_page" not in ssot(ref) else []
 
 
 def previews_capture_safe_and_flat(ref=None):
@@ -306,9 +318,9 @@ def native_room_capture_feedback(ref=None):
     lease = glow.get("lease_ms")
     if not isinstance(lease, int) or isinstance(lease, bool) or not 100 <= lease <= 10000:
         errors.append("native room feedback lease is not bounded in the SSOT")
-    html = read("usr/share/mios/configurator/mios.html", ref)
-    lease_input = re.search(r'<input[^>]*data-key="desktop\.dock\.capture\.border_glow\.lease_ms"[^>]*>', html)
-    if not lease_input or 'min="100"' not in lease_input[0] or 'max="10000"' not in lease_input[0]:
+    lease_key = "desktop.dock.capture.border_glow.lease_ms"
+    lease_input = settings_fields(ref, lease_key).get(lease_key)
+    if not lease_input or (lease_input.get("min"), lease_input.get("max")) != (100, 10000):
         errors.append("native room feedback lease configurator bounds missing")
     if errors:
         return errors

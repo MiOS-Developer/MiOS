@@ -6,6 +6,9 @@
 # MIOS_GEN_BIN / MIOS_RDP_SERVER_BIN select candidate binaries; MIOS_DF_PRE_FIX names the pre-fix commit (default: main's merge base).
 import json, os, shutil, subprocess, tempfile, tomllib, unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = ROOT / 'usr/share/mios/mios.toml'
@@ -73,13 +76,12 @@ class Ssot(unittest.TestCase):
         self.assertEqual(ssot_checks(doc, server, rdp), [])
 
     def test_configurator_exposes_every_new_key(self):
-        html = (ROOT / 'usr/share/mios/configurator/mios.html').read_text()
-        for key in ('remote.rdp.redirect.usb', 'remote.device_forwarding.usb.allow', 'remote.device_forwarding.usb.deny',
+        keys = ('remote.rdp.redirect.usb', 'remote.device_forwarding.usb.allow', 'remote.device_forwarding.usb.deny',
                     'remote.device_forwarding.usb.max_devices', 'remote.device_forwarding.default_target',
                     'remote.device_forwarding.libvirt_uris', 'remote.device_forwarding.exclude_domains',
                     'remote.rdp.native.usb_attach_timeout_ms', 'remote.rdp.native.usb_max_transfer_kib',
-                    'remote.rdp.native.usb_max_inflight', 'remote.rdp.native.usb_helper_socket'):
-            self.assertIn(f'data-key="{key}"', html, key)
+                    'remote.rdp.native.usb_max_inflight', 'remote.rdp.native.usb_helper_socket')
+        self.assertEqual(set(fields(*keys)), set(keys))
 
     def test_preset_enables_the_helper_socket(self):
         self.assertIn('enable mios-rdp-usb.socket', (ROOT / 'usr/lib/systemd/system-preset/90-mios.preset').read_text())

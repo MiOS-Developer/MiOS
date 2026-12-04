@@ -1,5 +1,5 @@
-// AI-hint: The Settings page's model and HTML (pure strings, every value escaped), built from the settings file itself: every table and value in it is a section and a field, so a new setting appears by itself. [portal.settings] adds the groups, the start page, words for people, allowed values and ranges; the comments in the shipped file explain the rest. A secret is never shown and its placeholder is never saved.
-// AI-related: /usr/lib/mios/ts/portal/toml.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /usr/share/mios/mios.toml [portal.settings], /tests/test-portal-settings.sh
+// AI-hint: The Settings page's model and HTML (pure strings, every value escaped), built from the settings file itself: every table and value in it is a section and a field, so a new setting appears by itself. [settings_page] adds the groups, the start page, words for people, allowed values and ranges; the comments in the shipped file explain the rest. A secret is never shown and its placeholder is never saved.
+// AI-related: /usr/lib/mios/ts/portal/toml.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /usr/share/mios/mios.toml [settings_page], /tests/test-portal-settings.sh
 // AI-functions: REDACTED_VALUE, splitPath, wordsOf, makeModel, humanName, fieldOf, countFields, groupOf, searchSettings, readControl, checkValue, checkRules, shownValue, renderField, renderTable, renderSetup, renderGroup, renderChanges, renderFound, renderSettingsNav, renderSaveBar, appliesText, settingsPage, withPart, emptyEntry, themeVars
 
 import { copyValue, emitValue, isTable, newTable, parseToml, pathId, TomlNum, valueAt } from "./toml.ts";
@@ -121,7 +121,7 @@ function numeric(v: TomlValue | undefined): number | undefined {
 }
 
 export function wordsOf(root: TomlTable): SettingsWords {
-  const t = valueAt(root, ["portal", "settings"]);
+  const t = valueAt(root, ["settings_page"]);
   const s = isTable(t) ? t : newTable();
   const fields = new Map<string, SettingWords>();
   for (const f of tables(s.fields)) {

@@ -1803,7 +1803,7 @@ function numeric(v                       )                     {
 }
 
 function wordsOf(root           )                {
-  const t = valueAt(root, ["portal", "settings"]);
+  const t = valueAt(root, ["settings_page"]);
   const s = isTable(t) ? t : newTable();
   const fields = new Map                      ();
   for (const f of tables(s.fields)) {

@@ -2071,8 +2071,8 @@ check_portal_product() {
     fi
 }
 
-# Law 8: usr/share/mios/portal/home.js is the Portal home bundle usr/lib/mios/ts/portal/bundle.ts builds
-# from the TypeScript beside it; regenerate and diff. Node strips the types (nodejs is in the image).
+# Law 8: usr/share/mios/portal/home.js and usr/share/mios/configurator/mios.html (the Settings page as a file) are what
+# usr/lib/mios/ts/portal/bundle.ts builds from the TypeScript beside it and [settings_page]; regenerate and diff. Node strips the types (nodejs is in the image).
 check_portal_home_bundle() {
     local flags=() out
     if ! command -v node >/dev/null 2>&1; then
@@ -2085,7 +2085,7 @@ check_portal_home_bundle() {
     fi
     if node --experimental-strip-types -e 0 >/dev/null 2>&1; then flags+=(--experimental-strip-types); fi
     if out="$(node "${flags[@]}" --no-warnings "$ROOT/usr/lib/mios/ts/portal/bundle.ts" --root "$ROOT" --check 2>&1)"; then
-        echo "[98-drift-checks]   Portal home bundle usr/share/mios/portal/home.js matches usr/lib/mios/ts/portal"
+        echo "[98-drift-checks]   Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal"
     else
         _violations_from "check_portal_home_bundle: " "$out"
     fi

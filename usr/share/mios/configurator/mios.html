@@ -1403,7 +1403,7 @@ min_disk_free_gb = 20
 [desktop]
 session = "gnome"
 flatpaks = ["org.gtk.Gtk3theme.adw-gtk3-dark", "org.gtk.Gtk3theme.adw-gtk3", "app.devsuite.Ptyxis", "gnome-nightly:org.gnome.Nautilus.Devel", "fedora:org.gnome.Epiphany", "flathub:app.zen_browser.zen", "com.github.tchx84.Flatseal", "com.mattjakeman.ExtensionManager", "com.google.ChromeDev", "org.gnome.TextEditor", "org.gnome.Loupe", "org.gnome.Papers", "org.gnome.Showtime", "org.gnome.Decibels"]
-[portal.settings]
+[settings_page]
 essentials = ["identity.username", "identity.hostname", "identity.fullname", "user.name", "mios.name"]
 groups = [
 { id = "setup", label = "MiOS setup", text = "Who you are, how MiOS looks and what your assistant is called.", applies = "after the next restart", tables = [] },
@@ -1469,7 +1469,7 @@ fields = [
 { key = "wsl2.host_address_loopback", label = "Wsl2.host_address_loopback: let Windows and WSL reach each other by the host's own IPv4 addresses (written to [experimental] only under mirrored)" },
 { key = "wsl2.kms", options = ["vkms", "none"] },
 { key = "wsl2.kernel.mode", text = "How vkms reaches the WSL kernel", options = ["modules", "kernel"] },
-{ key = "ai.endpoint", text = "The address of MiOS AI" },
+{ key = "ai.endpoint", label = "Address of MiOS AI", text = "For other programs that can use an AI service." },
 { key = "ai.agent_model", text = "Served model id the orchestrator advertises" },
 { key = "packages.ai.python_requirements", label = "Agent runtime dependency manifests" },
 { key = "ai.cli.max_retries", label = "Interactive HTTP retries", text = "0 avoids replaying a request that may run tools", min = 0 },
@@ -1687,7 +1687,7 @@ fields = [
 { key = "deployment.target_gce", label = "Google Compute Engine" },
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
 ]
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "portal.settings", "security.secret_keys", "security.operator_tier"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier"]
 rules = [
 { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
 { key = "mons.camera.motion_frame_ms", than = "mons.animation_frame_ms", most = true },
@@ -3084,7 +3084,7 @@ function numeric(v                       )                     {
 }
 
 function wordsOf(root           )                {
-  const t = valueAt(root, ["portal", "settings"]);
+  const t = valueAt(root, ["settings_page"]);
   const s = isTable(t) ? t : newTable();
   const fields = new Map                      ();
   for (const f of tables(s.fields)) {
@@ -3753,7 +3753,7 @@ function fileStore(seed        , start        , save                            
   let file = start;
   let handle                    = null;
   const base = parseToml(seed).root;
-  const whole = ()          => isTable(valueAt(parseToml(file).root, ["portal", "settings"]));
+  const whole = ()          => isTable(valueAt(parseToml(file).root, ["settings_page"]));
   return {
     base: "#", saved: "Saved as mios.toml.",
     open: (text, h) => { parseToml(text); file = text; handle = h; },

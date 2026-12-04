@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: The Settings page (Portal, and usr/share/mios/configurator/mios.html as a file): every value of mios.toml is on it, [portal.settings] only names things that exist, a save changes what was changed and nothing else, a hidden password is never replaced by its placeholder, and the file edits a person's own mios.toml. Runs the page's own TypeScript in node.
-# AI-related: /usr/lib/mios/ts/portal/settings.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /usr/lib/mios/ts/portal/toml.ts, /tests/settings_page.py, /usr/share/mios/mios.toml [portal.settings]
+# AI-hint: The Settings page (Portal, and usr/share/mios/configurator/mios.html as a file): every value of mios.toml is on it, [settings_page] only names things that exist, a save changes what was changed and nothing else, a hidden password is never replaced by its placeholder, and the file edits a person's own mios.toml. Runs the page's own TypeScript in node.
+# AI-related: /usr/lib/mios/ts/portal/settings.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /usr/lib/mios/ts/portal/toml.ts, /tests/settings_page.py, /usr/share/mios/mios.toml [settings_page]
 import os
 import re
 import sys
@@ -73,7 +73,7 @@ out({ missing: missing.slice(0, 20), shown: shown.size, pages: seen.size });
 class TheDescriptionIsChecked(unittest.TestCase):
     def test_it_only_names_things_that_exist(self):
         data = ssot()
-        s = data["portal"]["settings"]
+        s = data["settings_page"]
         tables = [t for g in s["groups"] for t in g["tables"]]
         self.assertEqual([t for t in tables if not isinstance(data.get(t), dict)], [], "a group names a table that does not exist")
         self.assertEqual(sorted(set(tables)), sorted(tables), "a table is in two groups")
@@ -91,7 +91,7 @@ class TheDescriptionIsChecked(unittest.TestCase):
 
     def test_the_shipped_values_are_allowed(self):
         data = ssot()
-        for f in data["portal"]["settings"]["fields"]:
+        for f in data["settings_page"]["fields"]:
             v = at(data, f["key"])
             with self.subTest(f["key"]):
                 if isinstance(v, (int, float)):

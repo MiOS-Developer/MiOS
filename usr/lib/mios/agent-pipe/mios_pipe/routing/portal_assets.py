@@ -250,10 +250,5 @@ function mount(ui){var c={},k,timer=null,every=0,retry=0,last=null,okAt=0;
     if(document.hidden){if(timer){clearTimeout(timer);timer=null;}}else if(!timer)tick();});
   tick();return {tick:tick};}
 window.MiosStatus={mount:mount};
-var sec=document.getElementById("statussec");
-if(sec){var head=el("div","h"),note=el("span","n"),grid=el("div","grid");
-  head.appendChild(el("h2","ac-ok","Status & Goals"));head.appendChild(note);
-  sec.textContent="";sec.appendChild(head);sec.appendChild(grid);
-  mount({grid:grid,note:note,ver:document.getElementById("mios-ver"),reveal:function(){sec.hidden=false;}});}
 })();
 """

@@ -65,10 +65,10 @@ export const EDITOR_MODULES = ["facts.ts", "links.ts", "styles.ts", "render.ts",
 const EDITOR_OUT = "usr/share/mios/configurator/mios.html";
 const SETTINGS = "usr/share/mios/mios.toml";
 
-/** What the file knows without a Portal: the tables [portal.settings].offline names, without comments and passwords, and their words. */
+/** What the file knows without a Portal: the tables [settings_page].offline names, without comments and passwords, and their words. */
 export function editorSeed(toml: string): string {
   const { root } = parseToml(toml);
-  const s = valueAt(root, ["portal", "settings"]) as TomlTable;
+  const s = root.settings_page as TomlTable;
   const offline = s.offline as string[];
   const out = newTable();
   const settings = newTable();
@@ -76,7 +76,7 @@ export function editorSeed(toml: string): string {
   settings.fields = (s.fields as TomlTable[]).filter((f) => offline.includes(String(f.key).split(".")[0]));
   for (const t of offline) out[t] = root[t];
   out.desktop = Object.assign(newTable(), { session: valueAt(root, ["desktop", "session"]), flatpaks: valueAt(root, ["desktop", "flatpaks"]) });
-  out.portal = Object.assign(newTable(), { settings });
+  out.settings_page = settings;
   out.security = Object.assign(newTable(), { secret_keys: valueAt(root, ["security", "secret_keys"]) });
   for (const p of valueAt(root, ["security", "secret_keys", "paths"]) as string[]) {
     const at = valueAt(out, p.split(".").slice(0, -1));
