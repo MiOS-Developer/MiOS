@@ -17,6 +17,28 @@ import sys
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
+# The secret each service reads, in a file of its own: a container must not see the keys of the others.
+SERVICE_FILES = {"open-webui.env": "WEBUI_SECRET_KEY", "searxng.env": "SEARXNG_SECRET"}
+
+
+def _publish(path: str, lines: List[str]) -> None:
+    """Writes a complete private file in one step."""
+    fd, staged = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".mios-secrets-", suffix=".tmp")
+    try:
+        os.chmod(staged, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            fd = -1
+            f.writelines(lines)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(staged, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(staged):
+            os.unlink(staged)
+
+
 class QuadletSecretsHardener:
     """Audits and rotates container environment secret files."""
 
@@ -57,6 +79,7 @@ class QuadletSecretsHardener:
             "K3S_TOKEN",
             "RAG_OPENAI_API_KEY",
             "WEBUI_SECRET_KEY",
+            "SEARXNG_SECRET",
         ]
 
         existing_secrets: Dict[str, str] = {}
@@ -87,31 +110,32 @@ class QuadletSecretsHardener:
             os.makedirs(parent_dir, exist_ok=True)
 
         if updated or not exists:
-            # mkstemp creates a private inode. Apply the required mode before
-            # writing any credential, then publish only a complete, flushed file.
-            fd, staged = tempfile.mkstemp(dir=parent_dir or ".", prefix=".mios-secrets-", suffix=".tmp")
-            try:
-                os.chmod(staged, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                    fd = -1
-                    f.write("# MiOS Container Secrets Environment File (0600)\n")
-                    f.write("# Managed by mios-secret-init / rotate-quadlet-secrets.py\n")
-                    for k, v in existing_secrets.items():
-                        f.write(f"{k}={v}\n")
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(staged, secrets_file)
-            finally:
-                if fd >= 0:
-                    os.close(fd)
-                if os.path.exists(staged):
-                    os.unlink(staged)
+            _publish(secrets_file, ["# MiOS Container Secrets Environment File (0600)\n",
+                                    "# Managed by mios-secret-init / rotate-quadlet-secrets.py\n",
+                                    *(f"{k}={v}\n" for k, v in existing_secrets.items())])
         else:
             # An unreadable file or a mode/publication failure must never become
             # a successful initialization receipt or regenerate operator keys.
             os.chmod(secrets_file, 0o600)
 
         return existing_secrets
+
+def write_service_files(secrets_map: Dict[str, str], folder: str = "/etc/mios/secrets") -> List[str]:
+    """Gives each service its own key; returns the files that changed. A file stays as it is while its key is the same."""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    changed = []
+    for name, key in SERVICE_FILES.items():
+        path, line = os.path.join(folder, name), f"{key}={secrets_map[key]}\n"
+        try:
+            with open(path, encoding="utf-8") as f:
+                if f.read() == line and stat.S_IMODE(os.stat(path).st_mode) == 0o600:
+                    continue
+        except FileNotFoundError:
+            pass
+        _publish(path, [line])
+        changed.append(name)
+    return changed
+
 
 def init_secrets_env(secrets_file: str = "/etc/mios/secrets.env") -> Dict[str, str]:
     """Module-level helper for non-destructive secrets initialization."""
@@ -132,6 +156,7 @@ def main() -> int:
 
     if args.init:
         secrets_map = hardener.init_secrets_env(secrets_file=args.secrets_file)
+        write_service_files(secrets_map, args.secrets_dir)
         if args.json:
             # A count, like the text receipt: the initializer's result never reaches output.
             sys.stdout.write(json.dumps({"status": "ok", "secrets_file": args.secrets_file, "key_count": len(secrets_map)}, indent=2) + "\n")

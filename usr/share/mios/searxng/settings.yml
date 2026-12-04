@@ -15,8 +15,7 @@ server:
   # SEARXNG_BASE_URL and SEARXNG_BIND_ADDRESS from [ports].searxng, and granian
   # binds GRANIAN_HOST:GRANIAN_PORT from the same key. A literal here could
   # only disagree with the SSOT.
-  # Filled in at first-boot by SearXNG's entrypoint.
-  secret_key: "PLACEHOLDER_SECRET_KEY_REGENERATE_ON_FIRST_BOOT"
+  # No secret_key here: every machine makes its own (SEARXNG_SECRET, from mios-secret-init).
   limiter: false
   image_proxy: true
   http_protocol_version: "1.0"

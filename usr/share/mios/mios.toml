@@ -1305,12 +1305,11 @@ provenance_taint = true
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 5
+max_literals = 4
 grandfathered = [
   "usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios",
   "usr/share/containers/systemd/mios-guacamole.container:POSTGRESQL_PASSWORD=mios",
   "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
-  "usr/share/containers/systemd/mios-open-webui.container:WEBUI_SECRET_KEY=mios-stable-secret-change-me",
   "usr/share/containers/systemd/mios-pgvector.container:POSTGRES_PASSWORD=mios",
 ]
 
@@ -1777,7 +1776,7 @@ CREATE TABLE account (
     CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))
 );
 
--- As in schema-init.sql. tests/test-shared-login.py compares the two.
+-- As in schema-init.sql.
 CREATE TABLE portal_client (
     client_id     text PRIMARY KEY,
     redirect_uris text NOT NULL,
@@ -13612,6 +13611,7 @@ data    = "per-host"
 [tailscale.services.open-webui]
 enabled = true
 routes  = ["open_webui"]
+ports   = ["hermes"]     # the tailnet defines this port for the name too; it leads to Open WebUI and its login
 data    = "per-host"
 
 [tailscale.services.code-server]
@@ -18044,7 +18044,6 @@ Environment = [
   "ENABLE_OLLAMA_API=false",
   "OLLAMA_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}",
   "WEBUI_NAME=\"MiOS AI\"",
-  "WEBUI_SECRET_KEY=mios-stable-secret-change-me",
   "ENABLE_SIGNUP=False",
   "DEFAULT_USER_ROLE=admin",
   "DEFAULT_MODELS=${MIOS_OWUI_MODEL_ID}",
@@ -18078,7 +18077,8 @@ Environment = [
 ]
 EnvironmentFile = [
   "/etc/mios/hermes/api.env",
-  "/etc/mios/install.env"
+  "/etc/mios/install.env",
+  "/etc/mios/secrets/open-webui.env",     # this machine's own key for sign-ins, made by mios-secret-init
 ]
 Image = "${MIOS_OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 Group = "${MIOS_SERVICES_OPEN_WEBUI_GID:-817}"
@@ -18219,7 +18219,7 @@ Environment = [
   "GRANIAN_BLOCKING_THREADS=8",
   "SEARXNG_LOG_LEVEL=WARNING"
 ]
-EnvironmentFile = "/etc/mios/install.env"
+EnvironmentFile = ["/etc/mios/install.env", "/etc/mios/secrets/searxng.env"]
 Group = "${MIOS_SERVICES_SEARXNG_GID:-818}"
 Image = "${MIOS_SEARXNG_IMAGE:-docker.io/searxng/searxng:latest}"
 Label = [
@@ -22004,9 +22004,6 @@ unit = [
     "tests/test-diff-accrual.py",
     "tests/test-node-mesh.py",
     "tests/test-db.py",
-    "tests/test-login-files.py",
-    "tests/test-people-merge.py",
-    "tests/test-shared-login.py",
     "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
     "tests/test-cat-launcher.py",
@@ -22369,7 +22366,6 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
-"tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"

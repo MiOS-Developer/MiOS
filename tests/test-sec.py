@@ -2839,6 +2839,32 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
             self.assertIn("POSTGRES_PASSWORD=my_existing_db_password_123", content)
             self.assertIn("K3S_TOKEN=", content)
 
+    def test_each_service_gets_its_own_key_and_no_other(self):
+        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
+            folder = os.path.join(tmpdir, "secrets")
+            keys = rotate_quadlet_secrets.init_secrets_env(os.path.join(tmpdir, "secrets.env"))
+            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["open-webui.env", "searxng.env"])
+            for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), f"{key}={keys[key]}\n")
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(folder, name)).st_mode), 0o600)
+            self.assertEqual(rotate_quadlet_secrets.write_service_files(keys, folder), [], "an unchanged key was rewritten")
+            self.assertEqual(rotate_quadlet_secrets.write_service_files({**keys, "SEARXNG_SECRET": "new"}, folder), ["searxng.env"])
+
+    def test_no_published_key_signs_anything(self):
+        """The same key on every machine lets anyone who reads the source forge a sign-in."""
+        import tomllib
+        with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            containers = tomllib.load(f)["containers"]
+        for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
+            body = containers["mios-" + name.removesuffix(".env")]["Container"]
+            self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
+            self.assertEqual([e for e in body["Environment"] if e.strip('"').startswith(key)], [])
+        for path, pattern in (("usr/share/containers/systemd/mios-open-webui.container", "WEBUI_SECRET_KEY="),
+                              ("usr/share/mios/searxng/settings.yml", "\n  secret_key:")):
+            with open(os.path.join(qsr__ROOT, path), encoding="utf-8") as f:
+                self.assertNotIn(pattern, f.read(), f"{path} publishes a key")
+
     def test_service_unit_file(self):
         svc_path = os.path.join(qsr__ROOT, "usr", "lib", "systemd", "system", "mios-secret-init.service")
         self.assertTrue(os.path.exists(svc_path), f"Service file missing at {svc_path}")
