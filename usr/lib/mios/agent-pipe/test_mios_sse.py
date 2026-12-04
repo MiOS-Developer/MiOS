@@ -943,8 +943,68 @@ def t_request_local_participant_headings_asgi():
         assert all(_decode(rendered[index])["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a") for index in (0,2,4))
         assert set(asyncio.all_tasks())==before
 
-    asyncio.run(scenario());asyncio.run(cancel_and_reuse());asyncio.run(aclose_and_passthrough())
+    from mios_pipe.routing import participant_display as display
+    hold,display.HOLD_S=display.HOLD_S,0  # every piece at once: this test is about the order in which they came
+    try:
+        asyncio.run(scenario());asyncio.run(cancel_and_reuse());asyncio.run(aclose_and_passthrough())
+    finally:display.HOLD_S=hold
     check("aggregate headings follow emitted participant/stage/channel transitions; concurrent same-chat requests and cancel/error reuse stay isolated",True)
+
+
+def t_many_models_speak_in_turns():
+    """Eight models that answer at the same time, word by word."""
+    import itertools
+    from mios_pipe.routing import participant_display as display
+    names=[f"node-{n}" for n in range(8)]
+    now=[0.0];sent={}                                   # when the server had each piece
+    def frames():
+        people={n:e.ParticipantStream("turn",n,model="m",lane="cpu",stage="council") for n in names}
+        for n in names:yield e._sse_participant(people[n].event("start"),chat_id="c",model="mios-ai")
+        for word,n in itertools.product(range(40),names):
+            now[0]+=.05
+            sent[n,word]=now[0]
+            yield e._sse_participant(people[n].event("content",text=f"w{word} "),chat_id="c",model="mios-ai")
+        for n in names:yield e._sse_participant(people[n].event("done"),chat_id="c",model="mios-ai")
+        yield e._sse_chunk("The answer.",chat_id="c",model="mios-ai")
+        yield e._sse_done()
+    async def source():
+        for frame in frames():yield frame
+    async def read():
+        return [(now[0],frame) async for frame in display.ParticipantDisplay(source())]
+    clock,display.clock=display.clock,lambda:now[0]
+    try:got=asyncio.run(read())
+    finally:display.clock=clock
+    rows=[(at,json.loads(frame[6:])) for at,frame in got[:-1]]
+    text,order,headings,latest={n:"" for n in names},{n:[] for n in names},0,0
+    for at,row in rows[:-1]:
+        who=row["mios_participant"];order[who["agent"]].append((who["sequence"],who["kind"]))
+        piece=row["choices"][0]["delta"].get("reasoning_content") or ""
+        if piece.startswith("\n["):
+            headings+=1;piece=piece.split("] ",1)[1]
+        if piece:latest=max(latest,at-sent[who["agent"],int(piece[1:])])
+        text[who["agent"]]+=piece
+    check("many models: every piece arrives, in each model's own order",
+          all(text[n].split()==[f"w{w}" for w in range(40)] for n in names)
+          and all(order[n]==[(0,"start")]+[(i+1,"content") for i in range(40)]+[(41,"done")] for n in names))
+    check("many models: one heading per block, not per word",headings<=8*(16/display.HOLD_S+2),f"{headings} headings, 320 words")
+    check("many models: nobody waits longer than the limit",latest<=display.HOLD_S+.1,f"{latest:.2f}s")
+    check("many models: the answer comes last, without a heading",
+          rows[-1][1]["choices"][0]["delta"]=={"content":"The answer."} and got[-1][1]==e._sse_done())
+
+
+def t_a_stream_is_closed_when_the_client_leaves_before_it_starts():
+    from starlette.responses import StreamingResponse
+    closed=[]
+    class Upstream:                                     # an open connection to a model server
+        def __aiter__(self):return self
+        async def __anext__(self):await asyncio.Event().wait()
+        async def aclose(self):closed.append(True)
+    async def run():
+        async def receive():return {"type":"http.disconnect"}
+        async def send(message):await asyncio.Event().wait()
+        await asyncio.wait_for(e.disconnect_aware_response(StreamingResponse(Upstream()))({"type":"http"},receive,send),1)
+    asyncio.run(run())
+    check("stream: closed when the client leaves before the first piece",closed==[True])
 
 
 def t_standard_sse_line_endings_and_split_utf8():
@@ -1015,6 +1075,8 @@ def _run_all_folded_sse_suites():
     t_stage_callback_deadlines_reap_only_owned_work()
     t_actual_pipe_final_ack_and_error_contract()
     t_request_local_participant_headings_asgi()
+    t_many_models_speak_in_turns()
+    t_a_stream_is_closed_when_the_client_leaves_before_it_starts()
     t_standard_sse_line_endings_and_split_utf8()
     t_identity_encoding_rejected_before_decoder_or_body()
     t_deferred_chat_response_asgi()
