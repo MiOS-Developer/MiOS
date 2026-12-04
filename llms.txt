@@ -25,7 +25,7 @@ system root** — editing a file here is editing the OS.
 **Getting onto MiOS.**
 Already on a Fedora-bootc-compatible host:
 ```bash
-bootc switch ghcr.io/mios-dev/mios:latest && sudo systemctl reboot
+bootc switch ghcr.io/mios-developer/mios:latest && sudo systemctl reboot
 ```
 
 For the interactive installer (Windows one-paste entry, Phase-0..4

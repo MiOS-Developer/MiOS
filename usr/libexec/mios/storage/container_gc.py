@@ -75,7 +75,7 @@ class ContainerGCManager:
             return [
                 ContainerImageMeta(
                     image_id="sha256:111111111111",
-                    repository="ghcr.io/mios-dev/mios",
+                    repository="ghcr.io/mios-developer/mios",
                     tag="latest",
                     size_mb=4500.0,
                     created_at=now - 86400 * 5,

@@ -68,7 +68,7 @@ color_scheme  = "prefer-dark"
 flatpaks      = []           # no desktop flatpaks on a server node
 
 [image]
-ref    = "ghcr.io/mios-dev/mios:latest"
+ref    = "ghcr.io/mios-developer/mios:latest"
 branch = "main"
 
 [bootstrap]

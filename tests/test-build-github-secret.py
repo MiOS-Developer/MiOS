@@ -13,10 +13,13 @@ same contract, running the real snippet text from each file:
 """
 
 import os
+import pathlib
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = os.environ.get("MIOS_TEST_ROOT") or os.path.normpath(
@@ -44,6 +47,26 @@ def recipes(justfile):
     if name:
         out[name] = "\n".join(body)
     return {k: v for k, v in out.items() if "bake-hash)" in v}
+
+
+class ImageName(unittest.TestCase):
+    """The registry does not redirect the name the image had before the repository moved."""
+
+    def test_just_publishes_to_the_name_in_the_toml(self):
+        if not shutil.which("just"):
+            self.skipTest("just is not installed")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        result = subprocess.run(["just", "--evaluate", "IMAGE_NAME"], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(result.stdout.strip(), tomllib.loads(read("usr/share/mios/mios.toml"))["image"]["name"], result.stderr)
+
+    def test_no_program_or_setting_falls_back_to_the_old_name(self):
+        tracked = subprocess.run(["git", "ls-files", "-z", "--", "Justfile", ".env.mios", "llms.txt", "automation/*.sh",
+                                  "installation", "etc/mios", "usr/libexec/mios", "usr/lib/mios/tools", "usr/share/mios/*.toml"],
+                                 cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+        self.assertGreater(len(tracked), 100)
+        old = [f for f in filter(None, tracked) if os.path.isfile(os.path.join(ROOT, f))
+               and re.search(rb"ghcr\.io/mios-dev/mios(?![-\w])", pathlib.Path(ROOT, f).read_bytes())]
+        self.assertEqual(old, [])
 
 
 def env_without_tokens(**extra):

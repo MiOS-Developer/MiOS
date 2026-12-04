@@ -79,6 +79,6 @@ Give a single shell command and the expected output. Examples:
 
 ```sh
 sudo bootc status --format=json | jq '.status.booted.image'
-# Expected: "ghcr.io/mios-dev/mios:latest@sha256:..."
+# Expected: "ghcr.io/mios-developer/mios:latest@sha256:..."
 ```
 </output_contract>

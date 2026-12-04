@@ -12,7 +12,7 @@ API surface. Sourced from `Containerfile`, `automation/`, `usr/lib/bootc/`,
 'MiOS' is one system with two faces that are the same thing:
 
 1. **An immutable, bootc-managed Fedora workstation OS** shipped as an OCI image
-   (`ghcr.io/mios-dev/mios:latest`). The repo root *is* the system root --
+   (`ghcr.io/mios-developer/mios:latest`). The repo root *is* the system root --
    `usr/`, `etc/`, `srv/`, `var/` mirror where files land on a booted host. The
    image is built by the `Containerfile` + numbered `automation/[0-9][0-9]-*.sh`
    sub-phases, verified by `bootc container lint` (Architectural Law 4), and
@@ -45,7 +45,7 @@ whole.
 
 'MiOS' is an immutable, bootc-managed Linux workstation OS distributed as an
 OCI image. Source: `README.md`, `Containerfile`, `CLAUDE.md`. Image:
-`ghcr.io/mios-dev/mios:latest`. Every shipped artifact follows the
+`ghcr.io/mios-developer/mios:latest`. Every shipped artifact follows the
 `mios-<component>` lowercase-kebab naming convention (the former *CloudWS*
 project name is retired -- e.g. `mios-guacamole`, `mios-pxe-hub`,
 `mios-guacd`, `mios-guacamole-postgres`, `mios-crowdsec-dashboard`).

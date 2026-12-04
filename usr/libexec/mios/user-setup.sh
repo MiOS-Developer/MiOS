@@ -92,7 +92,7 @@ $( [[ -n "$legacy_host" ]] && echo "hostname = \"$legacy_host\"" || echo "# host
 [image]
 $( [[ -n "$legacy_base" ]] && echo "base = \"$legacy_base\"" || echo "# base = \"ghcr.io/ublue-os/ucore-hci:stable-nvidia\"" )
 $( [[ -n "$legacy_bib" ]] && echo "bib  = \"$legacy_bib\"" || echo "# bib  = \"quay.io/centos-bootc/bootc-image-builder:latest\"" )
-$( [[ -n "$legacy_imagename" ]] && echo "name = \"$legacy_imagename\"" || echo "# name = \"ghcr.io/mios-dev/mios\"" )
+$( [[ -n "$legacy_imagename" ]] && echo "name = \"$legacy_imagename\"" || echo "# name = \"ghcr.io/mios-developer/mios\"" )
 
 [build]
 $( [[ -n "$legacy_localtag" ]] && echo "local_tag = \"$legacy_localtag\"" || echo "# local_tag = \"localhost/mios:latest\"" )

@@ -309,7 +309,7 @@ DEFAULT_USER_FULLNAME="User"
 DEFAULT_USER_SHELL="/bin/bash"
 DEFAULT_USER_GROUPS="wheel,libvirt,kvm,video,render,input,dialout,docker"
 DEFAULT_SSH_KEY_TYPE="ed25519"
-DEFAULT_IMAGE="ghcr.io/mios-dev/mios:latest"
+DEFAULT_IMAGE="ghcr.io/mios-developer/mios:latest"
 DEFAULT_BRANCH="main"
 # AI model defaults. These are pre-profile-load vendor fallbacks that
 # MATCH the SSOT mios.toml [ai] section (model / embed_model); they are
@@ -1559,7 +1559,7 @@ trigger_mios_install() {
     case "${INSTALL_MODE}" in
         bootc)
             log_info "Switching bootc deployment to ${IMAGE_TAG}"
-            # A fresh no-cred host pulls IMAGE_TAG. If ghcr.io/mios-dev/mios is a
+            # A fresh no-cred host pulls IMAGE_TAG. If ghcr.io/mios-developer/mios is a
             # PRIVATE package the pull fails; log in first when a token is present,
             # otherwise assume the package is public. (The GH PAT prompt earlier
             # feeds git creds, not this bootc pull.)
