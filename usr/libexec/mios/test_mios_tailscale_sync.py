@@ -264,8 +264,10 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
                    MIOS_USER_TOML_D=os.path.join(tmp, "user.d"))
         env.pop("TS_AUTHKEY", None)
         env.update(extra_env or {})
-        subprocess.run([sys.executable, "-I", "-c", driver], env=env,
-                       capture_output=True, text=True, timeout=60)
+        done = subprocess.run([sys.executable, "-I", "-c", driver], env=env,
+                              capture_output=True, text=True, timeout=60)
+        if out is not None:
+            out["rc"], out["log"] = done.returncode, done.stdout
         if os.path.exists(failure_file):
             with open(failure_file) as failure:
                 raise AssertionError(failure.read())
@@ -1251,7 +1253,8 @@ class TestTailscaleServe(unittest.TestCase):
 
 # ---------------------------------------------------------------- tailnet named services (svc:)
 _SUFFIX = "tail0000.ts.net"
-_TAGGED = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade"}, "MagicDNSSuffix": _SUFFIX}
+_TAGGED = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade",
+                    "CapMap": {"service-host": [{"svc:forge": ["100.64.9.9"]}]}}, "MagicDNSSuffix": _SUFFIX}
 
 
 def _svc_toml(d: str, up: int, services: str, drain_s: int = 300) -> str:
@@ -1321,6 +1324,7 @@ class TestTailscaleServices(unittest.TestCase):
     and never touch a handler, service or drain it did not make."""
 
     def setUp(self):
+        self.out: dict = {}
         self.d = tempfile.mkdtemp(prefix="mios-ts-svc-")
         self.quadlet = os.path.join(self.d, "quadlet")
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
@@ -1350,7 +1354,8 @@ class TestTailscaleServices(unittest.TestCase):
         calls = run_sync(_SCRIPT, toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
                          extra_env={"FAKE_SERVE": live_path, "FAKE_PREFS": prefs_path}, operator=operator,
                          module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code,
-                         status_patch=_TAGGED if status is None else status)
+                         status_patch=_TAGGED if status is None else status, out=self.out)
+        self.calls = calls
         self.systemctl = [c for c in calls if c.startswith("systemctl")]   # the Forgejo drop-in's reload
         return [c for c in calls if c.startswith("serve")]
 
@@ -1482,6 +1487,37 @@ class TestTailscaleServices(unittest.TestCase):
                           'routes = ["llm_light", "forge_http"]\n')
         self.assertEqual(calls, [f"serve --bg --service=svc:ai --https=443 --set-path=/ {self.web}",
                                  f"serve --bg --service=svc:ai --https={self.up} --set-path=/ {self.web}"])
+
+    def test_one_machine_of_the_order_answers_for_a_per_host_service(self):
+        def run(order: str, online: bool, **kw):
+            toml = _svc_toml(self.d, self.up, _S_FORGE + _S_LLM).replace(
+                "drain_s = 300", f"drain_s = 300\norder = {order}")
+            return self._run("", toml=toml, status={**_TAGGED, "Peer": {"a": _peer("lead", "100.64.0.9", online, False)}}, **kw)
+        llm = f"serve --bg --service=svc:llm-light --https=443 --set-path=/ {self.web}"
+        self.assertEqual(run('["lead", "blade"]', True), [llm], "two machines answered with different data")
+        self.assertIn("lead answers for it", self.out["log"])
+        live, owned = self._forge_live(), self._forge_owned()
+        calls = run('["lead", "blade"]', True, live=live, owned=owned, prefs=["svc:forge"])
+        self.assertIn("serve drain svc:forge", calls, "the name kept two machines after the first came back")
+        calls = run('["lead", "blade"]', False, live=live, prefs=[])
+        self.assertIn("serve advertise svc:forge", calls, "nobody took over from an offline machine")
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        for order in ('["blade", "lead"]', "[]", '["elsewhere"]'):
+            self.assertIn(f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}", run(order, True), order)
+            os.unlink(os.path.join(self.d, "serve-owned.json"))
+
+    def test_forgejo_takes_the_shared_name_only_once_the_tailnet_routes_it(self):
+        dropin = os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")
+        waiting = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade"}, "MagicDNSSuffix": _SUFFIX}
+        self._run(_S_FORGE, status=waiting)
+        self.assertFalse(os.path.exists(dropin), "Forgejo moved to a name that resolves nowhere yet")
+        self._run(_S_FORGE, live=self._forge_live(), prefs=["svc:forge"])
+        self.assertTrue(os.path.exists(dropin))
+        # Standing by keeps the shared name; withdrawing the service retires it.
+        toml = _svc_toml(self.d, self.up, _S_FORGE).replace("drain_s = 300", 'drain_s = 300\norder = ["lead"]')
+        self._run("", toml=toml, live=self._forge_live(), prefs=["svc:forge"],
+                  status={**_TAGGED, "Peer": {"a": _peer("lead", "100.64.0.9", True, False)}})
+        self.assertTrue(os.path.exists(dropin), "a standby machine renamed its Forgejo")
 
     def test_post_and_tls_upstreams_are_probed_as_such(self):
         from unittest import mock

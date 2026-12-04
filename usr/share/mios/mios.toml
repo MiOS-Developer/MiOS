@@ -13322,6 +13322,7 @@ host_tags   = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]
 clients     = ["autogroup:member"]
 tag_owners  = ["autogroup:admin"]
 host_access = ["*"]
+order       = []
 drain_s     = 300
 
 [tailscale.services.portal]
