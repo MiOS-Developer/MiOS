@@ -17,7 +17,7 @@ install_packages_optional "gnome-core-apps"
 
 mios_log "Localsearch/tracker indexing disabled via static autostart override files in the usr/share/xdg/autostart/ overlay"
 
-mios_log "Qt Adwaita theming provided by usr/lib/environment.d/60-mios-qt-adwaita.conf overlay"
+mios_log "Qt theming provided by the usr/lib/environment.d/50-mios.conf overlay"
 
 mios_log "Install Bibata-Modern-Classic cursor"
 

@@ -102,6 +102,19 @@ class SessionEnvironment(unittest.TestCase):
     def test_the_compositor_does_not_replace_the_cursor_setting(self):
         self.assertIs(SSOT["desktop"]["hyprland"]["config"]["cursor"].get("sync_gsettings_theme"), False)
 
+    @unittest.skipUnless(shutil.which("qt6ct"), "qt6ct is not installed")
+    def test_qt_apps_know_the_style_they_are_told_to_use(self):
+        env = {}
+        for path in sorted((ROOT / "usr/lib/environment.d").glob("*.conf")):
+            env.update(re.findall(r"^(QT_\w+)=(.*)$", path.read_text(encoding="utf-8"), re.M))
+        with tempfile.TemporaryDirectory(prefix="mios-qt-") as home:  # any widget program: this one stays until it is stopped
+            result = subprocess.run(["timeout", "3", "qt6ct"], capture_output=True, text=True, timeout=20,
+                                    env={**env, "PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "LANG": "C.UTF-8",
+                                         "QT_QPA_PLATFORM": "offscreen", "QT_FORCE_STDERR_LOGGING": "1"})
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertNotIn("invalid style override", result.stderr)
+
+
 class SteamNotifications(unittest.TestCase):
     """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""
 
