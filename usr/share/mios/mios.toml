@@ -18361,21 +18361,23 @@ metal.gpu.assignments        = { mios-guest = ["0000:01:00.0"] }
 [blade]
 type = "hybrid"
 
-# Where the hardware sniff demotes to, and where role-apply falls back when the
-# resolved archetype ships no target. Must itself be an archetype, and must be
-# an archetype that survives on any hardware -- it is chosen precisely when the
-# machine cannot do what the resolved role implies. Gate: check_role_ssot.
+# The boot target a machine without a display gets, and where role-apply falls
+# back when the resolved archetype ships no target. Must itself be an archetype,
+# and must be one that boots on any hardware. It changes what the machine boots
+# to, never its features: a demoted machine keeps every capability [blade].type
+# grants, and [blade.hardware_caps] withholds only what the hardware cannot do.
+# Gate: check_role_ssot.
 fallback = "headless"
 
 # Where the same sniff demotes a WSL guest that the host verifiably hands a CUDA
 # GPU, proven with [llamacpp.heavy_wsl] (the CUDA heavy engine's WSL transport):
 # its device_node matches the kernel's misc registration and lib_dir/libcuda is an
 # ELF inside lib_dir. Such a guest is no Blade -- it owns no NIC, radio or boot
-# chain -- but it can serve the GPU lanes, so it keeps gpu-serving instead of
-# losing it with the rest of the vendor role. Must be an archetype that grants
-# gpu-serving and everything [blade].fallback grants; empty turns the exemption
-# off and every WSL guest demotes to [blade].fallback. The role grants no CDI
-# device: the heavy lane's own admission still requires the WSL CDI spec.
+# chain -- but it can serve the GPU lanes, so its role is named for that. Must be
+# an archetype that grants gpu-serving and everything [blade].fallback grants;
+# empty turns the exemption off and every WSL guest takes [blade].fallback. The
+# role grants no CDI device: the heavy lane's own admission still requires the
+# WSL CDI spec.
 # Gate: check_role_ssot.
 wsl_gpu_fallback = "compute"
 
@@ -18396,9 +18398,9 @@ seat_side = [
   "mios-agent-pipe",            # the local front door; MIOS_AI_ENDPOINT points it at a blade
   "mios-ai-legacy-forward",     # compatibility listener for the same local front door
   "hermes-dashboard",           # browser UI
-  # CDP browser the agent tools drive. A seat runs it; a Blade (service-plane
-  # without agent-browser) does not -- `mios-hermes-browser allowed` is its
-  # ExecCondition and gates `ensure`, so agent tools cannot start it there either.
+  # CDP browser the agent tools drive. A seat runs it, and so does a Blade with the
+  # agent-browser capability -- `mios-hermes-browser allowed` is its ExecCondition
+  # and gates `ensure`, so agent tools cannot start it anywhere else.
   "mios-hermes-browser",
   "mios-hermes-tail",           # journal tail into the UI
   "mios-ttyd-bash",             # browser pty
@@ -18562,14 +18564,16 @@ wired_by = "usr/share/containers/systemd/mios-llm-light.container"
 # The GPU and desktop archetypes grant it, and role-apply materializes it only where
 # [blade.hardware_caps] proves the encoder: a hosted guest never holds it.
 [blade.archetypes]
-hybrid     = ["gpu-serving", "controller", "service-plane", "stream-host"]
+# hybrid is [blade].type and grants everything MiOS ships: a machine runs the whole
+# distribution unless its operator picks a smaller role.
+hybrid     = ["gpu-serving", "controller", "service-plane", "stream-host", "agent-browser"]
 compute    = ["gpu-serving", "service-plane", "stream-host"]
 controller = ["controller", "service-plane"]
 headless   = ["service-plane"]
 # agent-browser: the headless ChromeDev (CDP) the Hermes agent tools drive. A seat
-# (no capabilities) runs it; among Blades only a desktop grants it, and any other
-# Blade that should keep it adds FEATURES=agent-browser to /etc/mios/role.conf
-# (or mios.features= on the kernel command line).
+# (no capabilities) runs it too. A Blade set to a smaller role keeps it with
+# FEATURES=agent-browser in /etc/mios/role.conf (or mios.features= on the kernel
+# command line).
 desktop    = ["service-plane", "agent-browser", "stream-host"]
 endpoint   = []
 # Cluster roles. They already shipped mios-k3s-master.target / mios-ha-node.target

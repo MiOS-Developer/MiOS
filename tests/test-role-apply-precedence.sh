@@ -175,6 +175,21 @@ set_conf 'ROLE="desktop"'
 : > "$ROLE_CONF"
 ok "the GPU exemption corrects the vendor tier only"
 
+# --- a hardware demotion moves the boot target, never the features -----------
+export SSOT_ARCH_HYBRID="gpu-serving controller service-plane"
+export SSOT_ARCH_HEADLESS="service-plane" SSOT_ARCH_COMPUTE="gpu-serving service-plane"
+for s in hardware:no-drm hardware:wsl hardware:wsl-gpu; do
+    [[ "$(_role_caps headless "$s")" == "$SSOT_ARCH_HYBRID" ]] \
+        || die "a machine demoted by ${s} must keep every capability [blade].type grants, got '$(_role_caps headless "$s")'"
+done
+[[ "$(_role_caps headless "$ROLE_CONF")" == "service-plane" && "$(_role_caps compute cmdline)" == "gpu-serving service-plane" ]] \
+    || die "a role a person chose grants its own capabilities"
+grep -qF 'CAPS="$(_role_caps "$ROLE" "$ROLE_SOURCE")"' "$SCRIPT" || die "role-apply no longer asks _role_caps"
+[[ "$(export VIRT=none IS_BLACKWELL=true HW_ROOT="${FIXTURE}"; _hw_demotion)" != *blackwell* ]] \
+    || die "an RTX 50 card must not take the desktop away"
+unset SSOT_ARCH_HYBRID SSOT_ARCH_HEADLESS SSOT_ARCH_COMPUTE
+ok "a WSL guest or a machine without a display keeps the features of [blade].type"
+
 # --- role-apply starts a target only on a change, and never under --no-start
 [[ "$(_target_action mios-headless.target mios-compute.target 1)" == "start" ]] \
     || die "a changed role must start its target"
@@ -537,4 +552,4 @@ _kvm_tag_a="$(_hostname_tag "$_mach" "aa:bb:cc:dd:ee:01" "kvm")"
     || die "non-WSL hostname tag failed to incorporate MAC: a='$_bm_tag_a' b='$_bm_tag_b' kvm='$_kvm_tag_a'"
 ok "bare-metal and non-WSL guests incorporate MAC into the hostname tag"
 
-log "PASS: ${PASS}/40 assertions"
+log "PASS: ${PASS}/41 assertions"

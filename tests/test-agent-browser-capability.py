@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Asserts the agent browser stays off a Blade unless it has the agent-browser capability: only the desktop archetype grants it, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.
+# AI-hint: Asserts the agent browser stays off a Blade unless it has the agent-browser capability: [blade].type and the desktop archetype grant it, and [blade].type grants every capability there is, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/dropins/blade-agent-browser.conf, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-cdp-fetch
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import importlib.machinery
@@ -22,11 +22,16 @@ def ssot() -> dict:
 
 
 class AgentBrowserCapability(unittest.TestCase):
-    def test_only_the_desktop_archetype_grants_it(self):
+    def test_the_default_role_grants_every_capability(self):
+        blade = ssot()["blade"]
+        arche = blade["archetypes"]
+        every = {cap for caps in arche.values() for cap in caps}
+        self.assertIn(CAP, every)
+        self.assertEqual(set(arche[blade["type"]]), every, "[blade].type leaves a feature off")
+
+    def test_the_default_and_desktop_archetypes_grant_it(self):
         arche = ssot()["blade"]["archetypes"]
-        self.assertIn(CAP, arche["desktop"])
-        others = sorted(n for n, caps in arche.items() if n != "desktop" and CAP in caps)
-        self.assertEqual(others, [], "a non-desktop archetype grants the agent browser")
+        self.assertEqual(sorted(n for n, caps in arche.items() if CAP in caps), ["desktop", "hybrid"])
 
     def test_the_worker_browser_requires_it_and_the_primary_asks_the_launcher(self):
         data = ssot()
