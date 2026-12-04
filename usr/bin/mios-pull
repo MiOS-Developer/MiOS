@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: Updates the live MiOS root filesystem by syncing mios.git and mios-bootstrap.git, merging bootstrap overlays, running build-time automation scripts, and reloading systemd units across all deployment environments.
 # AI-related: /etc/mios/mios.toml, /usr/share/mios/mios.toml, /usr/share/mios/oh-my-posh/mios.omp.json, mios-bootstrap, mios-update, mios-rebuild, mios-env, mios-dev, mios-forge-firstboot, mios-dash
-# AI-functions: say, warn, ok, die, show_help
+# AI-functions: say, warn, ok, die, show_help, check_programs
 
 set -euo pipefail
 
@@ -57,6 +57,11 @@ warn() { printf '%s[mios-pull]%s %sWARN:%s %s\n' "$C_B" "$C_R" "$C_YLW" "$C_R" "
 ok()   { printf '%s[mios-pull]%s %s%s%s %s\n' "$C_B" "$C_R" "$C_GRN" "OK" "$C_R" "$*"; }
 die()  { printf '%s[mios-pull] ERROR:%s %s\n' "$C_B" "$C_R" "$*" >&2; exit 1; }
 
+# A pull brings new source; the compiled programs change only when a build of them is installed.
+check_programs() {
+    miosd native-status 2>&1 | tail -4 || warn "the compiled programs are not from this source; install a build made in MiOS-DEV: miosd native-install --source DIR"
+}
+
 git config --global --add safe.directory / 2>/dev/null || true
 if ! git -C / rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     die "/ is not a git working tree. mios-pull requires the root-as-git overlay"
@@ -80,6 +85,7 @@ else
 fi
 
 if [[ "$MODE" == "check" ]]; then
+    check_programs
     ok "--check: no writes performed"
     exit 0
 fi
@@ -163,6 +169,7 @@ if [[ "$SKIP_DAEMON_RELOAD" != "1" ]]; then
     $NS /usr/libexec/mios/role-apply --no-start 2>&1 | tail -8 || warn "role-apply returned non-zero"
 fi
 
+check_programs
 ok "mios-pull complete. / now at $(git -C / rev-parse --short HEAD)"
 echo
 echo "  Next interactive shell will pick up:"

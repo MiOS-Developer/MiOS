@@ -29,7 +29,7 @@ SRC="$ROOT_DIR/src/mios-rdp-server"
 # "latest" floats with upstream: IronRDP's default-branch HEAD, resolved now, never pinned.
 SHA="$(git ls-remote "$URL" HEAD | awk '{print $1; exit}')" || true
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { mios_err "IronRDP HEAD of $URL could not be resolved"; exit 1; }
-SRC_HASH="$(cd "$SRC" && find . -type f \( -name '*.rs' -o -name '*.toml' \) -not -path './target/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
+SRC_HASH="$(cd "$SRC" && find . -type f \( -name '*.rs' -o -name '*.toml' \) -not -path './target/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
 mios_log "IronRDP HEAD resolves to $SHA; MiOS source ${SRC_HASH:0:12}"
 
 if [[ "${RDP_FORCE:-0}" != 1 && -x "$OUT_DIR/mios-rdp-server" && -r "$OUT_DIR/build.json" ]] \
@@ -124,8 +124,8 @@ fi
 # before Cargo sees the dependency; build.rs would run too late for that.
 PREP_TARGET="$(get build.native.linux.targets "$(uname -m)")"
 [[ -n "$PREP_TARGET" ]] || { mios_err "native static Rust target missing from SSOT"; exit 1; }
-rustc --edition=2024 --target="$PREP_TARGET" -O -C codegen-units=1 "$SRC/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare"
-rustc --edition=2024 --target="$PREP_TARGET" --test "$SRC/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare-tests"
+rustc --edition=2024 --target="$PREP_TARGET" -O -C codegen-units=1 "$BUILD_DIR/src/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare"
+rustc --edition=2024 --target="$PREP_TARGET" --test "$BUILD_DIR/src/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare-tests"
 "$BUILD_DIR/mios-rdp-source-prepare-tests"
 "$BUILD_DIR/mios-rdp-source-prepare" "$BUILD_DIR/ironrdp" > "$BUILD_DIR/source-preparation.json"
 
