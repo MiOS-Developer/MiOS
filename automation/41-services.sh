@@ -37,6 +37,8 @@ python3 "$_portal_edge" --ttyd-page "$_ttyd_src" --installed-version "$(rpm -q -
 rm -f "$_ttyd_src"
 echo "[20-services] patched ttyd page baked from ${_ttyd_url}"
 
-tuned-adm profile throughput-performance 2>/dev/null || true
+# Keep the power mode chosen on this machine: a profile that is not from MiOS gives way to the MiOS profile of that mode.
+_mode="$(cat /etc/tuned/ppd_base_profile 2>/dev/null || true)"
+grep -qs '^mios-host' /etc/tuned/active_profile || tuned-adm profile "$(sed -n "0,/^${_mode:-balanced}=/s///p" /etc/tuned/ppd.conf)" 2>/dev/null || true
 
-echo "[20-services] chmod 644 applied to unit files; TuneD profile set to throughput-performance"
+echo "[20-services] chmod 644 applied to unit files; TuneD profile: $(cat /etc/tuned/active_profile 2>/dev/null)"

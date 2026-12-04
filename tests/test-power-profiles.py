@@ -61,5 +61,48 @@ class PanelData(unittest.TestCase):
             self.settings_from(service, dict(os.environ, **{name: out}))
 
 
+class Profiles(unittest.TestCase):
+    def setUp(self):
+        self.profiles = ssot()["host"]["tuning"]["profiles"]
+
+    def test_every_desktop_power_mode_is_a_mios_profile(self):
+        """tuned-ppd refuses to start when a mapped profile does not exist."""
+        conf = configparser.ConfigParser()
+        conf.read(os.path.join(ROOT, "etc/tuned/ppd.conf"))
+        self.assertEqual(set(conf["profiles"]), {"power-saver", "balanced", "performance"})
+        for section in ("profiles", "battery"):
+            for mode, profile in (conf[section] if section in conf else {}).items():
+                self.assertIn(profile, self.profiles, f"[{section}] {mode}")
+
+    def test_an_install_selects_only_mios_profiles_and_keeps_the_chosen_mode(self):
+        with open(os.path.join(ROOT, "automation/41-services.sh")) as f:
+            step = "".join(x for x in f if "tuned-adm profile" in x or x.startswith("_mode="))
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(ROOT, "etc/tuned/ppd.conf"), tmp)
+            for active, mode, want in (("mios-host-performance", "performance", ""), ("mios-host-powersave", "power-saver", ""),
+                                       ("throughput-performance", "performance", "profile mios-host-performance"),
+                                       ("throughput-performance", None, "profile mios-host")):
+                Path(tmp, "active_profile").write_text(active + "\n")
+                Path(tmp, "ppd_base_profile").write_text(mode + "\n") if mode else Path(tmp, "ppd_base_profile").unlink()
+                script = f'set -euo pipefail\ntuned-adm() {{ echo "$@"; }}\n{step.replace("/etc/tuned", tmp)}'
+                got = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+                self.assertEqual((got.returncode, got.stdout.strip()), (0, want), (active, got.stderr))
+
+    def test_the_power_saver_caps_the_gpu_and_gives_the_limit_back(self):
+        """Two GPUs, one without a settable limit."""
+        profile = self.profiles["mios-host-powersave"]
+        hook = profile["script"]["script"]
+        self.assertTrue(hook.startswith("/usr/lib/tuned/profiles/"), "TuneD ignores a script outside its profile directories")
+        self.assertTrue(os.access(ROOT + hook, os.X_OK))
+        self.assertIn("/usr/lib/tuned/profiles", ssot()["security"]["fapolicyd_trust"]["roots"], "fapolicyd refuses the script")
+        fake = ('nvidia-smi() { case $1 in --query*) printf "0, 450.00\\n1, [N/A]\\n" ;; *) echo "$@" >&2 ;; esac; }\n')
+        with open(ROOT + hook) as f:
+            script = fake + f.read()
+        env = dict(os.environ, TUNED_gpu_power_pct=str(profile["variables"]["gpu_power_pct"]))
+        for argument, want in (("start", "-i 0 -pl 247"), ("verify", ""), ("stop", "-i 0 -pl 450")):
+            got = subprocess.run(["sh", "-c", script, "hook", argument], env=env, capture_output=True, text=True)
+            self.assertEqual(got.stderr.strip(), want)
+
+
 if __name__ == "__main__":
     unittest.main()
