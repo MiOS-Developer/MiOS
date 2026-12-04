@@ -26,12 +26,12 @@ struct SharingPolicy {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Process {
-    machine_id: String,
-    boot_id: String,
-    process_id: u32,
-    start_ticks: u64,
-    executable_sha256: String,
+pub(super) struct Process {
+    pub machine_id: String,
+    pub boot_id: String,
+    pub process_id: u32,
+    pub start_ticks: u64,
+    pub executable_sha256: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +43,10 @@ struct Worker {
     // Trusted SSH provisioning records an explicit account and host. No shell expression.
     ssh_target: String,
     ssh_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contract: Option<backends::Contract>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime_session: Option<backends::RuntimeSession>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +165,12 @@ struct QualifiedRequest {
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ConcurrentSlots {
+    captured_unix_ms: u64,
+    response: LogRef,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ModelQualification {
     schema: u64,
     source_commit: String,
@@ -173,6 +183,10 @@ struct ModelQualification {
     tool_completion: LogRef,
     context_log: LogRef,
     concurrent_requests: Vec<QualifiedRequest>,
+    #[serde(default)]
+    concurrent_slots: Option<ConcurrentSlots>,
+    #[serde(default)]
+    context_request: Option<QualifiedRequest>,
 }
 fn qualified_primary(
     root: &Path,
@@ -184,7 +198,12 @@ fn qualified_primary(
     let value: ModelQualification =
         serde_json::from_slice(&evidence(&rooted(root, path), Some(digest))?)
             .map_err(|e| e.to_string())?;
-    if value.schema != 1
+    if value.schema
+        != (if plan.devices.iter().any(|d| d.contract.is_some()) {
+            2
+        } else {
+            1
+        })
         || value.source_commit != native.source_commit
         || value.model_sha256 != plan.model_sha256
         || value.server_sha256
@@ -195,6 +214,7 @@ fn qualified_primary(
         || value.context_tokens != plan.context
         || !sha(&value.nonce)
         || !(2..=16).contains(&value.concurrent_requests.len())
+        || plan.parallel < 2
     {
         return Err("primary model qualification does not match this exact native cohort/model/context/approved plan".into());
     }
@@ -232,6 +252,29 @@ fn qualified_primary(
     {
         return Err("model qualification lacks native actual context-slot evidence".into());
     }
+    if value.schema == 2 {
+        let request = value
+            .context_request
+            .as_ref()
+            .ok_or("schema2 qualification requires an actual near-limit context request")?;
+        if request.started_unix_ms >= request.finished_unix_ms
+            || request.finished_unix_ms - request.started_unix_ms > 600000
+        {
+            return Err("invalid bounded actual context request".into());
+        }
+        let response: Value =
+            serde_json::from_str(&witness(root, &request.response)?).map_err(|e| e.to_string())?;
+        let prompt = response["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+        if response["model"] != plan.model_name
+            || response["error"].is_object()
+            || response["usage"]["completion_tokens"].as_u64().unwrap_or(0) == 0
+            || response["choices"].as_array().is_none_or(|v| v.is_empty())
+            || prompt < plan.context.saturating_sub(1024).max(1)
+            || prompt >= plan.context
+        {
+            return Err("schema2 model did not complete an actual near-limit request in its configured context slot".into());
+        }
+    }
     for request in &value.concurrent_requests {
         if request.started_unix_ms >= request.finished_unix_ms
             || request.finished_unix_ms - request.started_unix_ms > 300000
@@ -251,6 +294,37 @@ fn qualified_primary(
                 "concurrent native qualification request did not complete on this model".into(),
             );
         }
+    }
+    let simultaneous=value.concurrent_slots.as_ref().ok_or("primary qualification requires simultaneous native slots; overlapping queued HTTP requests are transport only")?;
+    let active_requests = value
+        .concurrent_requests
+        .iter()
+        .filter(|r| {
+            r.started_unix_ms <= simultaneous.captured_unix_ms
+                && simultaneous.captured_unix_ms < r.finished_unix_ms
+        })
+        .count();
+    let slots: Value =
+        serde_json::from_str(&witness(root, &simultaneous.response)?).map_err(|e| e.to_string())?;
+    let slots = slots
+        .as_array()
+        .ok_or("native concurrency witness must preserve actual /slots array")?;
+    let mut occupied = BTreeSet::new();
+    for slot in slots {
+        if slot["is_processing"] == true {
+            let id = slot["id"]
+                .as_u64()
+                .ok_or("busy native slot lacks its identity")?;
+            if slot["n_ctx"].as_u64().is_none_or(|n| n < plan.context) || !occupied.insert(id) {
+                return Err(
+                    "simultaneous native slots do not preserve distinct per-slot context capacity"
+                        .into(),
+                );
+            }
+        }
+    }
+    if active_requests < 2 || occupied.len() < 2 || occupied.len() > plan.parallel as usize {
+        return Err("primary qualification requires two genuinely occupied native slots during overlapping completed requests".into());
     }
     if !value.concurrent_requests.iter().enumerate().any(|(i, a)| {
         value.concurrent_requests.iter().skip(i + 1).any(|b| {
@@ -276,7 +350,13 @@ fn certified_cohort(
     server: &str,
     worker: &str,
 ) -> Result<(), String> {
-    if c.schema != 1
+    let schema = if current.devices.iter().any(|d| d.contract.is_some()) {
+        2
+    } else {
+        1
+    };
+    if c.schema != schema
+        || (schema == 2 && plan_configuration(&c.historical_plan)? != plan_configuration(current)?)
         || c.source_commit != native.source_commit
         || c.source_commit != current.source_commit
         || c.server_sha256 != server
@@ -315,7 +395,11 @@ pub(super) fn certify(
         return Err("cohort certification model hash/path changed".into());
     }
     let certificate = CohortCertification {
-        schema: 1,
+        schema: if plan.devices.iter().any(|d| d.contract.is_some()) {
+            2
+        } else {
+            1
+        },
         source_commit: native.source_commit.clone(),
         server_sha256: hash_file(&rooted(root, &native.artifact_dir).join("llama-server"))?,
         worker_sha256: hash_file(&rooted(root, &native.artifact_dir).join("ggml-rpc-server"))?,
@@ -393,6 +477,16 @@ fn protected_json<T: for<'a> Deserialize<'a>>(root: &Path, path: &Path) -> Resul
 fn binding(root: &Path, p: &SharingPolicy) -> Result<Binding, String> {
     let b: Binding = protected_json(root, &p.binding_file)?;
     validate_binding(&b)?;
+    if b.schema == 2 {
+        let (native, _, _, _) = Policy::load(root)?;
+        for worker in &b.workers {
+            worker
+                .contract
+                .as_ref()
+                .ok_or("missing schema2 worker contract")?
+                .validate(&native)?;
+        }
+    }
     require_primary_qualification(p.route_primary, b.primary_qualification_sha256.as_deref())?;
     if b.frontdoor_port != p.frontdoor_port {
         return Err("pinned native frontdoor port disagrees with SSOT".into());
@@ -417,7 +511,7 @@ fn valid_process(p: &Process) -> bool {
         && sha(&p.executable_sha256)
 }
 fn validate_binding(b: &Binding) -> Result<(), String> {
-    if b.schema != 1
+    if ![1, 2].contains(&b.schema)
         || !valid_process(&b.coordinator)
         || !tailnet(b.tailnet_ip)
         || b.endpoint
@@ -453,8 +547,24 @@ fn validate_binding(b: &Binding) -> Result<(), String> {
     let mut endpoints = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     for w in &b.workers {
-        if !valid_process(&w.process)
-            || !tailnet(w.endpoint.ip())
+        backends::validate_runtime(w.runtime_session.as_ref(), w.contract.as_ref())?;
+        if let Some(runtime) = &w.runtime_session {
+            if w.session_id != backends::session_token(&w.process, runtime)? {
+                return Err("schema2 worker session nonce does not bind the signed current kernel/container identity".into());
+            }
+        }
+        if (b.schema == 2) != w.contract.is_some()
+            || w.contract
+                .as_ref()
+                .is_some_and(|c| c.executable_sha256 != w.process.executable_sha256)
+            || !valid_process(&w.process)
+            || !(if w.contract.as_ref().is_some_and(|c| c.local_rpc) {
+                w.endpoint.ip().is_loopback()
+                    && w.process.machine_id == b.coordinator.machine_id
+                    && w.process.boot_id == b.coordinator.boot_id
+            } else {
+                tailnet(w.endpoint.ip())
+            })
             || w.endpoint.port() == 0
             || !sha(&w.session_id)
             || w.source_commit != b.source_commit
@@ -475,7 +585,7 @@ fn validate_binding(b: &Binding) -> Result<(), String> {
     }
     Ok(())
 }
-fn process(pid: u32) -> Result<Process, String> {
+pub(super) fn process(pid: u32) -> Result<Process, String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| e.to_string())?;
     let (_, fields) = stat.rsplit_once(") ").ok_or("invalid process stat")?;
     // Fields starts at Linux stat field3. starttime is field22.
@@ -499,7 +609,7 @@ fn process(pid: u32) -> Result<Process, String> {
         executable_sha256: hash_file(Path::new(&format!("/proc/{pid}/exe")))?,
     })
 }
-fn service_pid(unit: &str) -> Result<u32, String> {
+pub(super) fn service_pid(unit: &str) -> Result<u32, String> {
     capture(
         Command::new("systemctl").args(["show", unit, "--property=MainPID", "--value"]),
         5,
@@ -559,7 +669,7 @@ fn journal_cursor(entry: &Value, identity: &Process, invocation: &str) -> Result
         .map(String::from)
         .ok_or("native journal witness has no cursor".into())
 }
-fn journal_witness(
+pub(super) fn journal_witness(
     unit: &str,
     identity: &Process,
     invocation: &str,
@@ -588,12 +698,36 @@ fn journal_witness(
         .map_err(|_| "current worker has no positive native compute journal witness")?;
     journal_cursor(&entry, identity, invocation)
 }
+pub(super) fn process_started(identity: &Process) -> Result<u64, String> {
+    let hz = capture(Command::new("getconf").arg("CLK_TCK"), 5)?
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "invalid kernel clock rate")?;
+    let boot = fs::read_to_string("/proc/stat")
+        .map_err(|e| e.to_string())?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ").and_then(|v| v.parse::<u64>().ok()))
+        .ok_or("missing kernel boot time")?;
+    boot.checked_add(
+        identity
+            .start_ticks
+            .checked_div(hz)
+            .ok_or("invalid kernel clock rate")?,
+    )
+    .ok_or("kernel start time overflow".into())
+}
 pub(super) fn session(root: &Path) -> Result<Value, String> {
     if root != Path::new("/") {
         return Err("worker session requires the live Linux root".into());
     }
     let (p, rpc, _, _) = Policy::load(root)?;
     super::verify(root, &p)?;
+    if let Some(device) = backends::local_device(root, &p)? {
+        if device.endpoint.port() != rpc {
+            return Err("typed worker endpoint disagrees with SSOT RPC port".into());
+        }
+        return backends::session(root, &p, &device);
+    }
     let pid = service_pid("llama-rpc-server.service")?;
     let identity = process(pid)?;
     if identity.executable_sha256 != hash_file(&p.artifact_dir.join("ggml-rpc-server"))? {
@@ -623,23 +757,7 @@ pub(super) fn session(root: &Path) -> Result<Value, String> {
         "{:x}",
         Sha256::digest(serde_json::to_vec(&identity).map_err(|e| e.to_string())?)
     );
-    let hz = capture(Command::new("getconf").arg("CLK_TCK"), 5)?
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| "invalid kernel clock rate")?;
-    let boot = fs::read_to_string("/proc/stat")
-        .map_err(|e| e.to_string())?
-        .lines()
-        .find_map(|l| l.strip_prefix("btime ").and_then(|v| v.parse::<u64>().ok()))
-        .ok_or("missing kernel boot time")?;
-    let started = boot
-        .checked_add(
-            identity
-                .start_ticks
-                .checked_div(hz)
-                .ok_or("invalid kernel clock rate")?,
-        )
-        .ok_or("kernel start time overflow")?;
+    let started = process_started(&identity)?;
     let invocation = capture(
         Command::new("systemctl").args([
             "show",
@@ -700,6 +818,7 @@ fn ssh_worker(p: &SharingPolicy, w: &Worker) -> Result<Value, String> {
         serde_json::from_value(state["process"].clone()).map_err(|e| e.to_string())?;
     if actual.machine_id != w.process.machine_id
         || actual.executable_sha256 != w.process.executable_sha256
+        || state["contract"] != serde_json::to_value(&w.contract).map_err(|e| e.to_string())?
         || state["source_commit"] != w.source_commit
         || state["rpc_port"].as_u64() != Some(u64::from(w.endpoint.port()))
         || state["bind_ip"] != w.endpoint.ip().to_string()
@@ -719,6 +838,7 @@ fn stable_binding(binding: &Binding) -> Binding {
         worker.process.process_id = 0;
         worker.process.start_ticks = 0;
         worker.session_id.clear();
+        worker.runtime_session = None;
     }
     stable
 }
@@ -730,7 +850,12 @@ pub(super) fn plan_configuration(plan: &Plan) -> Result<String, String> {
         .ok_or("missing native plan devices")?
     {
         let object = device.as_object_mut().ok_or("invalid native plan device")?;
-        for key in ["available_bytes", "session_id", "session_started_unix_s"] {
+        for key in [
+            "available_bytes",
+            "session_id",
+            "session_started_unix_s",
+            "observation",
+        ] {
             object.remove(key);
         }
     }
@@ -740,7 +865,8 @@ pub(super) fn plan_configuration(plan: &Plan) -> Result<String, String> {
     ))
 }
 fn validate_lease(lease: &Lease, expected: &Binding, max_age: u64, at: u64) -> Result<(), String> {
-    if lease.schema != 1
+    if lease.schema != expected.schema
+        || lease.binding.schema != expected.schema
         || lease.namespace != NAMESPACE
         || stable_binding(&lease.binding) != stable_binding(expected)
         || lease.captured_unix_s > at.saturating_add(5)
@@ -863,6 +989,9 @@ fn actual_probe(b: &Binding) -> Result<(String, u64), String> {
 fn current_progress(worker: &Worker, before: &str, after: &Value) -> Result<(), String> {
     if after["process"] != serde_json::to_value(&worker.process).map_err(|e| e.to_string())?
         || after["session_id"] != worker.session_id
+        || after["runtime_session"]
+            != serde_json::to_value(&worker.runtime_session).map_err(|e| e.to_string())?
+        || after["contract"] != serde_json::to_value(&worker.contract).map_err(|e| e.to_string())?
         || after["native_allocation_witness"] != true
         || after["native_graph_cursor"]
             .as_str()
@@ -887,7 +1016,10 @@ fn refreshed_workers(
     }
     let mut before_graphs = Vec::new();
     for (device, worker) in facts.devices.iter_mut().zip(&mut b.workers) {
-        if device.endpoint != worker.endpoint || device.machine != worker.process.machine_id {
+        if device.endpoint != worker.endpoint
+            || device.machine != worker.process.machine_id
+            || device.contract != worker.contract
+        {
             return Err("native shared worker order or stable machine identity changed".into());
         }
         let actual = if worker.process.machine_id == b.coordinator.machine_id {
@@ -899,12 +1031,19 @@ fn refreshed_workers(
             serde_json::from_value(actual["process"].clone()).map_err(|e| e.to_string())?;
         if current.machine_id != worker.process.machine_id
             || current.executable_sha256 != worker.process.executable_sha256
+            || actual["contract"]
+                != serde_json::to_value(&worker.contract).map_err(|e| e.to_string())?
             || actual["source_commit"] != worker.source_commit
             || actual["bind_ip"] != worker.endpoint.ip().to_string()
             || actual["rpc_port"].as_u64() != Some(u64::from(worker.endpoint.port()))
         {
             return Err("worker stable cohort changed".into());
         }
+        worker.runtime_session =
+            serde_json::from_value(actual["runtime_session"].clone()).map_err(|e| e.to_string())?;
+        backends::validate_runtime(worker.runtime_session.as_ref(), worker.contract.as_ref())?;
+        device.observation =
+            serde_json::from_value(actual["observation"].clone()).map_err(|e| e.to_string())?;
         worker.process = current;
         worker.session_id = actual["session_id"]
             .as_str()
@@ -936,6 +1075,41 @@ fn publicly_readable_json(path: &Path, value: &Value) -> Result<(), String> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+fn prepared_cohort(binding: &Binding, facts: &Facts) -> Result<(), String> {
+    if binding.schema != 2 || facts.devices.len() != binding.workers.len() {
+        return Err("typed native facts require a matching schema2 protected binding".into());
+    }
+    for (device, worker) in facts.devices.iter().zip(&binding.workers) {
+        if device.machine != worker.process.machine_id
+            || device.endpoint != worker.endpoint
+            || device.contract.is_none()
+            || device.contract != worker.contract
+            || device.source_commit != worker.source_commit
+            || !sha(&device.session_id)
+            || device.session_started_unix_s == 0
+        {
+            return Err(
+                "root-prepared schema2 facts changed their stable worker/artifact/endpoint cohort"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+pub(super) fn serving_facts(root: &Path, native: &Policy) -> Result<Facts, String> {
+    let p = policy(root)?;
+    if root != Path::new("/") || !p.producer {
+        return Err("schema2 serving requires the actual admitted shared producer host".into());
+    }
+    // ExecStartPre=+shared-prepare performed privileged actual SSH/container/memory
+    // validation. The unprivileged server consumes only its fresh protected result;
+    // it cannot borrow root's private SSH credentials or Podman ownership context.
+    let b = binding(root, &p)?;
+    let facts: Facts = protected_json(root, &native.facts_file)?;
+    fresh(facts.captured_unix_s, native.max_fact_age_s)?;
+    prepared_cohort(&b, &facts)?;
+    Ok(facts)
 }
 pub(super) fn prepare(root: &Path, apply: bool) -> Result<Value, String> {
     if !is_producer(root)? {
@@ -987,6 +1161,18 @@ fn produce_inner(root: &Path, p: &SharingPolicy) -> Result<Value, String> {
     evidence(&b.frontdoor_config, Some(&b.frontdoor_config_sha256))?;
     let (native, rpc, http, models) = Policy::load(root)?;
     let (facts, before_graphs) = refreshed_workers(root, p, &native, &mut b)?;
+    for worker in &b.workers {
+        if worker.contract.as_ref().is_some_and(|c| c.local_rpc)
+            && worker.runtime_session.as_ref().is_none_or(|s| {
+                backends::network_namespace(b.coordinator.process_id).ok()
+                    != Some(s.network_namespace)
+            })
+        {
+            return Err(
+                "local CUDA RPC does not share the current coordinator network namespace".into(),
+            );
+        }
+    }
     let plan = checked_plan(root, &native, rpc, http, &models, &facts)?;
     certification(root, &native, &plan)?;
     if plan_configuration(&plan)? != b.plan_config_sha256
@@ -1032,7 +1218,7 @@ fn produce_inner(root: &Path, p: &SharingPolicy) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let captured = now();
     let lease = Lease {
-        schema: 1,
+        schema: b.schema,
         namespace: NAMESPACE.into(),
         captured_unix_s: captured,
         expires_unix_s: captured + p.max_age_s,
@@ -1107,6 +1293,8 @@ mod tests {
                 source_commit: "a".repeat(40),
                 ssh_target: format!("mios@100.64.0.{n}"),
                 ssh_port: 22,
+                contract: None,
+                runtime_session: None,
             })
             .collect();
         Binding {
@@ -1129,7 +1317,7 @@ mod tests {
     }
     fn lease(b: Binding) -> Lease {
         Lease {
-            schema: 1,
+            schema: b.schema,
             namespace: NAMESPACE.into(),
             captured_unix_s: 100,
             expires_unix_s: 220,
@@ -1138,6 +1326,86 @@ mod tests {
             probe_response_sha256: "b".repeat(64),
             probe_tokens: 2,
         }
+    }
+    fn typed_fixture() -> Binding {
+        let mut b = fixture();
+        b.schema = 2;
+        let devices = backends::fixture_devices();
+        b.source_commit = devices[0].source_commit.clone();
+        b.coordinator.machine_id = devices[1].machine.clone();
+        for (worker, device) in b.workers.iter_mut().zip(devices) {
+            worker.process.machine_id = device.machine;
+            worker.process.executable_sha256 =
+                device.contract.as_ref().unwrap().executable_sha256.clone();
+            worker.endpoint = device.endpoint;
+            worker.source_commit = b.source_commit.clone();
+            worker.runtime_session = Some(backends::RuntimeSession {
+                unit_invocation: "a".repeat(32),
+                network_namespace: 42,
+                container_id: if device.backend == "cuda" {
+                    Some("b".repeat(64))
+                } else {
+                    None
+                },
+            });
+            worker.contract = device.contract;
+            worker.session_id =
+                backends::session_token(&worker.process, worker.runtime_session.as_ref().unwrap())
+                    .unwrap();
+        }
+        validate_binding(&b).unwrap();
+        b
+    }
+    #[test]
+    fn schema2_current_gpu_progress_cannot_reuse_an_old_container_or_graph() {
+        let worker = typed_fixture().workers.remove(1);
+        let mut after = json!({"process":worker.process,"session_id":worker.session_id,"runtime_session":worker.runtime_session,
+            "contract":worker.contract,"native_allocation_witness":true,"native_graph_cursor":"new-own-probe"});
+        current_progress(&worker, "old-graph", &after).unwrap();
+        assert!(current_progress(&worker, "new-own-probe", &after).is_err());
+        after["runtime_session"]["container_id"] = json!("f".repeat(64));
+        assert!(current_progress(&worker, "old-graph", &after).is_err());
+        assert!(current_progress(&worker, "old-graph", &Value::Null).is_err());
+    }
+    #[test]
+    fn unprivileged_serve_accepts_only_protected_prepared_stable_cohort_after_restart() {
+        let b = typed_fixture();
+        let mut facts = Facts {
+            captured_unix_s: now(),
+            model: "/usr/share/mios/llamacpp/models/test.gguf".into(),
+            devices: backends::fixture_devices(),
+        };
+        // Root prepare refreshes ephemeral sessions without rewriting stable consumer pins.
+        for (i, device) in facts.devices.iter_mut().enumerate() {
+            device.session_id = format!("{:064x}", i + 100);
+        }
+        prepared_cohort(&b, &facts).unwrap();
+        facts.devices[1].contract.as_mut().unwrap().tensor_cache = true;
+        assert!(prepared_cohort(&b, &facts).is_err());
+        facts.devices[1].contract = None;
+        assert!(prepared_cohort(&b, &facts).is_err());
+    }
+    #[test]
+    fn schema2_old_nonce_cannot_rebind_a_new_container_even_in_signed_metadata() {
+        let mut b = typed_fixture();
+        b.workers[1].runtime_session.as_mut().unwrap().container_id = Some("f".repeat(64));
+        assert!(validate_binding(&b).unwrap_err().contains("nonce"));
+        let w = &mut b.workers[1];
+        w.session_id =
+            backends::session_token(&w.process, w.runtime_session.as_ref().unwrap()).unwrap();
+        validate_binding(&b).unwrap();
+    }
+    #[test]
+    fn schema2_loopback_gpu_is_only_on_the_current_coordinator_machine_and_boot() {
+        let mut b = typed_fixture();
+        b.workers[1].process.boot_id = "22222222-2222-2222-2222-222222222222".into();
+        assert!(validate_binding(&b).is_err());
+        let mut b = typed_fixture();
+        b.workers[1].process.machine_id = "f".repeat(32);
+        assert!(validate_binding(&b).is_err());
+        let mut b = typed_fixture();
+        b.workers[1].runtime_session = None;
+        assert!(validate_binding(&b).is_err());
     }
     #[test]
     fn refuses_changed_boot_process_model_plan_worker_and_endpoint() {
@@ -1174,7 +1442,40 @@ mod tests {
     }
     #[test]
     fn native_primary_qualification_requires_actual_tool_context_and_concurrent_responses() {
-        let (root, native, facts) = super::super::tests::fixture();
+        qualification_controls(super::super::tests::fixture(), 1);
+        qualification_controls(super::super::tests::typed_fixture(), 2);
+    }
+    fn qualification_controls(
+        (root, mut native, mut facts): (tempfile::TempDir, Policy, Facts),
+        schema: u64,
+    ) {
+        native.parallel = 2;
+        if schema == 2 {
+            native.worker_memory_mib = 1280;
+            facts.devices[0].admitted_bytes = 1280 * MIB;
+            facts.devices[0].available_bytes = (native.host_reserve_mib + 1280) * MIB;
+            facts.devices[0]
+                .contract
+                .as_mut()
+                .unwrap()
+                .host_memory_max_bytes = 1280 * MIB;
+            facts.devices[0]
+                .observation
+                .as_mut()
+                .unwrap()
+                .host_available_bytes = (native.host_reserve_mib + 1280) * MIB;
+            facts.devices[1].admitted_bytes = 20480 * MIB;
+            facts.devices[1].available_bytes = 21504 * MIB;
+            let backends::Backend::Cuda { vram_max_bytes, .. } =
+                &mut facts.devices[1].contract.as_mut().unwrap().backend
+            else {
+                unreachable!()
+            };
+            *vram_max_bytes = 20480 * MIB;
+            let o = facts.devices[1].observation.as_mut().unwrap();
+            o.native_free_vram_bytes = Some(21504 * MIB);
+            o.nvml_free_vram_bytes = Some(21504 * MIB);
+        }
         let plan = super::super::tests::make_plan(root.path(), &native, &facts).unwrap();
         fs::create_dir(root.path().join("qualification")).unwrap();
         let put = |name: &str, text: &str| {
@@ -1186,11 +1487,15 @@ mod tests {
         let tools=json!({"model":plan.model_name,"usage":{"completion_tokens":2},"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"mios_native_qualification","arguments":json!({"nonce":nonce}).to_string()}}]}}]}).to_string();
         let completion =
             json!({"model":plan.model_name,"usage":{"completion_tokens":2},"choices":[{"message":{"content":"ready"}}]}).to_string();
-        let mut value = json!({"schema":1,"source_commit":native.source_commit,"server_sha256":hash_file(&rooted(root.path(),&native.artifact_dir).join("llama-server")).unwrap(),
+        let mut value = json!({"schema":schema,"source_commit":native.source_commit,"server_sha256":hash_file(&rooted(root.path(),&native.artifact_dir).join("llama-server")).unwrap(),
             "worker_sha256":hash_file(&rooted(root.path(),&native.artifact_dir).join("ggml-rpc-server")).unwrap(),"model_sha256":plan.model_sha256,"plan_config_sha256":plan_configuration(&plan).unwrap(),"context_tokens":plan.context,"nonce":nonce,
             "tool_completion":put("tool.json",&tools),"context_log":put("context.log",&format!("n_ctx_slot = {}\n",plan.context)),"concurrent_requests":[
             {"started_unix_ms":1000,"finished_unix_ms":2000,"response":put("a.json",&completion)},
-            {"started_unix_ms":1500,"finished_unix_ms":2500,"response":put("b.json",&completion)}]});
+            {"started_unix_ms":1500,"finished_unix_ms":2500,"response":put("b.json",&completion)}],
+            "concurrent_slots":{"captured_unix_ms":1750,"response":put("simultaneous-slots.json",&json!([
+                {"id":0,"is_processing":true,"n_ctx":plan.context},{"id":1,"is_processing":true,"n_ctx":plan.context}]).to_string())},
+            "context_request":{"started_unix_ms":1000,"finished_unix_ms":3000,"response":put("near-limit.json",&json!({"model":plan.model_name,
+                "usage":{"prompt_tokens":plan.context-128,"completion_tokens":1},"choices":[{"message":{"content":"ready"}}]}).to_string())}});
         let path = root.path().join("qualification/proof.json");
         let write = |value: &Value| {
             fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
@@ -1204,6 +1509,56 @@ mod tests {
             &write(&value),
         )
         .unwrap();
+        let original_slots = value["concurrent_slots"].clone();
+        value["concurrent_slots"]["response"]=put("queued-slots.json",&json!([
+            {"id":0,"is_processing":true,"n_ctx":plan.context},{"id":1,"is_processing":false,"n_ctx":plan.context}]).to_string());
+        assert!(qualified_primary(
+            root.path(),
+            Path::new("/qualification/proof.json"),
+            &native,
+            &plan,
+            &write(&value)
+        )
+        .unwrap_err()
+        .contains("genuinely occupied"));
+        value["concurrent_slots"] = original_slots.clone();
+        value["concurrent_slots"]["response"]=put("half-context-slots.json",&json!([
+            {"id":0,"is_processing":true,"n_ctx":plan.context/2},{"id":1,"is_processing":true,"n_ctx":plan.context/2}]).to_string());
+        assert!(qualified_primary(
+            root.path(),
+            Path::new("/qualification/proof.json"),
+            &native,
+            &plan,
+            &write(&value)
+        )
+        .unwrap_err()
+        .contains("per-slot context"));
+        value["concurrent_slots"] = original_slots;
+        let mut single: Plan =
+            serde_json::from_value(serde_json::to_value(&plan).unwrap()).unwrap();
+        single.parallel = 1;
+        assert!(qualified_primary(
+            root.path(),
+            Path::new("/qualification/proof.json"),
+            &native,
+            &single,
+            &write(&value)
+        )
+        .is_err());
+        if schema == 2 {
+            let context_request = value["context_request"].clone();
+            value["context_request"] = Value::Null;
+            assert!(qualified_primary(
+                root.path(),
+                Path::new("/qualification/proof.json"),
+                &native,
+                &plan,
+                &write(&value)
+            )
+            .unwrap_err()
+            .contains("context request"));
+            value["context_request"] = context_request;
+        }
         value["tool_completion"] = put(
             "tool.json",
             &tools.replace(&plan.model_name, "different-model"),
@@ -1267,11 +1622,17 @@ mod tests {
     }
     #[test]
     fn certification_survives_reaped_sessions_but_live_compute_cannot_be_replayed() {
-        let (root, native, mut facts) = super::super::tests::fixture();
+        certification_lifecycle(super::super::tests::fixture(), 1);
+        certification_lifecycle(super::super::tests::typed_fixture(), 2);
+    }
+    fn certification_lifecycle(
+        (root, native, mut facts): (tempfile::TempDir, Policy, Facts),
+        schema: u64,
+    ) {
         let historical = super::super::tests::make_plan(root.path(), &native, &facts).unwrap();
         let proof_path = super::super::tests::receipt(root.path(), &native, &historical);
         let certificate = CohortCertification {
-            schema: 1,
+            schema,
             source_commit: native.source_commit.clone(),
             server_sha256: hash_file(
                 &rooted(root.path(), &native.artifact_dir).join("llama-server"),
@@ -1305,6 +1666,26 @@ mod tests {
             &certificate.worker_sha256,
         )
         .unwrap();
+        if schema == 2 {
+            let original = facts.devices[1].contract.clone();
+            if let Some(backends::Contract {
+                backend: backends::Backend::Cuda { image_id, .. },
+                ..
+            }) = &mut facts.devices[1].contract
+            {
+                *image_id = "f".repeat(64);
+            }
+            let changed = super::super::tests::make_plan(root.path(), &native, &facts).unwrap();
+            assert!(certified_cohort(
+                &certificate,
+                &native,
+                &changed,
+                &certificate.server_sha256,
+                &certificate.worker_sha256
+            )
+            .is_err());
+            facts.devices[1].contract = original;
+        }
         let mut archived = native.clone();
         archived.max_proof_age_s = u64::MAX;
         proof(
@@ -1332,6 +1713,10 @@ mod tests {
     }
     #[test]
     fn sshsig_positive_and_tamper_controls() {
+        signed_restart_controls(fixture());
+        signed_restart_controls(typed_fixture());
+    }
+    fn signed_restart_controls(mut b: Binding) {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("key");
         let status = Command::new("ssh-keygen")
@@ -1340,7 +1725,6 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let mut b = fixture();
         b.public_key = fs::read_to_string(key.with_extension("pub"))
             .unwrap()
             .split_whitespace()
@@ -1358,8 +1742,27 @@ mod tests {
             worker.process.process_id += 10;
             worker.process.start_ticks += 10;
             worker.session_id = "e".repeat(64);
+            if let Some(runtime) = &mut worker.runtime_session {
+                runtime.unit_invocation = "f".repeat(32);
+                if runtime.container_id.is_some() {
+                    runtime.container_id = Some("f".repeat(64));
+                }
+            }
+            if worker.contract.as_ref().is_some_and(|c| c.local_rpc) {
+                worker.process.boot_id = restarted.coordinator.boot_id.clone();
+            }
         }
-        restarted.workers[1].session_id = "f".repeat(64);
+        for (index, worker) in restarted.workers.iter_mut().enumerate() {
+            worker.session_id = if let Some(runtime) = &worker.runtime_session {
+                backends::session_token(&worker.process, runtime).unwrap()
+            } else {
+                if index == 1 {
+                    "f".repeat(64)
+                } else {
+                    "e".repeat(64)
+                }
+            };
+        }
         let mut l = lease(restarted);
         l.captured_unix_s = now();
         l.expires_unix_s = l.captured_unix_s + 120;
@@ -1382,6 +1785,36 @@ mod tests {
         let mut wrong_signer = b.clone();
         wrong_signer.public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDifferentSigner".into();
         assert!(verify_envelope(&envelope, &wrong_signer, 120).is_err());
+        for change in ["model", "plan", "image", "backend"] {
+            let mut expected = b.clone();
+            match change {
+                "model" => expected.model_sha256 = "f".repeat(64),
+                "plan" => expected.plan_config_sha256 = "f".repeat(64),
+                "image" => {
+                    if let Some(contract) = &mut expected.workers[1].contract {
+                        if let backends::Backend::Cuda { image_id, .. } = &mut contract.backend {
+                            *image_id = "f".repeat(64);
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                "backend" => {
+                    if let Some(contract) = &mut expected.workers[1].contract {
+                        contract.backend = backends::Backend::Cpu {};
+                    } else {
+                        continue;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                verify_envelope(&envelope, &expected, 120).is_err(),
+                "must reject changed {change}"
+            );
+        }
         let original = envelope.payload.clone();
         envelope.payload = envelope
             .payload

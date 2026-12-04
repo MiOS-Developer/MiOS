@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MIB: u64 = 1024 * 1024;
 const CONFIG: &str = "llamacpp.distributed";
 
+#[path = "native_backends.rs"]
+mod backends;
 #[path = "native_sharing.rs"]
 mod sharing;
 
@@ -524,6 +526,8 @@ pub struct Policy {
     pub max_proof_age_s: u64,
     pub probe_timeout_s: u64,
     pub min_machines: usize,
+    #[serde(skip)]
+    pub native_vram_reserve_mib: u64,
 }
 
 fn absolute(path: &Path) -> bool {
@@ -579,10 +583,17 @@ impl Policy {
             .get("llamacpp")
             .and_then(|x| x.get("distributed"))
             .ok_or("missing [llamacpp.distributed]")?;
-        let p: Self = value
+        let mut p: Self = value
             .clone()
             .try_into()
             .map_err(|e| format!("{CONFIG}: {e}"))?;
+        p.native_vram_reserve_mib = data
+            .get("llamacpp")
+            .and_then(|v| v.get("heavy_fit_target_mib"))
+            .and_then(toml::Value::as_integer)
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|v| *v > 0 && *v <= 1_048_576)
+            .ok_or("invalid SSOT native VRAM reserve")?;
         p.validate()?;
         let stack = data
             .get("ports")
@@ -857,6 +868,10 @@ pub struct Device {
     pub backend: String,
     pub session_id: String,
     pub session_started_unix_s: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contract: Option<backends::Contract>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<backends::Observation>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -911,6 +926,12 @@ fn discover(root: &Path, p: &Policy, port: u16) -> Result<Value, String> {
 
 fn worker(root: &Path, p: &Policy, port: u16, exec: bool) -> Result<Value, String> {
     verify(root, p)?;
+    if let Some(device) = backends::local_device(root, p)? {
+        if device.endpoint.port() != port {
+            return Err("typed worker endpoint disagrees with SSOT RPC port".into());
+        }
+        return backends::worker(root, p, &device, exec);
+    }
     let avail = crate::mem_admit::parse_available_mb(
         &fs::read_to_string(rooted(root, Path::new("/proc/meminfo"))).map_err(|e| e.to_string())?,
     )?;
@@ -1014,7 +1035,15 @@ struct Geometry {
     file_type: u64,
     layer_weights: Vec<u64>,
     kv_widths: Vec<u64>,
+    kv_key_widths: Vec<u64>,
+    kv_value_widths: Vec<u64>,
     shared_weights: u64,
+    architecture: String,
+    input_weights: u64,
+    output_weights: u64,
+    unplaced_weights: u64,
+    layer_largest_tensor: Vec<u64>,
+    output_largest_tensor: u64,
 }
 fn geometry(path: &Path) -> Result<Geometry, String> {
     let mut r = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
@@ -1091,6 +1120,8 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
     let heads = layer_values("head_count", 1)?;
     let kv_heads = layer_values("head_count_kv", heads[0])?;
     let mut kv_widths = Vec::new();
+    let mut kv_key_widths = Vec::new();
+    let mut kv_value_widths = Vec::new();
     for (n_head, n_kv) in heads.into_iter().zip(kv_heads) {
         if n_head == 0 || n_head > 1024 || n_kv > n_head {
             return Err("unsupported attention head geometry".into());
@@ -1110,6 +1141,11 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
         if key_dim == 0 || value_dim == 0 || key_dim > 32768 || value_dim > 32768 {
             return Err("unsupported KV head dimensions".into());
         }
+        kv_key_widths.push(n_kv.checked_mul(key_dim).ok_or("KV key width overflow")?);
+        kv_value_widths.push(
+            n_kv.checked_mul(value_dim)
+                .ok_or("KV value width overflow")?,
+        );
         kv_widths.push(
             n_kv.checked_mul(
                 key_dim
@@ -1155,6 +1191,11 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
     offsets.sort_by_key(|(offset, _)| *offset);
     let mut layer_weights = vec![0u64; layers as usize];
     let mut shared_weights = 0u64;
+    let mut input_weights = 0u64;
+    let mut output_weights = 0u64;
+    let mut unplaced_weights = 0u64;
+    let mut layer_largest_tensor = vec![0u64; layers as usize];
+    let mut output_largest_tensor = 0u64;
     for (i, (offset, name)) in offsets.iter().enumerate() {
         // GGUF tensor payloads must not alias. Adjacent offsets make this scan
         // linear after sorting, even for large (bounded) tensor catalogs.
@@ -1172,7 +1213,26 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
                 .get_mut(block)
                 .ok_or("tensor block exceeds GGUF block_count")?;
             *slot = slot.checked_add(bytes).ok_or("layer weight overflow")?;
+            layer_largest_tensor[block] = layer_largest_tensor[block].max(bytes);
         } else {
+            match name.as_str() {
+                "token_embd.weight" => {
+                    input_weights = input_weights
+                        .checked_add(bytes)
+                        .ok_or("input weight overflow")?
+                }
+                "output.weight" | "output_norm.weight" => {
+                    output_weights = output_weights
+                        .checked_add(bytes)
+                        .ok_or("output weight overflow")?;
+                    output_largest_tensor = output_largest_tensor.max(bytes);
+                }
+                _ => {
+                    unplaced_weights = unplaced_weights
+                        .checked_add(bytes)
+                        .ok_or("unplaced weight overflow")?
+                }
+            }
             shared_weights = shared_weights
                 .checked_add(bytes)
                 .ok_or("shared weight overflow")?;
@@ -1186,7 +1246,15 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
         file_type,
         layer_weights,
         kv_widths,
+        kv_key_widths,
+        kv_value_widths,
         shared_weights,
+        architecture: arch,
+        input_weights,
+        output_weights,
+        unplaced_weights,
+        layer_largest_tensor,
+        output_largest_tensor,
     })
 }
 
@@ -1323,109 +1391,148 @@ fn plan(
     if facts.devices.len() < p.min_machines || facts.devices.len() > 16 {
         return Err("native distribution requires 2..16 admitted devices".into());
     }
+    let typed = facts.devices.iter().any(|d| d.contract.is_some());
+    if typed && facts.devices.iter().any(|d| d.contract.is_none()) {
+        return Err("schema2 native cohorts require a typed contract on every worker".into());
+    }
+    let local_machine = if typed {
+        Some(
+            fs::read_to_string(rooted(root, Path::new("/etc/machine-id")))
+                .map_err(|e| e.to_string())?
+                .trim()
+                .to_string(),
+        )
+    } else {
+        None
+    };
     let mut machines = BTreeSet::new();
     let mut endpoints = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut split = Vec::new();
     for (index, d) in facts.devices.iter().enumerate() {
         let mesh_addr = matches!(d.endpoint.ip(),IpAddr::V4(ip) if tailnet(ip));
-        if !mesh_addr
+        let transport_ok = if let Some(c) = &d.contract {
+            if c.local_rpc {
+                d.endpoint.ip().is_loopback()
+                    && local_machine.as_deref() == Some(d.machine.as_str())
+            } else {
+                mesh_addr
+            }
+        } else {
+            mesh_addr
+        };
+        if !transport_ok
             || d.endpoint.port() != rpc_port
             || d.source_commit != p.source_commit
-            || d.backend != "cpu"
+            || (!typed && d.backend != "cpu")
             || d.machine.is_empty()
             || !sha(&d.session_id)
             || !names.insert(d.device.clone())
             || !endpoints.insert(d.endpoint)
             || d.device != format!("RPC{index}")
         {
-            return Err("device facts must name distinct ordered CPU RPC devices, session nonces, verified source commits and trusted mesh endpoints".into());
+            return Err("device facts must bind ordered RPC devices, current sessions, exact source and trusted physical mesh/local transport".into());
         }
         if d.session_started_unix_s == 0 || d.session_started_unix_s > now().saturating_add(5) {
             return Err("worker session has no valid kernel process start observation".into());
         }
         machines.insert(d.machine.clone());
-        if d.admitted_bytes > p.worker_memory_mib * MIB
-            || d.admitted_bytes
-                .checked_add(p.host_reserve_mib * MIB)
-                .is_none_or(|reserved| reserved > d.available_bytes)
-        {
-            return Err(
-                "device reservation plus host reserve exceeds admitted worker or currently available memory".into(),
-            );
+        if let Some(c) = &d.contract {
+            c.admit(d, p)?;
+            split.push(c.split_weight);
+        } else {
+            if d.admitted_bytes > p.worker_memory_mib * MIB
+                || d.admitted_bytes
+                    .checked_add(p.host_reserve_mib * MIB)
+                    .is_none_or(|reserved| reserved > d.available_bytes)
+            {
+                return Err("device reservation plus host reserve exceeds admitted worker or currently available memory".into());
+            }
+            let available = d
+                .admitted_bytes
+                .checked_sub(p.workspace_mib_per_device * MIB)
+                .and_then(|n| {
+                    geometry
+                        .shared_weights
+                        .checked_mul(2)
+                        .and_then(|shared| n.checked_sub(shared))
+                })
+                .filter(|x| *x >= MIB)
+                .ok_or(
+                    "device has no capacity after shared tensor/cache and workspace reservations",
+                )?;
+            split.push(available / MIB);
         }
-        let available = d
-            .admitted_bytes
-            .checked_sub(p.workspace_mib_per_device * MIB)
-            .and_then(|n| {
-                geometry
-                    .shared_weights
-                    .checked_mul(2)
-                    .and_then(|shared| n.checked_sub(shared))
-            })
-            .filter(|x| *x >= MIB)
-            .ok_or("device has no capacity after shared tensor/cache and workspace reservations")?;
-        split.push(available / MIB);
     }
     if machines.len() < p.min_machines {
         return Err("a distributed route requires distinct physical machine identities".into());
     }
-    // Native CPU RPC's --cache retains tensor-file pages as well as allocated
-    // model buffers. Account for both; the bounded single incoming tensor copy,
-    // graph structures and temporary compute buffers use the workspace reserve.
-    let required = size
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(kv))
-        .ok_or("model memory budget overflow")?;
-    let capacity = split
-        .iter()
-        .try_fold(0u64, |s, x| s.checked_add(*x * MIB))
-        .ok_or("capacity overflow")?;
-    if required > capacity {
-        return Err(format!("native inference admission refused: weights+KV need {required} bytes, devices provide {capacity} after workspace reserves"));
-    }
-    // Reproduce source713 llama-model.cpp's f32 cumulative split and upper_bound
-    // placement for --n-gpu-layers all, including the output layer. Shared tensors
-    // are conservatively reserved on EVERY worker, including tied output copies.
-    let total: f32 = split.iter().map(|v| *v as f32).sum();
-    let mut accumulated = 0f32;
-    let cumulative: Vec<f32> = split
-        .iter()
-        .map(|v| {
-            accumulated += *v as f32;
-            accumulated / total
-        })
-        .collect();
-    let mut usage = vec![
-        geometry
-            .shared_weights
-            .checked_mul(2)
-            .ok_or("shared tensor/cache overflow")?
-            .checked_add(p.workspace_mib_per_device * MIB)
-            .ok_or("workspace overflow")?;
-        facts.devices.len()
-    ];
-    let layers = geometry.layer_weights.len();
-    for (index, (weights, kv)) in geometry.layer_weights.iter().zip(kv_layers).enumerate() {
-        let fraction = index as f32 / (layers + 1) as f32;
-        let device = cumulative
+    let (required, usage) = if typed {
+        let usage = backends::reservations(&geometry, &facts.devices, p)?;
+        let required = usage
             .iter()
-            .position(|v| *v > fraction)
-            .ok_or("invalid native layer split")?;
-        usage[device] = usage[device]
-            .checked_add(
-                weights
-                    .checked_mul(2)
-                    .ok_or("layer tensor/cache overflow")?,
-            )
+            .try_fold(0u64, |sum, n| sum.checked_add(*n))
+            .ok_or("backend reservation overflow")?;
+        (required, usage)
+    } else {
+        // Native CPU RPC's --cache retains tensor-file pages as well as allocated
+        // model buffers. Account for both; the bounded single incoming tensor copy,
+        // graph structures and temporary compute buffers use the workspace reserve.
+        let required = size
+            .checked_mul(2)
             .and_then(|n| n.checked_add(kv))
-            .ok_or("device allocation overflow")?;
-    }
-    for (d, bytes) in facts.devices.iter().zip(&usage) {
-        if *bytes > d.admitted_bytes {
-            return Err(format!("native whole-layer weights+KV+shared tensors+workspace need {bytes} bytes on {}, beyond its {} byte reservation",d.device,d.admitted_bytes));
+            .ok_or("model memory budget overflow")?;
+        let capacity = split
+            .iter()
+            .try_fold(0u64, |s, x| s.checked_add(*x * MIB))
+            .ok_or("capacity overflow")?;
+        if required > capacity {
+            return Err(format!("native inference admission refused: weights+KV need {required} bytes, devices provide {capacity} after workspace reserves"));
         }
-    }
+        // Reproduce source713 llama-model.cpp's f32 cumulative split and upper_bound
+        // placement for --n-gpu-layers all, including the output layer. Shared tensors
+        // are conservatively reserved on EVERY worker, including tied output copies.
+        let total: f32 = split.iter().map(|v| *v as f32).sum();
+        let mut accumulated = 0f32;
+        let cumulative: Vec<f32> = split
+            .iter()
+            .map(|v| {
+                accumulated += *v as f32;
+                accumulated / total
+            })
+            .collect();
+        let mut usage = vec![
+            geometry
+                .shared_weights
+                .checked_mul(2)
+                .ok_or("shared tensor/cache overflow")?
+                .checked_add(p.workspace_mib_per_device * MIB)
+                .ok_or("workspace overflow")?;
+            facts.devices.len()
+        ];
+        let layers = geometry.layer_weights.len();
+        for (index, (weights, kv)) in geometry.layer_weights.iter().zip(kv_layers).enumerate() {
+            let fraction = index as f32 / (layers + 1) as f32;
+            let device = cumulative
+                .iter()
+                .position(|v| *v > fraction)
+                .ok_or("invalid native layer split")?;
+            usage[device] = usage[device]
+                .checked_add(
+                    weights
+                        .checked_mul(2)
+                        .ok_or("layer tensor/cache overflow")?,
+                )
+                .and_then(|n| n.checked_add(kv))
+                .ok_or("device allocation overflow")?;
+        }
+        for (d, bytes) in facts.devices.iter().zip(&usage) {
+            if *bytes > d.admitted_bytes {
+                return Err(format!("native whole-layer weights+KV+shared tensors+workspace need {bytes} bytes on {}, beyond its {} byte reservation",d.device,d.admitted_bytes));
+            }
+        }
+        (required, usage)
+    };
     let endpoints = facts
         .devices
         .iter()
@@ -1443,7 +1550,7 @@ fn plan(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let argv = vec![
+    let mut argv = vec![
         "--model".into(),
         facts.model.display().to_string(),
         "--alias".into(),
@@ -1483,6 +1590,9 @@ fn plan(
         "--fit".into(),
         "off".into(),
     ];
+    if typed {
+        argv.extend(["--jinja".into(), "--slots".into()]);
+    }
     let mut out = Plan {
         source_commit: p.source_commit.clone(),
         model_sha256: hash_file(&real)?,
@@ -1504,10 +1614,9 @@ fn plan(
         .as_array_mut()
         .ok_or("missing plan devices")?
     {
-        device
-            .as_object_mut()
-            .ok_or("invalid plan device")?
-            .remove("available_bytes");
+        let object = device.as_object_mut().ok_or("invalid plan device")?;
+        object.remove("available_bytes");
+        object.remove("observation");
     }
     out.plan_sha256 = format!(
         "{:x}",
@@ -1802,8 +1911,11 @@ pub fn run(action: Action) -> Result<Value, String> {
             if root != Path::new("/") {
                 return Err("native distributed serving requires the live root".into());
             }
-            let facts: Facts = serde_json::from_slice(&evidence(&p.facts_file, None)?)
+            let mut facts: Facts = serde_json::from_slice(&evidence(&p.facts_file, None)?)
                 .map_err(|e| e.to_string())?;
+            if facts.devices.iter().any(|d| d.contract.is_some()) {
+                facts = sharing::serving_facts(&root, &p)?;
+            }
             let result = checked_plan(&root, &p, rpc_port, http_port, &models, &facts)?;
             if sharing::is_producer(&root)? {
                 sharing::certification(&root, &p, &result)?;
@@ -1912,6 +2024,8 @@ mod tests {
                 backend: "cpu".into(),
                 session_id: format!("{n:064x}"),
                 session_started_unix_s: now(),
+                contract: None,
+                observation: None,
             })
             .collect();
         (
@@ -1923,6 +2037,59 @@ mod tests {
                 devices,
             },
         )
+    }
+    pub(super) fn typed_fixture() -> (tempfile::TempDir, Policy, Facts) {
+        let (root, mut p, mut facts) = fixture();
+        p.worker_memory_mib = 768;
+        p.workspace_mib_per_device = 256;
+        p.native_vram_reserve_mib = 1024;
+        p.context = 65536;
+        p.parallel = 1;
+        facts.devices = backends::fixture_devices();
+        fs::create_dir(root.path().join("etc")).unwrap();
+        fs::write(
+            root.path().join("etc/machine-id"),
+            &facts.devices[1].machine,
+        )
+        .unwrap();
+        let mut f = File::create(rooted(root.path(), &facts.model)).unwrap();
+        for value in [0x46554747u32, 3] {
+            f.write_all(&value.to_le_bytes()).unwrap();
+        }
+        f.write_all(&42u64.to_le_bytes()).unwrap();
+        f.write_all(&7u64.to_le_bytes()).unwrap();
+        fn string(f: &mut File, value: &str) {
+            f.write_all(&(value.len() as u64).to_le_bytes()).unwrap();
+            f.write_all(value.as_bytes()).unwrap();
+        }
+        string(&mut f, "general.architecture");
+        f.write_all(&8u32.to_le_bytes()).unwrap();
+        string(&mut f, "granite");
+        for (key, value) in [
+            ("general.file_type", 15u32),
+            ("granite.block_count", 40),
+            ("granite.embedding_length", 4096),
+            ("granite.context_length", 131072),
+            ("granite.attention.head_count", 32),
+            ("granite.attention.head_count_kv", 8),
+        ] {
+            string(&mut f, key);
+            f.write_all(&4u32.to_le_bytes()).unwrap();
+            f.write_all(&value.to_le_bytes()).unwrap();
+        }
+        let names = std::iter::once("token_embd.weight".to_string())
+            .chain(std::iter::once("output.weight".to_string()))
+            .chain((0..40).map(|n| format!("blk.{n}.test.weight")));
+        for (index, name) in names.enumerate() {
+            string(&mut f, &name);
+            f.write_all(&1u32.to_le_bytes()).unwrap();
+            f.write_all(&32u64.to_le_bytes()).unwrap();
+            f.write_all(&1u32.to_le_bytes()).unwrap();
+            f.write_all(&(index as u64 * 65536).to_le_bytes()).unwrap();
+        }
+        let start = f.stream_position().unwrap().div_ceil(32) * 32;
+        f.set_len(start + 42 * 65536).unwrap();
+        (root, p, facts)
     }
     pub(super) fn make_plan(root: &Path, p: &Policy, facts: &Facts) -> Result<Plan, String> {
         plan(

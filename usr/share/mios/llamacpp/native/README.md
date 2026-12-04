@@ -240,3 +240,59 @@ quantization/hash and a genuinely computed RTX4090-plus-remote-CPU native cohort
 Its source/runtime certification stays separate from the 700M transport proof.
 Only reviewed successful tool/context/concurrency/native-compute evidence can
 permit `route_primary=true`; unproven accelerators and tool quality stay explicit.
+
+Schema2 heterogeneous cohorts extend the same native commands; they do not add a
+second routing service. Every `facts.devices` entry carries a typed `contract`
+and separate current `observation`. Mixing typed and legacy worker facts is an
+error. The contract binds the exact CPU executable or the immutable CUDA image,
+matched worker/plugin hashes and independently preserved GNU-TLS ABI receipt,
+backend API, physical GPU UUID/driver, service/cgroup, split weight, cache mode,
+and independent host-RAM/VRAM budgets and reserves. Missing native CUDA memory
+observations cannot be replaced by driver free-memory alone. Only current owned
+PID/UUID allocations may be added back during readmission. Host RAM cannot be
+borrowed from VRAM. The GPU tensor-file cache remains off in this initial typed
+implementation; CPU cache copies are budgeted separately.
+
+Schema2 input/output placement currently supports independently parsed untied
+Granite geometry with source713's exact f32 whole-layer algorithm. Input tensors
+stay on the coordinator CPU; output tensors follow the output layer's assigned
+worker. Unknown/tied shared placement, unaligned Q8 cache rows and unproven native
+backends fail closed. This is narrower than the capability discovery inventory;
+a discovered accelerator name does not make it an admitted RPC worker.
+
+The native worker launcher verifies protected files and the exact available OCI
+image without pulling. A CUDA worker uses an owned foreground container, its
+normal enforcing container label, a protected read-only plugin bind, no effective
+capabilities, no-new-privileges, host networking on the approved internal bind,
+and a cgroup nested under its owning service. The projected/runtime unit must
+provide the exact approved MemoryMax, no swap and the necessary bounded cgroup
+delegation; a legacy CPU unit cannot silently become a CUDA unit. CUDA VRAM is a
+monitored budget, not a kernel-enforced GPU partition. The foreground owner checks
+only its own kernel PID/start/UUID and can stop only its witnessed container if a
+budget or independent reserve is breached. It never drains another model engine.
+
+`worker-session` independently checks actual argv, executable/plugin, container,
+image, loader environment, service invocation and network namespace, and obtains
+native plus driver GPU memory. Native GPU memory comes from the worker's own
+RPC GET_DEVICE_MEMORY path through the pinned CPU controller, so the producer
+creates no extra CUDA context or container exec helper. `shared-prepare` performs
+privileged inspection; the unprivileged server consumes its fresh protected facts
+and checks the stable cohort before native discovery. Container GRAPH records are bound to the current
+container ID/boot/start; CPU records retain PID/boot/invocation matching. Local
+loopback RPC is admitted only for a worker on the coordinator's physical machine,
+boot and network namespace. All remote RPC remains on the trusted mesh address.
+Schema2 fields are included in the approved plan, historical certificate and
+root-signed current lease. Legitimate worker/container restarts refresh ephemeral
+identities; changed artifact, OCI, model, memory reservation or split requires a
+new protected cohort. Legacy CPU transport JSON omits the new optional fields.
+
+Primary model qualification requires at least two configured slots and a protected
+actual `/slots` capture showing two distinct simultaneously processing slots,
+each with the declared per-slot context, at a time when two completed requests
+overlap. Queued overlapping HTTP requests with parallel1 qualify transport only.
+Schema2 additionally requires an actual bounded near-limit context request,
+native context-slot logs and the nonce-bound OpenAI tool response. Increasing
+parallel to2 preserves the declared context per slot and increases total context,
+KV and resource reservations; it cannot reuse a single-slot memory proof or
+silently halve the context. `route_primary=false` remains the default until the
+corresponding real model/native-compute/parallel-context certificate exists.
