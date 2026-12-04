@@ -17782,11 +17782,13 @@ Group = "${MIOS_NODE_GID:-830}"
 Image = "${MIOS_SERVICES_NODE_IMAGE}"
 Label = "org.opencontainers.image.title=mios-node"
 Pod = "mios-ai.pod"
+StartWithPod = "false"   # the pod would start it on every host, where its Conflicts= stops the native mios-node.service
 PublishPort = ["${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/udp", "${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/tcp"]
 User = "${MIOS_NODE_UID:-830}"
 Volume = ["/var/lib/mios:/var/lib/mios:Z", "/etc/machine-id:/etc/machine-id:ro"]
 
-# Explicit alternative to the native service; it does not start a second daemon.
+# Explicit alternative to the native service: neither a target nor the pod (StartWithPod) starts
+# it, because it stops the native daemon it conflicts with.
 [containers.mios-node-container.Install]
 WantedBy = ""
 

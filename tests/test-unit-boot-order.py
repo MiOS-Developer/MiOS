@@ -6,6 +6,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -135,6 +136,17 @@ class BootGraph(unittest.TestCase):
                 triggered.add(f"{stem}.service")
         orphans = [u for u in self.enabled if u not in pulled and u not in triggered and u not in STARTED_ELSEWHERE]
         self.assertEqual(orphans, [], "enabled, but nothing that a boot starts pulls them in")
+
+
+class PodMembers(unittest.TestCase):
+    def test_a_pod_does_not_start_the_container_that_replaces_a_native_service(self):
+        """Quadlet makes a pod start its containers: the node container then stopped mios-node.service."""
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as f:
+            containers = tomllib.load(f)["containers"]
+        pulled = [name for name, c in containers.items() if isinstance(c, dict)
+                  and c.get("Unit", {}).get("Conflicts") and c.get("Container", {}).get("Pod")
+                  and c["Container"].get("StartWithPod") != "false"]
+        self.assertEqual(pulled, [])
 
 
 class BootHealthCheck(unittest.TestCase):
