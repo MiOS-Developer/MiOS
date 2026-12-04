@@ -4,7 +4,11 @@
 import json
 import os
 import logging
+import sys
 from typing import Optional
+
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import mios_db_login  # noqa: E402
 
 psycopg = None
 
@@ -18,12 +22,7 @@ def _get_psycopg():
     return psycopg
 
 def get_dsn() -> str:
-    host = os.environ.get("MIOS_PGVECTOR_HOST", "localhost")
-    port = int(os.environ.get("MIOS_PORTS_PGVECTOR", "8600") or 8600)
-    user = os.environ.get("MIOS_PGVECTOR_USER", "mios")
-    password = os.environ.get("MIOS_PGVECTOR_PASS", "mios")
-    dbname = os.environ.get("MIOS_PGVECTOR_DB", "mios")
-    return f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
+    return mios_db_login.url()
 
 async def get_session(session_id: str) -> list[dict]:
     pg = _get_psycopg()
