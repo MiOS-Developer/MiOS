@@ -488,8 +488,7 @@ if(!match)throw new Error('missing miosPageBeyond');
 const due=[],heard={},asked=[],taken=[],grounds=[];
 const element=()=>{
   const self={style:{},width:0,height:0,appendChild:child=>self.child=child,scrollTo:at=>self.at=[at.left,at.top],
-    getContext:()=>({save(){},restore(){},beginPath(){},rect(){},clip(){},clearRect(){self.shows=null;},putImageData(){},
-      getImageData:()=>({data:[255,255,255,255]}),drawImage:from=>{self.shows=from.shows||from.tab;}})};
+    getContext:()=>({save(){},restore(){},beginPath(){},rect(){},clip(){},clearRect(){self.shows=null;},fillRect(){},drawImage:from=>{self.shows=from.shows||from.tab;}})};
   return self;
 };
 let tab='first';
