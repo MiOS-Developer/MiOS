@@ -7,7 +7,8 @@
 
 // Home is the Portal; the new tab follows it through mios-autoconfig.cfg.
 pref("browser.startup.homepage", "@MIOS:desktop.portal.gecko.home_url@");
-pref("browser.startup.page", 1);
+// The browser goes on where it was closed or ended; the home page is for the first start.
+pref("browser.startup.page", 3);
 pref("browser.aboutwelcome.enabled", false);
 pref("general.config.filename", "mios-autoconfig.cfg");
 pref("general.config.obscure_value", 0);

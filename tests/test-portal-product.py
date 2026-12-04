@@ -371,7 +371,7 @@ class TestRender(Case):
 
     def test_negative_a_missing_template_variable_fails_the_render(self):
         self.root.edit("usr/share/mios/theme/templates/portal-prefs.js.tmpl",
-                       'pref("browser.startup.page", 1);', 'pref("x", "@MIOS:desktop.portal.gecko.no_such_key@");')
+                       'pref("browser.startup.page", 3);', 'pref("x", "@MIOS:desktop.portal.gecko.no_such_key@");')
         self.assertFails(self.root.render("portal-prefs"), "no_such_key")
 
     def test_negative_an_unresolvable_reference_fails_the_render(self):

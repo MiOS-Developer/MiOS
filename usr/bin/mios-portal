@@ -71,7 +71,8 @@ if [ -x "$gecko_bin" ] && { [ -n "${MIOS_PORTAL_BIN:-}" ] || [ -f "${MIOS_PORTAL
     export MOZ_CRASHREPORTER_NO_REPORT=1
     unset TMUX TMUX_PANE
 
-    if [ -n "$target_url" ]; then
+    # Without an address the browser restores its session; the home page would be one more tab every time.
+    if [ -n "$target_url" ] && [ "$target_url" != "$default_url" ]; then
         exec "$gecko_bin" \
             --name "$app_id" \
             --class "$app_id" \
