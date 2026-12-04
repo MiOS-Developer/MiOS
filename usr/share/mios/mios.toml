@@ -19596,6 +19596,12 @@ literals = "js"
 template = "usr/share/mios/theme/templates/fapolicyd.rules.tmpl"
 target   = "etc/fapolicyd/fapolicyd.rules"
 
+# The design reference: every size, ratio, corner, glass value and color of the desktop, with a simulator that uses them.
+[dotfiles.registry.design-reference]
+template = "usr/share/mios/theme/templates/mios-design.html.tmpl"
+target   = "usr/share/doc/mios/reference/mios-design.html"
+literals = "js"
+
 # Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 [dotfiles.registry.cockpit-branding]
 template = "usr/share/mios/theme/templates/cockpit-branding.css.tmpl"

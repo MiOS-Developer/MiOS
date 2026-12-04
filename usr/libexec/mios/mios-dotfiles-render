@@ -177,6 +177,13 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
             return _panel_tokens(merged)[tok]
         if tok == "fapolicyd.home_apps" and merged is not None:
             return _home_app_rules(merged)
+        if tok.startswith("json.") and merged is not None:
+            # A whole table as JSON, for a page that lists every value of it; "<" cannot end the page's script.
+            # Vendor values only: a machine's own layers (names, logins, peers) never get into a shipped file.
+            table = _walk_path(mios_toml.load_vendor(), tok[5:])
+            if table is None:
+                raise KeyError(f"token @MIOS:{tok}@ names nothing in the settings")
+            return json.dumps(table, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
         if tok.endswith(".hex") and _HEX.fullmatch(resolved.get(tok[:-4], "")):
             return resolved[tok[:-4]][1:]   # "#" starts a comment in some formats (hyprlang): the bare RRGGBB
         if tok not in resolved:
