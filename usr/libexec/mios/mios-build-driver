@@ -354,16 +354,21 @@ BUILD_CTX="$MIOS_REPO"
 if [[ "$MIOS_REPO" = "/" ]]; then
     BUILD_CTX="$WORKDIR/build-context"
     _log "MIOS_REPO=/ -- materializing build context to $BUILD_CTX"
-    _log "  (buildah refuses overlay-on-/; archive only tracked files)"
+    _log "  (buildah refuses overlay-on-/; a checkout of the tracked files, with the .git the Containerfile copies)"
     sudo rm -rf "$BUILD_CTX"
-    mkdir -p "$BUILD_CTX"
-    if ! git -C / archive --format=tar HEAD | tar -x -C "$BUILD_CTX" 2>&1 | tee -a "$LOG_FILE"; then
-        _fail "git archive | tar -x to $BUILD_CTX failed -- see $LOG_FILE"
+    # / may belong to another account; only a config file reaches the git that serves the clone.
+    _git_trust="$(mktemp)"
+    printf '[safe]\n\tdirectory = *\n' > "$_git_trust"
+    if ! GIT_CONFIG_GLOBAL="$_git_trust" git clone --quiet --depth=1 "file:///" "$BUILD_CTX" 2>&1 | tee -a "$LOG_FILE"; then
+        _fail "git clone of / to $BUILD_CTX failed -- see $LOG_FILE"
     fi
+    rm -f "$_git_trust"
     if [ -d /etc/mios ]; then
         _log "staging /etc/mios configuration into $BUILD_CTX"
+        # Only the settings tier: the rest holds this host's keys and passwords, and the image refuses
+        # tracked files that differ from the source revision.
         mkdir -p "$BUILD_CTX/etc/mios"
-        cp -a /etc/mios/* "$BUILD_CTX/etc/mios/" 2>/dev/null || true
+        cp -a /etc/mios/mios.toml /etc/mios/mios.d "$BUILD_CTX/etc/mios/" 2>/dev/null || true
     fi
     _mat_py=""
     for _m in "/usr/libexec/mios/materialize-build-ctx.py" \
@@ -396,13 +401,21 @@ if ! command -v podman >/dev/null 2>&1 && _build_curl_fallback_enabled; then
     _log "WARN: curl build-trigger fallback did not fire -- falling through to the local build"
 fi
 
+# The Containerfile's other inputs, as `just build` gives them: without one the build stops, some only after hours.
+[[ -n "${MIOS_RPM_SIGNING_KEY_FILE:-}" ]] \
+    || _fail "set MIOS_RPM_SIGNING_KEY_FILE to the protected release key file that signs the patched packages"
+_base_image="${MIOS_BASE_IMAGE:-$("$BUILD_CTX/usr/libexec/mios/mios-toml-get" image base)}"
+[[ -n "$_base_image" ]] || _fail "[image].base is not resolved by the layered mios.toml"
+rm -rf "$BUILD_CTX/.staged-portal"
+bash "$BUILD_CTX/tools/stage-portal.sh" 2>&1 | tee -a "$LOG_FILE" || _fail "the Portal browser could not be staged -- see $LOG_FILE"
+
 _log "starting podman build at $BUILD_CTX"
 _log "  podman build --secret id=mios_user_password_hash -t localhost/mios:latest -f Containerfile $BUILD_CTX"
 
 # The hash reaches the bake only as the Containerfile's build secret, from a private 0600 file
 # (sudo drops the environment): never a build argument, a command line or a log line.
 _secret_dir="$(mktemp -d)"
-trap 'rm -rf "$_secret_dir"' EXIT
+trap 'rm -rf "$_secret_dir" "$BUILD_CTX/.staged-portal"' EXIT
 ( umask 077; printf '%s' "$MIOS_USER_PASSWORD_HASH" > "$_secret_dir/mios_user_password_hash" )
 # A caller's GitHub token reaches the bake the same way, as the optional mios_github_token secret
 # (scurl authenticates api.github.com with it). Without one the bake's API calls stay anonymous and
@@ -421,6 +434,8 @@ if cd "$BUILD_CTX" && sudo podman build \
         --network=host \
         --secret "id=mios_user_password_hash,src=$_secret_dir/mios_user_password_hash" \
         "${_gh_secret[@]}" \
+        --secret "id=mios_rpm_signing_key,src=$MIOS_RPM_SIGNING_KEY_FILE" \
+        --build-arg "BASE_IMAGE=$_base_image" \
         -t localhost/mios:latest \
         -f Containerfile \
         . 2>&1 | tee -a "$LOG_FILE"; then
