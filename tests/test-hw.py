@@ -1953,6 +1953,37 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
             with open(gov_file, "r", encoding="utf-8") as f:
                 self.assertEqual(f.read().strip(), "performance")
 
+    def test_mains_power_gives_the_chosen_profile_back(self) -> None:
+        cpufreq = os.path.join(self.cpu_base, "cpu0", "cpufreq")
+        active = os.path.join(self.sysfs_root, "etc", "tuned", "active_profile")
+        os.makedirs(os.path.dirname(active))
+
+        def choose(profile: str, epp: str, governor: str) -> None:
+            for path, value in ((active, profile), (os.path.join(cpufreq, "energy_performance_preference"), epp),
+                                (os.path.join(cpufreq, "scaling_governor"), governor)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(value + "\n")
+
+        for on_battery, want in ((None, "balance_performance"), (("mios-host-powersave", "power", "powersave"), "power")):
+            choose("mios-host", "balance_performance", "powersave")
+            powerd.PowerDaemon(sysfs_root=self.sysfs_root, state_file=self.state_file).apply_profile("DC")
+            if on_battery:
+                choose(*on_battery)
+            powerd.PowerDaemon(sysfs_root=self.sysfs_root, state_file=self.state_file).apply_profile("AC")  # after a restart
+            got = []
+            for name in ("energy_performance_preference", "scaling_governor"):
+                with open(os.path.join(cpufreq, name), "r", encoding="utf-8") as f:
+                    got.append(f.read().strip())
+            self.assertEqual(got, [want, "powersave"])
+
+    def test_the_battery_of_a_gamepad_is_not_the_machine(self) -> None:
+        for path, value in ((os.path.join(self.bat_dir, "scope"), "Device"), (os.path.join(self.bat_dir, "status"), "Discharging")):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(value + "\n")
+        shutil.rmtree(self.ac_dir)
+        daemon = powerd.PowerDaemon(sysfs_root=self.sysfs_root, state_file=self.state_file)
+        self.assertEqual(daemon.poll_and_sync().power_source, "AC")
+
     def test_state_persistence_and_reloading(self) -> None:
         daemon1 = powerd.PowerDaemon(
             sysfs_root=self.sysfs_root,
