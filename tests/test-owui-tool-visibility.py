@@ -3,6 +3,7 @@
 """Hermetic native config API contracts; no service, credentials or tool execution."""
 import contextlib
 import copy
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -355,6 +356,15 @@ class NativeIdentity(unittest.TestCase):
             c.execute('INSERT INTO function VALUES (?,?,?,?,?,?)',('mios_agent','MiOS AI','operator changed code','pipe',1,1))
         self.assertEqual(self.run_main(),1)
         self.assertFalse(self.writes)
+
+    def test_pipe_of_an_earlier_release_is_retired_too(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute('INSERT INTO function VALUES (?,?,?,?,?,?)',('mios_agent','MiOS AI','an earlier release','pipe',1,1))
+        shipped = {hashlib.sha256(b'an earlier release').hexdigest()}
+        with patch.object(helper,'LEGACY_PIPE_SHIPPED',shipped):
+            self.assertEqual(self.run_main(),0)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT is_active,is_global FROM function WHERE id='mios_agent'").fetchone(),(0,0))
 
     def test_concurrent_alias_edit_rolls_back_all_identity_changes(self):
         self.seed('mios-ai',None,helper.DESCRIPTION)
