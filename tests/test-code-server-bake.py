@@ -1091,6 +1091,15 @@ class TestBuilders(unittest.TestCase):
         for leftover in ("MIOS_CODE_SERVER_VERSION", "--build-context", "code-server-mobile-settings"):
             self.assertNotIn(leftover, firstboot)
 
+    def test_the_war_room_keeps_its_image_when_a_rebuild_fails(self):
+        """The service restarted without end on a host that had an image but could not rebuild it."""
+        stubs = "logger() { :; }; podman() { return \"$ABSENT\"; }; miosd() { return 1; }; export -f logger podman miosd\n"
+        script = os.path.join(ROOT, "usr/libexec/mios/mios-agents-firstboot.sh")
+        for absent in (0, 1):
+            run = subprocess.run(["bash", "-c", stubs + 'bash "$0"', script], capture_output=True, text=True,
+                                 env=dict(os.environ, ABSENT=str(absent)))
+            self.assertEqual((run.returncode, "running the existing image" in run.stderr), (absent, not absent), run)
+
 
 class TestDevcontainerPublicationSmoke(unittest.TestCase):
     """Exercise the actual publication gate across a private container boundary."""

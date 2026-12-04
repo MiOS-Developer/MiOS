@@ -665,11 +665,11 @@ def _roster(scope):
 
 
 def test_unit_presets_enable_the_roster():
-    """mios_apply_unit_presets enables the real preset roster in a hermetic root (real systemctl --root)."""
-    source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
-    harness = ("set -euo pipefail\nlog_info() { echo \"[INFO] $*\"; }\n"
-               "log_ok() { echo \"[ OK ] $*\"; }\nlog_err() { echo \"[FAIL] $*\" >&2; }\n"
-               + _function(source, "mios_apply_unit_presets") + "\nmios_apply_unit_presets \"$1\"\n")
+    """mios-unit-presets enables the real preset roster in a hermetic root (real systemctl --root), once per unit."""
+    tool = os.path.join(_ROOT, "usr/libexec/mios/mios-unit-presets")
+    ssot = os.path.join(_ROOT, "usr/share/mios/mios.toml")
+    with open(ssot, "rb") as stream:
+        hold = set(tomllib.load(stream)["security"]["preset_hold"]["units"])
     with tempfile.TemporaryDirectory(prefix="mios-unit-presets-") as tmp:
         root = pathlib.Path(tmp, "root")
         (root / "usr/lib/systemd").mkdir(parents=True)
@@ -677,12 +677,22 @@ def test_unit_presets_enable_the_roster():
         for sub in ("system", "user", "system-preset", "user-preset"):
             subprocess.run(["cp", "-a", os.path.join(_ROOT, "usr/lib/systemd", sub),
                             str(root / "usr/lib/systemd" / sub)], check=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        env.update(MIOS_VENDOR_TOML=ssot, MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"),
+                   MIOS_HOST_TOML_D=os.path.join(tmp, "absent.d"))
+
+        def apply(target=root, **extra):
+            return subprocess.run([sys.executable, tool, "--root", str(target)], capture_output=True, text=True,
+                                  timeout=300, env=dict(env, **extra))
 
         def states(scope, units):
             flag = ["--global"] if scope == "user" else []
             out = subprocess.run(["systemctl", f"--root={root}", *flag, "is-enabled", "--", *units],
                                  capture_output=True, text=True).stdout.split()
             return dict(zip(units, out))
+
+        def systemctl(*args):
+            subprocess.run(["systemctl", f"--root={root}", *args], check=True, capture_output=True)
 
         checked = {}
         for scope in ("system", "user"):
@@ -696,33 +706,96 @@ def test_unit_presets_enable_the_roster():
             # roster unit disabled (the observed "MiOS services remain disabled").
             assert any(roster[u] == "enable" for u in checked[scope]), (scope, checked)
             assert all(before[u] == "disabled" for u in checked[scope]), (scope, before)
-        result = subprocess.run(["bash", "-c", harness, "presets", str(root)],
-                                capture_output=True, text=True, timeout=300)
+        # A unit the presets turn off stays as its host has it: tailscaled.service may be the only way in.
+        (root / "usr/lib/systemd/system/tailscaled.service").write_text(
+            "[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=multi-user.target\n")
+        systemctl("enable", "tailscaled.service")
+        result = apply()
         assert result.returncode == 0, result
-        assert "MiOS unit presets applied" in result.stdout, result
-        assert "Preset roster units not installed (system)" in result.stdout, result
+        assert hold <= set(_roster("system")), hold - set(_roster("system"))
         for scope in ("system", "user"):
             roster, after = _roster(scope), states(scope, checked[scope])
-            wrong = {u: after[u] for u in checked[scope] if after[u] != roster[u] + "d"}
+            wrong = {u: after[u] for u in checked[scope]
+                     if after[u] != ("disabled" if u in hold else roster[u] + "d")}
             assert not wrong, (scope, wrong)
-        # Negative controls: a failing preset fails, and a root without any
+        held = [u for u in checked["system"] if u in hold]
+        assert held and all(u in result.stdout for u in held), (held, result.stdout)
+        assert states("system", ["tailscaled.service"]) == {"tailscaled.service": "enabled"}
+        # Once per unit: the owner's later `disable` stays, and a unit an update adds is enabled.
+        systemctl("disable", "mios-role.service")
+        with open(root / "usr/lib/systemd/system-preset/90-mios.preset", "a") as stream:
+            for name in ("new-in-update", "moved", "owner-off"):
+                stream.write(f"enable mios-{name}.service\n")
+                (root / f"usr/lib/systemd/system/mios-{name}.service").write_text(
+                    "[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=getty-pre.target\n")
+        # A preset of the owner is read first: the unit stays off, and is not taken for enabled.
+        owner = root / "etc/systemd/system-preset/10-owner.preset"
+        owner.parent.mkdir(parents=True, exist_ok=True)
+        owner.write_text("disable mios-owner-off.service\n")
+        systemctl("enable", "mios-moved.service")
+        result = apply()
+        assert result.returncode == 0, result
+        assert "kept off by another preset on this host: mios-owner-off.service" in result.stdout, result
+        assert states("system", ["mios-role.service", "mios-new-in-update.service", "mios-owner-off.service"]) == {
+            "mios-role.service": "disabled", "mios-new-in-update.service": "enabled", "mios-owner-off.service": "disabled"}
+        # An update moves units to another target: an enabled one follows, a disabled one stays off.
+        owner.unlink()
+        systemctl("disable", "mios-new-in-update.service")
+        for name in ("new-in-update", "moved"):
+            unit = root / f"usr/lib/systemd/system/mios-{name}.service"
+            unit.write_text(unit.read_text().replace("getty-pre", "multi-user"))
+        assert apply().returncode == 0
+        wants = root / "etc/systemd/system/multi-user.target.wants"
+        assert (wants / "mios-moved.service").is_symlink() and not (wants / "mios-new-in-update.service").is_symlink()
+        assert states("system", ["mios-owner-off.service"]) == {"mios-owner-off.service": "enabled"}
+        # Negative controls: an unreadable SSOT enables nothing, and a root without any
         # roster unit is an error rather than an empty success.
-        shims = pathlib.Path(tmp, "shims")
-        shims.mkdir()
-        (shims / "systemctl").write_text(
-            '#!/usr/bin/bash\nfor a; do [ "$a" = preset ] && exit 1; done\nexec /usr/bin/systemctl "$@"\n')
-        (shims / "systemctl").chmod(0o755)
-        failed = subprocess.run(["bash", "-c", harness, "presets", str(root)], capture_output=True, text=True,
-                                env=dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}"), timeout=300)
-        assert failed.returncode == 1 and "unit presets failed" in failed.stderr, failed
-        assert "presets applied" not in failed.stdout, failed
+        broken = pathlib.Path(tmp, "broken.toml")
+        broken.write_text("[security\n")
+        assert apply(MIOS_VENDOR_TOML=str(broken)).returncode == 3
         empty = pathlib.Path(tmp, "empty")
         (empty / "usr/lib/systemd/system-preset").mkdir(parents=True)
         (empty / "usr/lib/systemd/system-preset/90-mios.preset").write_text("enable mios-absent.service\n")
-        none = subprocess.run(["bash", "-c", harness, "presets", str(empty)], capture_output=True, text=True)
-        assert none.returncode == 1 and "No MiOS preset roster units" in none.stderr, none
+        none = apply(empty)
+        assert none.returncode == 1 and "no MiOS preset roster unit" in none.stderr, none
+    installer = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
+    assert "/usr/libexec/mios/mios-unit-presets --root" in _function(installer, "mios_apply_unit_presets")
+    # A host that is updated, not installed, gets them from the role engine.
+    assert "/usr/libexec/mios/mios-unit-presets ||" in pathlib.Path(_ROOT, "usr/libexec/mios/role-apply").read_text()
+    assert "/usr/libexec/mios/role-apply --no-start" in pathlib.Path(_ROOT, "usr/bin/mios-pull").read_text()
+    # The role engine picks the role target: one the presets enable would conflict with it at every boot.
+    roles = [u for u, what in _roster("system").items() if what == "enable" and u.endswith(".target")
+             and "Conflicts=mios-" in (pathlib.Path(_ROOT, "usr/lib/systemd/system", u).read_text())]
+    assert not roles, roles
     print(f"PASS unit presets: {len(checked['system'])} system + {len(checked['user'])} user roster units "
-          "disabled before, at their preset after; failing preset and empty roster fail")
+          f"disabled before, at their preset after, {len(held)} held; a later disable and the host's own units stay")
+
+
+def test_pull_lets_fapolicyd_run_new_programs():
+    """fapolicyd refuses a program that is not in its trust list, as every program an update adds."""
+    pull = pathlib.Path(_ROOT, "usr/bin/mios-pull").read_text()
+    assert pull.index("\n    trust_new_programs") < pull.index("/usr/libexec/mios/role-apply --no-start")
+    function = _function(pull, "trust_new_programs")
+    harness = """set -euo pipefail
+trusted=0 NS=run
+warn() { echo "WARN $*"; }
+sleep() { trusted=$((trusted + 1)); }
+run() {
+    case "$*" in
+        "systemctl -q is-active fapolicyd.service") [[ "$ACTIVE" == 1 ]] ;;
+        */mios-unit-presets*) (( trusted > 2 )) && echo "presets can run" >&2 ;;
+        *) echo "$*" >&2; [[ "$*" != "$FAILS"* ]] ;;
+    esac
+}
+""" + function + "\ntrust_new_programs\necho done\n"
+    steps = ["/usr/libexec/mios/miosd harden --refresh-trust", "fapolicyd-cli --update"]
+    for active, fails, want in (("0", "none", []), ("1", "none", steps), ("1", "/usr", steps[:1])):
+        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ACTIVE=active, FAILS=fails))
+        assert result.returncode == 0 and result.stdout.endswith("done\n"), result
+        assert result.stderr.splitlines() == want, result
+        assert ("WARN" in result.stdout) == (fails != "none"), result
+    print("PASS mios-pull: fapolicyd learns the new programs before they run")
 
 
 def test_native_runtime_check_rejects_dynamic_or_missing():
@@ -1547,6 +1620,7 @@ def main() -> int:
     test_linux_install_failure_propagation()
     test_unsupported_host_rejected_before_mutation()
     test_unit_presets_enable_the_roster()
+    test_pull_lets_fapolicyd_run_new_programs()
     test_native_runtime_check_rejects_dynamic_or_missing()
     test_target_prerequisite_failures_stop_the_target()
     test_bootstrap_launchers_reach_the_installer()

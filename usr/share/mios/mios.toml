@@ -2568,6 +2568,28 @@ max_path_bytes = 400
 enable = false
 
 
+# [security.preset_hold] -- units of the preset roster that mios-unit-presets never turns on
+# on an installed host, because a setting that does not fit the machine locks the owner out,
+# changes disks or Secure Boot, cuts the network, or takes the memory of the running model.
+# An image build still presets them.
+# Turn one on with `systemctl enable --now <unit>`.
+[security.preset_hold]
+units = [
+  # Logins and sshd.
+  "mios-account-sync.service", "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
+  # Keyboards and programs: a policy that does not know them blocks them.
+  "usbguard.service", "fapolicyd.service",
+  # Network.
+  "mios-vpn-killswitch.service", "mios-firewall.service", "crowdsec-firewall-bouncer.service",
+  # Disks.
+  "mios-luks-enroll.service", "mios-luks-rotate.timer",
+  # Secure Boot keys, the boot loader, the next boot's image, and reboots on a failed check.
+  "mios-mok-enroll.service", "bootloader-update.service", "mios-bootc-switch.path", "mios-bootc-switch.service",
+  "mios-oci-delta-apply.service", "redboot-auto-reboot.service",
+  # A second model server: it goes on once the machines that share the model are ready.
+  "llama-rpc-server.service", "mios-llm-distributed.service", "mios-primary-inference-proof.timer",
+]
+
 [security.mcp_sandbox]
 enable = false
 write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]
@@ -17760,11 +17782,13 @@ Group = "${MIOS_NODE_GID:-830}"
 Image = "${MIOS_SERVICES_NODE_IMAGE}"
 Label = "org.opencontainers.image.title=mios-node"
 Pod = "mios-ai.pod"
+StartWithPod = "false"   # the pod would start it on every host, where its Conflicts= stops the native mios-node.service
 PublishPort = ["${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/udp", "${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/tcp"]
 User = "${MIOS_NODE_UID:-830}"
 Volume = ["/var/lib/mios:/var/lib/mios:Z", "/etc/machine-id:/etc/machine-id:ro"]
 
-# Explicit alternative to the native service; it does not start a second daemon.
+# Explicit alternative to the native service: neither a target nor the pod (StartWithPod) starts
+# it, because it stops the native daemon it conflicts with.
 [containers.mios-node-container.Install]
 WantedBy = ""
 
@@ -21682,6 +21706,7 @@ unit = [
     "tests/test-gpu-numa.py",
     "tests/test-gpu-p2p-bandwidth.sh",
     "tests/test-storage-segregate.py",
+    "tests/test-unit-boot-order.py",
     "tests/test-snapshot-transport-restore.py",
     "tests/test-wol-proxy.py",
     "tests/test-ipkvm-manager.py",
@@ -22922,7 +22947,9 @@ comment = "# AI-hint: Oneshot unit that renders the SSOT [colors] palette for th
 Description = "MiOS SSOT Linux console palette"
 After = "systemd-vconsole-setup.service"
 Before = "getty-pre.target greetd.service display-manager.service"
+Wants = "getty-pre.target"
 ConditionPathExists = "/dev/tty0"
+ConditionVirtualization = "!container"
 [units."mios-console-theme.service".Service]
 Type = "oneshot"
 RuntimeDirectory = "mios-console-theme"
@@ -22933,7 +22960,8 @@ StandardOutput = "tty"
 TTYPath = "/dev/tty0"
 RemainAfterExit = "yes"
 [units."mios-console-theme.service".Install]
-WantedBy = "getty-pre.target"
+# Not getty-pre.target: it is passive, so nothing would start this unit.
+WantedBy = "multi-user.target"
 
 # Read-only boot display record: DRM cards/connectors, fb registration order from the kernel log, fbcon's console map
 # and whether tty1 reached the booted profile's GPU -- one JSON line per boot in the journal (the kernel log itself
@@ -24512,6 +24540,10 @@ comment = "# AI-hint: Configuration profile for 10-network-online.conf in the Mi
 comment_1 = '# The required 10-mios-role.sh check must observe completed role application.'
 After = ['network-online.target', 'mios-role.service']
 Wants = ['network-online.target', 'mios-role.service']
+
+[units."greenboot-healthcheck.service.d/20-mios-boot-checks.conf".Service]
+comment = "# AI-hint: Runs the start-up health checks through mios-boot-checks: greenboot reboots on a failed required check, so it runs only on a host with a previous image to fall back to.\n# AI-related: usr/libexec/mios/mios-boot-checks"
+ExecStart = ['', '/usr/libexec/mios/mios-boot-checks']
 
 [units."greenboot-success.target.d/10-mios-wsl2.conf".Unit]
 comment = '# AI-hint: Masks the greenboot-success.target failure on WSL systems by skipping the target when ConditionVirtualization is detected, preventing boot-loop logic from failing due to missing block devices.'
@@ -26723,7 +26755,6 @@ comment = "# AI-hint: Systemd oneshot that extracts and purges persistent pstore
 Description = 'MiOS Persistent Kernel Crash Buffer Extractor'
 Documentation = 'man:pstore(8)'
 After = 'local-fs.target'
-Before = 'basic.target'
 
 [units."mios-pstore.service".Service]
 Type = 'oneshot'
@@ -27152,7 +27183,8 @@ comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/verify-root.s
 Description = "'MiOS' Root Filesystem Verification"
 Documentation = 'file:///usr/share/doc/mios/COMPOSEFS-VERIFICATION.md'
 DefaultDependencies = 'no'
-Before = 'greenboot-healthcheck.service basic.target local-fs.target'
+comment_2 = "# Not before local-fs.target: PrivateTmp= orders the unit after systemd-tmpfiles-setup.service,\n# which waits for local-fs.target, and systemd then drops local-fs.target from the boot."
+Before = 'greenboot-healthcheck.service sysinit.target'
 After = 'ostree-remount.service'
 comment_1 = "# Already gated by /run/ostree-booted -- WSL doesn't have an ostree\n# deployment so the marker is absent and the unit no-ops naturally.\n# The previous virt-gate was redundant and silently skipped WSL even\n# when ostree-booted was somehow present (e.g. nested test setup)."
 ConditionPathExists = '/run/ostree-booted'
@@ -27179,15 +27211,15 @@ PrivateDevices = 'yes'
 BindReadOnlyPaths = '/usr /etc /run/ostree-booted'
 
 [units."mios-verify-root.service".Install]
-WantedBy = 'local-fs.target'
+WantedBy = 'sysinit.target'
 
 [units."mios-verify.service".Unit]
-comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios-verify to perform a fs-verity cryptographic integrity audit of the root filesystem during the initrd boot sequence before mounting the sysroot.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios-verify to perform a fs-verity cryptographic integrity audit of the root filesystem during the initrd boot sequence, once the sysroot is mounted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 ConditionVirtualization = '!container'
 Description = "'MiOS' Cryptographic Integrity Audit (fs-verity)"
 DefaultDependencies = 'no'
-After = 'ostree-prepare-root.service'
-Before = ['sysroot.mount', 'ostree-prepare-root.service']
+After = 'sysroot.mount'
+Before = 'ostree-prepare-root.service'
 ConditionPathExists = '/sysroot/ostree/deploy'
 
 [units."mios-verify.service".Service]

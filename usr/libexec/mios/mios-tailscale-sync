@@ -1806,11 +1806,36 @@ def _arg(name: str, default: str = "") -> str:
     return default
 
 
+_FLAGS = ("--status", "--policy", "--share-serve", "--mesh-only", "--check", "--dry-run")
+_OPTIONS = ("--socket", "--share-project", "--share-config", "--root", "--prefix", "--bind", "--port")
+
+
+def _unknown_args(args: list[str]) -> list[str]:
+    """The arguments main() does not know. Without one of its modes the script applies the SSOT
+    to the live node, so an argument it would ignore (--help, or an option that only a newer unit
+    file knows) has to stop it."""
+    unknown, rest = [], iter(args)
+    for arg in rest:
+        name, has_value, _value = arg.partition("=")
+        if name in _OPTIONS:
+            if not has_value and next(rest, None) is None:
+                unknown.append(arg)
+        elif arg not in _FLAGS:
+            unknown.append(arg)
+    return unknown
+
+
 def main() -> int:
     global _SOCKET
-    for arg in sys.argv[1:]:
-        if arg.startswith("--socket="):
-            _SOCKET = arg.split("=", 1)[1]
+    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
+        print(__doc__)
+        return 0
+    unknown = _unknown_args(sys.argv[1:])
+    if unknown:
+        _log(f"unknown or incomplete arguments {unknown} -- nothing applied; known: "
+             f"{' '.join(_FLAGS + _OPTIONS)}")
+        return 2
+    _SOCKET = _arg("--socket")
     if "--status" in sys.argv:
         print(json.dumps(get_status(), indent=2))
         return 0

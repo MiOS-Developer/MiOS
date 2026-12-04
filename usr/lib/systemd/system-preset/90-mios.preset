@@ -313,7 +313,6 @@ enable mios-copy-build-log.service
 enable mios-cpu-isolate.service
 enable mios-credential-apply.service
 enable mios-daemon.service
-enable mios-endpoint.target
 disable mios-finetune-serve.service
 enable mios-firewall.service
 enable mios-flatpak-install.service
@@ -418,6 +417,7 @@ disable mios-ceph-bootstrap.service
 disable mios-compute.target
 disable mios-controller.target
 disable mios-desktop.target
+disable mios-endpoint.target
 disable mios-freeipa-enroll.service
 disable mios-ha-node.target
 disable mios-headless.target

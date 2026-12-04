@@ -104,6 +104,16 @@ if [[ -n "$MACH_ID" ]]; then
     fi
 fi
 
+# sudo and the device groups are for the owner's login (uid 1000). Service accounts have uids above
+# it too (cephadm, the podman machine's core), and a boot must not make them administrators.
+_owner_groups() { # login uid
+    local g
+    [[ "$2" == 1000 ]] || return 0
+    for g in wheel libvirt kvm video render input dialout; do
+        usermod -aG "$g" "$1" 2>/dev/null || true
+    done
+}
+
 if [[ -f /etc/passwd ]]; then
     for u in $(awk -F: '$3 >= 1000 && $3 < 65000 {print $1}' /etc/passwd); do
         home=$(getent passwd "$u" | cut -d: -f6)
@@ -113,9 +123,7 @@ if [[ -f /etc/passwd ]]; then
             uid=$(id -u "$u"); gid=$(id -g "$u")
             chown -R "${uid}:${gid}" "$home"
         fi
-        for g in wheel libvirt kvm video render input dialout; do
-            usermod -aG "$g" "$u" 2>/dev/null || true
-        done
+        _owner_groups "$u" "$(id -u "$u")"
     done
 fi
 
@@ -300,6 +308,12 @@ esac
 _mios_gen="/usr/bin/mios-gen"
 [[ -x "$_mios_gen" ]] || _mios_gen="/usr/libexec/mios/mios-gen"
 [[ -z "$ROLE" ]] || _remote_provisioners "$_mios_gen" "${STATE_DIR}/presets" "$START_ON_CHANGE"
+
+# An image gets the preset roster at build time; an installed host gets it here, once per unit,
+# so the units an update adds are enabled too.
+if [[ -x /usr/libexec/mios/mios-unit-presets ]]; then
+    /usr/libexec/mios/mios-unit-presets || warn "the unit presets were not fully applied"
+fi
 
 cat > "$STATE_DIR/role.active" <<EOF
 ROLE=$ROLE

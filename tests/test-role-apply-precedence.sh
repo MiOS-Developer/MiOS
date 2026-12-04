@@ -537,4 +537,13 @@ _kvm_tag_a="$(_hostname_tag "$_mach" "aa:bb:cc:dd:ee:01" "kvm")"
     || die "non-WSL hostname tag failed to incorporate MAC: a='$_bm_tag_a' b='$_bm_tag_b' kvm='$_kvm_tag_a'"
 ok "bare-metal and non-WSL guests incorporate MAC into the hostname tag"
 
-log "PASS: ${PASS}/40 assertions"
+# --- only the owner's login gets sudo and the device groups ------------------
+eval "$(sed -n '/^_owner_groups()/,/^}/p' "$SCRIPT")"
+usermod() { printf '%s\n' "$*"; }
+[[ "$(_owner_groups owner 1000 | head -1)" == "-aG wheel owner" ]] || die "the owner's login must stay in wheel"
+[[ -z "$(_owner_groups core 1001; _owner_groups cephadm 1005)" ]] || die "a boot made a service account an administrator"
+[[ "$(grep -c 'usermod' "$SCRIPT")" == 1 ]] || die "role-apply changes groups outside _owner_groups"
+unset -f usermod
+ok "only the uid 1000 login is put in wheel and the device groups"
+
+log "PASS: ${PASS}/41 assertions"

@@ -1,0 +1,55 @@
+#!/usr/bin/bash
+# AI-hint: The start-up health checks, run by greenboot-healthcheck.service. greenboot reboots on a failed required check so the boot loader can fall back to the previous image, so it runs only when there is one. On a package install, or on a host's first image, every check still runs and reports here, and nothing reboots.
+# AI-related: usr/lib/greenboot/check, etc/greenboot/check, usr/share/mios/mios.toml [units], tests/test-unit-boot-order.py
+# AI-functions: run
+set -uo pipefail
+shopt -s nullglob
+
+# ostree keeps one boot entry for each image the host can boot.
+images=(/boot/loader/entries/ostree-*.conf)
+if [[ -e /run/ostree-booted ]] && ((${#images[@]} > 1)); then
+    exec /usr/libexec/greenboot/greenboot health-check
+fi
+echo "There is no previous image to fall back to: a failed check is reported, and nothing reboots."
+# GRUB boots another menu entry once a counter that an earlier boot left behind runs out.
+grub2-editenv - unset boot_counter
+
+DISABLED_HEALTHCHECKS=()
+# shellcheck source=/dev/null
+[[ ! -r /etc/greenboot/greenboot.conf ]] || . /etc/greenboot/greenboot.conf
+
+# run <folder> -- run every script of the folder, as greenboot does; status 1 if one failed.
+run() {
+    local script failed=0
+    local -a shell
+    for script in /usr/lib/greenboot/"$1"/* /etc/greenboot/"$1"/*; do
+        [[ -f $script && ($script == *.sh || -x $script) ]] || continue
+        if [[ " ${DISABLED_HEALTHCHECKS[*]} " == *" ${script##*/} "* ]]; then
+            echo "disabled: $script"
+            continue
+        fi
+        shell=()
+        [[ $script != *.sh ]] || shell=(bash -C)
+        if "${shell[@]}" "$script"; then
+            echo "passed: $script"
+        else
+            echo "FAILED: $script"
+            failed=1
+        fi
+    done
+    return "$failed"
+}
+
+run check/required.d
+failed=$?
+run check/wanted.d
+if ((failed)); then
+    run red.d
+    result="failed - status is RED"
+else
+    run green.d
+    grub2-editenv - set boot_success=1
+    result="passed - status is GREEN"
+fi
+echo "Greenboot healthcheck $result." > /etc/motd.d/boot-status
+exit "$failed"
