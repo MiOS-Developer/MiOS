@@ -8,7 +8,7 @@ Before=mios-agent-pipe.service hermes-dashboard.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/libexec/mios/mios-sync-theme
+ExecStart=/usr/libexec/mios/mios-sync-theme --bridge-only
 # Best-effort: a missing python3/tomllib must never block boot. Consumers
 # (Theme.qml, mios-app-shell.css include sites) all degrade-open to the
 # vendor-default palette when /etc/mios/theme/* is absent.

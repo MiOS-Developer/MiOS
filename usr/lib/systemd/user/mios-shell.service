@@ -6,6 +6,7 @@ Requisite=graphical-session.target
 
 [Service]
 Type=exec
+ExecCondition=/usr/bin/hyprctl -q version
 ExecStart=/usr/bin/quickshell --no-duplicate --path /usr/share/mios/quickshell/Config.qml
 KillMode=process
 Restart=on-failure

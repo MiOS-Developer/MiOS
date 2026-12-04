@@ -12,12 +12,10 @@ ConditionPathExists=!/var/lib/mios/.ai-firstboot-done
 
 [Timer]
 # First retry shortly after boot, then every 10min while the service sits
-# inactive and the sentinel is still absent. Persistent catches up a missed
-# window across a shutdown. The timer OWNS retry now (the .service no longer
+# inactive and the sentinel is still absent. The timer OWNS retry now (the .service no longer
 # carries Restart=on-failure / StartLimitBurst).
 OnBootSec=2min
 OnUnitInactiveSec=10min
-Persistent=true
 Unit=mios-ai-firstboot.service
 
 [Install]

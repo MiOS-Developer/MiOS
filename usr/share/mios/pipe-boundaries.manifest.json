@@ -99,7 +99,9 @@
         "recipe_catalog",
         "verb_catalog"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "needs_approval"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py": {
       "configure_kwargs": [],
@@ -407,6 +409,7 @@
         "AmbiguousRedactedArray",
         "TiersUnresolved",
         "has_redacted",
+        "is_agent_alias",
         "operator_toggles_view",
         "overlay_operator_toggles",
         "portal_post_toml",

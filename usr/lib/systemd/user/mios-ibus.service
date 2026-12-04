@@ -1,0 +1,17 @@
+[Unit]
+Description=MiOS input methods (IBus daemon)
+Documentation=man:ibus-daemon(1)
+PartOf=mios-desktop.target
+After=graphical-session.target dbus.socket
+Requisite=graphical-session.target
+ConditionFileIsExecutable=/usr/bin/ibus-daemon
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.IBus
+ExecStart=/usr/bin/ibus-daemon --panel disable
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=mios-desktop.target

@@ -1,7 +1,7 @@
 # NN	kind	name	file	oneline
-01	script	system-files-overlay	automation/01-system-files-overlay.sh	MIOS_APPLY_CLASS=universal
+01	script	system-files-overlay	automation/01-system-files-overlay.sh	MIOS_APPLY_CLASS=containerfile
 02	script	materialize-build-ctx	automation/02-materialize-build-ctx.sh	MIOS_APPLY_CLASS=bake-only
-04	script	local-rpm-mirror	automation/04-local-rpm-mirror.sh	local rpm mirror
+04	script	local-rpm-mirror	automation/04-local-rpm-mirror.sh	MIOS_APPLY_CLASS=bake-only
 05	script	repos	automation/05-repos.sh	MIOS_APPLY_CLASS=universal
 06	script	enable-external-repos	automation/06-enable-external-repos.sh	MIOS_APPLY_CLASS=universal
 07	script	kernel	automation/07-kernel.sh	MIOS_APPLY_CLASS=universal
@@ -9,7 +9,7 @@
 11	script	user	automation/11-user.sh	MIOS_APPLY_CLASS=universal
 12	script	hostname	automation/12-hostname.sh	MIOS_APPLY_CLASS=universal
 13	script	accounts-db	automation/13-accounts-db.sh	MIOS_APPLY_CLASS=universal
-14	script	podman-machine-compat	automation/14-podman-machine-compat.sh	MIOS_APPLY_CLASS=dev-only
+14	script	podman-machine-compat	automation/14-podman-machine-compat.sh	MIOS_APPLY_CLASS=bake-only
 15	script	freeipa-client	automation/15-freeipa-client.sh	MIOS_APPLY_CLASS=universal
 20	script	hardware	automation/20-hardware.sh	MIOS_APPLY_CLASS=universal
 21	script	virt	automation/21-virt.sh	MIOS_APPLY_CLASS=universal
@@ -26,7 +26,7 @@
 34	script	render-quadlets	automation/34-render-quadlets.sh	MIOS_APPLY_CLASS=universal
 35	script	render-ports	automation/35-render-ports.sh	MIOS_APPLY_CLASS=universal
 36	script	ceph-k3s	automation/36-ceph-k3s.sh	MIOS_APPLY_CLASS=universal
-37	script	k3s-selinux	automation/37-k3s-selinux.sh	MIOS_APPLY_CLASS=bake-only
+37	script	k3s-selinux	automation/37-k3s-selinux.sh	MIOS_APPLY_CLASS=universal
 38	script	selinux	automation/38-selinux.sh	MIOS_APPLY_CLASS=universal
 39	script	moby-engine	automation/39-moby-engine.sh	MIOS_APPLY_CLASS=universal
 40	script	fapolicyd-trust	automation/40-fapolicyd-trust.sh	MIOS_APPLY_CLASS=universal
@@ -43,8 +43,8 @@
 51	script	hardening	automation/51-hardening.sh	MIOS_APPLY_CLASS=universal
 52	script	apply-boot-fixes	automation/52-apply-boot-fixes.sh	MIOS_APPLY_CLASS=universal
 53	script	enable-log-copy-service	automation/53-enable-log-copy-service.sh	MIOS_APPLY_CLASS=bake-only
-54	script	bake-coderun-sandbox	automation/54-bake-coderun-sandbox.sh	The sandbox now shares the global native terminal/MCP base. This phase runs
-55	script	native-build	automation/55-native-build.sh	Readable by every user; only root updates the toolchain.
+54	script	bake-coderun-sandbox	automation/54-bake-coderun-sandbox.sh	MIOS_APPLY_CLASS=universal
+55	script	native-build	automation/55-native-build.sh	MIOS_APPLY_CLASS=universal
 56	script	fonts	automation/56-fonts.sh	MIOS_APPLY_CLASS=universal
 57	script	gnome	automation/57-gnome.sh	MIOS_APPLY_CLASS=universal
 58	script	gnome-remote-desktop	automation/58-gnome-remote-desktop.sh	MIOS_APPLY_CLASS=universal
@@ -67,15 +67,15 @@
 77	script	composefs-verity	automation/77-composefs-verity.sh	MIOS_APPLY_CLASS=bake-only
 78	script	greenboot	automation/78-greenboot.sh	MIOS_APPLY_CLASS=bake-only
 79	script	boot-config	automation/79-boot-config.sh	MIOS_APPLY_CLASS=boot-only
-80	script	distribution	automation/80-distribution.sh	distribution
+80	script	distribution	automation/80-distribution.sh	MIOS_APPLY_CLASS=bake-only
 85	script	bake-plan	automation/85-bake-plan.sh	MIOS_APPLY_CLASS=bake-only
 86	script	oscap-compliance	automation/86-oscap-compliance.sh	MIOS_APPLY_CLASS=bake-only
 88	script	finalize	automation/88-finalize.sh	MIOS_APPLY_CLASS=bake-only
 90	script	generate-sbom	automation/90-generate-sbom.sh	MIOS_APPLY_CLASS=bake-only
 91	script	strip-build-toolchain	automation/91-strip-build-toolchain.sh	MIOS_APPLY_CLASS=bake-only
-92	script	export-sbom	automation/92-export-sbom.sh	MIOS_APPLY_CLASS=universal
+92	script	export-sbom	automation/92-export-sbom.sh	MIOS_APPLY_CLASS=bake-only
 93	script	composefs-seal	automation/93-composefs-seal.sh	MIOS_APPLY_CLASS=bake-only
 94	script	cleanup	automation/94-cleanup.sh	MIOS_APPLY_CLASS=bake-only
-97	script	ssot-lint	automation/97-ssot-lint.sh	MIOS_APPLY_CLASS=universal
-98	script	drift-checks	automation/98-drift-checks.sh	MIOS_APPLY_CLASS=universal
-99	script	postcheck	automation/99-postcheck.sh	MIOS_APPLY_CLASS=universal
+97	script	ssot-lint	automation/97-ssot-lint.sh	MIOS_APPLY_CLASS=containerfile
+98	script	drift-checks	automation/98-drift-checks.sh	MIOS_APPLY_CLASS=containerfile
+99	script	postcheck	automation/99-postcheck.sh	MIOS_APPLY_CLASS=containerfile

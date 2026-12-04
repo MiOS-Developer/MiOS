@@ -5,7 +5,6 @@
 Description=MiOS Persistent Kernel Crash Buffer Extractor
 Documentation=man:pstore(8)
 After=local-fs.target
-Before=basic.target
 
 [Service]
 Type=oneshot

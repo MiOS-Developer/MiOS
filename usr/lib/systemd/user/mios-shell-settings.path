@@ -1,0 +1,16 @@
+# AI-hint: Starts mios-shell-settings.service when a mios.toml layer changes, so that the running panel follows it.
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml
+[Unit]
+Description=Watch mios.toml for the MiOS desktop shell
+PartOf=mios-desktop.target
+
+[Path]
+PathChanged=/usr/share/mios/mios.toml
+PathChanged=/usr/lib/mios/mios.d
+PathChanged=/etc/mios/mios.toml
+PathChanged=/etc/mios/mios.d
+PathChanged=%E/mios/mios.toml
+PathChanged=%E/mios/mios.d
+
+[Install]
+WantedBy=mios-desktop.target

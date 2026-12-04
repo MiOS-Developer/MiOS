@@ -8,7 +8,6 @@ Description=Periodic MiOS AIOS refresh (SSOT role SYSTEMs + A2A fleet discovery)
 # SYSTEMs track catalog/SSOT changes and the peer list tracks the live fleet.
 OnBootSec=2min
 OnUnitActiveSec=15min
-Persistent=true
 
 [Install]
 WantedBy=timers.target

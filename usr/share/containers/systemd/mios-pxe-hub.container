@@ -4,8 +4,8 @@
 
 [Unit]
 After=network-online.target mios-webtools-firstboot.service
-ConditionVirtualization=!wsl
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 Description='MiOS' PXE Boot Hub
 Wants=network-online.target
 

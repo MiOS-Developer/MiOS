@@ -9,7 +9,6 @@ OnBootSec=5min
 OnUnitActiveSec=15min
 AccuracySec=1min
 Unit=mios-embed-backfill.service
-Persistent=true
 
 [Install]
 WantedBy=timers.target

@@ -33,6 +33,9 @@ Environment=RAG_EMBEDDING_ENGINE=openai
 Environment=RAG_EMBEDDING_MODEL=nomic-embed-text
 Environment=RAG_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}/v1
 Environment=RAG_OPENAI_API_KEY=sk-noop
+Environment=AUDIO_STT_ENGINE=openai
+Environment=AUDIO_STT_MODEL=whisper-1
+Environment=AUDIO_STT_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_AGENT_PIPE:-8700}/v1
 Environment=TASK_MODEL_EXTERNAL=mios-ai
 Environment=ENABLE_TITLE_GENERATION=True
 Environment=ENABLE_TAGS_GENERATION=True

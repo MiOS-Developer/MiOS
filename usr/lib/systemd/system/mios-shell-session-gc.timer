@@ -6,7 +6,6 @@ Description=Periodic reap of idle MiOS shell sessions
 [Timer]
 OnBootSec=10min
 OnUnitInactiveSec=10min
-Persistent=true
 
 [Install]
 WantedBy=timers.target

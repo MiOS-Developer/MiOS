@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4561,
-  "total_metadata_entries": 3696,
-  "total_hints": 3689,
-  "total_functions_indexed": 2746,
-  "total_related_links": 7797,
+  "total_files_scanned": 4576,
+  "total_metadata_entries": 3711,
+  "total_hints": 3704,
+  "total_functions_indexed": 2777,
+  "total_related_links": 7865,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1265,7 +1265,7 @@
     },
     {
       "path": "automation/05-repos.sh",
-      "hint": "Configures the [versions].fedora repository metadata (checked against the base image's release), sets `install_weak_deps=False` in DNF, and enforces priority 98 for base repos to ensure stable package resolution on ucore.",
+      "hint": "Configures the [versions].fedora repository metadata (checked against the base image's release) and enforces priority 98 for base repos to ensure stable package resolution on ucore.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -2521,16 +2521,20 @@
     },
     {
       "path": "automation/mios-apply",
-      "hint": "Linux apply stage planner; unavailable execution fails closed.",
+      "hint": "Plans and runs the install stages of mios.toml [build.phases] on a running machine, and keeps a per-machine receipt of every stage: applied, skipped (with the reason), held back or failed (with the last error).",
       "related": [
-        "automation/lib/root-merge.sh",
+        "usr/share/mios/mios.toml",
+        "installation/mios-install.sh",
         "automation/build.sh",
-        "tests/test-install-fhs.py"
+        "tests/test-live-stages.py"
       ],
       "functions": [
-        "apply_substrate_classes",
-        "apply_list_stages",
-        "main"
+        "substrate",
+        "plan",
+        "state",
+        "run_stage",
+        "apply",
+        "status"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -4054,8 +4058,8 @@
       "path": "etc/tuned/ppd.conf",
       "hint": "tuned-ppd mapping for a MiOS host. GNOME's power-profile switch is translated to tuned profiles by tuned-ppd; without this, selecting \"Balanced\" or \"Performance\" silently replaces mios-host with a stock profile.",
       "related": [
-        "/usr/lib/tuned/profiles/mios-host/tuned.conf",
-        "/usr/libexec/mios/mios-bootstrap-linux.sh"
+        "usr/share/mios/mios.toml [host.tuning.profiles]",
+        "tests/test-power-profiles.py"
       ],
       "functions": [],
       "doc": null,
@@ -4131,6 +4135,30 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "etc/xdg/hypr/hypridle.conf",
+      "hint": "When the MiOS desktop locks: when the session is asked to (loginctl lock-session, the assistant's lock-screen",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "etc/xdg/hypr/hyprlock.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "etc/xdg/hypr/hyprlock.conf",
+      "hint": "Lock screen of the MiOS desktop (hyprlock) in the palette, font and corner radius of mios.toml. hyprlock refuses to start without a configuration; this is the system-wide one.",
+      "related": [
+        "usr/share/mios/mios.toml [colors] [theme.font] [dotfiles.registry.hyprlock]",
+        "usr/share/mios/quickshell/PanelWindow.qml"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -7358,7 +7386,7 @@
     },
     {
       "path": "tests/test-agent-browser-capability.py",
-      "hint": "Asserts the agent browser stays off a Blade unless it has the agent-browser capability: only the desktop archetype grants it, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.",
+      "hint": "Asserts the agent browser stays off a Blade unless it has the agent-browser capability: [blade].type and the desktop archetype grant it, and [blade].type grants every capability there is, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/mios/dropins/blade-agent-browser.conf",
@@ -7776,7 +7804,7 @@
     },
     {
       "path": "tests/test-blade-port-wiring.py",
-      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.",
+      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-k3s.container",
@@ -8199,6 +8227,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-default-apps.py",
+      "hint": "Every app a file role names in mios.toml is in [desktop].flatpaks, and a Hyprland session opens each common file type with it and leaves folders and archives alone. The programs and fonts the desktop uses are declared packages.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop] [mios-find.aliases]",
+        "usr/share/applications/hyprland-mimeapps.list",
+        "etc/xdg/mimeapps.list"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-deliberate.py",
       "hint": "Tests for task_285: mios_deliberate \u2014 DCI structured deliberation.",
       "related": [
@@ -8248,6 +8289,36 @@
         "projection_errors",
         "tree_errors",
         "main_tree"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-desktop-session-features.py",
+      "hint": "What a person at a MiOS desktop has to find working: the system dconf defaults (font, cursor, window buttons)",
+      "related": [
+        "automation/10-locale-theme.sh",
+        "automation/57-gnome.sh",
+        "etc/dconf/db/local.d/00-mios-theme",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-steam-notify-bridge",
+        "usr/share/mios/quickshell/VirtualKeyboard.qml",
+        "usr/share/mios/theme/templates/hyprlock.conf.tmpl"
+      ],
+      "functions": [
+        "Sandbox",
+        "SystemThemeDefaults",
+        "SessionEnvironment",
+        "SteamNotifications",
+        "SessionServices",
+        "OnScreenKeyboard",
+        "LockScreen",
+        "LockingOnRequest",
+        "Launchers",
+        "AdministratorPrompt",
+        "Packages",
+        "ShellParts"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -9631,6 +9702,23 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-live-stages.py",
+      "hint": "Run install stages from a relocated fixture root as a live install does (MIOS_LIVE_APPLY=1): a stage must not remove or downgrade what a working machine already has. Run automation/mios-apply against fixture stages: order, selection, going on after a failure, the receipt, resuming.",
+      "related": [
+        "automation/mios-apply",
+        "automation/05-repos.sh",
+        "automation/10-locale-theme.sh",
+        "automation/27-vm-gating.sh",
+        "automation/38-selinux.sh",
+        "automation/73-model-prep.sh",
+        "installation/mios-install.sh"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-liveiso-build.py",
       "hint": "Automated unit test suite for Hybrid Live ISO and iPXE Netboot Pipeline (task_591, task_592).",
       "related": [
@@ -10110,7 +10198,7 @@
     },
     {
       "path": "tests/test-mios-serve-defaults.py",
-      "hint": "Tests for the vendor serve defaults (operator decision \"Enable serve\"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV through its tailnet-only portproxy, never `tailscale serve`.",
+      "hint": "Tests for the vendor serve defaults (operator decision \"Enable serve\"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV's own ports through its tailnet-only portproxy, never `tailscale serve`.",
       "related": [
         "usr/share/mios/mios.toml",
         "mios.toml [tailscale.serve] [tailscale.services] [firewall.windows]",
@@ -11107,6 +11195,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-power-profiles.py",
+      "hint": "The MiOS power profiles as a person at the machine meets them: the panel's data is rebuilt at boot and when mios.toml changes, every desktop power mode is a MiOS TuneD profile, an install keeps the chosen one, the thermal governor gives its values back, GNOME Settings shows the MiOS names, and the panel lists the profiles by name and selects them (PowerModes.qml in a window-less Quickshell against private D-Bus services).",
+      "related": [
+        "usr/share/mios/mios.toml [host.tuning.profiles]",
+        "etc/tuned/ppd.conf",
+        "automation/41-services.sh",
+        "usr/lib/tuned/profiles/mios-host-powersave/gpu-power-cap.sh",
+        "usr/libexec/mios/mios-thermald",
+        "usr/libexec/mios/mios-sync-theme",
+        "usr/share/mios/quickshell/PowerModes.qml",
+        "usr/libexec/mios/mios-settings-names"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-power-sampler.py",
       "hint": "Tests for usr/libexec/mios/mios-power-sampler, the root CPU-package power sampler.",
       "related": [
@@ -11330,7 +11436,8 @@
         "usr/lib/systemd/system/mios-rdp-firewall.service.d"
       ],
       "functions": [
-        "GuardConditions"
+        "GuardConditions",
+        "RepeatingTimers"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -11568,6 +11675,12 @@
       "functions": [
         "test_build_context_ignores_generated_artifacts",
         "test_build_context_preserves_tracked_sources",
+        "test_source_stage_accepts_the_image_build_context",
+        "test_every_builder_gives_the_recipe_its_inputs",
+        "test_the_published_image_reuses_compiled_outputs",
+        "test_bound_images_hold_only_links",
+        "test_bound_local_images_are_in_the_image",
+        "test_the_recipe_runs_only_programs_the_tree_ships",
         "test_self_replication_build_and_digest"
       ],
       "doc": null,
@@ -12368,6 +12481,20 @@
         "usr/libexec/mios/win/unattend_gen.py",
         "usr/libexec/mios/win/unattend_validate.py",
         "autounattend.xml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-unit-boot-order.py",
+      "hint": "Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target), and every unit the roster enables is pulled in by something that a boot starts. The start-up health checks run on every host, and only a host with a previous image reboots on a failure.",
+      "related": [
+        "usr/lib/systemd/system",
+        "usr/lib/systemd/system-preset/90-mios.preset",
+        "usr/share/mios/mios.toml [units]",
+        "tests/test-install-fhs.py"
       ],
       "functions": [],
       "doc": null,
@@ -17568,6 +17695,21 @@
       "has_shebang": false
     },
     {
+      "path": "tools/stage-portal.sh",
+      "hint": "Stages the verified MiOS-Portal browser as .staged-portal/, the part of the image build context that is not in git, and builds it first on a machine that has none.",
+      "related": [
+        "Containerfile",
+        "Justfile",
+        "usr/libexec/mios/mios-build-driver",
+        "usr/libexec/mios/mios-portal-tree",
+        "tools/lib/ci-runtime.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tools/sync-bootstrap.py",
       "hint": "Compatibility CLI for native mios-gen bootstrap-sync; no Python mirror or silent fallback.",
       "related": [
@@ -18036,7 +18178,7 @@
     },
     {
       "path": "usr/bin/mios-build",
-      "hint": "Local development tool that performs a local podman build of the current tree, optionally staging the image via bootc switch or rebooting the system to bypass the remote CI/CD pipeline for rapid iteration.",
+      "hint": "Local development tool that builds the image from the current tree, optionally staging the image via bootc switch or rebooting the system to bypass the remote CI/CD pipeline for rapid iteration.",
       "related": [
         "/etc/mios/install.env",
         "mios-rebuild"
@@ -18556,15 +18698,6 @@
     {
       "path": "usr/lib/environment.d/50-mios.conf",
       "hint": "Defines global environment variables for MiOS to unify UI consistency across GTK, Qt, Electron, and Flatpak apps, enforcing dark mode, Wayland protocols, and synchronized cursor/theme rendering.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/environment.d/60-mios-qt-adwaita.conf",
-      "hint": "Configures the Qt application framework to use the adwaita theme and dark mode styling via environment variables for consistent UI rendering across MiOS.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -24117,7 +24250,8 @@
         "renderDesktopOptions",
         "renderIdeTiles",
         "renderHosts",
-        "renderSection"
+        "renderSection",
+        "renderBlockedFrame"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -27663,6 +27797,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/tuned/profiles/mios-host-powersave/gpu-power-cap.sh",
+      "hint": "TuneD [script] hook of the mios-host-powersave profile: caps each NVIDIA GPU at gpu_power_pct of its default power limit while the profile is active, then restores the default.",
+      "related": [
+        "usr/share/mios/mios.toml [host.tuning.profiles.mios-host-powersave]",
+        "usr/libexec/mios/mios-thermald",
+        "tests/test-power-profiles.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/tuned/profiles/mios-host/tuned.conf",
       "hint": "Generated by mios-gen render-tuned from mios.toml [host.tuning.profiles].",
       "related": [
@@ -29696,7 +29843,8 @@
         "mios-llm-light"
       ],
       "functions": [
-        "log"
+        "log",
+        "sandbox_image"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -29981,6 +30129,22 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch74-blade-pre-enrollment.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-boot-checks",
+      "hint": "The start-up health checks, run by greenboot-healthcheck.service. greenboot reboots on a failed required check so the boot loader can fall back to the previous image, so it runs only when there is one. On a package install, or on a host's first image, every check still runs and reports here, and nothing reboots.",
+      "related": [
+        "usr/lib/greenboot/check",
+        "etc/greenboot/check",
+        "usr/share/mios/mios.toml [units]",
+        "tests/test-unit-boot-order.py"
+      ],
+      "functions": [
+        "run"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -32684,6 +32848,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-settings-names",
+      "hint": "Gives the power modes in GNOME Settings the names of the MiOS power profiles. Settings takes its texts from gettext; no package ships an en_US catalog for it, and every text that this one lacks comes from the next catalog or the program.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.topbar] power_profiles",
+        "automation/57-gnome.sh",
+        "tests/test-power-profiles.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-shadow-test",
       "hint": "Shadow dual-process candidate daemon validator and query mirroring harness (task_485, task_2718).",
       "related": [],
@@ -33170,6 +33347,8 @@
         "node_identity",
         "selects",
         "live_services",
+        "machine_ahead",
+        "windows_host_cli",
         "plan_services",
         "svc_cmd",
         "gate_service",
@@ -33334,6 +33513,28 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch02-boot-and-lifecycle.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-unit-presets",
+      "hint": "Applies the MiOS unit preset roster to an installed host, once per unit: mios-install runs it after the root merge, and role-apply at every boot and after mios-pull, so units an update adds are enabled too. An image gets the same roster from preset-all at build time.",
+      "related": [
+        "usr/lib/systemd/system-preset/90-mios.preset",
+        "usr/lib/systemd/user-preset/90-mios.preset",
+        "usr/share/mios/mios.toml [security.preset_hold]",
+        "usr/libexec/mios/role-apply",
+        "usr/bin/mios-pull",
+        "installation/mios-install.sh",
+        "tests/test-install-fhs.py"
+      ],
+      "functions": [
+        "roster",
+        "installed",
+        "install_section",
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -34029,7 +34230,7 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/plugins/hello.py",
+      "path": "usr/libexec/mios/plugins/plugin-demo.py",
       "hint": "Sample dynamic plugin demonstrating plugin loader discovery and execution (task_458).",
       "related": [],
       "functions": [],
@@ -34542,7 +34743,7 @@
     },
     {
       "path": "usr/libexec/mios/selinux-init",
-      "hint": "Initializes MiOS-specific SELinux policy modules and persistent booleans from /usr/share/selinux/packages/mios/ during boot; Cockpit proxy policy and listener labels reconcile on upgrades before the legacy first-boot sentinel.",
+      "hint": "Loads the MiOS SELinux policy modules and persistent booleans staged in /usr/share/selinux/packages/mios/ whenever the policy store lacks them or a staged module changed; the Cockpit proxy policy and its listener labels are reconciled first.",
       "related": [
         "/usr/lib/mios/paths.sh",
         "mios-selinux-init",
@@ -36191,6 +36392,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/share/applications/hyprland-mimeapps.list",
+      "hint": "Default applications of a Hyprland session for text, pictures, PDF, video and sound: the apps mios.toml [mios-find.aliases] names for these file roles. GNOME has its own list, which only a GNOME session reads. Both the old and the new name of a type are listed, because programs report either. ~/.config/mimeapps.list overrides it per user.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop].flatpaks [mios-find.aliases]",
+        "etc/xdg/mimeapps.list (web types)",
+        "tests/test-default-apps.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/applications/mios-configurator.desktop",
       "hint": "Desktop entry for MiOS Settings \u2014 the one unified configuration surface. Launches mios-configurator-launch, which opens the configurator embedded in the MiOS Portal (http://localhost:8700/configure) and falls back to the standalone HTML editor only when the Portal is unreachable. All settings serialise to the mios.toml SSOT (identity, AI models, packages, flatpaks, desktop).",
       "related": [
@@ -36328,9 +36542,9 @@
     },
     {
       "path": "usr/share/applications/mios-svc-hermes.desktop",
-      "hint": "Desktop entry for the Hermes Agent gateway, providing a shortcut to the local /v1 API surface at port 8642 for interacting with the primary MiOS AI agent.",
+      "hint": "Desktop entry for the Hermes Agent gateway, opening its web dashboard (sessions, skills, stats); the API on [ports].hermes has no page to show.",
       "related": [
-        "localhost:8720"
+        "localhost:8210"
       ],
       "functions": [],
       "doc": null,
@@ -44961,10 +45175,36 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/quickshell/PolkitPrompt.qml",
+      "hint": "The session's polkit authentication agent: when an application needs an administrator (mounting or unlocking",
+      "related": [
+        "usr/share/mios/quickshell/SecretPrompt.qml",
+        "usr/share/mios/quickshell/Config.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/quickshell/PortalData.qml",
       "hint": "Native Quickshell client for the REAL MiOS Portal API (served by",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/PowerModes.qml",
+      "hint": "The MiOS power profiles ([desktop.topbar] power_profiles), shared by every output's panel: which one is active and how to choose one. power-saver, balanced and performance are the desktop power modes that etc/tuned/ppd.conf maps to the mios-host* TuneD profiles; gaming is performance plus a GameMode request.",
+      "related": [
+        "usr/share/mios/quickshell/PanelWindow.qml",
+        "usr/share/mios/mios.toml [desktop.topbar] [host.tuning.profiles]",
+        "etc/tuned/ppd.conf",
+        "tests/test-power-profiles.py"
       ],
       "functions": [],
       "doc": null,
@@ -44985,6 +45225,7 @@
       "hint": "MiOS Native Wayland Secret & Keyring Prompt Dialog for Quickshell.",
       "related": [
         "usr/share/mios/quickshell/Theme.qml",
+        "usr/share/mios/quickshell/PolkitPrompt.qml",
         "src/mios-rs/miosd/src/lib.rs"
       ],
       "functions": [],
@@ -45753,6 +45994,18 @@
       "path": "usr/share/mios/theme/templates/gtk4-edge.css.tmpl",
       "hint": "GENERATED (mios-dotfiles-render surface gtk4-edge) -- edge-to-edge VTE terminals for GTK 4 from [theme].padding; @imported by the USER gtk.css, whose priority beats the app style.css. */",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/theme/templates/hyprlock.conf.tmpl",
+      "hint": "Lock screen of the MiOS desktop (hyprlock) in the palette, font and corner radius of mios.toml. hyprlock refuses to start without a configuration; this is the system-wide one.",
+      "related": [
+        "usr/share/mios/mios.toml [colors] [theme.font] [dotfiles.registry.hyprlock]",
+        "usr/share/mios/quickshell/PanelWindow.qml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",

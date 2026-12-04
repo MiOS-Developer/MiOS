@@ -20,6 +20,7 @@ Label=org.opencontainers.image.title=mios-node
 Pod=mios-ai.pod
 PublishPort=${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/udp
 PublishPort=${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/tcp
+StartWithPod=false
 User=830
 Volume=/var/lib/mios:/var/lib/mios:Z
 Volume=/etc/machine-id:/etc/machine-id:ro

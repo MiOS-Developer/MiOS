@@ -3,7 +3,8 @@
 [Unit]
 Description='MiOS' first-boot libvirtd wiring
 ConditionPathExists=!/var/lib/mios/libvirtd-setup.done
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 After=libvirtd.socket virtqemud.socket virtnetworkd.socket virtstoraged.socket
 Wants=libvirtd.socket virtqemud.socket virtnetworkd.socket virtstoraged.socket
 

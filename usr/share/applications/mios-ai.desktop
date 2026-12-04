@@ -1,0 +1,14 @@
+# AI-hint: Dock/drawer entry for MiOS AI: opens the chat (Open WebUI) at http://localhost:8200/ in the default browser.
+# AI-related: localhost:8200
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=MiOS AI
+GenericName=AI Chat
+Comment=Chat with MiOS AI (Open WebUI at http://localhost:8200/)
+Exec=xdg-open http://localhost:8200/
+Icon=chat-message-new-symbolic
+Categories=Network;Chat;Utility;
+Keywords=mios;ai;chat;assistant;agent;open;webui;llm;
+Terminal=false
+StartupNotify=true

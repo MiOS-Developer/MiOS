@@ -45,6 +45,9 @@ WantedBy=graphical-session.target
 [Service]
 Delegate=yes
 ExecStartPre=/usr/bin/mkdir -p %h/.config/sunshine/cache
+ExecStartPre=-/usr/bin/miosd build-if-missing sunshine
 Restart=on-failure
+RestartMaxDelaySec=15min
 RestartSec=5s
-TimeoutStartSec=120s
+RestartSteps=6
+TimeoutStartSec=900s

@@ -9,8 +9,7 @@ ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Forgejo Runner (self-hosted CI for /=git working tree)
 Documentation=https://forgejo.org/docs/latest/admin/actions/
-Requires=mios-forge.service
-Wants=network-online.target mios-forgejo-runner-firstboot.service
+Wants=network-online.target mios-forge.service mios-forgejo-runner-firstboot.service
 
 [Container]
 ContainerName=mios-forgejo-runner

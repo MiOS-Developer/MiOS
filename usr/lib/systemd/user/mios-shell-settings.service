@@ -1,0 +1,10 @@
+# AI-hint: Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.
+# AI-related: usr/libexec/mios/mios-sync-theme, usr/share/mios/quickshell/Theme.qml
+[Unit]
+Description=Write the MiOS desktop shell settings
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Environment=MIOS_THEME_OUT_DIR=%S/mios/theme
+ExecStart=/usr/libexec/mios/mios-sync-theme --bridge-only

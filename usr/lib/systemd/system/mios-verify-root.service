@@ -4,7 +4,9 @@
 Description='MiOS' Root Filesystem Verification
 Documentation=file:///usr/share/doc/mios/COMPOSEFS-VERIFICATION.md
 DefaultDependencies=no
-Before=greenboot-healthcheck.service basic.target local-fs.target
+# Not before local-fs.target: PrivateTmp= orders the unit after systemd-tmpfiles-setup.service,
+# which waits for local-fs.target, and systemd then drops local-fs.target from the boot.
+Before=greenboot-healthcheck.service sysinit.target
 After=ostree-remount.service
 # Already gated by /run/ostree-booted -- WSL doesn't have an ostree
 # deployment so the marker is absent and the unit no-ops naturally.
@@ -35,4 +37,4 @@ PrivateDevices=yes
 BindReadOnlyPaths=/usr /etc /run/ostree-booted
 
 [Install]
-WantedBy=local-fs.target
+WantedBy=sysinit.target

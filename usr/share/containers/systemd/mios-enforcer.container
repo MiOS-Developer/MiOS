@@ -4,6 +4,7 @@
 
 [Unit]
 After=network-online.target local-fs.target
+ConditionDirectoryNotEmpty=/etc/tetragon/tetragon.tp.d
 ConditionPathExists=/sys/kernel/debug
 ConditionVirtualization=!wsl
 ConditionVirtualization=!container
@@ -24,7 +25,7 @@ GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=mios-enforcer
 Image=quay.io/cilium/tetragon:v1.8.0
 Network=host
-PID=host
+PodmanArgs=--pid=host
 SecurityLabelDisable=true
 User=mios-enforcer
 Volume=/sys/kernel/debug:/sys/kernel/debug:rw

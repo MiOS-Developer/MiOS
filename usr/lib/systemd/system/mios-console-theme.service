@@ -4,7 +4,9 @@
 Description=MiOS SSOT Linux console palette
 After=systemd-vconsole-setup.service
 Before=getty-pre.target greetd.service display-manager.service
+Wants=getty-pre.target
 ConditionPathExists=/dev/tty0
+ConditionVirtualization=!container
 
 [Service]
 Type=oneshot
@@ -17,4 +19,4 @@ TTYPath=/dev/tty0
 RemainAfterExit=yes
 
 [Install]
-WantedBy=getty-pre.target
+WantedBy=multi-user.target

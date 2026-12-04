@@ -118,7 +118,7 @@ Host <node>
 Tailnet grant this access needs (a proposal: the ACL is the operator's). The SSH ports carry the sign-in and the tunnel; tcp:8900 is the IDE route's, used once it is on:
 
 ```json
-{"src": ["autogroup:member"], "dst": ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"], "ip": ["tcp:22", "tcp:8100", "tcp:8900"]}
+{"src": ["autogroup:owner"], "dst": ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"], "ip": ["tcp:22", "tcp:8100", "tcp:8900"]}
 ```
 
 <!-- derived from usr/share/mios/mios.toml [[remote.sessions.entries]] ide, [[remote.sessions.transports]], [remote.transports], [ports], [network].loopback, identity.username, [tailscale.serve.routes.code_server], [tailscale.services] -->

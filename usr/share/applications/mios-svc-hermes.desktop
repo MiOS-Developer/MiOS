@@ -1,12 +1,12 @@
-# AI-hint: Desktop entry for the Hermes Agent gateway, providing a shortcut to the local /v1 API surface at port 8642 for interacting with the primary MiOS AI agent.
-# AI-related: localhost:8720
+# AI-hint: Desktop entry for the Hermes Agent gateway, opening its web dashboard (sessions, skills, stats); the API on [ports].hermes has no page to show.
+# AI-related: localhost:8210
 [Desktop Entry]
 Type=Application
 Version=1.0
 Name=MiOS Hermes Agent
-GenericName=AI Agent Gateway
-Comment=Open the Hermes-Agent /v1 surface (the LIVE MiOS agent at root)
-Exec=xdg-open http://localhost:8720/v1
+GenericName=AI Agent Dashboard
+Comment=Open the Hermes agent dashboard at http://localhost:8210/
+Exec=xdg-open http://localhost:8210/
 Icon=applications-science-symbolic
 Categories=Development;Network;
 Keywords=mios;hermes;agent;api;openai;v1;

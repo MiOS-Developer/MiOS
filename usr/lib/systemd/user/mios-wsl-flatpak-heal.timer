@@ -9,7 +9,6 @@ OnActiveSec=30s
 OnUnitActiveSec=5min
 AccuracySec=30s
 Unit=mios-wsl-flatpak-heal.service
-Persistent=true
 
 [Install]
 WantedBy=timers.target

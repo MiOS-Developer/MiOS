@@ -4,8 +4,8 @@
 
 [Unit]
 After=network-online.target mios-webtools-firstboot.service
-ConditionVirtualization=!wsl
-ConditionVirtualization=!container
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
 Description='MiOS' K3s Service (Podman-native)
 Wants=network-online.target
 
@@ -20,7 +20,6 @@ Pod=mios-system.pod
 PodmanArgs=--privileged
 User=root
 Volume=/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z
-Volume=/usr/share/mios/k3s-manifests:/var/lib/rancher/k3s/server/manifests:O
 
 [Install]
 WantedBy=multi-user.target
