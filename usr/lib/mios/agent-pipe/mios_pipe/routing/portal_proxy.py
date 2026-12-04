@@ -8,6 +8,7 @@ import asyncio
 import base64
 import html
 import inspect
+import json
 import logging
 import os
 import re
@@ -430,8 +431,8 @@ async def proxy_ws(
     await bridge_ws(ws, upstream)
 
 
-def render_v1_chat_html(fg: str, bg: str, cursor: str) -> str:
-    """Render local OpenAI-compatible chat front-end HTML for MiOS-Portal sidebar."""
+def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str) -> str:
+    """Render the local chat page (Portal sidebar): streamed answers from the advertised model id."""
     tpl = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>MiOS AI Chat</title>
 <style>
@@ -439,7 +440,9 @@ def render_v1_chat_html(fg: str, bg: str, cursor: str) -> str:
   body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
   #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
   #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  .msg { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 8%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.user { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .progress { padding: 0 10px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #mios-chat-form { display: flex; gap: 6px; }
   #mios-chat-input { flex: 1; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); background: color-mix(in srgb, var(--bg) 65%, transparent); color: inherit; }
   #mios-chat-send { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; font-weight: 600; cursor: pointer; }
@@ -451,21 +454,62 @@ def render_v1_chat_html(fg: str, bg: str, cursor: str) -> str:
 <script>
 const form = document.getElementById("mios-chat-form");
 const input = document.getElementById("mios-chat-input");
+const send = document.getElementById("mios-chat-send");
 const msgs = document.getElementById("mios-chat-messages");
+const turns = [];
+function add(cls, text) {
+  const el = document.createElement("div");
+  el.className = cls;
+  el.textContent = text;
+  msgs.appendChild(el);
+  return el;
+}
+async function ask(onAnswer, onProgress) {
+  const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: __MODEL__, stream: true, messages: turns }) });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const reader = r.body.getReader(), decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const lines = (buffer + decoder.decode(value, { stream: true })).split("\\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data: {")) continue;
+      const event = JSON.parse(line.slice(6));
+      if (event.error) throw new Error(event.error.message || "the model failed");
+      const delta = (event.choices && event.choices[0] && event.choices[0].delta) || {};
+      if (delta.reasoning_content) onProgress(delta.reasoning_content);
+      if (delta.content) onAnswer(delta.content);
+    }
+  }
+}
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const q = input.value.trim();
-  if (!q) return;
+  if (!q || send.disabled) return;
   input.value = "";
-  const u = document.createElement("div"); u.className = "msg"; u.textContent = q; msgs.appendChild(u);
-  const a = document.createElement("div"); a.className = "msg"; a.textContent = "..."; msgs.appendChild(a);
+  send.disabled = true;
+  add("msg user", q);
+  turns.push({ role: "user", content: q });
+  const progress = add("progress", "Thinking...");
+  let box = null, answer = "", failure = "";
   try {
-    const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "mios", messages: [{ role: "user", content: q }] }) });
-    const j = await r.json();
-    a.textContent = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || JSON.stringify(j);
+    await ask((text) => {
+      answer += text;
+      box = box || add("msg", "");
+      box.textContent = answer;
+    }, (text) => { progress.textContent = text.trim().split("\\n").pop() || progress.textContent; });
+    if (!answer) failure = "MiOS AI returned no answer.";
   } catch (err) {
-    a.textContent = "Error: " + err;
+    failure = "MiOS AI could not answer: " + (err.message || err);
   }
+  progress.remove();
+  if (answer) turns.push({ role: "assistant", content: answer }); else turns.pop();
+  if (failure) add("msg", failure);
+  send.disabled = false;
+  input.focus();
 });
 </script></body></html>"""
-    return tpl.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
+    return (tpl.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
+            .replace("__MODEL__", json.dumps(model).replace("<", "\\u003c")))
