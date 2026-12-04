@@ -14,25 +14,31 @@ declare -A UIDS=([root]=5000 [mios-pgvector]=826 [mios-ai]=850 [$OPERATOR]=1000 
 failed=0
 
 TEMP=$(mktemp -d)
-trap 'podman rm -f -t 0 mios-test-pgauth >/dev/null 2>&1; rm -r "$TEMP"' EXIT
-podman create --name mios-test-pgauth --init --timeout 600 --pull never --network none --read-only --image-volume ignore \
+ID=""           # the container this run made; no other one is ever removed
+end() {
+    [ -z "$ID" ] || podman rm -f -t 0 "$ID" >/dev/null || echo "The container $ID is still there." >&2
+    rm -r -- "$TEMP"
+}
+trap end EXIT
+made=$(podman create --name "mios-test-pgauth-$$-$RANDOM" --init --timeout 600 --pull never --network none --read-only --image-volume ignore \
     --user 826:826 --passwd=false --cap-drop all --security-opt no-new-privileges \
     --memory 4g --memory-swap 4g --cpus 6 --pids-limit 1000 --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /run:rw,size=16m,mode=1777 \
-    --mount "type=image,source=$PG_IMAGE,destination=/pg" --entrypoint /bin/sleep "$PY_IMAGE" 600 >/dev/null
+    --mount "type=image,source=$PG_IMAGE,destination=/pg" --entrypoint /bin/sleep "$PY_IMAGE" 600)
+ID="$made"
 # The repository over an existing system, as an installation does it, and this machine's accounts.
 git ls-files -z usr/lib/mios usr/libexec/mios usr/share/mios/mios.toml usr/share/mios/postgres ':!usr/lib/mios/portal' |
-    tar --null -T - --owner=0 --group=0 -cf - | podman cp - mios-test-pgauth:/
+    tar --null -T - --owner=0 --group=0 -cf - | podman cp - "$ID:/"
 mkdir "$TEMP/etc"
 for name in "${!UIDS[@]}"; do
     [ "$name" = unknown ] || echo "$name:x:${UIDS[$name]}:${UIDS[$name]}::/tmp:/bin/bash"
 done > "$TEMP/etc/passwd"
-tar -C "$TEMP" --owner=0 --group=0 -cf - etc/passwd | podman cp - mios-test-pgauth:/
-podman start mios-test-pgauth >/dev/null
+tar -C "$TEMP" --owner=0 --group=0 -cf - etc/passwd | podman cp - "$ID:/"
+podman start "$ID" >/dev/null
 
 # as <account> <command...>: runs it in the container as that Linux account
 as() {
     local uid="${UIDS[$1]}"; shift
-    podman exec -i --user "$uid:$uid" --env HOME=/tmp mios-test-pgauth bash -c 'if [ -f /tmp/env ]; then . /tmp/env; fi; "$@"' - "$@"
+    podman exec -i --user "$uid:$uid" --env HOME=/tmp "$ID" bash -c 'if [ -f /tmp/env ]; then . /tmp/env; fi; "$@"' - "$@"
 }
 check() { if [ "$2" = "$3" ]; then echo "[PASS] $1"; else echo "[FAIL] $1 -- $3"; failed=$((failed + 1)); fi; }
 works() { local name="$1" out; shift; if out=$("$@" 2>&1); then check "$name" 0 0; else check "$name" 0 "${out:-failed}"; fi; }
@@ -63,7 +69,7 @@ EOF
 server() {
     as mios-pgvector bash -c 'pg_ctl -D /tmp/pgdata -m fast -w stop >/dev/null 2>&1 || true'
     podman exec -d --user 826:826 --env HOME=/tmp --env PGDATA=/tmp/pgdata --env POSTGRES_USER=mios --env POSTGRES_DB=mios \
-        mios-test-pgauth bash -c '. /tmp/env
+        "$ID" bash -c '. /tmp/env
             if [ -f /run/mios-pgvector/first.env ]; then set -a; . /run/mios-pgvector/first.env; set +a; else export POSTGRES_PASSWORD=mios; fi
             # The server knows only the accounts in its own list, as in its own container.
             wrapper=$(ls /pg/usr/lib/*/libnss_wrapper.so 2>/dev/null | head -1)
