@@ -404,6 +404,18 @@ impl Grub {
         })
     }
 
+    /// With one graphics card there is nothing to choose: the menu keeps the default profile.
+    fn fit_cards(&mut self, cards: usize) {
+        if cards < 2 {
+            let only = self.initial_default.clone();
+            if self.default != "last" {
+                self.default = only.clone();
+            }
+            self.recovery_profile = only.clone();
+            self.menu_profiles = vec![only];
+        }
+    }
+
     fn managed_ids(&self) -> Vec<String> {
         self.menu_profiles
             .iter()
@@ -1102,6 +1114,21 @@ pub fn newest_source(sysroot: &Path, g: &Grub) -> Result<PathBuf, String> {
         .ok_or_else(|| "no installed kernel BLS entry with an existing kernel and initrd".into())
 }
 
+/// The managed entries of a machine that never had the MiOS menu, made from its newest installed kernel.
+/// Returns that kernel's entry, or None when the machine has its managed entries already.
+fn first_entries(root: &Path, g: &Grub) -> Result<Option<PathBuf>, String> {
+    let entries = root.join(ENTRIES.trim_start_matches('/'));
+    if g.menu_profiles
+        .iter()
+        .all(|p| entries.join(managed_entry(p)).exists())
+    {
+        return Ok(None);
+    }
+    let source = newest_source(root, g)?;
+    crate::render::render_hyprland::run_boot_profiles(root, &source, false).map_err(|(m, _)| m)?;
+    Ok(Some(source))
+}
+
 /// dracut writes a rescue initramfs after it copies the rescue kernel. Once the rescue boot entry is archived it
 /// copies every new kernel over the old one but keeps the initramfs, which then has no modules for that kernel.
 fn rescue_pair(kernel: &Path, initramfs: &Path) -> bool {
@@ -1184,7 +1211,10 @@ pub fn run(
     version: Option<&str>,
 ) -> Result<String, String> {
     let doc = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
-    let g = Grub::from_doc(&doc)?;
+    let mut g = Grub::from_doc(&doc)?;
+    if let Ok(cards) = crate::gpu_topology::pci_inventory(sysroot) {
+        g.fit_cards(cards.len());
+    }
     let fonts_on = g.theme.enabled && fonts_wanted(&g.theme);
     if !g.enabled {
         return Ok("[render-grub] [boot.grub].enabled = false; nothing projected\n".into());
@@ -1221,6 +1251,15 @@ pub fn run(
             version.unwrap_or("?"),
             src.display()
         ));
+    }
+
+    if writes && event.is_none() && root == sysroot {
+        if let Some(source) = first_entries(root, &g)? {
+            log.push_str(&format!(
+                "[render-grub] first MiOS boot entries made from {}\n",
+                source.display()
+            ));
+        }
     }
 
     let boot = at("/boot");
@@ -1923,6 +1962,47 @@ builtin_font_gfxmode = "1280x720,auto"
         assert_eq!(
             newest_source(d.path(), &g).unwrap(),
             entries.join("m-7.2.12.conf")
+        );
+    }
+
+    #[test]
+    fn a_new_machine_gets_its_boot_entries_and_one_card_one_choice() {
+        let d = tempfile::tempdir().unwrap();
+        let entries = d.path().join("boot/loader/entries");
+        fs::create_dir_all(&entries).unwrap();
+        fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../usr/share/mios/mios.toml"
+            ),
+            d.path().join("usr/share/mios/mios.toml"),
+        )
+        .unwrap();
+        fs::write(d.path().join("boot/vmlinuz-7.3.4"), "k").unwrap();
+        fs::write(d.path().join("boot/initramfs-7.3.4.img"), "i").unwrap();
+        fs::write(
+            entries.join("m-7.3.4.conf"),
+            "title Fedora\nversion 7.3.4\nlinux /vmlinuz-7.3.4\ninitrd /initramfs-7.3.4.img\noptions root=x ro\n",
+        )
+        .unwrap();
+        let mut g = grub();
+        g.fit_cards(2);
+        assert_eq!(g, grub());
+        g.fit_cards(1);
+        assert_eq!(g.menu_profiles, ["igpu"]);
+        assert_eq!(
+            first_entries(d.path(), &g).unwrap(),
+            Some(entries.join("m-7.3.4.conf"))
+        );
+        let entry = fs::read_to_string(entries.join("mios-desktop-igpu.conf")).unwrap();
+        assert!(entry.contains("title MiOS iGPU\n") && entry.contains("linux /vmlinuz-7.3.4\n"));
+        assert!(entry.contains("options root=x ro"), "{entry}");
+        assert_eq!(first_entries(d.path(), &g).unwrap(), None);
+        // The menu shows only the managed entry; the others stay on disk in the archive.
+        assert_eq!(
+            plan_archive(&list_conf(&entries).unwrap(), &g).unwrap(),
+            ["m-7.3.4.conf", "mios-desktop-dgpu.conf"]
         );
     }
 

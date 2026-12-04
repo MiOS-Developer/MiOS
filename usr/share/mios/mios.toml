@@ -11517,13 +11517,14 @@ hypr3d_render_scale = 2.0
 # the /etc/default/grub managed block, the static recovery entry /etc/grub.d/41_mios_recovery, the theme under
 # [boot.grub.theme].dir, grubenv (save_default) and a BLS menu that holds only mios-desktop-<profile>.conf. Every other
 # BLS entry moves to archive_dir (kernels stay installed). `mios-gen render-grub --check` reports drift.
+# automation/79-boot-config.sh applies it when MiOS is installed on a package-based machine.
 [boot.grub]
 enabled                = true
 timeout_s              = 10                     # menu countdown in seconds
 timeout_style          = "menu"                 # "menu" | "countdown" | "hidden"
 default                = "last"                 # "last" = boot the entry booted last (GRUB saves each menu choice); or a profile id: "igpu" | "dgpu"
 initial_default        = "igpu"                 # saved entry when grubenv has none or a stale one; after a kernel update the booted profile wins
-menu_profiles          = ["igpu", "dgpu"]       # [desktop.hyprland.hardware_profiles.*] shown, in this order; their boot_title is the menu text
+menu_profiles          = ["igpu", "dgpu"]       # [desktop.hyprland.hardware_profiles.*] shown, in this order; their boot_title is the menu text; a machine with one graphics card shows initial_default only
 archive_dir            = "/boot/loader/mios-kernel-sources"  # other BLS entries move here; kernel updates re-render the managed entries from the newest kernel
 recovery               = true                   # one static recovery entry that does not depend on BLS discovery
 recovery_title         = "MiOS Recovery"
