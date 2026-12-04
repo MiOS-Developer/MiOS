@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MIOS_APPLY_CLASS=bake-only
+# MIOS_APPLY_CLASS=universal
 # AI-hint: Automates the retrieval, compilation, and installation of the k3s SELinux policy for Fedora 44, ensuring K3s compatibility by staging the compiled .pp file in the immutable /usr tree.
 set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
@@ -11,6 +11,8 @@ source "$(dirname "$0")/lib/common.sh"
 
 install_packages "k3s-selinux-build"
 
+# A predictable directory in /tmp could hold another user's policy source on a running machine.
+K3S_SRC="$(mktemp -d)"
 K3S_SELINUX_REPO="https://github.com/k3s-io/k3s-selinux.git"
 if [[ -z "${K3S_SELINUX_TAG:-}" ]]; then
     K3S_SELINUX_TAG=$(git ls-remote --tags --refs "$K3S_SELINUX_REPO" 'v*' 2>/dev/null \
@@ -23,28 +25,27 @@ record_version k3s-selinux "$K3S_SELINUX_TAG" "https://github.com/k3s-io/k3s-sel
 
 if [ -f "/usr/share/mios/vendored/k3s/k3s-selinux.tar.gz" ]; then
     mios_log "Offline vendored k3s-selinux.tar.gz found"
-    mkdir -p /tmp/k3s-selinux
     # `|| true` alone left an EMPTY dir on a bad tarball and the failure only
     # surfaced later as a confusing "k3s.te not found". Verify the extraction
     # produced sources and fall back to the clone if it did not.
     if ! tar -xf "/usr/share/mios/vendored/k3s/k3s-selinux.tar.gz" \
-             -C /tmp/k3s-selinux --strip-components=1 2>/dev/null \
-       || ! find /tmp/k3s-selinux -name 'k3s.te' -print -quit | grep -q .; then
+             -C "$K3S_SRC" --strip-components=1 2>/dev/null \
+       || ! find "$K3S_SRC" -name 'k3s.te' -print -quit | grep -q .; then
         mios_log "Vendored tarball unusable -- falling back to clone"
-        rm -rf /tmp/k3s-selinux
+        rm -rf "$K3S_SRC"; K3S_SRC="$(mktemp -d)"
         git clone --depth 1 --branch "${K3S_SELINUX_TAG}" \
-            "$K3S_SELINUX_REPO" /tmp/k3s-selinux 2>/dev/null \
-            || git clone --depth 1 "$K3S_SELINUX_REPO" /tmp/k3s-selinux 2>/dev/null \
+            "$K3S_SELINUX_REPO" "$K3S_SRC" 2>/dev/null \
+            || git clone --depth 1 "$K3S_SELINUX_REPO" "$K3S_SRC" 2>/dev/null \
             || mios_log "Clone unavailable (offline) -- continuing with what was extracted"
     fi
 else
     mios_log "Cloning k3s-selinux at ${K3S_SELINUX_TAG}"
     git clone --depth 1 --branch "${K3S_SELINUX_TAG}" \
-        "$K3S_SELINUX_REPO" /tmp/k3s-selinux 2>/dev/null \
-        || git clone --depth 1 "$K3S_SELINUX_REPO" /tmp/k3s-selinux
+        "$K3S_SELINUX_REPO" "$K3S_SRC" 2>/dev/null \
+        || git clone --depth 1 "$K3S_SELINUX_REPO" "$K3S_SRC"
 fi
 
-cd /tmp/k3s-selinux
+cd "$K3S_SRC"
 
 POLICY_DIR=""
 if [ -d "policy/coreos" ]; then
@@ -64,7 +65,7 @@ if [ -z "$POLICY_DIR" ] || [ ! -f "$POLICY_DIR/k3s.te" ]; then
     # artefact and the rest of the image is unaffected without it.
     mios_skip "k3s.te not found (checked policy/{coreos,centos9,rhel9}, repo root, policy/**) -- skipping k3s.pp"
     cd /
-    rm -rf /tmp/k3s-selinux
+    rm -rf "$K3S_SRC"
     exit 0
 fi
 
@@ -81,5 +82,5 @@ mkdir -p /usr/share/selinux/packages/mios
 install -m 0644 k3s.pp /usr/share/selinux/packages/mios/k3s.pp
 
 cd /
-rm -rf /tmp/k3s-selinux
+rm -rf "$K3S_SRC"
 mios_ok "K3s.pp staged in /usr/share/selinux/packages/mios/"

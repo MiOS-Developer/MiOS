@@ -20362,7 +20362,7 @@ list = [
   { ordinal = "34", name = "render-quadlets", script = "34-render-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "35", name = "render-ports", script = "35-render-ports.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "36", name = "ceph-k3s", script = "36-ceph-k3s.sh", fatal = false, apply_class = "universal" },
-  { ordinal = "37", name = "k3s-selinux", script = "37-k3s-selinux.sh", fatal = false, apply_class = "bake-only" },
+  { ordinal = "37", name = "k3s-selinux", script = "37-k3s-selinux.sh", fatal = false, apply_class = "universal" },
   { ordinal = "38", name = "selinux", script = "38-selinux.sh", fatal = true, apply_class = "universal" },
   { ordinal = "39", name = "moby-engine", script = "39-moby-engine.sh", fatal = false, apply_class = "universal" },
   { ordinal = "40", name = "fapolicyd-trust", script = "40-fapolicyd-trust.sh", fatal = true, apply_class = "universal", access = true },

@@ -168,6 +168,21 @@ sudo() {
         self.assertEqual((result.returncode, self.calls.read_text()), (0, "firstboot --sandbox-image\n"), result.stderr)
 
 
+class K3sPolicyTests(StageFixture):
+    def test_a_running_machine_stages_the_policy_from_a_private_directory(self):
+        """In /tmp/k3s-selinux, another user of the machine could have put the policy that root then installs."""
+        planted = self.put("tmp/k3s-selinux/k3s.te", "planted\n")
+        result = self.run_stage("37-k3s-selinux", """
+install_packages() { :; }
+record_version() { :; }
+git() { [[ "$1" != clone ]] || { mkdir -p "${@: -1}/policy/coreos"; echo upstream > "${@: -1}/policy/coreos/k3s.te"; }; }
+make() { cp k3s.te k3s.pp; }
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.path("usr/share/selinux/packages/mios/k3s.pp").read_text(), "upstream\n")
+        self.assertEqual(planted.read_text(), "planted\n")
+
+
 class HyprlandTests(StageFixture):
     def test_live_host_keeps_its_compositor_with_its_plugins(self):
         """A bake-cache hit would install a compositor whose plugins only the build container can compile."""
