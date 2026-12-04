@@ -136,6 +136,60 @@ struct EnginePolicy {
     primary_receipt_max_age_s: u64,
     primary_probe_interval_s: u64,
 }
+/// What the engine's own log said about the GPU when it loaded the model. The log rotates, so the first
+/// proof of a process keeps it; it counts for exactly that process.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct GpuLoad {
+    process: sharing::Process,
+    layers: u64,
+    buffer_bytes: u64,
+}
+fn gpu_load(
+    file: &Path,
+    process: sharing::Process,
+    device: &str,
+    keep: bool,
+    logs: impl FnOnce() -> Result<String, String>,
+) -> Result<GpuLoad, String> {
+    if let Ok(load) = load_json::<GpuLoad>(file) {
+        if load.process == process {
+            return Ok(load);
+        }
+    }
+    let logs = logs()?;
+    let largest = |pattern: &str| -> Result<f64, String> {
+        let pattern = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+        Ok(pattern
+            .captures_iter(&logs)
+            .filter_map(|v| v[1].parse::<f64>().ok())
+            .fold(0.0, f64::max))
+    };
+    let layers = largest(r"offloaded ([0-9]+)/[0-9]+ layers to GPU")? as u64;
+    if layers == 0 {
+        return Err("native primary has no witnessed positive GPU layer offload".into());
+    }
+    // A processor also "offloads" layers; only a buffer on the GPU itself counts.
+    let buffer = largest(&format!(
+        r"{}.*model buffer size\s*=\s*([0-9.]+)\s*MiB",
+        regex::escape(device)
+    ))?;
+    if buffer <= 0.0 {
+        return Err("native primary has no witnessed positive native GPU model buffer".into());
+    }
+    let load = GpuLoad {
+        process,
+        layers,
+        buffer_bytes: (buffer * MIB as f64) as u64,
+    };
+    if keep {
+        write_json(
+            file,
+            &serde_json::to_value(&load).map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(load)
+}
 pub fn primary_engine(data: &toml::Value) -> Result<String, String> {
     if let Some(policy) = data.get("ai").and_then(|x| x.get("engine_policy")) {
         if policy.get("primary").and_then(toml::Value::as_str) != Some("llamacpp")
@@ -253,7 +307,8 @@ fn primary_proof(root: &Path, apply: bool) -> Result<Value, String> {
             return Err("primary container is not running".into());
         }
         let proc = PathBuf::from(format!("/proc/{pid}"));
-        let executable = hash_file(&proc.join("exe"))?;
+        let process = sharing::process(pid as u32)?;
+        let executable = process.executable_sha256.clone();
         if executable != hash_file(&proc.join("root/app/llama-server"))? {
             return Err(
                 "running primary executable does not match the container's native llama-server"
@@ -319,30 +374,18 @@ fn primary_proof(root: &Path, apply: bool) -> Result<Value, String> {
             .and_then(|image| image.pointer("/Config/Labels"))
             .ok_or("primary image has no native source provenance")?;
         let source = native_source(&version, labels)?;
-        let logs = capture(
-            Command::new("podman").args(["logs", "--tail", "2000", "mios-llm-heavy"]),
-            p.probe_timeout_s,
+        let load = gpu_load(
+            &ep.primary_receipt_file.with_file_name("primary-load.json"),
+            process,
+            device,
+            apply,
+            || {
+                capture(
+                    Command::new("podman").args(["logs", "--tail", "2000", "mios-llm-heavy"]),
+                    p.probe_timeout_s,
+                )
+            },
         )?;
-        let offload = regex::Regex::new(r"offloaded ([1-9][0-9]*)/[0-9]+ layers to GPU")
-            .map_err(|e| e.to_string())?;
-        let gpu_layers = offload
-            .captures_iter(&logs)
-            .last()
-            .and_then(|v| v.get(1))
-            .and_then(|v| v.as_str().parse::<u64>().ok())
-            .ok_or("native primary has no witnessed positive GPU layer offload")?;
-        let buffer = regex::Regex::new(&format!(
-            r"{}.*model buffer size\s*=\s*([0-9.]+)\s*MiB",
-            regex::escape(device)
-        ))
-        .map_err(|e| e.to_string())?;
-        let gpu_buffer = buffer
-            .captures_iter(&logs)
-            .last()
-            .and_then(|v| v.get(1))
-            .and_then(|v| v.as_str().parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .ok_or("native primary has no witnessed positive native GPU model buffer")?;
         let endpoint = format!("http://127.0.0.1:{port}/v1");
         capture(
             Command::new("curl").args([
@@ -385,28 +428,33 @@ fn primary_proof(root: &Path, apply: bool) -> Result<Value, String> {
         }
         let captured = now();
         Ok(
-            json!({"schema":1,"engine":"llamacpp","backend":backend,"endpoint":endpoint,"endpoint_aliases":[format!("http://localhost:{port}/v1")],"model":model,"captured_unix_s":captured,"expires_unix_s":captured+ep.primary_receipt_max_age_s,"container_id":item.get("Id").and_then(Value::as_str).ok_or("missing container identity")?,"image_id":image_id,"process_id":pid,"executable_sha256":executable,"source_commit":source,"actual_native_device":device,"native_gpu_layers":gpu_layers,"native_gpu_buffer_bytes":(gpu_buffer*MIB as f64) as u64}),
+            json!({"schema":1,"engine":"llamacpp","backend":backend,"endpoint":endpoint,"endpoint_aliases":[format!("http://localhost:{port}/v1")],"model":model,"captured_unix_s":captured,"expires_unix_s":captured+ep.primary_receipt_max_age_s,"container_id":item.get("Id").and_then(Value::as_str).ok_or("missing container identity")?,"image_id":image_id,"process_id":pid,"executable_sha256":executable,"source_commit":source,"actual_native_device":device,"native_gpu_layers":load.layers,"native_gpu_buffer_bytes":load.buffer_bytes}),
         )
     })();
     if apply {
+        // The heavy lane serves the signed copy to the other machines, and nothing else from this folder.
+        let shared = data
+            .get("llamacpp")
+            .and_then(|v| v.get("heavy_proof_dir"))
+            .and_then(toml::Value::as_str)
+            .map(|folder| Path::new(folder).join("primary.json"))
+            .ok_or("missing llamacpp.heavy_proof_dir")?;
         match &result {
             Ok(value) => {
-                write_json(&ep.primary_receipt_file, value)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(
-                        &ep.primary_receipt_file,
-                        fs::Permissions::from_mode(0o644),
-                    )
-                    .map_err(|e| e.to_string())?;
+                sharing::publicly_readable_json(&ep.primary_receipt_file, value)?;
+                if let Err(reason) = sharing::publish_primary(&data, &shared, value) {
+                    eprintln!("the other machines get no proof: {reason}");
                 }
             }
-            Err(_) => match fs::remove_file(&ep.primary_receipt_file) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            },
+            Err(_) => {
+                for file in [&ep.primary_receipt_file, &shared] {
+                    match fs::remove_file(file) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+            }
         }
     }
     if apply {
@@ -2409,6 +2457,39 @@ mod primary_policy_tests {
 #[cfg(test)]
 mod primary_provenance_tests {
     use super::*;
+    #[test]
+    fn gpu_load_is_kept_for_one_process_when_the_log_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("primary-load.json");
+        let process = |start_ticks| sharing::Process {
+            machine_id: "m".into(),
+            boot_id: "b".into(),
+            process_id: 7,
+            start_ticks,
+            executable_sha256: "e".into(),
+        };
+        let log = || {
+            Ok("load_tensors: offloaded 41/41 layers to GPU\nload_tensors:        CUDA0 model buffer size =  4835.12 MiB\n".to_string())
+        };
+        let gone = || Ok("slot release: id 0".to_string());
+        let load = gpu_load(&file, process(1), "CUDA0", true, log).unwrap();
+        assert_eq!(
+            (load.layers, load.buffer_bytes),
+            (41, (4835.12 * MIB as f64) as u64)
+        );
+        assert_eq!(
+            gpu_load(&file, process(1), "CUDA0", true, gone).unwrap(),
+            load
+        );
+        assert!(gpu_load(&file, process(2), "CUDA0", true, gone).is_err());
+        let cpu_only = || {
+            Ok(
+                "offloaded 41/41 layers to GPU\nCPU_Mapped model buffer size = 4835.12 MiB"
+                    .to_string(),
+            )
+        };
+        assert!(gpu_load(&file, process(3), "CUDA0", true, cpu_only).is_err());
+    }
     #[test]
     fn actual_native_source_matches_image_not_the_unrelated_rpc_pair() {
         let labels = json!({"org.opencontainers.image.source":"https://github.com/ggml-org/llama.cpp","org.opencontainers.image.revision":"785322d17f2d51e5185cf996a1f4e46d87640841"});

@@ -4921,8 +4921,16 @@
         <input type="text" id="f-disp-review-time" data-key="dispatch.council_review_timeout_s" data-type="float" placeholder="15.0">
         <label for="f-disp-review-tokens">council_review_max_tokens (concise reasoning per reviewer)</label>
         <input type="text" id="f-disp-review-tokens" data-key="dispatch.council_review_max_tokens" data-type="int" placeholder="96">
+        <label for="f-disp-settle">council_settle_s (seconds the other processors may finish a thought after the answer)</label>
+        <input type="text" id="f-disp-settle" data-key="dispatch.council_settle_s" data-type="float" placeholder="1.0">
+        <label for="f-disp-additions">council_additions (add to an answer what it lacks)</label>
+        <input type="text" id="f-disp-additions" data-key="dispatch.council_additions" data-type="bool" placeholder="true">
+        <label for="f-disp-beside">council_beside_answer (also the processors of the machine that writes the answer)</label>
+        <input type="text" id="f-disp-beside" data-key="dispatch.council_beside_answer" data-type="bool" placeholder="false">
+        <label for="f-disp-compact">compact_context (cards with this context or less get short prompts)</label>
+        <input type="text" id="f-disp-compact" data-key="dispatch.compact_context" data-type="int" placeholder="65536">
         <label for="f-disp-cmax">council_max (max council secondaries/turn; 0 = all)</label>
-        <input type="text" id="f-disp-cmax" data-key="dispatch.council_max" data-type="int" placeholder="4">
+        <input type="text" id="f-disp-cmax" data-key="dispatch.council_max" data-type="int" placeholder="0">
         <label for="f-disp-swmax">swarm_max_width (distinct swarm/DAG targets; 0 = uncapped)</label>
         <input type="text" id="f-disp-swmax" data-key="dispatch.swarm_max_width" data-type="int" placeholder="3">
         <label for="f-disp-gconc">global_concurrency (max running dispatches across ALL lanes)</label>
