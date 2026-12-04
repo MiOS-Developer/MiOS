@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+# AI-hint: Import the SSOT-selected canonical SKILL.md packages through maintained Open WebUI skills APIs, preserving operator skills, grants and activation choices. Export is portable and apply is explicit; no model bindings or prompt bodies are installed.
+# AI-related: usr/share/mios/mios.toml [owui.skills], SKILLS/definitions, usr/libexec/mios/mios-hermes-firstboot, tests/test-owui-canonical-skills.py
+"""Canonical procedural skills, distinct from mined DAGs and RAG knowledge.
+
+--export emits the maintained Open WebUI JSON import format. --plan authenticates
+with the existing operator credential and performs reads only. --apply creates
+missing owner-private packages or refreshes an unmodified managed revision with
+expected_version_id. A changed operator package or colliding name fails closed.
+No credential is generated; no config, model, tool or knowledge record is written.
+Native skill tools discover active names/descriptions and load bodies on demand;
+this helper never attaches all packages to model.meta.skillIds.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+MANAGED = 'mios-canonical-skill'
+SOURCE = 'mios-source:'
+DIGEST = 'mios-package-sha256:'
+DESCRIPTION_DIGEST = 'mios-description-sha256:'
+SLUG = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
+
+
+def settings(config: dict) -> dict | None:
+    value = (config.get('owui') or {}).get('skills')
+    if value is None:
+        return None
+    if not isinstance(value, dict) or type(value.get('managed')) is not bool:
+        raise ValueError('owui.skills.managed must be boolean')
+    if not value['managed']:
+        return None
+    value = copy.deepcopy(value)
+    for key in ('source_dir', 'id_prefix', 'name_prefix'):
+        if not isinstance(value.get(key), str) or not value[key]:
+            raise ValueError('owui.skills.' + key + ' is required')
+    path = Path(value['source_dir'])
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('skills source must be an absolute FHS path')
+    if not SLUG.fullmatch(value['id_prefix'] + 'a'):
+        raise ValueError('skills ID prefix must be a safe slug')
+    catalog = value.get('catalog')
+    if (not isinstance(catalog, list) or not catalog
+            or any(not isinstance(s, str) or not SLUG.fullmatch(s) for s in catalog)
+            or len(set(catalog)) != len(catalog)):
+        raise ValueError('skills catalog must contain unique safe names')
+    for key in ('summary_characters', 'max_files', 'max_file_bytes', 'max_package_bytes'):
+        if type(value.get(key)) is not int or value[key] <= 0:
+            raise ValueError('owui.skills.' + key + ' must be positive integer')
+    return value
+
+
+def frontmatter(content: str) -> tuple[str, str]:
+    """Read canonical name/description scalars without importing/executing a skill.
+
+    The shipped documents use plain/quoted scalars and literal/folded descriptions.
+    Other YAML fields remain in the exact original SKILL.md; unsupported scalars
+    fail rather than silently selecting another name.
+    """
+    lines = content.splitlines()
+    if not lines or lines[0] != '---' or '---' not in lines[1:]:
+        raise ValueError('SKILL.md requires YAML frontmatter')
+    lines = lines[1:lines[1:].index('---') + 1]
+    values = {}
+    for i, line in enumerate(lines):
+        match = re.match(r'^(name|description):\s*(.*)$', line)
+        if not match:
+            continue
+        key, value = match.groups()
+        if key in values:
+            raise ValueError('duplicate skill frontmatter key')
+        if value in ('|', '>', '|-', '>-'):
+            block = []
+            for following in lines[i + 1:]:
+                if following and not following[0].isspace():
+                    break
+                block.append(following.strip())
+            value = ' '.join(' '.join(block).split())
+        elif value.startswith('"'):
+            value = json.loads(value)
+        elif value.startswith("'"):
+            if not value.endswith("'"):
+                raise ValueError('invalid quoted frontmatter')
+            value = value[1:-1].replace("''", "'")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError('empty skill frontmatter')
+        values[key] = value.strip()
+    if set(values) != {'name', 'description'}:
+        raise ValueError('skill name and description required')
+    return values['name'], values['description']
+
+
+def package_hash(files: list[dict]) -> str:
+    normalized = sorted(files, key=lambda item: item['path'])
+    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':')).encode()).hexdigest()
+
+
+def description_hash(description: str) -> str:
+    return hashlib.sha256(description.encode()).hexdigest()
+
+
+def _identity(value):
+    return (value.st_dev,value.st_ino,value.st_mode,value.st_uid,value.st_gid,
+            value.st_size,value.st_mtime_ns,value.st_ctime_ns,value.st_nlink)
+
+
+def _trusted(value):
+    if os.geteuid() == 0 and (value.st_uid != 0 or value.st_mode & 0o022):
+        raise ValueError('privileged skill source must be root-owned and not group/other writable')
+
+
+@contextlib.contextmanager
+def _directory_at(parent: int, name: str):
+    observed=os.stat(name,dir_fd=parent,follow_symlinks=False)
+    if not stat.S_ISDIR(observed.st_mode):
+        raise ValueError('skill source parent is not a real directory')
+    fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=parent)
+    try:
+        opened=os.fstat(fd);_trusted(opened)
+        if _identity(opened)!=_identity(observed):
+            raise ValueError('skill source directory changed while opening')
+        yield fd
+        if (_identity(os.fstat(fd))!=_identity(opened)
+                or _identity(os.stat(name,dir_fd=parent,follow_symlinks=False))!=_identity(opened)):
+            raise ValueError('skill source directory changed while reading')
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _source_directory(root: Path, source: str):
+    # Walk from a pinned / descriptor, never resolve a pathname through a link.
+    with contextlib.ExitStack() as stack:
+        anchor=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        stack.callback(os.close,anchor);_trusted(os.fstat(anchor))
+        fd=anchor
+        parts=Path(os.path.abspath(root)).parts[1:]+Path(source).parts[1:]
+        for part in parts:
+            fd=stack.enter_context(_directory_at(fd,part))
+        yield fd
+
+
+def _read_file_at(parent: int, name: str, observed, limit: int) -> bytes:
+    # NONBLOCK makes a swapped FIFO refuse at fstat rather than hang at open.
+    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=parent)
+    try:
+        opened=os.fstat(fd);_trusted(opened)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink!=1:
+            raise ValueError('skill source is not a singly linked regular file')
+        if _identity(opened)!=_identity(observed):
+            raise ValueError('skill source file changed while opening')
+        if opened.st_size>limit:
+            raise ValueError('canonical skill file too large')
+        chunks=[];size=0
+        while True:
+            chunk=os.read(fd,min(65536,limit+1-size))
+            if not chunk:break
+            chunks.append(chunk);size+=len(chunk)
+            if size>limit:raise ValueError('canonical skill file too large')
+        if (_identity(os.fstat(fd))!=_identity(opened)
+                or _identity(os.stat(name,dir_fd=parent,follow_symlinks=False))!=_identity(opened)):
+            raise ValueError('skill source file changed while reading')
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _package_files(parent: int, policy: dict) -> list[dict]:
+    files=[];size=0
+    def walk(fd,prefix=''):
+        nonlocal size
+        for name in sorted(os.listdir(fd)):
+            observed=os.stat(name,dir_fd=fd,follow_symlinks=False)
+            path=prefix+name
+            if stat.S_ISDIR(observed.st_mode):
+                with _directory_at(fd,name) as child:walk(child,path+'/')
+            elif stat.S_ISREG(observed.st_mode):
+                data=_read_file_at(fd,name,observed,policy['max_file_bytes'])
+                size+=len(data)
+                files.append({'path':path,'content':data.decode('utf-8')})
+                if len(files)>policy['max_files'] or size>policy['max_package_bytes']:
+                    raise ValueError('canonical skill package too large')
+            else:
+                raise ValueError('canonical skill contains a link or non-regular entry')
+    walk(parent)
+    return sorted(files,key=lambda item:item['path'])
+
+
+def packages(policy: dict, root: Path = Path('/')) -> list[dict]:
+    output = []
+    with _source_directory(root,policy['source_dir']) as directory:
+        for slug in policy['catalog']:
+            with _directory_at(directory,slug) as folder:
+                files=_package_files(folder,policy)
+            content = next((f['content'] for f in files if f['path'] == 'SKILL.md'), None)
+            if content is None:
+                raise ValueError('canonical package has no root SKILL.md')
+            name, description = frontmatter(content)
+            if name != slug:
+                raise ValueError('canonical skill directory/name mismatch')
+            description = ' '.join(description.split())
+            limit = policy['summary_characters']
+            if len(description) > limit:
+                description = description[:limit - 1].rstrip() + '…'
+            output.append({'id':policy['id_prefix'] + slug,
+                           'name':policy['name_prefix'] + name,
+                           'description':description,
+                           'files':files, 'is_active':True,
+                           'meta':{'i18n':None,'tags':[MANAGED, SOURCE + slug,
+                                   DIGEST + package_hash(files),
+                                   DESCRIPTION_DIGEST + description_hash(description)]}})
+    return output
+
+
+def import_plan(desired: list[dict], existing: list[dict], details: dict, owner: str) -> list[dict]:
+    """Plan the entire set before any write; operator forks and collisions refuse."""
+    by_id = {p['id']:p for p in existing}
+    by_name = {p['name']:p['id'] for p in existing}
+    if len(by_id) != len(existing) or len(by_name) != len(existing):
+        raise ValueError('ambiguous existing skill identities')
+    plan = []
+    for wanted in desired:
+        sid = wanted['id']
+        if by_name.get(wanted['name'], sid) != sid:
+            raise ValueError('operator skill name collision: ' + sid)
+        previous = by_id.get(sid)
+        if previous is None:
+            plan.append({'id':sid,'action':'create','payload':{**copy.deepcopy(wanted), 'access_grants':[]}})
+            continue
+        detail = details.get(sid) or {}
+        meta = previous.get('meta') or {}
+        tags = meta.get('tags') or []
+        if not isinstance(tags,list) or any(not isinstance(t,str) for t in tags):
+            raise ValueError('invalid managed skill tags: ' + sid)
+        source_tags = [t for t in wanted['meta']['tags'] if t.startswith(SOURCE)]
+        digests = [t[len(DIGEST):] for t in tags if t.startswith(DIGEST)]
+        descriptions = [t[len(DESCRIPTION_DIGEST):] for t in tags if t.startswith(DESCRIPTION_DIGEST)]
+        if (detail.get('user_id') != owner or previous.get('name') != wanted['name']
+                or MANAGED not in tags or any(t not in tags for t in source_tags)
+                or len(digests) != 1 or not re.fullmatch(r'[a-f0-9]{64}',digests[0])
+                or package_hash(previous.get('files') or []) != digests[0]
+                or len(descriptions) != 1
+                or description_hash(previous.get('description') or '') != descriptions[0]):
+            raise ValueError('operator-owned or edited skill collision: ' + sid)
+        if (previous.get('files') == wanted['files']
+                and previous.get('description') == wanted['description']):
+            plan.append({'id':sid,'action':'unchanged'})
+            continue
+        version = detail.get('version_id')
+        if not isinstance(version,str) or not version:
+            raise ValueError('managed skill revision unavailable: ' + sid)
+        next_meta = copy.deepcopy(meta)
+        next_meta['tags'] = [t for t in tags if not t.startswith((DIGEST,DESCRIPTION_DIGEST))] + [
+            DIGEST + package_hash(wanted['files']),
+            DESCRIPTION_DIGEST + description_hash(wanted['description'])]
+        # The maintained update route excludes access_grants; exclude is_active
+        # as well so operator activation choices are preserved by exclude_unset.
+        payload = {k:copy.deepcopy(wanted[k]) for k in ('id','name','description','files')}
+        payload.update(meta=next_meta,expected_version_id=version,commit_message='Refresh canonical MiOS skill source')
+        plan.append({'id':sid,'action':'update','payload':payload})
+    return plan
+
+
+def request(base: str, path: str, token: str = '', payload=None):
+    headers = {'Content-Type':'application/json'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(base.rstrip('/') + path, headers=headers, data=data)
+    # No write retries. A lost response requires read-only reconciliation.
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise ValueError('skill API redirect refused')
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as response:
+        body = response.read(8 * 1024 * 1024 + 1)
+        if len(body) > 8 * 1024 * 1024:
+            raise ValueError('skill API response exceeds bound')
+        return json.loads(body)
+
+
+def operator_session() -> tuple:
+    import mios_credentials
+    import mios_toml
+    # operator_load delegates to operator_view: root/service callers never take
+    # paths, catalogues, hosts or ports from the lower-privileged operator tier.
+    data = mios_credentials.operator_load()[0]
+    base = mios_toml.emit_exports(data)['MIOS_URLS_OPEN_WEBUI']
+    address = urllib.parse.urlsplit(base)
+    if (address.scheme != 'http' or address.hostname not in ('localhost','127.0.0.1','::1')
+            or address.username or address.password or address.query or address.fragment):
+        raise ValueError('skills import requires the configured local Open WebUI endpoint')
+    password = mios_credentials.surface_password('owui',data)['value']
+    if not password or password == mios_credentials.RANDOM_OPT_IN:
+        raise ValueError('existing Open WebUI credential unavailable')
+    session = request(base,'/api/v1/auths/signin',payload={
+        'email':data['identity']['email'],'password':password})
+    if session.get('role') != 'admin' or not session.get('token') or not session.get('id'):
+        raise ValueError('skills import requires the existing administrator')
+    return base,session
+
+
+def converge(base: str, session: dict, desired: list[dict], apply: bool = False) -> dict:
+    token = session['token']
+    existing = request(base,'/api/v1/skills/export',token)
+    if not isinstance(existing,list):
+        raise ValueError('unexpected native skill export schema')
+    wanted_ids = {p['id'] for p in desired}
+    details = {p['id']:request(base,'/api/v1/skills/id/'+p['id'],token)
+               for p in existing if p['id'] in wanted_ids}
+    plan = import_plan(desired,existing,details,session['id'])
+    original_other = {p['id']:p for p in existing if p['id'] not in wanted_ids}
+    for item in plan:
+        if not apply or item['action'] == 'unchanged':
+            continue
+        current = request(base,'/api/v1/skills/export',token)
+        if {p['id']:p for p in current} != {p['id']:p for p in existing}:
+            raise ValueError('skill set changed after preflight; no next write')
+        path = ('/api/v1/skills/create' if item['action'] == 'create'
+                else '/api/v1/skills/id/'+item['id']+'/update')
+        request(base,path,token,item['payload'])
+        fresh = request(base,'/api/v1/skills/export',token)
+        if {p['id']:p for p in fresh if p['id'] != item['id']} != {p['id']:p for p in existing if p['id'] != item['id']}:
+            raise ValueError('unrelated skill changed; stop without retry')
+        actual = next((p for p in fresh if p['id'] == item['id']),None)
+        if not actual or any(actual.get(k) != item['payload'][k] for k in ('name','description','files','meta')):
+            raise ValueError('native skill write did not converge; reconcile read-only')
+        detail = request(base,'/api/v1/skills/id/'+item['id'],token)
+        if item['action'] == 'create':
+            if detail.get('user_id') != session['id'] or detail.get('access_grants') != [] or actual.get('is_active') is not True:
+                raise ValueError('new skill owner/privacy/activation mismatch')
+        else:
+            before = details[item['id']]
+            if (detail.get('user_id') != before.get('user_id')
+                    or detail.get('access_grants') != before.get('access_grants')
+                    or actual.get('is_active') != next(p for p in existing if p['id'] == item['id']).get('is_active')):
+                raise ValueError('skill owner/grants/activation changed; stop')
+        existing = fresh
+    if apply and {p['id']:p for p in existing if p['id'] not in wanted_ids} != original_other:
+        raise ValueError('operator skills changed')
+    return {'applied':apply,'canonical_count':len(desired),
+            'actions':[{'id':p['id'],'action':p['action']} for p in plan],
+            'operator_skills_preserved':True,'model_config_tool_knowledge_writes':False,
+            'activation':'native metadata discovery; explicit view loads full files'}
+
+
+def main(argv=None) -> int:
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--export',action='store_true')
+    mode.add_argument('--plan',action='store_true')
+    mode.add_argument('--apply',action='store_true')
+    parser.add_argument('--root',type=Path,default=Path('/'),help='FHS source root, for offline export/fixtures')
+    args=parser.parse_args(argv)
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'lib/mios'))
+    import mios_toml
+    # operator_view keeps human callers' own choices while filtering root and
+    # service callers through the vendor/host operator-tier allowlist.
+    policy=settings(mios_toml.operator_view()[0])
+    if policy is None:
+        print(json.dumps({'managed':False,'changes':[]}))
+        return 0
+    desired=packages(policy,args.root)
+    if args.export:
+        print(json.dumps(desired,indent=2,ensure_ascii=False))
+        return 0
+    if args.root != Path('/'):
+        raise ValueError('alternate source roots are export-only')
+    base,session=operator_session()
+    print(json.dumps(converge(base,session,desired,args.apply)))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except urllib.error.HTTPError as error:
+        # Do not log the authenticated API envelope or server response body.
+        print('canonical skill API refused: HTTP '+str(error.code),file=sys.stderr)
+        raise SystemExit(1)
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        print('canonical skills refused: '+str(error),file=sys.stderr)
+        raise SystemExit(1)

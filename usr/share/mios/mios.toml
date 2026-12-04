@@ -7126,6 +7126,21 @@ display_name = "${MIOS_AI_AGENT_MODEL}"
 # mios-owui-install-tools reconciles only this provider's API type after probing it.
 api_type = "responses"
 
+[owui.skills]
+# Canonical procedural packages, separate from the mined [skills] DAG catalog
+# and the RAG knowledge collection. Open WebUI's native skills tools advertise
+# only names/descriptions; view_skill loads the selected body/supporting files.
+# Never attach every package to model.meta.skillIds or copy bodies into prompts.
+managed = true
+source_dir = "/SKILLS/definitions"
+id_prefix = "mios-"
+name_prefix = "MiOS: "
+summary_characters = 320
+max_files = 100
+max_file_bytes = 1048576
+max_package_bytes = 4194304
+catalog = ["agents", "app-launch", "artifacting", "dev-loop", "dev-pipeline", "find-files-and-apps", "linux-control", "mios-environment", "mios-skill-catalog", "opencode-delegation", "package-management", "parallel-fanout", "pipeline", "self-improvement", "source-command-loop-grill", "windows-control"]
+
 [owui.tool_search]
 # The helper (mios-owui-apply-system-prompt --tool-visibility-only) owns only these
 # tool-search settings. Every MiOS tool-catalogue tool stays loaded and the rest is
@@ -22169,6 +22184,7 @@ unit = [
     "tests/test-heavy-resource-guard.py",
     "tests/test-model-router-disconnect.py",
     "tests/test-owui-native-mcp.py",
+    "tests/test-owui-canonical-skills.py",
     "tests/test-owui-tool-visibility.py",
     "tests/test-new-machine.py",
     "tests/test-self-heal.py",

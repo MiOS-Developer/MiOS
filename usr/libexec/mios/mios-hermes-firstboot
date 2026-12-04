@@ -881,6 +881,14 @@ if [[ -x /usr/libexec/mios/mios-owui-install-tools ]]; then
         | while IFS= read -r _line; do _log "$_line"; done
 fi
 
+if [[ -x /usr/libexec/mios/mios-owui-install-skills ]]; then
+    # Only the maintained skills API; no full firstboot/config import or model bindings.
+    if ! timeout 180 /usr/libexec/mios/mios-owui-install-skills --apply 2>&1 \
+            | sed 's/^/  /' | while IFS= read -r _line; do _log "$_line"; done; then
+        _log "WARN: canonical skills import failed or timed out; reconcile read-only before retry"
+    fi
+fi
+
 if [[ -x /usr/libexec/mios/mios-owui-install-computer-use ]]; then
     /usr/libexec/mios/mios-owui-install-computer-use 2>&1 | sed 's/^/  /' \
         | while IFS= read -r _line; do _log "$_line"; done
