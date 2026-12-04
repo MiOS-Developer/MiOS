@@ -167,11 +167,11 @@ def take_over(new, rest):
 class Portal:
     """A real agent-pipe on one machine."""
 
-    def __init__(self, name, *options):
+    def __init__(self, name, without):
         servers = [Server.all[name].link(s) for s in (Server.all[name], *(s for s in Server.all.values() if s.name != name))]
         env = {**os.environ, "MIOS_TOML": str(ROOT / "usr/share/mios/mios.toml"), "PYTHONPATH": str(PIPE)}
         self.name, self.log = name, open(TMP / f"portal-{name}.log", "w")
-        self.proc = subprocess.Popen([sys.executable, __file__, "--portal", json.dumps(servers), *options], env=env,
+        self.proc = subprocess.Popen([sys.executable, __file__, "--portal", json.dumps(servers), without], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True)
 
     def ready(self):
@@ -220,19 +220,18 @@ PROOF = "p" * 43
 PROGRAM = {"redirect_uri": "http://127.0.0.1/cb", "resource": f"https://{AI}/mcp"}
 
 
-def portal_process(servers, *options):
+def portal_process(servers, without):
     sys.path[:0] = [str(PIPE), str(ROOT / "usr/lib/mios")]
     import test_mios_portal
     from mios_pipe import auth, shared_login
     from mios_pipe.routing import portal
     shared_login.SERVERS[:] = json.loads(servers)
     ask = shared_login.ask
-    if "cached-yes" in options:             # any answer counts, also from a server that cannot save
+    if without == "save-before-yes":        # any server counts, also one that cannot save
         shared_login._SAVE = "SELECT 1"
-    if "own-database" in options:           # as today: every machine asks its own PostgreSQL only
-        del shared_login.SERVERS[1:]
-        shared_login._SAVE = "SELECT 1"
-    if "read-then-delete" in options:       # a code is looked up and deleted in two steps
+    if without == "shared-database":        # as today: every machine has its own
+        shared_login.SERVERS[1:] = []
+    if without == "single-step-code":       # a code is looked up first and deleted later
         async def ask(sql, params=None):
             if sql.startswith("DELETE FROM portal_code WHERE code_hash"):
                 import asyncio
@@ -243,7 +242,7 @@ def portal_process(servers, *options):
             return await shared_login.ask(sql, params)
     with test_mios_portal._LiveAgentPipe() as pipe:
         auth._db = ask
-        if "own-keys" not in options:       # the Portal drops the signature once the database is shared
+        if without != "random-tokens":      # the Portal drops the signature once the database is shared
             portal._PORTAL_SECRET = b""
         print("READY", json.dumps([pipe.local, pipe.tailnet]), flush=True)
         sys.stdin.read()
@@ -277,10 +276,7 @@ def start_machines(**more):
 cables = {}
 
 
-def test():
-    a, b, c = start_machines()
-    on_a, on_b = [p.ready() for p in [Portal("a"), Portal("b")]]
-
+def one_login(a, on_a, on_b):
     token = on_a.login()
     check("a login on one machine works there", on_a.who(token) == 200, on_a.who(token))
     check("it continues on another machine", on_b.who(token) == 200, on_b.who(token))
@@ -290,66 +286,100 @@ def test():
         tokens = [t for t in pool.map(lambda p: p.exchange(client, code), [on_a, on_b] * 5) if t]
     check("ten tries at once on both machines change a sign-in code for one token", len(tokens) == 1, len(tokens))
     program = (tokens + [""])[0]
-    check("a program registered on one machine gets its token on another, and it works on both",
-          [p.who(program, AI) for p in (on_a, on_b)] == [200, 200], [p.who(program, AI) for p in (on_a, on_b)])
+    got = [p.who(program, AI) for p in (on_a, on_b)]
+    check("a program registered on one machine gets its token on another, and it works on both", got == [200, 200], got)
 
     anna = on_b.login("anna")
     check("a person PostgreSQL gives the Portal signs in", on_a.who(anna) == 200, anna)
     a.psql("UPDATE account SET enabled = false WHERE name = 'anna'")
-    check("a person who is switched off is refused on both machines at once", [p.who(anna) for p in (on_a, on_b)] == [401, 401])
+    got = [p.who(anna) for p in (on_a, on_b)]
+    check("a person who is switched off is refused on both machines at once", got == [401, 401], got)
     check("and cannot sign in again", on_a.login("anna") == on_b.login("anna") == 401)
 
-    other = on_a.login()
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     check("logging out on one machine ends the login on both", [p.who(token) for p in (on_a, on_b)] == [401, 401])
     check("and every program's token made under it", [p.who(program, AI) for p in (on_a, on_b)] == [401, 401])
 
+
+def cut_off(a, b, c, on_a, on_b):
+    token = on_a.login()
+    check("before: the login works on both machines", [p.who(token) for p in (on_a, on_b)] == [200, 200])
     print("-- machine a is cut off; b and c go on")
     split("a")
     time.sleep(2.5)
     began = time.time()
-    refused = on_a.who(other)
-    check("the cut-off machine refuses a login that is still fine", refused == 503, refused)
-    check("nobody can sign in there", on_a.login() == 503)
-    print(f"   its answers took {time.time() - began:.0f} s")
+    got = on_a.who(token)
+    check("the cut-off machine refuses a login that is still fine", got == 503, got)
+    print(f"   its answer took {time.time() - began:.0f} s")
+    got = on_a.login()
+    check("nobody can sign in there", got == 503, got)
     b, c = take_over(b, c)
-    check("the other machines know the login from before", on_b.who(other) == 200, on_b.who(other))
-    on_b.ask("/portal/logout", Cookie=f"mios_portal={other}")
+    check("the other machines know the login from before", on_b.who(token) == 200, on_b.who(token))
+    on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     later = on_b.login()
-    check("a login that ends there", on_b.who(other) == 401)
-    check("is refused on the cut-off machine as well", on_a.who(other) == 503, on_a.who(other))
+    check("a login that ends there", on_b.who(token) == 401)
+    got = on_a.who(token)
+    check("is refused on the cut-off machine as well", got == 503, got)
 
     print("-- machine a comes back and still believes that it is in charge")
     split("a", cut=False)
     check("its server still says it is", a.psql("SELECT pg_is_in_recovery()") == "f")
-    got = [p.who(later) for p in (on_a, on_b)], [p.who(other) for p in (on_a, on_b)]
+    got = [p.who(later) for p in (on_a, on_b)], [p.who(token) for p in (on_a, on_b)]
     check("its Portal uses the server that is", got == ([200, 200], [401, 401]), got)
+    run("pg_ctl", "-D", a.data, "-m", "immediate", "stop")      # it joins again as a copy; its old data is kept
+    shutil.move(a.data, a.dir / "before")
+    a.copy_of(b)
+    wait("both copies confirm saves", lambda: b.psql("SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'quorum'") == "2")
+    return b, c
 
+
+def crash(a, b, c, on_a, on_b):
+    """a and c are copies; b is in charge."""
     print("-- the server in charge dies in the middle of work")
-    saved = []
+    answered = []
 
     def work():
         while isinstance(one := on_b.login(), str):
-            saved.append(one)
+            answered.append(one)
     thread = threading.Thread(target=work)
-    run("pg_ctl", "-D", a.data, "-m", "immediate", "stop")      # a joins again as a copy of the server in charge
-    shutil.move(a.data, a.dir / "before")                       # nothing is deleted
-    a.copy_of(b)
     thread.start()
     time.sleep(3)
     os.kill(b.pid(), signal.SIGKILL)
     thread.join()
     new, _rest = take_over(a, c)
-    kept = [on_a.who(t) for t in saved]
-    check(f"all {len(saved)} logins that were answered still work after the next machine took over", saved and set(kept) == {200}, kept)
+    got = [on_a.who(t) for t in answered]
+    check("every login that was answered still works after another machine took over", answered and set(got) == {200},
+          f"{len(got)} answered, {len(got) - got.count(200)} lost")
+    print(f"   {len(answered)} logins")
 
     print("-- who may connect")
-    for what, change in (("another machine's certificate", (f"user={NAMES[0]}", f"user={NAMES[2]}")), ("no encryption", ("sslmode=verify-full", "sslmode=disable")),
-                         ("no certificate", (f"sslcert={TMP}/a/crt sslkey={TMP}/a/key", "sslcert=/none sslkey=/none"))):
-        done = subprocess.run(["psql", "-XAtc", "SELECT 1", Server.all["a"].link(new).replace(*change)], capture_output=True, text=True)
-        check(f"a connection with {what} is refused", done.returncode == 2, done.stdout + done.stderr)
     link = Server.all["a"].link(new)
-    check("negative control: the machine's own one is not", subprocess.run(["psql", "-XAtc", "SELECT 1", link], capture_output=True).returncode == 0)
+    for what, *change in (("another machine's certificate", "user=a", "user=c"), ("no encryption", "sslmode=verify-full", "sslmode=disable"),
+                          ("no certificate", f"sslcert={TMP}/a/crt sslkey={TMP}/a/key", "sslcert=/none sslkey=/none")):
+        done = subprocess.run(["psql", "-XAtc", "SELECT 1", link.replace(*change)], capture_output=True, text=True)
+        check(f"a connection with {what} is refused", done.returncode == 2 and "FATAL" in done.stderr, done.stdout + done.stderr)
+    check("the machine's own certificate is not", subprocess.run(["psql", "-XAtc", "SELECT 1", link], capture_output=True).returncode == 0)
+
+
+# A protection that is taken away, and the check that must fail then.
+WITHOUT = {
+    "shared-database": "it continues on another machine",
+    "random-tokens": "it continues on another machine",
+    "single-step-code": "ten tries at once on both machines change a sign-in code for one token",
+    "save-before-yes": "is refused on the cut-off machine as well",
+    "confirmed-saves": "nobody can sign in there",
+}
+
+
+def test(without=""):
+    a, b, c = start_machines(**({"synchronous_standby_names": ""} if without == "confirmed-saves" else {}))
+    on_a, on_b = [p.ready() for p in [Portal("a", without), Portal("b", without)]]
+    if without not in ("save-before-yes", "confirmed-saves"):
+        one_login(a, on_a, on_b)
+    if without in ("", "save-before-yes", "confirmed-saves"):
+        b, c = cut_off(a, b, c, on_a, on_b)
+    if not without:
+        crash(a, b, c, on_a, on_b)
 
 
 def main():
@@ -357,9 +387,15 @@ def main():
         return portal_process(*sys.argv[2:])
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/with-postgres.sh")
-        return 0
+        return 77
+    if sys.argv[1:] == ["without"]:
+        for protection, expected in WITHOUT.items():
+            out = subprocess.run([sys.executable, __file__, protection], capture_output=True, text=True)
+            lost = [line[7:] for line in out.stdout.splitlines() if line.startswith("[FAIL]")]
+            check(f"without {protection}: \"{expected}\" fails", any(line.startswith(expected) for line in lost), out.stdout[-1500:] + out.stderr[-1500:])
+        return bool(failed)
     try:
-        test()
+        test(*sys.argv[1:])
     finally:
         for server in Server.all.values():
             subprocess.run(["pg_ctl", "-D", str(server.data), "-m", "immediate", "stop"], capture_output=True)

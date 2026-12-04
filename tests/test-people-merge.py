@@ -87,7 +87,7 @@ def test():
 if __name__ == "__main__":
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/with-postgres.sh")
-        sys.exit(0)
+        sys.exit(77)
     try:
         test()
     finally:
