@@ -278,7 +278,8 @@ disable ceph-osd@.service
 
 # --- Optional / Fail-silent (default disabled) ---
 enable fapolicyd.service
-disable tailscaled.service
+# Every machine joins the tailnet ([tailscale]); WSL guests use their Windows host's.
+enable tailscaled.service
 disable mios-pxe-hub.service
 # Optional Open Terminal backend: the image installs it but never starts it; the
 # operator enables it once /etc/mios/open-terminal/api.key is provisioned.

@@ -182,7 +182,7 @@ def test_prepare_fedora_host():
     steps = ["identity person", "login person", "mcp person"]
     harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
                'step() { echo "$*"; [[ "$FAIL" != "$1" ]]; }\nwrite_host_identity() { step identity "$1"; }\n'
-               'python3() { [[ "$1" == */uid_enforce.py ]] && step login "$2"; }\n'
+               f'ROOT={_ROOT}\npython3() {{ [[ -f "$1" ]] && step login "$2"; }}\n' + _function(source, "claim_login") +
                'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
     env = {k: v for k, v in os.environ.items() if k != "MIOS_IDENTITY_USERNAME"}
     for count, failing in enumerate(("identity", "login", "mcp", ""), 1):
@@ -244,6 +244,52 @@ def test_installer_elevates_through_bash():
                                 capture_output=True, text=True)
         assert result.returncode == 0 and result.stdout == "root: fedora --unattended\n", result
     print("PASS the installer elevates itself from a checkout")
+
+
+def test_login_groups_and_tailnet_key():
+    """apply_user_profile on a Fedora bootc host: uid 1000, only the groups it has, and the key that joins the tailnet."""
+    source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
+    body = _function(source, "apply_user_profile").split('log_ok "Profile env written', 1)[0] + "\n}\n"
+    harness = r"""
+set -euo pipefail
+log_phase() { :; }; log_info() { :; }; log_ok() { :; }; log_err() { echo "[FAIL] $*" >&2; }
+hostnamectl() { :; }; chpasswd() { cat >/dev/null; }; date() { echo now; }
+write_host_identity() { mkdir -p "$PROFILE_DIR/mios.d"; }
+claim_login() { echo "claim $LINUX_USER"; }
+getent() { [[ "$1" == group ]] && { [[ "$2" == wheel || "$2" == kvm ]]; return; }; echo "x:x:1000:1000::$PROFILE_DIR:/bin/bash"; }
+id() { [[ -n "$EXISTS" ]]; }
+useradd() { echo "useradd $*"; }; usermod() { echo "usermod $*"; }
+PROFILE_FILE="$PROFILE_DIR/install.env"; PROFILE_CARD=/nonexistent; LINUX_USER=person; HOSTNAME_VAL=mios; USER_FULLNAME=Person
+DEFAULT_USER_GROUPS=wheel,libvirt,kvm,docker; DEFAULT_USER_SHELL=/bin/bash; SSH_KEY_PATH=; GH_TOKEN=
+INSTALL_MODE=bootc; IMAGE_TAG=; AI_MODEL_VAL=m; AI_EMBED_VAL=e; USER_PASSWORD=fixture
+"""
+    for exists, expected in (("", "useradd -u 1000 -m -G wheel,kvm -s /bin/bash -c Person person"), ("1", "usermod -aG wheel,kvm person")):
+        with tempfile.TemporaryDirectory(prefix="mios-profile-") as tmp:
+            result = subprocess.run(["bash", "-c", harness + _function(source, "write_tailscale_key") + body + "apply_user_profile\n"],
+                                    env=dict(os.environ, PROFILE_DIR=tmp, EXISTS=exists, TAILSCALE_KEY="fixture-key"), capture_output=True, text=True)
+            assert result.returncode == 0, result
+            assert result.stdout.splitlines()[:2] == ["claim person", expected], result.stdout
+            assert "fixture-key" not in result.stdout + result.stderr
+            key = pathlib.Path(tmp, "tailscale-auth-key")
+            assert key.read_text() == "fixture-key\n" and stat.S_IMODE(key.stat().st_mode) == 0o600
+            card = tomllib.loads(pathlib.Path(tmp, "mios.d/11-tailscale-key.toml").read_text())
+            assert card == {"tailscale": {"auth_key_file": str(key)}}
+    # Nothing joins the tailnet while its daemon is off.
+    preset = pathlib.Path(_ROOT, "usr/lib/systemd/system-preset/90-mios.preset").read_text().splitlines()
+    assert "enable tailscaled.service" in preset and "disable tailscaled.service" not in preset
+    print("PASS the login has uid 1000 and the groups the host has; the Tailscale key is private and configured")
+
+
+def test_a_bootc_host_gets_its_profile():
+    """A bootc host is switched by the installer core, which also sets up the login, not by a bare bootc switch."""
+    with tempfile.TemporaryDirectory(prefix="mios-bootc-") as tmp:
+        bootc = pathlib.Path(tmp, "bootc")
+        bootc.write_text("#!/bin/bash\necho '{\"booted\": {}}'\n")
+        bootc.chmod(0o755)
+        result = subprocess.run(["bash", os.path.join(_ROOT, "installation/mios-install.sh"), "bootc", "--dry-run"],
+                                env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}"), capture_output=True, text=True)
+        assert result.returncode == 0 and "_install_core bootc" in result.stdout, result
+    print("PASS a bootc host gets its profile")
 
 
 def test_first_packages_exist_on_a_new_fedora():
@@ -1626,6 +1672,8 @@ def main() -> int:
     test_password_prompt_default()
     test_installer_elevates_through_bash()
     test_first_packages_exist_on_a_new_fedora()
+    test_login_groups_and_tailnet_key()
+    test_a_bootc_host_gets_its_profile()
     test_invalid_password_refused_before_account_mutation()
     test_operator_credential_safe_toml_update()
     test_operator_credential_refusal_preserves_tier()

@@ -116,13 +116,7 @@ resolve_build_mios_sh() {
         ENV+=("MIOS_PROMPT_TIMEOUT=1")
         [[ "$mode" == "fhs" ]] && ENV+=("MIOS_FHS_TOTAL_ROOT_MERGE=1")
     fi
-    if [[ "$mode" == "bootc" ]] && command -v bootc >/dev/null 2>&1 && bootc status >/dev/null 2>&1; then
-        local img
-        img="$(mios_ssot_value image ref 'ghcr.io/mios-dev/mios:latest')"
-        CMD=(bootc switch "$img")
-    else
-        CMD=(bash "$0" _install_core "$mode")
-    fi
+    CMD=(bash "$0" _install_core "$mode")
 }
 
 resolve_install_core() {
@@ -904,6 +898,12 @@ gather_user_choices() {
         GH_TOKEN=""
     fi
 
+    TAILSCALE_KEY="${MIOS_TAILSCALE_AUTHKEY:-${TS_AUTHKEY:-}}"
+    if [[ -z "$TAILSCALE_KEY" ]] && prompt_yesno 'Enter a Tailscale auth key, so that the machine joins the tailnet by itself?' n; then
+        printf '%sTailscale auth key (input hidden):%s ' "${_BOLD}" "${_RESET}"
+        read -rs TAILSCALE_KEY; echo
+    fi
+
     # mios-forge admin (Forgejo): no prompt. forge-firstboot.sh (mios.git) creates
     # the admin from the SSOT identity ([identity].username / [identity].email) with a
     # generated password, and `mios-credential apply forge` moves it to the operator
@@ -1237,6 +1237,25 @@ OPERATOR_CREDENTIAL_PY
     log_ok "Operator credential recorded: ${home}/.config/mios/mios.toml ([identity].default_password, 0600)"
 }
 
+# The machine's uid-1000 login takes the chosen name; home, password and files stay.
+claim_login() {
+    python3 "${ROOT}/usr/libexec/mios/user/uid_enforce.py" "${LINUX_USER}" && return 0
+    log_err "The uid-1000 login could not be named ${LINUX_USER}"
+    return 1
+}
+
+# mios-tailscale-sync enrolls the node with this key on the next boot.
+write_tailscale_key() {
+    if [[ -z "${TAILSCALE_KEY:-}" ]]; then
+        log_info "To join the tailnet after the reboot, run 'sudo tailscale up' once"
+        return 0
+    fi
+    (umask 077; printf '%s\n' "$TAILSCALE_KEY" > "${PROFILE_DIR}/tailscale-auth-key")
+    printf '%s\n' "# Written by mios-install.sh." "[tailscale]" \
+        "auth_key_file = \"${PROFILE_DIR}/tailscale-auth-key\"" > "${PROFILE_DIR}/mios.d/11-tailscale-key.toml"
+    log_ok "The machine joins the tailnet on its next boot"
+}
+
 apply_user_profile() {
     if [[ -z "${USER_PASSWORD:-}" || "${USER_PASSWORD}" =~ [[:cntrl:]] ]]; then
         log_err "Refusing an empty or control-character password before changing the Linux account or profile"
@@ -1249,17 +1268,24 @@ apply_user_profile() {
     log_info "Setting hostname -> ${HOSTNAME_VAL}"
     hostnamectl set-hostname "${HOSTNAME_VAL}"
 
+    claim_login || return 1
+    # A bootc host gets the groups it lacks from the new image at the next boot.
+    local group groups=""
+    for group in ${DEFAULT_USER_GROUPS//,/ }; do
+        if getent group "$group" >/dev/null; then groups+="${groups:+,}${group}"; fi
+    done
     if id -u "${LINUX_USER}" >/dev/null 2>&1; then
         log_info "User '${LINUX_USER}' exists; updating groups + password"
-        usermod -aG "${DEFAULT_USER_GROUPS}" "${LINUX_USER}"
+        usermod -aG "$groups" "${LINUX_USER}"
         usermod -c "${USER_FULLNAME}" "${LINUX_USER}"
     else
-        log_info "Creating '${LINUX_USER}' (groups: ${DEFAULT_USER_GROUPS})"
-        useradd -m -G "${DEFAULT_USER_GROUPS}" -s "${DEFAULT_USER_SHELL}" -c "${USER_FULLNAME}" "${LINUX_USER}"
+        log_info "Creating '${LINUX_USER}' (groups: ${groups})"
+        useradd -u 1000 -m -G "$groups" -s "${DEFAULT_USER_SHELL}" -c "${USER_FULLNAME}" "${LINUX_USER}"
     fi
     echo "${LINUX_USER}:${USER_PASSWORD}" | chpasswd
     log_ok "User '${LINUX_USER}' configured"
     write_host_identity "${LINUX_USER}"
+    write_tailscale_key
 
     local home; home="$(getent passwd "${LINUX_USER}" | cut -d: -f6)"
     if [[ "$SSH_KEY_PATH" == "generate" ]]; then
@@ -1588,10 +1614,7 @@ get_all_packages_except() {
 # name and uid 1000, and the MCP runtime.
 prepare_fedora_host() {
     write_host_identity "${LINUX_USER}" || return 1
-    if ! python3 /usr/libexec/mios/user/uid_enforce.py "${LINUX_USER}"; then
-        log_err "The uid-1000 login could not be named ${LINUX_USER}"
-        return 1
-    fi
+    claim_login || return 1
     export MIOS_IDENTITY_USERNAME="${LINUX_USER}"
     if ! python3.13 /usr/libexec/mios/mios-mcp-server --install-native --source-root /; then
         log_err "The MCP runtime could not be installed"
