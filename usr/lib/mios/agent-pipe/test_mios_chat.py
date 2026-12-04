@@ -823,12 +823,28 @@ def _test_tool_rounds_reuse_findings():
           sent[0][-1] == sent[1][-1] == {"role": "system", "content": " EVIDENCE\n"}, repr(sent[1][-1]))
     _, calls = ask(question, {"role": "assistant", "content": "6.1"}, question)
     check("tool rounds: the same question asked again is researched again", calls == work, repr(calls))
+    _, calls = ask(question)
+    _, calls = ask(question, {"role": "assistant", "content": "", "tool_calls": [
+                       {"id": "k", "function": {"name": "list_attached_knowledge", "arguments": "{}"}}]},
+                   {"role": "tool", "tool_call_id": "k", "name": "list_attached_knowledge", "content": "[]"})
+    check("tool rounds: a look at the attached files is a tool call too", calls == [], repr(calls))
     who["user_name"] = "somebody else"
     _, calls = ask(question, *rounds)
     check("tool rounds: nothing is reused for another person", calls == work, repr(calls))
     chat[0] = "chat-2"
     _, calls = ask(question, *rounds)
     check("tool rounds: nothing is reused in another chat", calls == work, repr(calls))
+    async def broken(*a, **k):
+        CALLS.append("research")
+        raise RuntimeError("the search engine does not answer")
+    for what, new, work in (
+            ("that found nothing", {"_web_research_enrich": server("research", "", 0)}, work),
+            ("that failed", {"_web_research_enrich": broken}, work),
+            ("that a conversation does not need", {"_route_domain": server("domain", None, 0)}, ["domain"])):
+        _apply(**new)
+        _, calls = ask(question)
+        _, again = ask(question, *rounds)
+        check(f"tool rounds: a search {what} is not repeated", (calls, again) == (work, []), repr((calls, again)))
 
 
 def main():

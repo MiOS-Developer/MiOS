@@ -1577,12 +1577,10 @@ async def chat_completions_logic(request: Request) -> Any:
             _loc_reply = await _ask_for_location(last_user_text)
             return _location_prompt_response(
                 _loc_reply, streaming=streaming, chat_id=chat_id, model=model)
-    _facts = {}
-    if _client_tools_turn:
-        _who = _client_env_var.get() or {}
-        _facts = _tc_question_facts(messages, _conv_key_var.get(), last_user_text, *(
-            _who.get(_k) for _k in ("user_name", "user_email", "location", "timezone")))
-    _facts["domain"] = _facts.get("domain") or await _route_domain(last_user_text)
+    _facts = _tc_question_facts(messages, _conv_key_var.get(), last_user_text,
+                                _client_env_var.get()) if _client_tools_turn else {}
+    if "domain" not in _facts:
+        _facts["domain"] = await _route_domain(last_user_text)
     _routed_domain_var.set(_facts["domain"])
     if _client_tools_turn:
         _ct_user = last_user_text
@@ -1630,7 +1628,8 @@ async def chat_completions_logic(request: Request) -> Any:
                 and _routed_domain_var.get(None) == "web"
                 and "web_search" not in _ct_names):
             try:
-                if not _facts.get("web"):
+                if "web" not in _facts:
+                    _web = ""
                     _refined = (_cpu_fast_refine(_ct_user)
                                 if await _is_cpu_refine_lane()
                                 else await refine_intent(_ct_user))
@@ -1641,14 +1640,16 @@ async def chat_completions_logic(request: Request) -> Any:
                             _search_q = f"{_search_q} {_current_year()}".strip()
                             if isinstance(_refined, dict):
                                 _refined["refined_text"] = _search_q
-                        _facts["web"] = await _web_research_enrich(_search_q, _refined)
-                if (_facts.get("web") or "").strip():
+                        _web = await _web_research_enrich(_search_q, _refined)
+                    _facts["web"] = _web
+                if _facts["web"].strip():
                     body = dict(body)
                     body["messages"] = list(body.get("messages") or []) + [{
                         "role": "system", "content": _facts["web"]}]
                     log.info("client-tools: web-grounded research turn "
                              "(prefetched deep web_research, anti-fabrication)")
             except Exception as _e:  # noqa: BLE001 -- degrade-open
+                _facts["web"] = ""
                 log.debug("client-tools web prefetch skipped: %s", _e)
         if (_ct_user and _routed_domain_var.get(None) == "files"
                 and not _ct_names.intersection({"everything_search", "fs_search"})):

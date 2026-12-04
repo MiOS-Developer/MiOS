@@ -429,14 +429,17 @@ def _tc_is_first_leg(messages: list) -> bool:
 _TC_QUESTIONS: "collections.OrderedDict" = collections.OrderedDict()
 
 
-def _tc_question_facts(messages: list, *asked) -> dict:
-    """What the server already found out about this question.
+def _tc_question_facts(messages: list, conversation, text: str, who: Optional[dict]) -> dict:
+    """What the server already found out about this question, also when it found nothing.
 
     After every tool call the client sends the whole question again. Only a new
-    question starts with nothing, so its web research is always fresh.
-    `asked` is everything the findings depend on: conversation, text, person, place."""
+    question starts with nothing, so its web research is always fresh. The findings
+    belong to one conversation, text, person and place."""
+    asked = [conversation, text] + [(who or {}).get(k) for k in ("user_name", "user_email", "location", "timezone")]
     key = hashlib.sha256(repr(asked).encode("utf-8", "replace")).digest()
-    if _tc_is_first_leg(messages) or key not in _TC_QUESTIONS:
+    last = next((m.get("role") for m in reversed(messages or [])
+                 if isinstance(m, dict) and m.get("role") not in ("system", "developer")), None)
+    if last == "user" or key not in _TC_QUESTIONS:
         _TC_QUESTIONS[key] = {}
     _TC_QUESTIONS.move_to_end(key)
     while len(_TC_QUESTIONS) > 64:
