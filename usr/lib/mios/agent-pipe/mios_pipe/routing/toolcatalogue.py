@@ -99,6 +99,8 @@ def _load() -> dict:
         "refusals": _phrases(sec.get("refusal_phrases")),
         "grounding_file": str(sec.get("grounding_file") or "").strip(),
         "compact_tool_cap": max(0, cap),
+        "slow_sections": [str(name) for name in (sec.get("slow_sections") or [])],
+        "slow_timeout_s": float(sec.get("slow_timeout_s") or 0),
         "unavailable": unavailable,
         "require_approval": cu.get("require_approval", False) is True,
         "approval_verbs": {str(v).strip() for v in (cu.get("approval_verbs") or []) if str(v).strip()},
@@ -163,6 +165,13 @@ def ranked_verbs(cats: Iterable[str], verb_catalog: Optional[dict] = None) -> li
 
 def compact_tool_cap() -> int:
     return int(_cfg().get("compact_tool_cap") or 0)
+
+
+def time_limit(verb: Optional[dict], default: float) -> float:
+    """Seconds a tool may take: installing an app takes minutes, a lookup must not."""
+    if str((verb or {}).get("section") or "") in (_cfg().get("slow_sections") or []):
+        return max(default, float(_cfg().get("slow_timeout_s") or 0))
+    return default
 
 
 def model_names(verb_catalog: dict, cats: Optional[Iterable[str]] = None) -> list:

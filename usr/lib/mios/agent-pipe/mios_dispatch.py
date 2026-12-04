@@ -776,9 +776,12 @@ async def _dispatch_mios_verb_inner_raw(
         _sbx_profile, _sbx_ws = mios_sandbox.resolve_profile(""), None
     t0 = time.time()
     try:
+        from mios_pipe.routing import toolcatalogue as _limits
+        _wait_s = _limits.time_limit(_VERB_CATALOG.get(tool), float(os.environ.get("MIOS_BROKER_TIMEOUT_S", "60")))
+
         def _broker_io() -> str:
             s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-            s.settimeout(float(os.environ.get("MIOS_BROKER_TIMEOUT_S", "60")))
+            s.settimeout(_wait_s)
             chunks: list[bytes] = []
             try:
                 s.connect(LAUNCHER_SOCK)

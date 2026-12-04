@@ -623,9 +623,10 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
                         "error": "Refused search-engine SERP URL; call fetch_page on a real target result URL from web_search instead.",
                     }
                 else:
+                    from mios_pipe.routing import toolcatalogue as _toolcat
                     res = await asyncio.wait_for(
                         dispatch_mios_verb(_key, args),
-                        timeout=READ_TOOL_ENRICH_TIMEOUT * 2)
+                        timeout=_toolcat.time_limit(v, READ_TOOL_ENRICH_TIMEOUT * 2))
                     if (_key == "fetch_page"
                             and str(args.get("format") or "text").strip().lower() == "text"
                             and str(args.get("url") or "").strip()):
@@ -650,8 +651,10 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
                                 except Exception:  # noqa: BLE001
                                     pass
                             res = _best_res
+        except asyncio.TimeoutError:
+            res = {"error": f"{vname} took too long; it may still be running. Check before trying it again."}
         except Exception as e:  # noqa: BLE001
-            res = {"error": str(e)}
+            res = {"error": str(e) or type(e).__name__}
         if _key in _WEB_ENRICH_VERBS:
             try:
                 _rj = res

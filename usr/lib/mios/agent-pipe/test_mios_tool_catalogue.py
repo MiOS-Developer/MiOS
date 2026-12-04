@@ -242,7 +242,7 @@ class TestToolCatalogue(unittest.TestCase):
             self.assertIn(needle, src)
         # A CPU lane keeps one tool round per matched category ("open X and type Y").
         loop = _source("mios_pipe", "routing", "secondary_loop.py")
-        self.assertIn("max(2, int(action_steps or 0) + 1)", loop)
+        self.assertIn("if not action_steps:", loop)
 
     # ------------------------------------------------ client-tools entry points
     def _vision(self):
@@ -379,6 +379,11 @@ class TestToolCatalogue(unittest.TestCase):
         err = _format_tool_error(out)
         self.assertEqual(err["mios_unavailable"]["reason_code"], "input_injection_blocked")
         self.assertTrue(_format_tool_error({"success": False, "stderr": "x", "hitl_blocked": True})["hitl_blocked"])
+
+    def test_only_package_tools_get_the_long_time_limit(self):
+        self.assertEqual(900, tc.time_limit({"section": "Package management"}, 24.0))
+        self.assertEqual(24.0, tc.time_limit({"section": "Web"}, 24.0))
+        self.assertEqual(24.0, tc.time_limit(None, 24.0))
 
 
 if __name__ == "__main__":

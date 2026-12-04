@@ -209,9 +209,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             _cpu_ep = True
             wall_clock_budget_s = max(wall_clock_budget_s, 165.0)
             reflexion_enable = False
-            # A compound desktop/app/file request ("open Notepad and type X") needs a
-            # tool round per matched catalogue category before the summary round.
-            _tool_max_iters = min(max(1, _tool_max_iters), max(2, int(action_steps or 0) + 1))
+            # An action goes on until the model calls no more tools ("install X and then launch it"); a lookup needs one round.
+            if not action_steps:
+                _tool_max_iters = min(max(1, _tool_max_iters), 2)
             _replan_max = 0
             if max_tokens is None:
                 max_tokens = 240
