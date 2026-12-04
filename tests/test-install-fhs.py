@@ -1309,6 +1309,9 @@ def test_legacy_bootstrap_failures():
         for directory in (repo / "automation", repo / "installation", shims):
             directory.mkdir(parents=True)
         (repo / "automation/install-bootstrap.sh").write_text(entry)
+        # Both older entries were installers of their own: one cloned the wrong repository, one fetched a missing file.
+        for older in ("build-mios.sh", "bootstrap.sh"):
+            (repo / "automation" / older).write_text(pathlib.Path(_ROOT, "automation", older).read_text())
         (repo / "installation/mios-install.sh").write_text('echo "installer $*"\n')
         (shims / "git").write_text(f'#!/bin/bash\ncp -a {repo}/. "${{@: -1}}"\n')
         for booted, target in (("", "fedora"), ("booted", "bootc")):
@@ -1317,10 +1320,12 @@ def test_legacy_bootstrap_failures():
                 shim.chmod(0o755)
             env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
             for command, stdin in ((["bash", str(repo / "automation/install-bootstrap.sh"), "--unattended"], ""),
+                                   (["bash", str(repo / "automation/build-mios.sh"), "--unattended"], ""),
+                                   (["bash", str(repo / "automation/bootstrap.sh"), "--unattended"], ""),
                                    (["bash", "-s", "--", "--unattended"], entry)):
                 result = subprocess.run(command, input=stdin, cwd=tmp, env=env, capture_output=True, text=True)
                 assert result.returncode == 0 and result.stdout == f"installer {target} --unattended\n", result
-    print("PASS install-bootstrap.sh starts the one installer")
+    print("PASS install-bootstrap.sh and its older names start the one installer")
 
 
 # The pre-fix writer, verbatim: the planted defect of the negative controls (line regexes
