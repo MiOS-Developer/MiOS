@@ -29,23 +29,28 @@ class TestPluginLoader(unittest.TestCase):
         from cli.plugin_loader import PluginLoader
         loader = PluginLoader()
         plugins = loader.discover_plugins()
-        self.assertIn("hello", plugins)
-        info = plugins["hello"]
-        self.assertEqual(info.name, "hello")
+        info = plugins["plugin-demo"]
+        self.assertEqual(info.name, "plugin-demo")
         self.assertTrue(info.is_python)
         self.assertIn("Sample dynamic plugin", info.description)
+
+    def test_a_greeting_reaches_the_assistant(self):
+        # `mios <prompt>` is the chat; a shipped plugin with a conversational name would answer instead.
+        from cli.plugin_loader import PluginLoader
+        shipped = PluginLoader([os.path.join(_ROOT, "usr", "libexec", "mios", "plugins")]).discover_plugins()
+        self.assertFalse({"hello", "hi", "hey", "help", "what", "who", "how"} & set(shipped), sorted(shipped))
 
     def test_cli_plugin_help_output(self):
         res = subprocess.run([_MIOS_BIN, "--help"], env=self.env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0)
         self.assertIn("Plugins:", res.stderr)
-        self.assertIn("mios hello", res.stderr)
+        self.assertIn("mios plugin-demo", res.stderr)
 
     def test_cli_plugin_execution_json(self):
-        res = subprocess.run([_MIOS_BIN, "hello", "--json"], env=self.env, capture_output=True, text=True)
+        res = subprocess.run([_MIOS_BIN, "plugin-demo", "--json"], env=self.env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"Error: {res.stderr}")
         data = json.loads(res.stdout)
-        self.assertEqual(data.get("plugin"), "hello")
+        self.assertEqual(data.get("plugin"), "plugin-demo")
         self.assertEqual(data.get("status"), "active")
 
     def test_cli_unknown_plugin_fails(self):

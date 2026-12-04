@@ -22705,7 +22705,7 @@ description = "System management meta-CLI and execution dispatcher"
 replaces = []
 scope = [
   "usr/lib/mios/cli/__init__.py", "usr/lib/mios/cli/formatter.py",
-  "usr/lib/mios/cli/plugin_loader.py", "usr/libexec/mios/plugins/hello.py",
+  "usr/lib/mios/cli/plugin_loader.py", "usr/libexec/mios/plugins/plugin-demo.py",
 ]
 
 [rust.categories.fan]
