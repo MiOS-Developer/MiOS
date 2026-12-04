@@ -12809,6 +12809,8 @@ core = [
   "localhost/mios-piper:latest",
   "localhost/mios-crawl4ai-slim:latest",
   "localhost/mios-firecrawl:v1.0.0",
+  "localhost/mios-ide:latest",
+  "localhost/mios-coderun-sandbox:latest",
   "code.forgejo.org/forgejo/runner:latest",
   "localhost/mios-forge:latest",
   "docker.io/adguard/adguardhome:latest",
@@ -12836,8 +12838,9 @@ core = [
 ]
 groups = ["sys", "cuda", "heavy", "extra"]
 # Retired primary engines are retained as migration configuration, not baked routes.
-# The IDE builds locally on first start; it is not a bound image in this inventory.
-firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro"]
+# Never bound: bootc refuses to install an image while a bound one is neither in its store nor pullable, and no
+# registry serves what a machine builds itself.
+firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-sandbox"]
 
 [build.bake.firstboot_justifications]
 "sglang" = "Heavy GPU inference image (~20GB)"
@@ -12846,6 +12849,7 @@ firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro"]
 "firecrawl" = "Webtools heavy crawl runtime deferred from Day-0 bake"
 "mios-micro" = "Resident miniature model OCI artifact deferred to firstboot"
 "mios-ide" = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound"
+"coderun-sandbox" = "Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes"
 
 [build.bake.group_members]
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it

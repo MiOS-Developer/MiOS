@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_bound_images_hold_only_links, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import os
@@ -102,6 +102,16 @@ def test_bound_images_hold_only_links():
     for path in subprocess.check_output(["git", "-C", str(root), "ls-files", "usr/lib/bootc/bound-images.d"], text=True).split():
         assert f"rm -f /{path};" in after, f"source-stage puts {path} back into the image"
 
+def test_bound_local_images_are_in_the_image():
+    """bootc stops an install while it cannot find a bound image, and no registry serves localhost/."""
+    root = Path(__file__).resolve().parents[1]
+    tokens = tomllib.loads((root / "usr/share/mios/mios.toml").read_text())["build"]["bake"]["firstboot_tokens"]
+    baked = {line.split(":")[0] for plan in (root / "usr/lib/mios/bake/plan.d").glob("[0-9]*.list") for line in plan.read_text().split()}
+    for quadlet in (root / "usr/share/containers/systemd").rglob("*.container"):
+        image = re.search(r"(?m)^Image=(\S+)", quadlet.read_text()).group(1)
+        assert (not image.startswith("localhost/") or any(token in image for token in tokens)
+                or image.split(":")[0] in baked), f"{quadlet.name} is bound, but no build puts {image} into the image"
+
 def test_the_recipe_runs_only_programs_the_tree_ships():
     """Turning on [compliance].enabled used to end the bake: the recipe ran a scanner that no longer exists."""
     root = Path(__file__).resolve().parents[1]
@@ -175,6 +185,7 @@ if __name__ == "__main__":
     test_source_stage_accepts_the_image_build_context()
     test_every_builder_gives_the_recipe_its_inputs()
     test_bound_images_hold_only_links()
+    test_bound_local_images_are_in_the_image()
     test_the_recipe_runs_only_programs_the_tree_ships()
     test_self_replication_build_and_digest()
     print("All task_910/task_911 tests passed.")
