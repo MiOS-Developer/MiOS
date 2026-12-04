@@ -24,6 +24,7 @@ PORTAL = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py"
 GATEWAY = "usr/lib/mios/gateway-agent/server.py"
 CRAWL = "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py"
 CONFIG = "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py"
+SETTINGS = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py"
 STATUS = "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
 
 
@@ -109,11 +110,13 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
                                  UNRESOLVED_REFUSAL=constant(CONFIG, "UNRESOLVED_REFUSAL"),
                                  portal_post_toml=handlers(CONFIG, ["portal_post_toml"])["portal_post_toml"])
         toml = SimpleNamespace(load_merged=Mock(return_value={}))
-        scope = handlers(PORTAL, ["get_portal_config", "post_portal_config"], _portal_authed=lambda request: True, run_db_reseed_bg=lambda: None,
+        read = handlers(SETTINGS, ["in_use"], config=config, hashlib=hashlib, fresh=lambda: None)["in_use"]
+        settings = SimpleNamespace(in_use=read, CHANGED_MEANWHILE=constant(SETTINGS, "CHANGED_MEANWHILE"))
+        scope = handlers(PORTAL, ["get_portal_config", "post_portal_config"], asyncio=asyncio, _portal_authed=lambda request: True, run_db_reseed_bg=lambda: None,
                          PORTAL_REQUIRE_LOGIN=True, PORTAL_PASSWORD="fixture-portal-login")
         request = SimpleNamespace(body=AsyncMock(return_value=b"[identity]\nusername='mios'\n"), headers={})
         background = SimpleNamespace(add_task=Mock())
-        with patch.dict(sys.modules, {"mios_toml": toml, "mios_pipe.kernel.config": config}):
+        with patch.dict(sys.modules, {"mios_toml": toml, "mios_pipe.kernel.config": config, "mios_pipe.routing": SimpleNamespace(portal_settings=settings)}):
             self.assert_redacted(await scope["get_portal_config"](request), 500)
             config.to_toml.side_effect = None
             config.to_toml.return_value = "resolved TOML"

@@ -1,13 +1,15 @@
-# AI-hint: What the Portal's Settings page needs beside the settings in use: GET /portal/config?about=1 returns the shipped mios.toml with its comments (the page's explanations; secrets masked) and every value the person's own layer changed, with the value below it. Gated and saved by the routes in portal.py.
+# AI-hint: What the Portal's Settings page reads: the settings in use without their secrets, with a mark by which a save notices that somebody else saved in between (ETag and If-Match of /portal/config); GET /portal/config?about=1 returns the shipped mios.toml with its comments (the page's explanations; secrets masked) and every value the person's own layer changed, with the value below it. Gated and saved by the routes in portal.py.
 # AI-related: /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py
-# AI-functions: own_values, masked, about, about_response
+# AI-functions: fresh, in_use, own_values, masked, about, about_response
 
 from __future__ import annotations
 
 import functools
 import gzip
+import hashlib
 import json
 import logging
+import os
 import re
 from typing import Any
 
@@ -17,6 +19,33 @@ from fastapi.responses import JSONResponse, Response
 from mios_pipe.kernel import config
 
 log = logging.getLogger("mios-agent-pipe")
+
+CHANGED_MEANWHILE = "The settings changed while this was being saved; nothing was written."
+_files: list = []       # the settings files as the settings in use were read from them
+
+
+def fresh() -> None:
+    """Read the settings again when one of their files changed: what another program wrote is not overwritten."""
+    import mios_toml
+
+    def state(path: str) -> tuple:
+        try:
+            st = os.stat(path)
+            return path, st.st_ino, st.st_mtime_ns, st.st_size
+        except OSError:
+            return (path,)
+    now = [state(p) for p in mios_toml.layer_paths()]
+    if now != _files:
+        _files[:] = now
+        mios_toml.clear_cache()
+
+
+def in_use() -> tuple[str, str]:
+    """The settings in use as TOML without their secrets, and their mark."""
+    import mios_toml
+    fresh()
+    text = config.to_toml(config.redact_secrets(config.overlay_operator_toggles(mios_toml.load_merged())))
+    return text, '"' + hashlib.sha256(text.encode("utf-8")).hexdigest() + '"'
 
 
 def own_values(own: dict, merged: Any, base: Any, below: Any, path: tuple = ()) -> list[dict]:

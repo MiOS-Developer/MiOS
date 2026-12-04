@@ -823,6 +823,26 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(tl.loads(self.tier()), {"identity": {"username": "envelope-op"}})
 
+    def test_a_save_does_not_undo_what_somebody_else_saved_meanwhile(self):
+        read = self.client.get("/portal/config")
+        late = read.text.replace('endpoint = "vendor"', 'endpoint = "late"')
+        self.assertEqual(self.post(read.text.replace('username = "user"', 'username = "first"'), "text/plain").status_code, 200)
+        refused = self.client.post("/portal/config", content=late, headers={"If-Match": read.headers["etag"]})
+        self.assertEqual((refused.status_code, tl.loads(self.tier())), (412, {"identity": {"username": "first"}}))
+        read = self.client.get("/portal/config")
+        late = read.text.replace('endpoint = "vendor"', 'endpoint = "late"')
+        self.assertEqual(self.client.post("/portal/config", content=late, headers={"If-Match": read.headers["etag"]}).status_code, 200)
+        self.assertEqual(tl.loads(self.tier()), {"identity": {"username": "first"}, "ai": {"endpoint": "late"}})
+
+    def test_what_another_program_wrote_into_the_file_is_seen(self):
+        mark = self.client.get("/portal/config").headers["etag"]
+        os.makedirs(os.path.dirname(self.user), exist_ok=True)
+        with open(self.user, "w", encoding="utf-8") as fh:
+            fh.write('[identity]\nusername = "by-hand"\n')
+        late = self.client.post("/portal/config", content='[identity]\nusername = "user"\n[ports]\nagent_pipe = 1\n', headers={"If-Match": mark})
+        self.assertEqual(late.status_code, 412)
+        self.assertIn('username = "by-hand"', self.served())
+
     def test_raw_toml_is_still_accepted(self):
         edited = self.served().replace('username = "user"', 'username = "raw-op"')
         for content_type in ("application/toml", "text/plain"):

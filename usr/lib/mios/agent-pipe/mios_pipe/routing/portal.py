@@ -687,17 +687,12 @@ async def get_portal_config(request: Request):
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
 
+    from mios_pipe.routing import portal_settings
     if getattr(request, "query_params", {}).get("about"):  # defaults and explanations for the Settings page
-        from mios_pipe.routing.portal_settings import about_response
-        return await asyncio.to_thread(about_response, request)
-
-    import mios_toml
-    from mios_pipe.kernel.config import overlay_operator_toggles, redact_secrets, to_toml
-
+        return await asyncio.to_thread(portal_settings.about_response, request)
     try:
-        merged_config = mios_toml.load_merged()
-        toml_text = to_toml(redact_secrets(overlay_operator_toggles(merged_config)))
-        return Response(content=toml_text, media_type="text/plain")
+        text, mark = await asyncio.to_thread(portal_settings.in_use)
+        return Response(content=text, media_type="text/plain", headers={"ETag": mark, "Cache-Control": "no-store"})
     except Exception:
         log.error("Failed to load/serialize layered config")
         return Response(content="Unable to load configuration", status_code=500, media_type="text/plain")
@@ -730,6 +725,9 @@ async def post_portal_config(request: Request, background_tasks: BackgroundTasks
     live_config = None
     try:
         import mios_toml
+        from mios_pipe.routing import portal_settings
+        if request.headers.get("if-match") not in (None, portal_settings.in_use()[1]):  # nothing awaits from here to the write
+            return JSONResponse({"error": portal_settings.CHANGED_MEANWHILE}, status_code=412)
         live_config = mios_toml.load_merged()
     except Exception:
         log.warning("validate_config: could not load live config for drop-check")
