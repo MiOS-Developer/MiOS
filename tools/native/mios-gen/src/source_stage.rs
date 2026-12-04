@@ -420,8 +420,9 @@ fn stage_at(
     }
     let commit = text(git(&source).args(["rev-parse", "--verify", "HEAD^{commit}"]))?;
     let tree = text(git(&source).args(["rev-parse", "--verify", "HEAD^{tree}"]))?;
-    let index = text(git(&source).arg("write-tree"))?;
-    if index != tree {
+    // The image build mounts its source read-only, where write-tree cannot lock the index.
+    let staged = text(git(&source).args(["diff-index", "--cached", "HEAD"]))?;
+    if !staged.is_empty() {
         return Err("source index does not match HEAD".into());
     }
     let (entries, mut objects) = entries(&source, &commit)?;

@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import os
@@ -67,6 +67,25 @@ def test_build_context_preserves_tracked_sources():
         assert retained.read_text() == "copied operator edit", "restoration must retain copied edits"
         assert private.read_text() == "untracked cache", "restoration must not modify untracked files"
 
+def test_source_stage_accepts_the_image_build_context():
+    """source-stage runs last in the bake, on a read-only context: hours of build used to fail there."""
+    root = Path(__file__).resolve().parents[1]
+    context = (root / "Containerfile").read_text().split("FROM scratch AS ctx", 1)[1].split("\nFROM ", 1)[0]
+    for path in re.findall(r"(?m)^COPY (\S+)", context):
+        assert not (root / path).is_symlink(), f"COPY turns the tracked symlink {path} into a file, which source-stage refuses"
+    stage = (root / "tools/native/mios-gen/src/source_stage.rs").read_text().split("\nfn stage_at(", 1)[1].split("\nfn ", 1)[0]
+    commands = [re.findall(r'"([^"]*)"', call) for call in re.findall(r"text\(git\(&source\)\.args?\((.*?)\)\)\?", stage)]
+    assert len(commands) >= 3, commands
+    with tempfile.TemporaryDirectory() as directory:
+        git = ["git", "-C", directory, "-c", "user.name=MiOS", "-c", "user.email=mios@example.invalid"]
+        subprocess.run([*git, "init", "--quiet"], check=True)
+        subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", "fixture"], check=True)
+        # As on the read-only mount, and also for root: the index lock cannot be taken.
+        (Path(directory) / ".git/index.lock").touch()
+        for command in commands:
+            run = subprocess.run([*git, *command], capture_output=True, text=True)
+            assert run.returncode == 0, f"git {command} needs a writable checkout: {run.stderr}"
+
 def _baked_unit(root, name):
     """A tracked unit as the image installs it: the bake renderer
     (automation/34-render-quadlets.sh, also run by mios-pull) over a copy beside
@@ -129,5 +148,6 @@ if __name__ == "__main__":
     test_node_daemon_unit_command()
     test_build_context_ignores_generated_artifacts()
     test_build_context_preserves_tracked_sources()
+    test_source_stage_accepts_the_image_build_context()
     test_self_replication_build_and_digest()
     print("All task_910/task_911 tests passed.")

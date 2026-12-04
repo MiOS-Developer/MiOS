@@ -27,7 +27,8 @@ COPY .dotfiles/             /ctx/.dotfiles/
 COPY .git                  /ctx/.git/
 COPY Justfile              /ctx/Justfile
 COPY Containerfile         /ctx/Containerfile
-COPY .dockerignore         /ctx/.dockerignore
+# The real file: COPY follows the .dockerignore symlink, and source-stage refuses the regular file it leaves.
+COPY .containerignore      /ctx/.containerignore
 
 FROM docker.io/library/rust:slim AS rust-builder
 WORKDIR /build
@@ -160,7 +161,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
     if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \
         automation/ usr/ etc/ config/artifacts/ tools/ tests/test-hypr3d-crt.py src/ VERSION .dotfiles/ \
-        Justfile Containerfile .dockerignore MiOS.md AGENTS.md CLAUDE.md GEMINI.md; then \
+        Justfile Containerfile .containerignore MiOS.md AGENTS.md CLAUDE.md GEMINI.md; then \
         printf '%s\n' clean > /usr/share/mios/source-state; \
     else \
         _source_status=$?; [ "$_source_status" -eq 1 ] || exit "$_source_status"; \
