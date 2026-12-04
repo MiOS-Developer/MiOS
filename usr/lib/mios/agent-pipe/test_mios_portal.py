@@ -571,7 +571,8 @@ class _LiveAgentPipe:
 
     def sign_in(self, password="planted login", user="", **headers):
         """The Cookie header after a login through the tailnet, or "" when it was refused."""
-        got = self.ask(self.tailnet, "/portal/login", "POST", urlencode({"password": password, "username": user}), **headers)
+        got = self.ask(self.tailnet, "/portal/login", "POST", urlencode({"password": password, "username": user}),
+                       **{"X_Forwarded_Proto": "https", **headers})         # `tailscale serve` says so
         return got[1].get("set-cookie", "").partition(";")[0] if got[0] == 303 else ""
 
 def test_the_tailnet_signs_in_and_this_machine_does_not():

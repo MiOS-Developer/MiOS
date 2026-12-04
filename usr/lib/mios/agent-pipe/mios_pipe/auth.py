@@ -258,7 +258,7 @@ class TailnetSignIn:
     async def _gate(self, scope, receive, send):
         if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
-        conn, http, path = HTTPConnection(scope), scope["type"] == "http", scope["path"]
+        conn, http = HTTPConnection(scope), scope["type"] == "http"
 
         async def refuse(why):
             await (_refuse(why, 403)(scope, receive, send) if http else send({"type": "websocket.close", "code": 1008}))
@@ -272,7 +272,7 @@ class TailnetSignIn:
         scope["mios_offer"] += '<div class="hint">You then allow this device where you are already signed in.</div>'
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
             return await refuse("tailnet only")
-        own = _own_page(conn)
+        own, path = _own_page(conn), scope["path"]
         if own and http and path in SIGN_IN_PATHS:
             if path == "/portal/login" and scope["method"] == "POST":
                 return await (await tailnet_login(Request(scope, receive)))(scope, receive, send)

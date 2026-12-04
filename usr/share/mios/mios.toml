@@ -1830,7 +1830,8 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # authorization flow. So each of two services under one name needs its own token.
 # Without a password (mios_pipe/devices.py): a phone or computer shows a number, and the person enters it on a device that
 # is signed in, or on the machine itself at http://localhost:<[ports].agent_pipe>/portal/devices. That page also signs out a
-# lost device. So a published default password never has to work from another machine, and it does not.
+# lost device. So a published default password never has to work from another machine, and it does not. A login works only
+# on the device it was made on, until that device gets a new Tailscale address.
 # Through the tailnet a login also needs an enabled user in PostgreSQL who may use the Portal (account.meta, or the
 # owner). It ends when they log out, are disabled or get a new password. The password is the one below until
 # [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
