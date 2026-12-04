@@ -39,6 +39,21 @@ mios_log "Route sshd to the vendor drop-ins in /usr/lib/ssh/sshd_config.d"
 printf 'Include /usr/lib/ssh/sshd_config.d/*.conf\n' > /etc/ssh/sshd_config.d/05-mios-vendor.conf
 chmod 0644 /etc/ssh/sshd_config.d/05-mios-vendor.conf
 
+# [ssh].login_networks: one setting decides which networks may log in with a password. It sorts before 05, whose
+# key-only policy covers every other address. An empty value removes the file again.
+password_login_rules() { # NETWORKS, comma separated
+    printf 'Match Address %s User *,!root\n' "$1"
+    printf '    PasswordAuthentication yes\n    KbdInteractiveAuthentication yes\n    AuthenticationMethods any\nMatch all\n'
+}
+_password_dropin=/etc/ssh/sshd_config.d/04-mios-password-login.conf
+if [[ -n "${MIOS_SSH_LOGIN_NETWORKS:-}" ]]; then
+    password_login_rules "$MIOS_SSH_LOGIN_NETWORKS" > "$_password_dropin"
+    chmod 0644 "$_password_dropin"
+    mios_ok "sshd accepts passwords from ${MIOS_SSH_LOGIN_NETWORKS}"
+else
+    rm -f "$_password_dropin"
+fi
+
 # The MiOS user CA ([ssh.ca]). sshd trusts ca_file -- written at runtime by
 # `mios-credential apply` (surface ssh_ca); absent means no CA -- only for a login that
 # has a principals file. Only [ssh].user gets one, naming itself, so a CA certificate

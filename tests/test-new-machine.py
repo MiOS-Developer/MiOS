@@ -3,6 +3,7 @@
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-gpu-roles
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -190,6 +191,32 @@ class SecureShell(unittest.TestCase):
         self.assertNotRegex(shared[0], "mlkem|sntrup")
         self.assertIn("curve25519-sha256", shared[0].split(","))
         self.assertEqual(shared, offered("usr/share/mios/arm-blade/01-mios-arm-blade.conf"))
+
+    @unittest.skipUnless(shutil.which("sshd") and shutil.which("ssh-keygen"), "needs OpenSSH")
+    def test_passwords_work_from_the_chosen_networks_only(self):
+        """The rules 46-sshd-port.sh writes for [ssh].login_networks, read by the real sshd with the key-only policy."""
+        stage = (ROOT / "automation/46-sshd-port.sh").read_text(encoding="utf-8")
+        function = stage[stage.index("password_login_rules() {"):]
+        function = function[:function.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = subprocess.run(["bash", "-eu", "-c", function + "\npassword_login_rules 100.64.0.0/10,fd7a:115c:a1e0::/48"],
+                                   capture_output=True, text=True, check=True).stdout
+            (pathlib.Path(tmp) / "04.conf").write_text(rules)
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp + "/key"], check=True)
+            config = pathlib.Path(tmp) / "sshd_config"
+            config.write_text(f"HostKey {tmp}/key\nInclude {tmp}/04.conf\nInclude {ROOT}/usr/lib/ssh/sshd_config.d/50-mios-hardened.conf\n")
+
+            def allowed(user, address):
+                shown = subprocess.run([shutil.which("sshd"), "-T", "-f", str(config), "-C", f"user={user},host=h,addr={address}"],
+                                       capture_output=True, text=True)
+                self.assertEqual(shown.returncode, 0, shown.stderr)
+                values = dict(line.split(" ", 1) for line in shown.stdout.lower().splitlines() if " " in line)
+                return values["passwordauthentication"], values["authenticationmethods"]
+
+            self.assertEqual(allowed("user", "100.64.1.2"), ("yes", "any"))
+            self.assertEqual(allowed("user", "fd7a:115c:a1e0::5"), ("yes", "any"))
+            self.assertEqual(allowed("user", "192.168.1.9"), ("no", "publickey"))
+            self.assertEqual(allowed("root", "100.64.1.2"), ("no", "publickey"))
 
 
 if __name__ == "__main__":
