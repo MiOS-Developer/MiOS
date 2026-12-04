@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestSidePanels, TestGate, TestStage
+# AI-functions: Root, TestRender, TestSidePanels, TestChatAnswers, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -339,6 +339,69 @@ class TestSidePanels(unittest.TestCase):
         self.assertEqual(self.seen(*shown), [False, True, True])
         self.assertEqual(self.seen(*shown, ["pin", False], ["wait", 600]), [False, True, True, False])
         self.assertFalse(self.panel(*shown, ["hide"])["pinned"])
+
+
+STARTUP_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const requests=[],errors=[];
+// The shipped chat records of a browser that wants version 12 of them.
+const shipped=[{feature:'chat',kind:'params',model:'generic',model_choice_id:'0',version:'12.4',modules:'kept'},
+  {feature:'chat',kind:'params',model:'generic',model_choice_id:'0',version:'11.4',modules:'old'},
+  {feature:'chat',kind:'params',model:'cloud',model_choice_id:'1',version:'12.4'}];
+const utils={GENERIC_MODEL_NAME:'generic',FEATURE_MAJOR_VERSIONS:{chat:12},FALLBACK_MODELS:{},
+  checkMajorVersion:(version,major)=>version.split('.')[0]===String(major),
+  _setRemoteClientForTesting(client){utils.client=client;},async refreshModelsDataCache(){}};
+const modules={Utils:utils,openAIEngine:{openAIEngine:{}},IntentClassifier:{IntentClassifier:{async getPromptIntent(){return 'search';}}},
+  AuthProvider:{AuthProvider:{}},AIWindow:{AIWindow:{}}};
+const answer=body=>({json:async()=>body});
+const extras={URL,fetch:async(url,options)=>{
+  if(!options)return answer({data:shipped});
+  requests.push([url,JSON.parse(options.body).model]);
+  return answer({choices:[{message:{content:'local answer'}}]});}};
+const ctx={lockPref(){},Ci:{},Cc:new Proxy({},{get:()=>({getService:()=>({loadAndRegisterSheet(){}})})}),
+  Cu:{importGlobalProperties(names){for(const name of names)ctx[name]=extras[name];},reportError(e){errors.push(String(e));}},
+  ChromeUtils:{importESModule(uri){
+    const name=uri.split('/').pop().split('.')[0];
+    if(modules[name])return modules[name];
+    throw new Error('not in this browser: '+uri);}},
+  Services:{prefs:{unlockPref(){},setBoolPref(){},setStringPref(){},setIntPref(){},getStringPref:(key,other)=>other},
+    obs:{addObserver(){}},io:{newURI:x=>x}}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+(async()=>{
+  const engine=await modules.openAIEngine.openAIEngine._createEngine({baseURL:'https://cloud.example/v1',modelId:'cloud'});
+  const said=await engine.run({args:[{role:'user',content:'what is this?'}]});
+  process.stdout.write(JSON.stringify({requests,errors,said:said.text,records:await utils.client.get(),
+    intent:await modules.IntentClassifier.IntentClassifier.getPromptIntent('what is this?')}));
+})().catch(error=>{console.error(error,errors);process.exitCode=1;});
+'''
+
+
+class TestChatAnswers(Case):
+    """Runs the whole startup file with stand-ins for the browser's modules."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertOk(self.root.render("portal-autoconfig"))
+        proc = subprocess.run(["node", "-e", STARTUP_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.result = json.loads(proc.stdout)
+        self.model = self.root.ssot()["ai"]["model"]
+
+    def test_a_question_is_for_the_chat_and_not_a_web_search(self):
+        self.assertEqual(self.result["intent"], "chat")
+
+    def test_a_question_stays_with_mios_ai(self):
+        port = self.root.ssot()["ports"]["agent_pipe"]
+        self.assertEqual(self.result["requests"], [[f"http://localhost:{port}/v1/chat/completions", self.model]])
+        self.assertEqual(self.result["said"], "local answer")
+
+    def test_the_local_models_fit_the_browsers_version_of_the_records(self):
+        own = [r for r in self.result["records"] if r["model"] == self.model]
+        self.assertTrue(own)
+        for record in own:
+            self.assertEqual((record["version"], record["modules"]), ("12.4", "kept"))
+        self.assertNotIn("cloud", [r["model"] for r in self.result["records"]])
 
 
 class TestGate(Case):

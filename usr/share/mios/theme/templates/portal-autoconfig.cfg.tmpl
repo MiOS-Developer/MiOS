@@ -1,5 +1,8 @@
 // AI-hint: MiOS-Portal autoconfig: points new-tab to Portal, wires the left rail MiOS apps footer and right-edge local AI chat panel, and enforces complete network isolation / prefs lockdown via lockPref.
 // AI-related: usr/share/mios/mios.toml, src/mios-portal/install/browser/defaults/preferences/mios-portal.js
+// A startup file has only the language itself; the rest of it needs these two.
+Cu.importGlobalProperties(["fetch", "URL"]);
+
 try {
   const { AboutNewTab } = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
   AboutNewTab.newTabURL = "@MIOS:desktop.portal.gecko.newtab_url@";
@@ -501,15 +504,16 @@ function ensureMiOSSmartWindowSubsystem() {
   }
 
   try {
-    const { AIWindowAccountAuth } = ChromeUtils.importESModule(
-      "moz-src:///browser/components/aiwindow/ui/modules/AIWindowAccountAuth.sys.mjs"
+    // MiOS AI needs no account of the browser's maker.
+    const { AuthProvider } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs"
     );
-    AIWindowAccountAuth.isSignedIn = async () => true;
-    AIWindowAccountAuth.canAccessAIWindow = async () => true;
-    AIWindowAccountAuth.ensureAIWindowAccess = async () => true;
-    AIWindowAccountAuth.promptSignIn = async () => true;
+    AuthProvider.getToken = async () => "mios-local";
+    AuthProvider.isSignedIn = async () => true;
+    AuthProvider.canAccessAIWindow = async () => true;
+    AuthProvider.ensureAIWindowAccess = async () => true;
   } catch (e) {
-    Cu.reportError("mios-autoconfig: AIWindowAccountAuth hook: " + e);
+    Cu.reportError("mios-autoconfig: account hook: " + e);
   }
 
   try {
@@ -542,10 +546,15 @@ function ensureMiOSSmartWindowSubsystem() {
       utilsMod._setRemoteClientForTesting({
         get: async () => {
           let baseRecords = [];
+          // The record the browser keeps for a model of the person's own carries the prompts of its version.
+          let own = {};
           try {
             const resp = await fetch("resource://app/defaults/settings/main/ai-window-prompts.json");
             const parsed = await resp.json();
             if (parsed && Array.isArray(parsed.data)) {
+              own = parsed.data.find(r => r.feature === "chat" && r.kind === "params" &&
+                r.model === utilsMod.GENERIC_MODEL_NAME &&
+                utilsMod.checkMajorVersion(r.version, utilsMod.FEATURE_MAJOR_VERSIONS.chat)) || own;
               baseRecords = parsed.data.filter(
                 r => !(r.feature === "chat" && r.kind === "params" && r.model_choice_id in miosModels)
               );
@@ -553,6 +562,7 @@ function ensureMiOSSmartWindowSubsystem() {
           } catch (e) {}
           for (const [choiceId, m] of Object.entries(miosModels)) {
             baseRecords.push({
+              ...own,
               feature: "chat",
               kind: "params",
               model_choice_id: choiceId,
@@ -560,7 +570,6 @@ function ensureMiOSSmartWindowSubsystem() {
               owner_name: m.ownerName,
               short_name: m.shortName,
               generic_label_id: m.labelId,
-              version: "1.0",
               is_default: choiceId === "1",
               temperature: 0.3
             });
@@ -582,18 +591,15 @@ function ensureMiOSSmartWindowSubsystem() {
     );
     openAIEngine.getFxAccountToken = async () => "mios-local";
     openAIEngine._createEngine = async function(cfg) {
-      const resolveEndpoint = () => {
-        const raw = (cfg && cfg.baseURL) || Services.prefs.getStringPref("browser.smartwindow.endpoint", miosInferenceEndpoint) || miosInferenceEndpoint;
-        return raw.replace(/\/?$/, "") + "/chat/completions";
-      };
+      // Whatever server or model the browser names, the request stays with MiOS AI.
       const resolveModel = () => {
         const choice = Services.prefs.getStringPref("browser.smartwindow.firstrun.modelChoice", "1");
-        const entry = miosModels[choice] || miosModels["1"];
-        return (cfg && cfg.modelId) || entry.model;
+        const own = Object.values(miosModels).find(entry => cfg && entry.model === cfg.modelId);
+        return (own || miosModels[choice] || miosModels["1"]).model;
       };
       const callLocalOpenAI = async (opts) => {
         const msgs = Array.isArray(opts) ? opts : ((opts && (opts.args || opts.messages)) || []);
-        const res = await fetch(resolveEndpoint(), {
+        const res = await fetch(miosInferenceEndpoint.replace(/\/?$/, "/chat/completions"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -619,6 +625,16 @@ function ensureMiOSSmartWindowSubsystem() {
     };
   } catch (e) {
     Cu.reportError("mios-autoconfig: openAIEngine hook: " + e);
+  }
+
+  try {
+    // Its model needs the browser's own AI engine, which is off, and without it every question became a web search.
+    const { IntentClassifier } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/aiwindow/models/IntentClassifier.sys.mjs"
+    );
+    IntentClassifier.getPromptIntent = async () => "chat";
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: question detector hook: " + e);
   }
 
   try {
