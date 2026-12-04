@@ -43,7 +43,7 @@ from mios_sse import (ParticipantStream, emit_stream_event, drain_stream_task,
 log = logging.getLogger("mios-agent-pipe")
 
 COUNCIL_REVIEW_TIMEOUT_S = _cfg_num(
-    _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_TIMEOUT_S", "council_review_timeout_s", 8.0, cast=float)
+    _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_TIMEOUT_S", "council_review_timeout_s", 15.0, cast=float)
 COUNCIL_REVIEW_MAX_TOKENS = _cfg_num(
     _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_MAX_TOKENS", "council_review_max_tokens", 96, cast=int)
 

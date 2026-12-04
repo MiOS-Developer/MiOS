@@ -759,6 +759,10 @@ def t_council_live_node_deltas():
 
 
 def t_council_configured_deadline_and_failure_status():
+    import tomllib
+    from pathlib import Path
+    with open(Path(__file__).parents[3] / "share/mios/mios.toml", "rb") as handle:
+        wait = tomllib.load(handle)["dispatch"]["council_review_timeout_s"]
     async def scenario():
         from types import SimpleNamespace
         original_loop = asyncio.get_running_loop
@@ -777,7 +781,7 @@ def t_council_configured_deadline_and_failure_status():
             if name == "node:local-cpu" and "before deadline" in text:
                 advance[0] = 14.5
                 ready.set()
-        tc_setup(stream, timeout_s=15)
+        tc_setup(stream, timeout_s=wait)
         asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: real_loop.time() + advance[0])
         try:
             notes = await f.tools_council(_failed_history(1), followup=True, emit_node=emit)
