@@ -1,19 +1,23 @@
-// AI-hint: MiOS Portal home browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden), routes #/<nav id> (and /configure) to its page, opens the phone drawer, and keeps the existing Portal features -- status and goals (status.js), configuration and swarm cards, discovered services with details and logs, installed-app and web search, inline ttyd terminals, Open WebUI chat, the configurator, PWA install and logout.
-// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
+// AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, the configurator, PWA install, logout.
+// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
 // AI-functions: bootPortalHome
 
-import type { DesktopFacts, Facts, View } from "./facts.ts";
+import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
+import { frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
+import type { Place } from "./links.ts";
 import { homeCss } from "./styles.ts";
-import { dot, esc, renderApps, renderBlockedFrame, renderDesktopOptions, renderDesktops, renderHostList, renderHosts, renderIdeTiles, renderNav, renderOverview, renderShell, renderTerminals } from "./render.ts";
+import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
+import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
 import { buildView, stubView } from "./view.ts";
 import type { Boot } from "./view.ts";
 
 interface HomeState {
+  boot: Boot;
   view: View;
   facts: Facts | null;
-  active: string;
+  place: Place;
   timer: number;
   delivery: string;
   desktops: Record<string, DesktopFacts>;
@@ -21,16 +25,21 @@ interface HomeState {
   stats: Record<string, unknown> | null;
   config: Record<string, unknown> | null;
   swarm: Record<string, unknown> | null;
+  spec: SpecNode | null | undefined;
+  last: { t: number; h: HostStats } | null;
+  samples: Sample[];
+  recent: Recent[];
   installPrompt: { prompt: () => void } | null;
 }
 
-const RENDERERS: Record<string, (v: View) => string> = {
-  overview: renderOverview,
-  apps: renderApps,
-  terminals: renderTerminals,
-  desktops: renderDesktops,
-  hosts: renderHosts,
+const RENDERERS: Record<string, (v: View, s: Sample[]) => string> = {
+  overview: renderOverview, services: renderServices, storage: renderStorage, network: renderNetwork, logs: renderTracing, accounts: renderAccounts,
+  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: renderDesktops,
 };
+const FOCUSABLE = "a[href],button,summary,select,input,[tabindex]";
+const RECENT_MAX = 8;
+/** Shown inside another machine's Portal: that one has the bar, the sidebar and the memory. */
+const embedded = typeof window !== "undefined" && window.parent !== window;
 
 function q(sel: string, root: ParentNode = document): HTMLElement | null {
   return root.querySelector(sel) as HTMLElement | null;
@@ -41,16 +50,26 @@ function store(key: string, value?: string): string {
     if (value !== undefined) window.localStorage.setItem("mios.portal." + key, value);
     return window.localStorage.getItem("mios.portal." + key) || "";
   } catch (_e) {
-    return "";
+    return value || "";
   }
 }
 
-function toast(text: string): void {
+function stored<T>(key: string): T[] | null {
+  try {
+    const v = JSON.parse(store(key));
+    return Array.isArray(v) ? v : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/** Tell a screen reader, and unless quiet show it for a moment too. */
+function toast(text: string, quiet = false): void {
   const t = q("[data-toast]");
   if (!t) return;
   t.textContent = text;
-  t.style.display = "block";
-  window.setTimeout(() => { t.style.display = "none"; }, 1800);
+  t.classList.toggle("open", !quiet);
+  window.setTimeout(() => t.classList.remove("open"), 2600);
 }
 
 async function getJson(url: string): Promise<Record<string, unknown> | null> {
@@ -62,68 +81,146 @@ async function getJson(url: string): Promise<Record<string, unknown> | null> {
   return r.ok ? ((await r.json()) as Record<string, unknown>) : null;
 }
 
-function activeFromLocation(view: View): string {
-  const ids = view.nav.map((n) => n.id);
-  const id = window.location.hash.replace(/^#\/?/, "");
-  if (ids.includes(id)) return id;
-  if (window.location.pathname === "/configure" && ids.includes("settings")) return "settings";
-  return ids[0] || "";
+/** Replace a part of the page only when it changed, and keep the keyboard where it was. */
+function paint(el: HTMLElement | null, html: string): void {
+  if (!el || (el as unknown as { mhHtml?: string }).mhHtml === html) return;
+  const at = el.contains(document.activeElement) ? Array.from(el.querySelectorAll(FOCUSABLE)).indexOf(document.activeElement as Element) : -1;
+  el.innerHTML = html;
+  (el as unknown as { mhHtml?: string }).mhHtml = html;
+  if (at >= 0) (el.querySelectorAll(FOCUSABLE)[at] as HTMLElement | undefined)?.focus({ preventScroll: true });
 }
 
-function setStyle(px: number): void {
+function setStyle(boot: Boot, px: number): void {
   let el = document.getElementById("mh-style");
   if (!el) {
     el = document.createElement("style");
     el.id = "mh-style";
     document.head.appendChild(el);
   }
-  const css = homeCss(px);
+  const css = homeCss(px, boot.glass);
   if (el.textContent !== css) el.textContent = css;
 }
 
-function setDrawer(open: boolean): void {
+/** Colors: the person's choice, else [theme].mode; "auto" follows the device. */
+function setMode(boot: Boot, given = ""): void {
+  const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
+  const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
+  document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
+  document.querySelectorAll("[data-act=mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-value") === mode)));
+  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+  document.querySelectorAll("[data-home-chat] iframe").forEach((f) => tintChat(f as HTMLIFrameElement));
+  document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f as HTMLIFrameElement));
+}
+
+/** Another machine's page in the frame takes the colors chosen here. */
+function tellPeer(f: HTMLIFrameElement): void {
+  if (f.src) f.contentWindow?.postMessage({ mios: "mode", mode: document.documentElement.getAttribute("data-theme") }, new URL(f.src).origin);
+}
+
+function isPhone(s: HomeState): boolean {
+  return window.matchMedia("(max-width:" + s.view.phone_max_px + "px)").matches;
+}
+
+/** On a phone the sidebar is a drawer over the page; on a wide screen the button folds it away for good. */
+function setDrawer(s: HomeState, open: boolean): void {
   const shell = q(".mh-shell");
-  if (!shell) return;
-  shell.setAttribute("data-nav-open", open ? "true" : "false");
-  const b = q("[data-act=nav-toggle]");
-  if (b) b.setAttribute("aria-expanded", open ? "true" : "false");
+  const burger = q("[data-act=nav-toggle]");
+  const side = q("#mh-side");
+  const main = q("#mh-main");
+  if (!shell || !burger || !side || !main) return;
+  const phone = isPhone(s);
+  const next = drawer(phone, open);
+  const was = shell.getAttribute("data-nav-open") === "true";
+  if (!phone) store("nav", open ? "" : "hidden");
+  shell.setAttribute("data-nav-open", String(next.navOpen));
+  shell.setAttribute("data-nav-hidden", String(next.navHidden));
+  burger.setAttribute("aria-expanded", String(open));
+  main.inert = next.pageInert;
+  if (phone && open) side.querySelector<HTMLElement>(".mh-nav a")?.focus();
+  else if (phone && was) burger.focus();
+}
+
+function navShown(s: HomeState): boolean {
+  return isPhone(s) ? q(".mh-shell")?.getAttribute("data-nav-open") === "true" : store("nav") !== "hidden";
+}
+
+/** The other machine whose page is open, or null for this one and for all machines. */
+function peerOf(s: HomeState): { host: HostRow | undefined } | null {
+  if (!s.place.host || s.place.page === (s.view.nav[0] || { id: "" }).id) return null;
+  const host = findHost(s.view, s.place.host);
+  return host && host.self ? null : { host };
+}
+
+function paintNav(s: HomeState): void {
+  const input = q("[data-act=nav-filter]") as HTMLInputElement | null;
+  const text = input ? input.value : "";
+  paint(q(".mh-nav"), text.trim() ? renderNavSearch(s.view, s.place, text) : renderNav(s.view, s.place));
 }
 
 function renderChrome(s: HomeState): void {
-  const nav = q(".mh-nav");
-  if (nav) nav.innerHTML = renderNav(s.view, s.active);
-  const list = q(".mh-hostlist");
-  if (list) list.innerHTML = renderHostList(s.view);
-  const name = q(".mh-hostname b");
-  if (name) name.textContent = s.view.self ? s.view.self.label : "";
-  const sub = q(".mh-hostname small");
-  if (sub && s.view.self) sub.textContent = s.view.self.dns || s.view.self.address || "this host";
-  const crumbHost = q("[data-crumb-host]");
-  if (crumbHost && s.view.self) crumbHost.textContent = s.view.self.label;
-  const crumb = q("[data-crumb]");
-  const item = s.view.nav.find((n) => n.id === s.active);
-  if (crumb) crumb.textContent = item ? item.label : "";
-  document.title = (s.view.self ? s.view.self.label + " - " : "") + s.view.title;
+  paintNav(s);
+  paint(q("[data-host-title]"), renderHostTitle(s.view, s.place));
+  paint(q(".mh-hostlist"), renderHostList(s.view, s.place));
+  paint(q('[data-head="' + s.place.page + '"]'), renderHead(s.view, s.place));
+  const item = s.view.nav.find((n) => n.id === s.place.page);
+  const host = s.place.host ? findHost(s.view, s.place.host) : undefined;
+  document.title = [item ? item.label : "", host ? host.label : "", s.view.title].filter(Boolean).join(" - ");
 }
 
-function renderPage(s: HomeState, id: string): void {
+function renderPage(s: HomeState): void {
+  const id = s.place.page;
+  const page = q('.mh-page[data-page="' + id + '"]');
+  if (peerOf(s)) { showPeer(s); return; }
+  const all = MACHINE_PAGES.includes(id) && !onSelf(s.view, s.place);
+  page?.toggleAttribute("data-all", all);
   const slot = q('[data-slot="' + id + '"]');
+  if (id === "home") paintHome(s);
+  if (id === "logs") paintLogs(s);
+  // An open chat stays: one missed answer must not take the conversation away.
+  if (id === "chat" && !q('[data-frame="chat"] iframe')) openFrame("chat", s.view.chat, "Loading MiOS AI...", renderChatOff(s.view));
   const fn = RENDERERS[id];
-  if (!slot || !fn) return;
-  const main = q(".mh-main") || document.body;
-  const scroll = main.scrollTop;
-  const open = Array.from(slot.querySelectorAll("details[data-desktop-host][open]")).map((d) => d.getAttribute("data-desktop-host"));
-  slot.innerHTML = fn(s.view);
-  main.scrollTop = scroll;
-  if (id === "overview") { fillConfig(s); fillSwarm(s); }
+  if (!slot || !(fn || all)) return;
+  const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
+  paint(slot, all ? renderMachines(s.view, id) : fn(s.view, s.samples));
+  if (id === "overview") fillConfig(s);
+  if (id === "models") fillSwarm(s);
+  if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
     slot.querySelectorAll("details[data-desktop-host]").forEach((d) => {
-      const host = d.getAttribute("data-desktop-host") || "";
-      if (open.includes(host)) d.setAttribute("open", "");
-      paintDesktops(s, host);
+      if (open.includes(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
     });
-    renderDelivery(s);
+    loadOpenDesktops(s);
   }
+}
+
+function loadOpenDesktops(s: HomeState): void {
+  renderDelivery(s);
+  document.querySelectorAll(".mh-page:not([hidden]) details[data-desktop-host][open]").forEach((d) => void loadDesktops(s, d.getAttribute("data-desktop-host") || ""));
+}
+
+/** Another machine: its own Portal in a frame, signed in there; or the reason it cannot be shown. */
+function showPeer(s: HomeState): void {
+  const peer = peerOf(s);
+  const box = q("[data-peer-frame]");
+  if (!peer || !box) return;
+  const host = peer.host;
+  const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
+  const src = host && host.online && host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
+  const title = q("[data-peer-title]");
+  if (title) title.textContent = label;
+  paint(q("[data-peer-head]"), '<span class="mh-note">' + esc(host ? host.label : s.place.host) + "</span>");
+  const why = renderPeer(s.view, s.place, src);
+  paint(q("[data-peer-state]"), why);
+  box.hidden = Boolean(why);
+  q('.mh-page[data-page="@peer"]')?.toggleAttribute("data-framed", !why);
+  if (why) { loadOpenDesktops(s); return; }
+  let f = box.querySelector("iframe");
+  if (!f) {
+    f = document.createElement("iframe");
+    box.appendChild(f);
+  }
+  f.title = label + " on " + (host ? host.label : "");
+  if (f.getAttribute("src") !== src) f.src = src;
 }
 
 /** Status and goals: status.js's own renderer, mounted on this shell's classes. */
@@ -139,91 +236,228 @@ function mountStatus(): void {
   });
 }
 
-function show(s: HomeState, id: string): void {
-  s.active = id;
-  document.querySelectorAll(".mh-page").forEach((p) => {
-    (p as HTMLElement).hidden = p.getAttribute("data-page") !== id;
-  });
+function go(s: HomeState, place: Place, moveFocus = true): void {
+  s.place = embedded ? { ...place, host: s.view.self.name } : place;
+  const filter = q("[data-act=nav-filter]") as HTMLInputElement | null;
+  if (filter && moveFocus) filter.value = "";
+  const open = peerOf(s) ? "@peer" : place.page;
+  document.querySelectorAll(".mh-page").forEach((p) => { (p as HTMLElement).hidden = p.getAttribute("data-page") !== open; });
   renderChrome(s);
-  renderPage(s, id);
-  setDrawer(false);
-  if (id === "chat") openFrame("chat", s.view.chat, "Loading MiOS AI...");
-  if (id === "settings") openFrame("settings", "/portal/configurator", "");
-  if (id === "apps") { fillServices(s); fillAppSearch(); }
-  if (id === "desktops") {
-    const self = s.view.hosts.find((h) => h.self);
-    if (self) loadDesktops(s, self.name);
-    Object.keys(s.desktops).forEach((h) => paintDesktops(s, h));
+  renderPage(s);
+  loadFeeds(s);
+  document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
+  if (isPhone(s)) setDrawer(s, false);
+  if (place.page === "settings" && !peerOf(s)) openFrame("settings", "/portal/configurator", "");
+  if (moveFocus) {
+    q('.mh-page[data-page="' + open + '"] h1')?.focus({ preventScroll: true });
+    const main = q("#mh-main");
+    if (main) main.scrollTop = 0;
   }
+  if (place.item) {
+    const hit = Array.from(document.querySelectorAll("[data-app]")).find((el) => el.getAttribute("data-app") === place.item);
+    document.querySelectorAll(".mh-hit").forEach((el) => el.classList.remove("mh-hit"));
+    hit?.classList.add("mh-hit");
+    hit?.scrollIntoView({ block: "center" });
+  }
+  if (!embedded) store("last", routeHref(place.host, place.page));
+  else if (moveFocus) window.parent.postMessage({ mios: "page", page: place.page }, "*");
 }
 
-function openFrame(name: string, src: string, empty: string): void {
+function openFrame(name: string, src: string, empty: string, off = ""): void {
   const box = q('[data-frame="' + name + '"]');
-  if (!box || box.getAttribute("data-src") === src) return;
-  box.setAttribute("data-src", src);
+  if (!box || box.getAttribute("data-src") === src + off) return;
+  box.setAttribute("data-src", src + off);
   if (!src) {
-    box.innerHTML = '<p class="mh-empty" style="padding:14px">' + esc(empty) + "</p>";
+    box.innerHTML = renderState("loading", empty);
     return;
   }
-  const blocked = renderBlockedFrame(src, window.location.protocol);
+  const blocked = off || renderBlockedFrame(src, window.location.protocol);
   if (blocked) {
     box.innerHTML = blocked;
     return;
   }
   const f = document.createElement("iframe");
-  f.title = name;
+  f.title = name === "chat" ? "AI chat" : "Settings";
   f.src = src;
   f.setAttribute("allow", "clipboard-read; clipboard-write; microphone");
   box.textContent = "";
   box.appendChild(f);
 }
 
+// ---------------------------------------------------------------- home
+
+function askForm(): { mode: string; input: HTMLInputElement } | null {
+  const form = q("form[data-act=ask]") as HTMLFormElement | null;
+  const input = form ? (form.querySelector("input[name=q]") as HTMLInputElement) : null;
+  return form && input ? { mode: (form.querySelector("input[name=mode]:checked") as HTMLInputElement).value, input } : null;
+}
+
+function setAskMode(s: HomeState, mode: string, keep = true): void {
+  const radio = q('form[data-act=ask] input[name=mode][value="' + mode + '"]') as HTMLInputElement | null;
+  if (radio) radio.checked = true;
+  if (keep) store("ask", mode);
+  paintHome(s);
+}
+
+function paintHome(s: HomeState): void {
+  const f = askForm();
+  if (!f) return;
+  const note = renderHomeNote(s.view, f.mode);
+  paint(q("[data-home-note]"), note);
+  paint(q("[data-home-more]"), renderHomeMore(s.view, s.recent));
+  const ai = f.mode === "ai";
+  f.input.setAttribute("aria-label", ai ? "Ask MiOS AI" : "Search the web");
+  f.input.placeholder = ai ? "Ask MiOS AI" : "Search the web";
+  const button = q("form[data-act=ask] button[type=submit]");
+  if (button) {
+    button.textContent = ai ? "Ask" : "Search";
+    button.hidden = Boolean(note);
+  }
+}
+
+function saveRecent(s: HomeState, add?: Recent): void {
+  if (add) s.recent = [add, ...s.recent.filter((r) => r.kind !== add.kind || r.q !== add.q)].slice(0, RECENT_MAX);
+  // A long conversation keeps its question and drops its text, so the list always fits.
+  store("recent", JSON.stringify(s.recent.map((r) => (JSON.stringify(r.turns || []).length > 60000 ? { kind: r.kind, q: r.q } : r))));
+  paint(q("[data-home-more]"), renderHomeMore(s.view, s.recent));
+}
+
+async function webSearch(s: HomeState, text: string): Promise<void> {
+  const out = q("[data-home-out]");
+  const chat = q("[data-home-chat]");
+  if (!out) return;
+  if (chat) chat.hidden = true;
+  out.hidden = false;
+  paint(out, renderResults({ state: "loading", q: text, results: [] }));
+  saveRecent(s, { kind: "web", q: text });
+  let found: Record<string, unknown> | null = null;
+  try {
+    found = await getJson("/portal/search?format=json&q=" + encodeURIComponent(text));
+  } catch (_e) {
+    found = null;
+  }
+  const ok = Boolean(found && Array.isArray(found.results));
+  const outcome: SearchOutcome = { state: ok ? "ok" : "error", q: text, results: ok && found ? (found.results as SearchOutcome["results"]) : [] };
+  paint(out, renderResults(outcome));
+  toast(ok ? hitsOf(outcome).length + " results" : "The web search did not answer", true);
+}
+
+/** The chat pane is this Portal's own page, so it takes the colors of the mode in use. */
+function tintChat(f: HTMLIFrameElement): void {
+  const root = f.contentDocument && f.contentDocument.documentElement;
+  if (!root) return;
+  const css = getComputedStyle(document.documentElement);
+  for (const [to, from] of [["--fg", "--c-text"], ["--bg", "--c-page"], ["--accent", "--c-link"]]) root.style.setProperty(to, css.getPropertyValue(from));
+  root.style.colorScheme = css.colorScheme;
+}
+
+/** A new question opens the existing chat pane (/v1) afresh; the pane keeps the conversation and reports it for the recent list. */
+function askChat(text: string, turns: Recent["turns"]): void {
+  const box = q("[data-home-chat]");
+  const out = q("[data-home-out]");
+  if (!box) return;
+  if (out) out.hidden = true;
+  box.hidden = false;
+  const f = document.createElement("iframe");
+  f.title = "MiOS AI";
+  f.src = "/v1";
+  f.addEventListener("load", () => {
+    tintChat(f);
+    f.contentWindow?.postMessage({ mios: "chat", turns, ask: text }, window.location.origin);
+  }, { once: true });
+  box.replaceChildren(f);
+}
+
+function submitAsk(s: HomeState): void {
+  const f = askForm();
+  const text = f ? f.input.value.trim() : "";
+  if (!f || !text || renderHomeNote(s.view, f.mode)) return;
+  if (f.mode === "web") { void webSearch(s, text); return; }
+  f.input.value = "";
+  saveRecent(s, { kind: "ai", q: text });
+  askChat(text, []);
+}
+
+// ---------------------------------------------------------------- pages with feeds of their own
+
+/** What a page needs beside the facts; fetched while it is open. */
+function loadFeeds(s: HomeState): void {
+  const id = peerOf(s) ? "" : s.place.page;
+  const then = (url: string, done: (j: Record<string, unknown> | null) => void) => void getJson(url).then(done, () => done(null));
+  if (id === "overview") then("/portal/config/status", (j) => { s.config = j || { error: true }; fillConfig(s); });
+  if (id === "models") then("/portal/swarm", (j) => { s.swarm = j || { error: true }; fillSwarm(s); });
+  if (id === "apps" || id === "logs") then("/portal/stats", (j) => { s.stats = j || { error: true }; fillServices(s); paintLogs(s); });
+  if (id === "overview" || id === "updates") {
+    then("/portal/status", (j) => {
+      const nodes = (j && Array.isArray(j.nodes) ? j.nodes : []) as SpecNode[];
+      s.spec = nodes.find((n) => n.local) || null;
+      if (s.facts) setView(s, s.facts);
+      if (s.place.page === id) renderPage(s);
+    });
+  }
+}
+
 function fillConfig(s: HomeState): void {
   const card = q('[data-fill="config"]');
-  if (!card) return;
+  if (!card || !s.config) return;
   const j = s.config;
-  if (!j || j.error) {
-    card.innerHTML = "<h3>" + dot("muted") + '<span class="mh-t">Configuration</span></h3><p class="mh-empty">config status unavailable</p>';
-    return;
-  }
   const theme = String(j.theme || "unknown");
   const kvs: Array<[string, unknown]> = [["User", j.user], ["Version", j.version], ["Sections", j.sections], ["Override", j.override ? "present" : "none"], ["Theme", theme]];
-  card.innerHTML = "<h3>" + dot(theme === "PASS" ? "ok" : theme === "FAIL" ? "bad" : "muted") + '<span class="mh-t">Configuration</span></h3>' +
-    kvs.map(([k, v]) => '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v == null ? "?" : v) + "</code></div>").join("") +
-    '<div class="mh-actions"><a class="mh-btn" href="#/settings">Edit in Settings</a></div>';
+  paint(card, "<h2>Configuration</h2>" + (j.error ? renderState("error", "The configuration status could not be read.")
+    : kvs.map(([k, v]) => '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v == null ? "?" : v) + "</code></div>").join("")) +
+    '<div class="mh-actions"><a class="mh-btn" href="' + esc(routeHref("", "settings")) + '">Edit in Settings</a></div>');
 }
 
 function fillSwarm(s: HomeState): void {
   const grid = q('[data-fill="swarm"]');
-  if (!grid) return;
-  const agents = (s.swarm && Array.isArray(s.swarm.agents) ? s.swarm.agents : []) as Array<Record<string, unknown>>;
-  if (!agents.length) {
-    grid.innerHTML = '<p class="mh-empty">' + (s.swarm ? "No agents are registered." : "loading") + "</p>";
-    return;
-  }
-  grid.innerHTML = agents.map((n) => {
+  if (!grid || !s.swarm) return;
+  const agents = (Array.isArray(s.swarm.agents) ? s.swarm.agents : []) as Array<Record<string, unknown>>;
+  paint(grid, s.swarm.error ? renderState("error", "The list of agents could not be read.") : agents.map((n) => {
     const live = Array.isArray(n.live_models) && n.live_models.length ? (n.live_models as string[]).join(", ") : String(n.model || "-");
     return '<div class="mh-card' + (n.reachable ? "" : " off") + '"><h3>' + dot(n.reachable ? "ok" : "muted") + '<span class="mh-t">' + esc(n.name) + "</span></h3>" +
       '<div class="mh-kv"><b>Models</b><code>' + esc(live) + "</code></div>" +
-      '<div class="mh-meta"><span class="mh-badge">' + esc(n.lane || n.role || "node") + "</span><span>" + esc(n.reachable ? n.ms + " ms" : "down") + "</span></div></div>";
-  }).join("");
+      '<div class="mh-meta"><span class="mh-badge">' + esc(n.lane || n.role || "node") + "</span><span>" + esc(n.reachable ? n.ms + " ms" : "off: it does not answer") + "</span></div></div>";
+  }).join("") || renderState("empty", "No agents are registered."));
 }
 
+/** Discovered services that no page lists yet, so each service stays in one place. */
 function fillServices(s: HomeState): void {
   const box = q('[data-keep="services"]');
   if (!box) return;
+  const ports = new Set(tilesOf(s.view).map((t) => t.port));
   const list = (s.stats && Array.isArray(s.stats.services) ? s.stats.services : []) as Array<Record<string, unknown>>;
-  const items = list.filter((x) => x.kind !== "terminal");
-  const up = items.filter((x) => x.ok).length;
-  box.innerHTML = "<h2>Discovered services <span class=\"mh-badge\">" + up + " / " + items.length + " up</span></h2>" +
-    '<p class="mh-doc">Quadlet openInBrowser labels and the host services, probed by agent-pipe.</p>' +
-    (items.length ? '<div class="mh-grid">' + items.map((x) => '<div class="mh-card' + (x.ok ? "" : " down") + '"><h3>' + dot(x.ok ? "ok" : "bad") +
-      '<span class="mh-t">' + esc(x.name) + "</span></h3>" +
-      '<div class="mh-meta"><span>:' + esc(x.port) + "</span><span>" + esc(x.ok ? x.ms + " ms" : "down") + "</span>" + (x.state ? '<span class="mh-badge">' + esc(x.state) + "</span>" : "") + "</div>" +
-      '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(x.url) + '" target="_blank" rel="noopener">Open</a>' +
-      (x.embeddable !== false && x.embed_url ? '<a class="mh-btn" href="' + esc(x.embed_url) + '" target="_blank" rel="noopener">Via Portal</a>' : "") +
-      '<button class="mh-btn" type="button" data-act="svc-detail" data-port="' + esc(x.port) + '">Details</button></div></div>').join("") + "</div>"
-      : '<p class="mh-empty">' + (s.stats ? "No discovered services." : "loading") + "</p>");
+  const items = list.filter((x) => x.kind !== "terminal" && !ports.has(Number(x.port)));
+  paint(box, "<h2>Other services</h2>" + (!s.stats ? renderState("loading", "Loading services...") : s.stats.error ? renderState("error", "The list of services could not be read.")
+    : items.length ? '<div class="mh-grid">' + items.map((x) => '<div class="mh-card' + (x.ok ? "" : " down") + '"><h3>' + dot(x.ok ? "ok" : "bad") +
+      '<span class="mh-t">' + esc(x.name) + "</span></h3>" + (x.ok ? "" : '<p class="mh-off"><b>Off.</b> ' + esc(x.state && x.state !== "running" ? "Its container is " + x.state + "." : "Nothing answers on port " + x.port + ".") + "</p>") +
+      '<div class="mh-meta"><span>:' + esc(x.port) + "</span>" + (x.ok ? "<span>" + esc(x.ms) + " ms</span>" : "") + "</div>" +
+      '<div class="mh-actions">' + (x.ok ? '<a class="mh-btn primary" href="' + esc(x.url) + '" target="_blank" rel="noopener">Open</a>' +
+      (x.embeddable !== false && x.embed_url ? '<a class="mh-btn" href="' + esc(x.embed_url) + '" target="_blank" rel="noopener">Via Portal</a>' : "") : "") +
+      '<a class="mh-btn" href="' + esc(routeHref(s.view.self.name, "logs", String(x.port))) + '">Log</a></div></div>').join("") + "</div>"
+      : renderState("empty", "Every service already has its page.", "Use the search box in the sidebar to find one.")));
+}
+
+function logSources(s: HomeState): LogSource[] | null {
+  if (!s.stats) return null;
+  const list = (Array.isArray(s.stats.services) ? s.stats.services : []) as Array<Record<string, unknown>>;
+  return list.filter((x) => x.kind !== "terminal").map((x) => ({ name: String(x.name), port: Number(x.port), container: String(x.container || ""), ok: Boolean(x.ok) }));
+}
+
+function paintLogs(s: HomeState): void {
+  if (s.place.page !== "logs") return;
+  paint(q("[data-log-pick]"), renderLogPicker(logSources(s), s.place.item));
+  const box = q("[data-log]");
+  if (!box || box.getAttribute("data-port") === s.place.item) return;
+  box.setAttribute("data-port", s.place.item);
+  void readLog(s.place.item);
+}
+
+async function readLog(port: string): Promise<void> {
+  const box = q("[data-log]");
+  paint(box, renderLog(port ? "loading" : "idle"));
+  if (!port) return;
+  const d = await getJson("/portal/service/" + encodeURIComponent(port)).catch(() => null);
+  if (box && box.getAttribute("data-port") === port) paint(box, d ? renderLog("ok", d) : renderLog("error"));
 }
 
 function fillAppSearch(): void {
@@ -237,29 +471,17 @@ function fillAppSearch(): void {
 async function appSearch(query: string): Promise<void> {
   const out = q("[data-appsearch-results]");
   if (!out) return;
-  out.innerHTML = '<p class="mh-empty">searching</p>';
+  out.innerHTML = renderState("loading", "Searching...");
   try {
     const j = await getJson("/v1/app-search?limit=12&query=" + encodeURIComponent(query));
-    const hits = (j && Array.isArray(j.hits) ? j.hits : []) as Array<Record<string, unknown>>;
+    if (!j) throw new Error("no answer");
+    const hits = (Array.isArray(j.hits) ? j.hits : []) as Array<Record<string, unknown>>;
     out.innerHTML = hits.length ? hits.map((a) => '<div class="mh-card"><div class="mh-meta">' + esc(a.category || "app") + "</div><h3><span class=\"mh-t\">" + esc(a.name) + "</span></h3>" +
       (a.description ? '<div class="mh-kv">' + esc(a.description) + "</div>" : "") + (a.launch ? "<code>" + esc(a.launch) + "</code>" : "") + "</div>").join("")
-      : '<p class="mh-empty">no matches</p>';
+      : renderState("empty", "No app is called " + query + ".");
   } catch (_e) {
-    out.innerHTML = '<p class="mh-empty">app search unavailable</p>';
+    out.innerHTML = renderState("error", "The app search did not answer.");
   }
-}
-
-async function serviceDetail(port: string): Promise<void> {
-  const modal = q("[data-modal]");
-  const sheet = q("[data-sheet]");
-  if (!modal || !sheet) return;
-  const d = await getJson("/portal/service/" + encodeURIComponent(port));
-  if (!d) return;
-  const kv = (k: string, v: unknown) => (v ? '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v) + "</code></div>" : "");
-  sheet.innerHTML = '<div class="mh-page-head"><h1>' + esc(d.name) + "</h1>" + dot(d.ok ? "ok" : "bad") + '<span class="mh-spacer"></span><button class="mh-btn" type="button" data-act="modal-close">Close</button></div>' +
-    kv("URL", d.url) + kv("Internal", d.internal) + kv("Container", d.container) + kv("State", d.state) + kv("Image", d.image) +
-    (d.logs ? "<pre>" + esc(d.logs) + "</pre>" : '<p class="mh-empty">no container logs</p>');
-  modal.classList.add("open");
 }
 
 function embedTerminal(src: string, title: string): void {
@@ -296,7 +518,7 @@ function downloadRdp(text: string, name: string): void {
 }
 
 function renderDelivery(s: HomeState): void {
-  const box = q("[data-delivery]");
+  const box = q(".mh-page:not([hidden]) [data-delivery]");
   if (!box) return;
   const any = Object.values(s.desktops)[0];
   const choices = any ? desktopOptions(any).delivery : ["both", "app", "browser"];
@@ -306,8 +528,12 @@ function renderDelivery(s: HomeState): void {
     '<button type="button" data-act="delivery" data-value="' + esc(c) + '" class="' + (c === s.delivery ? "active" : "") + '" aria-pressed="' + (c === s.delivery) + '">' + esc(label[c] || c) + "</button>").join("") + "</span>";
 }
 
+function desktopSlot(host: string): HTMLElement | undefined {
+  return Array.from(document.querySelectorAll<HTMLElement>(".mh-page:not([hidden]) [data-desktop-slot]")).find((el) => el.getAttribute("data-desktop-slot") === host);
+}
+
 function paintDesktops(s: HomeState, host: string): void {
-  const slot = Array.from(document.querySelectorAll("[data-desktop-slot]")).find((el) => el.getAttribute("data-desktop-slot") === host) as HTMLElement | undefined;
+  const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
@@ -318,19 +544,21 @@ async function loadDesktops(s: HomeState, host: string): Promise<void> {
   if (s.pending[host]) return;
   if (s.desktops[host]) { paintDesktops(s, host); return; }
   s.pending[host] = true;
+  let j: DesktopFacts | null = null;
   try {
-    const j = (await getJson("/portal/home/desktops?host=" + encodeURIComponent(host))) as DesktopFacts | null;
-    if (j && j.object === DESKTOPS_OBJECT) {
-      s.desktops[host] = j;
-      renderDelivery(s);
-      paintDesktops(s, host);
-    }
+    j = (await getJson("/portal/home/desktops?host=" + encodeURIComponent(host))) as DesktopFacts | null;
   } catch (_e) {
-    const slot = Array.from(document.querySelectorAll("[data-desktop-slot]")).find((el) => el.getAttribute("data-desktop-slot") === host);
-    if (slot) slot.innerHTML = '<p class="mh-empty">desktop sessions unavailable</p>';
-  } finally {
-    s.pending[host] = false;
+    j = null;
   }
+  s.pending[host] = false;
+  if (j && j.object === DESKTOPS_OBJECT) {
+    s.desktops[host] = j;
+    renderDelivery(s);
+    paintDesktops(s, host);
+    return;
+  }
+  const slot = desktopSlot(host);
+  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Close this card and open it again to try once more.");
 }
 
 function confirmed(el: Element): boolean {
@@ -338,21 +566,52 @@ function confirmed(el: Element): boolean {
   return !warning || window.confirm(warning + "\n\nContinue?");
 }
 
+function closeMenus(): boolean {
+  const open = q("details.mh-menu[open]");
+  if (!open) return false;
+  open.removeAttribute("open");
+  open.querySelector("summary")?.focus();
+  return true;
+}
+
 function wire(s: HomeState): void {
   document.addEventListener("click", (e) => {
     const t = e.target as Element;
     const act = t.closest("[data-act]");
     const name = act ? act.getAttribute("data-act") : "";
-    if (name === "nav-toggle") { setDrawer(q(".mh-shell")?.getAttribute("data-nav-open") !== "true"); return; }
-    if (name === "nav-close") { setDrawer(false); return; }
+    const value = (act && act.getAttribute("data-value")) || "";
+    if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
+    if (name === "nav-close") { setDrawer(s, false); return; }
+    if (name === "skip") { e.preventDefault(); q("#mh-main")?.focus(); return; }
+    if (name === "mode") { store("mode", value); setMode(s.boot); return; }
+    if (name === "ask-mode") { setAskMode(s, value); askForm()?.input.focus(); return; }
+    if (name === "recent" && act) {
+      const r = s.recent[Number(act.getAttribute("data-index"))];
+      if (!r) return;
+      setAskMode(s, r.kind);
+      if (renderHomeNote(s.view, r.kind)) return;
+      if (r.kind === "web") { const f = askForm(); if (f) f.input.value = r.q; void webSearch(s, r.q); return; }
+      askChat(r.turns && r.turns.length ? "" : r.q, r.turns || []);
+      saveRecent(s, r);
+      return;
+    }
+    if (name === "recent-clear") { s.recent = []; saveRecent(s); return; }
+    if (name === "logout") { store("recent", ""); store("last", ""); return; }
+    if (name === "pin" && act) {
+      const id = act.getAttribute("data-id") || "";
+      const pins = s.view.pins.includes(id) ? s.view.pins.filter((x) => x !== id) : s.view.pins.concat(id);
+      store("pins", JSON.stringify(pins));
+      s.view.pins = pins;
+      renderChrome(s);
+      renderPage(s);
+      return;
+    }
     if (name === "term-embed" && act) { e.preventDefault(); embedTerminal(act.getAttribute("data-src") || "", act.getAttribute("data-title") || "Terminal"); return; }
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
-    if (name === "svc-detail" && act) { void serviceDetail(act.getAttribute("data-port") || ""); return; }
-    if (name === "modal-close") { q("[data-modal]")?.classList.remove("open"); return; }
-    if (name === "delivery" && act) {
-      s.delivery = store("delivery", act.getAttribute("data-value") || "both");
+    if (name === "delivery") {
+      s.delivery = store("delivery", value || "both");
       renderDelivery(s);
       Object.keys(s.desktops).forEach((h) => paintDesktops(s, h));
       return;
@@ -362,37 +621,78 @@ function wire(s: HomeState): void {
       else toast("Browser menu: Install app / Add to Home Screen");
       return;
     }
-    if (t.matches("[data-modal]")) q("[data-modal]")?.classList.remove("open");
-    if (t.closest(".mh-nav-link")) setDrawer(false);
-    document.querySelectorAll("details.mh-menu[open]").forEach((d) => { if (!d.contains(t)) d.removeAttribute("open"); });
+    if (t.closest(".mh-nav-link") && isPhone(s)) setDrawer(s, false);
+    document.querySelectorAll("details.mh-menu[open]").forEach((d) => { if (!d.contains(t) || t.closest(".mh-host-item")) d.removeAttribute("open"); });
   });
+  // A click inside a frame reaches this page only as a lost focus.
+  window.addEventListener("blur", () => document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open")));
   document.addEventListener("submit", (e) => {
     const form = e.target as HTMLFormElement;
     const act = form.getAttribute("data-act");
     const input = form.querySelector("input[name=q]") as HTMLInputElement | null;
-    const value = input ? input.value.trim() : "";
-    if (act !== "websearch" && act !== "appsearch") return;
+    if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
-    if (!value) return;
-    if (act === "websearch") window.open("/portal/search?q=" + encodeURIComponent(value), "_blank", "noopener");
-    else void appSearch(value);
+    if (act === "ask") submitAsk(s);
+    else if (input && input.value.trim()) void appSearch(input.value.trim());
   });
-  document.addEventListener("input", (e) => {
+  document.addEventListener("input", (e) => { if ((e.target as Element).getAttribute("data-act") === "nav-filter") paintNav(s); });
+  document.addEventListener("change", (e) => {
     const t = e.target as HTMLInputElement;
-    if (t.getAttribute("data-act") !== "nav-filter") return;
-    const needle = t.value.trim().toLowerCase();
-    document.querySelectorAll(".mh-nav li").forEach((li) => {
-      (li as HTMLElement).hidden = Boolean(needle) && !(li.textContent || "").toLowerCase().includes(needle);
-    });
+    if (t.getAttribute("name") === "mode") setAskMode(s, t.value);
+    if (t.getAttribute("data-act") === "log-pick") window.location.hash = routeHref(s.place.host, "logs", t.value);
   });
   document.addEventListener("toggle", (e) => {
     const d = e.target as HTMLElement;
     const host = d.getAttribute && d.getAttribute("data-desktop-host");
     if (host && (d as HTMLDetailsElement).open) void loadDesktops(s, host);
   }, true);
-  window.addEventListener("hashchange", () => show(s, activeFromLocation(s.view)));
+  // A chart tells the value under the pointer.
+  document.addEventListener("pointermove", (e) => {
+    const chart = (e.target as Element).closest ? (e.target as Element).closest(".mh-chart[data-values]") : null;
+    document.querySelectorAll(".mh-chart[data-values]").forEach((c) => {
+      const out = q("[data-readout]", c);
+      const svg = c.querySelector("svg");
+      if (!out || !svg) return;
+      const values = (c.getAttribute("data-values") || "").split("|");
+      const box = svg.getBoundingClientRect();
+      const at = Math.round(((e.clientX - box.left) / box.width) * (values.length - 1));
+      out.textContent = c === chart ? values[Math.min(values.length - 1, Math.max(0, at))] : c.getAttribute("data-now") || "";
+    });
+  });
+  window.addEventListener("hashchange", () => {
+    const place = parseRoute(window.location.hash, s.view.nav.map((n) => n.id));
+    if (place) go(s, place);
+  });
+  window.addEventListener("message", (e) => {
+    const d = e.data as { mios?: string; page?: string; mode?: string; turns?: Recent["turns"] } | null;
+    const chat = document.querySelector("[data-home-chat] iframe") as HTMLIFrameElement | null;
+    const peer = document.querySelector("[data-peer-frame] iframe") as HTMLIFrameElement | null;
+    if (!d || typeof d !== "object") return;
+    if (chat && e.source === chat.contentWindow && e.origin === window.location.origin && d.mios === "turns" && Array.isArray(d.turns)) {
+      const first = d.turns.find((t) => t.role === "user");
+      if (first) saveRecent(s, { kind: "ai", q: String(first.content).slice(0, 200), turns: d.turns });
+    }
+    if (embedded && e.source === window.parent && (d.mode === "dark" || d.mode === "light")) setMode(s.boot, d.mode);
+    if (!peer || e.source !== peer.contentWindow || !peerOf(s)) return;
+    // After signing in, that machine opens its own first page: lead it back to the one asked for.
+    if (d.mios === "ready") { tellPeer(peer); peer.src = peer.src; }
+    else if (d.mios === "page" && d.page !== s.place.page && s.view.nav.some((n) => n.id === d.page)) window.location.hash = routeHref(s.place.host, String(d.page));
+  });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { setDrawer(false); q("[data-modal]")?.classList.remove("open"); }
+    if (e.key === "Escape" && !closeMenus() && isPhone(s) && navShown(s)) setDrawer(s, false);
+    const typing = (e.target as Element).matches("input,select,textarea");
+    if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      setDrawer(s, true);
+      q("[data-act=nav-filter]")?.focus();
+    }
+    if (e.key === "Enter" && (e.target as Element).getAttribute("data-act") === "nav-filter") q(".mh-nav a")?.click();
+  });
+  // In a frame the scheme is the outer page's, which says what it wants itself.
+  if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
+  window.addEventListener("resize", () => {
+    const main = q("#mh-main");
+    if (main && !isPhone(s)) main.inert = false;
   });
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
@@ -400,27 +700,31 @@ function wire(s: HomeState): void {
   });
 }
 
+function setView(s: HomeState, f: Facts): void {
+  s.view = buildView(f, s.spec);
+  s.view.pins = stored<string>("pins") || s.view.pins;
+}
+
 async function tick(s: HomeState): Promise<void> {
   window.clearTimeout(s.timer);
+  const foot = q("[data-foot]");
   try {
     const j = await getJson("/portal/home.json");
-    if (j && j.object === FACTS_OBJECT) {
-      s.facts = j as unknown as Facts;
-      s.view = buildView(s.facts);
-      setStyle(s.view.phone_max_px);
-      renderChrome(s);
-      renderPage(s, s.active);
-      if (s.active === "chat") openFrame("chat", s.view.chat, "Loading MiOS AI...");
-      const foot = q("[data-foot]");
-      if (foot) foot.textContent = "Refreshed " + new Date(s.facts.ts * 1000).toLocaleTimeString() + " - " + s.view.hosts.length + " hosts";
-    }
+    if (!j || j.object !== FACTS_OBJECT) throw new Error("no facts");
+    const first = !s.facts;
+    s.facts = j as unknown as Facts;
+    setView(s, s.facts);
+    const sample = sampleOf(s.last, s.facts.ts, s.view.host);
+    if (sample) s.samples = s.samples.concat(sample).slice(-120);
+    if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
+    setStyle(s.boot, s.view.phone_max_px);
+    // The first facts say which machine is which, so the chosen one can now open.
+    if (first) go(s, s.place, false);
+    else { renderChrome(s); renderPage(s); loadFeeds(s); }
+    if (foot) foot.textContent = "Updated " + new Date(s.facts.ts * 1000).toLocaleTimeString();
   } catch (_e) {
-    const foot = q("[data-foot]");
-    if (foot) foot.textContent = "Facts unavailable; retrying";
+    if (foot) foot.innerHTML = renderState("error", "This Portal does not answer.", "What you see may be old. It tries again by itself.");
   }
-  void getJson("/portal/config/status").then((j) => { s.config = j; if (s.active === "overview") fillConfig(s); }).catch(() => { s.config = null; });
-  void getJson("/portal/swarm").then((j) => { s.swarm = j; if (s.active === "overview") fillSwarm(s); }).catch(() => undefined);
-  void getJson("/portal/stats").then((j) => { s.stats = j; if (s.active === "apps") fillServices(s); }).catch(() => undefined);
   const every = Math.max(5, s.view.refresh_s || 15) * 1000;
   if (!document.hidden) s.timer = window.setTimeout(() => void tick(s), every);
 }
@@ -437,15 +741,25 @@ export function bootPortalHome(): void {
     return;
   }
   const view = stubView(boot);
+  view.pins = stored<string>("pins") || view.pins;
+  const signedIn = /^https?:\/\/[^/]+\/login(\?|$)/.test(document.referrer);
+  const place = startPlace(window.location.hash, window.location.pathname, store("last"), signedIn, view.nav.map((n) => n.id));
   const s: HomeState = {
-    view, facts: null, active: "", timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
-    stats: null, config: null, swarm: null, installPrompt: null,
+    boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
+    stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored<Recent>("recent") || [], installPrompt: null,
   };
-  s.active = activeFromLocation(view);
-  setStyle(boot.phone_max_px);
-  root.innerHTML = renderShell(view, s.active);
+  setStyle(boot, boot.phone_max_px);
+  root.innerHTML = renderShell(view, place);
+  if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
   wire(s);
-  show(s, s.active);
+  setMode(boot);
+  if (!isPhone(s)) setDrawer(s, navShown(s));
+  if (window.location.pathname === "/") window.history.replaceState(null, "", routeHref(place.host, place.page, place.item));
+  go(s, place, false);
+  setAskMode(s, store("ask") === "ai" ? "ai" : "web", false);
+  if (embedded) window.parent.postMessage({ mios: "ready" }, "*");
+  // A pointer means a keyboard is at hand; on a phone the keys would cover the page.
+  else if (place.page === "home" && window.matchMedia("(pointer:fine)").matches) askForm()?.input.focus();
   const status = document.createElement("script");
   status.src = "/portal/status.js";
   status.onload = mountStatus;

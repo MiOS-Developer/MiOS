@@ -10,13 +10,21 @@
       "refresh_s": 15,
       "phone_max_px": 760,
       "nav": [
-        {"id": "overview", "label": "Overview"},
-        {"id": "apps", "label": "Apps & Services"},
-        {"id": "terminals", "label": "Terminals"},
-        {"id": "desktops", "label": "Desktops"},
-        {"id": "hosts", "label": "Hosts"},
-        {"id": "chat", "label": "AI Chat"},
-        {"id": "settings", "label": "Settings"}
+        {"id": "home", "label": "Home", "group": "", "services": ["searxng"], "cockpit": ""},
+        {"id": "chat", "label": "AI chat", "group": "", "services": ["open_webui"], "cockpit": ""},
+        {"id": "overview", "label": "Overview", "group": "System", "services": ["cockpit"], "cockpit": "/system"},
+        {"id": "services", "label": "Containers & services", "group": "System", "services": [], "cockpit": "/system/services"},
+        {"id": "storage", "label": "Storage", "group": "System", "services": ["ceph_dashboard"], "cockpit": "/storage"},
+        {"id": "network", "label": "Networking", "group": "System", "services": ["adguard_ui"], "cockpit": "/network"},
+        {"id": "logs", "label": "Logs", "group": "System", "services": ["otelcol_ui"], "cockpit": "/system/logs"},
+        {"id": "accounts", "label": "Accounts", "group": "System", "services": [], "cockpit": "/users"},
+        {"id": "updates", "label": "Updates", "group": "System", "services": [], "cockpit": "/updates"},
+        {"id": "terminals", "label": "Terminal", "group": "Tools", "services": ["ttyd_bash", "ttyd_powershell"], "cockpit": "/system/terminal"},
+        {"id": "files", "label": "Files & Forge", "group": "Tools", "services": ["forge_http", "code_server", "agent_share"], "cockpit": "/files"},
+        {"id": "desktops", "label": "Remote desktops", "group": "Tools", "services": ["guacamole_web"], "cockpit": ""},
+        {"id": "apps", "label": "Apps", "group": "Tools", "services": [], "cockpit": ""},
+        {"id": "models", "label": "AI models", "group": "Tools", "services": ["hermes_dashboard"], "cockpit": ""},
+        {"id": "settings", "label": "Settings", "group": "Tools", "services": [], "cockpit": ""}
       ],
       "lanes": ["llm_light", "cpu_node", "llm_heavy", "agent_pipe", "model_router"],
       "hide_apps": ["portal", "chrome_cdp", "local_forge_repo", "llm_light"],
@@ -28,7 +36,8 @@
       },
       "category_labels": {"webui": "Web apps", "admin": "Administration", "devtools": "Developer tools", "forge": "Source forge", "webtools": "Search", "agent": "Agent plane"},
       "app_paths": {"guacamole_web": "/guacamole/"},
-      "hosts_show_offline": true
+      "hosts_show_offline": true,
+      "pins": ["open_webui", "forge_http", "code_server"]
     },
     "public_host": "",
     "ports": {
@@ -93,7 +102,9 @@
     "remote_sessions": true
   },
   "probes": {
-    "host": {"host": "mios-1", "load": ["0.42", "0.51", "0.60"], "cpu": 16, "mem_used_pct": 41, "mem_total_gb": 62.7, "uptime_s": 93784},
+    "host": {"host": "mios-1", "load": ["0.42", "0.51", "0.60"], "cpu": 16, "mem_used_pct": 41, "mem_total_gb": 62.7, "uptime_s": 93784,
+             "os": "MiOS 1.0", "kernel": "7.1.4-100.fc44.x86_64", "model": "Sample Vendor Blade 1", "cpu_model": "Sample 16-Core Processor", "swap_used_pct": 3,
+             "cpu_ticks": [400000, 2000000], "net_bytes": [5000000000, 700000000], "disk_bytes": [90000000000, 40000000000]},
     "tailnet": {
       "suffix": "tail1234.ts.net",
       "self": {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net.", "os": "linux", "tags": ["tag:mios-blade"], "online": true, "address": "100.64.0.1"},
@@ -106,15 +117,38 @@
       ]
     },
     "units": {
-      "mios-agent-pipe.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled"},
-      "mios-llm-light.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled"},
-      "mios-open-webui.service": {"load": "loaded", "active": "active", "sub": "running", "file": "generated"},
-      "mios-searxng.service": {"load": "loaded", "active": "failed", "sub": "failed", "file": "generated"},
-      "mios-agents.service": {"load": "loaded", "active": "inactive", "sub": "dead", "file": "disabled"},
-      "mios-ttyd-bash.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled"},
+      "mios-agent-pipe.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled", "desc": "AI gateway and Portal"},
+      "mios-llm-light.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled", "desc": "Light AI model lane"},
+      "mios-open-webui.service": {"load": "loaded", "active": "active", "sub": "running", "file": "generated", "desc": "AI chat"},
+      "mios-searxng.service": {"load": "loaded", "active": "failed", "sub": "failed", "file": "generated", "desc": "Web search", "result": "exit-code", "unmet": []},
+      "mios-agents.service": {"load": "loaded", "active": "inactive", "sub": "dead", "file": "enabled", "desc": "Code editor", "result": "success", "unmet": ["PathExists=/srv/mios/code"]},
+      "mios-ttyd-bash.service": {"load": "loaded", "active": "active", "sub": "running", "file": "enabled", "desc": "Browser terminal"},
       "mios-ttyd-powershell.service": {"load": "not-found", "active": "inactive", "sub": "dead", "file": ""},
-      "mios-forge.service": {"load": "loaded", "active": "active", "sub": "running", "file": "generated"}
+      "mios-forge.service": {"load": "loaded", "active": "active", "sub": "running", "file": "generated", "desc": "Git forge"}
     },
+    "failed_units": ["mios-searxng.service", "sample-backup.service"],
+    "volumes": [
+      {"mount": "/", "source": "/dev/mapper/root", "type": "xfs", "size_gb": 1000, "used_pct": 58, "network": false},
+      {"mount": "/boot", "source": "/dev/nvme0n1p2", "type": "ext4", "size_gb": 1, "used_pct": 37, "network": false},
+      {"mount": "/var/lib/models", "source": "/dev/nvme1n1p1", "type": "xfs", "size_gb": 2000, "used_pct": 93, "network": false},
+      {"mount": "/mnt/shared", "source": "100.64.0.1:/", "type": "ceph", "size_gb": null, "used_pct": null, "network": true}
+    ],
+    "network": [
+      {"name": "enp5s0", "state": "up", "speed_mbps": 2500, "addresses": ["192.0.2.10"], "rx": 5000000000, "tx": 700000000},
+      {"name": "tailscale0", "state": "up", "speed_mbps": null, "addresses": ["100.64.0.1"], "rx": 812000000, "tx": 95000000},
+      {"name": "wlan0", "state": "down", "speed_mbps": null, "addresses": [], "rx": 0, "tx": 0}
+    ],
+    "containers": [
+      {"name": "mios-forge", "state": "running", "image": "codeberg.org/forgejo/forgejo:latest", "ports": [8400]},
+      {"name": "mios-open-webui", "state": "running", "image": "ghcr.io/open-webui/open-webui:latest", "ports": [8200]},
+      {"name": "mios-searxng", "state": "exited", "image": "docker.io/searxng/searxng:latest", "ports": [8800]}
+    ],
+    "accounts": [
+      {"name": "mios", "full": "MiOS", "uid": 1001, "admin": false, "role": "MiOS system account"},
+      {"name": "user", "full": "User", "uid": 1000, "admin": true, "role": "person"},
+      {"name": "root", "full": "Super User", "uid": 0, "admin": true, "role": "system administrator"}
+    ],
+    "portals": {"mios-dev.tail1234.ts.net": {"ok": false, "ms": 3000}, "b550.tail1234.ts.net": {"ok": true, "ms": 18, "status": 200}},
     "lanes": {
       "llm_light": {"ok": true, "ms": 12, "status": 200, "models": ["mios-agent-cpu", "nomic-embed-text"]},
       "cpu_node": {"ok": true, "ms": 9, "status": 200, "models": ["mios-agent-cpu"]},

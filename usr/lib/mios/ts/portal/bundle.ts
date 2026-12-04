@@ -1,4 +1,4 @@
-// AI-hint: Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports and export keywords, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).
+// AI-hint: Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).
 // AI-related: /usr/share/mios/portal/home.js, /usr/lib/mios/ts/portal/app.ts, /automation/98-drift-checks.sh, /tests/test-portal-home.sh
 // AI-functions: MODULES, stripTypes, bundleModule, buildBundle, main
 
@@ -37,8 +37,15 @@ export function bundleModule(name: string, source: string, earlier: string[]): {
   const stripped = stripTypes(source).split("\n").map((line) => (/^\s*import\b/.test(line) ? "" : line));
   const out: string[] = [];
   const names: string[] = [];
+  let comment = false;
   for (const raw of stripped) {
     let line = raw.replace(/\s+$/, "");
+    // Whole-line comments stay in the sources: the browser does not need them.
+    const starts = /^\s*\/\*\*/.test(line);
+    if (comment || starts || /^\s*\/\//.test(line)) {
+      comment = (comment || starts) && !line.includes("*/");
+      continue;
+    }
     line = line.replace(/^export (?=(?:async )?function |const |let |class )/, "");
     if (/^\s*(?:export|import)\b/.test(line)) throw new Error(name + ": unsupported module syntax left after stripping: " + line.trim());
     const decl = /^(?:async )?function\*? ?([A-Za-z_$][\w$]*)|^(?:const|let|class) ([A-Za-z_$][\w$]*)/.exec(line);

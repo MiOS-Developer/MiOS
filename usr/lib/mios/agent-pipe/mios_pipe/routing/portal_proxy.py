@@ -509,6 +509,19 @@ form.addEventListener("submit", async (e) => {
   if (failure) add("msg", failure);
   send.disabled = false;
   input.focus();
+  if (answer && host) host.postMessage({ mios: "turns", turns }, location.origin);
+});
+// In the Portal's search and chat page this pane takes the question, or an earlier conversation, from that page only.
+const host = globalThis.parent && globalThis.parent !== globalThis ? globalThis.parent : null;
+if (host) globalThis.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.source !== host || !e.data || e.data.mios !== "chat" || turns.length) return;
+  msgs.textContent = "";
+  for (const t of e.data.turns || []) {
+    if (t.role !== "user" && t.role !== "assistant") continue;
+    turns.push({ role: t.role, content: String(t.content) });
+    add(t.role === "user" ? "msg user" : "msg", String(t.content));
+  }
+  if (e.data.ask) { input.value = String(e.data.ask); form.requestSubmit(); }
 });
 </script></body></html>"""
     return (tpl.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)

@@ -1,4 +1,4 @@
-# AI-hint: Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.
+# AI-hint: Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [portal.home], /tests/fixtures/portal-home/desktops.json
 # AI-functions: TestPortalHome
 
@@ -48,7 +48,14 @@ class TestPortalHome(unittest.TestCase):
     def test_vendor_portal_home_validates(self):
         home = portal_home.home_config(_vendor())
         self.assertIsNotNone(home)
-        self.assertEqual([n["id"] for n in home["nav"]], ["overview", "apps", "terminals", "desktops", "hosts", "chat", "settings"])
+        self.assertEqual([n["id"] for n in home["nav"]], ["home", "chat", "overview", "services", "storage", "network", "logs", "accounts", "updates",
+                                                          "terminals", "files", "desktops", "apps", "models", "settings"])
+        listed = [s for n in home["nav"] for s in n["services"]]
+        self.assertEqual(len(listed), len(set(listed)), "a service lives on one page")
+        ports = _vendor()["ports"]
+        self.assertEqual([s for s in listed + home["pins"] if type(ports.get(s)) is not int], [], "pages and pins name [ports] keys")
+        ssot = portal_home.ssot_facts(_vendor(), home)
+        self.assertEqual(set(portal_home.app_probe_targets(ssot, ssot["urls"])) - set(listed), set(), "every web app has a page")
         self.assertLess(home["cache_s"], home["refresh_s"])
         self.assertIn("portal", home["hide_apps"])
         self.assertEqual(home["app_paths"]["guacamole_web"], "/guacamole/")
@@ -76,7 +83,7 @@ class TestPortalHome(unittest.TestCase):
         vendor_route = merged["tailscale"]["serve"]["routes"]["portal"]
         self.assertEqual(ssot["serve"]["routes"]["portal"],
                          {"enabled": vendor_route["enabled"], "proto": "https", "path": "/", "front_door": True,
-                          "upstream": "agent_pipe", "require_auth": True})
+                          "upstream": vendor_route["upstream"], "require_auth": True})
         self.assertEqual(ssot["ports"]["tailnet_https"], 443)
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
@@ -92,7 +99,7 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn('<script src="/portal/home.js" defer></script>', page)
         self.assertEqual(page.count("</script>"), 2, "boot data can never close its script element")
         data = page.split('id="mh-boot">', 1)[1].split("</script>", 1)[0]
-        self.assertEqual(json.loads(data)["nav"][0], {"id": "overview", "label": "Overview"})
+        self.assertEqual(json.loads(data)["nav"][0], {"id": "home", "label": "Home", "group": "", "services": ["searxng"], "cockpit": ""})
         self.assertNotIn('theme-color', portal_home.shell_html("", "red;x", boot), "only a hex [colors].bg reaches the meta")
 
     def test_tailnet_units_and_session_snapshot_parsing(self):
@@ -111,6 +118,13 @@ class TestPortalHome(unittest.TestCase):
                                         "Id=b.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n")
         self.assertEqual(units["a.service"]["active"], "active")
         self.assertEqual(units["b.service"]["load"], "not-found")
+        self.assertEqual(units["a.service"]["unmet"], [])
+        with tempfile.NamedTemporaryFile("w", suffix=".service") as fh:
+            fh.write("[Unit]\nConditionPathExists=/srv/x\nEnvironment=SECRET=1\n[Service]\n")
+            fh.flush()
+            block = f"Id=c.service\nActiveState=inactive\nConditionResult=no\nConditionTimestampMonotonic={{}}\nFragmentPath={fh.name}\n"
+            self.assertEqual(portal_home.parse_units(block.format(9))["c.service"]["unmet"], ["PathExists=/srv/x"])
+            self.assertEqual(portal_home.parse_units(block.format(0))["c.service"]["unmet"], [], "never started: its conditions were never checked")
         raw = json.dumps({"nodes": [{"name": "mios-1", "address": "", "local": True, "online": True, "error": None,
                                      "sessions": [{"name": "tmux-os", "windows": 3, "attached": True, "socket": "/tmp/tmux-1000/mios"}]}],
                           "global": {"systems": [{"selector": "seat0", "label": "MiOS desktop", "ready": True, "remote": False,
@@ -133,6 +147,92 @@ class TestPortalHome(unittest.TestCase):
             self.assertEqual(portal_home.read_sessions(merged, time.time())["state"], "ok")
             os.chmod(path, 0o664)
             self.assertEqual(portal_home.read_sessions(merged, time.time())["state"], "refused", "a group-writable snapshot is refused")
+
+    def test_volumes_are_one_row_per_device_and_a_network_mount_is_never_measured(self):
+        rows = portal_home.parse_volumes(
+            "48 1 252:1 / / rw - xfs /dev/mapper/root rw\n50 48 252:1 /var /var/lib rw - xfs /dev/mapper/root rw\n"
+            "51 48 0:5 / /proc rw - proc proc rw\n52 48 0:99 / /mnt/a\\040b rw - ceph 100.64.0.1:/ rw,secret=x\nbroken\n")
+        self.assertEqual([(r["mount"], r["network"]) for r in rows], [("/", False), ("/mnt/a b", True)])
+        self.assertNotIn("secret", json.dumps(rows), "mount options stay on the machine")
+        live = portal_home.volumes()
+        self.assertTrue(all(r["used_pct"] is None for r in live if r["network"]))
+
+    def test_interfaces_containers_and_accounts_are_whitelisted(self):
+        raw = json.dumps([{"ifname": "lo", "link_type": "loopback"}, {"ifname": "veth1", "link_type": "ether"},
+                          {"ifname": "eth0", "link_type": "ether", "operstate": "UP", "address": "aa:bb:cc:dd:ee:ff",
+                           "addr_info": [{"local": "192.0.2.4", "scope": "global"}, {"local": "fe80::1", "scope": "link"}],
+                           "stats64": {"rx": {"bytes": 7}, "tx": {"bytes": 8}}}]).encode()
+        rows = portal_home.parse_interfaces(raw)
+        self.assertEqual([(r["name"], r["state"], r["addresses"], r["rx"], r["tx"]) for r in rows], [("eth0", "up", ["192.0.2.4"], 7, 8)])
+        self.assertNotIn("aa:bb", json.dumps(rows))
+        self.assertIsNone(portal_home.parse_interfaces(b""), "no answer is not an empty list")
+        info = {"container": "mios-forge", "state": "running", "image": "forgejo", "Env": "TOKEN=x"}
+        self.assertEqual(portal_home.containers({"port": {8400: info}, "name": {"mios-forge": info}}),
+                         [{"name": "mios-forge", "state": "running", "image": "forgejo", "ports": [8400]}])
+        users = [pwd.struct_passwd((n, "hash-never-sent", uid, uid, full, "/x", shell)) for n, uid, full, shell in
+                 (("root", 0, "Super User", "/bin/bash"), ("mios", 1001, "", "/bin/bash"), ("user", 1000, "A Person,,,", "/bin/bash"), ("bin", 1, "", "/sbin/nologin"), ("svc", 1002, "", "/usr/sbin/nologin"))]
+        rows = portal_home.accounts(users, ["user"])
+        self.assertEqual([(a["name"], a["full"], a["admin"], a["role"]) for a in rows],
+                         [("mios", "", False, "MiOS system account"), ("user", "A Person", True, "person"), ("root", "Super User", True, "system administrator")])
+        self.assertNotIn("hash-never-sent", json.dumps(rows))
+
+    def test_other_portals_are_asked_for_their_sign_in_page_only(self):
+        merged = _vendor()
+        ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
+        tn = {"peers": [{"name": n, "dns_name": f"{n}.tail1234.ts.net", "os": o, "tags": [], "online": up, "address": ""}
+                        for n, o, up in (("b550", "linux", True), ("ps5", "linux", False), ("x570", "windows", True), ("phone", "iOS", True))]}
+        self.assertEqual(portal_home.portal_probe_targets(ssot, tn), {"b550.tail1234.ts.net": "https://b550.tail1234.ts.net/login"})
+        self.assertEqual(portal_home.portal_probe_targets(ssot, None), {})
+
+    def test_glass_tokens_follow_the_shell_design_language(self):
+        merged = _vendor()
+        shell = merged["theme"]["shell"]
+        got = portal_home.glass_tokens(merged)
+        self.assertEqual(got["inset"], shell["inset_px"])
+        self.assertEqual(got["radius"], min(merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"], shell["top_height_px"] // 2 + shell["inset_px"]))
+        self.assertEqual(portal_home.glass_tokens({}), {})
+
+    def test_a_cockpit_page_is_a_plain_path(self):
+        merged = _vendor()
+        merged["portal"]["home"]["nav"] = [{"id": "a", "label": "A", "cockpit": "/system/logs"}, {"id": "b", "label": "B", "cockpit": "//evil.test/x"}]
+        self.assertEqual([n["cockpit"] for n in portal_home.home_config(merged)["nav"]], ["/system/logs", ""])
+
+    def test_the_chat_pane_takes_a_question_from_the_portal_page_only(self):
+        """The page's own script in node: a message of another origin or window is ignored; the answer is reported back."""
+        import shutil
+        import subprocess
+        from mios_pipe.routing.portal_proxy import render_v1_chat_html
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = render_v1_chat_html("#fff", "#000", "#f00", "m").split("<script>", 1)[1].split("</script>", 1)[0]
+        stub = """
+const sent = [], back = [], els = {}, children = [];
+const el = () => ({ textContent: "", value: "", on: {}, addEventListener(n, f) { this.on[n] = f; }, focus() {}, appendChild(c) { children.push(c); },
+  remove() {}, requestSubmit() { this.done = this.on.submit({ preventDefault() {} }); } });
+globalThis.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: el };
+globalThis.location = { origin: "https://here" };
+globalThis.parent = { postMessage: (data, to) => back.push([data, to]) };
+let hear; globalThis.addEventListener = (n, f) => { if (n === "message") hear = f; };
+globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map((m) => m.content));
+  return new Response('data: {"choices":[{"delta":{"content":"Oslo."}}]}\\n\\n'); };
+"""
+        drive = """
+(async () => {
+  const ask = { mios: "chat", turns: [{ role: "user", content: "hi" }, { role: "system", content: "no" }], ask: "capital?" };
+  hear({ origin: "https://other", source: parent, data: ask });
+  hear({ origin: "https://here", source: {}, data: ask });
+  const refused = sent.length;
+  hear({ origin: "https://here", source: parent, data: ask });
+  await els["mios-chat-form"].done;
+  console.log(JSON.stringify({ refused, sent, back }));
+})();
+"""
+        done = subprocess.run(["node", "-"], input=stub + script + drive, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        out = json.loads(done.stdout)
+        self.assertEqual((out["refused"], out["sent"]), (0, [["hi", "capital?"]]))
+        self.assertEqual(out["back"][0][1], "https://here")
+        self.assertEqual([t["role"] for t in out["back"][0][0]["turns"]], ["user", "user", "assistant"])
 
     def test_app_probe_targets_follow_routes_urls_and_hide_apps(self):
         merged = _vendor()
