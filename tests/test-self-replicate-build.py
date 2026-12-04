@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_bound_images_hold_only_links, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import os
@@ -86,6 +86,13 @@ def test_source_stage_accepts_the_image_build_context():
             run = subprocess.run([*git, *command], capture_output=True, text=True)
             assert run.returncode == 0, f"git {command} needs a writable checkout: {run.stderr}"
 
+def test_bound_images_hold_only_links():
+    """bootc cannot install or switch to an image with any other file in bound-images.d."""
+    root = Path(__file__).resolve().parents[1]
+    after = (root / "Containerfile").read_text().split("mios-gen source-stage", 1)[1]
+    for path in subprocess.check_output(["git", "-C", str(root), "ls-files", "usr/lib/bootc/bound-images.d"], text=True).split():
+        assert f"rm -f /{path};" in after, f"source-stage puts {path} back into the image"
+
 def test_the_recipe_runs_only_programs_the_tree_ships():
     """Turning on [compliance].enabled used to end the bake: the recipe ran a scanner that no longer exists."""
     root = Path(__file__).resolve().parents[1]
@@ -157,6 +164,7 @@ if __name__ == "__main__":
     test_build_context_ignores_generated_artifacts()
     test_build_context_preserves_tracked_sources()
     test_source_stage_accepts_the_image_build_context()
+    test_bound_images_hold_only_links()
     test_the_recipe_runs_only_programs_the_tree_ships()
     test_self_replication_build_and_digest()
     print("All task_910/task_911 tests passed.")

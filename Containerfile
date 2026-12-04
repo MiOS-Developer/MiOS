@@ -93,6 +93,8 @@ ARG MIOS_BAKE_BOUND_IMAGES=1
 # restore omitted index entries after provisioning; retain copied edits and exclude caches.
 # [packages.self-build] is installed first: every profile carries it, and
 # 55-native-build.sh in toolchain mode builds with it.
+# source-stage restores every tracked file this build removed; bootc refuses any
+# bound-images.d entry that is not a symlink, so its .gitkeep goes again.
 # The SSOT Rust toolchain (channel, components, musl target, rust-lld) follows it
 # into [build.toolchain].rustup_home, so every image can rebuild its own catalog.
 RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
@@ -157,6 +159,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
+    rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
     /usr/bin/miosd harden --refresh-trust; \
     git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
     if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \
