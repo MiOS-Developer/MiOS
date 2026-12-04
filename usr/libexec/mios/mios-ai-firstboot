@@ -231,6 +231,13 @@ env_pwhash = os.environ.get("MIOS_USER_PASSWORD_HASH")
 
 accounts = []
 
+# PostgreSQL decides about people. mios.toml and the image only fill a database that has none yet.
+pgq_path = "/usr/libexec/mios/mios-pg-query"
+if not os.path.isfile(pgq_path):
+    pgq_path = "/mnt/c/MiOS/usr/libexec/mios/mios-pg-query"
+new_database = subprocess.run(["python3", pgq_path, "SELECT count(*) FROM account WHERE uid = 1000"],
+                              capture_output=True, text=True).stdout.strip() == "0"
+
 def pg_array(lst):
     if not lst:
         return "{}"
@@ -298,7 +305,7 @@ if isinstance(ident, dict) and ident.get("username"):
 
 autounattend = merged.get("autounattend", {})
 if isinstance(autounattend, dict):
-    accts_list = autounattend.get("accounts", [])
+    accts_list = autounattend.get("accounts", []) if new_database else []
     if isinstance(accts_list, list):
         for a in accts_list:
             if not isinstance(a, dict):
@@ -385,18 +392,23 @@ if isinstance(agents, dict):
         })
 
 statements = []
+import mios_access
+if new_database and os.path.isfile(mios_access.IMAGE_LIST):
+    with open(mios_access.IMAGE_LIST, encoding="utf-8") as f:
+        statements.append({"sql": """
+    INSERT INTO account (name, uid, gid, display, groups, os_targets, meta)
+    SELECT name, uid, gid, display, groups, os_targets, meta
+      FROM jsonb_populate_recordset(NULL::account, $1::jsonb)
+    ON CONFLICT (name) DO NOTHING;
+    """, "params": [f.read()]})
 for a in accounts:
-    sql = """
+    known = "EXCLUDED.{0}" if a["kind"] == "service" else "COALESCE(account.{0}, EXCLUDED.{0})"
+    sql = f"""
     INSERT INTO account (name, kind, display, groups, is_admin, os_targets, password_hash, enabled, uid, gid)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
     ON CONFLICT (name) DO UPDATE SET
-        kind = EXCLUDED.kind,
-        display = EXCLUDED.display,
-        groups = EXCLUDED.groups,
-        is_admin = EXCLUDED.is_admin,
-        os_targets = EXCLUDED.os_targets,
+        {", ".join(f"{c} = {known.format(c)}" for c in ("kind", "display", "groups", "is_admin", "os_targets", "enabled"))},
         password_hash = COALESCE(account.password_hash, EXCLUDED.password_hash),
-        enabled = EXCLUDED.enabled,
         uid = COALESCE(account.uid, EXCLUDED.uid),
         gid = COALESCE(account.gid, EXCLUDED.gid);
     """
@@ -491,9 +503,6 @@ for a in accounts:
 
 if statements:
     envelope = {"statements": statements}
-    pgq_path = "/usr/libexec/mios/mios-pg-query"
-    if not os.path.isfile(pgq_path):
-        pgq_path = "/mnt/c/MiOS/usr/libexec/mios/mios-pg-query"
     if os.path.isfile(pgq_path):
         proc = subprocess.run(
             ["python3", pgq_path, "--exec-json"],
