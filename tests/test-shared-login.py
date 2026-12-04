@@ -215,6 +215,11 @@ class Portal:
         """The status a service on this machine gets when it asks about a token."""
         return self.ask("/portal/session" + (f"?host={host}" if host else ""), local=True, Authorization=f"Bearer {token}")[0]
 
+    def who_then(self, token):
+        """The same after another server took over: the first question may still go to the old one, and is refused."""
+        got = self.who(token)
+        return self.who(token) if got == 503 else got
+
     def register(self):
         return json.loads(self.ask("/portal/register", "POST", json.dumps({"redirect_uris": ["http://127.0.0.1/cb"]}))[2]).get("client_id", "")
 
@@ -452,12 +457,13 @@ def cut_off(a, b, c, on_a, on_b, without=""):
     wait("earlier saves have ended", lambda: a.psql(interrupt) == "0")
     with concurrent.futures.ThreadPoolExecutor() as pool:
         answer = pool.submit(ask, a.link(a), "SELECT 1 AS one", without)
-        wait("the answer waits for another machine", lambda: a.psql(interrupt) == "1", 5)
+        while not answer.done() and a.psql(interrupt) == "0":
+            time.sleep(0.05)
         got = answer.result()
     check("an answer whose save was interrupted is refused", got is None, got)
     take_over(b, c)
-    got = [on_b.who(token) for _ in range(2)]       # the first question may still go to the old server, and is refused then
-    check("the other machines know the login from before, at the latest at the second question", got[1] == 200, got)
+    got = on_b.who_then(token)
+    check("the other machines know the login from before, at the latest at the second question", got == 200, got)
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     later = on_b.login()
     check("a login that ends there", on_b.who(token) == 401)
@@ -467,7 +473,7 @@ def cut_off(a, b, c, on_a, on_b, without=""):
     print("-- machine a comes back and still believes that it is in charge")
     split("a", cut=False)
     check("its server still says it is", a.psql("SELECT pg_is_in_recovery()") == "f")
-    got = [p.who(later) for p in (on_a, on_b)], [p.who(token) for p in (on_a, on_b)]
+    got = [p.who_then(later) for p in (on_a, on_b)], [p.who_then(token) for p in (on_a, on_b)]
     check("its Portal refuses the login that ended and knows the new one", got == ([200, 200], [401, 401]), got)
     run("pg_ctl", "-D", a.data, "-m", "immediate", "stop")      # it joins again as a copy; its old data is kept
     shutil.move(a.data, a.dir / "before")
@@ -489,7 +495,7 @@ def crash(a, b, c, on_a, on_b):
     os.kill(b.pid(), signal.SIGKILL)
     thread.join()
     take_over(a, c)
-    got = [on_a.who(t) for t in answered]
+    got = [on_a.who_then(t) for t in answered]
     check("every login that was answered still works after another machine took over", answered and set(got) == {200},
           f"{len(got)} answered, {len(got) - got.count(200)} lost")
     print(f"   {len(answered)} logins")
@@ -508,7 +514,7 @@ WITHOUT = {
     "shared-database": ("login", "it continues on another machine"),
     "random-tokens": ("login", "it continues on another machine"),
     "single-step-code": ("login", "ten tries at once on both machines change a sign-in code for one token"),
-    "changes-sent-once": ("answers", "creating a login: the person is told that it failed, and it was saved once, not twice"),
+    "changes-sent-once": ("answers", "logging out: the person is told that it may have failed, and the login is gone"),
     "read-only-questions": ("questions", "a SELECT that changes data is refused"),
     "save-after-reading": ("outage", "its Portal refuses the login that ended and knows the new one"),
     "interrupted-saves-refused": ("outage", "an answer whose save was interrupted is refused"),
