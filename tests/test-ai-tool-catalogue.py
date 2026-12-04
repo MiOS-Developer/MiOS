@@ -339,6 +339,33 @@ class TestFrontEnds(unittest.TestCase):
         self.assertNotIn("via `search_tools`). Never claim a screenshot", text)
         self.assertIn("<!-- MiOS-managed -->", text)
 
+    def test_owui_prompt_distinguishes_loaded_and_deferred_tool_calls(self):
+        """The prompt must describe the deferred dispatch contract, not forbid it."""
+        text = (ROOT / "usr/share/mios/open-webui/system-prompts/mios-agent.md").read_text()
+
+        def contract(prompt):
+            rules = [line for line in prompt.splitlines() if line.startswith("3. ")]
+            self.assertEqual(len(rules), 1)
+            rule = rules[0]
+            self.assertRegex(rule, r"loaded tools directly.*[Dd]eferred tools")
+            # Open WebUI's discovery returns definitions; dispatch accepts a
+            # calls array with exact tool_name and JSON-encoded params strings.
+            identifiers = set(re.findall(r"`([^`]+)`", rule))
+            self.assertTrue({"search_tools", "call_tool", "calls", "tool_name", "params"} <= identifiers)
+            self.assertIn("array", rule)
+            self.assertIn("JSON-string", rule)
+            self.assertNotRegex(rule, r"(?i)never\s+`?call_tool")
+
+        contract(text)
+        broken_rules = (
+            "3. **Call loaded tools directly by name** (never `call_tool`).",
+            next(line for line in text.splitlines() if line.startswith("3. ")).replace("`call_tool`", "`call_tools`"),
+            next(line for line in text.splitlines() if line.startswith("3. ")).replace("JSON-string", "object"),
+        )
+        for broken in broken_rules:
+            with self.subTest(rule=broken), self.assertRaises(AssertionError):
+                contract(re.sub(r"(?m)^3\..*$", broken, text))
+
     def test_terminal_at_path_reaches_the_orchestrator(self):
         at = (ROOT / "usr/bin/@").read_text()
         self.assertIn('exec /usr/bin/mios "$prompt"', at)
