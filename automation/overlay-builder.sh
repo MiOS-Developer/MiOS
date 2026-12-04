@@ -85,32 +85,8 @@ if (( _tmpfiles_added > 0 )); then
     systemd-tmpfiles --create 2>&1 | sed 's/^/[overlay-builder] tmpfiles: /' || true
 fi
 
-install -d -m 0755 /var/home
-if id mios >/dev/null 2>&1; then
-    install -d -m 0755 -o mios -g mios /var/home/mios 2>/dev/null || \
-        install -d -m 0755 /var/home/mios
-    if [[ -d /etc/skel ]] && [[ ! -e /var/home/mios/.bashrc ]]; then
-        rsync -aH --ignore-existing /etc/skel/ /var/home/mios/ 2>/dev/null || true
-        chown -R mios:mios /var/home/mios 2>/dev/null || true
-        echo "[overlay-builder]  /var/home/mios seeded from /etc/skel"
-    fi
-fi
-
-if ! grep -q '^mios:' /etc/subuid 2>/dev/null; then
-    echo 'mios:524288:65536' >> /etc/subuid
-    echo "[overlay-builder]  /etc/subuid: mios:524288:65536 added"
-fi
-if ! grep -q '^mios:' /etc/subgid 2>/dev/null; then
-    echo 'mios:524288:65536' >> /etc/subgid
-    echo "[overlay-builder]  /etc/subgid: mios:524288:65536 added"
-fi
-
-if command -v loginctl >/dev/null 2>&1 && id mios >/dev/null 2>&1; then
-    loginctl enable-linger mios 2>/dev/null || true
-    echo "[overlay-builder]  loginctl enable-linger mios"
-fi
+# The machine's uid-1000 login: groups, container ID ranges, linger.
+MIOS_LIVE_APPLY=1 bash automation/11-user.sh
 
 echo "[overlay-builder] Overlay complete"
 echo "[overlay-builder] Open a fresh shell to see the 'MiOS' MOTD"
-echo "[overlay-builder] Verify mios user: id mios; subuid grep mios /etc/subuid"
-echo "[overlay-builder] Container-host probe: sudo -u mios podman info"

@@ -25,23 +25,12 @@ if [[ -n "$MIOS_IDENTITY_HOSTNAME" ]]; then
     _log "Hostname set to $MIOS_IDENTITY_HOSTNAME"
 fi
 
-if id mios &>/dev/null; then
-    if [[ -d /var/home/mios ]]; then
-        mkdir -p /var/home/mios/.cache/oh-my-posh /var/home/mios/.config 2>/dev/null || true
-        chown -R mios:mios /var/home/mios 2>/dev/null || true
-        chmod 0755 /var/home/mios 2>/dev/null || true
-        chmod -R 0755 /var/home/mios/.config /var/home/mios/.cache 2>/dev/null || true
-    else
-        _log "WARN: /var/home/mios missing -- tmpfiles.d/mios-user.conf may not have run"
-    fi
-    if ! grep -qE '^mios:' /etc/subuid 2>/dev/null; then
-        _log "WARN: /etc/subuid lacks mios entry -- automation/11-user.sh should have added it at build time"
-    fi
-    if [[ ! -f /var/lib/systemd/linger/mios ]]; then
-        _log "WARN: /var/lib/systemd/linger/mios missing -- tmpfiles.d/mios-user.conf may not have run"
-    fi
+# The login, uid 1000 (automation/11-user.sh).
+if login="$(id -un 1000 2>/dev/null)"; then
+    grep -qE "^${login}:" /etc/subuid 2>/dev/null || _log "WARN: /etc/subuid lacks an entry for ${login}"
+    [[ -f "/var/lib/systemd/linger/${login}" ]] || _log "WARN: linger is off for ${login}"
 else
-    _log "ERROR: 'mios' user does not exist -- /usr/lib/sysusers.d/10-mios.conf was not materialized"
+    _log "ERROR: there is no login with uid 1000"
 fi
 
 mkdir -p "$(dirname "$MARKER")"

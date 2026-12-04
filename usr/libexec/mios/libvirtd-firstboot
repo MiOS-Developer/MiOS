@@ -87,13 +87,5 @@ virsh -c qemu:///system pool-autostart images >/dev/null 2>&1 || true
 virsh -c qemu:///system pool-start     images >/dev/null 2>&1 || true
 virsh -c qemu:///system pool-build     images >/dev/null 2>&1 || true
 
-if id mios >/dev/null 2>&1 && getent group libvirt >/dev/null 2>&1; then
-    if ! id -nG mios | tr ' ' '\n' | grep -qx libvirt; then
-        usermod -aG libvirt mios 2>/dev/null \
-            && _log "  mios joined group libvirt" \
-            || _log "  usermod -aG libvirt mios FAIL"
-    fi
-fi
-
 _log "firstboot complete"
 exit 0

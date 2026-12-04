@@ -18,9 +18,8 @@ groups for USER/SYSTEM/AI Separations -- keeping the entire stack as
 minimal as possible"*.
 
 This doc is the SSOT for the three-tier permission model. The authoritative
-declaration lives in `usr/lib/sysusers.d/10-mios.conf` (the login user) and
-`usr/lib/sysusers.d/50-mios-services.conf` (the service accounts + bucket
-groups); this document is the human-readable rationale for what those files
+declaration lives in `usr/lib/sysusers.d/50-mios.conf` (the system account `mios`, the service accounts
+and the bucket groups); this document is the human-readable rationale for what those files
 declare. Per-service sysusers stay where they are; the only NEW ACL surfaces
 are the two shared bucket groups described below.
 
@@ -28,7 +27,7 @@ are the two shared bucket groups described below.
 
 | Tier   | Who                                     | Purpose                                  |
 |--------|-----------------------------------------|------------------------------------------|
-| USER   | `mios` 1000 (operator login)            | Hands-on operator session                |
+| USER   | [identity].username, uid 1000 (the person's login) | Hands-on operator session                |
 | SYSTEM | infra services (Guacamole, PXE hub, Forgejo, CrowdSec, AdGuard, libvirt/`mios-virt`) | Non-AI service plane    |
 | AI     | AI agents (the inference lanes, Open WebUI, Hermes, agent-pipe, pgvector, SearXNG, web-tools, code-mode sandbox) | AI service plane        |
 
@@ -43,8 +42,7 @@ while staying walled off from the other and from the operator's writable home.
 | `mios-ai` | 850 | `mios-open-webui`, `mios-hermes`, `mios-agent-pipe`, `mios-searxng`, `mios-crawl4ai`, `mios-pgvector`, `mios-llamacpp`, `mios-codemode` | Cross-agent reads: skill catalog, passport public keys, shared scratch, kanban shadow |
 | `mios-sys`| 860 | `mios-guacamole`, `mios-guacd`, `mios-postgres`, `mios-pxe-hub`, `mios-crowdsec`, `mios-forge`, `mios-adguard`          | Cross-infra reads: shared configs, common state                               |
 
-The login user `mios` is a member of BOTH groups (declared in `10-mios.conf`) so
-the operator reads every shared surface without sudo. Writes still require the
+The login (`automation/11-user.sh`) is a member of BOTH groups, so the operator reads every shared surface without sudo. Writes still require the
 per-service UID or `sudo -u <service> …`.
 
 > **Migration note (Ollama/the legacy datastore removal).** Earlier revisions listed

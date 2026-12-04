@@ -3186,29 +3186,9 @@ else
     echo "[quadlet-overlay] WARN: no usable MiOS login for [identity].username; wsl.conf [user].default left as it is"
 fi
 
-echo "[quadlet-overlay] container-host prerequisites for mios user ..."
-if id mios >/dev/null 2>&1; then
-    if ! grep -q '^mios:' /etc/subuid 2>/dev/null; then
-        echo 'mios:524288:65536' | sudo tee -a /etc/subuid >/dev/null
-        echo "[quadlet-overlay]   /etc/subuid: mios:524288:65536"
-    fi
-    if ! grep -q '^mios:' /etc/subgid 2>/dev/null; then
-        echo 'mios:524288:65536' | sudo tee -a /etc/subgid >/dev/null
-        echo "[quadlet-overlay]   /etc/subgid: mios:524288:65536"
-    fi
-    if command -v loginctl >/dev/null 2>&1; then
-        sudo loginctl enable-linger mios 2>/dev/null || true
-        echo "[quadlet-overlay]   loginctl enable-linger mios"
-    fi
-    sudo install -d -m 0755 /var/home 2>/dev/null || true
-    sudo install -d -m 0755 -o mios -g mios /var/home/mios 2>/dev/null || \
-        sudo install -d -m 0755 /var/home/mios
-    if [[ -d /etc/skel ]]; then
-        sudo cp -an /etc/skel/. /var/home/mios/ 2>/dev/null || true
-        sudo chown -R mios:mios /var/home/mios 2>/dev/null || true
-        echo "[quadlet-overlay]   /var/home/mios reconciled against /etc/skel (cp -an, idempotent)"
-    fi
-fi
+# The login (uid 1000): MiOS groups, container ID ranges and linger. "mios" is the system account sysusers made.
+sudo env MIOS_LIVE_APPLY=1 bash /automation/11-user.sh 2>&1 | sed 's/^/[quadlet-overlay]   /' \
+    || echo "[quadlet-overlay] WARN: automation/11-user.sh failed"
 
 if [[ -d /var/lib/flatpak/exports/share/applications ]]; then
     for _df in /var/lib/flatpak/exports/share/applications/*.desktop; do
@@ -4220,21 +4200,15 @@ else:
         Write-Log "WARN: /etc/wsl.conf configuration: $($_.Exception.Message)" "WARN"
     }
 
-    # Reconcile mios user home directory, permissions, and system directory access
+    # Reconcile system directory access
     try {
-        $reconcileCmd = "if id mios >/dev/null 2>&1; then " +
-                        "mkdir -p /var/home/mios/.cache/oh-my-posh /var/home/mios/.config 2>/dev/null; " +
-                        "chown -R mios:mios /var/home/mios 2>/dev/null || true; " +
-                        "chmod 700 /var/home/mios/.cache 2>/dev/null || true; " +
-                        "if [ -d /home/mios ]; then chown -R mios:mios /home/mios 2>/dev/null || true; fi; " +
-                        "fi; " +
-                        "chmod 755 /etc/sudoers.d 2>/dev/null || true; " +
+        $reconcileCmd = "chmod 755 /etc/sudoers.d 2>/dev/null || true; " +
                         "chmod 444 /etc/sudoers.d/* 2>/dev/null || true; " +
                         "chmod 755 /etc/fapolicyd 2>/dev/null || true; " +
                         "chmod 644 /etc/fapolicyd/fapolicyd.rules 2>/dev/null || true"
         & wsl.exe -d $targetDistro --user root --exec bash -c $reconcileCmd 2>&1 | ForEach-Object { Write-Log "wsl-reconcile: $_" }
     } catch {
-        Write-Log "WARN: mios home directory reconciliation: $($_.Exception.Message)" "WARN"
+        Write-Log "WARN: system directory reconciliation: $($_.Exception.Message)" "WARN"
     }
 
     # Terminate distro so systemd boots as PID 1 on next launch with clean wsl.conf
@@ -5950,6 +5924,22 @@ function Install-MiosWindowsTools {
     # then re-invokes it. The redefinition is idempotent.
     . $_hostSrc
     Install-MiosWindowsTools
+}
+
+# The Windows host is the machine's tailnet node; its MiOS-DEV guest has none. As mios-tailscale-sync does on Linux
+# ([tailscale]): the node is named after the mainboard, and every machine offers itself as an exit node.
+function Set-MiosTailnetNode {
+    param([string]$Board, [string]$Tailscale = (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'))
+    if (-not (Test-Path -LiteralPath $Tailscale -PathType Leaf)) {
+        Log-Warn 'Tailscale is not installed: this machine is not on the tailnet'
+        return
+    }
+    if (-not $Board) { $Board = [string](Get-CimInstance Win32_BaseBoard).Product }
+    $settings = @('set', '--advertise-exit-node')
+    if ($Board.ToUpperInvariant() -cmatch '\b[A-Z]{1,3}\d{2,4}[A-Z]?\b') { $settings += "--hostname=mios-$($Matches[0].ToLowerInvariant())" }
+    & $Tailscale @settings 2>&1 | ForEach-Object { Write-Log "tailscale: $_" }
+    if ($LASTEXITCODE -eq 0) { Log-Ok 'Tailnet node set: sign in to Tailscale if this machine is new' }
+    else { Log-Warn "tailscale set failed (exit $LASTEXITCODE)" }
 }
 
 function Install-MiOSTmuxProfile {
@@ -8458,7 +8448,9 @@ if [ -d /mnt/m/usr/share/mios ] && [ ! -e /usr/share/mios ]; then
 fi
 if ! id mios >/dev/null 2>&1; then
     set +e
-    useradd -m -s /bin/bash mios 2>/dev/null
+    # The uid and gid of every MiOS machine (mios.git usr/lib/sysusers.d/50-mios.conf), before the overlay brings that file.
+    groupadd -g 798 mios 2>/dev/null
+    useradd -r -u 799 -g mios -M -d /var/lib/mios -s /usr/sbin/nologin mios 2>/dev/null
     _useradd_rc=$?
     set -e
     if id mios >/dev/null 2>&1; then
@@ -8708,7 +8700,7 @@ exit 0
         else { Log-Warn "MiOS AI CLIs not installed ($($_aiVerdict.Detail))" }
     }
 
-    Set-Step "Reconciling mios home ownership + locale in $_wslDistroForTerm..."
+    Set-Step "Setting the locale in $_wslDistroForTerm..."
     & {
         $ErrorActionPreference = 'Continue'
         if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
@@ -8716,10 +8708,10 @@ exit 0
         }
         # Plain words only in the bash -c (no double-quotes / parens -- PowerShell
         # native-arg quoting mangles them passing to wsl.exe; see the dconf note).
-        & wsl.exe -d $_wslDistroForTerm --user root -- bash -c 'chown -R mios:mios /var/home/mios 2>/dev/null || true; echo LANG=C.utf8 > /etc/locale.conf; echo reconcile-done home=mios:mios locale=C.utf8' 2>&1 |
+        & wsl.exe -d $_wslDistroForTerm --user root -- bash -c 'echo LANG=C.utf8 > /etc/locale.conf; echo reconcile-done locale=C.utf8' 2>&1 |
             ForEach-Object { Write-Log "mios-reconcile: $_" }
     }
-    Log-Ok "mios home reconciled to mios:mios + dev-VM locale pinned to C.utf8"
+    Log-Ok "dev-VM locale pinned to C.utf8"
 
     Set-Step "wsl --shutdown so .wslconfig + /etc/wsl.conf take effect on next entry..."
     & wsl.exe --shutdown 2>&1 |
@@ -8753,6 +8745,7 @@ exit 0
 
     Restore-PodmanPrefix   # auto-recover from any previous rename
     Install-MiosWindowsTools   # winget install [packages.windows] (fastfetch, btop, pwsh, ...)
+    Set-MiosTailnetNode
     Install-WindowsBranding
     Install-MiOSTmuxProfile    # stage .tmux.conf and reload running tmux servers
 

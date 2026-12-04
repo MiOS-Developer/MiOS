@@ -165,6 +165,134 @@ def test_password_prompt_preserves_literal_values():
     print("PASS password prompt preserves literal echo options, whitespace and backslashes")
 
 
+def test_prepare_fedora_host():
+    """A plain Fedora machine gets its login before any stage looks for it, and the MCP runtime the image build installs."""
+    source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
+    body = _function(source, "prepare_fedora_host")
+    assert "mios-mcp-server --install-native" in pathlib.Path(_ROOT, "Containerfile").read_text()
+    trigger = _function(source, "trigger_mios_install")
+    assert trigger.index("prepare_fedora_host || return 1") < trigger.index("if ! systemd-sysusers")
+    steps = ["identity person", "login person", "mcp person"]
+    harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
+               'step() { echo "$*"; [[ "$FAIL" != "$1" ]]; }\nwrite_host_identity() { step identity "$1"; }\n'
+               f'ROOT={_ROOT}\npython3() {{ [[ -f "$1" ]] && step login "$2"; }}\n' + _function(source, "claim_login") +
+               'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
+    env = {k: v for k, v in os.environ.items() if k != "MIOS_IDENTITY_USERNAME"}
+    for count, failing in enumerate(("identity", "login", "mcp", ""), 1):
+        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=dict(env, FAIL=failing))
+        assert (result.returncode == 0) == (failing == ""), (failing, result)
+        assert result.stdout.splitlines() == steps[:count], (failing, result)
+    print("PASS a Fedora host gets its login and the MCP runtime before the stages")
+
+
+def test_conversion_defaults_come_from_the_checkout():
+    """The prompts offer the login, host name and password of the repository's mios.toml."""
+    source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
+    functions = "\n".join(_function(source, name) for name in (
+        "toml_get", "toml_get_array_csv", "resolve_profile_layers", "toml_get_layered", "pick_ai_model_by_ram", "load_profile_defaults"))
+    functions = functions.replace("/usr/share/mios/mios.toml", "/nonexistent/vendor.toml")
+    with tempfile.TemporaryDirectory(prefix="mios-defaults-") as tmp:
+        ssot = pathlib.Path(tmp, "mios.toml")
+        ssot.write_text('[identity]\nusername = "person"\nhostname = "mios"\ndefault_password = "first-login"\n')
+        harness = ('set -euo pipefail\nlog_info() { :; }\nMIOS_REPO=; BOOTSTRAP_REPO=\n'
+                   f'ROOT={tmp}; PROFILE_CARD={tmp}/absent\n' + functions
+                   + '\nDEFAULT_PASSWORD=\nload_profile_defaults\necho "$DEFAULT_USER|$DEFAULT_HOST|$DEFAULT_PASSWORD"\n')
+        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == "person|mios|first-login", result
+    # role-apply gives a machine named "mios" its own name; any other default would name every machine the same.
+    with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+        assert tomllib.load(fh)["identity"]["hostname"] == "mios"
+    assert '"$CURRENT" == "mios"' in pathlib.Path(_ROOT, "usr/libexec/mios/role-apply").read_text()
+    print("PASS conversion defaults: the checkout's mios.toml")
+
+
+def test_password_prompt_default():
+    """Enter, silence and a closed input take [identity].default_password; without one the prompt fails at once."""
+    prompt = _function(pathlib.Path(_ROOT, "installation/mios-install.sh").read_text(), "prompt_password")
+    common = 'set -euo pipefail\n_BOLD=""; _RESET=""; MIOS_PROMPT_TIMEOUT=1\nlog_warn() { echo "$*" >&2; }\n'
+
+    def run(call, data):
+        return subprocess.run(["bash", "-c", common + prompt + "\n" + call], input=data, capture_output=True, text=True, timeout=20)
+
+    for data in ("\n", ""):
+        result = run("prompt_password Password first-login", data)
+        assert result.returncode == 0 and result.stdout == "first-login\n", (data, result)
+        assert "first-login" not in result.stderr
+    result = run("prompt_password Password first-login", "typed\ntyped\n")
+    assert result.returncode == 0 and result.stdout == "typed\n", result
+    result = run("prompt_password Password", "")
+    assert result.returncode == 1 and not result.stdout, result
+    print("PASS password prompt: the SSOT default, and no endless prompt on a closed input")
+
+
+def test_installer_elevates_through_bash():
+    """A checkout's mios-install.sh is not executable, so sudo has to start it through bash."""
+    source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
+    call = re.search(r'^    mios_self_elevate .*$', source, re.M).group(0)
+    with tempfile.TemporaryDirectory(prefix="mios-elevate-") as tmp:
+        script = pathlib.Path(tmp, "mios-install.sh")
+        script.write_text('echo "root: $*"\n')
+        script.chmod(0o644)
+        result = subprocess.run(["bash", "-c", 'set -e\nmios_self_elevate() { "$@"; }\nORIG_ARGS=(fedora --unattended)\n' + call, str(script)],
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout == "root: fedora --unattended\n", result
+    print("PASS the installer elevates itself from a checkout")
+
+
+def test_login_groups_and_tailnet_key():
+    """apply_user_profile on a Fedora bootc host: uid 1000, only the groups it has, and the key that joins the tailnet."""
+    source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
+    body = _function(source, "apply_user_profile").split('log_ok "Profile env written', 1)[0] + "\n}\n"
+    harness = r"""
+set -euo pipefail
+log_phase() { :; }; log_info() { :; }; log_ok() { :; }; log_err() { echo "[FAIL] $*" >&2; }
+hostnamectl() { :; }; chpasswd() { cat >/dev/null; }; date() { echo now; }
+write_host_identity() { mkdir -p "$PROFILE_DIR/mios.d"; }
+claim_login() { echo "claim $LINUX_USER"; }
+getent() { [[ "$1" == group ]] && { [[ "$2" == wheel || "$2" == kvm ]]; return; }; echo "x:x:1000:1000::$PROFILE_DIR:/bin/bash"; }
+id() { [[ -n "$EXISTS" ]]; }
+useradd() { echo "useradd $*"; }; usermod() { echo "usermod $*"; }
+PROFILE_FILE="$PROFILE_DIR/install.env"; PROFILE_CARD=/nonexistent; LINUX_USER=person; HOSTNAME_VAL=mios; USER_FULLNAME=Person
+DEFAULT_USER_GROUPS=wheel,libvirt,kvm,docker; DEFAULT_USER_SHELL=/bin/bash; SSH_KEY_PATH=; GH_TOKEN=
+INSTALL_MODE=bootc; IMAGE_TAG=; AI_MODEL_VAL=m; AI_EMBED_VAL=e; USER_PASSWORD=fixture
+"""
+    for exists, expected in (("", "useradd -u 1000 -m -G wheel,kvm -s /bin/bash -c Person person"), ("1", "usermod -aG wheel,kvm person")):
+        with tempfile.TemporaryDirectory(prefix="mios-profile-") as tmp:
+            result = subprocess.run(["bash", "-c", harness + _function(source, "write_tailscale_key") + body + "apply_user_profile\n"],
+                                    env=dict(os.environ, PROFILE_DIR=tmp, EXISTS=exists, TAILSCALE_KEY="fixture-key"), capture_output=True, text=True)
+            assert result.returncode == 0, result
+            assert result.stdout.splitlines()[:2] == ["claim person", expected], result.stdout
+            assert "fixture-key" not in result.stdout + result.stderr
+            key = pathlib.Path(tmp, "tailscale-auth-key")
+            assert key.read_text() == "fixture-key\n" and stat.S_IMODE(key.stat().st_mode) == 0o600
+            card = tomllib.loads(pathlib.Path(tmp, "mios.d/11-tailscale-key.toml").read_text())
+            assert card == {"tailscale": {"auth_key_file": str(key)}}
+    # Nothing joins the tailnet while its daemon is off.
+    preset = pathlib.Path(_ROOT, "usr/lib/systemd/system-preset/90-mios.preset").read_text().splitlines()
+    assert "enable tailscaled.service" in preset and "disable tailscaled.service" not in preset
+    print("PASS the login has uid 1000 and the groups the host has; the Tailscale key is private and configured")
+
+
+def test_a_bootc_host_gets_its_profile():
+    """A bootc host is switched by the installer core, which also sets up the login, not by a bare bootc switch."""
+    with tempfile.TemporaryDirectory(prefix="mios-bootc-") as tmp:
+        bootc = pathlib.Path(tmp, "bootc")
+        bootc.write_text("#!/bin/bash\necho '{\"booted\": {}}'\n")
+        bootc.chmod(0o755)
+        result = subprocess.run(["bash", os.path.join(_ROOT, "installation/mios-install.sh"), "bootc", "--dry-run"],
+                                env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}"), capture_output=True, text=True)
+        assert result.returncode == 0 and "_install_core bootc" in result.stdout, result
+    print("PASS a bootc host gets its profile")
+
+
+def test_first_packages_exist_on_a_new_fedora():
+    """[packages.repos] is installed before any other repository is set up, so Fedora itself has to offer its packages."""
+    with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+        packages = tomllib.load(fh)["packages"]["repos"]["pkgs"]
+    assert packages and not [name for name in packages if name.startswith("rpmfusion")], packages
+    print("PASS the first packages come from Fedora")
+
+
 def test_invalid_password_refused_before_account_mutation():
     source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
     body = _function(source, "apply_user_profile")
@@ -509,6 +637,7 @@ log_warn() { printf '[WARN] %s\n' "$*" >&2; }
 log_phase() { :; }
 spin_start() { :; }
 spin_stop() { :; }
+prepare_fedora_host() { :; }
 git() {
     printf 'git %s\n' "$*" >> "$MIOS_TEST_TRACE"
     [[ "$*" != *ls-files* || "$MIOS_TEST_FAIL" != ssot-untracked ]]
@@ -1049,6 +1178,23 @@ def test_bootstrap_launchers_reach_the_installer():
             assert result.returncode == 37, result
             assert "INSTALLER-REACHED target=bootc" in result.stdout, result
             assert "ARG:--fixture\nARG:two words\n" in result.stdout, result
+        # The README's form: bash -c "$(curl ...)". There is no checkout, no input and no BASH_SOURCE.
+        for launcher in ("install.sh", "build-mios.sh"):
+            result = subprocess.run(["bash", "-c", (tree / launcher).read_text()], cwd=elsewhere, stdin=subprocess.DEVNULL,
+                                    env=dict(env, MIOS_BOOTSTRAP_REPO=tree.as_uri(), MIOS_BOOTSTRAP_ROOT=str(tmp / ("c-" + launcher)),
+                                             MIOS_TEST_CURL_INSTALL_FILE=str(tree / "install.sh")),
+                                    capture_output=True, text=True, timeout=60)
+            assert result.returncode == 37 and "INSTALLER-REACHED target=fedora" in result.stdout, (launcher, result)
+        result = subprocess.run(["bash", str(tree / "build-mios.sh")], cwd=elsewhere, env=env, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 37 and "INSTALLER-REACHED target=fedora" in result.stdout, result
+        # A clone an earlier run left is brought up to date first.
+        (tree / "installation/mios-install.sh").write_text("#!/usr/bin/env bash\necho NEWER-INSTALLER\n")
+        subprocess.run(["git", "-C", str(tree), "-c", "user.name=MiOS", "-c", "user.email=mios@example.invalid",
+                        "commit", "-q", "-am", "newer"], check=True)
+        result = subprocess.run(["bash", "-c", (tree / "install.sh").read_text()], cwd=elsewhere, stdin=subprocess.DEVNULL,
+                                env=dict(env, MIOS_BOOTSTRAP_REPO=tree.as_uri(), MIOS_BOOTSTRAP_ROOT=str(tmp / "c-install.sh")),
+                                capture_output=True, text=True, timeout=60)
+        assert "NEWER-INSTALLER" in result.stdout, result
         # Standalone launcher files cannot borrow a sibling's backend.
         orphan = tmp / "orphan"
         orphan.mkdir()
@@ -1156,59 +1302,25 @@ install_uupd_subsystem
     print("PASS offline updater producer: exact canonical bytes/mode/link/help; six failed/corrupt publication controls reject success")
 
 def test_legacy_bootstrap_failures():
-    source = pathlib.Path(_ROOT, "automation/install-bootstrap.sh").read_text()
-    assert source.endswith('main "$@"\n')
-    definitions = source[:-len('main "$@"\n')]
-    for kind, expected in (("Unsupported", 1), ("Fhs-fedora", 44), ("Bootc", 44)):
-        result = subprocess.run(
-            ["bash", "-c", definitions + '\nrequire_root() { :; }\n'
-             'detect_host_kind() { echo "$MIOS_TEST_KIND"; }\n'
-             'check_network() { echo network-reached; exit 44; }\nmain\n'],
-            env=dict(os.environ, MIOS_TEST_KIND=kind),
-            capture_output=True, text=True)
-        assert result.returncode == expected, (kind, result)
-        if kind == "Unsupported":
-            assert "Host is not Fedora" in result.stderr, result
-            assert "network-reached" not in result.stdout
-        else:
-            assert "network-reached" in result.stdout, result
-    hostname = subprocess.run(
-        ["bash", "-c", definitions + '\nrequire_root() { :; }\n'
-         'detect_host_kind() { echo Fhs-fedora; }\ncheck_network() { :; }\n'
-         'prompt_default() { [[ "$1" != Hostname ]] || { echo "hostname-default=$2" >&2; exit 45; }; echo fixture; }\n'
-         'main\n'],
-        capture_output=True, text=True)
-    assert hostname.returncode == 45, hostname
-    assert "unbound variable" not in hostname.stderr, hostname
-    package_block = re.search(
-        r'^    if \[\[ -n "\$\{all_pkgs// \}" \]\]; then.*?^    fi',
-        source, re.M | re.S)
-    assert package_block, "legacy package install fixture must match"
-    for failure in ("", "packages"):
-        harness = r"""
-set -euo pipefail
-all_pkgs=fixture-system
-log_info() { :; }
-log_ok() { echo "$*"; }
-log_err() { echo "[FAIL] $*" >&2; }
-dnf5() {
-    [[ "$*" != *--skip-unavailable* ]] || exit 63
-    [[ "$MIOS_TEST_FAIL" != packages ]] || return 62
-}
-dnf() { dnf5 "$@"; }
-"""
-        result = subprocess.run(
-            ["bash", "-c", harness + "\nmain() {\n" + package_block.group(0)
-             + "\n}\nmain\n"],
-            env=dict(os.environ, MIOS_TEST_FAIL=failure),
-            capture_output=True, text=True)
-        if failure:
-            assert result.returncode != 0 and "[FAIL]" in result.stderr, result
-            assert "Package stack installation complete" not in result.stdout
-        else:
-            assert result.returncode == 0, result
-            assert "Package stack installation complete" in result.stdout
-    print("PASS legacy unsupported-host guard and failed package transaction")
+    """automation/install-bootstrap.sh starts the one installer, from its checkout or from a clone when it is piped."""
+    entry = pathlib.Path(_ROOT, "automation/install-bootstrap.sh").read_text()
+    with tempfile.TemporaryDirectory(prefix="mios-entry-") as tmp:
+        repo, shims = pathlib.Path(tmp, "repo"), pathlib.Path(tmp, "shims")
+        for directory in (repo / "automation", repo / "installation", shims):
+            directory.mkdir(parents=True)
+        (repo / "automation/install-bootstrap.sh").write_text(entry)
+        (repo / "installation/mios-install.sh").write_text('echo "installer $*"\n')
+        (shims / "git").write_text(f'#!/bin/bash\ncp -a {repo}/. "${{@: -1}}"\n')
+        for booted, target in (("", "fedora"), ("booted", "bootc")):
+            (shims / "bootc").write_text(f"#!/bin/bash\necho '{{\"{booted}\": {{}}}}'\n")
+            for shim in shims.iterdir():
+                shim.chmod(0o755)
+            env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
+            for command, stdin in ((["bash", str(repo / "automation/install-bootstrap.sh"), "--unattended"], ""),
+                                   (["bash", "-s", "--", "--unattended"], entry)):
+                result = subprocess.run(command, input=stdin, cwd=tmp, env=env, capture_output=True, text=True)
+                assert result.returncode == 0 and result.stdout == f"installer {target} --unattended\n", result
+    print("PASS install-bootstrap.sh starts the one installer")
 
 
 # The pre-fix writer, verbatim: the planted defect of the negative controls (line regexes
@@ -1600,6 +1712,13 @@ def main() -> int:
     test_package_list_comes_from_the_toml_not_its_comments()
     test_linux_core_dispatch()
     test_password_prompt_preserves_literal_values()
+    test_prepare_fedora_host()
+    test_conversion_defaults_come_from_the_checkout()
+    test_password_prompt_default()
+    test_installer_elevates_through_bash()
+    test_first_packages_exist_on_a_new_fedora()
+    test_login_groups_and_tailnet_key()
+    test_a_bootc_host_gets_its_profile()
     test_invalid_password_refused_before_account_mutation()
     test_operator_credential_safe_toml_update()
     test_operator_credential_refusal_preserves_tier()

@@ -48,77 +48,19 @@ fi
 
 # A Linux account name is also projected into sysusers/tmpfiles paths.
 [[ "$C_USER" =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ ]] || { mios_err "Invalid SSOT Linux account name"; exit 1; }
-
-_retarget_operator_tmpfiles() {
-    python3 - "$C_USER" "$@" <<'PYTMPFILES'
-import os, re, stat, sys
-user = sys.argv[1]
-if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*[$]?", user):
-    raise ValueError("invalid Linux account name")
-for path in sys.argv[2:]:
-    try:
-        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            st = os.fstat(source)
-            if not stat.S_ISREG(st.st_mode):
-                raise ValueError("tmpfiles source is not regular")
-            with os.fdopen(source, "r", encoding="utf-8", closefd=False) as stream:
-                before = stream.read()
-        finally:
-            os.close(source)
-    except FileNotFoundError:
-        continue
-    rows = []
-    for row in before.splitlines(keepends=True):
-        fields = row.split(None, 6)
-        if len(fields) >= 5 and not row.lstrip().startswith("#"):
-            target = fields[1]
-            if target == "/var/home/mios" or target.startswith("/var/home/mios/"):
-                fields[1] = "/var/home/" + user + target[len("/var/home/mios"):]
-                for index in (3, 4):
-                    if fields[index] == "mios": fields[index] = user
-                row = " ".join(x.rstrip("\n") for x in fields) + "\n"
-            elif fields[0] == "f" and target == "/var/lib/systemd/linger/mios":
-                fields[1] = "/var/lib/systemd/linger/" + user
-                row = " ".join(x.rstrip("\n") for x in fields) + "\n"
-        rows.append(row)
-    after = "".join(rows)
-    if after != before:
-        temporary = path + ".mios-user.tmp"
-        created = False
-        try:
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(st.st_mode))
-            created = True
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write(after)
-            os.replace(temporary, path)
-        finally:
-            if created:
-                try: os.unlink(temporary)
-                except FileNotFoundError: pass
-PYTMPFILES
-}
+if [[ -z "$_live_operator" && "$C_USER" == mios ]]; then
+    mios_err "[identity].username cannot be mios: that is the system account of every MiOS machine"
+    exit 1
+fi
 
 if [[ -n "$_live_operator" ]]; then
-    for g in wheel libvirt kvm video render input dialout docker mios-hermes mios-ai mios-sys; do
+    for g in wheel libvirt kvm video render input dialout docker mios mios-hermes mios-ai mios-sys; do
         if getent group "$g" >/dev/null 2>&1; then usermod -aG "$g" "${C_USER}"; fi
     done
+    install -D -m 0644 /dev/null "/var/lib/systemd/linger/${C_USER}" # its user services start at boot
 else
-mios_log "Creating user ${C_USER} via sysusers"
-if [[ "${C_USER}" != "mios" ]]; then
-    rm -f /usr/lib/sysusers.d/10-mios.conf /usr/lib/sysusers.d/50-mios-users.conf /etc/sysusers.d/10-mios.conf /etc/sysusers.d/50-mios-users.conf 2>/dev/null || true
-    for _f in /usr/lib/sysusers.d/50-mios.conf /etc/sysusers.d/50-mios.conf; do
-        [[ -f "$_f" ]] && sed -i -E '/^[gum][[:space:]]+mios[[:space:]]/d' "$_f"
-    done
-    _retarget_operator_tmpfiles /usr/lib/tmpfiles.d/50-mios.conf /etc/tmpfiles.d/50-mios.conf
-    if getent passwd mios >/dev/null 2>&1; then
-        userdel -f mios 2>/dev/null || true
-    fi
-    if getent group mios >/dev/null 2>&1; then
-        groupdel mios 2>/dev/null || true
-    fi
-
-    cat <<EOF > /usr/lib/sysusers.d/15-mios-custom.conf
+mios_log "Creating login ${C_USER} (UID 1000) via sysusers"
+cat <<EOF > /usr/lib/sysusers.d/15-mios-custom.conf
 g ${C_USER} 1000
 u ${C_USER} 1000:${C_USER} "'MiOS' Custom User" /var/home/${C_USER} /bin/bash
 m ${C_USER} wheel
@@ -129,11 +71,24 @@ m ${C_USER} render
 m ${C_USER} input
 m ${C_USER} dialout
 m ${C_USER} docker
+m ${C_USER} mios
 m ${C_USER} mios-hermes
 m ${C_USER} mios-ai
 m ${C_USER} mios-sys
 EOF
-fi
+# Its home comes from /etc/skel on the first boot. Cursor and fonts are copies: a flatpak sandbox
+# cannot follow a link into /usr. The linger marker keeps its user services running from boot.
+_home="/var/home/${C_USER}"
+cat <<EOF > /usr/lib/tmpfiles.d/15-mios-login.conf
+C ${_home} 0755 ${C_USER} ${C_USER} - /etc/skel
+Z ${_home} - ${C_USER} ${C_USER} -
+d ${_home}/.cache 0755 ${C_USER} ${C_USER} -
+d ${_home}/.cache/oh-my-posh 0755 ${C_USER} ${C_USER} -
+d ${_home}/.config 0755 ${C_USER} ${C_USER} -
+C ${_home}/.local/share/icons/Bibata-Modern-Classic 0755 ${C_USER} ${C_USER} - /usr/share/icons/Bibata-Modern-Classic
+C ${_home}/.local/share/fonts/geist 0755 ${C_USER} ${C_USER} - /usr/share/fonts/geist
+f /var/lib/systemd/linger/${C_USER} 0644 root root -
+EOF
 
 systemd-sysusers --root=/ 2>/dev/null || true
 
@@ -141,12 +96,19 @@ if ! getent passwd "${C_USER}" >/dev/null 2>&1; then
     mios_log "Sysusers did not create ${C_USER}"
     groupadd -g 1000 "${C_USER}" 2>/dev/null || groupadd "${C_USER}" 2>/dev/null || true
     useradd -u 1000 -g "${C_USER}" -m -d "/var/home/${C_USER}" -s /bin/bash "${C_USER}" 2>/dev/null || useradd -m -s /bin/bash "${C_USER}" 2>/dev/null || true
-    for g in wheel libvirt kvm video render input dialout docker mios-hermes mios-ai mios-sys; do
+    for g in wheel libvirt kvm video render input dialout docker mios mios-hermes mios-ai mios-sys; do
         usermod -aG "$g" "${C_USER}" 2>/dev/null || true
     done
 fi
 
 fi
+
+# WSL opens its terminals as the login.
+for _f in /etc/wsl.conf /usr/lib/wsl.conf; do
+    if [[ -f "$_f" ]] && ! grep -qx "default=${C_USER}" "$_f"; then
+        sed -i -E "s/^default=.*/default=${C_USER}/" "$_f"
+    fi
+done
 
 if getent passwd "${C_USER}" >/dev/null; then
     home=$(getent passwd "${C_USER}" | cut -d: -f6)
@@ -214,7 +176,7 @@ if [ -f /usr/share/locale/locale.alias ]; then
 fi
 
 mios_log "Fixing home directory ownership"
-{ awk -F: '$3 >= 1000 && $3 < 65000 {print $1}' /etc/passwd; echo "mios"; } | sort -u | while read -r u; do
+awk -F: '$3 >= 1000 && $3 < 65000 {print $1}' /etc/passwd | while read -r u; do
     if getent passwd "$u" >/dev/null 2>&1; then
         home=$(getent passwd "$u" | cut -d: -f6)
         if [ -d "$home" ]; then

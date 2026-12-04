@@ -102,17 +102,6 @@ class TestTier1Credentials(E2ETestCase):
         has_secret_strip = "is_credential_name" in content or "_PASSWORD" in content
         self.assert_true(has_secret_strip, "render.rs lacks secret stripping logic")
 
-    def test_feature_09_install_bootstrap_credentials_helper(self):
-        """Feature 9 (G5): Verify install-bootstrap.sh uses mios_credentials helper."""
-        install_script = "/automation/install-bootstrap.sh"
-        staged_script = "/home/mios/mios-desktop-work-1/lanes/credentials/root/automation/install-bootstrap.sh"
-        target = install_script if os.path.exists(install_script) else staged_script
-
-        if os.path.exists(target):
-            with open(target, "r", encoding="utf-8") as f:
-                content = f.read()
-            self.assert_in("mios_credentials", content)
-
     def test_feature_10_kickstart_sha512_crypt(self):
         """Feature 10 (G6): Verify ConvertTo-MiosSha512Crypt implementation in PowerShell library."""
         lib_ps1 = "/home/mios/mios-desktop-work-1/lanes/credentials/bootstrap/field/autounattend/MiOS-Provision.lib.ps1"

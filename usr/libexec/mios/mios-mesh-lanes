@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# AI-hint: Gives this machine the AI lanes of the owner's other MiOS machines: it finds them on the tailnet and writes them as [nodes.*] into the host tier.
+# AI-related: /usr/share/mios/mios.toml [tailscale.ai_lanes] [nodes.*], mios-mesh-lanes.timer, usr/lib/mios/agent-pipe/mios_pipe/routing/agentreg.py
+# AI-functions: tailnet_status, machines, lane_templates, served_models, render, main
+"""mios-mesh-lanes: the AI lanes of the owner's other MiOS machines.
+
+Writes /etc/mios/mios.d/67-mesh-lanes.toml with the lanes ([tailscale.ai_lanes].nodes) of every machine
+on the tailnet that has a MiOS name and belongs to the owner of this one. A lane is added once it serves
+its model and stays while its machine is on the tailnet: the agent pipe's health gate skips a lane that is
+off. A lane that another host file already names is left to that file.
+"""
+import fnmatch
+import glob
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+import urllib.request
+
+sys.path.insert(0, "/usr/lib/mios")
+OUT = "/etc/mios/mios.d/67-mesh-lanes.toml"
+
+
+def tailnet_status(config: dict) -> dict:
+    """`tailscale status --json` of this machine; a WSL guest asks its Windows host."""
+    command = ["tailscale"]
+    if os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop") or os.path.isdir("/run/WSL"):
+        command = ["runuser", "-u", config["identity"]["username"], "--", config["tailscale"]["status"]["windows_cli"]]
+    result = subprocess.run(command + ["status", "--json"], capture_output=True, text=True, timeout=20, check=True)
+    return json.loads(result.stdout)
+
+
+def machines(status: dict, pattern: str) -> dict[str, str]:
+    """{name: tailnet IPv4} of the owner's other MiOS machines. Prompts go to these lanes, so a machine of
+    another account never counts; a tagged machine counts when this one has the same tag."""
+    own = status["Self"]
+    found = {}
+    for peer in (status.get("Peer") or {}).values():
+        name = str(peer.get("DNSName") or peer.get("HostName") or "").split(".")[0].lower()
+        tags = set(peer.get("Tags") or ())
+        if not re.fullmatch(r"[a-z0-9-]+", name) or not fnmatch.fnmatch(name, pattern):
+            continue
+        if not (tags & set(own.get("Tags") or ()) if tags else peer.get("UserID") == own.get("UserID")):
+            continue
+        for address in peer.get("TailscaleIPs") or ():
+            if ipaddress.ip_address(address).version == 4:
+                found[name] = address
+    return found
+
+
+def lane_templates(config: dict) -> dict[str, tuple[int, dict]]:
+    """{lane: (port, node)} from this machine's own [nodes.*]: every MiOS machine serves the same lanes."""
+    lanes = {}
+    for name in config["tailscale"]["ai_lanes"]["nodes"]:
+        node = config["nodes"][name]
+        port = re.search(r":\$\{MIOS_PORTS_(\w+)\}/|:(\d+)/", node["endpoint"])
+        lanes[name.removeprefix("local-")] = (int(port[2] or config["ports"][port[1].lower()]), node)
+    return lanes
+
+
+def served_models(endpoint: str, timeout: float) -> list[str]:
+    try:
+        with urllib.request.urlopen(f"{endpoint}/models", timeout=timeout) as reply:
+            return [row["id"] for row in json.load(reply)["data"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def render(config: dict, status: dict, previous: dict, others: set[str], models=served_models) -> str:
+    settings = config["tailscale"]["ai_lanes"]
+    nodes = {}
+    for machine, address in sorted(machines(status, settings["hosts"]).items()):
+        for lane, (port, template) in lane_templates(config).items():
+            name, endpoint = f"{machine}-{lane}", f"http://{address}:{port}/v1"
+            if endpoint in others:
+                continue
+            if template["model"] in models(endpoint, settings["timeout_s"]):
+                nodes[name] = {"endpoint": endpoint, "model": template["model"], "lane": template["lane"], "api": template["api"],
+                               "blade": machine, "sub_lane": name, "role": "research", "health_gate": True}
+            elif previous.get(name, {}).get("endpoint") == endpoint:
+                nodes[name] = previous[name]
+    text = "# Written by mios-mesh-lanes: the AI lanes of the other MiOS machines on this tailnet.\n"
+    for name, node in nodes.items():
+        text += f"\n[nodes.{name}]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in node.items())
+    return text
+
+
+def main() -> int:
+    if len(sys.argv) > 1:
+        print(__doc__, file=sys.stderr)
+        return 0 if sys.argv[1] in ("-h", "--help") else 2
+    import mios_toml
+    config = mios_toml.load_merged()
+    if not config["tailscale"]["ai_lanes"]["enabled"]:
+        return 0
+    try:
+        status = tailnet_status(config)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"mios-mesh-lanes: this machine is not on the tailnet ({type(exc).__name__})")
+        return 0
+    previous, others, before = {}, set(), None
+    for path in ["/etc/mios/mios.toml", *glob.glob("/etc/mios/mios.d/*.toml")]:
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            nodes = tomllib.loads(text).get("nodes", {})
+            if path == OUT:
+                previous, before = nodes, text
+            else:
+                others |= {str(node.get("endpoint", "")).rstrip("/") for node in nodes.values()}
+    after = render(config, status, previous, others)
+    if after != before:
+        with open(OUT + ".new", "w", encoding="utf-8") as handle:
+            handle.write(after)
+        os.chmod(OUT + ".new", 0o644)
+        os.replace(OUT + ".new", OUT)
+        print(f"mios-mesh-lanes: {after.count('[nodes.')} lanes of other machines")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -13,13 +13,6 @@ ROOT="$(cd "$_self_dir/.." && pwd)"
 # shellcheck source=/dev/null
 source "$_self_dir/lib/common.sh"
 
-if id -u mios >/dev/null 2>&1; then
-    # Declared then assigned: `export X="$(cmd)"` masks the command's exit status.
-    MIOS_CODE_SERVER_UID="$(id -u mios)"
-    MIOS_CODE_SERVER_GID="$(id -g mios)"
-    export MIOS_CODE_SERVER_UID MIOS_CODE_SERVER_GID
-fi
-
 mios_log "Render Quadlet placeholders from mios.toml"
 
 # No `command -v miosd` branch: unreachable at bake (task_962). Dispatch is by

@@ -283,7 +283,8 @@ disable ceph-osd@.service
 
 # --- Optional / Fail-silent (default disabled) ---
 enable fapolicyd.service
-disable tailscaled.service
+# Every machine joins the tailnet ([tailscale]); WSL guests use their Windows host's.
+enable tailscaled.service
 enable mios-pxe-hub.service
 # Optional Open Terminal backend: the image installs it but never starts it; the
 # operator enables it once /etc/mios/open-terminal/api.key is provisioned.
@@ -402,6 +403,7 @@ enable mios-ras-check.timer
 disable mios-ras-check.service
 disable mios-podman-gc.service
 enable mios-tailscale-sync.timer
+enable mios-mesh-lanes.timer
 disable mios-tailscale-sync.service
 # Static oneshots their consumers Require before each start; never on their own.
 disable mios-agent-share-config.service

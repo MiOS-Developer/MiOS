@@ -239,6 +239,10 @@ OnUnitActiveSec = "1h"
 [units."mios-ras-check.timer".Install]
 WantedBy = "timers.target"
 
+[units."tailscaled.service.d/10-mios.conf".Unit]
+comment = "# AI-hint: A WSL guest is on the tailnet through its Windows host, so tailscaled does not start there.\n# AI-related: mios-tailscale-sync.service"
+ConditionVirtualization = "!wsl"
+
 [units."mios-tailscale-sync.service".Unit]
 comment = "# AI-hint: Oneshot that applies SSOT [tailscale] to the live node with `tailscale set`, fails the exit node over along [tailscale].exit_nodes and hosts [tailscale.services]. On a WSL guest it hosts the services on the Windows host's Tailscale and changes nothing else there.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, mios-tailscale-sync.timer, tailscaled.service"
 Description = "'MiOS' Tailscale SSOT sync and exit-node failover"
@@ -255,6 +259,30 @@ RuntimeDirectoryPreserve = "yes"
 
 [units."mios-tailscale-sync.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-mesh-lanes.service".Unit]
+comment = "# AI-hint: Adds the AI lanes of the owner's other MiOS machines on the tailnet ([tailscale.ai_lanes]) to this machine.\n# AI-related: /usr/libexec/mios/mios-mesh-lanes, mios-mesh-lanes.timer"
+Description = "'MiOS' AI lanes of the other machines"
+After = ["tailscaled.service", "network-online.target"]
+Wants = ["network-online.target"]
+
+[units."mios-mesh-lanes.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-mesh-lanes"
+ProtectSystem = "strict"
+ReadWritePaths = "/etc/mios"
+PrivateTmp = "yes"
+
+[units."mios-mesh-lanes.timer".Unit]
+comment = "# AI-hint: Re-runs mios-mesh-lanes so the AI lanes follow the machines that join and leave the tailnet.\n# AI-related: mios-mesh-lanes.service, timers.target"
+Description = "Periodic 'MiOS' AI lane discovery"
+
+[units."mios-mesh-lanes.timer".Timer]
+OnBootSec = "5min"
+OnUnitActiveSec = "15min"
+
+[units."mios-mesh-lanes.timer".Install]
+WantedBy = "timers.target"
 
 [units."mios-tailscale-sync.timer".Unit]
 comment = "# AI-hint: Re-runs mios-tailscale-sync so the exit node follows [tailscale].exit_nodes as peers come and go.\n# AI-related: mios-tailscale-sync.service, timers.target"
@@ -2888,7 +2916,7 @@ api         = "llamacpp"
 health_gate = true             # inert until the gated mios-llm-heavy.service is enabled + reachable
 [nodes.local-llamaswap]
 endpoint    = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
-model       = "mios-agent-cpu" # a resident alias of the light lane's model map
+model       = "lfm2:700m"      # [ai].micro_model, resident in the light lane (mios-agent-cpu is the CPU lane's)
 lane        = "cpu"            # llama.cpp serving lane, not the dGPU semaphore
 api         = "llamacpp"       # /slots KV-paging, no tool_choice=required
 health_gate = true             # inert until GGUFs are provisioned + the lane is up
@@ -9688,6 +9716,7 @@ pkgs = [
     "arndawg.tmux-windows",          # native tmux for Windows (terminal multiplexer)
     "fastfetch-cli.fastfetch",       # fastfetch
     "Anchore.Syft",                  # syft (CycloneDX / SPDX SBOM generator)
+    "Tailscale.Tailscale",           # the machine's tailnet node (its MiOS-DEV guest has none)
 ]
 
 # Post-install PATH verification probes -- the binaries build-mios.ps1's
@@ -9828,8 +9857,6 @@ sections = [
 [packages.repos]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
-    "rpmfusion-free-release-rawhide",
-    "rpmfusion-nonfree-release-rawhide",
     "fedora-workstation-repositories",
     "dnf-plugins-core",
     "dnf5-plugins",
@@ -13114,6 +13141,15 @@ description   = "mios-cloud"
 token_file    = ""
 timeout_s     = 20
 
+# The AI lanes of the owner's other MiOS machines: mios-mesh-lanes looks for tailnet machines named `hosts`
+# that belong to this one's account (or share its tag) and adds the lanes `nodes` ([nodes.*]) that answer.
+# No tailnet address is in the vendor file. A lane a host file already names is left to that file.
+[tailscale.ai_lanes]
+enabled   = true
+hosts     = "mios-*"
+nodes     = ["local-heavy", "local-cpu", "local-llamaswap"]
+timeout_s = 4
+
 # Exit nodes as a standby failover. Each mios-tailscale-sync run pings `probe`
 # directly through the lowest-metric default route; while that loses at most
 # max_extra_loss_pct and no exit node is active, exit nodes stay on standby
@@ -13657,8 +13693,8 @@ categories = [
     "dev_vm_essentials", "devcontainer", "mcp", "agent_cli", "sbom-tools", "boot", "wintools",
     "gpu-nvidia-runtime",
 ]
-# Rawhide RPM Fusion / workstation repo packages are wrong for a stable release.
-skip_packages = ["rpmfusion-free-release-rawhide", "rpmfusion-nonfree-release-rawhide", "fedora-workstation-repositories"]
+# The workstation repo package is not for this host.
+skip_packages = ["fedora-workstation-repositories"]
 # Extra package repositories (rpm URLs) and packages that are not in [packages.*].
 extra_repo_rpms = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.rpm"]
 extra_packages  = ["powershell", "tmux", "btop", "git", "rsync", "dnf-plugins-core", "wimlib-utils", "xorriso", "cabextract", "chntpw", "aria2"]
@@ -21326,6 +21362,8 @@ mirror_files = [
   "installation/mios-install.sh",
   "installation/mios-install.ps1",
   "installation/bin/7z.dll",
+  # The Linux installer names the login with it before this repo is on the machine.
+  "usr/libexec/mios/user/uid_enforce.py",
   # The one MiOS dev image; the same bytes build from either repo root.
   ".devcontainer/Containerfile",
   # Harness settings: the no-merge deny applies in every MiOS repo.
@@ -21344,6 +21382,11 @@ mirror_toml_tables = ["ports", "colors"]
 # Single keys "<dotted.table>.<key>" mirrored by value; the rest of each table stays repo-owned.
 mirror_toml_keys = [
   "bootstrap.dev_vm.minimum_cpus",
+  # What the installer offers on a machine that has no mios.toml yet.
+  "identity.username",
+  "identity.fullname",
+  "identity.hostname",
+  "identity.default_password",
   "theme.padding",
   "theme.scrollbar_state",
   "bootstrap.windows_install_mode",
@@ -21874,6 +21917,7 @@ unit = [
     "tests/test-session-migrate.py",
     "tests/test-ptp-time.py",
     "tests/test-uid-enforcement.py",
+    "tests/test-mesh-lanes.py",
     "tests/test-mcp.py",
     "tests/test-acoustic-wakeword-pipeline.py",
     "tests/test-nix-project.py",
@@ -27578,8 +27622,8 @@ ExecStart = "/bin/sh -c 'for h in windows windowsPE; do [ -w /proc/sys/fs/binfmt
 WantedBy = 'multi-user.target default.target'
 
 [units."mios-wsl-runtime-dir.service".Unit]
-comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the mios user on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.\n# AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target"
-comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the canonical mios\n# user on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
+comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.\n# AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target"
+comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the login (uid 1000)\n# on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
 Description = "'MiOS' WSL2 user-runtime-dir fallback"
 Documentation = 'https://github.com/mios-dev/MiOS'
 ConditionVirtualization = 'wsl'
@@ -27589,8 +27633,8 @@ Before = 'multi-user.target'
 [units."mios-wsl-runtime-dir.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-comment_1 = "# Resolve mios uid/gid via getent (handles future renumbering). Failures are\n# non-fatal -- if the user doesn't exist yet, sysusers / wsl-firstboot will\n# create it and a subsequent boot will populate the directory."
-ExecStart = "/bin/bash -c '\\\n    getent passwd mios >/dev/null 2>&1 || exit 0; \\\n    UID_=$(id -u mios); GID_=$(id -g mios); \\\n    install -d -m 0700 -o \"$UID_\" -g \"$GID_\" \"/run/user/$UID_\"; \\\n    # WSLg materializes /mnt/wslg/runtime-dir/wayland-0 a few seconds \\\n    # after distro init. Wait up to 30s before bailing so the symlink \\\n    # ALWAYS gets created on a healthy WSLg distro. \\\n    for _ in $(seq 1 60); do \\\n        [ -S /mnt/wslg/runtime-dir/wayland-0 ] && break; \\\n        [ -S /mnt/wslg/wayland-0 ] && break; \\\n        sleep 0.5; \\\n    done; \\\n    if [ -S /mnt/wslg/runtime-dir/wayland-0 ] || [ -S /mnt/wslg/wayland-0 ]; then \\\n        src=/mnt/wslg/runtime-dir/wayland-0; [ -S \"$src\" ] || src=/mnt/wslg/wayland-0; \\\n        ln -sfn \"$src\" \"/run/user/$UID_/wayland-0\"; \\\n        [ -S \"${src}.lock\" ] && ln -sfn \"${src}.lock\" \"/run/user/$UID_/wayland-0.lock\" || true; \\\n        chown -h \"$UID_:$GID_\" \"/run/user/$UID_/wayland-0\" \"/run/user/$UID_/wayland-0.lock\" 2>/dev/null || true; \\\n    fi; \\\n    : > \"/var/lib/systemd/linger/mios\" 2>/dev/null || true; \\\n    systemctl start \"user@$UID_.service\" 2>/dev/null || true'"
+comment_1 = "# The login has uid 1000. Failures are non-fatal: a login created later gets\n# the directory at the next boot."
+ExecStart = "/bin/bash -c '\\\n    UID_=1000; GID_=$(id -g 1000) || exit 0; \\\n    install -d -m 0700 -o \"$UID_\" -g \"$GID_\" \"/run/user/$UID_\"; \\\n    # WSLg materializes /mnt/wslg/runtime-dir/wayland-0 a few seconds \\\n    # after distro init. Wait up to 30s before bailing so the symlink \\\n    # ALWAYS gets created on a healthy WSLg distro. \\\n    for _ in $(seq 1 60); do \\\n        [ -S /mnt/wslg/runtime-dir/wayland-0 ] && break; \\\n        [ -S /mnt/wslg/wayland-0 ] && break; \\\n        sleep 0.5; \\\n    done; \\\n    if [ -S /mnt/wslg/runtime-dir/wayland-0 ] || [ -S /mnt/wslg/wayland-0 ]; then \\\n        src=/mnt/wslg/runtime-dir/wayland-0; [ -S \"$src\" ] || src=/mnt/wslg/wayland-0; \\\n        ln -sfn \"$src\" \"/run/user/$UID_/wayland-0\"; \\\n        [ -S \"${src}.lock\" ] && ln -sfn \"${src}.lock\" \"/run/user/$UID_/wayland-0.lock\" || true; \\\n        chown -h \"$UID_:$GID_\" \"/run/user/$UID_/wayland-0\" \"/run/user/$UID_/wayland-0.lock\" 2>/dev/null || true; \\\n    fi; \\\n    : > \"/var/lib/systemd/linger/$(id -un 1000)\" 2>/dev/null || true; \\\n    systemctl start \"user@$UID_.service\" 2>/dev/null || true'"
 
 [units."mios-wsl-runtime-dir.service".Install]
 WantedBy = 'multi-user.target'
@@ -28090,7 +28134,7 @@ Type = 'oneshot'
 comment_1 = "# XDG_SESSION_CLASS=user is required by localsearch-3 (the renamed\n# tracker3 indexer) and several other GNOME services that gate on\n# being a real \"user\" session. WSLg has no display manager to set\n# it; without it, dbus activation of org.freedesktop.Tracker3.Miner.Files\n# fails with \"unit failed\", nautilus then crashes on the SPARQL\n# backend ServiceUnknown error -> GLib G_IS_OBJECT assertion.\n# Operator-confirmed 2026-05-10 via journalctl --user -u\n# localsearch-3.service: \"skipped, unmet condition check\n# ConditionEnvironment=XDG_SESSION_CLASS=user\".  Force-setting it\n# here unblocks the whole chain."
 ExecStart = '/usr/bin/systemctl --user set-environment XDG_SESSION_CLASS=user'
 comment_2 = "# XDG_DATA_DIRS must include flatpak's exports/share dirs so WSLg's\n# app-list-monitor sees the flatpak .desktop files and registers them\n# as native Windows Start Menu entries via the RDP-RAIL bridge.\n# Without this, only system /usr/share/applications/*.desktop are\n# discovered -- every installed flatpak (Epiphany, Nautilus, gnome-\n# software, etc.) is invisible to Windows. Operator-flagged\n# 2026-05-10 \"flatpak apps no longer showing in windows as native apps.\"\n# Order: ~/.local first (per-user installs), then /var/lib (system-wide\n# installs), then standard /usr/local/share + /usr/share."
-"ExecStart#2" = ['/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=/var/home/mios/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share', '/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER', '/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER']
+"ExecStart#2" = ['/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=%h/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share', '/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER', '/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER']
 RemainAfterExit = 'yes'
 
 [user_units."mios-wsl-env-import.service".Install]

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# AI-hint: mios-mesh-lanes gives a new machine the AI lanes of the owner's other MiOS machines, and of nobody else's.
+# AI-related: usr/libexec/mios/mios-mesh-lanes, usr/share/mios/mios.toml [tailscale.ai_lanes]
+"""No command runs and nothing is contacted: the tailnet status and the served models are fixtures."""
+
+import importlib.machinery
+import importlib.util
+import pathlib
+import tomllib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+LOADER = importlib.machinery.SourceFileLoader("mesh_lanes", str(ROOT / "usr/libexec/mios/mios-mesh-lanes"))
+lanes = importlib.util.module_from_spec(importlib.util.spec_from_loader("mesh_lanes", LOADER))
+LOADER.exec_module(lanes)
+
+
+def peer(name, address, user=1, tags=None):
+    return {"DNSName": f"{name}.example.ts.net.", "HostName": name, "UserID": user, "Tags": tags, "TailscaleIPs": [address, "fd7a::1"]}
+
+
+class TestMeshLanes(unittest.TestCase):
+    def setUp(self):
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as handle:
+            self.config = tomllib.load(handle)
+        self.config["ports"] = {"cpu_node": 8510, "llm_heavy": 8520, "llm_light": 8500}
+        self.status = {"Self": peer("mios-new", "100.64.0.1"), "Peer": {
+            "a": peer("mios-x1", "100.64.0.2"),
+            "b": peer("mios-x2", "100.64.0.3"),
+            "phone": peer("pixel", "100.64.0.4"),
+            "shared": peer("mios-stranger", "100.64.0.5", user=2),
+            "tagged": peer("mios-cloud", "100.64.0.6", user=3, tags=["tag:other"])}}
+        self.asked = []
+
+    def models(self, up):
+        def ask(endpoint, _timeout):
+            self.asked.append(endpoint)
+            return up.get(endpoint, [])
+        return ask
+
+    def nodes(self, up, previous=None, others=()):
+        text = lanes.render(self.config, self.status, previous or {}, set(others), self.models(up))
+        return tomllib.loads(text).get("nodes", {})
+
+    def test_the_lanes_of_the_owners_machines(self):
+        nodes = self.nodes({"http://100.64.0.2:8520/v1": ["mios-heavy"], "http://100.64.0.3:8500/v1": ["lfm2:700m"]})
+        self.assertEqual(sorted(nodes), ["mios-x1-heavy", "mios-x2-llamaswap"])
+        self.assertEqual(nodes["mios-x1-heavy"], {
+            "endpoint": "http://100.64.0.2:8520/v1", "model": "mios-heavy", "lane": "gpu", "api": "llamacpp",
+            "blade": "mios-x1", "sub_lane": "mios-x1-heavy", "role": "research", "health_gate": True})
+        # A lane that only passes its model on to another lane would be the same lane twice.
+        self.assertEqual(self.nodes({"http://100.64.0.2:8500/v1": ["cpu-node/mios-agent-cpu", "nomic-embed-text"]}), {})
+
+    def test_nobody_elses_machine_is_contacted(self):
+        self.nodes({})
+        self.assertEqual({url.split("/")[2].split(":")[0] for url in self.asked}, {"100.64.0.2", "100.64.0.3"})
+        self.status["Self"]["Tags"] = ["tag:other"]
+        self.nodes({})
+        self.assertIn("http://100.64.0.6:8500/v1", self.asked)
+
+    def test_a_machine_that_is_off_keeps_its_lanes_until_it_leaves(self):
+        up = {"http://100.64.0.2:8520/v1": ["mios-heavy"]}
+        first = self.nodes(up)
+        self.assertEqual(self.nodes({}, previous=first), first)
+        del self.status["Peer"]["a"]
+        self.assertEqual(self.nodes({}, previous=first), {})
+
+    def test_a_lane_the_owner_wrote_down_is_left_to_that_file(self):
+        self.assertEqual(self.nodes({"http://100.64.0.2:8520/v1": ["mios-heavy"]}, others=["http://100.64.0.2:8520/v1"]), {})
+
+    def test_it_runs_on_every_machine(self):
+        self.assertIn("enable mios-mesh-lanes.timer", (ROOT / "usr/lib/systemd/system-preset/90-mios.preset").read_text().splitlines())
+        self.assertEqual(self.config["units"]["mios-mesh-lanes.service"]["Service"]["ExecStart"], "/usr/libexec/mios/mios-mesh-lanes")
+        # The running agent pipe reads the new lanes without a restart.
+        self.assertIn(lanes.OUT, (ROOT / "usr/lib/mios/agent-pipe/server.py").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
