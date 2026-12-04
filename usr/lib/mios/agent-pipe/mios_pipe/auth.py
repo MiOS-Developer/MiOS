@@ -11,6 +11,7 @@ import ipaddress
 import json
 import secrets
 import time
+import uuid
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import APIRouter, Request
@@ -227,14 +228,16 @@ class TailnetSignIn:
 
 
 # The Portal is the login of the other MiOS services: they ask /portal/session about each request. A program gets a
-# token for one service's host through the MCP authorization flow (OAuth 2.1 with PKCE).
+# token for one service's host through the MCP authorization flow (OAuth 2.1 with PKCE). The programs and their
+# single-use codes are in PostgreSQL (portal_client, portal_code), and no answer from it refuses.
 signin_router = APIRouter()
 CODE_TTL_S = 60
-_CODES: dict[str, dict] = {}    # the authorization codes not used yet
+MAX_UNUSED_CLIENTS = 1000       # anyone on the tailnet may register; a program nobody allowed yet makes room
+_LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 _ALLOW_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>MiOS sign-in</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head><body><h1>Allow this program?</h1>
-<p>A program on this device asks to use <b>{host}</b> as <b>{user}</b>.</p><form method="post"><button>Allow</button></form>
+<p>{who} asks to use <b>{host}</b> as <b>{user}</b>.</p><form method="post"><button>Allow</button></form>
 <p>If you did not start this, close the page.</p></body></html>"""
 
 
@@ -276,6 +279,32 @@ async def portal_session(request: Request, host: str = "") -> JSONResponse:
     return JSONResponse({"signed_in": False}, status_code=503 if rows is None else 401)
 
 
+def _refuse(error, status=400):
+    return JSONResponse({"error": error}, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _url(text):
+    try:
+        return urlsplit(text)
+    except ValueError:
+        return urlsplit("")
+
+
+def _redirect_ok(uri):
+    """A callback a program may register: https, or http on the person's own device."""
+    to = _url(uri) if isinstance(uri, str) and len(uri) <= 500 else _url("")
+    return not to.fragment and (to.scheme == "https" and bool(to.hostname)
+                                or to.scheme == "http" and to.hostname in _LOOPBACK)
+
+
+def _same_redirect(asked, registered):
+    """Exactly the registered callback; on the person's own device any port (RFC 8252)."""
+    a, r = _url(asked), _url(registered)
+    return asked == registered or (
+        a.scheme == r.scheme == "http" and a.hostname == r.hostname and r.hostname in _LOOPBACK
+        and a._replace(netloc="") == r._replace(netloc=""))
+
+
 @signin_router.get("/.well-known/oauth-authorization-server")
 async def oauth_metadata(request: Request) -> JSONResponse:
     here = str(request.base_url).rstrip("/")
@@ -283,60 +312,94 @@ async def oauth_metadata(request: Request) -> JSONResponse:
         "issuer": here, "authorization_endpoint": f"{here}/portal/authorize", "token_endpoint": f"{here}/portal/token",
         "registration_endpoint": f"{here}/portal/register", "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code"], "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none"]})
+        "token_endpoint_auth_methods_supported": ["none"], "authorization_response_iss_parameter_supported": True})
 
 
 @signin_router.post("/portal/register")
 async def oauth_register(request: Request) -> JSONResponse:
-    """A program registers itself. Nothing is kept: PKCE and a redirect to the person's own device protect the code."""
+    """A program registers the exact callbacks its codes may go to."""
+    from mios_pipe.memory import pg
     try:
         redirects = (await request.json())["redirect_uris"]
     except (ValueError, KeyError, TypeError):
-        return JSONResponse({"error": "invalid_client_metadata"}, status_code=400)
-    return JSONResponse({"client_id": "mios", "redirect_uris": redirects, "token_endpoint_auth_method": "none",
-                         "grant_types": ["authorization_code"], "response_types": ["code"]}, status_code=201)
+        redirects = None
+    if not (isinstance(redirects, list) and 0 < len(redirects) <= 10 and all(_redirect_ok(uri) for uri in redirects)):
+        return _refuse("invalid_redirect_uri")
+    client = uuid.uuid4().hex
+    if not await pg.execute("INSERT INTO portal_client (client_id, redirect_uris, created, allowed)"
+                            " VALUES (%(id)s, %(uris)s, %(now)s, 0)",
+                            {"id": client, "uris": json.dumps(redirects), "now": time.time()}):
+        return _refuse("temporarily_unavailable", 503)
+    await pg.execute("DELETE FROM portal_client WHERE allowed = 0 AND client_id NOT IN (SELECT client_id FROM"
+                     " portal_client WHERE allowed = 0 ORDER BY created DESC LIMIT %(keep)s)", {"keep": MAX_UNUSED_CLIENTS})
+    return JSONResponse({"client_id": client, "redirect_uris": redirects, "token_endpoint_auth_method": "none",
+                         "grant_types": ["authorization_code"], "response_types": ["code"]}, status_code=201,
+                        headers={"Cache-Control": "no-store"})
 
 
 @signin_router.api_route("/portal/authorize", methods=["GET", "POST"])
 async def oauth_authorize(request: Request) -> Response:
-    """Ask the signed-in person, then send a single-use code to the program on their device."""
+    """Ask the signed-in person, then send a single-use code to the program's registered callback. A request that is
+    wrong in any way stays here: an error is never forwarded to a callback nobody vetted."""
+    from mios_pipe.memory import pg
     from mios_pipe.routing import portal
     ask = request.query_params
-    host, back = urlsplit(ask.get("resource", "")).netloc.lower(), ask.get("redirect_uri", "")
-    to = urlsplit(back)
-    if not (host and ask.get("code_challenge") and ask.get("code_challenge_method") == "S256"
-            and ask.get("response_type") == "code" and to.scheme == "http"
-            and to.hostname in ("127.0.0.1", "localhost", "::1") and _own_page(request)):
-        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    client, back, resource = ask.get("client_id", ""), ask.get("redirect_uri", ""), ask.get("resource", "")
+    target = _url(resource)
+    # A character PostgreSQL refuses would be a database error, which pauses the database for everyone.
+    plain = "".join((client, back, resource, ask.get("code_challenge", "")))
+    if not (plain.isascii() and plain.isprintable() and client and _redirect_ok(back) and target.netloc and not target.fragment and ask.get("code_challenge")
+            and ask.get("code_challenge_method") == "S256" and ask.get("response_type") == "code" and _own_page(request)):
+        return _refuse("invalid_request")
+    rows = await pg.execute("SELECT redirect_uris FROM portal_client WHERE client_id = %(id)s", {"id": client}, fetch=True)
+    if rows is None:
+        return _refuse("temporarily_unavailable", 503)
+    if not any(_same_redirect(back, uri) for row in rows for uri in json.loads(row["redirect_uris"])):
+        return _refuse("invalid_client")
     user = _session_user(request.cookies.get(portal.PORTAL_COOKIE))
     if not user:
         response = RedirectResponse("/login", status_code=303)
         response.set_cookie("mios_next", f"{request.url.path}?{request.url.query}", max_age=600, httponly=True,
                             samesite="lax", path="/portal/login")
         return response
+    to = _url(back)
     if request.method == "GET":
-        return HTMLResponse(_ALLOW_HTML.format(host=html.escape(host), user=html.escape(user)), headers={
+        who = "A program on this device" if to.hostname in _LOOPBACK else f"The website <b>{html.escape(to.hostname)}</b>"
+        return HTMLResponse(_ALLOW_HTML.format(who=who, host=html.escape(target.netloc), user=html.escape(user)), headers={
             "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
-    now = time.time()
-    for old in [c for c, grant in _CODES.items() if grant["expires"] < now]:
-        del _CODES[old]
-    code = secrets.token_urlsafe(32)
-    _CODES[code] = {"expires": now + CODE_TTL_S, "user": user, "host": host, "back": back,
-                    "challenge": ask["code_challenge"]}
-    answer = urlencode({"code": code, **({"state": ask["state"]} if "state" in ask else {})})
+    code, now = secrets.token_urlsafe(32), time.time()
+    await pg.execute("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
+    saved = await pg.execute(
+        "INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, username, expires) VALUES"
+        " (%(code)s, %(id)s, %(back)s, %(resource)s, %(challenge)s, %(user)s, %(expires)s)",
+        {"code": hashlib.sha256(code.encode()).hexdigest(), "id": client, "back": back, "resource": resource,
+         "challenge": ask["code_challenge"], "user": user, "expires": now + CODE_TTL_S})
+    if not (saved and await pg.execute("UPDATE portal_client SET allowed = 1 WHERE client_id = %(id)s", {"id": client})):
+        return _refuse("temporarily_unavailable", 503)
+    answer = urlencode({"code": code, "iss": str(request.base_url).rstrip("/"),
+                        **({"state": ask["state"]} if "state" in ask else {})})
     return RedirectResponse(f"{back}{'&' if to.query else '?'}{answer}", status_code=303)
 
 
 @signin_router.post("/portal/token")
 async def oauth_token(request: Request) -> JSONResponse:
-    """Change a code for a token that works on one host."""
+    """Change a code for a token that works on one host. Only the program, callback, resource and proof it was made for
+    can use it."""
+    from mios_pipe.memory import pg
     from mios_pipe.routing import portal
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
-    grant = _CODES.pop(form.get("code", ""), None)      # taken out first: a code never gets a second try
+    # One statement takes the code out, so of two exchanges at once only one finds it, on any machine of this database.
+    rows = await pg.execute("DELETE FROM portal_code WHERE code_hash = %(code)s RETURNING client_id, redirect_uri, resource,"
+                            " challenge, username, expires",
+                            {"code": hashlib.sha256(form.get("code", "").encode()).hexdigest()}, fetch=True)
+    if rows is None:
+        return _refuse("temporarily_unavailable", 503)
     proof = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).rstrip(b"=")
-    if not (grant and grant["expires"] > time.time() and form.get("grant_type") == "authorization_code"
-            and form.get("redirect_uri") == grant["back"] and hmac.compare_digest(proof, grant["challenge"].encode())):
-        return JSONResponse({"error": "invalid_grant"}, status_code=400)
-    body = portal._portal_make_token(grant["user"]).partition(".")[0]
-    return JSONResponse({"access_token": f"{body}.{_signature(body, grant['host'])}", "token_type": "Bearer",
-                         "expires_in": portal.PORTAL_SESSION_TTL}, headers={"Cache-Control": "no-store"})
+    if not (rows and rows[0]["expires"] > time.time() and form.get("grant_type") == "authorization_code"
+            and all(form.get(name) == rows[0][name] for name in ("client_id", "redirect_uri", "resource"))
+            and hmac.compare_digest(proof, rows[0]["challenge"].encode())):
+        return _refuse("invalid_grant")
+    body = portal._portal_make_token(rows[0]["username"]).partition(".")[0]
+    token = f"{body}.{_signature(body, _url(rows[0]['resource']).netloc.lower())}"
+    return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": portal.PORTAL_SESSION_TTL},
+                        headers={"Cache-Control": "no-store"})
