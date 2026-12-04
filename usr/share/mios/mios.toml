@@ -73,7 +73,6 @@ open_ports = [
   "forge_http",
   "open_webui",
   "code_server",
-  "hermes",
   "searxng",
   "cockpit",
   "hermes_dashboard",
@@ -110,7 +109,7 @@ tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "hig
 # omitted (loopback-only listener). Every rule is scoped to remote_addresses;
 # an empty or unscoped list (Any, 0.0.0.0/0, ::/0) opens nothing.
 [firewall.windows]
-expose           = ["forge_http", "open_webui", "hermes", "cockpit", "llm_light", "cpu_node", "llm_heavy", "code_server", "guacamole_web", "rdp", "rdp_gnome", "ssh_wsl", "vnc"]
+expose           = ["forge_http", "open_webui", "cockpit", "llm_light", "cpu_node", "llm_heavy", "code_server", "guacamole_web", "rdp", "rdp_gnome", "ssh_wsl", "vnc"]
 profiles         = ["Private", "Domain"]
 remote_addresses = ["LocalSubnet", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # local subnet + the tailnet (IPv4 CGNAT and IPv6 ULA)
 tailnet_only      = ["cpu_node", "llm_heavy", "rdp", "rdp_gnome", "ssh_wsl", "vnc"]   # expose keys only the tailnet reaches: remote_addresses minus LocalSubnet, on tailnet_interface

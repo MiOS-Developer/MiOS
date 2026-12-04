@@ -66,6 +66,9 @@ def second_doors(data):
     if pipe - {"agent_pipe"} & set(data["firewall"]["open_ports"]):
         out.append("the firewall opens agent-pipe's internal listener")
     lanes = set(data["ports"]["categories"]["inference"]["members"])
+    firewall = data["firewall"]
+    for port in sorted((ai_apis(data) - lanes - {"agent_pipe"}) & {*firewall["open_ports"], *firewall["windows"]["expose"]}):
+        out.append(f"the firewall opens {port}, which is behind MiOS AI")
     routes = data["tailscale"]["serve"]["routes"]
     for name, route in routes.items():
         if route["upstream"] in ai_apis(data) - lanes:
@@ -142,6 +145,7 @@ class OneEntryPoint(unittest.TestCase):
             "a container port": lambda d: d["containers"].update({"x": {"Container": {"PublishPort": ["8999:8700"]}}}),
             "a wider listener": lambda d: d["units"][PIPE_SOCKET]["Socket"]["ListenStream"].append("0.0.0.0:8700"),
             "an opened internal listener": lambda d: d["firewall"]["open_ports"].append("portal_tailnet"),
+            "an agent opened to other machines": lambda d: d["firewall"]["windows"]["expose"].append("hermes"),
             "an agent on the tailnet": lambda d: d["tailscale"]["serve"]["routes"].update(x=route),
             "a lane as the shared name": lambda d: d["tailscale"]["services"]["ai"]["routes"].reverse(),
         }.items():
