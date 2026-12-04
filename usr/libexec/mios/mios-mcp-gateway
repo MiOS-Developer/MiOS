@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: The signed-in way from the tailnet to this machine's MCP servers: it asks the MiOS Portal about every request, then forwards /mcp to MiOS-MCP and /mcp/computer to the desktop control server.
-# AI-related: /usr/share/mios/mios.toml [mcp.gateway] [tailscale.serve.routes.mcp_gateway], mios-mcp-gateway.service, /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_mcp_gateway.py
+# AI-related: /usr/lib/mios/mios_callers.py, /usr/share/mios/mios.toml [mcp.gateway] [tailscale.serve.routes.mcp_gateway], mios-mcp-gateway.service, /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_mcp_gateway.py
 # AI-functions: Gateway, main
 """mios-mcp-gateway: https://ai.<tailnet>/mcp, behind the Portal's sign-in.
 
@@ -12,23 +12,22 @@ its token nor its identity headers reach the MCP servers.
 mios-tailscale-sync writes the settings file (argv[1]) from [mcp.gateway] and the tailnet's name. Without
 that file the gateway knows no host of its own, so it refuses everything.
 """
-import asyncio
-import hashlib
-import hmac
 import json
 import os
-import secrets
 import sys
 
 import httpx2
 import uvicorn
+from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, StreamingResponse
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_callers  # noqa: E402
+
 METADATA = "/.well-known/oauth-protected-resource"      # RFC 9728: where an MCP client learns who signs people in
 ANSWER_S = 10       # the Portal's answer, and the connection to an MCP server
-STREAM_S = 300      # then a listening client has to connect, and so sign in, again
-REQUEST_HEADERS = {"accept", "content-type", "content-length", "last-event-id"}
+REQUEST_HEADERS = {"accept", "content-type", "last-event-id"}
 ANSWER_HEADERS = {"allow", "cache-control", "content-type"}
 
 
@@ -46,7 +45,7 @@ class Gateway:
 
     def __init__(self, settings_path):
         self.settings_path = settings_path
-        self.key = secrets.token_bytes(32)      # this process alone can read the session ids it hands out
+        self.seal = mios_callers.Seal()
         # A transport, not a client: a client keeps cookies and would send one person's to the next.
         self.http = httpx2.AsyncHTTPTransport(limits=httpx2.Limits(max_connections=None, max_keepalive_connections=0))
 
@@ -56,6 +55,7 @@ class Gateway:
             await response(scope, receive, send)
         finally:
             if upstream:
+                await response.body_iterator.aclose()
                 await upstream.aclose()
 
     def settings(self):
@@ -63,15 +63,15 @@ class Gateway:
             with open(self.settings_path, encoding="utf-8") as f:
                 return json.load(f)
         except (OSError, ValueError):
-            return {"host": "", "sign_in": "", "portal": "", "backends": {}}
+            return {"host": "", "sign_in": "", "portal": "", "backends": {}, "hosted": False}
 
     async def send(self, method, url, headers, content=None, read_s=None):
         timeout = {"connect": ANSWER_S, "read": read_s, "write": None, "pool": None}
         request = httpx2.Request(method, url, headers=headers, content=content, extensions={"timeout": timeout})
         return await self.http.handle_async_request(request)
 
-    async def user(self, settings, authorization):
-        """Who the Portal says this is: "" when it refuses, None when it gives no usable answer."""
+    async def person(self, settings, authorization):
+        """Who the Portal says this is: {} when it refuses, None when it gives no usable answer."""
         try:
             answer = await self.send("GET", f"{settings['portal']}/portal/session?host={settings['host']}",
                                      {"authorization": authorization}, read_s=ANSWER_S)
@@ -79,20 +79,27 @@ class Gateway:
                 body = json.loads(await answer.aread())
             finally:
                 await answer.aclose()
-            if answer.status_code == 200 and body["signed_in"] is True:
-                return str(body["user"] or "")
-            return "" if answer.status_code == 401 else None
+            if answer.status_code == 200 and body["signed_in"] is True and body["user"]:
+                return body
+            return {} if answer.status_code == 401 else None
         except (httpx2.HTTPError, ValueError, KeyError, TypeError):
             return None
 
-    def seal(self, session, user, path):
-        """A session id that is worth something only here, to this user and on this path."""
-        mark = hmac.new(self.key, f"{user}\n{path}\n{session}".encode(), hashlib.sha256).hexdigest()
-        return f"{session}.{mark}"
+    async def may_go_on(self, authorization, user):
+        """Asked again and again while a request is open. The sync says whether this machine still has the name."""
+        settings = self.settings()
+        person = await self.person(settings, authorization) if settings.get("hosted") else None
+        return bool(person) and person.get("admin") is True and person["user"] == user
 
-    def unseal(self, sealed, user, path):
-        session = sealed.rpartition(".")[0]
-        return session if hmac.compare_digest(self.seal(session, user, path).encode(), sealed.encode()) else ""
+    async def cancel(self, url, headers, body):
+        """Tell an MCP server to stop the call it works on. (Clients without a session cancel by closing the stream.)"""
+        if "mcp-session-id" in headers:
+            try:
+                note = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                        "params": {"requestId": json.loads(body)["id"], "reason": "the person may no longer use this"}}
+                await (await self.send("POST", url, headers, json.dumps(note).encode(), read_s=ANSWER_S)).aclose()
+            except (httpx2.HTTPError, ValueError, KeyError, TypeError):
+                pass
 
     async def answer(self, request):
         """(the response, the MCP server's answer behind it or None)."""
@@ -110,48 +117,62 @@ class Gateway:
         authorization = headers.getlist("authorization")
         if not metadata and not (len(authorization) == 1 and authorization[0].lower().startswith("bearer ")):
             return sign_in(), None
-        if not host or headers.get("host", "").lower() not in (host, f"{host}:443"):
+        if not (host and settings.get("hosted")) or headers.get("host", "").lower() not in (host, f"{host}:443"):
             return JSONResponse({"error": "this is not the name of this service"}, 421), None
         if headers.get("origin", f"https://{host}").lower() not in (f"https://{host}", f"https://{host}:443"):
             return JSONResponse({"error": "this page may not use this service"}, 403), None
         if metadata:
             return JSONResponse({"resource": f"https://{host}{resource}", "authorization_servers": [settings["sign_in"]],
                                  "bearer_methods_supported": ["header"]}), None
-        user = await self.user(settings, authorization[0])
-        if user is None:
+        person = await self.person(settings, authorization[0])
+        if person is None:
             return rpc_error(503, "the MiOS Portal does not answer, so nobody can be signed in"), None
-        if not user:
+        if not person:
             return sign_in(', error="invalid_token"'), None
+        if person.get("admin") is not True:     # every tool here runs with the operator's rights
+            return rpc_error(403, "only an administrator of this machine may use its tools"), None
         if path not in settings["backends"]:
             return JSONResponse({"error": "not found"}, 404), None
-        return await self.forward(request, settings["backends"][path], user, path)
+        return await self.forward(request, settings["backends"][path], person["user"], path, authorization[0])
 
-    async def forward(self, request, url, user, path):
+    async def forward(self, request, url, user, path, authorization):
         headers = mcp_headers(request.headers, REQUEST_HEADERS)
         if "mcp-session-id" in headers:
-            headers["mcp-session-id"] = self.unseal(headers["mcp-session-id"], user, path)
+            headers["mcp-session-id"] = self.seal.open(headers["mcp-session-id"], user, path)
             if not headers["mcp-session-id"]:       # 404 tells an MCP client to start a new session
                 return rpc_error(404, "Session not found: start a new one"), None
-        has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+
+        def allowed():
+            return mios_callers.while_allowed(lambda: self.may_go_on(authorization, user))
+
+        def cut_off(response):
+            response.background = BackgroundTask(self.cancel, url, headers, body)       # once the person's answer has ended
+            return response
         try:
-            upstream = await self.send(request.method, url, headers, request.stream() if has_body else None)
+            body = await request.body()
+            async with allowed():
+                upstream = await self.send(request.method, url, headers, body)
+        except TimeoutError:
+            return cut_off(rpc_error(401, "signed out")), None
         except (httpx2.HTTPError, ClientDisconnect):
             return rpc_error(503, "this MCP server is not running on this machine"), None
         answer = mcp_headers(upstream.headers, ANSWER_HEADERS)
         if "mcp-session-id" in answer:
-            answer["mcp-session-id"] = self.seal(answer["mcp-session-id"], user, path)
+            answer["mcp-session-id"] = self.seal.close(answer["mcp-session-id"], user, path)
         # A server's own 401 is about its own token. To the client it would mean: sign in to the Portal again.
         status = 403 if upstream.status_code == 401 else upstream.status_code
 
-        async def body():
+        async def relay():
             try:
-                async with asyncio.timeout(STREAM_S if request.method == "GET" else None):
+                async with allowed():
                     async for chunk in upstream.aiter_raw():
                         yield chunk
-            except (TimeoutError, httpx2.HTTPError):
+            except TimeoutError:
+                cut_off(response)
+            except httpx2.HTTPError:
                 return
-
-        return StreamingResponse(body(), status, answer), upstream
+        response = StreamingResponse(relay(), status, answer)
+        return response, upstream
 
 
 def main():

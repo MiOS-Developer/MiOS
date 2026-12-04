@@ -1549,13 +1549,19 @@ mcp = "http://127.0.0.1:1/mcp"
         self.assertEqual([c for c in calls if c not in healthy], [offer(down, "/", http_(down))])
         with open(f"{self.d}/gateway.json") as f:
             self.assertEqual(json.load(f), {"host": f"ai.{_SUFFIX}", "sign_in": f"https://portal.{_SUFFIX}",
-                                            "portal": self.web, "backends": {"/mcp": "http://127.0.0.1:1/mcp"}})
+                                            "portal": self.web, "backends": {"/mcp": "http://127.0.0.1:1/mcp"},
+                                            "hosted": True})
         # One of them goes down later: nothing changes for the others, and it comes back without a new setting.
         for broken in (down, self.up):
             live, owned = hosted(broken, self.up)
             self.assertEqual(self._run("", toml=ai(speech=broken), live=live, owned=owned, prefs=["svc:ai"]), [])
         live, owned = hosted(self.up, down)
         self.assertEqual(self._run("", toml=ai(mcp=down), live=live, owned=owned, prefs=["svc:ai"]), [])
+        # Everything is down: the name goes to another machine, and the gateway ends what is still open here.
+        live, owned = hosted(down, down)
+        self.assertEqual(self._run("", toml=ai(down, down, dead), live=live, owned=owned, prefs=["svc:ai"]), ["serve drain svc:ai"])
+        with open(f"{self.d}/gateway.json") as f:
+            self.assertIs(json.load(f)["hosted"], False)
         # The gateway has not shown its login yet: it waits, the others do not.
         self.assertEqual(self._run("", toml=ai(mcp=down), owned={}), [offer(443, "/", self.web), offer(self.up, "/", self.web)])
         # It answers without a login: it alone is withdrawn, and the run reports it.

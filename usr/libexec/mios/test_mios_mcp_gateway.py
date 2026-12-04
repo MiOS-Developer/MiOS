@@ -115,7 +115,7 @@ class Machine:
     answers with the headers it got, and the gateway program."""
 
     def __init__(self, name, portal, service="ai"):
-        self.name, self.seen, self.stops = name, [], {}
+        self.name, self.seen, self.bodies, self.stops = name, [], [], {}
         self.mcp, self.stops["mcp"] = serve(self.record(self.control()))
         self.computer, self.stops["computer"] = serve(self.record(Starlette(routes=[
             Route("/mcp", self.desktop, methods=["GET", "POST", "DELETE"])])))
@@ -125,7 +125,7 @@ class Machine:
         self.ports = {"mcp_gateway": self.port, "mcp": self.mcp, "computer": self.computer, "agent_pipe": portal}
         data = ssot(**self.ports)
         data["mcp"]["gateway"].update(settings=f"{self.dir.name}/settings.json", service=service)
-        SYNC.write_gateway_settings(data, SUFFIX)
+        SYNC.write_gateway_settings(data, SUFFIX, {f"svc:{service}|https:443:/mcp/": "x"})
         self.log = open(f"{self.dir.name}/log", "w+", encoding="utf-8")
         self.process = subprocess.Popen(
             [sys.executable, str(ROOT / "usr/libexec/mios/mios-mcp-gateway"), f"{self.dir.name}/settings.json"],
@@ -155,13 +155,18 @@ class Machine:
         return recorded
 
     async def desktop(self, request):
-        if request.method != "GET":
-            return JSONResponse({"got": (await request.body()).decode()}, headers={"Set-Cookie": "planted=1"})
+        body = (await request.body()).decode()
+        self.bodies.append(body)
+        if "wait" in body:
+            await asyncio.sleep(30)
+        if request.method != "GET" and "stream" not in body:
+            return JSONResponse({"got": body}, headers={"Set-Cookie": "planted=1", "Mcp-Session-Id": "d1"})
 
         async def events():
             yield b"data: first\n\n"
-            await asyncio.sleep(30)
-            yield b"data: second\n\n"
+            for _ in range(150):
+                await asyncio.sleep(0.2)
+                yield b"data: more\n\n"
         return StreamingResponse(events(), media_type="text/event-stream")
 
     def stop(self):
@@ -205,18 +210,21 @@ class TestGateway(GatewayCase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.tokens = {"owner-token": ("owner", HOST), "guest-token": ("guest", HOST),
+        self.tokens = {"owner-token": ("owner", HOST), "guest-token": ("guest", HOST), "friend-token": ("friend", HOST),
                        "forge-token": ("owner", f"forge.{SUFFIX}"), "portal-session": ("owner", "")}
         self.asked, self.portal_answers = [], True
 
         async def session(request):
             self.asked.append(dict(request.headers))
+            if self.portal_answers is None:
+                await asyncio.sleep(30)                     # a database that hangs
             if not self.portal_answers:
                 return JSONResponse({"signed_in": False}, 503)
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
             user, host = self.tokens.get(token, ("", ""))
             good = bool(user) and host == request.query_params.get("host", "")
-            return JSONResponse({"signed_in": good, **({"user": user} if good else {})}, 200 if good else 401)
+            return JSONResponse({"signed_in": good, **({"user": user, "admin": user != "friend"} if good else {})},
+                                200 if good else 401)
         self.portal, self.stop_portal = serve(Starlette(routes=[Route("/portal/session", session)]))
         self.machines = []
         self.one = self.machine("one")
@@ -268,6 +276,8 @@ class TestGateway(GatewayCase):
         other = self.machine("other", service="forge")      # the same token at a gateway that answers for another name
         self.tailnet.names[f"forge.{SUFFIX}"] = routes(**other.ports)[HOST]
         self.assertEqual((await self.ask(token="owner-token", host=f"forge.{SUFFIX}")).status_code, 401)
+        self.assertEqual((await self.ask(path="/mcp/computer", token="friend-token")).status_code, 403,
+                         "signed in, but no administrator")
         self.assertEqual((await self.ask(path="/mcp/computer", token="owner-token")).status_code, 200)
         del self.tokens["owner-token"]                      # expired, or the user was disabled
         self.assertEqual((await self.ask(path="/mcp/computer", token="owner-token")).status_code, 401)
@@ -339,6 +349,41 @@ class TestGateway(GatewayCase):
         self.publish(self.one)
         self.assertEqual((await self.ask("DELETE", token="owner-token", **listen)).status_code, 200)
 
+    async def test_an_open_request_ends_soon_after_the_person_loses_access(self):
+        session = (await self.ask(path="/mcp/computer", token="owner-token")).headers["mcp-session-id"]
+        headers = {"Authorization": "Bearer owner-token", "Mcp-Session-Id": session}
+        settings = Path(self.one.dir.name, "settings.json")
+        hosted = settings.read_text()
+        events = {"logged out": lambda: self.tokens.pop("owner-token"),
+                  "switched off": lambda: self.tokens.update({"owner-token": ("friend", HOST)}),
+                  "the database is down": lambda: setattr(self, "portal_answers", False),
+                  "the database hangs": lambda: setattr(self, "portal_answers", None),
+                  "another machine took over": lambda: settings.write_text(hosted.replace('"hosted": true', '"hosted": false'))}
+        for method, body in (("GET", ""), ("POST", '{"id": 7, "method": "stream"}'), ("POST", '{"id": 8, "method": "wait"}')):
+            for label, event in events.items():
+                self.tokens["owner-token"], self.portal_answers = ("owner", HOST), True
+                settings.write_text(hosted)
+                self.one.bodies.clear()
+                async with httpx2.AsyncClient(transport=self.tailnet, timeout=20) as client:
+                    if "wait" in body:                      # a tool that has not answered yet
+                        asyncio.get_running_loop().call_later(0.5, event)
+                        began = time.monotonic()
+                        got = await client.request(method, f"https://{HOST}/mcp/computer", headers=headers, content=body)
+                        self.assertEqual(got.status_code, 401)
+                    else:
+                        async with client.stream(method, f"https://{HOST}/mcp/computer", headers=headers, content=body) as got:
+                            chunks = got.aiter_raw()
+                            self.assertEqual(await anext(chunks), b"data: first\n\n")
+                            event()
+                            began = time.monotonic()
+                            async for _chunk in chunks:
+                                self.assertLess(time.monotonic() - began, 5, (method, label))
+                self.assertLess(time.monotonic() - began, 5.5, (method, label))
+                if method == "POST":
+                    await asyncio.sleep(0.5)                # the server hears of it after the person's stream has ended
+                    cancelled = [json.loads(b) for b in self.one.bodies if "notifications/cancelled" in b]
+                    self.assertEqual([c["params"]["requestId"] for c in cancelled], [json.loads(body)["id"]], label)
+
     async def test_the_log_has_no_credentials(self):
         await self.where("owner-token")
         self.one.stops.pop("computer")()
@@ -392,15 +437,9 @@ class TestOneSignIn(GatewayCase):
     """With the real Portal: one login covers both names, through the standard MCP authorization flow."""
 
     async def test_one_login_covers_both_names_and_no_token_works_on_another_host(self):
-        from unittest import mock
         sys.path.insert(0, str(PIPE))
         import test_mios_portal as live
-        from mios_pipe.memory import pg
-        database = tempfile.TemporaryDirectory()
-        self.addCleanup(database.cleanup)
-        store = live._Store(f"{database.name}/db")
-        with live._LiveAgentPipe() as pipe, mock.patch.object(pg, "execute", store.execute), mock.patch.object(
-                sys.modules["mios_pipe.routing.portal"], "PORTAL_USER", "owner"):
+        with live._LiveAgentPipe() as pipe:
             machines = [Machine(name, pipe.local) for name in ("one", "two")]
             self.addCleanup(lambda: [m.stop() for m in machines])
             self.publish(machines[0])
@@ -429,6 +468,14 @@ class TestOneSignIn(GatewayCase):
                     ("the Portal's session as a token at ai", await self.ask(token=value)),
                     ("the ai token at the Portal", await self.ask("GET", "/v1", token=token, host=f"portal.{SUFFIX}"))):
                 self.assertEqual(got.status_code, 401, label)
+            async with httpx2.AsyncClient(transport=self.tailnet, timeout=20) as client, client.stream(
+                    "GET", f"https://{HOST}/mcp/computer", headers={"Authorization": f"Bearer {token}"}) as got:
+                chunks = got.aiter_raw()
+                await anext(chunks)
+                pipe.store.run("UPDATE account SET enabled = 0 WHERE name = 'owner'")
+                began = time.monotonic()
+                async for _chunk in chunks:
+                    self.assertLess(time.monotonic() - began, 5, "PostgreSQL switched the person off")
             await device.browser.aclose()
 
 

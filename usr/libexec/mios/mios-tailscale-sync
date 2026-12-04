@@ -1565,17 +1565,20 @@ def render_policy(data: dict) -> dict:
             "autoApprovers": {"services": approvers}, "grants": grants, "serviceDefinitions": defs}
 
 
-def write_gateway_settings(data: dict, suffix: str) -> None:
+def write_gateway_settings(data: dict, suffix: str, owned: dict) -> None:
     """What mios-mcp-gateway needs of [mcp.gateway] and the tailnet's name: it runs as a
-    throwaway uid that reads no mios.toml tier. No secret is in it."""
+    throwaway uid that reads no mios.toml tier. No secret is in it. `hosted`: this machine offers the name now."""
     gw = (data.get("mcp") or {}).get("gateway")
     if not (gw and suffix):
         return
+    eps, drained = _svc_owned(owned)
+    svc = f"svc:{gw['service']}"
     urls = {name: mios_toml.expand_refs(data, url) for name, url in gw["backends"].items()}
     _write_private(gw["settings"], json.dumps({
         "host": f"{gw['service']}.{suffix}", "sign_in": f"https://{gw['sign_in']}.{suffix}",
         "portal": mios_toml.expand_refs(data, gw["portal"]),
-        "backends": {"/mcp" if name == "mcp" else f"/mcp/{name}": url for name, url in urls.items()}}), 0o644)
+        "backends": {"/mcp" if name == "mcp" else f"/mcp/{name}": url for name, url in urls.items()},
+        "hosted": svc in eps and svc not in drained}), 0o644)
 
 
 def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = None) -> int:
@@ -1689,7 +1692,7 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
             owned[LEGACY_TTYD_MARK] = "done"
         _write_private(state, json.dumps(owned, sort_keys=True))
     if not (check or dry_run):
-        write_gateway_settings(data, tailnet_suffix(status))
+        write_gateway_settings(data, tailnet_suffix(status), owned)
     return 1 if (check and drift) else rc
 
 
