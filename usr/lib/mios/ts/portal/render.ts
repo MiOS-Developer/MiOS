@@ -1,6 +1,6 @@
 // AI-hint: MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderSection
+// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderSection, renderBlockedFrame
 
 import type { AppTile, DesktopOption, HostRow, IdeTile, Link, Tone, UnitRow, View } from "./facts.ts";
 
@@ -99,6 +99,13 @@ export function renderShell(view: View, active: string): string {
     '<main class="mh-main" id="mh-main">' + pages + '<div class="mh-foot" data-foot></div></main>' +
     '<div class="mh-modal" data-modal><div class="mh-sheet" data-sheet></div></div><div class="mh-toast" data-toast></div>' +
     "</div>";
+}
+
+/** A browser refuses to show an http page inside an https one, so the pane links to it instead; "" when it may be framed. */
+export function renderBlockedFrame(src: string, pageProtocol: string): string {
+  if (pageProtocol !== "https:" || !src.startsWith("http:")) return "";
+  return '<p class="mh-empty" style="padding:14px">This page opens in its own tab. ' +
+    '<a class="mh-btn primary" href="' + esc(src) + '" target="_blank" rel="noopener">Open</a></p>';
 }
 
 /** Containers a refresh never re-renders: the status view, live embeds and frames keep their state. */

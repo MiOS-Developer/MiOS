@@ -6,7 +6,7 @@ import type { DesktopFacts, Facts, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { homeCss } from "./styles.ts";
-import { dot, esc, renderApps, renderDesktopOptions, renderDesktops, renderHostList, renderHosts, renderIdeTiles, renderNav, renderOverview, renderShell, renderTerminals } from "./render.ts";
+import { dot, esc, renderApps, renderBlockedFrame, renderDesktopOptions, renderDesktops, renderHostList, renderHosts, renderIdeTiles, renderNav, renderOverview, renderShell, renderTerminals } from "./render.ts";
 import { buildView, stubView } from "./view.ts";
 import type { Boot } from "./view.ts";
 
@@ -147,7 +147,7 @@ function show(s: HomeState, id: string): void {
   renderChrome(s);
   renderPage(s, id);
   setDrawer(false);
-  if (id === "chat") openFrame("chat", s.view.chat, "Open WebUI has no https or same-origin link on this host yet.");
+  if (id === "chat") openFrame("chat", s.view.chat, "Loading MiOS AI...");
   if (id === "settings") openFrame("settings", "/portal/configurator", "");
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
@@ -163,6 +163,11 @@ function openFrame(name: string, src: string, empty: string): void {
   box.setAttribute("data-src", src);
   if (!src) {
     box.innerHTML = '<p class="mh-empty" style="padding:14px">' + esc(empty) + "</p>";
+    return;
+  }
+  const blocked = renderBlockedFrame(src, window.location.protocol);
+  if (blocked) {
+    box.innerHTML = blocked;
     return;
   }
   const f = document.createElement("iframe");
@@ -405,7 +410,7 @@ async function tick(s: HomeState): Promise<void> {
       setStyle(s.view.phone_max_px);
       renderChrome(s);
       renderPage(s, s.active);
-      if (s.active === "chat") openFrame("chat", s.view.chat, "Open WebUI has no https or same-origin link on this host yet.");
+      if (s.active === "chat") openFrame("chat", s.view.chat, "Loading MiOS AI...");
       const foot = q("[data-foot]");
       if (foot) foot.textContent = "Refreshed " + new Date(s.facts.ts * 1000).toLocaleTimeString() + " - " + s.view.hosts.length + " hosts";
     }

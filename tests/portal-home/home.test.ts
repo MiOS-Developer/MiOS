@@ -12,7 +12,7 @@ import type { DesktopFacts, Facts } from "../../usr/lib/mios/ts/portal/facts.ts"
 import { appLinks, joinPath, parseUrlTemplate, portalRoot, serveHref, sshHref, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { esc, renderApps, renderDesktopOptions, renderDesktops, renderHosts, renderIdeTiles, renderOverview, renderShell, renderTerminals } from "../../usr/lib/mios/ts/portal/render.ts";
+import { esc, renderApps, renderBlockedFrame, renderDesktopOptions, renderDesktops, renderHosts, renderIdeTiles, renderOverview, renderShell, renderTerminals } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
@@ -127,6 +127,22 @@ test("apps: serve routes and [urls] merged on the port key, grouped by [ports.ca
   const owui = all.find((t) => t.id === "open_webui");
   assert.ok(owui && owui.label === "Open WebUI" && owui.requireAuth && owui.tone === "ok");
   assert.ok(!ids.includes("chrome_cdp") && !ids.includes("agent_pipe") && !ids.includes("llm_light"), "hide_apps and the portal route itself are not tiles");
+});
+
+test("the chat pane opens Open WebUI at its own address, never through the Portal proxy it cannot start under", () => {
+  const f = facts();
+  assert.equal(buildView(f).chat, "https://mios-1.tail1234.ts.net:8200/", "a serve route wins");
+  f.ssot.serve.routes.open_webui.enabled = false;
+  assert.ok(f.proxy_ports.includes(8200), "the proxy link exists and is still not used");
+  const remote = buildView(f).chat;
+  assert.equal(remote, "http://mios-1.tail1234.ts.net:8200/");
+  assert.match(renderBlockedFrame(remote, "https:"), /<a [^>]*href="http:\/\/mios-1\.tail1234\.ts\.net:8200\/"/, "an https Portal links to the http page");
+  assert.equal(renderBlockedFrame(remote, "http:"), "", "an http Portal frames it");
+  assert.equal(renderBlockedFrame("/v1", "https:"), "", "a same-origin page is framed");
+  f.request = { ...f.request, host: "localhost", scheme: "http" };
+  assert.equal(buildView(f).chat, "http://localhost:8200/");
+  f.ssot.home.hide_apps = f.ssot.home.hide_apps.concat("open_webui");
+  assert.equal(buildView(f).chat, "/v1", "no Open WebUI on this host");
 });
 
 test("AI lanes in [portal.home].lanes order with probe state", () => {

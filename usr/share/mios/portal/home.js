@@ -570,18 +570,13 @@ function terminalView(f       , hosts           )                    {
   return { state: snap.state, detail: snap.detail, age_s: snap.age_s, nodes, local };
 }
 
-/** The chat pane's Open WebUI: an https or same-origin link, so an https Portal can frame it. */
-function chatHref(groups            , scheme        )         {
-  for (const g of groups) {
-    for (const t of g.tiles) {
-      if (t.id !== "open_webui") continue;
-      const all = [t.primary].concat(t.alternates);
-      const framable = all.find((l) => l.via === "serve") || all.find((l) => l.via === "proxy");
-      if (framable) return framable.href;
-      return scheme === "https" && !t.primary.href.startsWith("https:") ? "" : t.primary.href;
-    }
-  }
-  return "";
+/**
+ * The chat pane's page. Open WebUI loads its code and API from the site root, so it never starts under the
+ * Portal's /portal/proxy/<port>/ and opens at its own address. Without it, the Portal's own chat page answers.
+ */
+function chatHref(groups            )         {
+  const owui = groups.flatMap((g) => g.tiles).find((t) => t.id === "open_webui");
+  return owui ? owui.primary.href : "/v1";
 }
 
 /** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
@@ -624,7 +619,7 @@ function buildView(f       )       {
       nested: f.probes.sessions.nested || [],
       hosts,
     },
-    chat: chatHref(groups, f.request.scheme),
+    chat: chatHref(groups),
   };
 }
 
@@ -796,7 +791,7 @@ transform:translateX(-100%);transition:transform .2s ease;box-shadow:0 0 40px va
 // ---- render.ts
 // AI-hint: MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderSection
+// AI-functions: esc, dot, fmtUptime, renderHostList, renderNav, renderShell, renderOverview, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderSection, renderBlockedFrame
 
 function esc(value         )         {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -893,6 +888,13 @@ function renderShell(view      , active        )         {
     '<main class="mh-main" id="mh-main">' + pages + '<div class="mh-foot" data-foot></div></main>' +
     '<div class="mh-modal" data-modal><div class="mh-sheet" data-sheet></div></div><div class="mh-toast" data-toast></div>' +
     "</div>";
+}
+
+/** A browser refuses to show an http page inside an https one, so the pane links to it instead; "" when it may be framed. */
+function renderBlockedFrame(src        , pageProtocol        )         {
+  if (pageProtocol !== "https:" || !src.startsWith("http:")) return "";
+  return '<p class="mh-empty" style="padding:14px">This page opens in its own tab. ' +
+    '<a class="mh-btn primary" href="' + esc(src) + '" target="_blank" rel="noopener">Open</a></p>';
 }
 
 /** Containers a refresh never re-renders: the status view, live embeds and frames keep their state. */
@@ -1183,7 +1185,7 @@ function show(s           , id        )       {
   renderChrome(s);
   renderPage(s, id);
   setDrawer(false);
-  if (id === "chat") openFrame("chat", s.view.chat, "Open WebUI has no https or same-origin link on this host yet.");
+  if (id === "chat") openFrame("chat", s.view.chat, "Loading MiOS AI...");
   if (id === "settings") openFrame("settings", "/portal/configurator", "");
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
@@ -1199,6 +1201,11 @@ function openFrame(name        , src        , empty        )       {
   box.setAttribute("data-src", src);
   if (!src) {
     box.innerHTML = '<p class="mh-empty" style="padding:14px">' + esc(empty) + "</p>";
+    return;
+  }
+  const blocked = renderBlockedFrame(src, window.location.protocol);
+  if (blocked) {
+    box.innerHTML = blocked;
     return;
   }
   const f = document.createElement("iframe");
@@ -1441,7 +1448,7 @@ async function tick(s           )                {
       setStyle(s.view.phone_max_px);
       renderChrome(s);
       renderPage(s, s.active);
-      if (s.active === "chat") openFrame("chat", s.view.chat, "Open WebUI has no https or same-origin link on this host yet.");
+      if (s.active === "chat") openFrame("chat", s.view.chat, "Loading MiOS AI...");
       const foot = q("[data-foot]");
       if (foot) foot.textContent = "Refreshed " + new Date(s.facts.ts * 1000).toLocaleTimeString() + " - " + s.view.hosts.length + " hosts";
     }
