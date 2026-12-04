@@ -34,7 +34,7 @@ class Phone:
     def look(self, cookie=""):
         """(status, the Portal's session or "") when the page looks again."""
         got = self.pipe.ask(self.pipe.tailnet, "/portal/device", Cookie=cookie or self.cookie, **self.via)
-        return got[0], next((c for c in re.findall(r"mios_portal=[^;]+", got[1].get("set-cookie", ""))), "")
+        return got[0], next((c for c in re.findall(r"(?:__Host-)?mios_portal=[^;]+", got[1].get("set-cookie", ""))), "")
 
 
 def allow(ask, phone, **headers):
@@ -80,7 +80,7 @@ def run(shared):
         with local(1000):
             got = allow(here, phone)
         check(f"the machine itself lets its person allow a device without any password {label}", b"is signed in" in got, got)
-        got = other.look(f"{devices.COOKIE}={phone.number}.{other.cookie.partition('.')[2]}")
+        got = other.look(f"__Host-{devices.COOKIE}={phone.number}.{other.cookie.partition('.')[2]}")
         check(f"only the browser that showed the number gets in {label}", got == (403, ""), got)
         status, session = phone.look()
         check(f"the phone is signed in as the owner {label}", status == 303 and opened(session), (status, session))
@@ -168,7 +168,7 @@ def device_names():
                 return json.dumps(says).encode(), b""
             return SimpleNamespace(communicate=communicate, returncode=0)
         with mock.patch.object(auth.asyncio, "create_subprocess_exec", program):
-            return asyncio.run(auth.device(SimpleNamespace(client=SimpleNamespace(host=address)))), len(ran)
+            return asyncio.run(auth.device(address)), len(ran)
     node = {"ComputedName": "phone", "Hostinfo": {"OS": "iOS"}}
     got = asked({"Node": node, "UserProfile": {"LoginName": "anna@example.com"}})
     check("the page names the device and whose it is", got == ("phone (iOS), anna@example.com", 1), got)

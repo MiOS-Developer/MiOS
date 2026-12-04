@@ -139,8 +139,8 @@ def _portal_token_ok(tok: Optional[str]) -> bool:
         return False
     try:
         pad = "=" * (-len(body) % 4)
-        _, _, exp = base64.urlsafe_b64decode(
-            body + pad).decode("utf-8").partition("|")
+        # Strictly: the same key signs other texts (auth._signature), and each of those has a "|".
+        _, _, exp = base64.b64decode(body + pad, b"-_", validate=True).decode("utf-8").partition("|")
         return int(exp) > int(time.time())
     except Exception:
         return False
@@ -149,7 +149,7 @@ def _login_required(request: Any) -> bool:
     """[portal].require_login, and always for a request auth.TailnetSignIn marked as coming through the tailnet."""
     return PORTAL_REQUIRE_LOGIN or "mios_tailnet" in (getattr(request, "scope", None) or {})
 
-def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn took a login that all machines share
+def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn has signed this request in
     return bool((getattr(conn, "scope", None) or {}).get("mios_signed_in")) or _portal_token_ok(conn.cookies.get(PORTAL_COOKIE))
 
 def _portal_authed(request: Request) -> bool:

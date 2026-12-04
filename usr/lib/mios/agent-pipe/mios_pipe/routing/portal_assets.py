@@ -41,7 +41,7 @@ _PORTAL_MANIFEST = json.dumps({
     ],
 })
 _PORTAL_SW = (
-    "var C='mios-portal-v19';\n"
+    "var C='mios-portal-v20';\n"
     "var SHELL=['/login','/portal/icon.svg','/portal/icon-192.png',"
     "'/portal/icon-512.png','/portal/manifest.webmanifest'];\n"
     "self.addEventListener('install',function(e){self.skipWaiting();"
@@ -52,14 +52,15 @@ _PORTAL_SW = (
     "return k===C?null:caches.delete(k);}));}).then(function(){"
     "return self.clients.claim();}));});\n"
     "// Navigations are ALWAYS network (never cached) so the portal HTML can\n"
-    "// never go stale in an installed PWA; static assets are cached for\n"
-    "// offline + installability; /portal/status* is live data, never cached.\n"
+    "// never go stale in an installed PWA. Only what loads without a sign-in is\n"
+    "// cached: a lost phone keeps no copy of anything else.\n"
     "self.addEventListener('fetch',function(e){var req=e.request;"
     "if(req.method!=='GET'||new URL(req.url).pathname.indexOf('/portal/status')===0)return;"
     "if(req.mode==='navigate'){"
     "e.respondWith(fetch(req).catch(function(){return caches.match('/login');}));return;}"
     "e.respondWith(fetch(req).then(function(r){"
     "if(r&&r.status===200&&!r.redirected&&"
+    "SHELL.indexOf(new URL(req.url).pathname)>=0&&"
     "new URL(req.url).origin===location.origin){var cp=r.clone();"
     "caches.open(C).then(function(c){c.put(req,cp);});}return r;})"
     ".catch(function(){return caches.match(req);}));});\n")

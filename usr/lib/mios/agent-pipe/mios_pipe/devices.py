@@ -32,6 +32,11 @@ def _allowed_by(user, waiting):
     return user if shared_login.enabled() else f"{user}.{auth._signature(user, waiting)}"
 
 
+def _asked_by(number, device, waiting):
+    """What says that this device got this number: without it, a program could put its own device behind the number."""
+    return "" if shared_login.enabled() else auth._signature(f"{number}|{device}", waiting)
+
+
 @device_router.post("/portal/device")
 async def ask(request: Request) -> Response:
     """A device that is not signed in asks for a number. The machine itself knows who is in front of it, so there its
@@ -45,15 +50,16 @@ async def ask(request: Request) -> Response:
     if auth._too_many_attempts(address):
         return auth._page(f"<p>Too many attempts. Try again in {auth.ATTEMPTS_S // 60} minutes.</p>", 429)
     number, secret, now = f"{secrets.randbelow(10 ** 6):06}", secrets.token_urlsafe(32), time.time()
+    device, waiting = await auth.device(address), auth._hash(secret)
     await auth._db("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
     if await auth._db("INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
-                      " (%(number)s, '', %(device)s, 'device', %(waiting)s, '', %(expires)s)",
-                      {"number": auth._hash(number), "device": await auth.device(request), "waiting": auth._hash(secret),
-                       "expires": now + WAIT_S}) is None:
+                      " (%(number)s, %(asked)s, %(device)s, 'device', %(waiting)s, '', %(expires)s)",
+                      {"number": auth._hash(number), "asked": _asked_by(number, device, waiting), "device": device,
+                       "waiting": waiting, "expires": now + WAIT_S}) is None:
         return auth._page(auth.NO_ANSWER, 503)
     response = RedirectResponse("/portal/device", status_code=303)
-    response.set_cookie(COOKIE, f"{number}.{secret}", max_age=WAIT_S, httponly=True, samesite="lax", path="/portal/device",
-                        secure=request.scope["scheme"] == "https")
+    response.set_cookie(auth.own_cookie(request, COOKIE), f"{number}.{secret}", max_age=WAIT_S, httponly=True, samesite="lax",
+                        path="/", secure=request.scope["scheme"] == "https")
     return response
 
 
@@ -62,12 +68,14 @@ async def wait(request: Request) -> Response:
     """The page with the number. It looks again by itself and is signed in once the person allowed it."""
     import mios_toml
     from mios_pipe.routing import portal
-    number, _, secret = request.cookies.get(COOKIE, "").partition(".")
+    number, _, secret = request.cookies.get(auth.own_cookie(request, COOKIE), "").partition(".")
     values = {"number": auth._hash(number), "waiting": auth._hash(secret), "now": time.time()}
     rows = await auth._db("SELECT login FROM portal_code" + _WAITS + " AND challenge = %(waiting)s", values)
     if rows and rows[0]["login"]:       # one statement takes it out, so it works once
         rows = await auth._db("DELETE FROM portal_code" + _WAITS + " AND challenge = %(waiting)s RETURNING login, redirect_uri", values)
-        user = rows[0]["login"].partition(".")[0] if rows else ""
+        user = rows[0]["login"] if rows else ""
+        if not shared_login.enabled():
+            user = user.rpartition(".")[0]
         people = await auth._db("SELECT password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
                                 " AND password_hash IS NOT NULL", {"user": user}) if user else []
         if people and secrets.compare_digest(rows[0]["login"], _allowed_by(user, values["waiting"])):
@@ -134,7 +142,9 @@ async def devices(request: Request) -> Response:
             rows = await auth._db("UPDATE portal_code SET login = %(login)s" + _WAITS + " AND challenge = %(waiting)s AND login = ''"
                                   " RETURNING redirect_uri", {**values, "login": _allowed_by(user, values["waiting"])})
         else:
-            rows = await auth._db("SELECT redirect_uri, challenge FROM portal_code" + _WAITS + " AND login = ''", values)
+            rows = await auth._db("SELECT client_id, redirect_uri, challenge FROM portal_code" + _WAITS + " AND login = ''", values)
+            if rows and not secrets.compare_digest(rows[0]["client_id"], _asked_by(number, rows[0]["redirect_uri"], rows[0]["challenge"])):
+                rows = []
         if rows is None:
             return auth._page(auth.NO_ANSWER, 503)
         if rows and "allow" not in form:

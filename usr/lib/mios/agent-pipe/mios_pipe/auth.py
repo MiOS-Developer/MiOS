@@ -13,6 +13,7 @@ import ipaddress
 import json
 import re
 import secrets
+import socket
 import time
 import uuid
 from contextlib import suppress
@@ -32,30 +33,11 @@ _AUTH_OPEN_PATHS = ()
 _AUTH_GATED_PREFIXES = ()
 _check_inbound_principal = None
 
-_ALLOWLIST_HOSTS: set[str] = set()
-
-def _is_allowed_host(host_hdr: str) -> bool:
-    if not host_hdr:
-        return True
-    h = host_hdr.split(":")[0].strip().lower()
-    return h in _ALLOWLIST_HOSTS
-
-def _is_allowed_origin(origin_hdr: str) -> bool:
-    if not origin_hdr:
-        return True
-    from urllib.parse import urlparse
-    try:
-        parsed = urlparse(origin_hdr)
-        h = (parsed.hostname or "").strip().lower()
-        return not h or h in _ALLOWLIST_HOSTS
-    except Exception:
-        return False
-
 def configure(*, loads_lenient=None, usage_estimate=None, council_mode_var=None,
               api_require_auth=None, auth_open_paths=None, auth_gated_prefixes=None,
-              check_inbound_principal=None, allowlist_hosts=None):
+              check_inbound_principal=None):
     global _loads_lenient, _usage_estimate, _council_mode_var, _API_REQUIRE_AUTH
-    global _AUTH_OPEN_PATHS, _AUTH_GATED_PREFIXES, _check_inbound_principal, _ALLOWLIST_HOSTS
+    global _AUTH_OPEN_PATHS, _AUTH_GATED_PREFIXES, _check_inbound_principal
     if loads_lenient is not None: _loads_lenient = loads_lenient
     if usage_estimate is not None: _usage_estimate = usage_estimate
     if council_mode_var is not None: _council_mode_var = council_mode_var
@@ -63,27 +45,6 @@ def configure(*, loads_lenient=None, usage_estimate=None, council_mode_var=None,
     if auth_open_paths is not None: _AUTH_OPEN_PATHS = auth_open_paths
     if auth_gated_prefixes is not None: _AUTH_GATED_PREFIXES = auth_gated_prefixes
     if check_inbound_principal is not None: _check_inbound_principal = check_inbound_principal
-    if allowlist_hosts is not None:
-        _ALLOWLIST_HOSTS = {h.strip().lower() for h in allowlist_hosts if h and str(h).strip()}
-
-async def host_origin_validation_mw(request, call_next):
-    """P1-15 (task_3562): reject a Host or Origin outside [security].allowlist_hosts (DNS rebinding / CSRF protection)."""
-    if _ALLOWLIST_HOSTS:
-        host = request.headers.get("host")
-        if host and not _is_allowed_host(host):
-            return JSONResponse(
-                status_code=403,
-                content={"error": {"message": f"403: Host '{host}' outside allowlist_hosts",
-                                   "type": "invalid_host", "code": 403}}
-            )
-        origin = request.headers.get("origin")
-        if origin and not _is_allowed_origin(origin):
-            return JSONResponse(
-                status_code=403,
-                content={"error": {"message": f"403: Origin '{origin}' outside allowlist_hosts",
-                                   "type": "invalid_origin", "code": 403}}
-            )
-    return await call_next(request)
 
 async def usage_completeness_mw(request, call_next):
     """Tier-0 conformance: guarantee EVERY non-streaming /v1/chat/completions JSON
@@ -216,12 +177,34 @@ def _own_page(conn):
     """Not sent by another site's page. To a browser every machine of a tailnet is one site, so a page on another
     machine sends the Portal's cookie too. A page cannot choose its own Origin, nor the Host it asks."""
     origin = conn.headers.get("origin")
+    if origin is None:      # a link from another page is fine, a picture or script it loads from here is not
+        return conn.headers.get("sec-fetch-site", "none") in ("none", "same-origin") or conn.headers.get("sec-fetch-mode") == "navigate"
     scheme = {"ws": "http", "wss": "https"}.get(conn.scope["scheme"], conn.scope["scheme"])
 
     def address(url):
         u = _url(url)
         return u.scheme, u.hostname, u.port or {"http": 80, "https": 443}.get(u.scheme)
-    return origin is None or bool(_url(origin).hostname) and address(origin) == address(f"{scheme}://{conn.headers.get('host')}")
+    return bool(_url(origin).hostname) and address(origin) == address(f"{scheme}://{conn.headers.get('host')}")
+
+
+def own_cookie(conn, name):
+    """The name of a cookie only the Portal itself can have set: a page on another machine of the tailnet can give the
+    browser a cookie for all of them, but none with this prefix. Browsers know it on https alone."""
+    return f"__Host-{name}" if conn.scope["scheme"] in ("https", "wss") else name
+
+
+def _website(conn):
+    """Whether a page in a browser on this machine sent this, and not the Portal's own. The kernel takes it for the person
+    who runs the browser. But a page cannot hide its Origin, and a name its owner points at this machine is none of ours."""
+    from mios_pipe.kernel.config import _toml_section
+    if not _own_page(conn) and _url(conn.headers.get("origin", "")).scheme in ("", "http", "https"):    # else the browser itself
+        return True
+    host = _url(f"//{conn.headers.get('host') or '[::]'}").hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        return False            # only a name can be pointed at another machine
+    except ValueError:
+        return host not in {socket.gethostname().lower(), *((_toml_section("security") or {}).get("allowlist_hosts") or ())}
 
 
 def _page(text, status=200):
@@ -270,16 +253,22 @@ class TailnetSignIn:
         await self.forwarded(scope, receive, send)
 
     async def _gate(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await self.app(scope, receive, send)
+        conn, http, path = HTTPConnection(scope), scope["type"] == "http", scope["path"]
+
+        async def refuse(why):
+            await (_refuse(why, 403)(scope, receive, send) if http else send({"type": "websocket.close", "code": 1008}))
         scope["mios_offer"] = WITHOUT_PASSWORD
-        if scope["type"] == "lifespan" or not self._through_tailnet(scope):
+        if not self._through_tailnet(scope):
+            if (scope.get("server") or ("", None))[1] and _website(conn):       # no browser opens the unix socket
+                return await refuse("a website may not use this")
             return await self.app(scope, receive, send)
         scope["mios_tailnet"] = True        # [portal].require_login = false never applies here (portal.py)
         scope["mios_people"] = shared_login.enabled()       # the login page asks for a name
         scope["mios_offer"] += '<div class="hint">You then allow this device where you are already signed in.</div>'
-        conn, http, path = HTTPConnection(scope), scope["type"] == "http", scope["path"]
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
-            return await (_refuse("tailnet only", 403)(scope, receive, send) if http else
-                          send({"type": "websocket.close", "code": 1008}))
+            return await refuse("tailnet only")
         own = _own_page(conn)
         if own and http and path in SIGN_IN_PATHS:
             if path == "/portal/login" and scope["method"] == "POST":
@@ -290,7 +279,9 @@ class TailnetSignIn:
             return await self.app(scope, receive, send)
         session = await _signed_in(conn) if own else {}
         if _operates(session):
-            scope["mios_signed_in"] = shared_login.enabled()        # that login has no signature portal.py could check
+            scope["mios_signed_in"] = True
+            if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):     # the Portal passes headers on
+                scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"authorization"]}
             return await self._while_signed_in(conn, scope, receive, send)
         if not http:
             return await send({"type": "websocket.close", "code": 1008})
@@ -300,9 +291,9 @@ class TailnetSignIn:
         elif session:
             response = _page("<p>Only an administrator may use the Portal. Its pages run with the owner's rights.</p>", 403
                              ) if browser else _refuse("administrators only", 403)
-        elif browser:
+        elif browser and own:       # another page must not sign the person out either
             response = RedirectResponse("/login", status_code=303)
-            response.delete_cookie("mios_portal", path="/")     # ended, so the login page must not trust it either
+            _forget(response, conn)
         else:
             response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
         await response(scope, receive, send)
@@ -350,6 +341,9 @@ async def _session(token, host=""):
     if not token or not token.isascii() or not (shared_login.enabled() or (
             hmac.compare_digest(signature, _signature(text, host)) if host else portal._portal_token_ok(token))):
         return {}
+    # The machine's own login names its user. A browser gives that cookie to every program on localhost, so it opens nothing else.
+    if not host and not shared_login.enabled() and base64.urlsafe_b64decode(text + "==").startswith(f"{portal.PORTAL_USER}|".encode()):
+        return {}
     rows = await _db("SELECT l.id, l.username, l.password, t.expires, t.host, a.uid, a.is_admin, a.meta,"
                  " a.password_hash"
                      " FROM portal_session t JOIN portal_session l ON l.id = t.login JOIN account a ON a.name = l.username"
@@ -368,9 +362,16 @@ def _may_use(person, service):
 
 
 def _tokens(conn):
-    """The Portal's cookie, and the same token as a bearer."""
+    """The Portal's cookie, and the same token as a bearer. A service on this machine passes on the cookie of an https page."""
     from mios_pipe.routing import portal
-    return [t for t in (conn.cookies.get(portal.PORTAL_COOKIE), conn.headers.get("authorization", "")[len("Bearer "):].strip()) if t]
+    names = dict.fromkeys((f"__Host-{portal.PORTAL_COOKIE}", own_cookie(conn, portal.PORTAL_COOKIE)))
+    return [t for t in (*map(conn.cookies.get, names), conn.headers.get("authorization", "")[len("Bearer "):].strip()) if t]
+
+
+def _forget(response, conn):
+    """Take an ended login's cookie away, so the login page does not trust it."""
+    from mios_pipe.routing import portal
+    response.delete_cookie(own_cookie(conn, portal.PORTAL_COOKIE), path="/", secure=conn.scope["scheme"] == "https")
 
 
 async def _signed_in(conn):
@@ -420,7 +421,7 @@ def _password_ok(user, password, stored):
 
 
 def _too_many_attempts(address):
-    now = time.time()
+    now = time.monotonic()      # a wrong clock blocks nobody for longer
     for old in [a for a, tries in _ATTEMPTS.items() if tries[-1] < now - ATTEMPTS_S]:
         del _ATTEMPTS[old]
     tries = [t for t in _ATTEMPTS.get(address, []) if t > now - ATTEMPTS_S]
@@ -447,7 +448,7 @@ async def tailnet_login(request):
     if not (rows and _may_use(rows[0], "portal")
             and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
         return _refuse("incorrect password", 401) if wants_json else RedirectResponse("/login?e=1", status_code=303)
-    token = await _log_in(user, rows[0]["password_hash"], await device(request), portal.PORTAL_SESSION_TTL)
+    token = await _log_in(user, rows[0]["password_hash"], await device(address), portal.PORTAL_SESSION_TTL)
     if token is None:
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
     _ATTEMPTS.pop(address, None)
@@ -457,10 +458,11 @@ async def tailnet_login(request):
     return _welcome(request, token, portal.PORTAL_SESSION_TTL)
 
 
-async def device(request):
-    """What Tailscale knows about the device behind a request, for the person who reads it. It opens nothing: the owner's
+async def device(address):
+    """What Tailscale knows about the device at this address, for the person who reads it. It opens nothing: the owner's
     Tailscale login is also on cloud machines, and their own computers are tagged, so they belong to nobody there."""
-    address = request.client.host if request.client else ""
+    if address.startswith("uid "):      # counted_as: it did not come through Tailscale, whatever it says
+        return f"A program on this machine ({address})"
     try:
         ipaddress.ip_address(address)
         asked = await asyncio.create_subprocess_exec("tailscale", "whois", "--json", address, stdout=asyncio.subprocess.PIPE,
@@ -494,7 +496,7 @@ def _welcome(request, token, ttl):
     from mios_pipe.routing import portal
     page = request.cookies.get("mios_next", "")
     response = RedirectResponse(page if page.startswith("/portal/authorize?") else "/", status_code=303)
-    response.set_cookie(portal.PORTAL_COOKIE, token, max_age=ttl, httponly=True, samesite="lax", path="/",
+    response.set_cookie(own_cookie(request, portal.PORTAL_COOKIE), token, max_age=ttl, httponly=True, samesite="lax", path="/",
                         secure=request.scope["scheme"] == "https")
     return response
 
@@ -610,7 +612,7 @@ async def oauth_authorize(request: Request) -> Response:
         return _page(NO_ANSWER, 503)
     if not session:
         response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie("mios_portal", path="/")
+        _forget(response, request)
         response.set_cookie("mios_next", f"{request.url.path}?{request.url.query}", max_age=600, httponly=True,
                             samesite="lax", path="/portal", secure=request.scope["scheme"] == "https")
         return response
@@ -640,8 +642,8 @@ async def oauth_token(request: Request) -> JSONResponse:
     from mios_pipe.routing import portal
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
     # One statement takes the code out, so of two exchanges at once only one finds it, on any machine of this database.
-    rows = await _db("DELETE FROM portal_code WHERE code_hash = %(code)s RETURNING client_id, redirect_uri, resource,"
-                     " challenge, login, expires", {"code": _hash(form.get("code"))})
+    rows = await _db("DELETE FROM portal_code WHERE code_hash = %(code)s AND resource <> 'device' RETURNING client_id, redirect_uri,"
+                     " resource, challenge, login, expires", {"code": _hash(form.get("code"))})
     if rows is None:
         return _refuse("temporarily_unavailable", 503)
     verifier, now = form.get("code_verifier", ""), time.time()

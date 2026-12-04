@@ -88,7 +88,7 @@ def _strip_portal_cookie(cookie_hdr: str) -> str:
         item = part.strip()
         if not item:
             continue
-        if item.split("=", 1)[0].strip() == "mios_portal":
+        if item.split("=", 1)[0].strip().removeprefix("__Host-") in ("mios_portal", "mios_device"):
             continue
         kept.append(item)
     return "; ".join(kept)
