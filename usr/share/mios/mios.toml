@@ -9293,6 +9293,13 @@ flatpaks      = [
     "com.github.tchx84.Flatseal",                      # Flatpak permissions UI
     "com.mattjakeman.ExtensionManager",                # GNOME shell extensions
     "com.google.ChromeDev",                           # secondary browser and agent CDP target
+    # What opens a double-clicked file: GNOME names these five apps in its handler list, and
+    # usr/share/applications/hyprland-mimeapps.list names them for Hyprland.
+    "org.gnome.TextEditor",                            # text ([mios-find.aliases].editor)
+    "org.gnome.Loupe",                                 # images (photos)
+    "org.gnome.Papers",                                # PDF (documents)
+    "org.gnome.Showtime",                              # video (video, [[desktop.app_types]] media)
+    "org.gnome.Decibels",                              # audio (music)
 ]
 
 
@@ -9928,6 +9935,9 @@ pkgs = [
     "qt6-qtwayland",
     "qadwaitadecorations-qt5",
     "adw-gtk3-theme",
+    # Geist covers Latin only: without these, emoji and Chinese, Japanese and Korean text are boxes.
+    "google-noto-color-emoji-fonts",
+    "google-noto-sans-cjk-vf-fonts",
 ]
 
 [packages.gnome-flatpak-runtime]
@@ -9967,6 +9977,13 @@ pkgs = [
     "gnome-software",
     "grim",
     "gnome-screenshot",
+    # The Apps and TUIs launcher ([[terminal.tuis]]) hides a row whose program is missing.
+    "htop",
+    "mc",
+    "ranger",
+    "ncdu",
+    "lazygit",
+    "NetworkManager-tui",
 ]
 
 [packages.gpu-mesa]
@@ -10236,13 +10253,12 @@ enable = true
 pkgs = [
     "steam",                  # Steam launcher + bundled Proton runtime
     "wine",                   # Win32/Win64 compatibility layer (>=11 in Fedora 44)
-    "wine-staging",           # patchset for newer-game compat
     "winetricks",             # script collection for game prereqs
     "lutris",                 # game launcher with multiple runners
     "gamescope",              # Valve's microcompositor (HDR / FSR upscaling)
     "mangohud",               # in-game perf HUD
-    "vkbasalt",               # post-processing (sharpening, AO)
-    "goverlay",               # GUI for mangohud / vkbasalt config
+    "vkBasalt",               # post-processing (sharpening, AO); dnf matches the name's case
+    "goverlay",               # GUI for mangohud / vkBasalt config
     "protontricks",           # winetricks for Steam-installed games
 ]
 
@@ -11598,7 +11614,8 @@ pkgs = [
     "wl-clipboard",
     "swappy",        # mios-shot annotation fallback editor ([desktop.screenshot].editors); satty is baked from upstream
     "python3-evdev",
-    "python3-gobject"
+    "python3-gobject",
+    "playerctl",     # the previous and next track keys ([keybindings.global.action_argv])
 ]
 
 [packages.quickshell-build]
@@ -12531,7 +12548,7 @@ description = "File manager."
 [[desktop.app_types]]
 type        = "editor"
 os_pref     = "linux-first"
-default     = "gedit"
+default     = "texteditor"
 description = "Text editor."
 [[desktop.app_types]]
 type        = "terminal"
@@ -12564,7 +12581,7 @@ description = "System / OS apps -- assume either side; agent discerns from conte
 web        = "mios-portal"
 files      = "nautilus"
 terminal   = "ptyxis"
-editor     = "gedit"
+editor     = "texteditor"
 code       = "codium"
 
 # Windows-side role aliases. mios-launch's normaliser lowercases +
@@ -14324,7 +14341,7 @@ drawer_width_fraction = 0.72
 drawer_height_fraction = 0.6
 app_tile_px = 88
 app_icon_px = 32
-dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "mios-zen", "org.gnome.Nautilus", "org.gnome.Software"]
+dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "mios-zen", "org.gnome.Nautilus.Devel", "org.gnome.Software"]
 notification_width_px    = 310
 notification_opacity_pct = 92   # notification card fill (bg at this alpha) for legibility over any window
 hover_opacity_pct        = 50   # dock/drawer hover highlight: accent at this alpha
@@ -21944,6 +21961,7 @@ unit = [
     "tests/test-ssh-windows-latest.sh",
     "tests/test-everything-no-pin.sh",
     "tests/test-flatpak-run-env-strip.py",
+    "tests/test-default-apps.py",
     "tests/test-profile-gateway-model.py",
     "tests/test-tmux-oom-policy.py",
     "tests/test-tmux-os.py",

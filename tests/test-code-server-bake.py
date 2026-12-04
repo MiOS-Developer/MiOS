@@ -922,6 +922,24 @@ class TestOsImageProvides(unittest.TestCase):
                          "a failed agent CLI install must fail the build")
         self.assertIn("agent_cli enabled", sh)
 
+    def test_an_older_npm_install_no_longer_hides_the_trusted_cli(self):
+        loader = importlib.machinery.SourceFileLoader("mios_mcp_wrappers", os.path.join(ROOT, "usr/libexec/mios/mios-mcp-server"))
+        server = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(server)
+        with tempfile.TemporaryDirectory() as local:
+            payload = os.path.join(local, "lib/node_modules/@vendor/tool/bin")
+            os.makedirs(payload)
+            os.makedirs(os.path.join(local, "bin"))
+            open(os.path.join(payload, "tool.js"), "w").close()
+            for name, target in (("tool", "../lib/node_modules/@vendor/tool/bin/tool.js"), ("other", "/usr/bin/true")):
+                os.symlink(target, os.path.join(local, "bin", name))
+                server._drop_shadowing_cli({"name": name, "package": "@vendor/tool"}, local)
+            self.assertEqual(os.listdir(os.path.join(local, "bin")), ["other"])
+            self.assertTrue(os.path.exists(os.path.join(payload, "tool.js")))
+        with open(server.__file__, encoding="utf-8") as fh:
+            projection = fh.read().split("def _project_agent_wrappers", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("_drop_shadowing_cli(row)", projection)
+
     def test_package_and_mcp_sets_are_os_sections(self):
         self.assertRegex(_read(os.path.join(ROOT, "automation/05-repos.sh")),
                          r"for _build_section in [^;]*\bdevcontainer\b")

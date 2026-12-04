@@ -244,6 +244,18 @@ class TestZenProjection(unittest.TestCase):
         self.R.apply_web()
         self.assertEqual(self.read("user.js"), text)
 
+    def test_smart_window_the_user_set_up_is_left_alone(self):
+        self.enable_smart_window()
+        prefs_js = os.path.join(self.profile, "prefs.js")
+        for choice, written in (("1", False), ("0", False), (None, True), ("0", True), ("1", False)):
+            # The second "0" is MiOS's own choice, copied to prefs.js by the browser.
+            with open(prefs_js, "w") as fh:
+                fh.write(f'user_pref("browser.smartwindow.firstrun.modelChoice", "{choice}");\n' if choice else "")
+            self.R.apply_web()
+            prefs = user_js_prefs(self.read("user.js"))
+            self.assertEqual("browser.smartwindow.customEndpoint" in prefs, written, choice)
+            self.assertEqual(zen_layout_problems(prefs), [])
+
     def test_native_smart_window_process_inputs_and_private_first_write(self):
         self.enable_smart_window()
         os.unlink(os.path.join(self.profile, "user.js"))

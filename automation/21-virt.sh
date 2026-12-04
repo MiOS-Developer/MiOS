@@ -51,6 +51,16 @@ if [[ -n "$GAMING_PKGS" ]]; then
     }
 fi
 
+# One transaction each: a package that cannot be installed must not hold back the other sections.
+mios_log "Install Steam, Wine and the game tools"
+install_packages "steam"
+
+mios_log "Install the document tools (mios-docgen)"
+install_packages "docgen"
+
+mios_log "Install UPS support"
+install_packages "nut"
+
 mios_log "Install guest agents"
 install_packages "guests"
 

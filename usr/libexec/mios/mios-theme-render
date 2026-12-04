@@ -463,8 +463,21 @@ def _smart_window_prefs(merged: dict) -> List[str]:
     ]
 
 
-def apply_web(dry_run: bool = False) -> List[str]:
-    """Project the rendered SSOT web/chrome CSS and [browser.zen].prefs into every Gecko profile."""
+def _own_smart_window(profile: str, user_js: str) -> bool:
+    """Whether the user set up Smart Window in this profile; MiOS always picks model choice 0."""
+    try:
+        with open(os.path.join(profile, "prefs.js"), encoding="utf-8", errors="replace") as fh:
+            choice = re.search(r'"browser\.smartwindow\.firstrun\.modelChoice", "([^"]*)"', fh.read())
+    except FileNotFoundError:
+        return False
+    return choice is not None and (choice[1] != "0" or "smartwindow.firstrun.modelChoice" not in user_js)
+
+
+def apply_web(dry_run: bool = False, flatpak: Optional[str] = None) -> List[str]:
+    """Project the rendered SSOT web/chrome CSS and [browser.zen].prefs into every Gecko profile.
+
+    flatpak: this app's profiles only, at its start. An AI endpoint Smart Window cannot use then costs
+    only Smart Window, not the theme."""
     merged = mios_toml.load_merged()
     zen = merged["browser"]["zen"]
     sources = {"userContent.css": os.path.join(_ROOT, "usr/share/mios/theme/mios-web.css"),
@@ -480,16 +493,20 @@ def apply_web(dry_run: bool = False) -> List[str]:
         provider = re.sub(r"\$\{MIOS_PORTS_([A-Z0-9_]+)\}",
                           lambda m: str(merged["ports"][m.group(1).lower()]), ai["provider_url"])
         prefs += list(ai.get("prefs", [])) + [f"browser.ml.chat.provider|string|{provider}"]
-    smart_window = bool(ai.get("enable") and ai.get("smart_window"))
-    if smart_window:
-        prefs += _smart_window_prefs(merged)
+    smart_window: List[str] = []
+    if ai.get("enable") and ai.get("smart_window"):
+        try:
+            smart_window = _smart_window_prefs(merged)
+        except ValueError as exc:
+            if not flatpak:
+                raise
+            print(f"mios-theme-render: Smart Window not configured: {exc}", file=sys.stderr)
     # Global menu: Zen exports its menubar (File, Edit, View ...) for the top-bar app-menu pills.
     global_menu = bool(zen.get("global_menu", False))
     prefs += [f"widget.gtk.global-menu.enabled|bool|{str(global_menu).lower()}",
               f"widget.gtk.global-menu.wayland.enabled|bool|{str(global_menu).lower()}"]
-    block = _user_js_block(prefs)
     written = _zen_global_menu(zen.get("flatpak", ""), global_menu, dry_run)
-    for profile in _gecko_profiles(zen["profile_roots"]):
+    for profile in _gecko_profiles([r for r in zen["profile_roots"] if not flatpak or f"/{flatpak}/" in r]):
         for name, text in texts.items():
             path = os.path.join(profile, "chrome", name)
             written.append(path)
@@ -505,6 +522,7 @@ def apply_web(dry_run: bool = False) -> List[str]:
         if os.path.isfile(user_js):
             with open(user_js, encoding="utf-8") as fh:
                 current = fh.read()
+        block = _user_js_block(prefs + ([] if _own_smart_window(profile, current) else smart_window))
         kept = re.sub(re.escape(_USERJS_BEGIN) + r".*?" + re.escape(_USERJS_END) + r"\n?", "", current, flags=re.S)
         mios_toml.write_atomic(user_js, (kept.rstrip("\n") + "\n" if kept.strip() else "") + block,
                                mode=0o600 if smart_window else None)
@@ -574,7 +592,7 @@ def main() -> int:
     parser.add_argument("--all", action="store_true", help="Apply theme to all surfaces (default)")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without modifying files or PTYs")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
-    parser.add_argument("--flatpak", help="Also project into this app's sandbox config directory")
+    parser.add_argument("--flatpak", help="Also project into this app's sandbox config directory; with --web, only into its profiles")
     parser.add_argument("--config-root", action="append", help="Project into these config roots (image build/skel)")
 
     args = parser.parse_args()
@@ -597,7 +615,7 @@ def main() -> int:
     if do_all or args.pty:
         results["surfaces"]["pty"] = apply_ptys(colors, dry_run=args.dry_run)
     if do_all or args.web:
-        results["surfaces"]["web"] = apply_web(dry_run=args.dry_run)
+        results["surfaces"]["web"] = apply_web(dry_run=args.dry_run, flatpak=args.flatpak)
 
     if args.json:
         print(json.dumps(results, indent=2))

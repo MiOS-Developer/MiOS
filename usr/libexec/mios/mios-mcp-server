@@ -2229,6 +2229,18 @@ def _project_agent_clients(home=None):
     project_interaction()
 
 
+def _drop_shadowing_cli(row, local="/usr/local"):
+    """Unlink an older npm install of this CLI from /usr/local/bin, which precedes /usr/bin on PATH.
+
+    That payload is outside [security.fapolicyd_trust].roots, so the command was refused although the
+    trusted copy was installed. Any other file or link there belongs to the operator and stays.
+    """
+    entry = Path(local, "bin", row["name"])
+    package = Path(local, "lib/node_modules", row.get("package", row["name"]))
+    if entry.is_symlink() and entry.resolve().is_relative_to(package.resolve()):
+        entry.unlink()
+
+
 def _project_agent_wrappers(cfg=None):
     """Refresh global dispatch entries without reinstalling vendor payloads."""
     if os.geteuid() != 0:
@@ -2250,6 +2262,7 @@ def _project_agent_wrappers(cfg=None):
         )
         mios_toml.write_atomic(str(wrapper), content)
         wrapper.chmod(0o755)
+        _drop_shadowing_cli(row)
 
 
 
