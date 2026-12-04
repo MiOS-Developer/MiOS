@@ -177,5 +177,20 @@ class RemoteDesktopCertificate(unittest.TestCase):
             self.assertNotEqual(long.returncode, 0, "valid for more than 825 days")
 
 
+class SecureShell(unittest.TestCase):
+    """The sshd settings every machine shares (usr/lib/ssh/sshd_config.d)."""
+
+    def test_phone_apps_can_connect(self):
+        """They crash on mlkem and sntrup key exchanges; each existing machine left them out by hand."""
+        def offered(path):
+            lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+            return [line.split()[1] for line in lines if line.startswith("KexAlgorithms ")]
+        shared = offered("usr/lib/ssh/sshd_config.d/50-mios-hardened.conf")
+        self.assertEqual(len(shared), 1)
+        self.assertNotRegex(shared[0], "mlkem|sntrup")
+        self.assertIn("curve25519-sha256", shared[0].split(","))
+        self.assertEqual(shared, offered("usr/share/mios/arm-blade/01-mios-arm-blade.conf"))
+
+
 if __name__ == "__main__":
     unittest.main()
