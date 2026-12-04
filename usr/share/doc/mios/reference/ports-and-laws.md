@@ -62,6 +62,7 @@ is the obvious case, since it cannot float.
 | inference | llm_light | 8500 |
 | inference | cpu_node | 8510 |
 | inference | llm_heavy | 8520 |
+| inference | llm_distributed | 8530 |
 | inference | llm_igpu | 8540 |
 | inference | rpc_igpu | 8550 |
 | inference | igpu (pinned) | 11436 |

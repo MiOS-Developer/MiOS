@@ -54,7 +54,7 @@
       "browser.ml.linkPreview.enabled": { "Value": false, "Status": "locked" },
       "browser.tabs.groups.smart.enabled": { "Value": false, "Status": "locked" },
       "browser.ml.chat.enabled": { "Value": true, "Status": "locked" },
-      "browser.ml.chat.provider": { "Value": "http://127.0.0.1:8700/v1", "Status": "locked" },
+      "browser.ml.chat.provider": { "Value": "http://localhost:8200", "Status": "locked" },
       "browser.ml.chat.hideLocalhost": { "Value": false, "Status": "locked" },
       "browser.ml.chat.shortcuts": { "Value": true, "Status": "default" },
       "network.captive-portal-service.enabled": { "Value": false, "Status": "locked" },

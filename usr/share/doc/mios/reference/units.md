@@ -124,6 +124,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-libexec-perms.service` | `usr/lib/systemd/system` | MiOS': enforce exec perms (go+rX) on /usr/libexec/mios |
 | `mios-libvirtd-setup.service` | `usr/lib/systemd/system` | MiOS' first-boot libvirtd wiring |
 | `mios-light-backend.service` | `usr/lib/systemd/system` | MiOS' validated light inference backend projection |
+| `mios-llm-distributed.service` | `usr/lib/systemd/system` | MiOS' proof-gated native distributed OpenAI inference |
 | `mios-llm-heavy.container` | `usr/share/containers/systemd` | MiOS' heavy lane, llama.cpp on the GPU detected at start (CUDA or Vulkan, local GGUF, OpenAI /v1) |
 | `mios-llm-light.container` | `usr/share/containers/systemd` | MiOS' LLM-Light (llama.cpp multi-model + KV-paging lane, served via the upstream llama-swap proxy, FOSS) |
 | `mios-llm-worker@.container` | `usr/share/containers/systemd` | MiOS' swarm worker %i (single-model llama-server, FOSS) |
@@ -168,6 +169,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-portal-sessions.timer` | `usr/lib/systemd/user` | MiOS session inventory refresh for the Portal home |
 | `mios-power-sampler.service` | `usr/lib/systemd/system` | MiOS coarse CPU package power sampler (RAPL stays root-only) |
 | `mios-powerd.service` | `usr/lib/systemd/system` | MiOS' Hardware Power Supply Monitor and Battery-Aware AI Downscaler Daemon |
+| `mios-primary-inference-proof.service` | `usr/lib/systemd/system` | MiOS actual native primary inference process proof |
+| `mios-primary-inference-proof.timer` | `usr/lib/systemd/system` | Refresh actual primary llama.cpp process proof |
 | `mios-pstore.service` | `usr/lib/systemd/system` | MiOS Persistent Kernel Crash Buffer Extractor |
 | `mios-pxe-hub.container` | `usr/share/containers/systemd` | MiOS' PXE Boot Hub |
 | `mios-radosgw.container` | `usr/share/containers/systemd` | MiOS' Ceph RADOS Gateway (S3 Object Storage) |
@@ -188,6 +191,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-secret-init.service` | `usr/lib/systemd/system` | MiOS Quadlet Secrets Environment Initialization |
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
+| `mios-shared-inference-proof.service` | `usr/lib/systemd/system` | MiOS root-signed current shared native inference lease |
+| `mios-shared-inference-proof.timer` | `usr/lib/systemd/system` | Refresh the one admitted shared native pool lease |
 | `mios-shell-session-gc.service` | `usr/lib/systemd/system` | Reap idle MiOS shell sessions |
 | `mios-shell-session-gc.timer` | `usr/lib/systemd/system` | Periodic reap of idle MiOS shell sessions |
 | `mios-shell.service` | `usr/lib/systemd/user` | MiOS Quickshell desktop surfaces |
@@ -261,5 +266,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (253 unit(s)) -->
+<!-- derived from tracked unit files (258 unit(s)) -->
 <!-- /MIOS-GEN:units -->

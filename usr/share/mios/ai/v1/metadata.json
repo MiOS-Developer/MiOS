@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4544,
-  "total_metadata_entries": 3689,
-  "total_hints": 3682,
-  "total_functions_indexed": 2745,
-  "total_related_links": 7784,
+  "total_files_scanned": 4561,
+  "total_metadata_entries": 3696,
+  "total_hints": 3689,
+  "total_functions_indexed": 2746,
+  "total_related_links": 7797,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13,6 +13,18 @@
         "usr/share/mios/mios.toml [mcp.agents]",
         "[mcp.tmux]",
         "[keybindings]; usr/share/doc/mios/mcp-tmux.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": ".agents/checkpoints/mios-native-distributed.md",
+      "hint": "Durable native distributed inference implementation and verification handoff.",
+      "related": [
+        "tools/native/mios-gen/src/distributed_inference.rs",
+        "usr/share/mios/llamacpp/native/README.md"
       ],
       "functions": [],
       "doc": null,
@@ -14353,6 +14365,18 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/distributed_inference.rs",
+      "hint": "Native llama.cpp RPC discovery, resource admission and proof-gated OpenAI serving. RPC is an internal engine transport; public inference remains OpenAI compatible.",
+      "related": [
+        "usr/share/mios/mios.toml [llamacpp.distributed]",
+        "usr/share/mios/llamacpp/native/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/dock.rs",
       "hint": "`mios-gen dock` -- the backend of the MiOS dock HUD (usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml).",
       "related": [
@@ -14698,6 +14722,19 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/native_sharing.rs",
+      "hint": "Root SSHSIG leases for one admitted native llama.cpp pool, carried only as non-secret cluster health metadata.",
+      "related": [
+        "distributed_inference.rs",
+        "mios_native_sharing.py",
+        "mios.toml [llamacpp.sharing]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/nested_devices.rs",
       "hint": "Nested-session device assignment ([desktop.nested.devices]): resolve CLI/SSOT device specs to evdev nodes, classify them from sysfs capabilities, apply the policy (kinds, virtual nodes, exclusivity across live sessions) and keep the per-session registry the input daemon reads.",
       "related": [
@@ -14817,6 +14854,7 @@
         "policy",
         "checked_signature",
         "validate_manifest",
+        "complete_package_scope",
         "copy_unique",
         "mkdir"
       ],
@@ -19547,6 +19585,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_native_sharing.py",
+      "hint": "Consume only the native SSHSIG shared-pool lease carried on existing cluster health. Never infer routing authority from HTTP metadata alone.",
+      "related": [
+        "tools/native/mios-gen/src/native_sharing.rs",
+        "mios_pipe/kernel/clusterhealth.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_net_anomaly.py",
       "hint": "Jensen-Shannon divergence network anomaly detector and PostgreSQL threat_events vector sink (task_456).",
       "related": [],
@@ -22572,6 +22622,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_native_sharing.py",
+      "hint": "Native signed lease transport and failclosed route controls; signature cryptography/lifecycle is tested by the Rust native suite.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_ocr_mask.py",
@@ -43885,6 +43944,30 @@
       "functions": [],
       "doc": "usr/share/doc/mios/manual/llamacpp.md",
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/llamacpp/native/Containerfile",
+      "hint": "Exact-source native CPU/RPC engine producer. Both executables and provenance are exported together; existing inference images remain untouched.",
+      "related": [
+        "usr/share/mios/mios.toml [llamacpp.distributed]",
+        "usr/libexec/mios/57-mios-sys-build.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/llamacpp/native/README.md",
+      "hint": "Native one-model network inference producer, fleet admission, and evidence contract.",
+      "related": [
+        "tools/native/mios-gen/src/distributed_inference.rs",
+        "usr/share/mios/mios.toml [llamacpp.distributed]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
       "has_shebang": false
     },
     {
