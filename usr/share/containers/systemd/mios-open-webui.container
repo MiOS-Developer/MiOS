@@ -3,9 +3,10 @@
 # /usr/share/containers/systemd/mios-open-webui.container
 
 [Unit]
-After=network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service
+After=network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service mios-shared-data@open-webui.service
 ConditionPathExists=/etc/mios/hermes/api.env
 Description='MiOS' Open WebUI
+Requires=mios-shared-data@open-webui.service
 Wants=network-online.target mios-agent-pipe.service mios-cdi-detect.service
 
 [Container]
@@ -15,7 +16,6 @@ Environment=OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_AGE
 Environment=ENABLE_OLLAMA_API=false
 Environment=OLLAMA_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}
 Environment=WEBUI_NAME="MiOS AI"
-Environment=WEBUI_SECRET_KEY=mios-stable-secret-change-me
 Environment=ENABLE_SIGNUP=False
 Environment=DEFAULT_USER_ROLE=admin
 Environment=DEFAULT_MODELS=mios-ai
@@ -47,6 +47,7 @@ Environment="FOLLOW_UP_GENERATION_PROMPT_TEMPLATE=Suggest 3 short follow up acti
 Environment="AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE=Continue the user partial input naturally, in their language. Output ONLY the completion text, no quotes, no preamble. Input so far: {{PROMPT}}"
 EnvironmentFile=/etc/mios/hermes/api.env
 EnvironmentFile=/etc/mios/install.env
+EnvironmentFile=/etc/mios/secrets/open-webui.env
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=817
 GroupAdd=850

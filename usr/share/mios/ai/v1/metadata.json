@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4605,
-  "total_metadata_entries": 3736,
-  "total_hints": 3729,
-  "total_functions_indexed": 2781,
-  "total_related_links": 7932,
+  "total_files_scanned": 4607,
+  "total_metadata_entries": 3738,
+  "total_hints": 3731,
+  "total_functions_indexed": 2863,
+  "total_related_links": 7964,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2080,19 +2080,25 @@
     },
     {
       "path": "automation/bootstrap.sh",
-      "hint": "Initializes the MiOS build environment by prompting for/loading configuration variables, GitHub PATs, and admin credentials to prepare the local environment...",
-      "related": [],
+      "hint": "Older name of install-bootstrap.sh, which starts the one Linux installer.",
+      "related": [
+        "automation/install-bootstrap.sh",
+        "installation/mios-install.sh"
+      ],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/automation.md",
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
     {
       "path": "automation/build-mios.sh",
-      "hint": "This script is the primary installation and ignition tool for MiOS; an agent uses it to clone the MiOS repository and merge its components into the Fedora ...",
-      "related": [],
+      "hint": "Older name of install-bootstrap.sh, which starts the one Linux installer.",
+      "related": [
+        "automation/install-bootstrap.sh",
+        "installation/mios-install.sh"
+      ],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/automation.md",
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -6999,7 +7005,7 @@
     },
     {
       "path": "tests/portal-home/home.test.ts",
-      "hint": "Unit suite for the MiOS Portal home (usr/lib/mios/ts/portal): renders every section from fixture SSOT/catalogue facts, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -7013,7 +7019,8 @@
       ],
       "functions": [
         "facts",
-        "desktops"
+        "desktops",
+        "at"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -7442,7 +7449,6 @@
         "usr/libexec/mios/db/mios-pgvector-optimize.py",
         "usr/libexec/mios/storage/mios-ledger-sync",
         "usr/libexec/mios/storage/mios-cephfs-quota",
-        "usr/libexec/mios/db/mios-pg-replica.py",
         "usr/libexec/mios/db/mios-db-doctor.py",
         "usr/libexec/mios/db/mios-db-migrate.py",
         "usr/libexec/mios/sec/mios-luks-rotate"
@@ -10987,6 +10993,22 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-one-ai-entry-point.py",
+      "hint": "MiOS AI has one entry point ([ports].agent_pipe) and one address: fails when another port, container or tailnet name answers for it, or when a launcher, the Portal, the configurator, a client's settings or a doc shows a second address.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/configurator/mios.html",
+        "usr/share/mios/ai/v1",
+        "build-mios.ps1",
+        "usr/share/mios/windows/mios-tailscale-serve.ps1",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-oomd-psi.py",
       "hint": "Automated unit test suite for Systemd OOMD PSI Memory Pressure & Service Protection (task_595, task_596).",
       "related": [
@@ -11499,15 +11521,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-raft-coordinator.py",
-      "hint": "Unit tests for MiOS embedded Raft consensus coordinator and Patroni failover.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -12036,7 +12049,7 @@
     },
     {
       "path": "tests/test-storage-ceph.py",
-      "hint": "Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS provisioning, active-active MDS, and RADOS Gateway).",
+      "hint": "Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap and provisioning, shared service data, active-active MDS, and RADOS Gateway).",
       "related": [
         "usr/libexec/mios/storage/",
         "usr/libexec/mios/mios-cephfs-provision",
@@ -21004,7 +21017,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21018,12 +21031,20 @@
       "functions": [
         "home_config",
         "ssot_facts",
+        "glass_tokens",
         "boot_payload",
         "shell_html",
         "parse_tailnet",
         "parse_units",
         "parse_sessions",
         "app_probe_targets",
+        "system_facts",
+        "parse_volumes",
+        "volumes",
+        "parse_interfaces",
+        "containers",
+        "accounts",
+        "portal_probe_targets",
         "read_sessions",
         "collect_probes",
         "collect_facts",
@@ -21440,6 +21461,22 @@
         "usr/lib/mios/agent-pipe/mios_pipe/scheduler/vram.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+      "hint": "Asks the login database that all MiOS machines share. An answer counts only when the server could still save after reading it.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/share/mios/mios.toml [shared_login]",
+        "usr/lib/mios/agent-pipe/test_mios_shared_login.py"
+      ],
+      "functions": [
+        "ask",
+        "enabled"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
@@ -23023,7 +23060,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
@@ -23283,6 +23320,17 @@
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_shared_login.py",
+      "hint": "The decisions of the shared login with stand-in connections: what counts as an answer, and which server is asked next. No database.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_shm_kv.py",
@@ -24028,6 +24076,27 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/mios_access.py",
+      "hint": "The people in PostgreSQL and what each of them may reach. mios-account-sync reads them and keeps a signed copy for the Tailscale rules, image builds and while PostgreSQL is down.",
+      "related": [
+        "usr/libexec/mios/mios-account-sync",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/libexec/mios/mios-ai-firstboot",
+        "account (pgvector table)"
+      ],
+      "functions": [
+        "_meta",
+        "from_database",
+        "save",
+        "load",
+        "people",
+        "image_list"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_agent_tui.py",
       "hint": "Shared fixed-table widgets for the unified MiOS Monitor; presentation never consumes or acknowledges relay messages.",
       "related": [
@@ -24044,6 +24113,29 @@
         "ClientView",
         "AgentView",
         "SystemSummary"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/mios_callers.py",
+      "hint": "The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people.",
+      "related": [
+        "/usr/share/mios/mios.toml [security.local_callers]",
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/libexec/mios/mios-computer-use-server",
+        "/usr/lib/mios/agent-pipe/server.py",
+        "/usr/libexec/mios/mios-mcp-gateway",
+        "/usr/lib/mios/test_mios_callers.py"
+      ],
+      "functions": [
+        "owner",
+        "may_use_tools",
+        "counted_as",
+        "while_allowed",
+        "Seal",
+        "LocalCallers"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24248,6 +24340,26 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/test_mios_callers.py",
+      "hint": "Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP, the desktop control server and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The kernel lookup and the three servers are the real ones.",
+      "related": [
+        "/usr/lib/mios/mios_callers.py",
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/libexec/mios/mios-computer-use-server",
+        "/usr/lib/mios/agent-pipe/server.py"
+      ],
+      "functions": [
+        "load",
+        "serve",
+        "TestOwner",
+        "TestWhoIsAllowed",
+        "TestServers"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/test_mios_comments.py",
       "hint": "Unit tests for the comment lexer and classifier -- one fixture per classifier rule so every rule is proven to fire, plus lexer tests f...",
       "related": [],
@@ -24271,12 +24383,14 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/app.ts",
-      "hint": "MiOS Portal home browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden), routes #/<nav id> (and /configure) to its page, opens the phone drawer, and keeps the existing Portal features -- status and goals (status.js), configuration and swarm cards, discovered services with details and logs, installed-app and web search, inline ttyd terminals, Open WebUI chat, the configurator, PWA install and logout.",
+      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, the configurator, PWA install, logout.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
         "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/share/mios/portal/home.js"
       ],
@@ -24289,7 +24403,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/bundle.ts",
-      "hint": "Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports and export keywords, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).",
+      "hint": "Builds the MiOS Portal home browser bundle usr/share/mios/portal/home.js from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed bundle (Law 8; check_portal_home_bundle).",
       "related": [
         "/usr/share/mios/portal/home.js",
         "/usr/lib/mios/ts/portal/app.ts",
@@ -24348,7 +24462,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/links.ts",
-      "hint": "MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link.",
+      "hint": "MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/view.ts",
@@ -24364,7 +24478,11 @@
         "appLinks",
         "portalRoot",
         "webTerminal",
-        "sshHref"
+        "sshHref",
+        "routeHref",
+        "parseRoute",
+        "startPlace",
+        "frameHref"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24372,9 +24490,10 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/render.ts",
-      "hint": "MiOS Portal home HTML renderers (pure strings, every value escaped): the Cockpit-style shell -- host switcher, navigation with the active item marked, top bar with host and user -- and the Overview, Apps & Services, Terminals, Desktops and Hosts sections, plus one host's desktop launch options and its IDE (code-server) tile.",
+      "hint": "MiOS Portal HTML renderers (pure strings, every value escaped), laid out like Cockpit: top bar with the machine switcher, sidebar with search and pinned services, cards and tables, and one clear state (loading, off, empty, error) for every page. Home is web search and AI chat; every other page is a topic ([portal.home].nav) and lists the services that belong to it.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/ts/portal/styles.ts",
         "/usr/lib/mios/ts/portal/app.ts"
@@ -24383,16 +24502,42 @@
         "esc",
         "dot",
         "fmtUptime",
+        "fmtBytes",
+        "renderState",
+        "MACHINE_PAGES",
+        "findHost",
+        "renderChatOff",
+        "tilesOf",
         "renderHostList",
+        "drawer",
         "renderNav",
+        "renderNavSearch",
+        "renderHead",
         "renderShell",
+        "renderHomeNote",
+        "renderHomeMore",
+        "hitsOf",
+        "renderResults",
+        "renderChart",
         "renderOverview",
+        "renderServices",
+        "renderStorage",
+        "renderNetwork",
+        "renderLogPicker",
+        "renderLog",
+        "renderTracing",
+        "renderAccounts",
+        "renderUpdates",
+        "renderModels",
+        "renderFiles",
         "renderApps",
         "renderTerminals",
         "renderDesktops",
         "renderDesktopOptions",
         "renderIdeTiles",
         "renderHosts",
+        "renderMachines",
+        "renderPeer",
         "renderSection",
         "renderBlockedFrame"
       ],
@@ -24402,11 +24547,11 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/styles.ts",
-      "hint": "The MiOS Portal home stylesheet: a Cockpit-style shell (left navigation with the host switcher, a top bar, the page area) that becomes a single column with an off-canvas drawer at or below [portal.home].phone_max_px. Colours come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut, --subtle, --silver); every other shade is derived from them, never a literal.",
+      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
-        "/usr/share/mios/mios.toml [colors] [portal.home]"
+        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home]"
       ],
       "functions": [
         "homeCss"
@@ -24427,13 +24572,16 @@
       "functions": [
         "titleCase",
         "unitTone",
+        "offReason",
         "unitRow",
         "hostRows",
+        "pageOf",
         "appGroups",
         "laneRows",
         "unitRows",
         "terminalView",
         "chatHref",
+        "noticesFor",
         "stubView",
         "buildView"
       ],
@@ -25166,15 +25314,6 @@
     {
       "path": "usr/lib/systemd/system/mios-ai-firstboot.timer",
       "hint": "Timer that re-triggers mios-ai-firstboot.service on a cadence until the .ai-firstboot-done sentinel exists, replacing the unit's former Restart=on-failure retry storm so a partial (network-less) AI provision degrades open instead...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-ai-legacy-forward.service",
-      "hint": "Permanent forwarder bridging legacy ai_legacy port (8640) to agent-pipe (8700), preserving backward compatibility for portal/configurator callers.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -26161,6 +26300,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-mcp-gateway.service",
+      "hint": "The MCP gateway: https://ai.<tailnet>/mcp for this machine's MCP servers, behind the Portal's sign-in.",
+      "related": [
+        "/usr/libexec/mios/mios-mcp-gateway",
+        "mios-mcp.service",
+        "mios-agent-pipe.service",
+        "mios-tailscale-sync.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-mcp.service",
       "hint": "Systemd unit file defining the mios-mcp.service daemon, which provides the Model Context Protocol (MCP) server for autonomous agents to access system context via a hardened, high-availability userspace listener.",
       "related": [],
@@ -26324,19 +26477,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-pg-replica.service",
-      "hint": "Systemd service for PostgreSQL hot-standby replication monitoring and state management.",
-      "related": [
-        "usr/libexec/mios/db/mios-pg-replica.py",
-        "tests/test-db.py",
-        "usr/share/containers/systemd/mios-pgvector.container"
-      ],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26599,6 +26739,18 @@
       "path": "usr/lib/systemd/system/mios-selinux-init.service",
       "hint": "Reconciles upgrade-sensitive Cockpit SELinux policy before the legacy first-boot policy initialization.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-data@.service",
+      "hint": "Holds the data folder of mios-<name> on CephFS and its one-machine lock while that service runs; skipped on a machine without the CephFS key, where the service keeps its own folder.",
+      "related": [
+        "/usr/libexec/mios/mios-shared-data",
+        "usr/share/mios/mios.toml [storage.shared]"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -26897,19 +27049,6 @@
       "path": "usr/lib/systemd/system/mios-user-snapshot@.timer",
       "hint": "Hourly, persistent timer that triggers the per-user CephFS snapshot and replication service.",
       "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-userdb-render.service",
-      "hint": "Systemd unit that executes /usr/libexec/mios/mios-userdb-render to project PostgreSQL account records into systemd userdb JSON drop-ins.",
-      "related": [
-        "/usr/libexec/mios/mios-userdb-render",
-        "mios-pgvector.service",
-        "multi-user.target"
-      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -28781,7 +28920,7 @@
     },
     {
       "path": "usr/libexec/mios/ceph-bootstrap.sh",
-      "hint": "bash Initializes the Ceph cluster on first boot by running cephadm bootstrap with single-host defaults and creating a sentinel file to prevent...",
+      "hint": "Starts CephFS on this machine from [storage.cephfs]: one small monitor, manager, storage daemon and metadata server. `check` changes nothing; a second run continues where the first stopped.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
@@ -28810,15 +28949,6 @@
         "check_file",
         "load_grandfathered"
       ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/cluster/raft_coordinator.py",
-      "hint": "Embedded Raft consensus coordinator and Patroni HA database failover engine for MiOS cluster.",
-      "related": [],
-      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -28918,14 +29048,35 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/db/mios-pg-replica.py",
-      "hint": "PostgreSQL hot-standby streaming replication manager, lag monitor, fencing coordinator, and atomic failover promoter.",
+      "path": "usr/libexec/mios/db/mios-login-db.py",
+      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same.",
       "related": [
-        "usr/lib/systemd/system/mios-pg-replica.service",
-        "tests/test-db.py",
-        "usr/share/containers/systemd/mios-pgvector.container"
+        "usr/share/mios/mios.toml [shared_login]",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
       ],
-      "functions": [],
+      "functions": [
+        "files",
+        "certificate",
+        "first_account",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/db/mios-people-merge.py",
+      "hint": "Compares the people of several machines and prints the SQL that puts them into one new, empty login database. Reads exported files only, so no live database can change.",
+      "related": [
+        "usr/lib/mios/mios_access.py",
+        "usr/share/mios/postgres/schema-init.sql (account)"
+      ],
+      "functions": [
+        "people",
+        "compare",
+        "sql",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -30011,15 +30162,22 @@
     },
     {
       "path": "usr/libexec/mios/mios-account-sync",
-      "hint": "Daemon script that synchronizes PostgreSQL-defined accounts and aliases with the host UNIX user accounts (/etc/passwd, /etc/shadow, and /etc/group).",
+      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access). It only reports until [accounts].apply names \"logins\", and never changes the owner's login (UID 1000) or a system account.",
       "related": [
-        "/usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_access.py",
         "mios-account-sync.service",
-        "mios-pg-query",
-        "account (pgvector table)",
-        "aliases (pgvector table)"
+        "usr/share/mios/mios.toml",
+        "account (pgvector table)"
       ],
-      "functions": [],
+      "functions": [
+        "shadow",
+        "packaged_logins",
+        "plan",
+        "change_login",
+        "sync",
+        "forge_logins",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -32088,15 +32246,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/mios-lldap-seed",
-      "hint": "Projects Postgres account table rows into lldap bootstrap format.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/mios-locate",
       "hint": "Linux-side filesystem search shim that provides a unified interface for agents to locate files/directories using plocate, locate, or find, supporting filtering by count, extension, type, and specific subtrees.",
       "related": [
@@ -32202,6 +32351,24 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-mcp-gateway",
+      "hint": "The signed-in way from the tailnet to this machine's MCP servers: it asks the MiOS Portal about every request, then forwards /mcp to MiOS-MCP and /mcp/computer to the desktop control server.",
+      "related": [
+        "/usr/lib/mios/mios_callers.py",
+        "/usr/share/mios/mios.toml [mcp.gateway] [tailscale.serve.routes.mcp_gateway]",
+        "mios-mcp-gateway.service",
+        "/usr/libexec/mios/mios-tailscale-sync",
+        "/usr/libexec/mios/test_mios_mcp_gateway.py"
+      ],
+      "functions": [
+        "Gateway",
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -33188,6 +33355,15 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-shared-data",
+      "hint": "Puts a service's data folder on CephFS when [storage.shared].services names it, lets only one machine run that service, and copies the data there. Run by mios-shared-data@<service>.service.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-shell-session",
       "hint": "SHELL-01 runner for the persistent PTY substrate. Drives tmux with the pure protocol in mios_pipe.routing.pty: `exec` sends one nonce-framed command into the chat's session (creating it under the bwrap baseline jail on first use), polls the pane until the marker for THAT nonce appears, and returns ACI-elided output plus the exit code and cwd. `gc` reaps sessions idle past [shell_session].idle_s; `list` and `kill` are the operator verbs. Every decision that can be made without a process lives in the pure module and is tested there; this file is the I/O shell around it. Degrades open: tmux absent, the substrate disabled, or the session cap reached all return a structured error rather than raising.",
       "related": [
@@ -33658,6 +33834,7 @@
         "gate_service",
         "sync_services",
         "render_policy",
+        "write_gateway_settings",
         "sync_serve",
         "share_serve"
       ],
@@ -33861,15 +34038,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/mios-userdb-render",
-      "hint": "Projects Postgres account table rows into systemd userdb JSON drop-ins.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/mios-v2v-import",
       "hint": "Virt-V2V guest import wrapper resolving storage pool, network, and output format from mios.toml [virt.v2v] SSOT.",
       "related": [],
@@ -34022,15 +34190,6 @@
         "_scan_startmenu",
         "main"
       ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-winaccounts-render",
-      "hint": "Projects Postgres account table rows into Windows accounts manifest JSON.",
-      "related": [],
-      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -35443,6 +35602,26 @@
         "docs/design/doc-generative-documentation.md"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_mcp_gateway.py",
+      "hint": "Tests mios-mcp-gateway through the routes mios-tailscale-sync renders: the real gateway program between an MCP SDK client and stand-in MCP servers on two machines, with a stand-in Portal and, when this tree has it, the real one.",
+      "related": [
+        "/usr/libexec/mios/mios-mcp-gateway",
+        "/usr/libexec/mios/mios-tailscale-sync",
+        "/usr/share/mios/mios.toml [mcp.gateway] [tailscale.services.ai]",
+        "/usr/lib/mios/agent-pipe/test_mios_portal.py"
+      ],
+      "functions": [
+        "Tailnet",
+        "Machine",
+        "GatewayCase",
+        "TestGateway",
+        "TestOneSignIn"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -36871,17 +37050,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/applications/mios-svc-llm-light.desktop",
-      "hint": "Desktop entry for the LLM Light service providing the local LLM and embedding backend, used by agents to identify and launch the local inference server at port 11450.",
-      "related": [
-        "localhost:8500"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/applications/mios-svc-searxng.desktop",
       "hint": "Desktop entry for the SearXNG metasearch proxy; used by agents to identify and launch the local search interface at the searxng port key via a web browser.",
       "related": [
@@ -37009,15 +37177,6 @@
         "mios-piper.container",
         "mios-whisper.container"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-ceph.container",
-      "hint": "MiOS mios-ceph container. (WS-7 pods-as-SSOT).",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -37214,12 +37373,11 @@
     },
     {
       "path": "usr/share/containers/systemd/mios-system.pod",
-      "hint": "GENERATED Quadlet pod for the co-resident group 'mios-system' (WS-7 pods-as-SSOT). DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [pods.mios-system] in mios.toml. Members (8): mios-adguard, mios-ceph, mios-pxe-hub, mios-k3s, mios-guacamole, mios-guacd, mios-radosgw, mios-headscale.",
+      "hint": "GENERATED Quadlet pod for the co-resident group 'mios-system' (WS-7 pods-as-SSOT). DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [pods.mios-system] in mios.toml. Members (7): mios-adguard, mios-pxe-hub, mios-k3s, mios-guacamole, mios-guacd, mios-radosgw, mios-headscale.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/generate-pod-quadlets.py",
         "mios-adguard.container",
-        "mios-ceph.container",
         "mios-pxe-hub.container",
         "mios-k3s.container",
         "mios-guacamole.container",
@@ -39801,7 +39959,7 @@
     },
     {
       "path": "usr/share/doc/mios/manual/ch04-the-agentic-ai-stack.md",
-      "hint": "Chapter 04: The Agentic AI Stack. Describes the routing of all AI interactions through the MIOS_AI_ENDPOINT (Hermes gateway, port key hermes). Details the primary front door on the agent_pipe port used to route requests and fan out tasks. Outlines the operation of the tool-loop gateway and session manager running on the hermes port.",
+      "hint": "Chapter 04: The Agentic AI Stack. Describes the routing of all AI interactions through the MIOS_AI_ENDPOINT (agent-pipe, port key agent_pipe), which routes requests and fans out tasks. Outlines the operation of the tool-loop gateway and session manager running on the hermes port.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -42494,9 +42652,8 @@
       "hint": "Documentation for the K3s + Cockpit (+ Ceph, libvirt/QEMU) cluster/admin surface of MiOS; explains how the same immutable bootc image that ships the desktop and the local agent stack can also grow in-place into a one-node Kubernetes+Ceph cluster, the K3s native-service vs Podman-Quadlet paths, the Cockpit web console on :9090 (and the mios-cockpit-link discovery shim on :19090), and the LAW 6 (UNPRIVILEGED-QUADLETS) exceptions for the root-privileged mios-k3s/mios-ceph containers.",
       "related": [
         "mios-k3s",
-        "mios-ceph",
         "mios-k3s.container",
-        "mios-ceph.container",
+        "ceph-bootstrap.sh",
         "mios-cockpit-link",
         "mios-cockpit-link.container",
         "k3s.service",
@@ -44875,16 +45032,8 @@
     {
       "path": "usr/share/mios/portal/home.js",
       "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
-      "related": [
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-        "/usr/lib/mios/ts/portal/view.ts",
-        "/usr/lib/mios/ts/portal/render.ts",
-        "/usr/share/mios/mios.toml [portal.home]"
-      ],
-      "functions": [
-        "FACTS_OBJECT",
-        "DESKTOPS_OBJECT"
-      ],
+      "related": [],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false

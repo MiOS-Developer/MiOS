@@ -3,11 +3,12 @@
 # /usr/share/containers/systemd/mios-forge.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target mios-webtools-firstboot.service mios-shared-data@forge.service
 ConditionPathIsDirectory=/etc/mios/forge
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Git forge (Forgejo)
+Requires=mios-shared-data@forge.service
 Wants=network-online.target
 
 [Container]

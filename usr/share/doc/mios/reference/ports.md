@@ -14,7 +14,9 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | admin | cockpit_internal (pinned) | 9090 |
 | admin | ssh_wsl (pinned) | 22 |
 | agent | agent_pipe | 8700 |
+| agent | mcp_gateway | 8710 |
 | agent | hermes | 8720 |
+| agent | portal_tailnet | 8730 |
 | agent | daemon_agent | 8740 |
 | agent | model_router | 8750 |
 | agent | arbiter | 8760 |
@@ -54,7 +56,6 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | inference | rpc_igpu | 8550 |
 | inference | igpu (pinned) | 11436 |
 | inference | win_llm_light (pinned) | 11450 |
-| node | ai_legacy | 8640 |
 | node | field_live_chat | 8642 |
 | node | node | 8650 |
 | sidecar | guacd | 8560 |

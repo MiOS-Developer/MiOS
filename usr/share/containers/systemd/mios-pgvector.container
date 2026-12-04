@@ -3,10 +3,11 @@
 # /usr/share/containers/systemd/mios-pgvector.container
 
 [Unit]
-After=network-online.target
+After=network-online.target mios-shared-data@pgvector.service
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' PostgreSQL + pgvector (unified agent-plane datastore, FOSS)
+Requires=mios-shared-data@pgvector.service
 Wants=network-online.target
 
 [Container]

@@ -99,7 +99,9 @@ The resolved numbers behind those keys come from the `[ports]` SSOT:
 | Category | Service | Port |
 |---|---|---|
 | agent | agent_pipe | 8700 |
+| agent | mcp_gateway | 8710 |
 | agent | hermes | 8720 |
+| agent | portal_tailnet | 8730 |
 | agent | daemon_agent | 8740 |
 | agent | model_router | 8750 |
 | agent | arbiter | 8760 |

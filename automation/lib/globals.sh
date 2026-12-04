@@ -109,6 +109,7 @@ _mios_input MIOS_FRONTIER_STREAM_TO_REASONING MIOS_A2O_STREAM_REASONING || { ret
 [ -n "${MIOS_A2O_STREAM_REASONING+x}" ] || MIOS_A2O_STREAM_REASONING="${MIOS_FRONTIER_STREAM_TO_REASONING:-}"
 : "${MIOS_ACCOUNTS_DB_BACKED:=true}"
 : "${MIOS_ACCOUNTS_DB_RENDER_PREFS:=false}"
+: "${MIOS_ACCOUNTS_KEEP:=mios-editor}"
 : "${MIOS_ACI_HEAD_FRAC:=0.6}"
 : "${MIOS_ACI_MAX_LINES:=160}"
 : "${MIOS_ADGUARD_ADMIN_USER:=admin}"
@@ -320,9 +321,6 @@ _mios_input MIOS_AI_ENDPOINT MIOS_ENDPOINT || { return 1 2>/dev/null || exit 1; 
 _mios_input MIOS_PATHS_AI_JOURNAL MIOS_AI_JOURNAL || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_AI_JOURNAL:=/var/lib/mios/ai/journal.md}"
 [ -n "${MIOS_AI_JOURNAL+x}" ] || MIOS_AI_JOURNAL="${MIOS_PATHS_AI_JOURNAL:-}"
-_mios_input MIOS_PORTS_AI_LEGACY MIOS_PORT_AI_LEGACY MIOS_AI_LEGACY_PORT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PORTS_AI_LEGACY:=8640}"
-[ -n "${MIOS_AI_LEGACY_PORT+x}" ] || MIOS_AI_LEGACY_PORT="${MIOS_PORTS_AI_LEGACY:-}"
 _mios_input MIOS_PATHS_AI_MCP_DIR MIOS_AI_MCP_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_AI_MCP_DIR:=/srv/ai/mcp}"
 [ -n "${MIOS_AI_MCP_DIR+x}" ] || MIOS_AI_MCP_DIR="${MIOS_PATHS_AI_MCP_DIR:-}"
@@ -597,7 +595,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_PLANES_STORAGE_MARKERS:=ceph-common,cephadm}"
 : "${MIOS_BLADE_PLANES_STORAGE_OWNER:=mini}"
 : "${MIOS_BLADE_PLANES_STORAGE_ROLE:=CephFS -- a NATIVE service of the Mini platform, on bare metal. Never travels to a transient OCI image}"
-: "${MIOS_BLADE_PLANES_STORAGE_WIRED_BY:=usr/share/containers/systemd/mios-ceph.container}"
+: "${MIOS_BLADE_PLANES_STORAGE_WIRED_BY:=usr/lib/systemd/system/mios-ceph-bootstrap.service}"
 : "${MIOS_BLADE_RECONCILE_AGENT_MEMORY:=append-ordered}"
 : "${MIOS_BLADE_RECONCILE_CONFIG_KV:=conflict-is-error}"
 : "${MIOS_BLADE_RECONCILE_EMBEDDINGS:=union-by-hash}"
@@ -615,7 +613,6 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_AGENTS:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_AGENT_SHARE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_ATTEST:=controller,service-plane}"
-: "${MIOS_BLADE_REQUIRES_MIOS_CEPH:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_COCKPIT_LINK:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_CODE_SERVER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_CPU_NODE:=service-plane}"
@@ -670,7 +667,6 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_SUNSHINE:=service-plane,stream-host}"
 : "${MIOS_BLADE_REQUIRES_MIOS_SYS_ENV_REFRESH:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_THERMALD:=service-plane}"
-: "${MIOS_BLADE_REQUIRES_MIOS_USERDB_RENDER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_WEBTOOLS_CRAWL4AI:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_WEBTOOLS_FIRECRAWL_API:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_WEBTOOLS_FIRECRAWL_WORKER:=service-plane}"
@@ -680,7 +676,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_VENTULUSD:=service-plane}"
 : "${MIOS_BLADE_ROLE_ALIASES_HA:=ha-node}"
 : "${MIOS_BLADE_ROLE_ALIASES_K3S:=k3s-master}"
-: "${MIOS_BLADE_SEAT_SIDE:=mios-agent-pipe,mios-ai-legacy-forward,hermes-dashboard,mios-hermes-browser,mios-hermes-tail,mios-ttyd-bash,mios-ttyd-powershell,mios-gdm-remote}"
+: "${MIOS_BLADE_SEAT_SIDE:=mios-agent-pipe,hermes-dashboard,mios-hermes-browser,mios-hermes-tail,mios-ttyd-bash,mios-ttyd-powershell,mios-gdm-remote}"
 : "${MIOS_BLADE_SOFT_OK:=hermes-worker,mios-hermes-browser,mios-ai-firstboot}"
 : "${MIOS_BLADE_STORAGE_AT_REST:=dmcrypt}"
 : "${MIOS_BLADE_STORAGE_REPLICATION:=all}"
@@ -808,7 +804,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_RPMS_FROM:=packages.quickshell-build.pkgs}"
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SCRIPT:=automation/66-bake-quickshell.sh}"
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SSOT:=build.bake_refs.quickshell}"
-: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:latest,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
+: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX:=Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
@@ -957,6 +953,9 @@ _mios_input MIOS_STORAGE_CEPHFS_CLIENT_RECONNECT_STALE_INTERVAL MIOS_CEPHFS_CLIE
 _mios_input MIOS_STORAGE_CEPHFS_CLUSTER_NAME MIOS_CEPHFS_CLUSTER_NAME || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_CLUSTER_NAME:=ceph}"
 [ -n "${MIOS_CEPHFS_CLUSTER_NAME+x}" ] || MIOS_CEPHFS_CLUSTER_NAME="${MIOS_STORAGE_CEPHFS_CLUSTER_NAME:-}"
+_mios_input MIOS_STORAGE_CEPHFS_COPIES MIOS_CEPHFS_COPIES || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_STORAGE_CEPHFS_COPIES:=1}"
+[ -n "${MIOS_CEPHFS_COPIES+x}" ] || MIOS_CEPHFS_COPIES="${MIOS_STORAGE_CEPHFS_COPIES:-}"
 _mios_input MIOS_STORAGE_CEPHFS_DATA_POOL_BULK MIOS_CEPHFS_DATA_POOL_BULK || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_DATA_POOL_BULK:=cephfs_data_bulk}"
 [ -n "${MIOS_CEPHFS_DATA_POOL_BULK+x}" ] || MIOS_CEPHFS_DATA_POOL_BULK="${MIOS_STORAGE_CEPHFS_DATA_POOL_BULK:-}"
@@ -973,20 +972,32 @@ _mios_input MIOS_STORAGE_CEPHFS_KEYRING_DIR MIOS_CEPHFS_KEYRING_DIR || { return 
 : "${MIOS_STORAGE_CEPHFS_KEYRING_DIR:=/etc/ceph/keyring.d}"
 [ -n "${MIOS_CEPHFS_KEYRING_DIR+x}" ] || MIOS_CEPHFS_KEYRING_DIR="${MIOS_STORAGE_CEPHFS_KEYRING_DIR:-}"
 _mios_input MIOS_STORAGE_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB MIOS_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_STORAGE_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB:=4}"
+: "${MIOS_STORAGE_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB:=1}"
 [ -n "${MIOS_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB+x}" ] || MIOS_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB="${MIOS_STORAGE_CEPHFS_MDS_CACHE_MEMORY_LIMIT_GIB:-}"
 _mios_input MIOS_STORAGE_CEPHFS_MDS_SESSION_CAP_MAX MIOS_CEPHFS_MDS_SESSION_CAP_MAX || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_MDS_SESSION_CAP_MAX:=1024}"
 [ -n "${MIOS_CEPHFS_MDS_SESSION_CAP_MAX+x}" ] || MIOS_CEPHFS_MDS_SESSION_CAP_MAX="${MIOS_STORAGE_CEPHFS_MDS_SESSION_CAP_MAX:-}"
+_mios_input MIOS_STORAGE_CEPHFS_MEMORY_LIMIT_GIB MIOS_CEPHFS_MEMORY_LIMIT_GIB || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_STORAGE_CEPHFS_MEMORY_LIMIT_GIB:=4}"
+[ -n "${MIOS_CEPHFS_MEMORY_LIMIT_GIB+x}" ] || MIOS_CEPHFS_MEMORY_LIMIT_GIB="${MIOS_STORAGE_CEPHFS_MEMORY_LIMIT_GIB:-}"
 _mios_input MIOS_STORAGE_CEPHFS_METADATA_POOL MIOS_CEPHFS_METADATA_POOL || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_METADATA_POOL:=cephfs_metadata}"
 [ -n "${MIOS_CEPHFS_METADATA_POOL+x}" ] || MIOS_CEPHFS_METADATA_POOL="${MIOS_STORAGE_CEPHFS_METADATA_POOL:-}"
 _mios_input MIOS_STORAGE_CEPHFS_MONITORS MIOS_CEPHFS_MONITORS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_MONITORS:=127.0.0.1:6789}"
 [ -n "${MIOS_CEPHFS_MONITORS+x}" ] || MIOS_CEPHFS_MONITORS="${MIOS_STORAGE_CEPHFS_MONITORS:-}"
+_mios_input MIOS_STORAGE_CEPHFS_MON_MEMORY_TARGET_MIB MIOS_CEPHFS_MON_MEMORY_TARGET_MIB || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_STORAGE_CEPHFS_MON_MEMORY_TARGET_MIB:=512}"
+[ -n "${MIOS_CEPHFS_MON_MEMORY_TARGET_MIB+x}" ] || MIOS_CEPHFS_MON_MEMORY_TARGET_MIB="${MIOS_STORAGE_CEPHFS_MON_MEMORY_TARGET_MIB:-}"
 _mios_input MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS MIOS_CEPHFS_MOUNT_OPTIONS || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS:=noatime,fsc,_netdev}"
 [ -n "${MIOS_CEPHFS_MOUNT_OPTIONS+x}" ] || MIOS_CEPHFS_MOUNT_OPTIONS="${MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS:-}"
+_mios_input MIOS_STORAGE_CEPHFS_OSD_MEMORY_TARGET_MIB MIOS_CEPHFS_OSD_MEMORY_TARGET_MIB || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_STORAGE_CEPHFS_OSD_MEMORY_TARGET_MIB:=1024}"
+[ -n "${MIOS_CEPHFS_OSD_MEMORY_TARGET_MIB+x}" ] || MIOS_CEPHFS_OSD_MEMORY_TARGET_MIB="${MIOS_STORAGE_CEPHFS_OSD_MEMORY_TARGET_MIB:-}"
+_mios_input MIOS_STORAGE_CEPHFS_OSD_SIZE_GIB MIOS_CEPHFS_OSD_SIZE_GIB || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_STORAGE_CEPHFS_OSD_SIZE_GIB:=100}"
+[ -n "${MIOS_CEPHFS_OSD_SIZE_GIB+x}" ] || MIOS_CEPHFS_OSD_SIZE_GIB="${MIOS_STORAGE_CEPHFS_OSD_SIZE_GIB:-}"
 _mios_input MIOS_STORAGE_CEPHFS_PROVISION_SCRIPT MIOS_CEPHFS_PROVISION_SCRIPT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_STORAGE_CEPHFS_PROVISION_SCRIPT:=/usr/libexec/mios/mios-cephfs-provision}"
 [ -n "${MIOS_CEPHFS_PROVISION_SCRIPT+x}" ] || MIOS_CEPHFS_PROVISION_SCRIPT="${MIOS_STORAGE_CEPHFS_PROVISION_SCRIPT:-}"
@@ -1003,7 +1014,7 @@ _mios_input MIOS_SERVICES_CEPH_GID MIOS_CEPH_GID || { return 1 2>/dev/null || ex
 : "${MIOS_SERVICES_CEPH_GID:=819}"
 [ -n "${MIOS_CEPH_GID+x}" ] || MIOS_CEPH_GID="${MIOS_SERVICES_CEPH_GID:-}"
 _mios_input MIOS_VERSIONS_CEPH MIOS_VERSION_CEPH || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_VERSIONS_CEPH:=latest}"
+: "${MIOS_VERSIONS_CEPH:=v21}"
 [ -n "${MIOS_CEPH_IMAGE+x}" ] || MIOS_CEPH_IMAGE='quay.io/ceph/ceph:'"${MIOS_VERSIONS_CEPH:-}"
 _mios_input MIOS_SERVICES_CEPH_UID MIOS_CEPH_UID || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_CEPH_UID:=819}"
@@ -2112,13 +2123,6 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_HERMES_KEYWORDS:=mios;hermes;agent;api;openai;v1;}"
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_HERMES_PORT_KEY:=hermes_dashboard}"
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_HERMES_TITLE:=MiOS Hermes Agent}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_AI_HINT:=Desktop entry for the LLM Light service providing the local LLM and embedding backend, used by agents to identify and launch the local inference server at port 11450.}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_CATEGORIES:=Development;Network;}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_GENERIC_NAME:=Local LLM + Embedding Backend (llama-swap)}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_ICON:=applications-engineering-symbolic}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_KEYWORDS:=mios;llm-light;llama-swap;llm;embedding;ai;}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_PORT_KEY:=llm_light}"
-: "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_LLM_LIGHT_TITLE:=MiOS LLM Light}"
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_SEARXNG_AI_HINT:=Desktop entry for the SearXNG metasearch proxy; used by agents to identify and launch the local search interface at the searxng port key via a web browser.}"
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_SEARXNG_CATEGORIES:=Network;WebBrowser;}"
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_SEARXNG_GENERIC_NAME:=Privacy Metasearch}"
@@ -2797,7 +2801,7 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:=Phase scripts expanded during Phase 2 build features; ceiling raised to 79 to match verified phase scripts on disk (task_459, task_441, task_453)}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RECHUNK_MAX_LAYERS:=OCI layer ceiling for hhd-dev/rechunk; trades layer count against pull size and rebuild caching, so it is an operator-tunable budget rather than a shrink-only code-debt ratchet (task_3397)}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LAWS_PROJECTION_REGISTRY_MAX_EXEMPT:=Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)}"
-: "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS:=Re-baselined to 328 following approved merges on main}"
+: "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS:=Re-baselined to 332: owner-ordered merge of 2026-12-04}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES:=Re-baselined to 27878 following approved merges on main}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES:=Re-baselined to 54941 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=Re-baselined to 81188 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)}"
@@ -3045,7 +3049,7 @@ _mios_input MIOS_SERVICES_WEBTOOLS_FIRECRAWL_WORKERS MIOS_FIRECRAWL_WORKERS || {
 _mios_input MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE MIOS_FIREWALLD_ZONE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:=drop}"
 [ -n "${MIOS_FIREWALLD_ZONE+x}" ] || MIOS_FIREWALLD_ZONE="${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:-}"
-: "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,hermes,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,rpc_igpu,ssh_ca,agent_pipe,ai_legacy,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
+: "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,hermes,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,rpc_igpu,ssh_ca,agent_pipe,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
 : "${MIOS_FIREWALL_OPEN_UDP_PORTS:=node}"
 : "${MIOS_FIREWALL_TAILNET_SERVICES:=ssh,cockpit,samba,nfs,rpc-bind,mountd,high-availability,kubelet,libvirt}"
 : "${MIOS_FIREWALL_WINDOWS_DISABLE_RULES:=RemoteDesktop-Shadow-In-TCP,MiOS-WSL-SSH}"
@@ -4154,7 +4158,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_FILE_BUDGET_TARGET_TRACKED_FILES:=500}"
 [ -n "${MIOS_LEGIBILITY_MAX_AUTOMATION_PHASES+x}" ] || MIOS_LEGIBILITY_MAX_AUTOMATION_PHASES="${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:-}"
 : "${MIOS_LEGIBILITY_MAX_BOOTSTRAP_FILES:=224}"
-: "${MIOS_LEGIBILITY_MAX_LIBEXEC_VERBS:=328}"
+: "${MIOS_LEGIBILITY_MAX_LIBEXEC_VERBS:=332}"
 : "${MIOS_LEGIBILITY_MAX_PS_LINES:=33043}"
 : "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=62131}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103348}"
@@ -4452,8 +4456,18 @@ _mios_input MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES MIOS_LOCATION_SENSITIVE_PHRA
 : "${MIOS_MCP_FEDERATION_SERVE_HTTP:=false}"
 : "${MIOS_MCP_FEDERATION_STARTUP_TIMEOUT_S:=30}"
 : "${MIOS_MCP_FEDERATION_TAILNET_DISCOVER:=true}"
+: "${MIOS_NETWORK_LOOPBACK:=127.0.0.1}"
+[ -n "${MIOS_MCP_GATEWAY_BACKENDS_COMPUTER+x}" ] || MIOS_MCP_GATEWAY_BACKENDS_COMPUTER='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_COMPUTER_USE_SERVER_PORT:-}"'/mcp'
 _mios_input MIOS_PORTS_MCP MIOS_PORT_MCP MIOS_MCP_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_MCP:=8770}"
+[ -n "${MIOS_MCP_GATEWAY_BACKENDS_MCP+x}" ] || MIOS_MCP_GATEWAY_BACKENDS_MCP='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_PORTS_MCP:-}"'/mcp'
+_mios_input MIOS_PORTS_MCP_GATEWAY MIOS_PORT_MCP_GATEWAY MIOS_MCP_GATEWAY_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_MCP_GATEWAY:=8710}"
+[ -n "${MIOS_MCP_GATEWAY_PORT+x}" ] || MIOS_MCP_GATEWAY_PORT="${MIOS_PORTS_MCP_GATEWAY:-}"
+[ -n "${MIOS_MCP_GATEWAY_PORTAL+x}" ] || MIOS_MCP_GATEWAY_PORTAL='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_PORTS_AGENT_PIPE:-}"
+: "${MIOS_MCP_GATEWAY_SERVICE:=ai}"
+: "${MIOS_MCP_GATEWAY_SETTINGS:=/run/mios-tailscale-sync/mcp-gateway.json}"
+: "${MIOS_MCP_GATEWAY_SIGN_IN:=portal}"
 [ -n "${MIOS_MCP_PORT+x}" ] || MIOS_MCP_PORT="${MIOS_PORTS_MCP:-}"
 : "${MIOS_MCP_PROTOCOL_VERSION:=2026-07-28}"
 : "${MIOS_MCP_PYTHON:=/usr/lib/mios/mcp/.venv/bin/python3}"
@@ -4588,7 +4602,6 @@ _mios_input MIOS_PORTS_MODEL_ROUTER MIOS_PORT_MODEL_ROUTER MIOS_MODEL_ROUTER_POR
 : "${MIOS_NETWORK_BIND_ALL:=0.0.0.0}"
 : "${MIOS_NETWORK_FIREWALL_CONTAINER_MATRIX_DEFAULT_POLICY:=drop}"
 [ -n "${MIOS_NETWORK_FIREWALL_CONTAINER_MATRIX_RULES+x}" ] || MIOS_NETWORK_FIREWALL_CONTAINER_MATRIX_RULES='{ destination = "agent_pipe", port = 8700, protocol = "tcp", source = "open_webui" },{ destination = "hermes", port = 8720, protocol = "tcp", source = "agent_pipe" },{ destination = "pgvector", port = 5432, protocol = "tcp", source = "agent_pipe" },{ destination = "llm_light", port = 8500, protocol = "tcp", source = "agent_pipe" },{ destination = "searxng", port_key = "searxng", protocol = "tcp", source = "hermes" },{ destination = "pgvector", port = 5432, protocol = "tcp", source = "hermes" },{ destination = "forge", port = 8400, protocol = "tcp", source = "forge_runner" }'
-: "${MIOS_NETWORK_LOOPBACK:=127.0.0.1}"
 : "${MIOS_NETWORK_NTP_SERVERS:=0.pool.ntp.org,1.pool.ntp.org,2.pool.ntp.org,3.pool.ntp.org}"
 _mios_input MIOS_NETWORK_QUADLET_NETWORK MIOS_QUADLET_NETWORK || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_NETWORK_QUADLET_NETWORK:=mios.network}"
@@ -5004,7 +5017,7 @@ _mios_input MIOS_SERVICES_PIPER_VOICE MIOS_PIPER_VOICE || { return 1 2>/dev/null
 : "${MIOS_PODS_MIOS_SYSTEM_AFTER:=network-online.target}"
 [ -n "${MIOS_PODS_MIOS_SYSTEM_DESCRIPTION+x}" ] || MIOS_PODS_MIOS_SYSTEM_DESCRIPTION=''"'"'MiOS'"'"' System pod (dns, storage, admin, sec, pxe, k3s, remote-desktop)'
 : "${MIOS_PODS_MIOS_SYSTEM_DOC:=Consolidated system services pod.}"
-: "${MIOS_PODS_MIOS_SYSTEM_MEMBERS:=mios-adguard,mios-ceph,mios-pxe-hub,mios-k3s,mios-guacamole,mios-guacd,mios-radosgw,mios-headscale}"
+: "${MIOS_PODS_MIOS_SYSTEM_MEMBERS:=mios-adguard,mios-pxe-hub,mios-k3s,mios-guacamole,mios-guacd,mios-radosgw,mios-headscale}"
 : "${MIOS_PODS_MIOS_SYSTEM_NETWORK:=host}"
 : "${MIOS_PODS_MIOS_SYSTEM_WANTED_BY:=multi-user.target,default.target}"
 : "${MIOS_PODS_MIOS_SYSTEM_WANTS:=network-online.target}"
@@ -5041,10 +5054,10 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_HOME_CATEGORY_LABELS_WEBUI:=Web apps}"
 : "${MIOS_PORTAL_HOME_DESKTOPS_CACHE_S:=60}"
 : "${MIOS_PORTAL_HOME_ENABLED:=true}"
-: "${MIOS_PORTAL_HOME_HIDE_APPS:=portal,llm_light,llm_heavy,cpu_node,hermes,radosgw,whisper,piper,chrome_cdp,local_forge_repo}"
+: "${MIOS_PORTAL_HOME_HIDE_APPS:=portal,mcp_gateway,llm_light,llm_heavy,cpu_node,hermes,radosgw,whisper,piper,chrome_cdp,local_forge_repo}"
 : "${MIOS_PORTAL_HOME_HOSTS_SHOW_OFFLINE:=true}"
 : "${MIOS_PORTAL_HOME_LABELS_ADGUARD_UI:=AdGuard Home}"
-: "${MIOS_PORTAL_HOME_LABELS_AGENT_PIPE:=agent-pipe}"
+: "${MIOS_PORTAL_HOME_LABELS_AGENT_PIPE:=MiOS AI}"
 : "${MIOS_PORTAL_HOME_LABELS_AGENT_SHARE:=Agent share}"
 : "${MIOS_PORTAL_HOME_LABELS_CEPH_DASHBOARD:=Ceph dashboard}"
 : "${MIOS_PORTAL_HOME_LABELS_COCKPIT:=Cockpit}"
@@ -5055,15 +5068,15 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_HOME_LABELS_HERMES_DASHBOARD:=Hermes dashboard}"
 : "${MIOS_PORTAL_HOME_LABELS_LLM_HEAVY:=Heavy lane}"
 : "${MIOS_PORTAL_HOME_LABELS_LLM_LIGHT:=Light lane}"
-: "${MIOS_PORTAL_HOME_LABELS_MODEL_ROUTER:=Model router}"
 : "${MIOS_PORTAL_HOME_LABELS_OPEN_WEBUI:=Open WebUI}"
 : "${MIOS_PORTAL_HOME_LABELS_OTELCOL_UI:=Tracing (Jaeger)}"
 : "${MIOS_PORTAL_HOME_LABELS_SEARXNG:=SearXNG}"
 : "${MIOS_PORTAL_HOME_LABELS_TTYD_BASH:=Bash}"
 : "${MIOS_PORTAL_HOME_LABELS_TTYD_POWERSHELL:=PowerShell}"
-: "${MIOS_PORTAL_HOME_LANES:=llm_light,cpu_node,llm_heavy,agent_pipe,model_router}"
-[ -n "${MIOS_PORTAL_HOME_NAV+x}" ] || MIOS_PORTAL_HOME_NAV='{ id = "overview", label = "Overview" },{ id = "apps", label = "Apps & Services" },{ id = "terminals", label = "Terminals" },{ id = "desktops", label = "Desktops" },{ id = "hosts", label = "Hosts" },{ id = "chat", label = "AI Chat" },{ id = "settings", label = "Settings" }'
+: "${MIOS_PORTAL_HOME_LANES:=llm_light,cpu_node,llm_heavy,agent_pipe}"
+[ -n "${MIOS_PORTAL_HOME_NAV+x}" ] || MIOS_PORTAL_HOME_NAV='{ id = "home", label = "Home", services = ["searxng"] },{ id = "chat", label = "AI chat", services = ["open_webui"] },{ cockpit = "/system", group = "System", id = "overview", label = "Overview", services = ["cockpit"] },{ cockpit = "/system/services", group = "System", id = "services", label = "Containers & services" },{ cockpit = "/storage", group = "System", id = "storage", label = "Storage", services = ["ceph_dashboard"] },{ cockpit = "/network", group = "System", id = "network", label = "Networking", services = ["adguard_ui"] },{ cockpit = "/system/logs", group = "System", id = "logs", label = "Logs", services = ["otelcol_ui"] },{ cockpit = "/users", group = "System", id = "accounts", label = "Accounts" },{ cockpit = "/updates", group = "System", id = "updates", label = "Updates" },{ cockpit = "/system/terminal", group = "Tools", id = "terminals", label = "Terminal", services = ["ttyd_bash", "ttyd_powershell"] },{ cockpit = "/files", group = "Tools", id = "files", label = "Files & Forge", services = ["forge_http", "code_server", "agent_share"] },{ group = "Tools", id = "desktops", label = "Remote desktops", services = ["guacamole_web"] },{ group = "Tools", id = "apps", label = "Apps" },{ group = "Tools", id = "models", label = "AI models", services = ["hermes_dashboard"] },{ group = "Tools", id = "settings", label = "Settings" }'
 : "${MIOS_PORTAL_HOME_PHONE_MAX_PX:=760}"
+: "${MIOS_PORTAL_HOME_PINS:=open_webui,forge_http,code_server}"
 : "${MIOS_PORTAL_HOME_PROBE_TIMEOUT_S:=3}"
 : "${MIOS_PORTAL_HOME_REFRESH_S:=15}"
 : "${MIOS_PORTAL_HOME_TITLE:=MiOS}"
@@ -5081,6 +5094,9 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_STATUS_SNAPSHOT_DIR:=/run/mios/status}"
 : "${MIOS_PORTAL_STATUS_STALE_AFTER_S:=120}"
 : "${MIOS_PORTAL_STATUS_TASK_ROWS:=8}"
+_mios_input MIOS_PORTS_PORTAL_TAILNET MIOS_PORT_PORTAL_TAILNET MIOS_PORTAL_TAILNET_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_PORTAL_TAILNET:=8730}"
+[ -n "${MIOS_PORTAL_TAILNET_PORT+x}" ] || MIOS_PORTAL_TAILNET_PORT="${MIOS_PORTS_PORTAL_TAILNET:-}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_BASE:=8100}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_DOC:=Host administration surfaces (operator SSH, Cockpit console + discovery shim, the user SSH CA signer). The standard SSH transport, including a WSL guest sshd forward, is protocol-pinned at 22.}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_MEMBERS:=ssh,cockpit,cockpit_link,ssh_ca}"
@@ -5088,8 +5104,8 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_ADMIN_PINNED_SSH_WSL:=22}"
 : "${MIOS_PORTS_CATEGORIES_ADMIN_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_AGENT_BASE:=8700}"
-: "${MIOS_PORTS_CATEGORIES_AGENT_DOC:=Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 held free: the retired delegation prefilter), then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes.}"
-: "${MIOS_PORTS_CATEGORIES_AGENT_MEMBERS:=agent_pipe,,hermes,,daemon_agent,model_router,arbiter,mcp,opencode_gateway,agent_share}"
+[ -n "${MIOS_PORTS_CATEGORIES_AGENT_DOC+x}" ] || MIOS_PORTS_CATEGORIES_AGENT_DOC='Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 is the MCP gateway), then the MCP host, the /v1 gateway shims and the read-only agent share. Index 3 is the Portal'"'"'s tailnet listener on the pipe. All LOOPBACK-only except hermes.'
+: "${MIOS_PORTS_CATEGORIES_AGENT_MEMBERS:=agent_pipe,mcp_gateway,hermes,portal_tailnet,daemon_agent,model_router,arbiter,mcp,opencode_gateway,agent_share}"
 : "${MIOS_PORTS_CATEGORIES_AGENT_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_AUDIO_BASE:=8178}"
 [ -n "${MIOS_PORTS_CATEGORIES_AUDIO_DOC+x}" ] || MIOS_PORTS_CATEGORIES_AUDIO_DOC='Streaming speech engines in the mios-ai pod: whisper.cpp STT, then Piper TTS. The base is where the pair'"'"'s shipped Quadlets already bound (their :-N fallbacks predate this row), so registering them moved nothing; retarget the base to move both.'
@@ -5135,9 +5151,9 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_IGPU:=11436}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_WIN_LLM_LIGHT:=11450}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_STRIDE:=10}"
-: "${MIOS_PORTS_CATEGORIES_NODE_BASE:=8640}"
-: "${MIOS_PORTS_CATEGORIES_NODE_DOC:=Edge node, legacy AI endpoint, and field live chat ports.}"
-: "${MIOS_PORTS_CATEGORIES_NODE_MEMBERS:=ai_legacy,field_live_chat,,,,node}"
+: "${MIOS_PORTS_CATEGORIES_NODE_BASE:=8642}"
+: "${MIOS_PORTS_CATEGORIES_NODE_DOC:=Field live chat and edge node ports.}"
+: "${MIOS_PORTS_CATEGORIES_NODE_MEMBERS:=field_live_chat,,,,node}"
 : "${MIOS_PORTS_CATEGORIES_NODE_STRIDE:=2}"
 : "${MIOS_PORTS_CATEGORIES_SIDECAR_BASE:=8560}"
 : "${MIOS_PORTS_CATEGORIES_SIDECAR_DOC:=Supporting daemons that bind a real port but are not user-facing services. Each was HARDCODED in a Quadlet with no SSOT key (guacd 4822, redis 6380, Chrome CDP 9222, OTLP 4317, Jaeger query 16686, matchbox 8081), so nothing could detect a collision when a container was added. Containers bind the SSOT port (published host-side), while upstream defaults are kept in-container only when published behind host-side SSOT mapping; all Quadlet :-N fallbacks are strictly reconciled against SSOT and enforced by TestQuadletPortFallbacks. Index 6 is a RESERVED slot -- forge_ssh_git named a second Forgejo SSH listener that does not exist, since SSH_PORT and SSH_LISTEN_PORT both resolve MIOS_PORTS_FORGE_SSH.}"
@@ -5230,7 +5246,6 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_ADGUARD_UI+x}" ] || MIOS_PORT_ADGUARD_UI="${MIOS_PORTS_ADGUARD_UI:-}"
 [ -n "${MIOS_PORT_AGENT_PIPE+x}" ] || MIOS_PORT_AGENT_PIPE="${MIOS_PORTS_AGENT_PIPE:-}"
 [ -n "${MIOS_PORT_AGENT_SHARE+x}" ] || MIOS_PORT_AGENT_SHARE="${MIOS_PORTS_AGENT_SHARE:-}"
-[ -n "${MIOS_PORT_AI_LEGACY+x}" ] || MIOS_PORT_AI_LEGACY="${MIOS_PORTS_AI_LEGACY:-}"
 [ -n "${MIOS_PORT_ARBITER+x}" ] || MIOS_PORT_ARBITER="${MIOS_PORTS_ARBITER:-}"
 [ -n "${MIOS_PORT_CEPH_DASHBOARD+x}" ] || MIOS_PORT_CEPH_DASHBOARD="${MIOS_PORTS_CEPH_DASHBOARD:-}"
 [ -n "${MIOS_PORT_CHROME_CDP+x}" ] || MIOS_PORT_CHROME_CDP="${MIOS_PORTS_CHROME_CDP:-}"
@@ -5260,6 +5275,7 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_LLM_IGPU+x}" ] || MIOS_PORT_LLM_IGPU="${MIOS_PORTS_LLM_IGPU:-}"
 [ -n "${MIOS_PORT_LLM_LIGHT+x}" ] || MIOS_PORT_LLM_LIGHT="${MIOS_PORTS_LLM_LIGHT:-}"
 [ -n "${MIOS_PORT_MCP+x}" ] || MIOS_PORT_MCP="${MIOS_PORTS_MCP:-}"
+[ -n "${MIOS_PORT_MCP_GATEWAY+x}" ] || MIOS_PORT_MCP_GATEWAY="${MIOS_PORTS_MCP_GATEWAY:-}"
 [ -n "${MIOS_PORT_MODEL_ROUTER+x}" ] || MIOS_PORT_MODEL_ROUTER="${MIOS_PORTS_MODEL_ROUTER:-}"
 [ -n "${MIOS_PORT_NODE+x}" ] || MIOS_PORT_NODE="${MIOS_PORTS_NODE:-}"
 [ -n "${MIOS_PORT_OPENCODE_GATEWAY+x}" ] || MIOS_PORT_OPENCODE_GATEWAY="${MIOS_PORTS_OPENCODE_GATEWAY:-}"
@@ -5271,6 +5287,7 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_PGVECTOR+x}" ] || MIOS_PORT_PGVECTOR="${MIOS_PORTS_PGVECTOR:-}"
 [ -n "${MIOS_PORT_PGVECTOR_INTERNAL+x}" ] || MIOS_PORT_PGVECTOR_INTERNAL="${MIOS_PORTS_PGVECTOR_INTERNAL:-}"
 [ -n "${MIOS_PORT_PIPER+x}" ] || MIOS_PORT_PIPER="${MIOS_PORTS_PIPER:-}"
+[ -n "${MIOS_PORT_PORTAL_TAILNET+x}" ] || MIOS_PORT_PORTAL_TAILNET="${MIOS_PORTS_PORTAL_TAILNET:-}"
 [ -n "${MIOS_PORT_PXE_HUB_API+x}" ] || MIOS_PORT_PXE_HUB_API="${MIOS_PORTS_PXE_HUB_API:-}"
 [ -n "${MIOS_PORT_RADOSGW+x}" ] || MIOS_PORT_RADOSGW="${MIOS_PORTS_RADOSGW:-}"
 [ -n "${MIOS_PORT_RDP+x}" ] || MIOS_PORT_RDP="${MIOS_PORTS_RDP:-}"
@@ -5351,7 +5368,6 @@ _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CON
 : "${MIOS_PXE_HUB_IMAGE:=quay.io/poseidon/matchbox:latest}"
 : "${MIOS_PXE_HUB_VERSION:=latest}"
 : "${MIOS_QUADLETS_ENABLE_MIOS_ADGUARD:=true}"
-: "${MIOS_QUADLETS_ENABLE_MIOS_CEPH:=true}"
 : "${MIOS_QUADLETS_ENABLE_MIOS_CODE_SERVER:=false}"
 : "${MIOS_QUADLETS_ENABLE_MIOS_FORGE:=true}"
 : "${MIOS_QUADLETS_ENABLE_MIOS_GUACAMOLE:=true}"
@@ -5777,7 +5793,7 @@ _mios_input MIOS_RUST_CATEGORIES_MONS_DESCRIPTION MIOS_RUST_CATEGORIES_TAMAGOTCH
 : "${MIOS_RUST_CATEGORIES_MONS_DESCRIPTION:=Playable local virtual pet with care, memory game and atomic saves}"
 : "${MIOS_RUST_CATEGORIES_NODE_BINARY:=mios-node}"
 : "${MIOS_RUST_CATEGORIES_NODE_DESCRIPTION:=MiOS edge mesh VPN coordinator and node daemon}"
-: "${MIOS_RUST_CATEGORIES_NODE_SCOPE:=usr/lib/mios/blade.sh,usr/libexec/mios/reconcile-blade.py,usr/libexec/mios/cluster/raft_coordinator.py,usr/share/mios/windows/mios-tailscale-serve.ps1}"
+: "${MIOS_RUST_CATEGORIES_NODE_SCOPE:=usr/lib/mios/blade.sh,usr/libexec/mios/reconcile-blade.py,usr/share/mios/windows/mios-tailscale-serve.ps1}"
 : "${MIOS_RUST_CATEGORIES_OWNERS_AGENT_PLANE:=ai-plane}"
 : "${MIOS_RUST_CATEGORIES_OWNERS_BUILD_LANE:=automation-glue}"
 : "${MIOS_RUST_CATEGORIES_OWNERS_NATIVE_TIER:=resolver,serve,probe,install,build,task,node,apps,wallpaperd,daemon_meta,fan,shot,input,mons,displays,controls,pip_gravity}"
@@ -5911,6 +5927,65 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SGLANG_SERVED_NAME:=mios-heavy}"
 : "${MIOS_SGLANG_TOOL_PARSER:=qwen25}"
 : "${MIOS_SGLANG_VERSION:=latest}"
+: "${MIOS_SHARED_LOGIN_CERTIFICATE_DAYS:=365}"
+: "${MIOS_SHARED_LOGIN_CONNECTIONS:=hostssl  login  +portal   all  cert,local    all    postgres       trust}"
+: "${MIOS_SHARED_LOGIN_SETTINGS_SSL:=on}"
+: "${MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION:=TLSv1.3}"
+: "${MIOS_SHARED_LOGIN_SETTINGS_SYNCHRONOUS_COMMIT:=on}"
+[ -n "${MIOS_SHARED_LOGIN_TABLES+x}" ] || MIOS_SHARED_LOGIN_TABLES='BEGIN;
+
+CREATE TABLE account (
+    name          text PRIMARY KEY CHECK (name ~ '"'"'^[a-z_][a-z0-9_-]{0,30}$'"'"'),
+    kind          text NOT NULL DEFAULT '"'"'user'"'"' CHECK (kind = '"'"'user'"'"'),
+    display       text,
+    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine
+    gid           integer,
+    groups        text,
+    is_admin      boolean NOT NULL DEFAULT false,
+    os_targets    text NOT NULL DEFAULT '"'"'none'"'"',             -- both | linux | windows | none
+    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.
+    password_hash text CHECK (password_hash ~ '"'"'^\$[0-9a-z]+\$[A-Za-z0-9./$=,+-]+$'"'"'),
+    enabled       boolean NOT NULL DEFAULT true,
+    home_dir      text,
+    shell         text,
+    meta          jsonb,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))
+);
+
+-- As in schema-init.sql.
+CREATE TABLE portal_client (
+    client_id     text PRIMARY KEY,
+    redirect_uris text NOT NULL,
+    created       double precision NOT NULL,
+    allowed       integer NOT NULL
+);
+CREATE TABLE portal_code (
+    code_hash    text PRIMARY KEY,
+    client_id    text NOT NULL,
+    redirect_uri text NOT NULL,
+    resource     text NOT NULL,
+    challenge    text NOT NULL,
+    login        text NOT NULL,
+    expires      double precision NOT NULL
+);
+CREATE TABLE portal_session (
+    id       text PRIMARY KEY,
+    login    text NOT NULL,
+    host     text NOT NULL,
+    username text NOT NULL,
+    password text NOT NULL,
+    expires  double precision NOT NULL
+);
+
+-- Each machine signs in as itself: CREATE ROLE "<machine>" LOGIN IN ROLE portal
+-- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
+CREATE ROLE portal NOLOGIN;
+GRANT SELECT ON account TO portal;
+GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+
+COMMIT;
+'
 [ -n "${MIOS_SHARE_BRANDING_DIR+x}" ] || MIOS_SHARE_BRANDING_DIR="${MIOS_PATHS_SHARE_BRANDING_DIR:-}"
 [ -n "${MIOS_SHARE_CONFIGURATOR_DIR+x}" ] || MIOS_SHARE_CONFIGURATOR_DIR="${MIOS_PATHS_SHARE_CONFIGURATOR_DIR:-}"
 [ -n "${MIOS_SHARE_DISTROBOX_DIR+x}" ] || MIOS_SHARE_DISTROBOX_DIR="${MIOS_PATHS_SHARE_DISTROBOX_DIR:-}"
@@ -6108,6 +6183,9 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_STORAGE_S3_GATEWAY_DATA_DIR:=/var/lib/mios/radosgw}"
 : "${MIOS_STORAGE_S3_GATEWAY_ENABLE:=true}"
 : "${MIOS_STORAGE_S3_GATEWAY_PORT_KEY:=radosgw}"
+: "${MIOS_STORAGE_SHARED_FOLDERS_FORGE:=/srv/mios/forge}"
+: "${MIOS_STORAGE_SHARED_FOLDERS_OPEN_WEBUI:=/var/lib/mios/open-webui}"
+: "${MIOS_STORAGE_SHARED_FOLDERS_PGVECTOR:=/var/lib/mios/pgvector}"
 : "${MIOS_STREAMING_CAPABILITY:=stream-host}"
 : "${MIOS_STREAMING_ENCODER_VENDORS:=0x1002,0x8086,0x10de}"
 [ -n "${MIOS_STREAMING_HOSTS_MIOS_STEAM_REMOTE_PLAY_DESCRIPTION+x}" ] || MIOS_STREAMING_HOSTS_MIOS_STEAM_REMOTE_PLAY_DESCRIPTION='Steam Remote Play and Steam Link clients, Steam Link VR on a headset included, of the Blade'"'"'s Steam across the tailnet.'
@@ -6221,15 +6299,10 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_REQUIRE_AUTH:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_UPSTREAM:=guacamole_web}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_AUTH_PROBE_PATHS:=/v1/models,post:/v1/chat/completions}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_DASHBOARD_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_DASHBOARD_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_DASHBOARD_REQUIRE_AUTH:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_DASHBOARD_UPSTREAM:=hermes_dashboard}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_ENABLED:=false}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_PROTO:=https}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_REQUIRE_AUTH:=true}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_HERMES_UPSTREAM:=hermes}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_K3S_API_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_K3S_API_PROTO:=tcp}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_K3S_API_UPSTREAM:=k3s_api}"
@@ -6241,6 +6314,13 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_LLM_LIGHT_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_LLM_LIGHT_REQUIRE_AUTH:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_LLM_LIGHT_UPSTREAM:=llm_light}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_AUTH_PROBE_PATHS:=/,/mcp,post:/mcp,/mcp/computer,post:/mcp/computer}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_ENABLED:=false}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_PATH:=/mcp/}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_PROTO:=https}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_REQUIRE_AUTH:=true}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_TARGET_PATH:=/mcp}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_UPSTREAM:=mcp_gateway}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_AUTH_PROBE_PATHS:=/api/v1/chats/,/api/v1/users/,/ollama/api/tags,/openai/models}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_PROTO:=https}"
@@ -6257,14 +6337,14 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_REQUIRE_AUTH:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_UPSTREAM:=piper}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_CREDENTIAL:=portal}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PATH:=/}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_REQUIRE_AUTH:=true}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_UPSTREAM:=agent_pipe}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_UPSTREAM:=portal_tailnet}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_RADOSGW_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_RADOSGW_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_RADOSGW_REQUIRE_AUTH:=false}"
@@ -6294,9 +6374,11 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_WHISPER_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_WHISPER_REQUIRE_AUTH:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_WHISPER_UPSTREAM:=whisper}"
-: "${MIOS_TAILSCALE_SERVICES_AI_DATA:=stateless}"
+: "${MIOS_TAILSCALE_SERVICES_AI_DATA:=per-host}"
 : "${MIOS_TAILSCALE_SERVICES_AI_ENABLED:=true}"
-: "${MIOS_TAILSCALE_SERVICES_AI_ROUTES:=llm_light,cpu_node,searxng,whisper,piper}"
+: "${MIOS_TAILSCALE_SERVICES_AI_PARTIAL:=true}"
+: "${MIOS_TAILSCALE_SERVICES_AI_PORTS:=cpu_node,searxng,whisper,piper}"
+: "${MIOS_TAILSCALE_SERVICES_AI_ROUTES:=portal,mcp_gateway}"
 : "${MIOS_TAILSCALE_SERVICES_CLIENTS:=autogroup:owner}"
 : "${MIOS_TAILSCALE_SERVICES_COCKPIT_DATA:=per-host}"
 : "${MIOS_TAILSCALE_SERVICES_COCKPIT_ENABLED:=true}"
@@ -6314,12 +6396,14 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVICES_GUACAMOLE_ROUTES:=guacamole}"
 : "${MIOS_TAILSCALE_SERVICES_HOST_ACCESS:=*}"
 : "${MIOS_TAILSCALE_SERVICES_HOST_TAGS:=tag:mios-blade,tag:mios-full,tag:mios-dev}"
-: "${MIOS_TAILSCALE_SERVICES_LLM_HEAVY_DATA:=stateless}"
-: "${MIOS_TAILSCALE_SERVICES_LLM_HEAVY_ENABLED:=true}"
-: "${MIOS_TAILSCALE_SERVICES_LLM_HEAVY_ROUTES:=llm_heavy}"
+: "${MIOS_TAILSCALE_SERVICES_LLM_HEAVY_DATA:=per-host}"
+: "${MIOS_TAILSCALE_SERVICES_LLM_HEAVY_ENABLED:=false}"
+: "${MIOS_TAILSCALE_SERVICES_LLM_HEAVY_ROUTES:=portal}"
+: "${MIOS_TAILSCALE_SERVICES_OPEN_ROUTES:=forge_http,forge_ssh,rdp_gnome}"
 : "${MIOS_TAILSCALE_SERVICES_OPEN_WEBUI_DATA:=per-host}"
 : "${MIOS_TAILSCALE_SERVICES_OPEN_WEBUI_ENABLED:=true}"
-: "${MIOS_TAILSCALE_SERVICES_OPEN_WEBUI_ROUTES:=open_webui,hermes}"
+: "${MIOS_TAILSCALE_SERVICES_OPEN_WEBUI_PORTS:=hermes}"
+: "${MIOS_TAILSCALE_SERVICES_OPEN_WEBUI_ROUTES:=open_webui}"
 : "${MIOS_TAILSCALE_SERVICES_PORTAL_DATA:=per-host}"
 : "${MIOS_TAILSCALE_SERVICES_PORTAL_ENABLED:=true}"
 : "${MIOS_TAILSCALE_SERVICES_PORTAL_ROUTES:=portal}"
@@ -6757,7 +6841,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UNIT_PROJECTION_MAX_DRIFT:=0}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=0}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=0}"
-: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-ai-legacy-forward.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service}"
+: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-mcp-gateway.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_BAT_MIN_PERCENT:=20}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_CPU_MAX_PERCENT:=50}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_ENABLE:=true}"
@@ -6768,7 +6852,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE:=false}"
 : "${MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE:=false}"
 : "${MIOS_URLS_BOOTSTRAP_REPO:=https://github.com/mios-developer/mios-bootstrap.git}"
-: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,ai_legacy,arbiter,ceph_dashboard,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
+: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_USER_FULLNAME:=MiOS Operator}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"

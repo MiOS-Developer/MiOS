@@ -9,4 +9,5 @@ ConditionVirtualization=|wsl
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/podman system prune -a -f
+# The Ceph image stays: without it CephFS cannot start when the internet is down
+ExecStart=/usr/bin/podman system prune -a -f --filter label!=ceph=True

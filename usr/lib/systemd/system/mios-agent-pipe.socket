@@ -10,6 +10,7 @@ SocketGroup=mios-ai
 DirectoryMode=0750
 ListenStream=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}
 ListenStream=/run/mios-agent-pipe/agent-pipe.sock
+ListenStream=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_PORTAL_TAILNET:-8730}
 SocketMode=0660
 Backlog=128
 Service=mios-agent-pipe.service

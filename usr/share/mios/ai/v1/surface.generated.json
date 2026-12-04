@@ -6,6 +6,7 @@
     "GET /.well-known/agent-passport.json -> agent_passport",
     "GET /.well-known/agent.json -> a2a_agent_card_legacy",
     "GET /.well-known/agntcy-manifest.json -> agntcy_manifest_wellknown",
+    "GET /.well-known/oauth-authorization-server -> oauth_metadata",
     "GET /a2a/contexts/{context_id} -> a2a_context_get",
     "GET /a2a/skills -> a2a_skill_directory",
     "GET /configure -> portal_configure_page",
@@ -20,6 +21,7 @@
     "GET /portal/app/webresearch -> _page",
     "GET /portal/app/webresearch/render -> _render",
     "GET /portal/app/webresearch/stream -> _stream",
+    "GET /portal/authorize -> oauth_authorize",
     "GET /portal/classic -> portal_classic",
     "GET /portal/config -> get_portal_config",
     "GET /portal/config/status -> get_portal_config_status",
@@ -36,6 +38,7 @@
     "GET /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "GET /portal/search -> portal_search_proxy",
     "GET /portal/service/{port} -> portal_service_detail",
+    "GET /portal/session -> portal_session",
     "GET /portal/stats -> portal_stats",
     "GET /portal/status -> portal_status",
     "GET /portal/status.js -> portal_status_js",
@@ -92,9 +95,12 @@
     "POST /a2a/peers/reload -> a2a_peers_reload",
     "POST /dci/deliberate -> dci_deliberate",
     "POST /passport/verify -> passport_verify",
+    "POST /portal/authorize -> oauth_authorize",
     "POST /portal/config -> post_portal_config",
     "POST /portal/login -> portal_login",
     "POST /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "POST /portal/register -> oauth_register",
+    "POST /portal/token -> oauth_token",
     "POST /skills/run -> skills_run",
     "POST /v1/a2a/dispatch -> a2a_dispatch",
     "POST /v1/admin/keys/revoke -> caller_key_revoke",
@@ -735,6 +741,7 @@
     "_TOOL_CONFLICT",
     "_TOOL_NUDGE",
     "_TRACER",
+    "_TailnetSignIn",
     "_TemplateAbort",
     "_VERB_ARG_SYNONYMS",
     "_VERB_CATALOG",
@@ -1214,6 +1221,7 @@
     "_shares_anchor",
     "_should_health_probe",
     "_signal_inference_throttling",
+    "_signin_router",
     "_skill_attribute_tool_call",
     "_skill_fetch",
     "_skill_invocation_close",
@@ -1488,7 +1496,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 116,
-    "provided": 1368
+    "routes": 122,
+    "provided": 1370
   }
 }

@@ -27,7 +27,7 @@ So "offload all services to hosted MiOS OCI image(s)" means exactly **2 of 8 pla
 | `orchestrator` | `either` | yes | by default | yes — `k3s` | `usr/share/containers/systemd/mios-k3s.container` |
 | `radio` | `mini` | **no** | optional | yes — `hostapd`, `iw`, `wireless-regdb` | **nothing declared** |
 | `router` | `mini` | **no** | **always** | yes — `firewalld`, `dnsmasq` | `usr/lib/sysctl.d/99-mios.conf` |
-| `storage` | `mini` | **no** | **always** | yes — `ceph-common`, `cephadm` | `usr/share/containers/systemd/mios-ceph.container` |
+| `storage` | `mini` | **no** | **always** | yes — `ceph-common`, `cephadm` | `usr/lib/systemd/system/mios-ceph-bootstrap.service` |
 
 | Plane | What it does |
 |---|---|
@@ -79,10 +79,10 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 |---|---|---|
 | Image | identical OCI image and tag | identical |
 | Bake | every payload baked, including model weights | identical |
-| Units started | **8** | **80** |
+| Units started | **7** | **77** |
 | Capabilities granted | *(none)* | `agent-browser`, `controller`, `gpu-serving`, `service-plane`, `stream-host` |
-| Capability-gated units it starts | 0 | 72 |
-| Always-on units (`[blade].seat_side`) | 8 | 8 |
+| Capability-gated units it starts | 0 | 70 |
+| Always-on units (`[blade].seat_side`) | 7 | 7 |
 | Local inference lanes | **0** | up to 5 |
 | Greenboot probes | 1 of 4 critical services | 4 of 4 |
 | Addressing | `/etc/mios` overlay repoints the canonical keys | vendor defaults, all `localhost` |
@@ -95,7 +95,6 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 |---|---|
 | `hermes-dashboard` | local I/O |
 | `mios-agent-pipe` | local I/O |
-| `mios-ai-legacy-forward` | local I/O |
 | `mios-gdm-remote` | local I/O |
 | `mios-hermes-browser` | local I/O |
 | `mios-hermes-tail` | local I/O |
@@ -104,14 +103,14 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 
 ## What a seat does not run
 
-72 units are capability-gated off. A failed `ConditionPathExists` is a clean skip, not a failure — the unit is *baked and present*, it simply never starts.
+70 units are capability-gated off. A failed `ConditionPathExists` is a clean skip, not a failure — the unit is *baked and present*, it simply never starts.
 
 | Withheld capability | Units it gates off |
 |---|---|
 | `agent-browser, service-plane` | 1 |
 | `controller, service-plane` | 3 |
 | `gpu-serving, service-plane` | 2 |
-| `service-plane` | 65 |
+| `service-plane` | 63 |
 | `service-plane, stream-host` | 1 |
 
 ## Health: what greenboot asks on each

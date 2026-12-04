@@ -1,0 +1,30 @@
+# AI-hint: Holds the data folder of mios-<name> on CephFS and its one-machine lock while that service runs; skipped on a machine without the CephFS key, where the service keeps its own folder.
+# AI-related: /usr/libexec/mios/mios-shared-data, usr/share/mios/mios.toml [storage.shared]
+[Unit]
+Description='MiOS' shared data of mios-%i
+ConditionPathExists=/etc/ceph/ceph.client.mios-shared.keyring
+# After: at shutdown the folder is unmounted before the storage daemons stop
+After=network-online.target ceph.target
+Wants=network-online.target
+StopWhenUnneeded=yes
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/libexec/mios/mios-shared-data hold %i
+ExecStartPost=-/usr/libexec/mios/mios-shared-data resume %i
+ExecStopPost=/usr/libexec/mios/mios-shared-data release %i
+Restart=on-failure
+RestartPreventExitStatus=75
+RestartSec=5
+TimeoutStartSec=1500
+OOMScoreAdjust=-1000
+# No Protect* or Private*: the mount must be visible to the service
+NoNewPrivileges=yes
+# CAP_SETPCAP: mount.ceph drops its rights to read the key, and fails when it cannot
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETPCAP
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native

@@ -34,7 +34,6 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 <!-- MIOS-GEN:root-exceptions -->
 | Quadlet | Runs as root because |
 |---|---|
-| `mios-ceph.container` | see `[security.privileged_quadlets]` |
 | `mios-radosgw.container` | see `[security.privileged_quadlets]` |
 | `mios-k3s.container` | see `[security.privileged_quadlets]` |
 | `mios-forge.container` | see `[security.privileged_quadlets]` |

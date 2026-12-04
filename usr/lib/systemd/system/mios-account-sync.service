@@ -4,15 +4,12 @@
 Description='MiOS' live PostgreSQL-to-OS user account sync daemon
 Documentation=file:///usr/libexec/mios/mios-account-sync
 After=mios-pgvector.service
-Requires=mios-pgvector.service
-StartLimitIntervalSec=300
-StartLimitBurst=5
+Wants=mios-pgvector.service
 
-# Ensure postgres container is ready before launching the daemon
+# Without PostgreSQL it follows its signed copy. /etc stays read-only until the owner lets it change logins.
 [Service]
 Type=simple
 EnvironmentFile=-/etc/mios/install.env
-ExecStartPre=/usr/libexec/mios/mios-pg-query -c 'SELECT 1'
 ExecStart=/usr/libexec/mios/mios-account-sync --daemon
 Restart=always
 RestartSec=10s

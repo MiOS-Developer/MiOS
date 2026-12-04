@@ -167,7 +167,10 @@
         "loads_lenient",
         "usage_estimate"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "TailnetSignIn",
+        "address"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py": {
       "configure_kwargs": [],
@@ -1172,20 +1175,28 @@
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py": {
       "configure_kwargs": [],
       "public_symbols": [
+        "accounts",
         "app_probe_targets",
         "boot_payload",
         "catalogue_roles",
+        "containers",
+        "glass_tokens",
         "home_config",
         "home_enabled",
         "host_index",
         "node",
+        "parse_interfaces",
         "parse_sessions",
         "parse_tailnet",
         "parse_units",
+        "parse_volumes",
+        "portal_probe_targets",
         "read_sessions",
         "shell_html",
         "shell_response",
-        "ssot_facts"
+        "ssot_facts",
+        "system_facts",
+        "volumes"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py": {
@@ -1784,6 +1795,12 @@
         "vram_turn_headroom_mb"
       ],
       "public_symbols": []
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "enabled"
+      ]
     }
   }
 }

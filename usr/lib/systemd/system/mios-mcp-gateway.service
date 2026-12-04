@@ -1,0 +1,29 @@
+# AI-hint: The MCP gateway: https://ai.<tailnet>/mcp for this machine's MCP servers, behind the Portal's sign-in.
+# AI-related: /usr/libexec/mios/mios-mcp-gateway, mios-mcp.service, mios-agent-pipe.service, mios-tailscale-sync.service
+[Unit]
+Description='MiOS' MCP gateway behind the Portal's sign-in
+After=network.target
+
+[Service]
+# The caller's token passes through this process, so no other service's uid may read its memory.
+DynamicUser=yes
+# install.env carries MIOS_PORTS_MCP_GATEWAY; mios-tailscale-sync writes the rest for this machine.
+EnvironmentFile=/etc/mios/install.env
+ExecStart=/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json
+Restart=on-failure
+RestartSec=10s
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

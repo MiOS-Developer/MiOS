@@ -4,8 +4,7 @@
 Description='MiOS' Ceph Cluster Bootstrap
 Documentation=https://docs.ceph.com/en/latest/cephadm/
 ConditionVirtualization=no
-# Only run if the cluster hasn't been bootstrapped yet
-ConditionPathExists=!/etc/ceph/ceph.conf
+# The script writes this file once everything runs; until then it continues where it stopped
 ConditionPathExists=!/var/lib/ceph/.bootstrapped
 After=network-online.target podman.socket
 Wants=network-online.target podman.socket
@@ -14,14 +13,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Execute the full workstation-optimized bootstrap script. Lives in
-# /usr/libexec/mios (immutable composefs surface).
 ExecStart=/usr/libexec/mios/ceph-bootstrap.sh
-
-# Touch sentinel flag and secure admin keyring after generation.
-ExecStartPost=/usr/bin/touch /var/lib/ceph/.bootstrapped
-ExecStartPost=-/bin/chmod 0600 /etc/ceph/ceph.client.admin.keyring
-TimeoutStartSec=600
+TimeoutStartSec=1800
 StandardOutput=journal+console
 StandardError=journal+console
 
