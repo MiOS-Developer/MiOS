@@ -215,6 +215,7 @@ enable nftables.service
 enable mios-adguard-firstboot.service
 enable mios-adguard.service
 enable mios-mcp.service
+enable mios-mcp-gateway.service
 enable redis.service
 enable cloud-init.service
 enable cloud-final.service

@@ -159,6 +159,7 @@ max_undeclared = 0
 max_undeclared_user = 0
 strict_no_write = [
   "mios-agent-share.service",
+  "mios-mcp-gateway.service",
   "mios-boot-display-report.service",
   "mios-cockpit-link.service",
   "mios-embed-backfill.service",
@@ -1804,7 +1805,7 @@ nav = [
 # The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe", "model_router"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
-hide_apps = ["portal", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
+hide_apps = ["portal", "mcp_gateway", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
              "chrome_cdp", "local_forge_repo"]
 
 # Tile labels by [ports] key (a key without one is title-cased).
@@ -3758,6 +3759,20 @@ protocol_version = "2026-07-28"
 python = "/usr/lib/mios/mcp/.venv/bin/python3"
 wheelhouse = "usr/share/mios/vendored/wheels"
 python_packages = ["mcp", "uvicorn", "openai"]
+
+# https://<service>.<tailnet>/mcp: the MCP servers of the machine that answers for the name, behind the Portal's
+# sign-in (mios-mcp-gateway.service on [ports].mcp_gateway). `service` and `sign_in` are [tailscale.services.*]
+# labels and `portal` is this machine's Portal, which the gateway asks about every request. mios-tailscale-sync
+# writes `settings` for it. In backends, `mcp` answers at /mcp and every other <name> at /mcp/<name>.
+[mcp.gateway]
+service  = "ai"
+sign_in  = "portal"
+portal   = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_AGENT_PIPE}"
+settings = "/run/mios-tailscale-sync/mcp-gateway.json"
+
+[mcp.gateway.backends]
+mcp      = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
+computer = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_COMPUTER_USE_SERVER_PORT}/mcp"
 
 # One mandatory management catalog for Windows hosts and every Linux image.
 # Versions float under Law 7; installed versions are recorded in the image SBOM.
@@ -11985,6 +12000,7 @@ arbiter            = 8760    # mios-policy-arbiter: risk-tier arbiter (verb/risk
 daemon_agent       = 8740    # mios-daemon-agent: background inference worker lane (low-priority; CPU-affined). LOOPBACK only.
 model_router       = 8750    # mios-model-router: internal model-selection micro-router (routes by modality/task). LOOPBACK only.
 oscontrol          =  8950   # mios-oscontrol-server: Windows-side UI Automation / PowerShell executor (HTTP gate; mios-computer-use-server mirrors protocol). LOOPBACK only.
+mcp_gateway        = 8710    # mios-mcp-gateway: the MCP servers behind the Portal's sign-in, tailnet via [tailscale.serve.routes.mcp_gateway]
 mcp                = 8770    # MCP host server (/mcp + A2A /.well-known; served by hermes-agent). LOOPBACK only. (Matches [agent].server_port when that key is absent.)
 guacd              = 8560    # guacd protocol daemon behind mios-guacamole (upstream default 4822). Was hardcoded in the Quadlet with no SSOT key.
 redis              = 8565    # redis/valkey backing the firecrawl api+worker in the mios-webtools pod (was hardcoded 6380 in three Quadlets, no SSOT key).
@@ -12079,8 +12095,8 @@ doc     = "Datastores (the unified agent DB)."
 [ports.categories.agent]
 base    = 8700
 stride  = 10
-members = ["agent_pipe", "", "hermes", "", "daemon_agent", "model_router", "arbiter", "mcp", "opencode_gateway", "agent_share"]
-doc     = "Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 held free: the retired delegation prefilter), then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes."
+members = ["agent_pipe", "mcp_gateway", "hermes", "", "daemon_agent", "model_router", "arbiter", "mcp", "opencode_gateway", "agent_share"]
+doc     = "Agent plane. Ordered along the request path: pipe -> hermes -> workers -> router -> arbiter (index 1 is the MCP gateway), then the MCP host, the /v1 gateway shims and the read-only agent share. All LOOPBACK-only except hermes."
 
 [ports.categories.webtools]
 base    = 8800
@@ -12198,7 +12214,7 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # page in it, sunshine_web (Sunshine's pairing UI), stays local_only on the Blade.
 # vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
 non_addressable = [
-  "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "ai_legacy", "arbiter", "ceph_dashboard",
+  "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "ai_legacy", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
   "hermes", "llm_heavy", "llm_light", "llm_distributed", "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
@@ -13269,6 +13285,17 @@ proto = "https"
 upstream = "llm_light"
 require_auth = false
 
+# The MCP servers of this machine, behind the Portal's sign-in ([mcp.gateway]). `tailscale serve` removes
+# the path it matched and puts target_path in its place, so the gateway sees the address as it was asked for.
+[tailscale.serve.routes.mcp_gateway]
+enabled = false
+proto = "https"
+path = "/mcp/"
+upstream = "mcp_gateway"
+target_path = "/mcp"
+require_auth = true
+auth_probe_paths = ["/", "/mcp", "post:/mcp", "/mcp/computer", "post:/mcp/computer"]
+
 # The rest of the user-facing [ports] surface, as definitions [tailscale.services.*] carry.
 # Loopback-only plumbing (prefilter, arbiter, mcp, model_router, daemon_agent,
 # opencode_gateway, oscontrol, crawl4ai, firecrawl, redis, guacd, chrome_cdp*) is never
@@ -13486,11 +13513,12 @@ data    = "per-host"
 
 # The machine-independent model, search and speech backends: the primary lane's /v1 on the bare
 # name, the others on their own ports. They ask for no login: the tailnet grant is their only gate.
+# /mcp asks for the Portal's and works on the machine that answers, so a session ends when another takes over.
 [tailscale.services.ai]
-enabled = true
-routes  = ["llm_light", "cpu_node", "searxng", "whisper", "piper"]
-data    = "stateless"
-partial = true
+enabled  = true
+routes   = ["llm_light", "cpu_node", "searxng", "whisper", "piper", "mcp_gateway"]
+data     = "per-host"
+partial  = true
 
 # A name of its own: only machines with a GPU lane host it.
 [tailscale.services.llm-heavy]
@@ -26606,6 +26634,35 @@ TimeoutStopSec = '30s'
 
 [units."mios-mcp.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-mcp-gateway.service".Unit]
+comment = "# AI-hint: The MCP gateway: https://ai.<tailnet>/mcp for this machine's MCP servers, behind the Portal's sign-in.\n# AI-related: /usr/libexec/mios/mios-mcp-gateway, mios-mcp.service, mios-agent-pipe.service, mios-tailscale-sync.service"
+Description = "'MiOS' MCP gateway behind the Portal's sign-in"
+After = "network.target"
+
+[units."mios-mcp-gateway.service".Service]
+comment1 = "# The caller's token passes through this process, so no other service's uid may read its memory."
+DynamicUser = "yes"
+comment2 = "# install.env carries MIOS_PORTS_MCP_GATEWAY; mios-tailscale-sync writes the rest for this machine."
+EnvironmentFile = "/etc/mios/install.env"
+ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
+Restart = "on-failure"
+RestartSec = "10s"
+MemoryMax = "256M"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+PrivateDevices = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+RestrictAddressFamilies = "AF_INET AF_INET6"
+IPAddressDeny = "any"
+IPAddressAllow = "localhost"
+
+[units."mios-mcp-gateway.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-mdns-mesh.service".Unit]
 comment = "# AI-hint: Systemd service for zero-configuration mDNS peer discovery and WireGuard mesh configuration.\n# AI-related: /usr/libexec/mios/net/mdns_mesh.py, network-online.target, multi-user.target\n\n"
