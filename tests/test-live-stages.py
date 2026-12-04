@@ -60,27 +60,19 @@ install_packages_strict() { printf 'install %s\\n' "$1" >> "$CALLS"; }
 """
 
     def repos(self, live):
-        conf = self.path("usr/lib/dnf/dnf.conf")
-        if not conf.exists():
-            self.put("usr/lib/dnf/dnf.conf", "[main]\ninstall_weak_deps=False\nInstall_weak_deps=False\n")
         self.put("usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64")
         result = self.run_stage("05-repos", self.stubs, live=live, MIOS_VERSIONS_FEDORA="45",
                                 MIOS_MIOSD_BIN="/usr/bin/true")
         self.assertEqual(result.returncode, 0, result.stderr)
-        return self.calls.read_text(), conf.read_text()
+        return self.calls.read_text()
 
     def test_live_host_keeps_its_installed_packages(self):
         """On B550 the distro-sync would have downgraded the patched compositor to the stock build."""
-        calls, _ = self.repos(live=True)
+        calls = self.repos(live=True)
         self.assertNotRegex(calls, r"upgrade|distro-sync")
         self.assertIn("install build-toolchain", calls)
-        calls, _ = self.repos(live=False)
+        calls = self.repos(live=False)
         self.assertIn("distro-sync", calls)
-
-    def test_weak_dependency_setting_is_valid_and_not_repeated(self):
-        for _ in range(2):
-            _, conf = self.repos(live=True)
-        self.assertEqual(conf, "[main]\ninstall_weak_deps=False\n")
 
 
 class VmGatingTests(StageFixture):

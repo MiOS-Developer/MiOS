@@ -1,20 +1,12 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Configures the [versions].fedora repository metadata (checked against the base image's release), sets `install_weak_deps=False` in DNF, and enforces priority 98 for base repos to ensure stable package resolution on ucore.
+# AI-hint: Configures the [versions].fedora repository metadata (checked against the base image's release) and enforces priority 98 for base repos to ensure stable package resolution on ucore.
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/packages.sh"
 source "${SCRIPT_DIR}/lib/common.sh"
-
-mios_log "Set install_weak_deps=False globally"
-DNF_CONF="/usr/lib/dnf/dnf.conf"
-[[ -f "$DNF_CONF" ]] || DNF_CONF="/etc/dnf/dnf.conf"
-if [[ -f "$DNF_CONF" ]]; then
-    sed -i '/^install_weak_deps=/Id' "$DNF_CONF" 2>/dev/null || true
-    echo "install_weak_deps=False" >> "$DNF_CONF"
-fi
 
 mios_log "Elevate base repos to priority 98"
 if [[ -d /etc/yum.repos.d ]]; then
