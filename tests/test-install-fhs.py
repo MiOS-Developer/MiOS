@@ -1223,59 +1223,25 @@ install_uupd_subsystem
     print("PASS offline updater producer: exact canonical bytes/mode/link/help; six failed/corrupt publication controls reject success")
 
 def test_legacy_bootstrap_failures():
-    source = pathlib.Path(_ROOT, "automation/install-bootstrap.sh").read_text()
-    assert source.endswith('main "$@"\n')
-    definitions = source[:-len('main "$@"\n')]
-    for kind, expected in (("Unsupported", 1), ("Fhs-fedora", 44), ("Bootc", 44)):
-        result = subprocess.run(
-            ["bash", "-c", definitions + '\nrequire_root() { :; }\n'
-             'detect_host_kind() { echo "$MIOS_TEST_KIND"; }\n'
-             'check_network() { echo network-reached; exit 44; }\nmain\n'],
-            env=dict(os.environ, MIOS_TEST_KIND=kind),
-            capture_output=True, text=True)
-        assert result.returncode == expected, (kind, result)
-        if kind == "Unsupported":
-            assert "Host is not Fedora" in result.stderr, result
-            assert "network-reached" not in result.stdout
-        else:
-            assert "network-reached" in result.stdout, result
-    hostname = subprocess.run(
-        ["bash", "-c", definitions + '\nrequire_root() { :; }\n'
-         'detect_host_kind() { echo Fhs-fedora; }\ncheck_network() { :; }\n'
-         'prompt_default() { [[ "$1" != Hostname ]] || { echo "hostname-default=$2" >&2; exit 45; }; echo fixture; }\n'
-         'main\n'],
-        capture_output=True, text=True)
-    assert hostname.returncode == 45, hostname
-    assert "unbound variable" not in hostname.stderr, hostname
-    package_block = re.search(
-        r'^    if \[\[ -n "\$\{all_pkgs// \}" \]\]; then.*?^    fi',
-        source, re.M | re.S)
-    assert package_block, "legacy package install fixture must match"
-    for failure in ("", "packages"):
-        harness = r"""
-set -euo pipefail
-all_pkgs=fixture-system
-log_info() { :; }
-log_ok() { echo "$*"; }
-log_err() { echo "[FAIL] $*" >&2; }
-dnf5() {
-    [[ "$*" != *--skip-unavailable* ]] || exit 63
-    [[ "$MIOS_TEST_FAIL" != packages ]] || return 62
-}
-dnf() { dnf5 "$@"; }
-"""
-        result = subprocess.run(
-            ["bash", "-c", harness + "\nmain() {\n" + package_block.group(0)
-             + "\n}\nmain\n"],
-            env=dict(os.environ, MIOS_TEST_FAIL=failure),
-            capture_output=True, text=True)
-        if failure:
-            assert result.returncode != 0 and "[FAIL]" in result.stderr, result
-            assert "Package stack installation complete" not in result.stdout
-        else:
-            assert result.returncode == 0, result
-            assert "Package stack installation complete" in result.stdout
-    print("PASS legacy unsupported-host guard and failed package transaction")
+    """automation/install-bootstrap.sh starts the one installer, from its checkout or from a clone when it is piped."""
+    entry = pathlib.Path(_ROOT, "automation/install-bootstrap.sh").read_text()
+    with tempfile.TemporaryDirectory(prefix="mios-entry-") as tmp:
+        repo, shims = pathlib.Path(tmp, "repo"), pathlib.Path(tmp, "shims")
+        for directory in (repo / "automation", repo / "installation", shims):
+            directory.mkdir(parents=True)
+        (repo / "automation/install-bootstrap.sh").write_text(entry)
+        (repo / "installation/mios-install.sh").write_text('echo "installer $*"\n')
+        (shims / "git").write_text(f'#!/bin/bash\ncp -a {repo}/. "${{@: -1}}"\n')
+        for booted, target in (("", "fedora"), ("booted", "bootc")):
+            (shims / "bootc").write_text(f"#!/bin/bash\necho '{{\"{booted}\": {{}}}}'\n")
+            for shim in shims.iterdir():
+                shim.chmod(0o755)
+            env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
+            for command, stdin in ((["bash", str(repo / "automation/install-bootstrap.sh"), "--unattended"], ""),
+                                   (["bash", "-s", "--", "--unattended"], entry)):
+                result = subprocess.run(command, input=stdin, cwd=tmp, env=env, capture_output=True, text=True)
+                assert result.returncode == 0 and result.stdout == f"installer {target} --unattended\n", result
+    print("PASS install-bootstrap.sh starts the one installer")
 
 
 # The pre-fix writer, verbatim: the planted defect of the negative controls (line regexes

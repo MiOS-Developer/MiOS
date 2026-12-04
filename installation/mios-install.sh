@@ -1892,6 +1892,8 @@ reboot_prompt() {
 do_install_core() {
     local mode="${1:-fhs}"
 
+    # curl | bash leaves a pipe as the input: the prompts read the terminal when there is one.
+    if [[ ! -t 0 ]] && { : < /dev/tty; } 2>/dev/null; then exec < /dev/tty; fi
     initialize_dynamic_branding
     require_root
     log_phase "Phase-0 -- mios-bootstrap (Total Root Merge Mode)"
