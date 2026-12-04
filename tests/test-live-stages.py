@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-# AI-hint: Run install stages from a relocated fixture root as a live install does (MIOS_LIVE_APPLY=1): a stage must not remove or downgrade what a working machine already has.
-# AI-related: automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, automation/38-selinux.sh, automation/73-model-prep.sh, installation/mios-install.sh
+# AI-hint: Run install stages from a relocated fixture root as a live install does (MIOS_LIVE_APPLY=1): a stage must not remove or downgrade what a working machine already has. Run automation/mios-apply against fixture stages: order, selection, going on after a failure, the receipt, resuming.
+# AI-related: automation/mios-apply, automation/05-repos.sh, automation/10-locale-theme.sh, automation/27-vm-gating.sh, automation/38-selinux.sh, automation/73-model-prep.sh, installation/mios-install.sh
 # AI-doc: usr/share/doc/mios/manual/tests.md
 """Live-host behaviour of the install stages.
 
 Every fixed path in a stage is moved under a temporary root and every host command is a shell
 function, so nothing outside the fixture changes and no fixture file has to be executable.
 """
+import json
 import os
 import pathlib
 import re
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -102,6 +104,23 @@ semodule_package() { touch "$2"; }
             self.assertEqual("load mios_coderun_broker.pp" in self.calls.read_text(), live)
 
 
+class FanControlTests(StageFixture):
+    def test_a_host_that_refuses_builds_keeps_its_fan_daemon(self):
+        """An enforcing fapolicyd refuses the build scripts cargo compiles: the stage failed on every run."""
+        for installed in (True, False):
+            source = (ROOT / "automation/64-bake-fan-control.sh").read_text()
+            check = source[source.index('if [[ "${MIOS_LIVE_APPLY'):source.index("URL=")]
+            for permissive in (False, True):
+                self.put("etc/fapolicyd/fapolicyd.conf", f"permissive = {int(permissive)}\n")
+                check_here = re.sub(r"(?<= )/(?=(usr|etc)/)", f"{self.root}/", check)
+                daemon = "/usr/bin/true" if installed else "/nonexistent"
+                result = subprocess.run(
+                    ["bash", "-c", "mios_warn() { :; }\nsystemctl() { :; }\n"
+                     + check_here.replace(f"{self.root}/usr/bin/ventulusd", daemon) + "echo build"],
+                    capture_output=True, text=True, env={"PATH": os.environ["PATH"], "MIOS_LIVE_APPLY": "1"})
+                self.assertEqual(result.stdout == "", installed and not permissive, (installed, permissive, result))
+
+
 class HyprlandTests(StageFixture):
     def test_live_host_keeps_its_compositor_with_its_plugins(self):
         """A bake-cache hit would install a compositor whose plugins only the build container can compile."""
@@ -124,6 +143,8 @@ SCRIPT_DIR=.
             self.assertEqual(self.path("calls").read_text(), calls)
 
 
+
+
 class LocaleThemeTests(StageFixture):
     def test_compiled_dconf_databases_stay_where_dconf_reads_them(self):
         """Moving them away took the theme, fonts and MiOS shortcuts out of every session."""
@@ -142,7 +163,7 @@ class ModelPrepTests(StageFixture):
     seed, store = "usr/share/mios/llamacpp/models", "var/lib/mios/llamacpp/models"
     spec = "head.gguf=org/repo:head,embed.gguf=org/repo:embed"
     stubs = """
-restorecon() { :; }
+restorecon() { echo "label ${1##*/}" >> "$CALLS"; }
 curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NET:-}" ]] && echo weights > "$out"; }
 """
 

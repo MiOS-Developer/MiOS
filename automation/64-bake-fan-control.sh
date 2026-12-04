@@ -19,6 +19,13 @@ if [[ "$(get hardware.fan_control enabled 2>/dev/null || echo true)" == false ]]
     exit 0
 fi
 
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 && -x /usr/bin/ventulusd ]] && systemctl is-active --quiet fapolicyd.service \
+        && ! grep -q '^permissive *= *1' /etc/fapolicyd/fapolicyd.conf; then
+    # See 55-native-build: an enforcing fapolicyd refuses what a build compiles and runs.
+    mios_warn "fapolicyd refuses a build on this host; keeping the installed ventulusd"
+    exit 0
+fi
+
 URL="${MIOS_URL_VENTULUSD:-https://github.com/Plan-B-Development/ventulusd.git}"
 # "latest" (or unset) floats to the newest upstream release, resolved here;
 # the resolved tag + commit are build output, never written back to the SSOT.
