@@ -1741,6 +1741,10 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # GET http://<[network].loopback>:<[ports].agent_pipe>/portal/session: 200 {"signed_in": true, "user": "..."}, and any
 # other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's host> and the
 # caller's Authorization, a token made for that host, which a program gets through the MCP authorization flow.
+# Through the tailnet a login also needs an enabled user in PostgreSQL who may use the Portal (account.meta, or the
+# owner). It ends when they log out, are disabled or get a new password. The password is the one below until
+# [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
+# asks every program for a password: until then any program on the machine could write itself a login.
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
 session_ttl   = 604800   # signed-cookie lifetime in seconds (default 7 days)

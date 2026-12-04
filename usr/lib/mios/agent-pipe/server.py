@@ -4884,8 +4884,7 @@ def main() -> int:
              ROUTER_ENABLED, ROUTER_MODEL)
 
     tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
-    served = _TailnetSignIn(app, local_port=PORT, tailnet=tailnet,
-                            signed_in=sys.modules["mios_portal"]._portal_authed)
+    served = _TailnetSignIn(app, local_port=PORT, tailnet=tailnet)
 
     async def _serve_all():
         http_cls = _make_peercred_protocol()
@@ -4893,6 +4892,7 @@ def main() -> int:
             log.info("using %d systemd listeners", len(inherited_sockets))
             config = uvicorn.Config(
                 served,
+                proxy_headers=False,    # TailnetSignIn reads them
                 http=http_cls,
                 log_level="info",
                 access_log=False,
@@ -4902,6 +4902,7 @@ def main() -> int:
 
         tcp_cfg = uvicorn.Config(
             served,
+            proxy_headers=False,
             host=host,
             port=PORT,
             http=http_cls,
@@ -4923,6 +4924,7 @@ def main() -> int:
                         pass
                 uds_cfg = uvicorn.Config(
                     served,
+                    proxy_headers=False,
                     uds=uds_path,
                     http=http_cls,
                     log_level="info",

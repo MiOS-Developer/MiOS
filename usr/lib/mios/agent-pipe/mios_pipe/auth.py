@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
 import hashlib
 import hmac
 import html
 import ipaddress
 import json
+import re
 import secrets
 import time
 import uuid
+from contextlib import suppress
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import APIRouter, Request
@@ -177,13 +181,51 @@ SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/sw.js", "/portal/manifest.webmanifest",
     "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
+RECHECK_S = 5       # how long a stream or terminal that is already open outlives its session
+
+
+async def _db(sql, params=None):
+    """The rows PostgreSQL answers ([] for a statement without any), or None without an answer. Not pg.execute: after
+    anyone's failed statement that gives no answers for a while, which here would sign everybody out."""
+    from mios_pipe.memory import pg
+    try:
+        from psycopg.rows import dict_row
+        async with pg._conn() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(sql, params or {})
+            return await cur.fetchall() if cur.description else []
+    except Exception as exc:  # noqa: BLE001 -- whatever went wrong, nobody can be checked
+        pg.log.warning("sign-in: PostgreSQL gave no answer (%s)", type(exc).__name__)
+        return None
+
+
+def _url(text):
+    try:
+        url = urlsplit(text)
+        return url if url.port is None or url.port else urlsplit("")
+    except ValueError:
+        return urlsplit("")
 
 
 def _own_page(conn):
     """Not sent by another site's page. To a browser every machine of a tailnet is one site, so a page on another
-    machine sends the Portal's cookie too."""
+    machine sends the Portal's cookie too. A page cannot choose its own Origin, nor the Host it asks."""
     origin = conn.headers.get("origin")
-    return origin is None or origin.partition("://")[2] == conn.headers.get("host")
+    scheme = {"ws": "http", "wss": "https"}.get(conn.scope["scheme"], conn.scope["scheme"])
+
+    def address(url):
+        u = _url(url)
+        return u.scheme, u.hostname, u.port or {"http": 80, "https": 443}.get(u.scheme)
+    return origin is None or bool(_url(origin).hostname) and address(origin) == address(f"{scheme}://{conn.headers.get('host')}")
+
+
+def _page(text, status=200):
+    """A plain page for the person in front of the browser."""
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>MiOS sign-in</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head><body>{text}</body></html>""", status,
+                        {"Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
+
+
+NO_ANSWER = "<p>MiOS cannot check your sign-in: its database does not answer. Try again in a minute.</p>"
 
 
 class TailnetSignIn:
@@ -191,10 +233,12 @@ class TailnetSignIn:
 
     The accepted socket decides, so no header takes the sign-in away. The [ports].agent_pipe listener and the unix
     socket serve this machine; any other listener is the one `tailscale serve` forwards to. A tailnet address on
-    [ports].agent_pipe signs in too: a host that binds it wider, or an older forward that names its caller."""
+    [ports].agent_pipe signs in too: a host that binds it wider, or an older forward that names its caller.
+    scope["mios_peer"] keeps the caller's own socket address, which X-Forwarded-For replaces in scope["client"]."""
 
-    def __init__(self, app, *, local_port, tailnet, signed_in):
-        self.app, self.local_port, self.signed_in = app, local_port, signed_in
+    def __init__(self, app, *, local_port, tailnet):
+        from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+        self.app, self.local_port, self.forwarded = app, local_port, ProxyHeadersMiddleware(self._gate)
         self.tailnet = [ipaddress.ip_network(cidr) for cidr in tailnet or ("0.0.0.0/0", "::/0")]
 
     def _on_tailnet(self, address):
@@ -212,19 +256,175 @@ class TailnetSignIn:
         return peer != here and any(self._on_tailnet(a) for a in (here, peer) if a)
 
     async def __call__(self, scope, receive, send):
+        scope["mios_peer"] = scope.get("client")
+        await self.forwarded(scope, receive, send)
+
+    async def _gate(self, scope, receive, send):
         if scope["type"] == "lifespan" or not self._through_tailnet(scope):
             return await self.app(scope, receive, send)
         scope["mios_tailnet"] = True        # [portal].require_login = false never applies here (portal.py)
-        conn = HTTPConnection(scope)
-        if _own_page(conn) and (scope["path"] in SIGN_IN_PATHS or self.signed_in(conn)):
+        conn, http, path = HTTPConnection(scope), scope["type"] == "http", scope["path"]
+        own = _own_page(conn)
+        if own and http and path in SIGN_IN_PATHS:
+            if path == "/portal/login" and scope["method"] == "POST":
+                return await (await tailnet_login(Request(scope, receive)))(scope, receive, send)
+            if path == "/portal/logout" and conn.headers.get("sec-fetch-site", "none") in ("none", "same-origin"):
+                await _log_out(conn)
             return await self.app(scope, receive, send)
-        if scope["type"] == "websocket":
+        session = await _signed_in(conn) if own else {}
+        if session:
+            return await self._while_signed_in(conn, scope, receive, send)
+        if not http:
             return await send({"type": "websocket.close", "code": 1008})
-        if scope["method"] == "GET" and "text/html" in conn.headers.get("accept", ""):
+        browser = scope["method"] == "GET" and "text/html" in conn.headers.get("accept", "")
+        if session is None:
+            response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
+        elif browser:
             response = RedirectResponse("/login", status_code=303)
+            response.delete_cookie("mios_portal", path="/")     # ended, so the login page must not trust it either
         else:
             response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
         await response(scope, receive, send)
+
+    async def _while_signed_in(self, conn, scope, receive, send):
+        """Serve the request, and end it within RECHECK_S when its session ends: a terminal can stay open for days."""
+        app = asyncio.ensure_future(self.app(scope, receive, send))
+        try:
+            while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
+                if not await _signed_in(conn):
+                    app.cancel()
+                    await asyncio.wait({app})
+                    if scope["type"] == "websocket":
+                        with suppress(RuntimeError):        # already closed
+                            await send({"type": "websocket.close", "code": 1008})
+                    return
+            await app
+        finally:
+            app.cancel()
+
+
+# Who is signed in. A token is signed, and PostgreSQL must still have its login (portal_session) and its enabled user:
+# a row without the signature, or a signature without the row, signs nobody in.
+OWNER_UID = 1000                        # the owner's login on every machine, as in mios_access
+MAX_ATTEMPTS, ATTEMPTS_S = 5, 900       # wrong passwords from one address, and for how long they count
+_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _hash(text):
+    return hashlib.sha256((text or "").encode()).hexdigest()
+
+
+def _signature(text, host):
+    from mios_pipe.routing import portal
+    return hmac.new(portal._PORTAL_SECRET, f"{text}|{host}".encode(), hashlib.sha256).hexdigest()
+
+
+async def _session(token, host=""):
+    """The login a token belongs to: one made for host, or the Portal's own without it. {} when it does not count (any
+    more), None when PostgreSQL gives no answer."""
+    from mios_pipe.routing import portal
+    text, _, signature = (token or "").partition(".")
+    if not token or not token.isascii() or not (
+            hmac.compare_digest(signature, _signature(text, host)) if host else portal._portal_token_ok(token)):
+        return {}
+    rows = await _db("SELECT l.id, l.username, l.password, l.expires, t.host, a.uid, a.is_admin, a.meta,"
+                 " a.password_hash"
+                     " FROM portal_session t JOIN portal_session l ON l.id = t.login JOIN account a ON a.name = l.username"
+                     " WHERE t.id = %(id)s AND a.kind = 'user' AND a.enabled AND a.password_hash IS NOT NULL",
+                     {"id": _hash(token)})
+    if not rows:
+        return None if rows is None else {}
+    row = rows[0]
+    return row if (row["host"] == host and row["expires"] > time.time() and row["password"] == _hash(row["password_hash"])
+                   and _may_use(row, host.partition(".")[0] or "portal")) else {}
+
+
+def _may_use(person, service):
+    """The owner, or someone PostgreSQL gives this [tailscale.services] name (account.meta, see mios_access)."""
+    return person["uid"] == OWNER_UID or service in ((person["meta"] or {}).get("services") or [])
+
+
+async def _signed_in(conn):
+    """The login behind a request to the Portal, from its cookie or the same token as a bearer."""
+    from mios_pipe.routing import portal
+    for token in (conn.cookies.get(portal.PORTAL_COOKIE), conn.headers.get("authorization", "")[len("Bearer "):].strip()):
+        session = await _session(token)
+        if session != {}:
+            return session
+    return {}
+
+
+async def _log_out(conn):
+    """End the login, and with it every token that was made under it."""
+    session = await _signed_in(conn)
+    if session:
+        await _db("DELETE FROM portal_session WHERE id = %(id)s", {"id": session["id"]})
+
+
+@functools.lru_cache(maxsize=1)
+def _published_passwords():
+    import mios_credentials
+    return mios_credentials.published_defaults("portal") | set(mios_credentials._RETIRED_PASSWORDS)
+
+
+def _password_ok(user, password, stored):
+    """The operator's own password, or, once [accounts].apply names "portal", the one PostgreSQL has for the user. Any
+    program on the machine can write to a database that asks for no password, so that is the owner's decision."""
+    import mios_credentials
+    from mios_pipe.kernel.config import _toml_section
+    from mios_pipe.routing import portal
+    if not password or password in _published_passwords():
+        return False
+    if "portal" in (_toml_section("accounts").get("apply") or []):
+        try:
+            return mios_credentials._hash_of(password, stored)
+        except mios_credentials.CredentialError:
+            return False
+    return user == portal.PORTAL_USER and bool(portal.PORTAL_PASSWORD) and portal._cteq(password, portal.PORTAL_PASSWORD)
+
+
+def _too_many_attempts(address):
+    now = time.time()
+    for old in [a for a, tries in _ATTEMPTS.items() if tries[-1] < now - ATTEMPTS_S]:
+        del _ATTEMPTS[old]
+    tries = [t for t in _ATTEMPTS.get(address, []) if t > now - ATTEMPTS_S]
+    if len(tries) < MAX_ATTEMPTS:
+        _ATTEMPTS[address] = tries + [now]      # before the password is checked: attempts at once count too
+    return len(tries) >= MAX_ATTEMPTS
+
+
+async def tailnet_login(request):
+    """The Portal login for a request from the tailnet: a user PostgreSQL has, with their password."""
+    from mios_pipe.routing import portal
+    wants_json, address = "application/json" in request.headers.get("accept", ""), request.client.host if request.client else ""
+    if _too_many_attempts(address):
+        return _refuse("too_many_attempts", 429) if wants_json else _page(
+            f"<p>Too many attempts. Try again in {ATTEMPTS_S // 60} minutes.</p>", 429)
+    form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+    user, password = form.get("username") or portal.PORTAL_USER, form.get("password", "")
+    rows = await _db("SELECT uid, meta, password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
+                     " AND password_hash IS NOT NULL", {"user": user})
+    if rows is None:
+        return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
+    if not (rows and _may_use(rows[0], "portal")
+            and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
+        return _refuse("incorrect password", 401) if wants_json else RedirectResponse("/login?e=1", status_code=303)
+    token, now = portal._portal_make_token(secrets.token_urlsafe(16)), time.time()
+    await _db("DELETE FROM portal_session WHERE expires < %(now)s", {"now": now})
+    if await _db("INSERT INTO portal_session (id, login, host, username, password, expires) VALUES"
+                 " (%(id)s, %(id)s, '', %(user)s, %(password)s, %(expires)s)",
+                 {"id": _hash(token), "user": user, "password": _hash(rows[0]["password_hash"]),
+                  "expires": now + portal.PORTAL_SESSION_TTL}) is None:
+        return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
+    _ATTEMPTS.pop(address, None)
+    if wants_json:
+        return JSONResponse({"token": token, "user": user, "expires_in": portal.PORTAL_SESSION_TTL},
+                            headers={"Cache-Control": "no-store"})
+    page = request.cookies.get("mios_next", "")
+    response = RedirectResponse(page if page.startswith("/portal/authorize?") else "/", status_code=303)
+    response.set_cookie(portal.PORTAL_COOKIE, token, max_age=portal.PORTAL_SESSION_TTL, httponly=True, samesite="lax",
+                        path="/", secure=request.scope["scheme"] == "https")
+    return response
 
 
 # The Portal is the login of the other MiOS services: they ask /portal/session about each request. A program gets a
@@ -235,66 +435,28 @@ CODE_TTL_S = 60
 MAX_UNUSED_CLIENTS = 1000       # anyone on the tailnet may register; a program nobody allowed yet makes room
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
-_ALLOW_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>MiOS sign-in</title>
-<meta name="viewport" content="width=device-width, initial-scale=1"></head><body><h1>Allow this program?</h1>
-<p>{who} asks to use <b>{host}</b> as <b>{user}</b>.</p><form method="post"><button>Allow</button></form>
-<p>If you did not start this, close the page.</p></body></html>"""
-
-
-def _signature(body, host):
-    from mios_pipe.routing import portal
-    return hmac.new(portal._PORTAL_SECRET, f"{body}|{host}".encode(), hashlib.sha256).hexdigest()
-
-
-def _session_user(token, host=""):
-    """The user of a token made for host, or of the Portal's own session without one; "" for any other token."""
-    from mios_pipe.routing import portal
-    body, _, signature = (token or "").partition(".")
-    if not (hmac.compare_digest(signature.encode(), _signature(body, host).encode()) if host
-            else portal._portal_token_ok(token)):
-        return ""
-    user, _, expires = base64.urlsafe_b64decode(body + "==").decode().rpartition("|")
-    return user if int(expires) > time.time() else ""
-
-
-def after_login(request):
-    """Where the login goes next: back to the authorization that asked for it, else the Portal home."""
-    page = request.cookies.get("mios_next", "")
-    return page if page.startswith("/portal/authorize?") else "/"
-
-
-@signin_router.get("/portal/session")
-async def portal_session(request: Request, host: str = "") -> JSONResponse:
-    """Who is signed in: for a service on this machine, about one of its requests."""
-    from mios_pipe.memory import pg
-    from mios_pipe.routing import portal
-    if "mios_tailnet" in request.scope:
-        return JSONResponse({"error": "this machine only"}, status_code=404)
-    bearer = request.headers.get("authorization", "")[len("Bearer "):].strip()
-    user = _session_user(bearer, host) or (not host and _session_user(request.cookies.get(portal.PORTAL_COOKIE)))
-    rows = await pg.execute("SELECT name FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
-                            " AND password_hash IS NOT NULL", {"user": user}, fetch=True) if user else []
-    if rows:
-        return JSONResponse({"signed_in": True, "user": user}, headers={"Cache-Control": "no-store"})
-    return JSONResponse({"signed_in": False}, status_code=503 if rows is None else 401)
-
 
 def _refuse(error, status=400):
     return JSONResponse({"error": error}, status_code=status, headers={"Cache-Control": "no-store"})
 
 
-def _url(text):
+def _public():
+    """(the Portal's public address, the addresses a program may ask for), as mios-tailscale-sync wrote them for this
+    tailnet ([mcp.gateway].settings). Without them no program can sign in."""
+    from mios_pipe.kernel.config import _toml_section
     try:
-        return urlsplit(text)
-    except ValueError:
-        return urlsplit("")
+        with open((_toml_section("mcp").get("gateway") or {})["settings"], encoding="utf-8") as fh:
+            known = json.load(fh)
+        return known["sign_in"], {f"https://{known['host']}{path}" for path in known["backends"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", set()
 
 
 def _redirect_ok(uri):
-    """A callback a program may register: https, or http on the person's own device."""
-    to = _url(uri) if isinstance(uri, str) and len(uri) <= 500 else _url("")
-    return not to.fragment and (to.scheme == "https" and bool(to.hostname)
-                                or to.scheme == "http" and to.hostname in _LOOPBACK)
+    """A callback a program may register: https, or http on the person's own device. Nothing before an @."""
+    to = _url(uri) if isinstance(uri, str) and len(uri) <= 500 and uri.isascii() and uri.isprintable() else _url("")
+    return not to.fragment and "@" not in to.netloc and (to.scheme == "https" and bool(to.hostname)
+                                                         or to.scheme == "http" and to.hostname in _LOOPBACK)
 
 
 def _same_redirect(asked, registered):
@@ -305,9 +467,24 @@ def _same_redirect(asked, registered):
         and a._replace(netloc="") == r._replace(netloc=""))
 
 
+@signin_router.get("/portal/session")
+async def portal_session(request: Request, host: str = "") -> JSONResponse:
+    """Who is signed in: for a service on this machine, about one of its requests."""
+    if "mios_tailnet" in request.scope:
+        return _refuse("this machine only", 404)
+    session = await (_session(request.headers.get("authorization", "")[len("Bearer "):].strip(), host) if host
+                     else _signed_in(request))
+    if session:
+        return JSONResponse({"signed_in": True, "user": session["username"], "admin": bool(session["is_admin"])},
+                            headers={"Cache-Control": "no-store"})
+    return JSONResponse({"signed_in": False}, status_code=503 if session is None else 401)
+
+
 @signin_router.get("/.well-known/oauth-authorization-server")
 async def oauth_metadata(request: Request) -> JSONResponse:
-    here = str(request.base_url).rstrip("/")
+    here, _resources = _public()
+    if not here:
+        return _refuse("temporarily_unavailable", 503)
     return JSONResponse({
         "issuer": here, "authorization_endpoint": f"{here}/portal/authorize", "token_endpoint": f"{here}/portal/token",
         "registration_endpoint": f"{here}/portal/register", "response_types_supported": ["code"],
@@ -318,7 +495,6 @@ async def oauth_metadata(request: Request) -> JSONResponse:
 @signin_router.post("/portal/register")
 async def oauth_register(request: Request) -> JSONResponse:
     """A program registers the exact callbacks its codes may go to."""
-    from mios_pipe.memory import pg
     try:
         redirects = (await request.json())["redirect_uris"]
     except (ValueError, KeyError, TypeError):
@@ -326,12 +502,11 @@ async def oauth_register(request: Request) -> JSONResponse:
     if not (isinstance(redirects, list) and 0 < len(redirects) <= 10 and all(_redirect_ok(uri) for uri in redirects)):
         return _refuse("invalid_redirect_uri")
     client = uuid.uuid4().hex
-    if not await pg.execute("INSERT INTO portal_client (client_id, redirect_uris, created, allowed)"
-                            " VALUES (%(id)s, %(uris)s, %(now)s, 0)",
-                            {"id": client, "uris": json.dumps(redirects), "now": time.time()}):
+    if await _db("INSERT INTO portal_client (client_id, redirect_uris, created, allowed) VALUES (%(id)s, %(uris)s, %(now)s, 0)",
+                 {"id": client, "uris": json.dumps(redirects), "now": time.time()}) is None:
         return _refuse("temporarily_unavailable", 503)
-    await pg.execute("DELETE FROM portal_client WHERE allowed = 0 AND client_id NOT IN (SELECT client_id FROM"
-                     " portal_client WHERE allowed = 0 ORDER BY created DESC LIMIT %(keep)s)", {"keep": MAX_UNUSED_CLIENTS})
+    await _db("DELETE FROM portal_client WHERE allowed = 0 AND client_id NOT IN (SELECT client_id FROM portal_client"
+              " WHERE allowed = 0 ORDER BY created DESC LIMIT %(keep)s)", {"keep": MAX_UNUSED_CLIENTS})
     return JSONResponse({"client_id": client, "redirect_uris": redirects, "token_endpoint_auth_method": "none",
                          "grant_types": ["authorization_code"], "response_types": ["code"]}, status_code=201,
                         headers={"Cache-Control": "no-store"})
@@ -341,65 +516,73 @@ async def oauth_register(request: Request) -> JSONResponse:
 async def oauth_authorize(request: Request) -> Response:
     """Ask the signed-in person, then send a single-use code to the program's registered callback. A request that is
     wrong in any way stays here: an error is never forwarded to a callback nobody vetted."""
-    from mios_pipe.memory import pg
-    from mios_pipe.routing import portal
-    ask = request.query_params
+    ask, (here, resources) = request.query_params, _public()
     client, back, resource = ask.get("client_id", ""), ask.get("redirect_uri", ""), ask.get("resource", "")
-    target = _url(resource)
-    # A character PostgreSQL refuses would be a database error, which pauses the database for everyone.
-    plain = "".join((client, back, resource, ask.get("code_challenge", "")))
-    if not (plain.isascii() and plain.isprintable() and client and _redirect_ok(back) and target.netloc and not target.fragment and ask.get("code_challenge")
-            and ask.get("code_challenge_method") == "S256" and ask.get("response_type") == "code" and _own_page(request)):
-        return _refuse("invalid_request")
-    rows = await pg.execute("SELECT redirect_uris FROM portal_client WHERE client_id = %(id)s", {"id": client}, fetch=True)
+    if not here:
+        return _page("<p>This machine does not know its own address on the tailnet yet. Try again in a few minutes.</p>", 503)
+    if not (client.isascii() and client.isprintable() and client and _redirect_ok(back) and resource in resources
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", ask.get("code_challenge", "")) and ask.get("response_type") == "code"
+            and ask.get("code_challenge_method") == "S256" and _own_page(request)):
+        return _page("<p>This program asked for a MiOS sign-in in a way MiOS does not accept.</p>", 400)
+    rows = await _db("SELECT redirect_uris FROM portal_client WHERE client_id = %(id)s", {"id": client})
     if rows is None:
-        return _refuse("temporarily_unavailable", 503)
-    if not any(_same_redirect(back, uri) for row in rows for uri in json.loads(row["redirect_uris"])):
-        return _refuse("invalid_client")
-    user = _session_user(request.cookies.get(portal.PORTAL_COOKIE))
-    if not user:
+        return _page(NO_ANSWER, 503)
+    if not rows:
+        return _page("<p>This MiOS machine does not know this program. Each machine keeps its own list of programs.</p>"
+                     "<p>Remove the saved MiOS login in the program, then connect it again.</p>", 400)
+    if not any(_same_redirect(back, uri) for uri in json.loads(rows[0]["redirect_uris"])):
+        return _page("<p>This program asked for an answer at an address it did not register.</p>", 400)
+    session = await _signed_in(request)
+    if session is None:
+        return _page(NO_ANSWER, 503)
+    if not session:
         response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie("mios_portal", path="/")
         response.set_cookie("mios_next", f"{request.url.path}?{request.url.query}", max_age=600, httponly=True,
-                            samesite="lax", path="/portal/login")
+                            samesite="lax", path="/portal/login", secure=request.scope["scheme"] == "https")
         return response
-    to = _url(back)
+    to, host = _url(back), _url(resource).netloc
     if request.method == "GET":
         who = "A program on this device" if to.hostname in _LOOPBACK else f"The website <b>{html.escape(to.hostname)}</b>"
-        return HTMLResponse(_ALLOW_HTML.format(who=who, host=html.escape(target.netloc), user=html.escape(user)), headers={
-            "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
+        return _page(f"<h1>Allow this program?</h1><p>{who} asks to use <b>{html.escape(host)}</b> as"
+                     f" <b>{html.escape(session['username'])}</b>.</p><form method=\"post\"><button>Allow</button></form>"
+                     "<p>If you did not start this, close the page.</p>")
     code, now = secrets.token_urlsafe(32), time.time()
-    await pg.execute("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
-    saved = await pg.execute(
-        "INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, username, expires) VALUES"
-        " (%(code)s, %(id)s, %(back)s, %(resource)s, %(challenge)s, %(user)s, %(expires)s)",
-        {"code": hashlib.sha256(code.encode()).hexdigest(), "id": client, "back": back, "resource": resource,
-         "challenge": ask["code_challenge"], "user": user, "expires": now + CODE_TTL_S})
-    if not (saved and await pg.execute("UPDATE portal_client SET allowed = 1 WHERE client_id = %(id)s", {"id": client})):
-        return _refuse("temporarily_unavailable", 503)
-    answer = urlencode({"code": code, "iss": str(request.base_url).rstrip("/"),
-                        **({"state": ask["state"]} if "state" in ask else {})})
+    await _db("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
+    saved = await _db(
+        "INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
+        " (%(code)s, %(id)s, %(back)s, %(resource)s, %(challenge)s, %(login)s, %(expires)s)",
+        {"code": _hash(code), "id": client, "back": back, "resource": resource, "challenge": ask["code_challenge"],
+         "login": session["id"], "expires": now + CODE_TTL_S})
+    if saved is None or await _db("UPDATE portal_client SET allowed = 1 WHERE client_id = %(id)s", {"id": client}) is None:
+        return _page(NO_ANSWER, 503)
+    answer = urlencode({"code": code, "iss": here, **({"state": ask["state"]} if "state" in ask else {})})
     return RedirectResponse(f"{back}{'&' if to.query else '?'}{answer}", status_code=303)
 
 
 @signin_router.post("/portal/token")
 async def oauth_token(request: Request) -> JSONResponse:
     """Change a code for a token that works on one host. Only the program, callback, resource and proof it was made for
-    can use it."""
-    from mios_pipe.memory import pg
-    from mios_pipe.routing import portal
+    can use it, and only while the login it came from lasts."""
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
     # One statement takes the code out, so of two exchanges at once only one finds it, on any machine of this database.
-    rows = await pg.execute("DELETE FROM portal_code WHERE code_hash = %(code)s RETURNING client_id, redirect_uri, resource,"
-                            " challenge, username, expires",
-                            {"code": hashlib.sha256(form.get("code", "").encode()).hexdigest()}, fetch=True)
+    rows = await _db("DELETE FROM portal_code WHERE code_hash = %(code)s RETURNING client_id, redirect_uri, resource,"
+                     " challenge, login, expires", {"code": _hash(form.get("code"))})
     if rows is None:
         return _refuse("temporarily_unavailable", 503)
-    proof = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).rstrip(b"=")
-    if not (rows and rows[0]["expires"] > time.time() and form.get("grant_type") == "authorization_code"
+    verifier, now = form.get("code_verifier", ""), time.time()
+    proof = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    if not (rows and rows[0]["expires"] > now and form.get("grant_type") == "authorization_code"
             and all(form.get(name) == rows[0][name] for name in ("client_id", "redirect_uri", "resource"))
-            and hmac.compare_digest(proof, rows[0]["challenge"].encode())):
+            and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier) and hmac.compare_digest(proof, rows[0]["challenge"])):
         return _refuse("invalid_grant")
-    body = portal._portal_make_token(rows[0]["username"]).partition(".")[0]
-    token = f"{body}.{_signature(body, _url(rows[0]['resource']).netloc.lower())}"
-    return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": portal.PORTAL_SESSION_TTL},
+    host, text = _url(rows[0]["resource"]).netloc, secrets.token_urlsafe(32)
+    token = f"{text}.{_signature(text, host)}"
+    made = await _db("INSERT INTO portal_session (id, login, host, username, password, expires) SELECT CAST(%(id)s AS text),"
+                     " id, CAST(%(host)s AS text), username, password, expires FROM portal_session"
+                     " WHERE id = %(login)s AND expires > %(now)s RETURNING expires",
+                     {"id": _hash(token), "host": host, "login": rows[0]["login"], "now": now})
+    if not made:
+        return _refuse("temporarily_unavailable", 503) if made is None else _refuse("invalid_grant")
+    return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": int(made[0]["expires"] - now)},
                         headers={"Cache-Control": "no-store"})
