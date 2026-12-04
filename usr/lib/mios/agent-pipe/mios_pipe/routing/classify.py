@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from mios_lanes_resolver import _pick_inference_backend, _inference_headers
+from mios_lanes_resolver import _leading_card, _pick_inference_backend, _inference_headers
 
 import asyncio
 import json
@@ -358,6 +358,10 @@ async def _route_domain(user_text: str) -> Optional[str]:
                 PLANNER_ENDPOINT, ROUTER_MODEL,
                 endpoint_env=("MIOS_AGENT_PIPE_PLANNER_ENDPOINT",),
                 model_env=("MIOS_AGENT_PIPE_ROUTER_MODEL", "MIOS_MICRO_MODEL"))
+            if not any(os.environ.get(key) for key in (
+                    "MIOS_AGENT_PIPE_PLANNER_ENDPOINT", "MIOS_AGENT_PIPE_ROUTER_MODEL")):
+                # The small model sends a story or a translation to the web search; a card does not, and is as fast.
+                endpoint, payload["model"] = await _leading_card() or (endpoint, payload["model"])
             r = await s.post(f"{endpoint}/chat/completions", json=payload,
                              headers=_inference_headers(endpoint))
         if r.status_code != 200:

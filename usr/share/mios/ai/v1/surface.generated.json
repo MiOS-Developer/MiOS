@@ -180,6 +180,7 @@
     "COUNCIL_MAX_DEFAULT",
     "COUNCIL_REVIEW_MAX_TOKENS",
     "COUNCIL_REVIEW_TIMEOUT_S",
+    "COUNCIL_SETTLE_S",
     "CRITIC_REFINE_ENABLED",
     "CRITIC_REFINE_MAX",
     "CRITIC_REFINE_MIN_CHARS",
@@ -1498,6 +1499,6 @@
   ],
   "counts": {
     "routes": 122,
-    "provided": 1371
+    "provided": 1372
   }
 }

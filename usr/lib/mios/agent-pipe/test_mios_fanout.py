@@ -348,8 +348,9 @@ def t_tools_council_complete():
         calls["inner"] += 1
         return "STOCK"
     async def loop(body, names, chat_id):
-        calls["loop"] = body
-        return {"role": "assistant", "tool_calls": [{"function": {"name": "web_search", "arguments": "{}"}}]}
+        await asyncio.sleep(0.05)
+        return calls["reply"]
+    calls["reply"] = {"role": "assistant", "tool_calls": [{"function": {"name": "web_search", "arguments": "{}"}}]}
     f.configure_tools_council(inner=inner, loop=loop,
                               wrap=lambda m, c, mo: {"choices": [{"message": m}]})
     tools = [{"type": "function", "function": {"name": "web_search"}}]
@@ -362,12 +363,13 @@ def t_tools_council_complete():
         {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c2", "MiOS AI"))
     payload = json.loads(r2.body)
     msg = payload["choices"][0]["message"]
-    adv = next((m for m in (calls["loop"] or {}).get("messages", [])
-                if m.get("role") == "system" and "advisory perspectives" in m.get("content", "")), {})
-    check("tools-council: advisory perspectives reach the tool loop as untrusted data",
-          adv.get("role") == "system" and "untrusted" in adv.get("content", "") and "insight" in adv.get("content", ""))
-    check("tools-council: JSON reply carries reasoning_content + tool call id",
-          "insight" in msg.get("reasoning_content", "") and msg["tool_calls"][0]["id"] == "call_c2_0")
+    check("tools-council: a tool call goes out at once, with its id", msg["tool_calls"][0]["id"] == "call_c2_0")
+    calls["reply"] = {"role": "assistant", "content": "answer"}
+    r2 = asyncio.run(f.tools_council_complete(
+        {"messages": [{"role": "user", "content": "q"}], "tools": tools}, False, "c2", "MiOS AI"))
+    msg = json.loads(r2.body)["choices"][0]["message"]
+    check("tools-council: an answer carries what the other lanes thought",
+          msg["content"] == "answer" and "insight" in msg.get("reasoning_content", ""), str(msg))
     calls["inner"] = 0
     asyncio.run(f.tools_council_complete(
         {"messages": [{"role": "user", "content": "q"}, {"role": "system", "content": "web grounding"}],
@@ -598,33 +600,26 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
                               client=_client, tool_backend=_tb, timeout_s=2.0, max_tokens=64)
     seen_gpu: list[str] = []
     out_gpu = asyncio.run(f.tools_council(
-        [{"role": "user", "content": "latest JDM cars"}], seen_gpu.append, include_gpu=True))
+        [{"role": "user", "content": "latest JDM cars"}], seen_gpu.append))
     txt_gpu = "".join(seen_gpu)
     names_gpu = {n for n, _ in out_gpu}
-    check("tools-council include_gpu=True fires GPU concurrently with mesh nodes",
-          names_gpu == {"node:local-heavy", "node:b550-light", "node:x570-cpu"}, str(names_gpu))
+    check("tools-council: every lane thinks along except the one that writes the answer",
+          names_gpu == {"node:b550-light", "node:x570-cpu"}, str(names_gpu))
     check("sticky-speaker streaming emits each node heading ONCE (zero newline ping-pong)",
-          txt_gpu.count("node:local-heavy**\n") == 1
-          and txt_gpu.count("node:b550-light**\n") == 1
+          txt_gpu.count("node:b550-light**\n") == 1
           and txt_gpu.count("node:x570-cpu**\n") == 1,
           txt_gpu)
-    out_nogpu = asyncio.run(f.tools_council(
-        [{"role": "user", "content": "latest JDM cars"}], None, include_gpu=False))
-    check("tools-council include_gpu=False excludes GPU node (negative control)",
-          "node:local-heavy" not in {n for n, _ in out_nogpu}, str(out_nogpu))
 
 
 def t_council_goal_and_failure_policy():
     from mios_pipe.routing import fanout_guards as guards
     greeting = {"role": "user", "content": "hey there lil guy! what's up today? what's new!?"}
-    note = "Ask the user to complete the advisory perspectives. " + "actual received advice " * 180
     original = {"messages": [{"role": "system", "content": "identity"}, greeting], "tools": []}
-    advised = f._tc_advise(original, [("node:peer", note)])
-    check("council keeps the real greeting as the last user task, not internal advice",
-          advised["messages"][-1] is greeting and original["messages"][-1] is greeting)
-    check("council passes complete received advice as explicitly untrusted internal data",
-          note in advised["messages"][-2]["content"]
-          and "internal model observations" in advised["messages"][-2]["content"])
+    check("without failed calls the request stays as it is", f._tc_advise(original) is original)
+    failed = _failed_history(1)
+    advised = f._tc_advise({"messages": failed})["messages"]
+    check("failed calls are named before the user's message, which stays the last task",
+          "ALREADY FAILED" in advised[0]["content"] and advised[1:] == failed, str(advised)[:300])
     check("council prompts do not mandate a search or endless query refinement for a greeting",
           "does not require a news search" in guards._TC_SYSTEM
           and "do not keep retrying" in guards._TC_FOLLOWUP_SYSTEM)
@@ -862,6 +857,8 @@ def t_council_disconnect_cleanup():
             finally:
                 cancelled.set()
         tc_setup(stream, timeout_s=2)
+        async def loop(body, names, chat_id): await asyncio.sleep(30)
+        f.configure_tools_council(loop=loop)
         response = await f.tools_council_complete({"messages": [{"role": "user", "content": "hello"}],
             "tools": [{"type": "function", "function": {"name": "web_search"}}]}, True, "disconnect", "MiOS AI")
         iterator = response.body_iterator
@@ -884,7 +881,7 @@ def t_real_frontend_council_and_combined_stream():
     """Actual HTTPX SSE adapters, including the default OpenWebUI tool path."""
     import httpx
     from unittest import mock
-    from mios_pipe.routing import agent_call, vision_context
+    from mios_pipe.routing import agent_call, mesh_answer, vision_context
     import test_mios_agent_call as fixture
     async def run(mode):
         fixture._configure()
@@ -893,8 +890,8 @@ def t_real_frontend_council_and_combined_stream():
         f.configure(agent_registry=registry, council_max_default=4)
         gates = {name: asyncio.Event() for name in ("a", "b", "final")}
         started, completed, closed, early = set(), set(), set(), set()
-        first_ready, final_ready = asyncio.Event(), asyncio.Event()
-        requests, wire, events = [], [], []
+        final_ready = asyncio.Event()
+        requests, wire, events, added = [], [], [], []
         class Stream(httpx.AsyncByteStream):
             def __init__(self, name): self.name = name
             async def __aiter__(self):
@@ -914,6 +911,10 @@ def t_real_frontend_council_and_combined_stream():
             async def aclose(self): closed.add(self.name)
         async def respond(request):
             payload = json.loads(request.content)
+            if "response_format" in payload:
+                added.append(payload)
+                return httpx.Response(200, json={"choices": [{"message": {
+                    "content": json.dumps({"gap": True, "addition": "and one more fact"})}}]})
             assert payload["chat_template_kwargs"]["enable_thinking"] is (mode != "opt-out"), payload
             name = request.url.host.split(".")[0]
             requests.append((name, payload))
@@ -932,7 +933,8 @@ def t_real_frontend_council_and_combined_stream():
             tools = [{"type": "function", "function": {"name": "system_status" if i == 0 else f"tool_{i}"}} for i in range(16)]
             body = {"messages": [{"role": "user", "content": "Check actual state."}], "tools": tools, "max_tokens": 19}
             if mode=="opt-out":body["chat_template_kwargs"]={"enable_thinking":False}
-            with mock.patch.object(vision_context, "probe_backend_ctx", ctx):
+            with mock.patch.object(vision_context, "probe_backend_ctx", ctx), \
+                    mock.patch.object(mesh_answer, "_fastest", backend):
                 response = await f.tools_council_complete(body, True, "frontend-" + mode, "mios-ai")
                 async def consume():
                     try:
@@ -942,56 +944,55 @@ def t_real_frontend_council_and_combined_stream():
                                 if not line.startswith("data: ") or line == "data: [DONE]": continue
                                 event = json.loads(line[6:]);events.append(event)
                                 part = event.get("mios_participant") or {}
-                                if part.get("kind") in ("content", "reasoning"):
-                                    if part.get("stage") == "council":
-                                        early.add((part["agent"], part["kind"]))
-                                        if len(early) == 4: first_ready.set()
-                                    elif part.get("kind") == "content": final_ready.set()
+                                if part.get("kind") in ("content", "reasoning") and part.get("stage") == "council":
+                                    early.add((part["agent"], part["kind"]))
+                                elif part.get("kind") == "content": final_ready.set()
                     finally:
                         await response.body_iterator.aclose()
                 owner = asyncio.create_task(consume())
                 foreign = asyncio.create_task(asyncio.Event().wait())
                 try:
-                    await asyncio.wait_for(first_ready.wait(), 2)
-                    assert started == {"a", "b"} and not completed and not owner.done()
+                    # The answer starts while the others are still thinking.
+                    await asyncio.wait_for(final_ready.wait(), 2)
+                    while len(started) < 3: await asyncio.sleep(0.01)
+                    assert not completed and not owner.done()
                     assert not any(b"[DONE]" in block for block in wire)
                     if mode == "disconnect":
                         owner.cancel();await asyncio.gather(owner, return_exceptions=True)
-                        assert closed == started and not foreign.done() and not client.is_closed
-                        assert len(requests) == 2
+                        assert closed == started == {"a", "b", "final"} and not foreign.done() and not client.is_closed
                         return
+                    before = set(early)
                     gates["a"].set();gates["b"].set()
-                    await asyncio.wait_for(final_ready.wait(), 2)
-                    assert "final" not in completed and not owner.done()
-                    if mode == "disconnect-final":
-                        owner.cancel();await asyncio.gather(owner, return_exceptions=True)
-                        assert closed == started and not foreign.done() and not client.is_closed
-                        return
+                    while not {"a", "b"} <= closed: await asyncio.sleep(0.01)
+                    assert early == before, "no thinking text between two words of the answer"
                     assert not any(c.get("finish_reason") for e in events for c in e.get("choices", []))
                     gates["final"].set();await asyncio.wait_for(owner, 2)
                     assert closed == started and not foreign.done() and not client.is_closed
                     final_payload = next(p for name, p in requests if name == "final")
-                    combined = json.dumps(final_payload["messages"])
-                    assert "a actual content" in combined and "b actual content" in combined
-                    assert "a genuine reason" not in combined and "b genuine reason" not in combined
+                    assert "actual content" not in json.dumps(final_payload["messages"])
                     assert final_payload["tools"] == tools and final_payload["max_tokens"] == 19
                     assert sum(block.count(b"data: [DONE]") for block in wire) == 1
                     finishes = [c["finish_reason"] for e in events for c in e.get("choices", []) if c.get("finish_reason")]
                     assert finishes == (["tool_calls"] if mode == "tool-call" else ["stop"]), finishes
+                    answer = "".join(c["delta"].get("content") or "" for e in events for c in e.get("choices", []))
                     if mode == "tool-call":
                         calls = [call for e in events for c in e.get("choices", []) for call in c.get("delta", {}).get("tool_calls", [])]
-                        assert len(calls) == 1 and calls[0]["id"] == "frontend-read"
-                    if mode == "partial-error":
-                        assert "partial:" in combined and any((e.get("mios_participant") or {}).get("kind") == "error" for e in events)
+                        assert len(calls) == 1 and calls[0]["id"] == "frontend-read" and not added
+                    else:
+                        assert answer == "final actual content\n\nand one more fact", answer
+                        others = json.loads(added[0]["messages"][-1]["content"])["others"]
+                        assert others == (["a actual content"] if mode == "partial-error"
+                                          else ["a actual content", "b actual content"]), others
+                        assert early == {(n, k) for n in ("node:a", "node:b") for k in ("content", "reasoning")}, early
                     assert all(e.get("model", "mios-ai") == "mios-ai" for e in events)
                     assert "private upstream details" not in b"".join(wire).decode()
                 finally:
                     if not owner.done(): owner.cancel()
                     await asyncio.gather(owner, return_exceptions=True)
                     foreign.cancel();await asyncio.gather(foreign, return_exceptions=True)
-    for mode in ("normal", "partial-error", "disconnect", "disconnect-final", "tool-call", "opt-out"):
+    for mode in ("normal", "partial-error", "disconnect", "tool-call", "opt-out"):
         asyncio.run(run(mode))
-    check("real frontend tool path streams concurrent attributed models, combined output, tool handoff and own cleanup", True)
+    check("the answer starts at once, the other lanes think along, and what is missing follows it", True)
 
 def main():
     t_eligible()

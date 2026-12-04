@@ -189,6 +189,7 @@ def _wire_common(**over):
         _has_client_tools=lambda body: False,
         _deterministic_action_route=lambda text: None,
         _plain_chat_complete=_ahandler("plain", S_PLAIN),
+        _respond_with_mesh=_ahandler("plain", S_PLAIN), _get_client=_anoop,
         _vision_complete=_ahandler("vision", S_VISION),
         _client_tools_complete=_ahandler("client_tools", S_CLIENT),
         _respond_os_control=_ahandler("os_control", S_OS),
@@ -706,7 +707,8 @@ def _test_real_refine_conversation_chain():
                 _sse_reasoning=sse._sse_reasoning, _stream_answer=sse._stream_answer,
                 _budget_release_inflight=_anoop)
             result = await mios_chat.chat_completions_logic(FakeRequest({
-                "messages": [{"role": "user", "content": "A brief conversation."}], "stream": streaming}))
+                "messages": [{"role": "user", "content":
+                    "A conversation that is too long to be answered without a plan by a model first."}], "stream": streaming}))
             if streaming:
                 pieces = []
                 async for chunk in result.body_iterator:
@@ -730,6 +732,15 @@ def _test_real_refine_conversation_chain():
         vars(actual_refine).clear(); vars(actual_refine).update(saved_refine)
         vars(refine._FAKE).clear(); vars(refine._FAKE).update(saved_fake)
         vars(classify).clear(); vars(classify).update(saved_classify)
+
+
+def _test_short_questions_need_no_plan_by_a_model():
+    async def card(*args, **kwargs): return "http://card.invalid/v1", "big"
+    from mios_pipe.routing import chat
+    _wire_common()
+    with mock.patch.multiple(chat, refine_intent=chat._REAL_REFINE_INTENT, _pick_inference_backend=card):
+        plans = [asyncio.run(mios_chat._rules_plan(text)) for text in ("hello", "word " * 40)]
+    check("a short question goes to the answer at once, a long one is planned on a card", plans == [True, False], repr(plans))
 
 
 def _test_planned_swarm_uses_live_discovery_and_real_responder_signature():
@@ -903,6 +914,7 @@ def main():
           classifier_clients.call_count == 0, str(classifier_clients.call_count))
 
     _test_real_refine_conversation_chain()
+    _test_short_questions_need_no_plan_by_a_model()
 
     _test_responses_api()
 

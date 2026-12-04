@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
-from mios_pipe.routing import toolcatalogue as _toolcat
+from mios_pipe.routing import planner as _planner, toolcatalogue as _toolcat
+from mios_pipe.routing.fanout import council_lanes
+from mios_pipe.routing.mesh_answer import for_lane, respond as _respond_with_mesh
 
 import asyncio
 import collections
@@ -356,17 +358,20 @@ async def _quick_chat_reply(user_text: str, history: list = None) -> str:
     from mios_pipe.routing.fanout import _tc_sanitize_identity as _qc_scrub
     return _qc_scrub((msg.get("content") or msg.get("reasoning_content") or "").strip())
 
-async def _is_cpu_refine_lane() -> bool:
-    """True when real unmocked refine_intent would run on a single-slot CPU node."""
+async def _rules_plan(user_text: str) -> bool:
+    """True when no model has to plan this question: it is short, or a plan would take longer than the answer."""
     if refine_intent is not _REAL_REFINE_INTENT:
         return False
+    if (len(user_text) <= _planner.PLANNER_SHORT_PROMPT_CHARS
+            and len(user_text.split()) <= _planner.PLANNER_SHORT_PROMPT_WORDS):
+        return True
     try:
-        from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
+        from mios_lanes_resolver import is_compact_lane
         ep, _ = await _pick_inference_backend(
             REFINE_ENDPOINT, REFINE_MODEL,
             endpoint_env=("MIOS_REFINE_ENDPOINT",),
             model_env=("MIOS_REFINE_MODEL",))
-        return bool(_is_cpu_ep(ep))
+        return is_compact_lane(ep)
     except Exception:
         return False
 
@@ -1117,35 +1122,7 @@ async def _plain_chat_complete(body: dict) -> Any:
         headers = _inference_headers(backend)
         if not backend:
             raise ValueError("no inference backend is configured")
-        try:
-            from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
-            if _is_cpu_ep(backend):
-                payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
-                if "max_tokens" not in payload or payload.get("max_tokens") is None:
-                    payload["max_tokens"] = 180
-                _pmsgs = payload.get("messages") or []
-                if isinstance(_pmsgs, list) and len(_pmsgs) > 12:
-                    _sys_m = [
-                        m for m in _pmsgs
-                        if isinstance(m, dict) and m.get("role") in ("system", "developer")
-                    ]
-                    _conv_m = [
-                        m for m in _pmsgs
-                        if isinstance(m, dict) and m.get("role") not in ("system", "developer")
-                    ]
-                    if len(_conv_m) > 8:
-                        _mid_lines = [
-                            f"{m.get('role', 'user')}: {str(m.get('content') or '').strip()}"
-                            for m in _conv_m[:-8]
-                            if str(m.get("content") or "").strip()
-                        ]
-                        _compact_mid = (
-                            [{"role": "system", "content": "Earlier conversation turns:\n" + "\n".join(_mid_lines)}]
-                            if _mid_lines else []
-                        )
-                        payload["messages"] = _sys_m + _compact_mid + _conv_m[-8:]
-        except Exception:
-            pass
+        payload = for_lane(payload, backend)
         client = await _get_client()
         url = f"{backend.rstrip('/')}/chat/completions"
         if not streaming:
@@ -1631,7 +1608,7 @@ async def chat_completions_logic(request: Request) -> Any:
                 if "web" not in _facts:
                     _web = ""
                     _refined = (_cpu_fast_refine(_ct_user)
-                                if await _is_cpu_refine_lane()
+                                if await _rules_plan(_ct_user)
                                 else await refine_intent(_ct_user))
                     if not _refined or _refined.get("intent") != "chat":
                         _search_q = str((_refined or {}).get("refined_text") or "").strip() or _ct_user
@@ -1714,7 +1691,7 @@ async def chat_completions_logic(request: Request) -> Any:
 
                 await _vram_checkpoint()
 
-                if await _is_cpu_refine_lane():
+                if await _rules_plan(last_user_text):
                     refined = _cpu_fast_refine(last_user_text, messages)
                 else:
                     queue = asyncio.Queue(maxsize=1)
@@ -1928,7 +1905,7 @@ async def chat_completions_logic(request: Request) -> Any:
     if not _incoming_turn:
         await _vram_checkpoint()
         refined = (_cpu_fast_refine(last_user_text, messages)
-                   if await _is_cpu_refine_lane()
+                   if await _rules_plan(last_user_text)
                    else await refine_intent(last_user_text, messages))
         # A desktop/app/file/terminal request never lands on a tool-less chat path.
         refined = _toolcat.ensure_action_route(refined, last_user_text, messages, _VERB_CATALOG)
@@ -2736,6 +2713,11 @@ async def _kernel_chat_handler(decision, **ctx):
         plain["messages"] = _plain_msgs
         plain["stream"] = bool(streaming)
         plain["tool_choice"] = "none"
+        from mios_config import is_agent_alias
+        if not plain.get("model") or is_agent_alias(plain["model"], _toml_section):
+            for key in ("tools", "parallel_tool_calls", "mios_flags", "_allow_write", "num_ctx", "metadata", "store"):
+                plain.pop(key, None)
+            return await _respond_with_mesh(plain, await _get_client(), chat_id=chat_id, model=model)
         return await _plain_chat_complete(plain)
     if not _tool_free and not _force_council and not _force_delegate and not _force_tool:
         _mem_block = await _recall_agent_memory(last_user_text)
@@ -3035,22 +3017,9 @@ async def _kernel_agent_handler(decision, **ctx):
             log.info("force_delegate: skipping council, 100%% weight to %s", _force_delegate)
 
     _selected = [_force_delegate] if _force_delegate else []
-    _cpu_primary = False
-    if not _force_council and not _force_delegate:
-        try:
-            from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
-            _ep_chk, _ = await _pick_inference_backend(
-                BACKEND, BACKEND_MODEL,
-                endpoint_env=("MIOS_AGENT_PIPE_BACKEND",),
-                model_env=("MIOS_AGENT_PIPE_BACKEND_MODEL",))
-            _cpu_primary = bool(_is_cpu_ep(_ep_chk))
-        except Exception:
-            _cpu_primary = False
-    if _force_council or (not _force_delegate and not _cpu_primary and (
-            refined.get("deep") or _routed_domain_var.get(None) in ("web", "local_files")
-            or refined.get("web") or refined.get("news"))):
+    if _force_council:
         live = await _live_agent_names()
-        if not live and _force_council:
+        if not live:
             return JSONResponse(status_code=503, content={"error": {
                 "type": "server_error", "code": "agent_unavailable",
                 "message": "No agents are available for the requested council"}})
@@ -3060,17 +3029,17 @@ async def _kernel_agent_handler(decision, **ctx):
             if primary_name not in live:
                 primary_name = next((name for name in _AGENT_REGISTRY if name in live), "")
         candidates = (await _pick_fanout_agents(
-            primary_name, refined, force_council=bool(_force_council), live_agents=live)
+            primary_name, refined, force_council=True, live_agents=live)
             if primary_name else [])
         # The fan-out selector returns (name, cfg); dispatch accepts names only.
         _selected = [entry[0] for entry in candidates
                      if isinstance(entry, tuple) and len(entry) == 2
                      and isinstance(entry[0], str) and entry[0] in live]
-        if len(_selected) > 1:
-            log.info("council fan-out (%d): %s", len(_selected), _selected)
-        elif len(_selected) == 1:
-            log.info("council fan-out yielded 1 agent -> delegating to %s", _selected[0])
+        log.info("council fan-out (%d): %s", len(_selected), _selected)
+        if len(_selected) == 1:
             _force_delegate = _selected[0]
+    elif not _force_delegate:
+        _selected = [name for name, _cfg in await council_lanes()]
 
     return await _respond_native_loop_direct(
         refined, force_delegate=_force_delegate, target_agents=_selected,

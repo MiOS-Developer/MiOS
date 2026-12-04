@@ -61,7 +61,8 @@ def serves_model(response, model: str) -> bool:
 class LaneResolver:
 
     def __init__(self, lanes, chains, probe, *, ttl: float = 30.0,
-                 cooldown: float = 60.0, clock=time.monotonic):
+                 cooldown: float = 60.0, clock=time.monotonic, busy=None):
+        self._busy = busy
         self._lanes = dict(lanes)
         self._chains = {k: list(v) for k, v in chains.items()}
         self._probe = probe
@@ -90,19 +91,23 @@ class LaneResolver:
         return ok
 
     async def pick(self, role: str, fallback_role: str = "heavy"):
-        """First reachable Lane in ``role``'s chain. Returns the chain's terminal
-        lane (the always-on floor) if none probe up, or None if the role has no
-        configured lanes at all. Never raises."""
-        chain = self._chains.get(role) or self._chains.get(fallback_role) or []
-        last = None
-        for lid in chain:
-            lane = self._lanes.get(lid)
-            if lane is None:
-                continue
-            last = lane
+        """First reachable Lane in ``role``'s chain that is free. A busy lane still comes
+        before the chain's terminal lane (the always-on floor), which is returned when no
+        lane probes up. None if the role has no configured lanes at all. Never raises."""
+        chain = [self._lanes[lid] for lid in
+                 self._chains.get(role) or self._chains.get(fallback_role) or []
+                 if lid in self._lanes]
+        up = None
+        for lane in chain:
+            last = lane is chain[-1]
+            if up and last:
+                break
             if await self._is_up(lane):
-                return lane
-        return last                       # terminal floor (e.g. light) or None
+                # With a single lane above the floor there is nothing to choose.
+                if last or self._busy is None or len(chain) < 3 or not await self._busy(lane):
+                    return lane
+                up = up or lane
+        return up or (chain[-1] if chain else None)
 
     async def pick_alternative(self, role: str, attempted):
         """Freshly probe untried destinations in the configured chain after a POST

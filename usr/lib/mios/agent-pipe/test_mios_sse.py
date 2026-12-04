@@ -60,6 +60,10 @@ def t_status_stays_out_of_the_answer():
             delta = _decode(e._sse_status(chat_id="c", model="m", emoji="x", label="Refining"))["choices"][0]["delta"]
             check(f"status: {surface} surface uses {channel}",
                   delta.get(channel) and (channel == "content" or "content" not in delta), repr(delta))
+        e.configure(debug_enable=True, surface_default="clean")
+        delta = _decode(e._sse_reasoning("thought", chat_id="c", model="m", reasoning_ok=False))["choices"][0]["delta"]
+        check("thinking: never in the answer of a program that shows only the answer",
+              "content" not in delta and delta["reasoning_content"] == "thought", repr(delta))
     finally:
         e.configure(debug_enable=saved[1], surface_default=saved[0])
 

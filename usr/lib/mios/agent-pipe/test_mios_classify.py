@@ -110,6 +110,23 @@ class TestRouteDomain(unittest.TestCase):
         self.assertIn(None, domain["enum"])
         self.assertIn("web", domain["enum"])
 
+    def test_a_card_chooses_the_capability_unless_the_router_is_pinned(self):
+        from unittest import mock
+        _configure(enable=True)
+        asked = []
+        class Client(_FakeClient):
+            async def post(self, url, **kwargs):
+                asked.append((url, kwargs["json"]["model"]))
+                return _FakeResp(200, {"choices": [{"message": {"content": '{"domain":null}'}}]})
+        async def card(): return "http://card.invalid/v1", "big"
+        async def nothing(): return None
+        M.httpx.AsyncClient = Client
+        from mios_pipe.routing import classify
+        for leading, pins in ((card, {}), (nothing, {}), (card, {"MIOS_AGENT_PIPE_ROUTER_MODEL": "small"})):
+            with mock.patch.object(classify, "_leading_card", leading), mock.patch.dict(os.environ, pins):
+                asyncio.run(classify._route_domain("Tell me a story."))
+        self.assertEqual([True, False, False], [url.startswith("http://card.invalid") for url, _model in asked], asked)
+
     def test_out_of_enum_fails_open_to_none(self):
         _configure(enable=True)
         _FakeClient._resp = (200, {"choices": [

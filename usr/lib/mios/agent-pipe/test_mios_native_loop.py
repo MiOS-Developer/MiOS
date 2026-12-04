@@ -894,7 +894,7 @@ def _run_parallel_council_dispatch_contract():
     from mios_pipe.routing import native_loop as native
     from unittest import mock
     import time
-    async def scenario(streaming=False, synthesis_failure=False):
+    async def scenario(streaming=False, synthesis_failure=False, automatic=False):
         _base_configure({}, [], [])
         registry = {
             "cpu-fast": {"endpoint": "http://cpu-fast/v1", "model": "cpu-model", "lane": "cpu"},
@@ -931,16 +931,22 @@ def _run_parallel_council_dispatch_contract():
                     _call_agent_complete=review, _get_client=_async_const(object()))
         M._v1_secondary_tool_loop = main_loop
         M.httpx = types.SimpleNamespace(AsyncClient=FinalClient, Timeout=lambda *a, **k: None)
+        async def addition(messages, said, others, client, **kwargs):
+            assert said == "GPU draft" and others == ["Verify the actual window, not merely the launcher exit code."]
+            return "The window is open."
         with mock.patch.object(native, "_pick_inference_backend",
                                _async_const(("http://gpu/v1", "gpu-model"))), \
-             mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 0.25):
+             mock.patch("mios_pipe.routing.mesh_answer.addition", addition), \
+             mock.patch.multiple(native, COUNCIL_REVIEW_TIMEOUT_S=5 if automatic else 0.25, COUNCIL_SETTLE_S=0.1):
             began = time.monotonic()
             response = await M._respond_native_loop_direct(
                 {}, streaming=streaming, chat_id="parallel", model="m", session_id=None,
                 last_user_text="Launch an app and verify its window", persona_system="",
                 messages=[{"role": "user", "content": "Launch an app and verify its window"}],
-                target_agents=list(registry), max_tokens=8)
-            if streaming:
+                target_agents=list(registry), max_tokens=8, **({"explicit_route": False} if automatic else {}))
+            if automatic:
+                assert _body_text(response) == "GPU draft\n\nThe window is open.", response.body
+            elif streaming:
                 wire = b"".join([chunk async for chunk in response.body_iterator]).decode()
                 assert wire.count(FINAL_ANSWER) == 1 and wire.count("data: [DONE]") == 1, wire
                 assert "GPU draft" not in wire, wire
@@ -951,6 +957,9 @@ def _run_parallel_council_dispatch_contract():
         assert {row[0] for row in calls} == {"cpu-fast", "cpu-slow"}, calls
         assert all(row[3]["max_tokens"] == 8 and "tools" not in row[3]
                    and row[4] == {"prefer_cpu": False} for row in calls), calls
+        if automatic:
+            assert not finals, "the answer was written a second time"
+            return
         assert len(finals) == 1 and finals[0][0] == "http://gpu/v1/chat/completions", finals
         payload = finals[0][1]
         assert payload["model"] == "gpu-model" and payload["max_tokens"] == 8
@@ -960,6 +969,7 @@ def _run_parallel_council_dispatch_contract():
     asyncio.run(scenario())
     asyncio.run(scenario(streaming=True))
     asyncio.run(scenario(synthesis_failure=True))
+    asyncio.run(scenario(automatic=True))
     print("selected endpoints run alongside GPU; useful CPU notes included; slow review cancelled: OK")
 
 
@@ -1525,6 +1535,8 @@ def _run_auto_council_news_handler_integration():
                  _lane_sem_key=lambda cfg: cfg.get("lane", ""),
                  _dedup_pool_by_target=lambda peers: list(peers), ADMIT_ENABLE=False,
                  COUNCIL_MAX_DEFAULT=4), \
+             mock.patch.dict(fanout._TC, {"enabled": True, "live": _async_const(set(registry)),
+                 "tool_backend": None, "binding": None, "beside": True}), \
              mock.patch.object(web, "_web_research_enrich", retrieved):
             with mock.patch.object(native, "_v1_secondary_tool_loop",
                       side_effect=AssertionError("auto council news reached unchecked synthesis")), \
@@ -1544,14 +1556,13 @@ def _run_auto_council_news_handler_integration():
                         "UNVERIFIED MODEL NEWS", refined, original_user_text="current reports")
                     assert polished == approved
             assert len(retrievals) == 2
-            # A single automatic peer is also marked implicit even though the handler
-            # internally promotes that one peer into force_delegate.
-            with mock.patch.object(chat, "_pick_fanout_agents",
+            # A single lane thinks along like many: it never takes the answer over.
+            with mock.patch.object(chat, "council_lanes",
                     _async_const([(names[1], registry[names[1]])])), \
                  mock.patch.object(native, "_v1_secondary_tool_loop",
                     side_effect=AssertionError("automatic single peer bypassed source evidence")):
                 response = await handler({"intent": "chat", "news": True})
-                assert received[-1]["force_delegate"] == names[1]
+                assert received[-1]["force_delegate"] is None and received[-1]["target_agents"] == [names[1]]
                 assert received[-1]["explicit_route"] is False
                 assert _body_text(response) == approved
             prior_retrievals = len(retrievals)

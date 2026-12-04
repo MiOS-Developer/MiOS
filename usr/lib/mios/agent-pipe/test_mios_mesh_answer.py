@@ -1,0 +1,150 @@
+# AI-hint: Tests of mesh_answer: the fastest lane answers at once, the next one goes on when it fails, the others add what is missing.
+# AI-related: mios_pipe/routing/mesh_answer.py, mios_pipe/routing/fanout.py
+"""Runs the real stream code against HTTPX transports in this process. No network, no database."""
+import json
+import pathlib
+import tomllib
+import unittest
+from unittest import mock
+
+import httpx
+
+from mios_pipe.routing import fanout, lanes_resolver as lanes, mesh_answer
+
+CARD, OTHER, FLOOR = "http://card.invalid/v1", "http://other.invalid/v1", "http://floor.invalid/v1"
+
+
+def words(*texts, finish="stop"):
+    """One engine's stream. An exception among the texts ends it there."""
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for text in texts:
+                if isinstance(text, Exception):
+                    raise text
+                yield ("data: " + json.dumps({"model": "m", "choices": [
+                    {"index": 0, "delta": {"content": text}, "finish_reason": None}]}) + "\n\n").encode()
+            yield ("data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                                          "usage": {"completion_tokens": len(texts)}}) + "\n\ndata: [DONE]\n\n").encode()
+    return httpx.Response(200, stream=Body())
+
+
+class MeshAnswerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.requests, self.replies = [], {}
+        order = [(CARD, "big"), (OTHER, "big"), (FLOOR, "small")]
+
+        async def first(*_args, **_kwargs):
+            return order[0]
+
+        async def after(tried):
+            return next((lane for lane in order if lane not in tried), None)
+
+        for patch in (
+                mock.patch.multiple(lanes, _pick_inference_backend=first, _pick_tool_backend_alternative=after,
+                                    _inference_headers=lambda url: {}, _is_remote_endpoint=lambda url: url != FLOOR,
+                                    is_cpu_node_endpoint=lambda url: url == FLOOR),
+                mock.patch.dict(fanout._TC, {"enabled": False})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    async def ask(self, stream=False):
+        def respond(request):
+            body = json.loads(request.content)
+            self.requests.append((request.url.host, body))
+            reply = self.replies[request.url.host.split(".")[0]]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            response = await mesh_answer.respond(
+                {"messages": [{"role": "user", "content": "q"}], "stream": stream}, client, chat_id="c", model="MiOS AI")
+            if stream:
+                return b"".join([chunk async for chunk in response.body_iterator]).decode()
+            return response.status_code, json.loads(response.body)
+
+    async def test_the_first_lane_answers(self):
+        self.replies = {"card": words("Hel", "lo")}
+        status, body = await self.ask()
+        self.assertEqual((200, "Hello", "stop", {"completion_tokens": 2}), (
+            status, body["choices"][0]["message"]["content"], body["choices"][0]["finish_reason"], body["usage"]))
+        self.assertEqual(["card.invalid"], [host for host, _ in self.requests])
+
+    async def test_a_machine_that_is_off_shows_only_in_the_speed(self):
+        self.replies = {"card": httpx.ConnectTimeout("off"), "other": httpx.ConnectError("off"), "floor": words("Hello")}
+        wire = await self.ask(stream=True)
+        self.assertIn("Hello", wire)
+        self.assertNotIn('"error"', wire)
+        self.assertTrue(wire.endswith("data: [DONE]\n\n"))
+        self.assertEqual(180, self.requests[-1][1]["max_tokens"], "a processor gets a limit")
+
+    async def test_the_next_lane_goes_on_after_the_last_word(self):
+        self.replies = {"card": words("The sea ", httpx.ReadError("gone")), "other": words("is blue.")}
+        _, body = await self.ask()
+        self.assertEqual("The sea is blue.", body["choices"][0]["message"]["content"])
+        self.assertEqual({"role": "assistant", "content": "The sea "}, self.requests[1][1]["messages"][-1])
+
+    async def test_an_answer_at_its_length_limit_is_an_answer(self):
+        self.replies = {"card": words("cut", finish="length")}
+        _, body = await self.ask()
+        self.assertEqual("length", body["choices"][0]["finish_reason"])
+        self.assertEqual(1, len(self.requests))
+
+    async def test_no_lane_at_all_is_an_error_not_an_empty_answer(self):
+        self.replies = dict.fromkeys(("card", "other", "floor"), httpx.ConnectError("off"))
+        status, body = await self.ask()
+        self.assertEqual((502, "inference_unavailable"), (status, body["error"]["code"]))
+        self.replies = dict.fromkeys(("card", "other", "floor"), httpx.ConnectError("off"))
+        self.assertIn('"inference_unavailable"', await self.ask(stream=True))
+
+    async def test_only_a_gap_is_added(self):
+        for found, expected in (({"gap": False, "addition": "The answer is right."}, ""),
+                                ({"gap": True, "addition": " Canberra. "}, "Canberra.")):
+            client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(
+                200, json={"choices": [{"message": {"content": json.dumps(found)}}]})))
+            async with client:
+                self.assertEqual(expected, await mesh_answer.addition(
+                    [{"role": "user", "content": "capital?"}], "Sydney.", ["Canberra"], client))
+
+
+class CouncilLaneTests(unittest.IsolatedAsyncioTestCase):
+    NODES = {"node:card": ("gpu", "http://peer.invalid:1/v1", "one"), "node:beside": ("cpu", "http://peer.invalid:2/v1", "one"),
+             "node:here": ("cpu", "http://localhost:3/v1", "two")}
+
+    async def lanes(self, answering, beside):
+        registry = {name: {"lane": lane, "endpoint": url, "model": "m", "blade": blade}
+                    for name, (lane, url, blade) in self.NODES.items()}
+
+        async def live():
+            return set(registry)
+
+        async def backend():
+            return answering, "m"
+        with mock.patch.multiple(fanout, _AGENT_REGISTRY=registry, COUNCIL_MAX_DEFAULT=8), \
+                mock.patch.object(lanes, "_is_remote_endpoint", lambda url: "localhost" not in url), \
+                mock.patch.dict(fanout._TC, {"enabled": True, "live": live, "tool_backend": backend, "binding": None,
+                                             "beside": beside}):
+            return {name for name, _cfg in await fanout.council_lanes()}
+
+    async def test_every_other_lane_thinks_along(self):
+        self.assertEqual({"node:beside", "node:here"}, await self.lanes("http://peer.invalid:1/v1", True))
+
+    async def test_the_machine_that_answers_is_left_alone(self):
+        self.assertEqual({"node:here"}, await self.lanes("http://peer.invalid:1/v1", False))
+        self.assertEqual({"node:card", "node:beside"}, await self.lanes("http://localhost:3/v1", False))
+
+
+class HeavyLaneTests(unittest.TestCase):
+    def test_every_engine_logs_its_gpu_layers_and_serves_its_signed_proof(self):
+        usr = pathlib.Path(__file__).resolve().parents[3]
+        settings = tomllib.loads((usr / "share/mios/mios.toml").read_text(encoding="utf-8"))
+        folder = settings["llamacpp"]["heavy_proof_dir"]
+        self.assertGreaterEqual(settings["llamacpp"]["heavy_log_verbosity"], 4)
+        self.assertIn(f"d {folder} 0755 root root -", (usr / "lib/tmpfiles.d/50-mios.conf").read_text(encoding="utf-8"))
+        for engine in ("llamacpp", "llamacpp-vulkan", "auto"):
+            unit = settings["containers"]["mios-llm-heavy"]["engine"][engine]["Container"]
+            self.assertIn("--path /proof --log-verbosity ${MIOS_LLAMACPP_HEAVY_LOG_VERBOSITY}", unit["Exec"])
+            self.assertIn("${MIOS_LLAMACPP_HEAVY_PROOF_DIR}:/proof:ro,z", unit["Volume"])
+
+
+if __name__ == "__main__":
+    unittest.main()
