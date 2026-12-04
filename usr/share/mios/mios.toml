@@ -7533,7 +7533,7 @@ mios_agent_pipe = { account = "mios-ai", services = ["mios-agent-pipe.service"],
   "INSERT ON config_event",                             # verb's own record of changes
 ] }
 mios_daemon         = { account = "mios-ai", services = ["mios-daemon.service"], in = ["mios_memory"] }
-mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE ON skill"] }
+mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, DELETE ON skill"] }
 mios_embed_backfill = { account = "mios-ai", services = ["mios-embed-backfill.service"], may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call"] }
 mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes, the MCP server and the agents' tools
 mios_operator       = { account = "operator", in = ["mios_memory"], may = ["SELECT (id, kind, name) ON account"] }
@@ -21917,6 +21917,7 @@ unit = [
     "tests/test-diff-accrual.py",
     "tests/test-node-mesh.py",
     "tests/test-db.py",
+    "tests/test-database-signin.py",
     "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
     "tests/test-cat-launcher.py",
@@ -22280,6 +22281,7 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
+"tests/fixtures/database-signin.sh" = "tests/test-database-signin.py"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
@@ -26847,7 +26849,7 @@ comment_3 = "# SSOT [ports].pgvector: the pgvector container's postgres listens 
 comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME\n# proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the\n# pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach\n# it (silent degrade). podman needs its runtime writable, so ProtectSystem=strict /\n# ReadWritePaths are dropped; keep the light hardening below."
 ProtectHome = 'true'
 PrivateTmp = 'true'
-comment_5 = "# Logical dump over loopback-trust, gzip'd + timestamped, then prune to the\n# newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0\n# (degrade-open): gate-off, missing client, or a dump error logs and succeeds."
+comment_5 = "# Logical dump, gzip'd + timestamped, then prune to the\n# newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0\n# (degrade-open): gate-off, missing client, or a dump error logs and succeeds."
 ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  eval \"$$(python3 /usr/lib/mios/mios_db_login.py)\"; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
 
 [units."mios-pgvector-backup.service".Install]

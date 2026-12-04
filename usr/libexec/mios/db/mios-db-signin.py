@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Makes the files with which PostgreSQL (mios-pgvector) decides who may connect and what they may do, from [pgvector.signin] in mios.toml. Every kind of installation uses it, so they all end up the same.
-# AI-related: usr/share/mios/mios.toml [pgvector.signin], usr/lib/mios/mios_db_login.py, usr/share/containers/systemd/mios-pgvector.container, tests/test-database-signin.py
+# AI-related: usr/share/mios/mios.toml [pgvector.signin], usr/lib/mios/mios_db_login.py, usr/share/containers/systemd/mios-pgvector.container, tests/test-database-signin.py, tests/fixtures/database-signin.sh
 # AI-functions: files, rights, main
 """usage: mios-db-signin.py <folder>       mios-pgvector.service runs it at every start and reload
 
