@@ -1116,6 +1116,23 @@ def test_bootstrap_launchers_reach_the_installer():
             assert result.returncode == 37, result
             assert "INSTALLER-REACHED target=bootc" in result.stdout, result
             assert "ARG:--fixture\nARG:two words\n" in result.stdout, result
+        # The README's form: bash -c "$(curl ...)". There is no checkout, no input and no BASH_SOURCE.
+        for launcher in ("install.sh", "build-mios.sh"):
+            result = subprocess.run(["bash", "-c", (tree / launcher).read_text()], cwd=elsewhere, stdin=subprocess.DEVNULL,
+                                    env=dict(env, MIOS_BOOTSTRAP_REPO=tree.as_uri(), MIOS_BOOTSTRAP_ROOT=str(tmp / ("c-" + launcher)),
+                                             MIOS_TEST_CURL_INSTALL_FILE=str(tree / "install.sh")),
+                                    capture_output=True, text=True, timeout=60)
+            assert result.returncode == 37 and "INSTALLER-REACHED target=fedora" in result.stdout, (launcher, result)
+        result = subprocess.run(["bash", str(tree / "build-mios.sh")], cwd=elsewhere, env=env, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 37 and "INSTALLER-REACHED target=fedora" in result.stdout, result
+        # A clone an earlier run left is brought up to date first.
+        (tree / "installation/mios-install.sh").write_text("#!/usr/bin/env bash\necho NEWER-INSTALLER\n")
+        subprocess.run(["git", "-C", str(tree), "-c", "user.name=MiOS", "-c", "user.email=mios@example.invalid",
+                        "commit", "-q", "-am", "newer"], check=True)
+        result = subprocess.run(["bash", "-c", (tree / "install.sh").read_text()], cwd=elsewhere, stdin=subprocess.DEVNULL,
+                                env=dict(env, MIOS_BOOTSTRAP_REPO=tree.as_uri(), MIOS_BOOTSTRAP_ROOT=str(tmp / "c-install.sh")),
+                                capture_output=True, text=True, timeout=60)
+        assert "NEWER-INSTALLER" in result.stdout, result
         # Standalone launcher files cannot borrow a sibling's backend.
         orphan = tmp / "orphan"
         orphan.mkdir()
