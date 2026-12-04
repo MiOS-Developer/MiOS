@@ -192,6 +192,33 @@ class TestServers(unittest.TestCase):
                     for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
                         self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
 
+    def test_no_web_page_operates_the_desktop(self):
+        """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
+        done, started = [], {}
+        server = load("mios-computer-use-server")
+
+        async def run(*args):
+            done.append(args)
+            return {"ok": True}
+        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
+            server.main()
+        server._call_tool = server._run_json = run
+        port = self.port(started)
+        call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "cu.type", "arguments": {}}})
+        requests = [("POST", "/input/type", '{"text": "x"}'), ("POST", "/window/focus", "{}"), ("POST", "/mcp", call),
+                    ("GET", "/windows", None)]
+        for label, headers in {"another site": {"Origin": "https://evil.example"}, "a sandboxed frame": {"Origin": "null"},
+                               "a name that points here": {"Host": f"evil.example:{port}", "Origin": f"http://evil.example:{port}"},
+                               "the same without an Origin": {"Host": f"evil.example:{port}"},
+                               "a broken address": {"Origin": "http://[x"}}.items():
+            for method, path, body in requests:         # text/plain: a browser sends that without asking first
+                self.assertEqual(ask(port, method, path, body, Content_Type="text/plain", **headers)[0], 403, (label, path))
+        self.assertEqual(done, [])
+        for headers in ({}, {"Host": f"localhost:{port}"}, {"Origin": "http://localhost:8200"}):
+            for method, path, body in requests:
+                self.assertEqual(ask(port, method, path, body, **headers)[0], 200, (headers, path))
+        self.assertEqual(len(done), 12)
+
     def test_a_session_stays_with_the_account_that_opened_it(self):
         port = self.port(self.mcp_server())
         sealed = ask(port, "POST", "/mcp", "{}")[1]["mcp-session-id"]
