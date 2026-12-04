@@ -300,6 +300,14 @@ class TestRender(Case):
         panel = auto[auto.index("\n    [mios-side] {"):]
         self.assertIn("visibility: hidden !important;", panel[:panel.index("}")])
 
+    def test_every_smart_window_offers_the_assistants(self):
+        # The browser's own models are hidden in the menu: a Smart Window in a tab would only have "Model settings".
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        startup = auto[auto.rindex("\ntry {"):]
+        self.assertIn("offerMiOSAssistantsInTabs(win);", startup)
+        self.assertEqual(auto.count("offerMiOSAssistants("), 3)
+
     def test_the_side_panels_are_styled_in_one_place(self):
         baked = self.root.read(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css")
         for rule in ("position: fixed", "backdrop-filter", "::before", ".tabbrowser-tab"):
