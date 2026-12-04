@@ -174,7 +174,6 @@ usr/lib/systemd/system/mios-hermes-browser.service
 usr/lib/systemd/system/mios-hermes-firstboot.service
 usr/lib/systemd/system/mios-hermes-tail.service
 usr/lib/systemd/system/mios-hyperv-enhanced.service
-usr/lib/systemd/system/mios-k3s-init.service
 usr/lib/systemd/system/mios-kvmfr-load.service
 usr/lib/systemd/system/mios-libexec-perms.service
 usr/lib/systemd/system/mios-libvirtd-setup.service

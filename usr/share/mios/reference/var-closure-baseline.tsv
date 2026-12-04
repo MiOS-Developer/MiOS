@@ -40,7 +40,7 @@
 #   FEWER is also a failure: fixing a name must be paid for by tightening this
 #   number in the same commit, which is how a ledger drains instead of settling.
 #
-#!ceiling 402
+#!ceiling 398
 #
 # name	sample location
 MIOS_ADMIT_ENABLE	usr/lib/mios/agent-pipe/server.py:663
@@ -172,8 +172,6 @@ MIOS_IPA_AUTOMOUNT	usr/libexec/mios/mios-freeipa-enroll.sh:50
 MIOS_IPA_HOSTNAME	usr/libexec/mios/mios-freeipa-enroll.sh:48
 MIOS_IPA_NTP	usr/libexec/mios/mios-freeipa-enroll.sh:49
 MIOS_IPA_OTP	usr/libexec/mios/mios-freeipa-enroll.sh:39
-MIOS_K3S_FILTER	tools/generate-k3s-manifests.sh:9
-MIOS_K3S_OUT	tools/generate-k3s-manifests.ps1:7
 MIOS_KERNEL_DISPATCH	usr/lib/mios/agent-pipe/server.py:3199
 MIOS_KERNEL_ROUTE	usr/lib/mios/agent-pipe/server.py:3194
 MIOS_KV_FORK	usr/lib/mios/agent-pipe/server.py:1363
@@ -250,7 +248,6 @@ MIOS_NATIVE_LOOP_STREAM_DELAY_MS	usr/lib/mios/agent-pipe/server.py:4119
 MIOS_NATIVE_LOOP_STREAM_TOKENS	usr/lib/mios/agent-pipe/server.py:4117
 MIOS_NATIVE_LOOP_TIMEOUT_S	usr/lib/mios/agent-pipe/server.py:4115
 MIOS_NATIVE_LOOP_TOOL_CAP	usr/lib/mios/agent-pipe/server.py:4120
-MIOS_NODE_ID	tools/generate-k3s-manifests.ps1:45
 MIOS_NODE_LIVENESS_CONNECT_S	usr/lib/mios/agent-pipe/server.py:441
 MIOS_NODE_LIVENESS_TTL_S	usr/lib/mios/agent-pipe/server.py:440
 MIOS_NODE_NAME	usr/libexec/mios/user/session_migrate.py:249
@@ -286,7 +283,6 @@ MIOS_PIPE_DIR	tools/pipe-parity-check.py:18
 MIOS_PODMAN_PS_SNAPSHOT	etc/profile.d/mios-podman-ps.sh:15
 MIOS_POLICIES	automation/38-selinux.sh:45
 MIOS_PORT	tools/drift-checks.py:2377
-MIOS_PORT_HERMES_WORKER	usr/share/mios/k3s/generated/mios-ai.yaml:195
 MIOS_PORT_OWUI	usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py:671
 MIOS_PRINCIPAL_BIND_MODE	usr/lib/mios/agent-pipe/mios_pipe/context/grounding.py:450
 MIOS_PRIORITY_QUEUE	usr/lib/mios/agent-pipe/server.py:543

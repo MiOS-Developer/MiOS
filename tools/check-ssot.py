@@ -1804,7 +1804,7 @@ def fs_k3s_multi_server(data: dict, root: str):
     except OSError:
         return None
     code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
-    if not re.search(r"\bk3s\s+server\b", code):
+    if not re.search(r"(?m)^Exec=server\b", code):   # the image starts k3s itself
         return None
     if "K3S_URL" in code:
         return None          # a join path exists; the peers are not independent

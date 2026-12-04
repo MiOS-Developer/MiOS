@@ -1043,13 +1043,12 @@ fn apply_k3s_node_ip(
         .and_then(toml::Value::as_str)
         .ok_or_else(|| "[containers.mios-k3s.Container].Exec must be a string".to_string())?;
     let words = shlex_split(exec);
-    if words.first().map(String::as_str) != Some("k3s")
-        || !matches!(words.get(1).map(String::as_str), Some("server" | "agent"))
-    {
+    // The image starts k3s itself: Exec begins with its subcommand.
+    if !matches!(words.first().map(String::as_str), Some("server" | "agent")) {
         return Err("[k3s].node_ip requires a k3s server or agent Exec".to_string());
     }
     let mut explicit = Vec::new();
-    for (i, word) in words.iter().enumerate().skip(2) {
+    for (i, word) in words.iter().enumerate().skip(1) {
         if matches!(word.as_str(), "--node-ip" | "-i") {
             explicit.push(words.get(i + 1).map(String::as_str).unwrap_or(""));
         } else if let Some(value) = word
@@ -1657,7 +1656,7 @@ pub fn run_pod_quadlets(
 mod tests {
     use super::*;
 
-    const K3S_EXEC: &str = "k3s server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs";
+    const K3S_EXEC: &str = "server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs";
 
     fn k3s_node_ip_doc(value: toml::Value, exec: &str) -> toml::Value {
         let mut doc: toml::Value = "[k3s]\nnode_ip = ''\n[security.privileged_quadlets]\nroot = ['mios-k3s']\n[containers.mios-k3s.Container]\nExec = ''\nUser = 'root'\nGroup = 'root'\nEnvironment = ['K3S_NODE_IP=198.51.100.7']\n".parse().unwrap();

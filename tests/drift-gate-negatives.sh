@@ -4585,10 +4585,10 @@ test_ps_irm_iex_entry() {
 test_secret_handling() {
     log "Testing check_secret_handling with private Kubernetes fixtures"
     MIOS_SECRET_GATE_SOURCE="$ROOT" python3 - <<'PYTEST' || die "check_secret_handling isolated controls failed"
-import json, os, pathlib, shutil, subprocess, sys, tempfile
+import json, os, pathlib, subprocess, sys, tempfile
 
 source = pathlib.Path(os.environ["MIOS_SECRET_GATE_SOURCE"])
-relative = "usr/share/mios/k3s/generated/probe.yaml"
+relative = "usr/share/mios/k3s/probe.yaml"
 opaque = "a1" * 32                 # Synthetic only; never copy a historical value.
 alphanumeric = "Ab1_" * 10
 marker = "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"
@@ -4596,9 +4596,6 @@ with tempfile.TemporaryDirectory(prefix="mios-secret-gate-") as directory:
     root = pathlib.Path(directory)
     target = root / relative
     target.parent.mkdir(parents=True)
-    for original in (source / "usr/share/mios/k3s/generated").glob("*.yaml"):
-        shutil.copyfile(original, target.parent / original.name)
-    assert sum(p.read_text().count(marker) for p in target.parent.glob("*.yaml")) == 9
     env = {**os.environ, "MIOS_DRIFT_ROOT": str(root)}
 
     def check(expected, name=None, no_site=False):
@@ -4621,7 +4618,7 @@ with tempfile.TemporaryDirectory(prefix="mios-secret-gate-") as directory:
         # JSON is valid YAML; also exercise the block-style form below.
         target.write_text(json.dumps(document))
 
-    check(0)                       # All four restored snapshots and nine dummies.
+    check(0)
     target.write_text("apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: fixture\n"
                       "    env:\n    - name: FIXTURE_API_TOKEN\n      value: \"" + opaque + "\"\n")
     assert "<redacted>" in check(1, "FIXTURE_API_TOKEN")
