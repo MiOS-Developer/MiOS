@@ -371,14 +371,14 @@ class ApplyTests(unittest.TestCase):
         (self.root / "automation" / f"{name}.sh").write_text(
             f'echo "{name} live=$MIOS_LIVE_APPLY" >> "$TRACE"\n{body}\n')
 
-    def run_apply(self, *args, kind="fhs-host", script=RUNNER):
+    def run_apply(self, *args, kind="fhs-host", script=RUNNER, **env):
         self.trace.write_text("")
         return subprocess.run(
             ["python3", str(script), *args], capture_output=True, text=True, timeout=60,
             env={"PATH": os.environ["PATH"], "TRACE": str(self.trace), "MIOS_SUBSTRATE": kind,
                  "MIOS_ROOT": str(self.root), "MIOS_VAR_DIR": str(self.root / "var"),
                  "MIOS_APPLY_LOG_DIR": str(self.root / "log"), "MIOS_MIOSD_BIN": "/usr/bin/true",
-                 "MIOS_APPLY_BACKUP_DIR": str(self.root / "backup"), "GIT_CEILING_DIRECTORIES": str(self.root.parent)})
+                 "MIOS_APPLY_BACKUP_DIR": str(self.root / "backup"), "GIT_CEILING_DIRECTORIES": str(self.root.parent), **env})
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root), *args],
@@ -429,6 +429,18 @@ class ApplyTests(unittest.TestCase):
         listing = subprocess.run(["tar", "-tzf", str(saved)], capture_output=True, text=True).stdout
         self.assertIn("etc/ssh/sshd_config", listing)
         self.assertEqual(self.run_apply("--status").returncode, 0)
+
+    def test_a_checkout_is_not_the_running_system(self):
+        """Its stages would change the real /etc/ssh, and its own etc would be saved as the way back."""
+        with tempfile.TemporaryDirectory(prefix="mios-apply-live-") as live:
+            for setting in ("MIOS_VAR_DIR", "MIOS_APPLY_BACKUP_DIR"):
+                for action in (["--apply"], ["--mark-applied", "--stage", "25-sshd"]):
+                    refused = self.run_apply(*action, **{setting: live})
+                    self.assertEqual((refused.returncode, self.ran()), (2, []), refused.stderr)
+                    self.assertIn("not the running system", refused.stderr)
+                    self.assertEqual(os.listdir(live), [])
+        self.assertFalse((self.root / "backup").exists())
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
 
     def test_only_named_stages_run_and_an_image_stage_is_refused(self):
         self.assertEqual(self.run_apply("--apply", "--stage", "20-b").returncode, 0)

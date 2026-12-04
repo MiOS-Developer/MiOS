@@ -297,6 +297,11 @@ def main():
         return 0
     if args.status:
         return status(kind)
+    # Stages write to the running system wherever their source is, and its receipt and saved access files must describe
+    # the same system. Only a tree that holds its own receipt and backups, as the tests make one, can be another root.
+    root = ROOT.resolve()
+    if root != pathlib.Path("/") and not all(p.resolve().is_relative_to(root) for p in (STATE, BACKUPS)):
+        return fail(f"{root} is not the running system; run /automation/mios-apply")
     if kind not in ("fhs-host", "wsl-dev"):
         return fail(f"a {kind} machine takes its stages from its image")
     only = {s if s.endswith(".sh") else f"{s}.sh" for s in args.stage}
