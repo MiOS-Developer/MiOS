@@ -130,6 +130,10 @@ def rights():
         uses |= {(verb.split()[0], t) for verb, t in re.findall(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)", text)}
         missing = sorted(u for u in uses if u[1] in tables and u not in has(role))
         check(f"{role} may do what its program does", not missing, missing)
+    units = {service: ROOT / "usr/lib/systemd/system" / service for role in roles.values() for service in role.get("services", [])}
+    hidden = [service for service, unit in units.items() if unit.exists() and re.search(
+        r"^(PrivateUsers=(yes|true)|DynamicUser=(yes|true)|RestrictAddressFamilies=(?!.*AF_UNIX).+)$", unit.read_text(), re.M)]
+    check("no service hides its account or cannot use the socket", not hidden, hidden)
     protected = {"account", "config_kv", "system_config", "agent_keypair"}
     writers = {role for role in roles for verb, table in has(role) if verb != "SELECT" and table in protected}
     check("only the program that makes the agents' keys can change the protected tables", writers == {"mios_passport"}, writers)
