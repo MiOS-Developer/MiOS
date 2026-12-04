@@ -26,6 +26,7 @@ NEEDED = [
     "usr/libexec/mios/mios-dotfiles-render",
     "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
+    "tools/stage-portal.sh",
 ]
 VERSION = "1.0"   # a stand-in resolved version: only the build copy ever carries one
 
@@ -155,7 +156,7 @@ class TestBakePortal(unittest.TestCase):
         with open(os.path.join(REPO, "Justfile"), encoding="utf-8") as source:
             text = source.read()
         body = text.split("\n" + recipe + ":", 1)[1].split("\n\n", 1)[0]
-        start = body.index('    _portal_run=')
+        start = body.index('    bash tools/stage-portal.sh')
         end = body.index("    export MIOS_USER_PASSWORD_HASH;", start)
         stage = body[start:end].replace("\\\n", "")
         # Success is observed before the recipe-owned EXIT trap removes its
@@ -173,7 +174,6 @@ class TestBakePortal(unittest.TestCase):
                 fh.write('#!/bin/sh\n[ "$*" = "desktop.portal.builder artifact_root" ] || exit 2\n'
                          'printf "%s\\n" ' + __import__("shlex").quote(os.path.dirname(self.f.run_dir)) + '\n')
             os.chmod(getter, 0o700)
-            env["_MIOS_VENDOR"] = os.path.join(self.f.root, "usr/share/mios/mios.toml")
         return subprocess.run(["bash", "-eu", "-c", stage], cwd=self.f.root, env=env,
                               text=True, capture_output=True, timeout=20)
 
@@ -189,6 +189,30 @@ class TestBakePortal(unittest.TestCase):
         result = self.just_stage(explicit=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.f.root, "stage-observed")))
+
+    def test_a_machine_without_a_portal_build_makes_one(self):
+        """A fresh clone stopped here: the Portal browser is no part of git and was only built by hand."""
+        library = os.path.join(self.f.root, "tools/lib/ci-runtime.sh")
+        os.makedirs(os.path.dirname(library))
+        with open(library, "w", encoding="utf-8") as fh:
+            fh.write('mios_ci_build_portal() { mkdir "$1/.staged-portal"; echo built > "$1/.staged-portal/manifest.json"; }\n')
+        with open(os.path.join(self.f.root, "tools/ci-suites.py"), "w", encoding="utf-8") as fh:
+            fh.write('print("registry.example/builder:1")\n')
+        tools = os.path.join(self.f.path, "bin")
+        os.makedirs(tools)
+        # sudo runs rm as itself and answers every podman call; no container starts here.
+        with open(os.path.join(tools, "sudo"), "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\n[ "$1" = podman ] || exec "$@"\n')
+        os.chmod(os.path.join(tools, "sudo"), 0o755)
+        with open(os.path.join(self.f.run_dir, "install-overlay", "policies.json"), "a", encoding="utf-8") as fh:
+            fh.write("built from another source")
+        os.environ["PATH"], path = tools + os.pathsep + os.environ["PATH"], os.environ["PATH"]
+        try:
+            result = self.just_stage(explicit=False)
+        finally:
+            os.environ["PATH"] = path
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("building it now", result.stderr)
 
     def test_just_stage_rejects_tampering_before_container_work(self):
         with open(os.path.join(self.f.run_dir, "manifest.json"), encoding="utf-8") as fh:

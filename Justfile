@@ -230,13 +230,7 @@ build: preflight flight-status
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    _portal_run="${MIOS_PORTAL_ARTIFACT_DIR:-}"; \
-    if [ -z "$_portal_run" ]; then \
-        _portal_root="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" usr/libexec/mios/mios-toml-get desktop.portal.builder artifact_root)" || exit 3; \
-        _portal_run="$(find "$_portal_root" -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
-    fi; \
-    [ -n "$_portal_run" ] || { echo "[FAIL] no Portal artifact; set MIOS_PORTAL_ARTIFACT_DIR or build the SSOT artifact first" >&2; exit 3; }; \
-    python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$_portal_run" --out .staged-portal || exit 3; \
+    bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
@@ -262,13 +256,7 @@ build-logged: artifact
     @set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    _portal_run="${MIOS_PORTAL_ARTIFACT_DIR:-}"; \
-    if [ -z "$_portal_run" ]; then \
-        _portal_root="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" usr/libexec/mios/mios-toml-get desktop.portal.builder artifact_root)" || exit 3; \
-        _portal_run="$(find "$_portal_root" -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
-    fi; \
-    [ -n "$_portal_run" ] || { echo "[FAIL] no Portal artifact; set MIOS_PORTAL_ARTIFACT_DIR or build the SSOT artifact first" >&2; exit 3; }; \
-    python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$_portal_run" --out .staged-portal || exit 3; \
+    bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
@@ -291,13 +279,7 @@ build-verbose: artifact
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    _portal_run="${MIOS_PORTAL_ARTIFACT_DIR:-}"; \
-    if [ -z "$_portal_run" ]; then \
-        _portal_root="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" usr/libexec/mios/mios-toml-get desktop.portal.builder artifact_root)" || exit 3; \
-        _portal_run="$(find "$_portal_root" -mindepth 1 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | sort | tail -n1 || true)"; \
-    fi; \
-    [ -n "$_portal_run" ] || { echo "[FAIL] no Portal artifact; set MIOS_PORTAL_ARTIFACT_DIR or build the SSOT artifact first" >&2; exit 3; }; \
-    python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$_portal_run" --out .staged-portal || exit 3; \
+    bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
     export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
