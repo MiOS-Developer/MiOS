@@ -104,6 +104,16 @@ if [[ -n "$MACH_ID" ]]; then
     fi
 fi
 
+# sudo and the device groups are for the owner's login (uid 1000). Service accounts have uids above
+# it too (cephadm, the podman machine's core), and a boot must not make them administrators.
+_owner_groups() { # login uid
+    local g
+    [[ "$2" == 1000 ]] || return 0
+    for g in wheel libvirt kvm video render input dialout; do
+        usermod -aG "$g" "$1" 2>/dev/null || true
+    done
+}
+
 if [[ -f /etc/passwd ]]; then
     for u in $(awk -F: '$3 >= 1000 && $3 < 65000 {print $1}' /etc/passwd); do
         home=$(getent passwd "$u" | cut -d: -f6)
@@ -113,9 +123,7 @@ if [[ -f /etc/passwd ]]; then
             uid=$(id -u "$u"); gid=$(id -g "$u")
             chown -R "${uid}:${gid}" "$home"
         fi
-        for g in wheel libvirt kvm video render input dialout; do
-            usermod -aG "$g" "$u" 2>/dev/null || true
-        done
+        _owner_groups "$u" "$(id -u "$u")"
     done
 fi
 
