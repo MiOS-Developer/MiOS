@@ -187,8 +187,11 @@ mod tests {
             out.contains("\n[Session Bus Policy]\ncom.canonical.AppMenu.Registrar=talk\n"),
             "{out}"
         );
+        // GTK_THEME would replace the look of modern GNOME apps.
         assert!(
-            out.contains("\nGTK_THEME=adw-gtk3-dark\n") && out.contains("\nXCURSOR_SIZE=24\n"),
+            out.contains("\nADW_DEBUG_COLOR_SCHEME=prefer-dark\n")
+                && out.contains("\nXCURSOR_SIZE=24\n")
+                && !out.contains("GTK_THEME="),
             "{out}"
         );
     }
