@@ -87,6 +87,19 @@ class AppsRun(unittest.TestCase):
         self.assertTrue(self.runs("/var/lib/mios/agent-cli/npm/bin/codex"))
         self.assertFalse(self.runs("/var/lib/mios/agent-cli/npm/bin/codex", uid=0))
 
+    def test_hidden_files_and_folders_of_apps_run(self):
+        """In a pattern, * skips a name that starts with a dot: ~/AppImages/.x was blocked while ~/AppImages/x ran."""
+        folders = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["security"]["fapolicyd_apps"]["folders"]
+        for home in ("/home/anna", "/var/home/anna"):
+            for folder in folders:
+                for program in (".x", ".wine/drive_c/x.exe", "a/b/.x", "a/.b/c/d/x", "a/b/c/d/e/f/g/h/i/j/k/.x"):
+                    self.assertTrue(self.runs(f"{home}/{folder}/{program}"), f"{folder}/{program}")
+                    self.assertFalse(self.runs(f"{home}/{folder}/{program}", uid=1001), f"{folder}/{program}")
+                    self.assertFalse(self.runs(f"{home}/{folder}/{program}", uid=0), f"{folder}/{program}")
+        for program in (".x", ".AppImages/x", ".Games/x", ".cache/.x", ".cache/x", ".local/.x", ".local/share/.x", ".local/share/x/.y",
+                        ".local/share/.Steam/x", ".ssh/x", "Downloads/.x"):
+            self.assertFalse(self.runs(f"/home/anna/{program}"), program)
+
     def test_everything_else_stays_blocked(self):
         for program in ("/home/anna/Downloads/x", "/home/anna/Desktop/x", "/home/anna/x", "/home/anna/.local/bin/x",
                         "/home/anna/.config/x", "/home/anna/Downloads/AppImages/x", "/tmp/x", "/var/tmp/x", "/run/media/anna/usb/x",

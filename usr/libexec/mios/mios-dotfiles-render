@@ -116,11 +116,13 @@ def _panel_tokens(merged):
 
 
 def _home_app_rules(merged):
-    """One fapolicyd rule per folder. fapolicyd knows no ~ and no wildcard for subfolders, so every depth has its pattern."""
+    """One fapolicyd rule per folder. fapolicyd knows no ~ and no wildcard for subfolders, and its * skips names that start
+    with a dot. So every depth has a pattern, and one more for each place where one hidden file or folder may stand."""
     apps = merged["security"]["fapolicyd_apps"]
+    below = ["/".join(".*" if i == hidden else "*" for i in range(depth))
+             for depth in range(1, apps["depth"] + 1) for hidden in range(-1, depth)]
     return "\n".join("allow perm=execute uid=1000 : path=" + ",".join(
-        f"glob:{home}/*/{folder}" + "/*" * depth for home in apps["homes"] for depth in range(1, apps["depth"] + 1))
-        for folder in apps["folders"])
+        f"glob:{home}/*/{folder}/{path}" for home in apps["homes"] for path in below) for folder in apps["folders"])
 
 
 def _token_map(resolved):
