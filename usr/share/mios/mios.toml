@@ -11438,7 +11438,7 @@ archive_dir            = "/boot/loader/mios-kernel-sources"  # other BLS entries
 recovery               = true                   # one static recovery entry that does not depend on BLS discovery
 recovery_title         = "MiOS Recovery"
 recovery_profile       = "igpu"                 # kernel options come from this managed entry
-recovery_kernel        = "rescue"               # "rescue" = dracut rescue kernel/initramfs (survives kernel updates) | "profile" = the profile entry's kernel
+recovery_kernel        = "profile"              # "profile" = the profile entry's kernel and its own initramfs, refreshed on kernel updates | "rescue" = dracut's rescue pair while it is one: dracut replaces that kernel on updates and keeps the old initramfs
 recovery_remove        = ["rhgb", "quiet", "systemd.unit="]  # exact options, or prefixes ending in "="
 recovery_append        = ["systemd.unit=multi-user.target"]  # text console, no desktop
 recovery_saves_default = false                  # booting recovery never becomes the next default
