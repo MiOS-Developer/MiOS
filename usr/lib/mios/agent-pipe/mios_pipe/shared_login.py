@@ -13,13 +13,22 @@ import asyncio
 import os
 import socket
 
-from mios_pipe.kernel.config import _toml_section
+import mios_toml
 from mios_pipe.memory import pg
 
 TIMEOUT_S = 2       # for one question, over all servers
 _SAVE = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')"      # a save that changes no table
 
-SERVERS = list((_toml_section("shared_login") or {}).get("servers") or [])
+
+def _servers():
+    """[shared_login].servers from the files that only root writes: the Portal's own settings page could name another
+    database there, and with it another owner."""
+    vendor, vendor_d, host, host_d, *_ = mios_toml._tier_dirs()
+    layers = [vendor, *mios_toml._frags(vendor_d), host, *mios_toml._frags(host_d)]
+    return list(mios_toml.section(mios_toml.load_merged(layers), "shared_login").get("servers") or [])
+
+
+SERVERS = _servers()
 _free: dict[str, list] = {}         # server -> connections nobody is using
 _asked = set()                      # questions that are not finished
 
