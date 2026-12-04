@@ -22015,6 +22015,7 @@ unit = [
     "tests/test-model-router-disconnect.py",
     "tests/test-owui-native-mcp.py",
     "tests/test-owui-tool-visibility.py",
+    "tests/test-new-machine.py",
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
@@ -25776,6 +25777,24 @@ RemainAfterExit = 'yes'
 
 [units."mios-gpu-detect.service".Install]
 WantedBy = 'sysinit.target'
+
+# The desktop session picks its card by /dev/dri/igpu or /dev/dri/dgpu; nothing else names them on a new machine.
+[units."mios-gpu-roles.service".Unit]
+comment = "# AI-hint: Names this boot's graphics cards /dev/dri/igpu and /dev/dri/dgpu before the login screen, so the MiOS desktop session finds its card on any machine.\n# AI-related: /usr/libexec/mios/mios-gpu-roles, /usr/share/mios/mios.toml [desktop.hyprland.hardware_profiles]"
+Description = "'MiOS' graphics card names for the desktop session"
+ConditionVirtualization = ['!container', '!wsl']
+After = 'systemd-udev-trigger.service systemd-modules-load.service'
+Before = 'display-manager.service'
+
+[units."mios-gpu-roles.service".Service]
+Type = 'oneshot'
+comment = "# The kernel driver of each card must be bound first."
+ExecStartPre = '-/usr/bin/udevadm settle --timeout=30'
+ExecStart = '/usr/libexec/mios/mios-gpu-roles aliases'
+RemainAfterExit = 'yes'
+
+[units."mios-gpu-roles.service".Install]
+WantedBy = 'multi-user.target'
 
 [units."mios-gpu-intel.service".Unit]
 comment = "# AI-hint: Systemd unit that initializes iGPU drivers (i915/xe/amdgpu) and configures permissions for /dev/dri/renderD128 to enable hardware acceleration and unified render node access for Intel/AMD hardware.\n# AI-doc: usr/share/doc/mios/manual/system.md"

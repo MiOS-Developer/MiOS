@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# AI-hint: What a machine needs to work straight from the repository, where the first machines were set up by hand: graphics card names, container privileges and settings.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-gpu-roles
+import os
+import pathlib
+import subprocess
+import tempfile
+import tomllib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
+
+
+class GraphicsCardNames(unittest.TestCase):
+    """mios-gpu-roles aliases: the desktop session opens /dev/dri/igpu, which no distribution rule creates."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name)
+        (self.dir / "bin").mkdir()
+        (self.dir / "dev/dri").mkdir(parents=True)
+        udevadm = self.dir / "bin/udevadm"
+        udevadm.write_text("#!/bin/sh\necho \"$@\" >> " + str(self.dir / "udevadm.log") + "\n")
+        udevadm.chmod(0o755)
+
+    def card(self, number, address, vendor="0x1af4", vram=None, boot=False, pci=True):
+        dev = self.dir / "sys/devices" / address
+        (dev / "drm" / f"card{number}").mkdir(parents=True)
+        if pci:
+            (dev / "class").write_text("0x030000\n")
+            (dev / "vendor").write_text(vendor + "\n")
+            (dev / "device").write_text("0x1234\n")
+            (dev / "boot_vga").write_text("1\n" if boot else "0\n")
+            if vram is not None:
+                (dev / "mem_info_vram_total").write_text(str(vram << 20) + "\n")
+            bus = self.dir / "sys/bus/pci/devices"
+            bus.mkdir(parents=True, exist_ok=True)
+            (bus / address).symlink_to(dev)
+        drm = self.dir / "sys/class/drm" / f"card{number}"
+        drm.mkdir(parents=True)
+        (drm / "device").symlink_to(dev)
+        (self.dir / "sys/bus/pci/devices").mkdir(parents=True, exist_ok=True)
+
+    def names(self):
+        rule = self.dir / "run/aliases.rules"
+        env = dict(os.environ, PATH=f"{self.dir}/bin:/usr/bin:/bin", MIOS_SYSFS=str(self.dir / "sys"),
+                   MIOS_DEV=str(self.dir / "dev"), MIOS_GPU_ALIAS_RULE=str(rule), MIOS_GPU_ROLES_CONF="/nonexistent")
+        run = subprocess.run(["bash", str(ROOT / "usr/libexec/mios/mios-gpu-roles"), "aliases"],
+                             env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        found = {}
+        for line in (rule.read_text() if rule.exists() else "").splitlines():
+            if line.startswith("SUBSYSTEM"):
+                found[line.split('SYMLINK+="dri/')[1].rstrip('"')] = line.split('KERNELS=="')[1].split('"')[0]
+        return found
+
+    def test_processor_graphics_run_the_desktop_beside_a_discrete_card(self):
+        self.card(0, "0000:01:00.0", vendor="0x10de", boot=True)
+        self.card(1, "0000:7a:00.0", vendor="0x1002", vram=512)
+        self.assertEqual(self.names(), {"igpu": "0000:7a:00.0", "dgpu": "0000:01:00.0"})
+
+    def test_a_machine_with_only_a_discrete_card_still_gets_a_desktop(self):
+        self.card(0, "0000:01:00.0", vendor="0x10de")
+        self.card(1, "0000:02:00.0", vendor="0x10de", boot=True)
+        self.assertEqual(self.names()["igpu"], "0000:02:00.0")
+
+    def test_a_virtual_machine_display_without_a_pci_address(self):
+        self.card(0, "virtio0", pci=False)
+        self.assertEqual(self.names(), {"igpu": "virtio0"})
+
+    def test_names_made_by_the_owner_are_kept(self):
+        self.card(0, "0000:7a:00.0", vendor="0x1002", vram=512)
+        (self.dir / "dev/dri/igpu").write_text("")
+        self.assertEqual(self.names(), {})
+        self.assertFalse((self.dir / "udevadm.log").exists())
+
+    def test_a_machine_without_a_card_is_not_an_error(self):
+        (self.dir / "sys/bus/pci/devices").mkdir(parents=True)
+        self.assertEqual(self.names(), {})
+
+    def test_every_boot_names_the_cards_before_the_login_screen(self):
+        unit = SSOT["units"]["mios-gpu-roles.service"]
+        self.assertIn("display-manager.service", unit["Unit"]["Before"])
+        self.assertEqual(unit["Service"]["ExecStart"], "/usr/libexec/mios/mios-gpu-roles aliases")
+        presets = (ROOT / "usr/lib/systemd/system-preset/90-mios.preset").read_text().splitlines()
+        self.assertIn("enable mios-gpu-roles.service", presets)
+        for profile in SSOT["desktop"]["hyprland"]["hardware_profiles"].values():
+            self.assertIn(profile["device"], ("/dev/dri/igpu", "/dev/dri/dgpu"))
+
+
+if __name__ == "__main__":
+    unittest.main()
