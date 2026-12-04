@@ -1339,8 +1339,23 @@
             <label for="f-cephfs-cluster-name">cluster_name</label>
             <input type="text" id="f-cephfs-cluster-name" data-key="storage.cephfs.cluster_name" placeholder="ceph">
 
-            <label for="f-cephfs-monitors">monitors (MON IP addresses)</label>
-            <input type="text" id="f-cephfs-monitors" data-key="storage.cephfs.monitors" placeholder="127.0.0.1:6789">
+            <label for="f-cephfs-monitors">monitors (addresses the machines reach each other on)</label>
+            <input type="text" id="f-cephfs-monitors" data-key="storage.cephfs.monitors" data-array="csv" placeholder="127.0.0.1:6789">
+
+            <label for="f-cephfs-osd-volume">osd_volume (volume group/volume to create; empty = store nothing here)</label>
+            <input type="text" id="f-cephfs-osd-volume" data-key="storage.cephfs.osd_volume" placeholder="">
+
+            <label for="f-cephfs-osd-size">osd_size_gib</label>
+            <input type="text" id="f-cephfs-osd-size" data-key="storage.cephfs.osd_size_gib" data-type="int" placeholder="100">
+
+            <label for="f-cephfs-copies">copies (never more than machines that store data)</label>
+            <input type="text" id="f-cephfs-copies" data-key="storage.cephfs.copies" data-type="int" placeholder="1">
+
+            <label for="f-cephfs-peers">peers (addresses of the other machines)</label>
+            <input type="text" id="f-cephfs-peers" data-key="storage.cephfs.peers" data-array="csv" placeholder="">
+
+            <label for="f-cephfs-memory">memory_limit_gib (all Ceph daemons together)</label>
+            <input type="text" id="f-cephfs-memory" data-key="storage.cephfs.memory_limit_gib" data-type="int" placeholder="4">
 
             <label for="f-cephfs-fs-name">fs_name</label>
             <input type="text" id="f-cephfs-fs-name" data-key="storage.cephfs.fs_name" placeholder="cephfs">

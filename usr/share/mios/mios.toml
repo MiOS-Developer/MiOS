@@ -16702,9 +16702,9 @@ cmd        = "mios-app-default {type} {app}"
 # SSOT for mios-cephfs-provision, automount templates, and ceph.conf generation.
 # ----------------------------------------------------------------------------
 [storage.cephfs]
-enable                          = false          # Operator sets true after cluster is live
+enable                          = false          # home folders on CephFS; service data is [storage.shared]
 cluster_name                    = "ceph"
-monitors                        = ["127.0.0.1:6789"]   # Override with actual MON IPs in /etc/mios/install.env
+monitors                        = ["127.0.0.1:6789"]   # set in /etc/mios/mios.d: the addresses the machines reach each other on
 fs_name                         = "cephfs"
 tenant_id                       = "mios"                # Subvolume group name prefix
 
@@ -16713,8 +16713,17 @@ metadata_pool                   = "cephfs_metadata"
 data_pool_hot                   = "cephfs_data_hot"
 data_pool_bulk                  = "cephfs_data_bulk"
 
+# This machine's part, read by ceph-bootstrap.sh. Nothing starts while osd_volume is empty.
+osd_volume                      = ""     # "<volume group>/<volume>": a new volume Ceph makes from unassigned space
+osd_size_gib                    = 100
+copies                          = 1      # of every file, each on another machine; after a change run: ceph-bootstrap.sh copies
+peers                           = []     # IPv4 addresses of the other machines: the firewall opens Ceph to these only
+osd_memory_target_mib           = 1024   # Ceph accepts 896 or more
+mon_memory_target_mib           = 512
+memory_limit_gib                = 4      # all Ceph daemons of this machine together
+
 # MDS tuning
-mds_cache_memory_limit_gib      = 4
+mds_cache_memory_limit_gib      = 1
 mds_session_cap_max             = 1024
 
 # Client-side mount options (rendered into /etc/fstab / systemd .mount units)
@@ -25356,8 +25365,8 @@ comment = "# AI-hint: Systemd unit to execute /usr/libexec/mios/ceph-bootstrap.s
 Description = "'MiOS' Ceph Cluster Bootstrap"
 Documentation = 'https://docs.ceph.com/en/latest/cephadm/'
 ConditionVirtualization = 'no'
-comment_1 = "# Only run if the cluster hasn't been bootstrapped yet"
-ConditionPathExists = ['!/etc/ceph/ceph.conf', '!/var/lib/ceph/.bootstrapped']
+comment_1 = "# The script writes this file once everything runs; until then it continues where it stopped"
+ConditionPathExists = '!/var/lib/ceph/.bootstrapped'
 After = 'network-online.target podman.socket'
 Wants = 'network-online.target podman.socket'
 StartLimitIntervalSec = '0'
@@ -25365,11 +25374,8 @@ StartLimitIntervalSec = '0'
 [units."mios-ceph-bootstrap.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-comment_1 = "# Execute the full workstation-optimized bootstrap script. Lives in\n# /usr/libexec/mios (immutable composefs surface)."
 ExecStart = '/usr/libexec/mios/ceph-bootstrap.sh'
-comment_2 = "\n# Touch sentinel flag and secure admin keyring after generation."
-ExecStartPost = ['/usr/bin/touch /var/lib/ceph/.bootstrapped', '-/bin/chmod 0600 /etc/ceph/ceph.client.admin.keyring']
-TimeoutStartSec = '600'
+TimeoutStartSec = '1800'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
 
