@@ -572,7 +572,7 @@ cat <<EOF | tee -a "$LOG_FILE"
   |               $(ls -1 "$BIB_OUT" 2>/dev/null | tr '\n' ' ' || echo '(BIB skipped)')
   |                                                              |
   |  Deploy to OTHER substrates:                                 |
-  |    bare-metal bootc:   bootc switch ghcr.io/mios-dev/mios    |
+  |    bare-metal bootc:   bootc switch ghcr.io/mios-developer/mios    |
   |    Hyper-V VHDX:       Import-VM -Path <vhdx> -Generation 2  |
   |    QEMU qcow2:         qemu-system-x86_64 -drive <qcow2> ... |
   |    USB / disk:         dd if=<raw> of=/dev/sdX bs=4M         |

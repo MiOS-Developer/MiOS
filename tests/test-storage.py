@@ -1012,7 +1012,7 @@ class cgl_TestContainerGCManager(unittest.TestCase):
 
         pinned = [img for img in images if img.is_pinned]
         self.assertEqual(len(pinned), 2)
-        self.assertTrue(any(img.repository == "ghcr.io/mios-dev/mios" for img in pinned))
+        self.assertTrue(any(img.repository == "ghcr.io/mios-developer/mios" for img in pinned))
 
     def test_plan_prune_ordering_lru(self):
         mgr = cgl_container_gc.ContainerGCManager(threshold_pct=80.0, mock=True)

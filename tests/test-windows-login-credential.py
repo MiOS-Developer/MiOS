@@ -201,6 +201,33 @@ class TestWindowsLoginCredential(unittest.TestCase):
 
 
 
+@unittest.skipUnless(os.name == "posix" and PWSH, "Linux PowerShell is required")
+class TestInstallerSettingsFiles(unittest.TestCase):
+    def test_the_checkout_every_account_can_change_is_no_settings_layer(self):
+        """C:\\MiOS inherits write access for every signed-in account; a planted file bounded the elevated firewall step."""
+        with tempfile.TemporaryDirectory(prefix="mios-installer-layers-") as directory:
+            root = Path(directory)
+            for tree, value in (("", "admin"), ("MiOS/", "planted")):
+                path = root / f"{tree}usr/share/mios/mios.toml"
+                path.parent.mkdir(parents=True)
+                path.write_text(f'[ports]\n{value} = 1\n')
+            script = root / "unit.ps1"
+            script.write_text(r"""
+$tree = [Management.Automation.Language.Parser]::ParseFile($env:SOURCE, [ref]$null, [ref]$null)
+$layers = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-MiosTomlLayers' }, $true)
+. ([ScriptBlock]::Create($layers.Extent.Text))
+$script:_MiosTomlCache = @{}
+Resolve-MiosTomlLayers | ForEach-Object { $_.Text }
+""")
+            result = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, text=True, timeout=60,
+                env={"PATH": os.environ["PATH"], "HOME": directory, "USERPROFILE": f"{directory}/home",
+                     "APPDATA": f"{directory}/appdata", "SystemDrive": directory, "SOURCE": str(ROOT / "build-mios.ps1")})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("admin", result.stdout)
+            self.assertNotIn("planted", result.stdout)
+
+
 class TestWindowsAskProjection(unittest.TestCase):
     """Run the staged ask script against synthetic native/HTTP providers."""
     def setUp(self):

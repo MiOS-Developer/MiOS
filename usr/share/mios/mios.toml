@@ -7604,6 +7604,8 @@ WantedBy = "mios-llm-heavy.service"
 [llamacpp]
 enable     = true   # additive + gated; flip on after GGUFs baked + verified live
 slot_dir   = "/var/lib/mios/llamacpp/slots"
+# What the lanes read. On an image it holds the built-in weights, plus a link for every [[ai.firstboot_models]] entry
+# into the store the first boot downloads to (/var/lib/mios/llamacpp/models, which the lanes mount as well).
 models_dir = "/usr/share/mios/llamacpp/models"
 config     = "/usr/share/mios/llamacpp/mios-llm-light.yaml"
 # --threads for the mios-cpu-node CPU lane (rendered into its quadlet Exec). Sized
@@ -11584,13 +11586,14 @@ hypr3d_render_scale = 2.0
 # the /etc/default/grub managed block, the static recovery entry /etc/grub.d/41_mios_recovery, the theme under
 # [boot.grub.theme].dir, grubenv (save_default) and a BLS menu that holds only mios-desktop-<profile>.conf. Every other
 # BLS entry moves to archive_dir (kernels stay installed). `mios-gen render-grub --check` reports drift.
+# automation/79-boot-config.sh applies it when MiOS is installed on a package-based machine.
 [boot.grub]
 enabled                = true
 timeout_s              = 10                     # menu countdown in seconds
 timeout_style          = "menu"                 # "menu" | "countdown" | "hidden"
 default                = "last"                 # "last" = boot the entry booted last (GRUB saves each menu choice); or a profile id: "igpu" | "dgpu"
 initial_default        = "igpu"                 # saved entry when grubenv has none or a stale one; after a kernel update the booted profile wins
-menu_profiles          = ["igpu", "dgpu"]       # [desktop.hyprland.hardware_profiles.*] shown, in this order; their boot_title is the menu text
+menu_profiles          = ["igpu", "dgpu"]       # [desktop.hyprland.hardware_profiles.*] shown, in this order; their boot_title is the menu text; a machine with one graphics card shows initial_default only
 archive_dir            = "/boot/loader/mios-kernel-sources"  # other BLS entries move here; kernel updates re-render the managed entries from the newest kernel
 recovery               = true                   # one static recovery entry that does not depend on BLS discovery
 recovery_title         = "MiOS Recovery"
@@ -17313,6 +17316,7 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"
 ]
 
@@ -17698,6 +17702,7 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
+ "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
  "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
@@ -17741,6 +17746,7 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
+ "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
  "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
@@ -17777,6 +17783,7 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
+ "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
  "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
@@ -17837,6 +17844,7 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
   # /app/config.yaml comes from the light-backend drop-in: the backend's
   # [llamacpp.light_backends.<b>].config (a second Volume= here would clash).
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"

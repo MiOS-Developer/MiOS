@@ -12,7 +12,7 @@ distribution at https://github.com/mios-dev/MiOS.
 <system_identity>
 **MiOS is one thing built two ways at once.** It is (1) an **immutable,
 bootc-managed Fedora workstation OS** — the entire operating system is a single
-OCI image distributed at `ghcr.io/mios-dev/mios:latest`, derived from
+OCI image distributed at `ghcr.io/mios-developer/mios:latest`, derived from
 `ghcr.io/ublue-os/ucore-hci:stable-nvidia` (LTS Linux 6.12, NVIDIA proprietary
 akmods MOK-signed, ZFS in base) — that you boot, `bootc upgrade` like a
 `git pull`, and `bootc rollback` like a Ctrl-Z. It is (2) a **local,

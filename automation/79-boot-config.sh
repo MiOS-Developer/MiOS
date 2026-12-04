@@ -25,6 +25,12 @@ systemctl enable serial-getty@ttyS0.service 2>/dev/null || true
 
 mios_log "NetworkManager-wait-online-service.d timeout drop-in supplied by image overlay"
 
+# The boot menu of a machine installed from packages. An image-based machine boots the entries of its image.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 && ! -e /run/ostree-booted ]] && command -v grub2-mkconfig >/dev/null; then
+    mios_log "Setting up the MiOS boot menu"
+    mios-gen render-grub --apply || mios_warn "The boot menu is unchanged; run: sudo mios-gen render-grub --apply"
+fi
+
 mios_ok "Boot console configured"
 mios_log "Plymouth: disabled"
 mios_log "Getty@tty1: enabled"

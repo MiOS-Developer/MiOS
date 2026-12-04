@@ -93,7 +93,7 @@ if [ ! -x "${VENV}/bin/hermes" ]; then
     # Preserve an incomplete environment for repair/retry. First boot must not
     # erase deployed files or restore the root checkout over operator edits.
     if [ ! -x "${VENV}/bin/hermes" ] && command -v podman >/dev/null 2>&1; then
-        for _img in localhost/mios:latest localhost/mios:day0 "${MIOS_IMAGE_REF:-ghcr.io/mios-dev/mios:latest}"; do
+        for _img in localhost/mios:latest localhost/mios:day0 "${MIOS_IMAGE_REF:-ghcr.io/mios-developer/mios:latest}"; do
             podman image exists "$_img" 2>/dev/null || continue
             log "Agent venv build unavailable"
             install -d -m 0755 /usr/lib/mios/agents

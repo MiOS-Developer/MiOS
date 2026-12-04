@@ -267,6 +267,8 @@ if (Test-Path $buildModuleDir) {
 $script:_MiosTomlCache = @{}
 function Resolve-MiosTomlLayers {
     if ($script:_MiosTomlCache.ContainsKey('_layers')) { return $script:_MiosTomlCache['_layers'] }
+    # Never the checkout in C:\MiOS: every signed-in account can write there, and the layers below bound what an elevated
+    # step opens. Get-MiOS.ps1 keeps the copies in usr\share\mios and etc\mios writable by administrators only.
     $layers = @()
     $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
     foreach ($p in @(
@@ -274,7 +276,6 @@ function Resolve-MiosTomlLayers {
         (Join-Path $env:APPDATA 'MiOS\mios.toml'),
         (Join-Path $sysDrive 'etc\mios\mios.toml'),
         (Join-Path $sysDrive 'usr\share\mios\mios.toml'),
-        (Join-Path $sysDrive 'MiOS\usr\share\mios\mios.toml'),
         'M:\etc\mios\mios.toml',
         'M:\usr\share\mios\mios.toml'
     )) {
@@ -289,8 +290,7 @@ function Resolve-MiosTomlLayers {
         }
     }
     $primaryVendor = Join-Path $sysDrive 'usr\share\mios\mios.toml'
-    $altVendor = Join-Path $sysDrive 'MiOS\usr\share\mios\mios.toml'
-    if (-not (Test-Path -LiteralPath $primaryVendor) -and -not (Test-Path -LiteralPath $altVendor) -and -not (Test-Path -LiteralPath 'M:\usr\share\mios\mios.toml')) {
+    if (-not (Test-Path -LiteralPath $primaryVendor) -and -not (Test-Path -LiteralPath 'M:\usr\share\mios\mios.toml')) {
         try {
             $cb  = [int][double]::Parse((Get-Date -UFormat %s))
             $ref = if ($null -ne $MiosRef) { $MiosRef } else { 'main' }

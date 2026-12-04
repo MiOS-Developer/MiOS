@@ -289,6 +289,7 @@ curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NE
             self.path(self.seed).parent.mkdir(parents=True)
             self.path(self.seed).symlink_to(home)
         home.chmod(0o750)
+        self.put("usr/share/mios/mios.toml")
         return home, self.run_stage("73-model-prep", self.stubs, MIOS_LLAMACPP_BAKE_MODELS=spec,
                                     MIOS_LLAMACPP_MODELS_DIR=str(self.path(self.seed)), **env)
 
@@ -318,6 +319,22 @@ curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NE
         self.assertEqual((model.read_text(), model.stat().st_mode & 0o777), ("vendored\n", 0o640))
         self.assertIn("label embed.gguf", self.calls.read_text())
 
+    def test_an_image_names_the_models_that_the_first_boot_downloads(self):
+        """They arrived in /var/lib while the lanes read only the built-in weights, so no lane ever served them."""
+        self.put("usr/share/mios/mios.toml",
+                 '[[ai.firstboot_models]]\nname = "head.gguf"\n[[ai.firstboot_models]]\nname = "tier.gguf"\n')
+        result = self.run_stage("73-model-prep", self.stubs, live=False, NET="1", MIOS_LLAMACPP_BAKE_MODELS=self.spec,
+                                MIOS_LLAMACPP_MODELS_DIR=str(self.path(self.seed)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.path(self.seed) / "head.gguf").is_symlink())
+        self.assertEqual(os.readlink(self.path(self.seed) / "tier.gguf"), str(self.path(self.store) / "tier.gguf"))
+        containers = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["containers"]
+        heavy = [e["Container"]["Volume"] for n, e in containers["mios-llm-heavy"]["engine"].items()
+                 if isinstance(e, dict) and (n == "auto" or n.startswith("llamacpp"))]
+        self.assertEqual(len(heavy), 3)
+        for volumes in (*heavy, containers["mios-llm-light"]["Container"]["Volume"], containers["mios-cpu-node"]["Container"]["Volume"]):
+            self.assertIn(f"/{self.store}:/{self.store}:ro", volumes, "the link leads out of this container")
+
     def test_failed_download_reports_failure_and_keeps_the_lane(self):
         home, result = self.models(self.spec, ("head.gguf",))
         self.assertNotEqual(result.returncode, 0)
@@ -332,6 +349,21 @@ curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NE
                                 MIOS_LLAMACPP_MODELS_DIR=str(home))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(snapshot.is_file(), "the heavy model snapshot was deleted")
+
+
+class BootMenuTests(StageFixture):
+    def test_an_installed_machine_gets_the_mios_boot_menu(self):
+        """Nothing set it up: only a machine where somebody ran the generator by hand had it."""
+        stubs = """
+systemctl() { :; }
+grub2-mkconfig() { :; }
+mios-gen() { printf 'mios-gen %s\\n' "$*" >> "$CALLS"; return "${MENU:-0}"; }
+"""
+        for live, menu in ((True, "0"), (True, "1"), (False, "0")):
+            result = self.run_stage("79-boot-config", stubs, live=live, MENU=menu)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.calls.read_text(), "mios-gen render-grub --apply\n" if live else "")
+            self.assertEqual("The boot menu is unchanged" in result.stdout, menu == "1")
 
 
 RUNNER = ROOT / "automation" / "mios-apply"

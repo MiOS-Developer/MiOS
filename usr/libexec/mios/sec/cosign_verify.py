@@ -184,7 +184,7 @@ class CosignVerifier:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MiOS Cosign & OCI Signature Verifier")
-    parser.add_argument("--image", default="ghcr.io/mios-dev/mios:latest", help="Container image reference")
+    parser.add_argument("--image", default="ghcr.io/mios-developer/mios:latest", help="Container image reference")
     parser.add_argument("--pubkey", default="/etc/pki/cosign/mios-cosign.pub", help="Cosign public key")
     parser.add_argument("--verify-signature", action="store_true", help="Verify Cosign image signature")
     parser.add_argument("--verify-rekor", action="store_true", help="Verify Rekor transparency bundle")

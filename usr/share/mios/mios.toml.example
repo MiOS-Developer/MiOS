@@ -26,7 +26,7 @@
 [image]
 # base = "ghcr.io/ublue-os/ucore-hci:stable-nvidia"
 # bib  = "quay.io/centos-bootc/bootc-image-builder:latest"
-# name = "ghcr.io/mios-dev/mios"
+# name = "ghcr.io/mios-developer/mios"
 # tag  = "latest"
 
 # ---- Local build tag --------------------------------------------------------

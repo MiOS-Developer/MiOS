@@ -61,12 +61,12 @@ pulls the ref.
 ## Generation Tagging
 
 ```
-ghcr.io/mios-dev/mios:gen-<N>
-ghcr.io/mios-dev/mios:latest    # = gen-<N> for the latest signed gen
+ghcr.io/mios-developer/mios:gen-<N>
+ghcr.io/mios-developer/mios:latest    # = gen-<N> for the latest signed gen
 ```
 
 `bootc upgrade` always points at `:latest` (the canonical ref is
-`ghcr.io/mios-dev/mios:latest`, set in `mios.toml` `[image].ref`). Specific
+`ghcr.io/mios-developer/mios:latest`, set in `mios.toml` `[image].ref`). Specific
 generations are referenced by digest for rollback — the same digest-pinning that
 lets `bootc rollback` be a deterministic Ctrl-Z.
 

@@ -15,8 +15,7 @@ __EOF__
 esac
 true'`
 
-MIOS_REGISTRY_DEFAULT := "ghcr.io/mios-dev/mios" # @verb:GET_REGISTRY
-IMAGE_NAME := env_var_or_default("MIOS_IMAGE_NAME", MIOS_REGISTRY_DEFAULT) # @verb:GET_IMAGE
+IMAGE_NAME := env_var_or_default("MIOS_IMAGE_NAME", `MIOS_VENDOR_TOML="$PWD/usr/share/mios/mios.toml" python3 usr/libexec/mios/mios-toml-get image name`) # @verb:GET_IMAGE
 MIOS_VAR_VERSION := "v0.3.0" # @verb:GET_VERSION
 VERSION := `cat VERSION 2>/dev/null || echo {{MIOS_VAR_VERSION}}`
 LOCAL := env_var_or_default("MIOS_LOCAL_TAG", "localhost/mios:latest") # @verb:SET_LOCAL
