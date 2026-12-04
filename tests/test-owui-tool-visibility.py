@@ -52,6 +52,17 @@ class OpenWebUIOnAnInstalledMachine(unittest.TestCase):
                     refresh._repair_model_row()
                 self.assertEqual([call.args[0][1:] for call in run.call_args_list],[['--identity-only']]*repairs)
 
+    def test_mios_ai_has_a_pinned_launcher_that_opens_the_chat(self):
+        launchers=self.config['desktop']['launchers']
+        chat=[name for name,entry in launchers.items() if entry['title']=='MiOS AI']
+        self.assertEqual([launchers[name]['port_key'] for name in chat],['open_webui'])
+        self.assertIn(chat[0],self.config['theme']['shell']['dock_pinned'])
+
+    def test_no_launcher_opens_an_api_base(self):
+        # GET /v1 on the Hermes gateway is a bare 404.
+        self.assertEqual([name for name,entry in self.config['desktop']['launchers'].items()
+                          if str(entry.get('path','')).rstrip('/').endswith('/v1')],[])
+
 
 class VisibilityPolicy(unittest.TestCase):
     def policy(self,**overrides):

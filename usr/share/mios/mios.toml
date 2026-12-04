@@ -14276,7 +14276,7 @@ drawer_width_fraction = 0.72
 drawer_height_fraction = 0.6
 app_tile_px = 88
 app_icon_px = 32
-dock_pinned = ["mios-terminal", "mios-portal", "mios-zen", "org.gnome.Nautilus", "org.gnome.Software"]
+dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "mios-zen", "org.gnome.Nautilus", "org.gnome.Software"]
 notification_width_px    = 310
 notification_opacity_pct = 92   # notification card fill (bg at this alpha) for legibility over any window
 hover_opacity_pct        = 50   # dock/drawer hover highlight: accent at this alpha
@@ -20868,6 +20868,16 @@ path = "/"
 ai_hint = "Desktop entry for MiOS-Portal, the default MiOS web browser. Launches /usr/bin/mios-portal, which runs the native Gecko build ([desktop.portal.gecko]) on the URL it is given, or on the agent-pipe Portal (http://localhost:{port}/) without one, and falls back to the QtWebEngine Host.qml window when the Gecko build is absent. It is the default handler for web content only, http, https, HTML and XHTML (its mime_type, projected to etc/xdg/mimeapps.list by [desktop.default_applications]); mailto, PDF and feeds keep their own handlers. The window class is startup_wm_class, the size and glass come from [desktop.portal]."
 ai_related = "/usr/bin/mios-portal, /usr/share/mios/portal/Host.qml, /etc/xdg/mimeapps.list, mios.toml [desktop.portal], [desktop.default_applications], http://localhost:{port}/"
 
+[desktop.launchers.mios-ai]
+port_key = "open_webui"
+title = "MiOS AI"
+generic_name = "AI Chat"
+comment = "Chat with MiOS AI (Open WebUI at http://localhost:{port}/)"
+icon = "chat-message-new-symbolic"
+categories = "Network;Chat;Utility;"
+keywords = "mios;ai;chat;assistant;agent;open;webui;llm;"
+ai_hint = "Dock/drawer entry for MiOS AI: opens the chat (Open WebUI) at http://localhost:{port}/ in the default browser."
+
 [desktop.launchers.mios-xbox]
 exec_cmd = "/usr/libexec/mios/vfio/setup-looking-glass.py --launch"
 title = "MiOS-Xbox"
@@ -21174,15 +21184,14 @@ keywords = "mios;guacamole;rdp;vnc;remote;desktop;"
 ai_hint = "Desktop entry for the Guacamole remote desktop gateway, providing a launcher to open the local web interface at port 8080 for RDP/VNC access."
 
 [desktop.launchers.mios-svc-hermes]
-port_key = "hermes"
-path = "/v1"
+port_key = "hermes_dashboard"
 title = "MiOS Hermes Agent"
-generic_name = "AI Agent Gateway"
-comment = "Open the Hermes-Agent /v1 surface (the LIVE MiOS agent at root)"
+generic_name = "AI Agent Dashboard"
+comment = "Open the Hermes agent dashboard at http://localhost:{port}/"
 icon = "applications-science-symbolic"
 categories = "Development;Network;"
 keywords = "mios;hermes;agent;api;openai;v1;"
-ai_hint = "Desktop entry for the Hermes Agent gateway, providing a shortcut to the local /v1 API surface at port 8642 for interacting with the primary MiOS AI agent."
+ai_hint = "Desktop entry for the Hermes Agent gateway, opening its web dashboard (sessions, skills, stats); the API on [ports].hermes has no page to show."
 
 [desktop.launchers.mios-svc-llm-light]
 port_key = "llm_light"
