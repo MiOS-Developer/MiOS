@@ -430,6 +430,12 @@ def t_tools_council_followup_and_selfheal():
         async def aiter_lines(self):
             for ln in self._lines:
                 yield ln
+        async def aiter_bytes(self, chunk_size=None):
+            if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+                yield await self.aread()
+                return
+            async for line in self.aiter_lines():
+                yield (line + "\n").encode()
 
     class _FakeClient:
         def stream(self, method, url, content=b"", headers=None, timeout=None):
@@ -661,6 +667,12 @@ class _CouncilStreamClient:
                         raise event
                     yield "data: " + json.dumps({"choices": [{"index": 0, **event}]})
                 yield "data: [DONE]"
+            async def aiter_bytes(self, chunk_size=None):
+                if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+                    yield await self.aread()
+                    return
+                async for line in self.aiter_lines():
+                    yield (line + "\n").encode()
         return Response()
 
 
@@ -876,6 +888,7 @@ def t_real_frontend_council_and_combined_stream():
             async def aclose(self): closed.add(self.name)
         async def respond(request):
             payload = json.loads(request.content)
+            assert payload["chat_template_kwargs"]["enable_thinking"] is (mode != "opt-out"), payload
             name = request.url.host.split(".")[0]
             requests.append((name, payload))
             return httpx.Response(200, stream=Stream(name))
@@ -892,6 +905,7 @@ def t_real_frontend_council_and_combined_stream():
                 client=get_client, tool_backend=backend, loop=unused, inner=unused, timeout_s=5, max_tokens=31)
             tools = [{"type": "function", "function": {"name": "system_status" if i == 0 else f"tool_{i}"}} for i in range(16)]
             body = {"messages": [{"role": "user", "content": "Check actual state."}], "tools": tools, "max_tokens": 19}
+            if mode=="opt-out":body["chat_template_kwargs"]={"enable_thinking":False}
             with mock.patch.object(vision_context, "probe_backend_ctx", ctx):
                 response = await f.tools_council_complete(body, True, "frontend-" + mode, "mios-ai")
                 async def consume():
@@ -949,7 +963,7 @@ def t_real_frontend_council_and_combined_stream():
                     if not owner.done(): owner.cancel()
                     await asyncio.gather(owner, return_exceptions=True)
                     foreign.cancel();await asyncio.gather(foreign, return_exceptions=True)
-    for mode in ("normal", "partial-error", "disconnect", "disconnect-final", "tool-call"):
+    for mode in ("normal", "partial-error", "disconnect", "disconnect-final", "tool-call", "opt-out"):
         asyncio.run(run(mode))
     check("real frontend tool path streams concurrent attributed models, combined output, tool handoff and own cleanup", True)
 

@@ -57,6 +57,12 @@ class _FakeClient:
                     "finish_reason": None}]})
                 yield "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": stream_reason}]})
                 yield "data: [DONE]"
+            async def aiter_bytes(self, chunk_size=None):
+                if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+                    yield await self.aread()
+                    return
+                async for line in self.aiter_lines():
+                    yield (line + "\n").encode()
         return Stream()
 
 _FAKE_HTTPX = types.SimpleNamespace(
@@ -978,6 +984,7 @@ def _run_real_incremental_council_stream_contract():
                 assert {"primary", "review-a"} <= completed
                 if mode != "partial-error": assert "review-b" in completed
             assert payload["stream"] is True and payload["max_tokens"] == 8
+            assert payload["chat_template_kwargs"]["enable_thinking"] is (mode != "opt-out"), payload
             requests.append((name, payload))
             return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=ModelStream(name))
         factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(transport), **kwargs)
@@ -995,7 +1002,8 @@ def _run_real_incremental_council_stream_contract():
                 response = await M._respond_native_loop_direct(
                     {}, streaming=True, chat_id="real-stream-" + mode, model="mios-ai", session_id=None,
                     last_user_text="Compare the independent findings", persona_system="", messages=[],
-                    target_agents=list(registry), max_tokens=8)
+                    target_agents=list(registry), max_tokens=8,
+                    chat_template_kwargs={"enable_thinking":False} if mode=="opt-out" else None)
                 async def collect():
                     async for block in response.body_iterator:
                         wire.append(block)
@@ -1054,7 +1062,7 @@ def _run_real_incremental_council_stream_contract():
                         if not task.done(): task.cancel()
                     await asyncio.gather(owner, foreign, return_exceptions=True)
                     await response.body_iterator.aclose()
-    for mode in ("normal", "partial-error", "disconnect"):
+    for mode in ("normal", "partial-error", "disconnect", "opt-out"):
         asyncio.run(scenario(mode))
     print("real council streams: concurrent first tokens, actual reasoning, merged final, lane failure and owned disconnect cleanup: OK")
 
@@ -1234,6 +1242,12 @@ def _run_partial_stream_never_replays_or_substitutes():
                         yield "data: " + json.dumps({"choices": [{"delta": {},
                             "finish_reason": "length" if mode == "length" else None}]})
                         yield "data: [DONE]"
+                    async def aiter_bytes(self, chunk_size=None):
+                        if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+                            yield await self.aread()
+                            return
+                        async for line in self.aiter_lines():
+                            yield (line + "\n").encode()
                 return Stream()
         async def cpu(*args, **kwargs):
             replacements.append("cpu")

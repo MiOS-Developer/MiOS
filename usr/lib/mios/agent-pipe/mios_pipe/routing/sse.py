@@ -19,6 +19,45 @@ class ChatStreamError(ValueError):
     """Public stream failure code; never carries an upstream body or secret."""
 
 
+def visible_thinking_payload(payload, *, model_config=None, caller_template=None):
+    """Request the maintained template mode only for visible model stages.
+
+    A caller/model's exact boolean opt-out wins. No model-name guessing and no
+    invented reasoning: a template may legitimately return content without it.
+    Other payload fields, template options and all caller budgets stay intact.
+    """
+    out = dict(payload)
+    template = dict(out.get("chat_template_kwargs") or {})
+    model_template = (model_config or {}).get("chat_template_kwargs") or {}
+    caller_template = caller_template if isinstance(caller_template, dict) else {}
+    modes = [value.get("enable_thinking") for value in (template, model_template, caller_template)
+             if isinstance(value, dict) and type(value.get("enable_thinking")) is bool]
+    template["enable_thinking"] = not any(value is False for value in modes)
+    out["chat_template_kwargs"] = template
+    return out
+
+
+def target_thinking_config(endpoint, model, registry=None, binding=None):
+    """Find explicit model template policy by exact resolved endpoint/model."""
+    if registry is None:
+        from mios_pipe.routing import agentreg
+        registry = agentreg._AGENT_REGISTRY
+        if binding is None and callable(agentreg._agent_binding):
+            binding = lambda cfg: agentreg._agent_binding(cfg, None)
+    def key(value):
+        return str(value or "").rstrip("/").removesuffix("/chat/completions").removesuffix("/v1").lower()
+    modes = []
+    for cfg in (registry or {}).values():
+        if not isinstance(cfg, dict):
+            continue
+        ep, name = binding(cfg) if binding else (cfg.get("endpoint"), cfg.get("model"))
+        if key(ep) == key(endpoint) and str(name or "") == str(model or ""):
+            value = (cfg.get("chat_template_kwargs") or {}).get("enable_thinking")
+            if type(value) is bool:
+                modes.append(value)
+    return {"chat_template_kwargs": {"enable_thinking": not any(v is False for v in modes)}} if modes else {}
+
+
 class ParticipantStream:
     """Stable identity and monotonic sequence for one real model/stage stream."""
     def __init__(self, turn, key, *, model, lane, stage):
@@ -76,6 +115,34 @@ async def drain_stream_task(task, queue, *, keepalive_s=5.0):
             await asyncio.gather(pending, return_exceptions=True)
 
 
+async def bounded_response_bytes(response, limit=8 * 1024 * 1024):
+    """Cap decoded transport bytes before any unbounded line/error buffering."""
+    consumed = 0
+    async for block in response.aiter_bytes():
+        consumed += len(block)
+        if consumed > limit:
+            raise ChatStreamError("stream_size_limit")
+        yield block
+
+
+async def bounded_response_body(response):
+    return b"".join([block async for block in bounded_response_bytes(response)])
+
+
+async def bounded_response_lines(response):
+    pending = bytearray()
+    async for block in bounded_response_bytes(response):
+        pending.extend(block)
+        while True:
+            end = pending.find(b"\n")
+            if end < 0:
+                break
+            raw = bytes(pending[:end]);del pending[:end + 1]
+            yield raw.rstrip(b"\r").decode("utf-8")
+    if pending:
+        yield bytes(pending).rstrip(b"\r").decode("utf-8")
+
+
 async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delta, on_http_error=None):
     """Read genuine OpenAI deltas with backpressure and a bounded accumulator.
 
@@ -126,8 +193,7 @@ async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delt
                     if part is not None:
                         if not isinstance(part, str):
                             raise ChatStreamError("invalid_tool_delta")
-                        if key != "name" or row["function"][key] != part:
-                            row["function"][key] += part
+                        row["function"][key] += part
             if choice.get("finish_reason") is not None:
                 finish = choice["finish_reason"]
 
@@ -139,10 +205,7 @@ async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delt
             raise ChatStreamError("upstream_http_error")
         pending, plain = [], []
         saw_sse = False
-        async for line in response.aiter_lines():
-            consumed += len(line.encode("utf-8"))
-            if consumed > 8 * 1024 * 1024:
-                raise ChatStreamError("stream_size_limit")
+        async for line in bounded_response_lines(response):
             if line.startswith("data:"):
                 saw_sse = True
                 pending.append(line[5:].lstrip())
@@ -460,6 +523,13 @@ def _sse_participant(event, *, chat_id, model):
     """
     metadata = {key: value for key, value in event.items() if key != "text"}
     text = event.get("text") if event.get("kind") in {"content", "reasoning"} else None
+    if text:
+        # Truthful wire labels survive clients that ignore extension metadata.
+        # Labels never enter the model's clean merge input or final answer.
+        def label(value):
+            return str(value or "unknown").replace("\n", " ").replace("\r", " ")[:120]
+        heading = " · ".join(label(event.get(key)) for key in ("model", "agent", "lane", "stage", "kind"))
+        text = f"\n[{heading}] {text}"
     status = None
     if event.get("kind") in {"start", "done", "error"}:
         status = {"label": f"{event['stage']} · {event['model']}",

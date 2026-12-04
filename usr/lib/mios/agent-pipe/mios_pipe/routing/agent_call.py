@@ -679,7 +679,7 @@ async def _call_agent_stream_inner(name: str, cfg: dict, body: dict,
 async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                                    headers: dict, client, q,
                                    *, prefer_cpu: bool = True) -> tuple:
-    from mios_sse import collect_chat_stream, ChatStreamError
+    from mios_sse import collect_chat_stream, ChatStreamError, visible_thinking_payload
     _dispatch_agent_var.set(name)
     engine = _agent_offload_engine(cfg) if prefer_cpu else None
     ep, served_model = _agent_binding(cfg, engine)
@@ -716,7 +716,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
             payload["max_tokens"] = int(limit) if limit else _num_predict_cap_for(ep)
         payload.pop("options", None)
         payload.pop("think", None)
-        payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        payload = visible_thinking_payload(payload, model_config=cfg)
         if served_model:
             payload["model"] = served_model
         model = str(payload.get("model") or cfg.get("model") or "")
@@ -728,7 +728,8 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                 client, ep, model, headers, payload.get("messages") or [],
                 body["tools"], timeout, progress, session_id=session,
                 terminal_response=terminal, on_delta=delta,
-                max_tokens=payload.get("max_tokens"), allow_write=bool(body.get("_allow_write")))
+                max_tokens=payload.get("max_tokens"), allow_write=bool(body.get("_allow_write")),
+                chat_template_kwargs=payload["chat_template_kwargs"])
             if terminal.get("_backend_failed"):
                 raise ChatStreamError("tool_stream_failed")
         outgoing = dict(headers or {})

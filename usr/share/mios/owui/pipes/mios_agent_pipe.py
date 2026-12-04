@@ -2093,6 +2093,10 @@ class Pipe:
 
         raw_buffer = ""
         reasoning_buffer = ""
+        _stream_error = False
+        _aggregate_finish = None
+        _tool_handoff = False
+        _stream_bytes = 0
         any_text = False
         _details_opened = False
 
@@ -2147,6 +2151,10 @@ class Pipe:
                         return
 
                     async for raw_line in resp.content:
+                        _stream_bytes += len(raw_line)
+                        if _stream_bytes > 8 * 1024 * 1024:
+                            _stream_error = True
+                            break
                         line = raw_line.decode("utf-8", errors="ignore").strip()
                         if not line or not line.startswith("data:"):
                             continue
@@ -2157,6 +2165,9 @@ class Pipe:
                             chunk = json.loads(payload_str)
                         except json.JSONDecodeError:
                             continue
+                        if chunk.get("error"):
+                            _stream_error = True
+                            break
                         _mios_status = chunk.get("mios_status")
                         if isinstance(_mios_status, dict):
                             emoji = str(_mios_status.get("emoji", ""))
@@ -2193,7 +2204,12 @@ class Pipe:
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
-                        delta = (choices[0].get("delta") or {})
+                        choice = choices[0]
+                        delta = choice.get("delta") or {}
+                        if delta.get("tool_calls"):
+                            _tool_handoff = True
+                        if choice.get("finish_reason") is not None:
+                            _aggregate_finish = choice["finish_reason"]
                         _rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
                         if _rc:
                             if not _think_open:
@@ -2202,33 +2218,39 @@ class Pipe:
                             yield _rc
                             reasoning_buffer += _rc
                             any_text = True
-                            continue
                         text_piece = delta.get("content") or ""
                         if not text_piece:
                             continue
-                        if not _answer_started:
-                            _answer_started = True
-                        _close = _think_close()
-                        if _close:
-                            yield _close
+                        # This string-only Pipe cannot retract an emitted final
+                        # answer. Show genuine provisional tokens as a labeled
+                        # draft until the aggregate acknowledges completion.
+                        if not _think_open:
+                            _think_open = True
+                            yield "<think>\n"
+                        yield "\n[Unconfirmed final draft] " + text_piece
                         any_text = True
                         raw_buffer += text_piece
-                        yield text_piece
 
             _close = _think_close()
             if _close:
                 yield _close
 
+            # Reasoning/advisory output never becomes a final answer, tool
+            # result, polish input or stored follow-up. A visible partial answer
+            # remains explicitly unfinished after a producer error or missing ack.
+            if _tool_handoff and _aggregate_finish == "tool_calls" and not _stream_error:
+                await self._emit(__event_emitter__, "🛠️ Tool handoff acknowledged; frontend tool handling is required", done=True)
+                yield "\n\n_🛠️ Tool handoff acknowledged; this Pipe requires frontend tool handling._"
+                return
             raw_text = raw_buffer.strip()
-            if not raw_text and reasoning_buffer.strip():
-                raw_text = reasoning_buffer.strip()
-
-            if not any_text or not raw_text:
-                yield "_⚠️ ∅_"
-                await self._emit(__event_emitter__, "✅", done=True)
+            if _stream_error or _aggregate_finish != "stop" or _tool_handoff or not raw_text:
+                await self._emit(__event_emitter__, "❌ Inference unfinished", done=True)
+                yield "\n\n_⚠️ The inference stream did not complete an acknowledged final answer. Partial output above is unfinished._"
                 return
 
+            _answer_started = True
             if not self.valves.POLISH_ENABLED:
+                yield raw_text
                 async for _c in self._confirm_and_followup(
                         raw_text, body, url, headers, __event_call__, __event_emitter__):
                     yield _c

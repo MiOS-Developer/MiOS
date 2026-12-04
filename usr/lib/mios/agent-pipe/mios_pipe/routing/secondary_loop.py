@@ -184,7 +184,7 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                                   push, allow_write: bool = False, tool_choice=None,
                                   session_id: Optional[str] = None,
                                   terminal_response: Optional[dict] = None, max_tokens=None,
-                                  action_steps: int = 0, on_delta=None) -> list:
+                                  action_steps: int = 0, on_delta=None, chat_template_kwargs=None) -> list:
     import sys
     import time
     msgs = list(messages)
@@ -285,7 +285,11 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             nb["chat_template_kwargs"] = {"enable_thinking": False}
         if tool_choice and _ == 0 and iter_tools:
             nb["tool_choice"] = tool_choice
-        if not iter_tools and _cpu_ep and _seen:
+        if on_delta is not None:
+            from mios_sse import visible_thinking_payload
+            nb.pop("chat_template_kwargs", None)  # inherited helper default, not caller policy
+            nb = visible_thinking_payload(nb, caller_template=chat_template_kwargs)
+        if not iter_tools and _cpu_ep and _seen and not (on_delta is not None and nb["chat_template_kwargs"]["enable_thinking"]):
             nb["max_tokens"] = min(int(max_tokens or 150), 150)
         elif max_tokens is not None:
             nb["max_tokens"] = max_tokens

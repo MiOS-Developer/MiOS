@@ -706,8 +706,15 @@ def t_attributed_refine_events_preserve_both_real_channels():
                 if mode=="partial-error":raise OSError("private classifier diagnostic")
                 yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
             async def aclose(self):closed.set()
-        factory=lambda **kwargs:httpx.AsyncClient(transport=httpx.MockTransport(
-            lambda request:httpx.Response(200,stream=Stream())),**kwargs)
+        def respond(request):
+            payload=json.loads(request.content)
+            assert payload["chat_template_kwargs"]["enable_thinking"] is (mode!="opt-out")
+            if mode=="opt-out":
+                assert "response_format" in payload and payload["max_tokens"]<=200
+            else:
+                assert "response_format" not in payload and payload["max_tokens"]==actual.REFINE_MAX_TOKENS
+            return httpx.Response(200,stream=Stream())
+        factory=lambda **kwargs:httpx.AsyncClient(transport=httpx.MockTransport(respond),**kwargs)
         async def backend(*args,**kwargs):return "https://refine.invalid/v1","requested-refiner"
         async def event(value):
             events.append(value)
@@ -716,7 +723,8 @@ def t_attributed_refine_events_preserve_both_real_channels():
                 _pick_inference_backend=backend,_inference_headers=lambda endpoint:{},
                 REFINE_ENABLED=True,REFINE_TIMEOUT_S=1.0,REFINE_ATTEMPTS=1,
                 _deterministic_action_route=lambda text:None):
-            task=asyncio.create_task(actual.refine_intent("hello",on_event=event))
+            task=asyncio.create_task(actual.refine_intent("hello",on_event=event,
+                chat_template_kwargs={"enable_thinking":False} if mode=="opt-out" else None))
             foreign=asyncio.create_task(asyncio.Event().wait())
             try:
                 await asyncio.wait_for(ready.wait(),0.5)
@@ -729,14 +737,14 @@ def t_attributed_refine_events_preserve_both_real_channels():
                     assert task.cancelled() and closed.is_set() and not foreign.done()
                 else:
                     release.set();result=await task
-                    assert (isinstance(result,dict) and result.get("reply")=="ready") is (mode=="normal")
-                    assert events[-1]["kind"]==("done" if mode=="normal" else "error")
+                    assert (isinstance(result,dict) and result.get("reply")=="ready") is (mode in ("normal","opt-out"))
+                    assert events[-1]["kind"]==("done" if mode in ("normal","opt-out") else "error")
                     assert closed.is_set() and not foreign.done()
             finally:
                 for owned in (task,foreign):
                     if not owned.done():owned.cancel()
                 await asyncio.gather(task,foreign,return_exceptions=True)
-    for mode in ("normal","partial-error","cancel"):asyncio.run(scenario(mode))
+    for mode in ("normal","partial-error","cancel","opt-out"):asyncio.run(scenario(mode))
     check("attributed refiner keeps simultaneous actual content/reasoning, completion and own cancellation",True)
 
 

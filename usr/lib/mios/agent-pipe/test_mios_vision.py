@@ -630,6 +630,8 @@ def test_context_budget_pruning_overflow() -> None:
     print(f"ok: context overflow pruning {raw_tokens} -> {pruned_tokens} tokens, HTTP 200 pass (two-sided control)")
 
 def test_client_tools_relays_tool_choice_none_and_pruning() -> None:
+    original_contract=mios_vision._agent_contract
+    mios_vision.configure(agent_contract=lambda: "")
     posted_payloads = []
     stream_payloads = []
 
@@ -700,12 +702,15 @@ def test_client_tools_relays_tool_choice_none_and_pruning() -> None:
         assert "tools" not in stream_payloads[0], stream_payloads[0]
         assert "tool_choice" not in stream_payloads[0], stream_payloads[0]
 
-        # Negative control: tool_choice "auto" retains tools and tool_choice
+        assert stream_payloads[0]["chat_template_kwargs"]["enable_thinking"] is True
+        # Negative control: explicit thinking opt-out and tool ownership survive.
+        body_neg["chat_template_kwargs"]={"enable_thinking":False}
         resp_stream_neg = asyncio.run(mios_vision._client_tools_stream_relay(body_neg, "cid-s2", "m"))
         asyncio.run(_consume_stream(resp_stream_neg))
         assert len(stream_payloads) == 2, stream_payloads
         assert "tools" in stream_payloads[1] and len(stream_payloads[1]["tools"]) == 1, stream_payloads[1]
         assert stream_payloads[1].get("tool_choice") == "auto", stream_payloads[1]
+        assert stream_payloads[1]["chat_template_kwargs"]["enable_thinking"] is False
 
         # 3. Pruning under context overflow in _client_tools_relay
         large_body = {
@@ -726,6 +731,7 @@ def test_client_tools_relays_tool_choice_none_and_pruning() -> None:
     finally:
         mios_vision._get_client = orig_get_client
         mios_vision._pick_tool_backend = orig_pick
+        mios_vision._agent_contract = original_contract
     print("ok: _client_tools_relay and _client_tools_stream_relay strip tools & prune overflow (two-sided control)")
 
 

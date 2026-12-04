@@ -684,6 +684,12 @@ def _test_real_refine_conversation_chain():
                 yield "data: " + json.dumps({"model": "refine-fixture", "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
                 yield ""
                 yield "data: [DONE]"
+            async def aiter_bytes(self, chunk_size=None):
+                if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+                    yield await self.aread()
+                    return
+                async for line in self.aiter_lines():
+                    yield (line + "\n").encode()
         class ReplyClient(refine._FakeClient):
             def stream(self, *args, **kwargs): return ReplyStream(self._body)
         refine._FAKE.AsyncClient = lambda timeout=None: ReplyClient(refine._FAKE.body)
@@ -902,6 +908,12 @@ class _RespHttpxResp:
             yield ""
         yield "data: [DONE]"
         yield ""
+    async def aiter_bytes(self, chunk_size=None):
+        if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+            yield await self.aread()
+            return
+        async for line in self.aiter_lines():
+            yield (line + "\n").encode()
 
 class _RespHttpxClient:
     """Async-context-manager httpx.AsyncClient stand-in returning a canned answer."""
@@ -1153,6 +1165,12 @@ def _test_responses_api():
               namespace_events[-1]["response"]["output"][0]["namespace"] == "catalog"
               and any(e.get("item", {}).get("namespace") == "catalog" for e in namespace_events))
 
+        asyncio.run(mios_chat.responses_api_logic(FakeRequest({"model":"m","input":"visible opt-out",
+            "chat_template_kwargs":{"enable_thinking":False},"max_output_tokens":31})))
+        check("responses preserves explicit thinking opt-out and output cap for the visible pipeline",
+              _RespHttpxClient.last_post_json["chat_template_kwargs"]=={"enable_thinking":False}
+              and _RespHttpxClient.last_post_json["max_tokens"]==31)
+
         # 7. Streaming (stream: true) SSE event sequence
         _RespHttpxClient._payload = {
             "choices": [{"message": {"content": "STREAMED HELLO"}}],
@@ -1394,7 +1412,7 @@ def _test_responses_api():
               result["model"]=="mios-ai" and result["output_text"]=="One combined answer."
               and len(traces)==2 and {v["mios_participant"]["model"] for v in traces}=={"model-a","model-b"}
               and [v["status"] for v in traces]==["completed","incomplete"]
-              and [v["summary"][0]["text"] for v in traces]==["Actual model A draft.","Actual model B reason."])
+              and [v["summary"][0]["text"].split("] ",1)[-1] for v in traces]==["Actual model A draft.","Actual model B reason."])
         check("responses per-model termination leaves aggregate completion for the combined answer",
               [v["type"] for v in attributed].count("response.completed")==1
               and attributed[-1]["type"]=="response.completed")
@@ -1936,6 +1954,12 @@ def _test_tool_choice_none_stripping():
                             yield line.decode()
                     if pending:
                         yield pending.decode()
+                async def aiter_bytes(self, chunk_size=None):
+                    if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+                        yield await self.aread()
+                        return
+                    async for line in self.aiter_lines():
+                        yield (line + "\n").encode()
             try:
                 yield StreamReply()
             finally:

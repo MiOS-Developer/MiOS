@@ -61,6 +61,12 @@ class _StreamResp:
     async def aiter_lines(self):
         for ln in self._lines:
             yield ln
+    async def aiter_bytes(self, chunk_size=None):
+        if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
+            yield await self.aread()
+            return
+        async for line in self.aiter_lines():
+            yield (line + "\n").encode()
 
 class _FakeStreamClient:
     """Records the last client.stream() + replays a scripted SSE line list."""
@@ -153,7 +159,7 @@ async def _happy():
     ok(b["stream"] is False, "stream forced False (non-streaming dispatch)")
     ok(b["max_tokens"] == 512, "max_tokens defaulted from _num_predict_cap_for")
     ok(b.get("chat_template_kwargs") == {"enable_thinking": False},
-       "thinking channel disabled so /v1 renders content not reasoning")
+       "nonvisible complete helper retains its existing template policy")
     ok("options" not in b and "think" not in b,
        "legacy options/think stripped from the /v1 body")
     ok(name == "secondary", "returns the dispatched agent name")
@@ -208,8 +214,8 @@ async def _stream_happy():
     ok(b["stream"] is True, "stream forced True (streaming dispatch)")
     ok(b["model"] == "mios-secondary", "body carries the agent's model")
     ok(b["max_tokens"] == 512, "max_tokens defaulted from _num_predict_cap_for")
-    ok(b.get("chat_template_kwargs") == {"enable_thinking": False},
-       "thinking channel disabled so /v1 renders content not reasoning")
+    ok(b.get("chat_template_kwargs") == {"enable_thinking": True},
+       "visible stream requests thinking without fabricating a returned channel")
     ok("options" not in b and "think" not in b,
        "legacy options/think stripped from the /v1 body")
     frags = []
@@ -986,3 +992,41 @@ def _test_kv_cancelled_review_does_not_checkpoint():
     print("cancelled/deadline review skips optional KV save, drains HTTPX before admission release, cancels in-progress snapshot without fallback or orphan: OK")
 
 _test_kv_cancelled_review_does_not_checkpoint()
+
+
+def _test_visible_thinking_payload_and_opt_out_contract():
+    import httpx
+    from mios_pipe.routing import agent_call as actual
+    async def case(caller=None,model=None,unsupported=False,no_reasoning=False):
+        _configure();requests=[];events=[]
+        cfg={"endpoint":"https://thinking.invalid/v1","model":"actual-model","lane":"cpu"}
+        if model is not None:cfg["chat_template_kwargs"]={"enable_thinking":model}
+        payload={"model":"actual-model","messages":[],"max_tokens":37}
+        if caller is not None:payload["chat_template_kwargs"]={"enable_thinking":caller,"operator_option":"retained"}
+        def respond(request):
+            body=json.loads(request.content);requests.append(body)
+            delta={"content":"Actual answer."}
+            if not no_reasoning:delta["reasoning_content"]="Actual upstream reasoning."
+            text="data: "+json.dumps({"choices":[{"delta":delta,"finish_reason":"stop"}]})+"\n\ndata: [DONE]\n\n"
+            return httpx.Response(400,json={"error":"unsupported native profile"}) if unsupported else httpx.Response(200,text=text)
+        class Queue:
+            async def put(self,item):events.append(item)
+            def put_nowait(self,item):events.append(item)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            name,text=await actual._call_agent_stream_inner_orig("node:visible",cfg,payload,{},client,Queue(),prefer_cpu=False)
+        expected=caller is not False and model is not False
+        assert requests[0]["chat_template_kwargs"]["enable_thinking"] is expected, requests
+        assert requests[0]["max_tokens"]==37 and requests[0]["model"]=="actual-model"
+        if caller is not None:assert requests[0]["chat_template_kwargs"]["operator_option"]=="retained"
+        if unsupported:
+            assert text=="" and any(item[0]=="SE" and item[2]["kind"]=="error" for item in events)
+            assert not any(item[0]=="SE" and item[2]["kind"]=="done" for item in events)
+        else:
+            assert text=="Actual answer."
+            if no_reasoning:assert not any(item[0]=="SF" and item[2]["kind"]=="reasoning" for item in events)
+    for caller,model in ((None,None),(False,None),(True,False),(False,True),(True,True)):
+        asyncio.run(case(caller,model))
+    asyncio.run(case(unsupported=True));asyncio.run(case(no_reasoning=True))
+    print("VISIBLE THINKING PASS: real outgoing True, exact opt-outs/caps, unsupported error and no invented reasoning")
+
+_test_visible_thinking_payload_and_opt_out_contract()

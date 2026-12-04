@@ -1713,6 +1713,7 @@ async def chat_completions_logic(request: Request) -> Any:
                         await queue.put((token_val, is_re))
                     from mios_sse import ParticipantStream, _sse_participant
                     refine_streams = {}
+                    refine_closed = set()
                     async def _on_refine_event(value):
                         attempt = value.get("attempt", 0)
                         participant = refine_streams.setdefault(attempt, ParticipantStream(
@@ -1722,9 +1723,11 @@ async def chat_completions_logic(request: Request) -> Any:
                             model=value.get("model"), finish_reason=value.get("finish_reason"), error=value.get("error"))
                         if value.get("buffered"): event["buffered"] = True
                         await queue.put({"participant": event})
+                        if value["kind"] in {"done", "error"}:
+                            refine_closed.add(attempt)
                     refine_task = asyncio.create_task(
                         refine_intent(last_user_text, messages, **(
-                            {"on_event": _on_refine_event} if refine_intent is _REAL_REFINE_INTENT
+                            {"on_event": _on_refine_event, "chat_template_kwargs": body.get("chat_template_kwargs")} if refine_intent is _REAL_REFINE_INTENT
                             else {"on_token": _on_refine_token}))
                     )
 
@@ -1744,6 +1747,10 @@ async def chat_completions_logic(request: Request) -> Any:
                                 continue
 
                         refined = await refine_task
+                        for attempt, participant in refine_streams.items():
+                            if attempt not in refine_closed:
+                                yield _sse_participant(participant.event("error", error="refine_unavailable"),
+                                    chat_id=chat_id, model=model)
                     finally:
                         if not refine_task.done():
                             refine_task.cancel()
@@ -2165,7 +2172,7 @@ async def responses_api_logic(request: Request) -> Any:
         cc_payload["store"] = body["store"]
     if body.get("max_output_tokens") is not None:
         cc_payload["max_tokens"] = body["max_output_tokens"]
-    for key in ("temperature", "top_p", "parallel_tool_calls", "stop"):
+    for key in ("temperature", "top_p", "parallel_tool_calls", "stop", "chat_template_kwargs"):
         if key in body:
             cc_payload[key] = body[key]
 
@@ -2869,7 +2876,8 @@ async def _kernel_multi_task_handler(decision, **ctx):
                         _vdag, refined, request=request, streaming=streaming, chat_id=chat_id,
                         model=model, session_id=session_id,
                         last_user_text=last_user_text,
-                        persona_system=_persona_system)
+                        persona_system=_persona_system,
+                        chat_template_kwargs=(ctx.get("body") or {}).get("chat_template_kwargs"))
 
             if PLANNER_ENABLED:
                 _adag = _agent_dag_from_tasks(queued)
@@ -2881,7 +2889,8 @@ async def _kernel_multi_task_handler(decision, **ctx):
                         _adag, refined, request=request, streaming=streaming, chat_id=chat_id,
                         model=model, session_id=session_id,
                         last_user_text=last_user_text,
-                        persona_system=_persona_system)
+                        persona_system=_persona_system,
+                        chat_template_kwargs=(ctx.get("body") or {}).get("chat_template_kwargs"))
 
             active = queued[0]
             ctx["last_user_text"] = str(active.get("refined_text")
@@ -2916,7 +2925,8 @@ async def _kernel_multi_task_handler(decision, **ctx):
     return await _respond_agent_dag(
         _dag, refined, request=request, streaming=streaming, chat_id=chat_id, model=model,
         session_id=session_id, last_user_text=last_user_text,
-        persona_system=_persona_system)
+        persona_system=_persona_system,
+                        chat_template_kwargs=(ctx.get("body") or {}).get("chat_template_kwargs"))
 
 async def _kernel_agent_handler(decision, **ctx):
     refined = ctx.get("refined") or {}
@@ -3062,4 +3072,5 @@ async def _kernel_agent_handler(decision, **ctx):
         messages=messages, request=ctx.get("request"),
         persist_response=ctx.get("store_response", True),
         max_tokens=(ctx.get("body") or {}).get("max_tokens"),
-        requested_model=(ctx.get("body") or {}).get("model"))
+        requested_model=(ctx.get("body") or {}).get("model"),
+        chat_template_kwargs=(ctx.get("body") or {}).get("chat_template_kwargs"))

@@ -1603,7 +1603,8 @@ async def _client_tools_stream_relay(body: dict, chat_id: str, model: str) -> An
     tbody = dict(body)
     tbody["model"] = _mdl
     tbody["messages"] = _client_tools_inject_identity(list(body.get("messages") or []))
-    tbody["chat_template_kwargs"] = {"enable_thinking": True}
+    from mios_sse import visible_thinking_payload, target_thinking_config
+    tbody = visible_thinking_payload(tbody, model_config=target_thinking_config(_url, _mdl))
     tbody["stream"] = True
     tbody.setdefault("parallel_tool_calls", False)
     for _k in ("mios_flags", "_allow_write", "num_ctx"):

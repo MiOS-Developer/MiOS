@@ -356,7 +356,7 @@ async def _registered_cpu_completion(messages: list, attempted: set, max_tokens=
     return ""
 
 async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None,
-                                    messages=None, on_event=None, turn_id=""):
+                                    messages=None, on_event=None, turn_id="", caller_template=None):
     """Independent, read-only second opinions run alongside the main tool loop."""
     caller = (_call_agent_stream or _call_agent_complete) if on_event is not None else _call_agent_complete
     if not names or not all((_get_agent_registry, _live_agent_names, caller, _get_client)):
@@ -407,6 +407,10 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                     + (history or [{"role": "user", "content": query}]),
                     "max_tokens": limit, "stream": False, "tool_choice": "none", "store": False,
                     "chat_template_kwargs": {"enable_thinking": False}}
+                if on_event is not None:
+                    from mios_sse import visible_thinking_payload
+                    body.pop("chat_template_kwargs", None)
+                    body = visible_thinking_payload(body, model_config=cfg, caller_template=caller_template)
                 async def review(name=name, cfg=cfg, body=body):
                     if on_event is None:
                         return await _call_agent_complete(name, cfg, body,
@@ -469,11 +473,6 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
             if not task.done():
                 task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
-    if timed_out:
-        for state in streams:
-            if not state["terminal"]:
-                await emit_stream_event(on_event, {"participant": state["participant"].event(
-                    "error", error="review_timeout")})
     return [(name, text.strip()) for result in results
             if isinstance(result, tuple) and len(result) == 2
             for name, text in [result] if isinstance(text, str) and text.strip()]
@@ -574,13 +573,19 @@ async def _respond_native_loop_direct(
             try:
                 yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
                 _streamed_parts: list = []
+                _open_participants = {}
                 async for _s in drain_stream_task(_wtask, _q):
                     if _s is None:
                         yield b": keepalive\n\n"
                         continue
                     if isinstance(_s, dict):
                         if _s.get("participant"):
-                            yield _sse_participant(_s["participant"], chat_id=chat_id, model=model)
+                            event = _s["participant"]
+                            if event["kind"] in {"done", "error"}:
+                                _open_participants.pop(event["id"], None)
+                            else:
+                                _open_participants[event["id"]] = event
+                            yield _sse_participant(event, chat_id=chat_id, model=model)
                         elif _s.get("reasoning"):
                             yield _sse_reasoning(str(_s["reasoning"]),
                                                  chat_id=chat_id, model=model)
@@ -597,6 +602,9 @@ async def _respond_native_loop_direct(
                                               label=str(_s["label"]),
                                               detail=_s.get("detail"))
                 await _wtask
+                for event in _open_participants.values():
+                    yield _sse_participant({**event, "sequence": event["sequence"] + 1,
+                        "kind": "error", "error": "stage_incomplete"}, chat_id=chat_id, model=model)
                 _resp = _holder.get("resp")
                 if _holder.get("err") or getattr(_resp, "status_code", 200) >= 400:
                     try:
@@ -1222,6 +1230,10 @@ async def _respond_native_loop_direct(
             _msgs.append({"role": "system", "content":
                 "Keep your reply concise and direct (max 100 words) so it finishes cleanly."})
         _live_emit = kwargs.get("_stream_emit") or emit
+        from mios_sse import visible_thinking_payload, target_thinking_config
+        _visible_template = visible_thinking_payload({}, model_config=target_thinking_config(
+            _backend, _backend_model, _get_agent_registry() if _get_agent_registry else {}),
+            caller_template=kwargs.get("chat_template_kwargs"))["chat_template_kwargs"]
         _primary_stream = ParticipantStream(chat_id, str(force_delegate or "primary"),
             model=_backend_model, lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="primary")
         _primary_state = {"terminal": False}
@@ -1241,9 +1253,10 @@ async def _respond_native_loop_direct(
         _reviews = asyncio.create_task(_selected_council_reviews(
             target_agents if not force_delegate else [], last_user_text,
             _backend, kwargs.get("max_tokens"), messages=messages,
-            on_event=send_stream if _live_emit else None, turn_id=chat_id))
+            on_event=send_stream if _live_emit else None, turn_id=chat_id,
+            caller_template=kwargs.get("chat_template_kwargs")))
         try:
-            _stream_options = {"on_delta": primary_delta} if _live_emit else {}
+            _stream_options = {"on_delta": primary_delta, "chat_template_kwargs": _visible_template} if _live_emit else {}
             _m2 = await _v1_secondary_tool_loop(
                 _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
                 _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
@@ -1293,6 +1306,8 @@ async def _respond_native_loop_direct(
         _pb = {"model": _backend_model, "messages": _m2, "stream": False,
                "parallel_tool_calls": _endpoint_supports_parallel_tools(_backend),
                "chat_template_kwargs": {"enable_thinking": False}}
+        if _live_emit:
+            _pb["chat_template_kwargs"] = _visible_template
         if kwargs.get("max_tokens") is not None:
             _pb["max_tokens"] = kwargs["max_tokens"]
         elif _cpu_compact:
@@ -1438,7 +1453,7 @@ async def _respond_native_loop_direct(
                 _raw, refined, session_id=session_id,
                 original_user_text=last_user_text, persona_system=persona_system,
                 agent_tools=_fired, max_tokens=kwargs.get("max_tokens"),
-                **({"on_delta": polish_delta} if _live_emit else {}))
+                **({"on_delta": polish_delta, "chat_template_kwargs": kwargs.get("chat_template_kwargs")} if _live_emit else {}))
             if _p:
                 _ans = _p
         except Exception as _e:  # noqa: BLE001

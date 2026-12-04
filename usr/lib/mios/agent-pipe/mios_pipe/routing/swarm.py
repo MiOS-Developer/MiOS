@@ -309,7 +309,10 @@ def _agent_dag_from_tasks(tasks: list, live_agents: Optional[set] = None,
 async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                              streaming: bool, chat_id: str, model: str,
                              session_id: Optional[str], last_user_text: str,
-                             persona_system: str, request=None):
+                             persona_system: str, request=None, chat_template_kwargs=None):
+    if isinstance(chat_template_kwargs, dict) and type(chat_template_kwargs.get("enable_thinking")) is bool:
+        dag = {**dag, "nodes": [{**node, "_chat_template_kwargs": dict(chat_template_kwargs)}
+                                for node in dag.get("nodes") or []]}
     _dag_deep = bool(refined and (refined.get("deep") or refined.get("deep_research")))
     _dag_has_local = any(n.get("local_state") for n in (dag.get("nodes") or []))
 
@@ -537,7 +540,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
         if _bypass_main is not None:
             main = _bypass_main or _strip_think_tags(merged)
         elif _synth_in.strip():
-            stream_options = {"on_delta": on_delta} if on_delta is not None else {}
+            stream_options = {"on_delta": on_delta, "chat_template_kwargs": chat_template_kwargs} if on_delta is not None else {}
             polished_raw = await polish_response(
                 _synth_in, refined, session_id=session_id,
                 original_user_text=last_user_text,
@@ -795,13 +798,20 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                     event["buffered"] = True
                 await synth_queue.put(event)
             synth_task = asyncio.create_task(_synthesise(dag_result, on_delta=synth_delta))
+            synth_terminal = False
+            synth_active = False
             try:
                 async for value in drain_stream_task(synth_task, synth_queue):
                     if value is None:
                         yield b": keepalive\n\n"
                     else:
+                        synth_active = True
+                        synth_terminal = value["kind"] in {"done", "error"}
                         yield _sse_participant(value, chat_id=chat_id, model=model)
                 envelope, main, _needs_fb = await synth_task
+                if synth_active and not synth_terminal:
+                    yield _sse_participant(synth_stream.event("error", error="synthesis_unavailable"),
+                        chat_id=chat_id, model=model)
             finally:
                 if not synth_task.done():
                     synth_task.cancel()

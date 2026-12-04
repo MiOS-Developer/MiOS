@@ -527,7 +527,8 @@ def t_real_stream_deltas_backpressure_and_partial_failure():
     wire = [_decode(e._sse_participant(v, chat_id="turn", model="mios-ai")) for v in events]
     assert all(v["model"] == "mios-ai" and v["choices"][0]["finish_reason"] is None for v in wire)
     assert all("content" not in v["choices"][0]["delta"] for v in wire)
-    assert wire[1]["choices"][0]["delta"]["reasoning_content"] == "real draft"
+    assert wire[1]["choices"][0]["delta"]["reasoning_content"].endswith("real draft")
+    assert "actual-model" in wire[1]["choices"][0]["delta"]["reasoning_content"]
     assert [v["mios_participant"]["sequence"] for v in wire] == [0, 1, 2]
     assert len({v["mios_participant"]["id"] for v in wire}) == 1
     assert not any(b'[DONE]' in e._sse_participant(v, chat_id="turn", model="mios-ai") for v in events)
@@ -542,9 +543,9 @@ def t_real_stream_deltas_backpressure_and_partial_failure():
         assert result["buffered"] is True and seen==[{
             "kind":"content","text":"actual completion","model":"actual","buffered":True}]
         parts=[
-            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"status","arguments":'{"x":'}},
+            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"sta","arguments":'{"x":'}},
                 {"index":1,"id":"call_b","function":{"name":"clock","arguments":"{}"}}]}}]},
-            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"status","arguments":"1}"}}]}}]},
+            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"tus","arguments":"1}"}}]}}]},
             {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}]
         body="".join("data: "+json.dumps(v)+"\n\n" for v in parts)+"data: [DONE]\n\n"
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,text=body))) as client:
@@ -564,8 +565,212 @@ def t_real_stream_deltas_backpressure_and_partial_failure():
     check("stream parser: real tool fragments, explicit buffered fallback and incomplete/error rejection",True)
 
 
+
+def t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback():
+    import ast, copy, pathlib, types, httpx
+    payload={"max_tokens":23,"model":"same","chat_template_kwargs":{"operator_option":"keep"}}
+    registry={"a":{"endpoint":"https://same.invalid/v1","model":"same","chat_template_kwargs":{"enable_thinking":True}},
+              "b":{"endpoint":"https://same.invalid/v1","model":"same","chat_template_kwargs":{"enable_thinking":False}}}
+    policy=e.target_thinking_config("https://same.invalid/v1","same",registry)
+    actual=e.visible_thinking_payload(payload,model_config=policy,caller_template={"enable_thinking":True})
+    assert actual["chat_template_kwargs"]=={"operator_option":"keep","enable_thinking":False} and actual["max_tokens"]==23
+    assert e.target_thinking_config("https://other.invalid/v1","same",registry)=={}
+    assert e.visible_thinking_payload(payload,caller_template={"enable_thinking":False})["chat_template_kwargs"]["enable_thinking"] is False
+    async def bounds(error_body=False):
+        class LongLine(httpx.AsyncByteStream):
+            consumed = 0
+            closed = False
+            async def __aiter__(self):
+                for _ in range(192):
+                    self.consumed += 65536
+                    yield b"x" * 65536
+                await asyncio.Event().wait()
+            async def aclose(self): self.closed = True
+        stream = LongLine()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(400 if error_body else 200,stream=stream))) as client:
+            async def collect():
+                if error_body:
+                    async with client.stream("GET", "https://fixture.invalid/") as response:
+                        return await e.bounded_response_body(response)
+                return await e.collect_chat_stream(client,"https://fixture.invalid/",{},headers={},timeout=None,on_delta=None)
+            try:
+                await asyncio.wait_for(collect(), .5)
+            except e.ChatStreamError as error:
+                assert str(error)=="stream_size_limit"
+            else: raise AssertionError("unterminated/error body exceeded bound")
+            assert stream.consumed <= 8*1024*1024+65536 and stream.closed and not client.is_closed
+    asyncio.run(bounds());asyncio.run(bounds(True))
+    async def fragments():
+        rows=[{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"read","arguments":"{"}}]}}]},
+              {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"}"}}]},"finish_reason":"tool_calls"}]}]
+        text="".join("data: "+json.dumps(row)+"\n\n" for row in rows)+"data: [DONE]\n\n"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,text=text))) as client:
+            result=await e.collect_chat_stream(client,"https://fixture.invalid/",{},headers={},timeout=1,on_delta=None)
+        assert result["choices"][0]["message"]["tool_calls"][0]["function"]["name"]=="readread"
+    asyncio.run(fragments())
+    source=pathlib.Path(__file__).resolve().parents[3]/"share/mios/owui/pipes/mios_agent_pipe.py"
+    tree=ast.parse(source.read_bytes())
+    pipe=next(node for node in ast.walk(tree) if isinstance(node,ast.AsyncFunctionDef) and node.name=="pipe")
+    close=next(node for node in ast.walk(pipe) if isinstance(node,ast.FunctionDef) and node.name=="_think_close")
+    loop=next(node for node in ast.walk(pipe) if isinstance(node,ast.AsyncFor) and isinstance(node.target,ast.Name) and node.target.id=="raw_line")
+    wrapper=ast.parse("async def consume(resp,self,__event_emitter__=None):\n _think_open=False\n _answer_started=False\n raw_buffer=''\n reasoning_buffer=''\n any_text=False\n _stream_error=False\n _aggregate_finish=None\n _tool_handoff=False\n _stream_bytes=0\n").body[0]
+    wrapper.body += [copy.deepcopy(close),copy.deepcopy(loop)]
+    wrapper.body += ast.parse("if _think_open:\n yield _think_close()\nif _aggregate_finish == 'stop' and not _stream_error:\n yield raw_buffer\n").body
+    ns={"json":json};exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper],type_ignores=[])),str(source),"exec"),ns)
+    a=e.ParticipantStream("ui","node:a",model="actual-a",lane="cpu",stage="council")
+    b=e.ParticipantStream("ui","node:b",model="actual-b",lane="gpu",stage="dag")
+    blocks=[e._sse_participant(a.event("reasoning",text="A reason one"),chat_id="ui",model="mios-ai"),
+            e._sse_participant(b.event("content",text="B actual draft"),chat_id="ui",model="mios-ai"),
+            e._sse_participant(a.event("reasoning",text="A reason two"),chat_id="ui",model="mios-ai"),
+            e._sse_chunk("One final answer.",chat_id="ui",model="mios-ai"),
+            e._sse_chunk("",chat_id="ui",model="mios-ai",finish_reason="stop"),e._sse_done()]
+    async def lines():
+        for block in blocks:
+            if b"[DONE]" not in block:
+                body=json.loads(block.decode()[6:]);body.pop("mios_participant",None);body.pop("mios_status",None)
+                block=("data: "+json.dumps(body)+"\n\n").encode()
+            yield block
+    async def emit(*args,**kwargs): pass
+    async def render():return "".join([text async for text in ns["consume"](types.SimpleNamespace(content=lines()),types.SimpleNamespace(_emit=emit))])
+    rendered=asyncio.run(render())
+    assert rendered.count("<think>")==rendered.count("</think>")==1
+    assert all(text in rendered for text in ("actual-a","cpu","council","actual-b","gpu","dag","A reason one","A reason two","B actual draft"))
+    assert rendered.split("</think>",1)[1].strip()=="One final answer."
+    check("byte bounds precede line/error buffering; literal fragments; actual maintained Pipe renders interleaved labels without metadata",True)
+
+
+def t_stage_callback_deadlines_reap_only_owned_work():
+    import types
+    from unittest import mock
+    from mios_pipe.routing import refine, native_loop, fanout
+    from mios_pipe.lifecycle import verity
+    async def refine_case(result_mode):
+        q=asyncio.Queue(maxsize=1);closed=asyncio.Event()
+        async def inner(user,history,on_token,on_event=None,**kwargs):
+            try:
+                await on_event({"kind":"start","model":"fixture"})
+                if result_mode=="stall":await asyncio.Event().wait()
+                return {"intent":"chat"} if result_mode=="done" else None
+            finally:closed.set()
+        foreign=asyncio.create_task(asyncio.Event().wait())
+        try:
+            with mock.patch.multiple(refine,_refine_intent=inner,REFINE_TIMEOUT_S=.01,log=types.SimpleNamespace(warning=lambda *args:None)):
+                assert await asyncio.wait_for(refine.refine_intent("q",on_event=q.put),.2) is None
+            assert closed.is_set() and not foreign.done()
+        finally:foreign.cancel();await asyncio.gather(foreign,return_exceptions=True)
+    async def polish_case(mode):
+        q=asyncio.Queue(maxsize=1);closed=asyncio.Event()
+        async def inner(*args,on_delta=None,**kwargs):
+            try:
+                await on_delta({"kind":"start","model":"fixture"})
+                if mode=="stall":await asyncio.Event().wait()
+                await on_delta({"kind":mode,"model":"fixture"})
+                return "complete"
+            finally:closed.set()
+        with mock.patch.multiple(verity,_polish_response=inner,POLISH_TIMEOUT_S=.01):
+            assert await asyncio.wait_for(verity.polish_response("raw",{},on_delta=q.put),.2) is None
+        assert closed.is_set()
+    async def reviewers():
+        outer=asyncio.Queue(maxsize=1);closed=asyncio.Event()
+        cfg={"model":"fixture","endpoint":"https://review.invalid/v1","lane":"cpu"}
+        async def engine(name,cfg,body,headers,client,q,**kwargs):
+            try:
+                await q.put(("SF",name,{"kind":"content","text":"actual"}))
+                await asyncio.Event().wait()
+            finally:closed.set()
+        async def live():return {"node:x"}
+        async def client():return object()
+        with mock.patch.multiple(native_loop,COUNCIL_REVIEW_TIMEOUT_S=.01,COUNCIL_REVIEW_MAX_TOKENS=8,
+                _get_agent_registry=lambda:{"node:x":cfg},_live_agent_names=live,_get_client=client,
+                _call_agent_stream=engine,_call_agent_complete=engine,_agent_lane=lambda cfg:"cpu"):
+            await asyncio.wait_for(native_loop._selected_council_reviews(["node:x"],"q","https://main.invalid/v1",on_event=outer.put),.2)
+        assert closed.is_set()
+        closed.clear();outer=asyncio.Queue(maxsize=1)
+        with mock.patch.object(fanout,"_AGENT_REGISTRY",{"node:x":cfg}),mock.patch.dict(fanout._TC,{
+                "enabled":True,"live":live,"client":client,"stream":engine,"tool_backend":None,
+                "binding":None,"timeout_s":.5,"max_tokens":8}):
+            assert await asyncio.wait_for(fanout.tools_council([{"role":"user","content":"q"}],emit_event=outer.put),.75)==[]
+        assert closed.is_set()
+        closed.clear();outer=asyncio.Queue(maxsize=1)
+        async def complete_or_wait(name,*args,**kwargs):
+            if name=="node:done":return name,"Completed finding before the deadline."
+            return await engine(name,*args,**kwargs)
+        async def live_two():return {"node:x","node:done"}
+        registry={"node:x":cfg,"node:done":{**cfg,"endpoint":"https://completed.invalid/v1"}}
+        with mock.patch.object(fanout,"_AGENT_REGISTRY",registry),mock.patch.dict(fanout._TC,{
+                "enabled":True,"live":live_two,"client":client,"stream":complete_or_wait,"tool_backend":None,
+                "binding":None,"timeout_s":.5,"max_tokens":8}):
+            notes=await asyncio.wait_for(fanout.tools_council([{"role":"user","content":"q"}],emit_event=outer.put),.75)
+        assert dict(notes)=={"node:done":"Completed finding before the deadline."} and closed.is_set()
+    for mode in ("stall","done","error"):asyncio.run(refine_case(mode))
+    for mode in ("stall","done","error"):asyncio.run(polish_case(mode))
+    asyncio.run(reviewers())
+    check("stopped callback consumers cannot extend refine/polish/native/frontend stage deadlines or leak owned engines",True)
+
+
+def t_actual_pipe_final_ack_and_error_contract():
+    """Execute the maintained Pipe's actual main try/finally consumer body."""
+    import ast,copy,pathlib,types
+    source=pathlib.Path(__file__).resolve().parents[3]/"share/mios/owui/pipes/mios_agent_pipe.py"
+    tree=ast.parse(source.read_bytes())
+    pipe=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=="pipe")
+    close=next(n for n in ast.walk(pipe) if isinstance(n,ast.FunctionDef) and n.name=="_think_close")
+    main=next(n for n in pipe.body if isinstance(n,ast.Try) and any(isinstance(v,ast.AsyncWith) and "ClientSession" in ast.dump(v) for v in n.body))
+    wrapper=ast.parse("async def consume(self,frames):\n raw_buffer=''\n reasoning_buffer=''\n any_text=False\n _think_open=False\n _answer_started=False\n _stream_error=False\n _aggregate_finish=None\n _tool_handoff=False\n _stream_bytes=0\n __event_emitter__=None\n __event_call__=None\n body={}\n messages=[]\n url='https://fixture.invalid/'\n headers={}\n timeout=None\n _dispatch_ts=0\n stop_tail=asyncio.Event()\n async def tail():\n  await stop_tail.wait()\n tail_task=asyncio.create_task(tail())\n").body[0]
+    wrapper.body += [copy.deepcopy(close),copy.deepcopy(main)]
+    async def case(mode):
+        calls=[];emitted=[];closed=[]
+        reason=e._sse_participant(e.ParticipantStream("x","review",model="actual-review",lane="cpu",stage="council").event("reasoning",text="Advisory only"),chat_id="x",model="mios-ai")
+        partial=e._sse_chunk("Unacknowledged partial",chat_id="x",model="mios-ai")
+        final=e._sse_chunk("Acknowledged final.",chat_id="x",model="mios-ai")
+        finish=e._sse_chunk("",chat_id="x",model="mios-ai",finish_reason="stop")
+        error=b'data: {"error":{"message":"private diagnostic"}}\n\n'
+        tool=b'data: {"choices":[{"delta":{"tool_calls":[{"id":"read","function":{"name":"system_status","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+        frames={"advisory-error":[reason,error],"partial-error":[partial,error],"unack-eof":[partial],
+            "late-error":[partial,finish,error],"normal":[reason,final,finish,e._sse_done()],
+            "tool-ack":[tool,e._sse_done()]}[mode]
+        async def lines():
+            for frame in frames:yield frame
+        class Response:
+            status=200
+            def __init__(self):self.content=lines()
+            async def __aenter__(self):return self
+            async def __aexit__(self,*args):closed.append(True)
+        class Session:
+            async def __aenter__(self):return self
+            async def __aexit__(self,*args):pass
+            def post(self,*args,**kwargs):return Response()
+        async def emit(*args,**kwargs):emitted.append(args[-1])
+        async def polish(*args,**kwargs):calls.append(("polish",args));return "polished"
+        async def confirm(*args,**kwargs):
+            calls.append(("confirm",args))
+            if False:yield ""
+        ns={"asyncio":asyncio,"json":json,"aiohttp":types.SimpleNamespace(ClientSession=lambda **kwargs:Session())}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(wrapper)],type_ignores=[])),str(source),"exec"),ns)
+        instance=types.SimpleNamespace(valves=types.SimpleNamespace(POLISH_ENABLED=mode!="normal",TIMEOUT_S=0),
+            _emit=emit,_polish_via_cpu=polish,_confirm_and_followup=confirm)
+        before=set(asyncio.all_tasks())
+        output="".join([text async for text in ns["consume"](instance,frames)])
+        assert closed and set(asyncio.all_tasks())==before
+        assert "private diagnostic" not in output
+        outside=output.rsplit("</think>",1)[-1]
+        if mode=="normal":
+            assert outside.strip()=="Acknowledged final." and len(calls)==1 and calls[0][0]=="confirm"
+            assert calls[0][1][0]=="Acknowledged final." and "Advisory" not in calls[0][1][0]
+        elif mode=="tool-ack":
+            assert "Tool handoff acknowledged" in output and not calls and "Inference unfinished" not in emitted
+        else:
+            assert not calls and "unfinished" in outside and "Unacknowledged partial" not in outside
+            assert not any(value=="✅" for value in emitted)
+    for mode in ("advisory-error","partial-error","unack-eof","late-error","normal","tool-ack"):
+        asyncio.run(case(mode))
+    check("actual Pipe rejects advisory/error and unacknowledged partial finals before polish/storage; normal final/tool ack and own cleanup remain honest",True)
+
 def _run_all_folded_sse_suites():
     t_real_stream_deltas_backpressure_and_partial_failure()
+    t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback()
+    t_stage_callback_deadlines_reap_only_owned_work()
+    t_actual_pipe_final_ack_and_error_contract()
     t_deferred_chat_response_asgi()
     rc = _run_extra_streaming()
     if rc not in (None, 0) or _fails:

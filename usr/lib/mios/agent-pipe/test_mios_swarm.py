@@ -387,6 +387,7 @@ def test_live_combined_synthesis_preserves_verified_final_and_cleanup():
         def transport(request):
             body=json.loads(request.content);sent.append(body)
             assert body["model"]=="served-synthesis" and body["stream"] is True
+            assert body["chat_template_kwargs"]["enable_thinking"] is (mode != "opt-out")
             merged=json.dumps(body["messages"])
             assert "First actual model finding." in merged and "Second actual model finding." in merged
             assert "AGENTS' FINDINGS" in merged and "User's ORIGINAL message" in merged
@@ -394,7 +395,8 @@ def test_live_combined_synthesis_preserves_verified_final_and_cleanup():
         factory=lambda **kwargs:httpx.AsyncClient(transport=httpx.MockTransport(transport),**kwargs)
         async def collect():
             response=await actual._respond_agent_dag({"nodes":[]}, {"intent":"agent"},streaming=True,
-                chat_id="synthesis-"+mode,model="mios-ai",session_id=None,last_user_text="Compare findings",persona_system="")
+                chat_id="synthesis-"+mode,model="mios-ai",session_id=None,last_user_text="Compare findings",persona_system="",
+                chat_template_kwargs={"enable_thinking":False} if mode=="opt-out" else None)
             async for block in response.body_iterator:
                 wire.append(block)
                 for line in block.decode().splitlines():
@@ -428,7 +430,7 @@ def test_live_combined_synthesis_preserves_verified_final_and_cleanup():
                 events=[json.loads(line[6:]) for block in wire for line in block.decode().splitlines()
                         if line.startswith("data: ") and line[6:]!="[DONE]"]
                 answer="".join(str(c.get("delta",{}).get("content") or "") for e in events for c in e.get("choices",[]))
-                assert (answer=="Validated combined answer.") is (mode=="normal"),answer
+                assert (answer=="Validated combined answer.") is (mode in ("normal","opt-out")),answer
                 if mode=="partial-error":
                     assert "Validated combined answer." not in answer
                     assert "First actual model finding." in answer and "Second actual model finding." in answer
@@ -441,7 +443,7 @@ def test_live_combined_synthesis_preserves_verified_final_and_cleanup():
                 for task in (owner,foreign):
                     if not task.done():task.cancel()
                 await asyncio.gather(owner,foreign,return_exceptions=True)
-    for mode in ("normal","partial-error","disconnect"):
+    for mode in ("normal","partial-error","disconnect","opt-out"):
         asyncio.run(scenario(mode))
     print("test_live_combined_synthesis_preserves_verified_final_and_cleanup: PASS")
 

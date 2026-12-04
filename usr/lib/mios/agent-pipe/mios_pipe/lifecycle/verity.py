@@ -347,7 +347,29 @@ async def polish_response(raw_text: str,
                           original_user_text: str = "",
                           persona_system: str = "",
                           agent_tools: Optional[list] = None,
-                          max_tokens: Optional[int] = None, on_delta=None) -> Optional[str]:
+                          max_tokens: Optional[int] = None, on_delta=None, chat_template_kwargs=None) -> Optional[str]:
+    options = dict(session_id=session_id, original_user_text=original_user_text,
+        persona_system=persona_system, agent_tools=agent_tools, max_tokens=max_tokens,
+        on_delta=on_delta, chat_template_kwargs=chat_template_kwargs)
+    if on_delta is None:
+        return await _polish_response(raw_text, refined, **options)
+    deadline = asyncio.timeout(POLISH_TIMEOUT_S)
+    try:
+        async with deadline:
+            return await _polish_response(raw_text, refined, **options)
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        return None  # A blocked consumer cannot extend the stage or receive fake completion.
+
+
+async def _polish_response(raw_text: str,
+                          refined: Optional[dict],
+                          session_id: Optional[str] = None,
+                          original_user_text: str = "",
+                          persona_system: str = "",
+                          agent_tools: Optional[list] = None,
+                          max_tokens: Optional[int] = None, on_delta=None, chat_template_kwargs=None) -> Optional[str]:
     if (refined or {}).get("news") and "_news_answer" in (refined or {}):
         return refined["_news_answer"]
     if not POLISH_ENABLED or not raw_text or not raw_text.strip():
@@ -410,6 +432,11 @@ async def polish_response(raw_text: str,
         [{"role": "system", "content": system},
          {"role": "user", "content": user_msg}],
         int(max_tokens) if max_tokens else POLISH_MAX_TOKENS)
+    if on_delta is not None:
+        from mios_sse import visible_thinking_payload, target_thinking_config
+        payload["chat_template_kwargs"] = {**dict(payload.get("chat_template_kwargs") or {}), "enable_thinking": True}
+        payload = visible_thinking_payload(payload, model_config=target_thinking_config(endpoint, selected_model),
+            caller_template=chat_template_kwargs)
     t0 = time.time()
     try:
         async with httpx.AsyncClient(timeout=POLISH_TIMEOUT_S) as s:

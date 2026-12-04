@@ -512,6 +512,7 @@ def test_real_incremental_dag_participants_and_owned_cleanup():
         def transport(request):
             body=json.loads(request.content)
             assert body["stream"] is True
+            assert body["chat_template_kwargs"]["enable_thinking"] is True
             return httpx.Response(200, stream=Stream(request.url.host.removesuffix(".invalid")))
         async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
             async def get_client(): return client

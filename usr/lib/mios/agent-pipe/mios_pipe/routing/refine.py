@@ -505,7 +505,7 @@ def _salvage_refine_dispatch(content: str) -> dict | None:
 async def refine_intent(user_text: str,
                         history: list = None,
                         on_token: Optional[Callable[[str, bool], Any]] = None, *,
-                        on_event=None) -> Optional[dict]:
+                        on_event=None, chat_template_kwargs=None) -> Optional[dict]:
     """Bound the whole refine pass, including an otherwise continuously live SSE stream."""
     _dl = float(REFINE_TIMEOUT_S)
     if _dl >= 10.0:
@@ -530,16 +530,16 @@ async def refine_intent(user_text: str,
     try:
         async with deadline:
             result = await _refine_intent(user_text, history, on_token,
-                **({"on_event": events} if on_event is not None else {}))
+                **({"on_event": events, "chat_template_kwargs": chat_template_kwargs} if on_event is not None else {}))
+            if on_event is not None and current["active"] and not current["closed"]:
+                await events({"kind": "done" if isinstance(result, dict) else "error",
+                    "model": current["model"], "lane": "refine", "attempt": current["attempt"],
+                    **({"finish_reason": "stop"} if isinstance(result, dict) else {"error": "refine_unavailable"})})
     except TimeoutError:
         if not deadline.expired():
             raise
         log.warning("refine: total deadline exceeded after %ss", _dl)
         result = None
-    if on_event is not None and current["active"] and not current["closed"]:
-        await events({"kind": "done" if isinstance(result, dict) else "error",
-            "model": current["model"], "lane": "refine", "attempt": current["attempt"],
-            **({"finish_reason": "stop"} if isinstance(result, dict) else {"error": "refine_unavailable"})})
     return result
 
 _LOCATED_WEATHER_RE = re.compile(
@@ -589,7 +589,7 @@ def _deterministic_located_weather_route(user_text: str) -> Optional[dict]:
 async def _refine_intent(user_text: str,
                         history: list = None,
                         on_token: Optional[Callable[[str, bool], Any]] = None, *,
-                        on_event=None) -> Optional[dict]:
+                        on_event=None, chat_template_kwargs=None) -> Optional[dict]:
     if not REFINE_ENABLED or not user_text or not user_text.strip():
         return None
     deterministic = _deterministic_action_route(user_text)
@@ -613,6 +613,14 @@ async def _refine_intent(user_text: str,
     _refine_stream_structured = os.environ.get(
         "MIOS_REFINE_STREAM_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
     if (on_token or on_event) and not _refine_stream_structured:
+        _refine_structured = False
+    from mios_sse import visible_thinking_payload, target_thinking_config
+    _visible_options = visible_thinking_payload({}, model_config=target_thinking_config(endpoint, selected_model),
+        caller_template=chat_template_kwargs)
+    if on_event is not None and _visible_options["chat_template_kwargs"]["enable_thinking"]:
+        # Grammar applies to the JSON answer, not the model's reasoning prelude.
+        # Let the existing validated JSON parser handle this visible path, with
+        # the configured full budget rather than the hidden 200-token cap.
         _refine_structured = False
 
     if _cpu_refine and _refine_structured:
@@ -743,6 +751,8 @@ async def _refine_intent(user_text: str,
                                  "target_agent", "hint_tools", "tool", "args", "reply",
                                  "tasks"]}}}
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+    if on_event is not None:
+        payload["chat_template_kwargs"] = _visible_options["chat_template_kwargs"]
     payload["model"] = selected_model
     url = f"{endpoint}/chat/completions"
     t0 = time.time()

@@ -513,6 +513,10 @@ async def _execute_dag_node_core(node: dict, results_by_id: dict,
                 body["_allow_write"] = True
         elif _slow_node:
             body["num_ctx"] = WORKER_TOOL_CTX_SLOW
+        if frag_q is not None:
+            from mios_sse import visible_thinking_payload
+            body = visible_thinking_payload(body, model_config=acfg,
+                caller_template=node.get("_chat_template_kwargs"))
         if str(node.get("format") or "").lower() == "json":
             body["response_format"] = {"type": "json_object"}
         hdrs = {"Content-Type": "application/json"}

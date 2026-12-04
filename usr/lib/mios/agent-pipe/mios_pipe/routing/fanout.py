@@ -6,6 +6,7 @@ from __future__ import annotations
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 
 import json
+import asyncio
 import uuid
 import logging
 import re
@@ -14,7 +15,8 @@ from typing import Optional
 import httpx
 
 from mios_pipe.routing.sse import (ParticipantStream, ChatStreamError, emit_stream_event,
-    drain_stream_task, collect_chat_stream, _sse_participant, _sse_chunk)
+    drain_stream_task, collect_chat_stream, _sse_participant, _sse_chunk,
+    visible_thinking_payload, target_thinking_config, bounded_response_body)
 
 from mios_config import _MICRO_MODEL, _MICRO_ENDPOINT
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -361,7 +363,24 @@ def _tc_label(name: str, cfg: dict) -> str:
 
 
 async def tools_council(messages: list, emit=None, *, followup: bool = False,
-                        include_gpu: bool = False, emit_node=None, emit_event=None, turn_id="") -> list:
+                        include_gpu: bool = False, emit_node=None, emit_event=None, turn_id="", caller_template=None) -> list:
+    options = dict(followup=followup, include_gpu=include_gpu, emit_node=emit_node,
+        emit_event=emit_event, turn_id=turn_id, caller_template=caller_template)
+    if emit_event is None:
+        return await _tools_council(messages, emit, **options)
+    state = {}
+    deadline = asyncio.timeout(max(0.5, float(_TC["timeout_s"])))
+    try:
+        async with deadline:
+            return await _tools_council(messages, emit, _state=state, **options)
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        return state.get("completed", [])
+
+
+async def _tools_council(messages: list, emit=None, *, followup: bool = False,
+                        include_gpu: bool = False, emit_node=None, emit_event=None, turn_id="", caller_template=None, _state=None) -> list:
     """Run the bounded mesh council; `emit(text)` receives coherent Thinking live.
     When `include_gpu=True`, the live GPU node joins in parallel at t=0 so all
     hardware across every Blade runs concurrently. Returns [(node_name, perspective)]."""
@@ -476,6 +495,8 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
         payload = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _tc_sys}]
                 + history, "max_tokens": limit, "stream": True, "tool_choice": "none",
                 "store": False, "chat_template_kwargs": dict(cfg.get("chat_template_kwargs") or {})}
+        if emit_event is not None:
+            payload = visible_thinking_payload(payload, model_config=cfg, caller_template=caller_template)
         tasks.append(asyncio.create_task(_run_member(name, cfg, payload)))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
@@ -496,6 +517,11 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
             if not task.done():
                 task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
+        if _state is not None:
+            # Retain genuinely completed findings when a stopped output sink
+            # consumes the remaining budget. No late callback or partial success.
+            _state["completed"] = [(r[0], _tc_sanitize_identity(r[1].strip())) for r in results
+                if isinstance(r, tuple) and len(r)==2 and isinstance(r[1], str) and r[1].strip()]
     while not q.empty():
         await _consume(q.get_nowait())
     out = []
@@ -550,7 +576,8 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
     req["model"] = mdl
     req["stream"] = True
     req.setdefault("parallel_tool_calls", False)
-    req.setdefault("chat_template_kwargs", {})
+    req = visible_thinking_payload(req, model_config=target_thinking_config(
+        url, mdl, _AGENT_REGISTRY, _tc_binding))
     for _k in ("mios_flags", "_allow_write", "num_ctx"):
         req.pop(_k, None)
     if callable(_TC["inject_identity"]):
@@ -583,7 +610,7 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
 
         async def check_http_error(response):
             if response.status_code == 400 and not overflow_retried and callable(_TC["prune"]):
-                raw = (await response.aread()).decode("utf-8", errors="replace")
+                raw = (await bounded_response_body(response)).decode("utf-8", errors="replace")
                 sizes = parse_ctx_overflow_error(raw)
                 if sizes is not None:
                     raise ContextOverflow(sizes)
@@ -733,14 +760,22 @@ async def tools_council_complete(body: dict, streaming: bool, chat_id: str, mode
         q: "asyncio.Queue" = asyncio.Queue(maxsize=1)
         task = asyncio.create_task(tools_council(
             body.get("messages") or [], followup=(not first_leg), include_gpu=True,
-            emit_event=q.put, turn_id=chat_id))
+            emit_event=q.put, turn_id=chat_id, caller_template=body.get("chat_template_kwargs")))
+        open_participants = {}
         try:
             async for event in drain_stream_task(task, q):
                 if event is None:
                     yield b": keepalive\n\n"
                 else:
+                    if event["kind"] in {"done", "error"}:
+                        open_participants.pop(event["id"], None)
+                    else:
+                        open_participants[event["id"]] = event
                     yield _sse_participant(event, chat_id=chat_id, model=model)
             notes = task.result()
+            for event in open_participants.values():
+                yield _sse_participant({**event, "sequence": event["sequence"] + 1,
+                    "kind": "error", "error": "council_incomplete"}, chat_id=chat_id, model=model)
         finally:
             if not task.done():
                 task.cancel()
