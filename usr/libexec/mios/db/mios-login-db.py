@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same.
-# AI-related: usr/share/mios/mios.toml [shared_login], usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, tests/test-login-files.py, tests/test-shared-login.py
+# AI-related: usr/share/mios/mios.toml [shared_login], usr/lib/mios/agent-pipe/mios_pipe/shared_login.py
 # AI-functions: files, certificate, first_account, main
 """Everything the shared login database is made of comes from [shared_login] in mios.toml.
 

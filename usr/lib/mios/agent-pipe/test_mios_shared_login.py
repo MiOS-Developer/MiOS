@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: The decisions of the shared login with stand-in connections: what counts as an answer, and which server is asked next. No database; tests/test-shared-login.py is the database test.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, tests/test-shared-login.py
+# AI-hint: The decisions of the shared login with stand-in connections: what counts as an answer, and which server is asked next. No database.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py
 import asyncio
 import os
 import socket

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Compares the people of several machines and prints the SQL that puts them into one new, empty login database. Reads exported files only, so no live database can change.
-# AI-related: tests/test-people-merge.py, usr/lib/mios/mios_access.py, usr/share/mios/postgres/schema-init.sql (account)
+# AI-related: usr/lib/mios/mios_access.py, usr/share/mios/postgres/schema-init.sql (account)
 # AI-functions: people, compare, sql, main
 """Puts the people of several MiOS machines into one login database.
 

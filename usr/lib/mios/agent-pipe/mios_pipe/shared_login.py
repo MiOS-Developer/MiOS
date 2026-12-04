@@ -1,5 +1,5 @@
 # AI-hint: Asks the login database that all MiOS machines share. An answer counts only when the server could still save after reading it.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/share/mios/mios.toml [shared_login], usr/lib/mios/agent-pipe/test_mios_shared_login.py, tests/test-shared-login.py
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/share/mios/mios.toml [shared_login], usr/lib/mios/agent-pipe/test_mios_shared_login.py
 # AI-functions: ask, enabled
 """The login database all MiOS machines share: the people, their logins, the programs and their codes.
 
