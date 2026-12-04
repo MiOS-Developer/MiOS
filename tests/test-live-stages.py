@@ -378,6 +378,8 @@ list = [
   { ordinal = "79", name = "boot", script = "79-boot.sh", fatal = true, apply_class = "boot-only" },
   { ordinal = "94", name = "cleanup", script = "94-cleanup.sh", fatal = true, apply_class = "bake-only" },
 ]
+[build.native]
+workspaces = ["src"]
 [security.fapolicyd_trust]
 roots = ["/usr/bin"]
 """
@@ -392,7 +394,6 @@ class ApplyTests(unittest.TestCase):
             (self.root / directory).mkdir(parents=True)
         (self.root / "usr/share/mios/mios.toml").write_text(LIST)
         (self.root / "etc/ssh/sshd_config").write_text("Port 22\n")
-        self.miosd = "/usr/bin/true"
         self.trace = self.root / "trace"
         self.trace.touch()
         for name in ("10-a", "20-b", "25-sshd", "30-c", "55-native-build", "79-boot", "94-cleanup"):
@@ -408,7 +409,7 @@ class ApplyTests(unittest.TestCase):
             ["python3", str(script), *args], capture_output=True, text=True, timeout=60,
             env={"PATH": os.environ["PATH"], "TRACE": str(self.trace), "MIOS_SUBSTRATE": kind,
                  "MIOS_ROOT": str(self.root), "MIOS_VAR_DIR": str(self.root / "var"),
-                 "MIOS_APPLY_LOG_DIR": str(self.root / "log"), "MIOS_MIOSD_BIN": self.miosd,
+                 "MIOS_APPLY_LOG_DIR": str(self.root / "log"), "MIOS_MIOSD_BIN": "/usr/bin/true",
                  "MIOS_APPLY_BACKUP_DIR": str(self.root / "backup"), "GIT_CEILING_DIRECTORIES": str(self.root.parent), **env})
 
     def git(self, *args):
@@ -508,8 +509,12 @@ class ApplyTests(unittest.TestCase):
 
     def test_old_native_programs_write_no_configuration(self):
         """The installed generator was older than the committed compositor configuration and would have undone it."""
+        self.git("init")
+        self.commit("src/main.rs", "old")
         self.assertEqual(self.run_apply("--apply").returncode, 0)
-        self.miosd = "/usr/bin/false"  # native-status finds a difference
+        self.commit("src/tests/case.rs")
+        self.assertEqual(self.run_apply("--status").returncode, 0, "a test does not change the programs")
+        self.commit("src/main.rs", "new")
         self.assertRegex(self.run_apply("--status").stdout, r"stale +55-native-build\.sh")
         self.stage("55-native-build", "echo 'this host cannot compile'; exit 1")
         self.assertEqual(self.run_apply("--apply").returncode, 3)
@@ -517,11 +522,10 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual({s: e["status"] for s, e in self.receipt().items() if s[:2] in ("42", "55")},
                          {"55-native-build.sh": "failed", "42-n.sh": "held"})
         self.assertEqual(self.run_apply("--apply", "--stage", "42-n").returncode, 3)
-        self.miosd = "/usr/bin/true"  # somebody installed a build made in MiOS-DEV
+        self.stage("55-native-build")
         self.assertEqual(self.run_apply("--apply", "--resume").returncode, 0)
-        self.assertEqual(self.ran(), [], "nothing is left to compile")
+        self.assertEqual(self.ran(), ["55-native-build"])
         self.assertEqual(self.receipt()["42-n.sh"]["status"], "applied")
-        self.assertEqual(self.run_apply("--status").returncode, 0)
 
     def test_the_caller_can_tell_failed_stages_from_a_run_that_did_not_happen(self):
         """A damaged receipt or a failed backup ended with the exit code of a failed stage, and the installer went on."""
