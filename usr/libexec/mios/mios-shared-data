@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# AI-hint: Puts a service's data folder on CephFS when [storage.shared].services names it, lets only one machine run that service, and copies the data there. Run by mios-shared-data@<service>.service.
+# AI-doc: usr/share/doc/mios/manual/mios.md
+set -euo pipefail
+
+TOML_GET="${MIOS_TOML_GET:-/usr/libexec/mios/mios-toml-get}"
+STAGING="${MIOS_SHARED_STAGING:-/run/mios-shared-data}"
+WAIT_S="${MIOS_SHARED_WAIT_S:-600}"   # at boot the storage daemons need a while
+
+log() { printf '[mios-shared-data] %s\n' "$*" >&2; }
+refuse() { log "ERROR: $*"; exit 75; }   # 75: systemd does not try again
+
+on_ceph() { [[ "$(findmnt -n -o FSTYPE --mountpoint "$1" 2>/dev/null)" == ceph ]]; }
+mount_ceph() { # <CephFS folder> <folder>
+    mount -t ceph "mios-shared@.$("$TOML_GET" storage.cephfs fs_name cephfs)=$1" "$2" -o noatime
+}
+
+# Takes the writer lock and keeps it on descriptor 9. CephFS frees it when the machine holding it dies.
+lock() { # <folder>
+    local wait_s=0
+    exec 9<>"$1/.mios-writer"
+    # After a power cut CephFS still knows this machine's own lock for up to five minutes.
+    [[ "$(cat "$1/.mios-writer")" != "$(hostname)" ]] || wait_s="$WAIT_S"
+    flock --timeout "$wait_s" 9 || refuse "$SVC already runs on $(cat "$1/.mios-writer"); stop it there first"
+    hostname > "$1/.mios-writer"
+}
+
+hold() {
+    local waited=0
+    if [[ "$SHARED" != true ]]; then
+        # Switched back: the old folder is under the CephFS one, as it was on the day of the switch.
+        if on_ceph "$DIR"; then umount "$DIR" || refuse "$DIR is still in use on CephFS"; fi
+        systemd-notify --ready --status="$SVC keeps its data in $DIR on this machine"
+        return 0
+    fi
+    until on_ceph "$DIR" || mount_ceph "/services/$SVC" "$DIR"; do
+        # Never fall back to the old folder: new data would end up in two places.
+        (( waited < WAIT_S )) || { log "ERROR: CephFS is not available"; exit 1; }
+        sleep 10; waited=$(( waited + 10 ))
+    done
+    [[ -s "$DIR/.mios-copied" ]] || refuse "the data of $SVC was never copied: run 'mios-shared-data copy $SVC'"
+    lock "$DIR"
+    systemd-notify --ready --status="$SVC keeps its data on CephFS; only this machine runs it"
+    exec sleep infinity
+}
+
+release() { ! on_ceph "$DIR" || timeout 60 umount "$DIR" || log "$DIR stays mounted: it is in use"; }
+
+# "activating" is not stopped: the database already runs then.
+stopped() { [[ "$(systemctl is-active "mios-$SVC.service" || :)" =~ ^(inactive|failed)$ ]]; }
+
+copy() { # [--replace] [folder]   the folder: another machine's copy, brought here first
+    local replace=0 from to="$STAGING/$SVC" changes
+    [[ "${1:-}" != --replace ]] || { replace=1; shift; }
+    from="$(realpath -e "${1:-$DIR}")"
+    if [[ "$SHARED" == true ]] || on_ceph "$DIR"; then refuse "$SVC is already on CephFS"; fi
+    stopped || refuse "stop mios-$SVC.service first"
+    systemctl show -p Requires --value "mios-$SVC.service" | grep -qF "mios-shared-data@$SVC.service" ||
+        refuse "mios-$SVC.service does not require mios-shared-data@$SVC.service, so two machines could run it"
+    mkdir -p "$STAGING"
+    mount_ceph /services "$STAGING"
+    trap 'exec 9>&-; umount "$STAGING"' EXIT
+    mkdir -p "$to"
+    lock "$to"
+    if [[ -e "$to/.mios-copied" ]]; then
+        (( replace )) || refuse "CephFS already has the data of $SVC ($(cat "$to/.mios-copied")); --replace keeps that copy aside"
+        mv "$to" "$to.$(date +%Y%m%d-%H%M%S.%N)"
+        mkdir "$to"
+        lock "$to"
+    fi
+    rsync -aHAX --numeric-ids --delete --exclude='/.mios-*' "$from/" "$to/"
+    changes="$(rsync -aHAXnc --numeric-ids --delete --itemize-changes --exclude='/.mios-*' "$from/" "$to/")"
+    [[ -z "$changes" ]] || { printf '%s\n' "$changes" >&2; refuse "the copy differs from $from"; }
+    stopped || refuse "mios-$SVC.service was started during the copy: stop it and copy again"
+    printf 'copied from %s:%s on %s\n' "$(hostname)" "$from" "$(date -Is)" > "$to/.mios-copied"
+    log "copied and compared: $from. Nothing in it was changed"
+}
+
+main() {
+    local section
+    SVC="${2:-}"
+    # An unreadable configuration must not look like "keep the old folder".
+    section="$("$TOML_GET" --section storage.shared)"
+    DIR="$(jq -er --arg s "$SVC" '.folders[$s]' <<<"$section")" || refuse "[storage.shared].folders has no '$SVC', or mios.toml cannot be read"
+    SHARED="$(jq -r --arg s "$SVC" '(.services // []) | index($s) != null' <<<"$section")"
+    case "${1:-}" in
+        hold) hold ;;
+        release) release ;;
+        copy) copy "${@:3}" ;;
+        *) refuse "usage: mios-shared-data hold|release|copy <service>" ;;
+    esac
+}
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"

@@ -16745,6 +16745,19 @@ automount_enable                = true
 automount_idle_timeout_s        = 600    # Unmount idle home dirs after 10 min
 
 # ----------------------------------------------------------------------------
+# [storage.shared] -- services whose data folder is on CephFS, so that every machine shows the same data.
+# The CephFS folder is mounted over the folder the service already uses. The old folder stays untouched
+# underneath; removing the name switches back to it. Copy first: mios-shared-data copy <service>.
+# ----------------------------------------------------------------------------
+[storage.shared]
+services = []   # of the names below; mios-shared-data@<service>.service lets one machine at a time run each
+
+[storage.shared.folders]
+pgvector   = "/var/lib/mios/pgvector"
+forge      = "/srv/mios/forge"
+open-webui = "/var/lib/mios/open-webui"
+
+# ----------------------------------------------------------------------------
 # [storage.ledger] -- task_346: Transactional ledger replication across CephFS pools
 # ----------------------------------------------------------------------------
 [storage.ledger]
@@ -17349,7 +17362,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-forge.Unit]
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target mios-webtools-firstboot.service mios-shared-data@forge.service"
+Requires = "mios-shared-data@forge.service"
 ConditionPathIsDirectory = "/etc/mios/forge"
 ConditionVirtualization = [
   "|!container",
@@ -17953,7 +17967,8 @@ TimeoutStartSec = "300s"
 # not found" flap on a GPU-less/non-NVIDIA host. Mirrors mios-llm-light.
 # After mios-wsl-init.service: on WSL it writes the drive drop-in and reloads
 # before this starts; the unit is skipped elsewhere, so ordering is a no-op there.
-After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service"
+After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service mios-shared-data@open-webui.service"
+Requires = "mios-shared-data@open-webui.service"
 ConditionPathExists = "/etc/mios/hermes/api.env"
 Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
@@ -17994,7 +18009,8 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-pgvector.Unit]
-After = "network-online.target"
+After = "network-online.target mios-shared-data@pgvector.service"
+Requires = "mios-shared-data@pgvector.service"
 ConditionVirtualization = [
   "|!container",
   "|wsl"
@@ -25382,6 +25398,32 @@ StandardError = 'journal+console'
 [units."mios-ceph-bootstrap.service".Install]
 WantedBy = 'multi-user.target'
 
+[units."mios-shared-data@.service".Unit]
+comment = "# AI-hint: Holds the data folder of mios-<name> on CephFS and its one-machine lock while that service runs; skipped on a machine without the CephFS key, where the service keeps its own folder.\n# AI-related: /usr/libexec/mios/mios-shared-data, usr/share/mios/mios.toml [storage.shared]"
+Description = "'MiOS' shared data of mios-%i"
+ConditionPathExists = '/etc/ceph/ceph.client.mios-shared.keyring'
+comment_1 = "# After: at shutdown the folder is unmounted before the storage daemons stop"
+After = 'network-online.target ceph.target'
+Wants = 'network-online.target'
+StopWhenUnneeded = 'yes'
+
+[units."mios-shared-data@.service".Service]
+Type = 'notify'
+NotifyAccess = 'all'
+ExecStart = '/usr/libexec/mios/mios-shared-data hold %i'
+ExecStopPost = '/usr/libexec/mios/mios-shared-data release %i'
+Restart = 'on-failure'
+RestartPreventExitStatus = '75'
+TimeoutStartSec = '1500'
+OOMScoreAdjust = '-1000'
+comment_1 = "# No Protect* or Private*: the mount must be visible to the service"
+NoNewPrivileges = 'yes'
+CapabilityBoundingSet = 'CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH'
+RestrictRealtime = 'yes'
+RestrictNamespaces = 'yes'
+LockPersonality = 'yes'
+SystemCallArchitectures = 'native'
+
 [units."mios-ceph-snap.service".Unit]
 comment = "# AI-hint: Systemd service for periodic CephFS atomic subvolume snapshotting and retention management (task_738).\n# AI-related: usr/lib/systemd/system/mios-ceph-snap.timer, usr/libexec/mios/mios-ceph-snap\n\n"
 Description = 'MiOS CephFS Subvolume Snapshot Service'
@@ -26785,6 +26827,7 @@ Description = "'MiOS' pgvector PostgreSQL-major migration guard"
 Documentation = 'file:///usr/lib/systemd/system/mios-pgvector-major-upgrade.service'
 comment_1 = '# Must settle the data dir BEFORE the container touches it.'
 Before = 'mios-pgvector.service'
+After = 'mios-shared-data@pgvector.service'
 comment_2 = '# Same virtualization guard as the pgvector container itself.'
 ConditionVirtualization = ['|!container', '|wsl']
 

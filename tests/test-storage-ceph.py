@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 import unittest
 
@@ -493,6 +495,142 @@ esac
         self.assertEqual(os.stat(os.path.join(m.dir, "etc", "ceph.client.mios-shared.keyring")).st_mode & 0o777, 0o600)
         self.assertIn('--remove-rich-rule=rule family="ipv4" source address="192.0.2.99" service name="ceph" accept', calls)
         self.assertNotIn('service name="ssh"', calls)                      # other rules stay
+
+# ============================================================================
+# Domain 1.6: Service data on CephFS (usr/libexec/mios/mios-shared-data)
+# `mount` and `findmnt` pretend that a folder is on CephFS; the lock and the copy are real.
+# ============================================================================
+
+class TestSharedData(_MachineTest):
+    def service(self, on_cephfs, name="forge"):
+        """A machine whose [storage.shared] puts the service's folder in a scratch directory."""
+        folder = os.path.join(tempfile.mkdtemp(), "data")
+        self.addCleanup(shutil.rmtree, os.path.dirname(folder), ignore_errors=True)
+        os.makedirs(folder)
+        m = self.machine({"storage.shared.services": [name] if on_cephfs else [], f"storage.shared.folders.{name}": folder})
+        m.folder = folder
+        # mounts: one line per folder that is on CephFS now
+        m.write("mount.sh", '#!/usr/bin/env bash\n[[ ! -e "$STUB/no-ceph" ]] && echo "$4" >> "$STUB/mounts"\n', 0o755)
+        m.write("umount.sh", '#!/usr/bin/env bash\nsed -i "\\|^$1\\$|d" "$STUB/mounts"\n', 0o755)
+        m.write("findmnt.sh", '#!/usr/bin/env bash\ngrep -qxF "${@: -1}" "$STUB/mounts" 2>/dev/null && echo ceph\n', 0o755)
+        # The service is stopped, and has the one-machine check.
+        m.write("systemctl.sh", '#!/usr/bin/env bash\n[[ "$1" == is-active ]] && { cat "$STUB/active" 2>/dev/null || echo inactive; exit 3; }\n'
+                'cat "$STUB/requires" 2>/dev/null || echo "mios-shared-data@forge.service"\n', 0o755)
+        return m
+
+    def hold(self, m):
+        """Start the lock holder as systemd would, and wait until it is ready or gives up."""
+        proc = subprocess.Popen(["bash", os.path.join(_ROOT, "usr/libexec/mios/mios-shared-data"), "hold", "forge"],
+                                env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        while proc.poll() is None and "systemd-notify" not in m.calls() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return proc
+
+    def test_the_old_folder_is_the_default(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            self.assertEqual(tomllib.load(fh)["storage"]["shared"]["services"], [])
+        m = self.service(on_cephfs=False)
+        self.assertEqual(self.hold(m).wait(30), 0)
+        self.assertIn("systemd-notify --ready", m.calls())
+        self.assertNotIn("mount -t ceph", m.calls())
+
+    def test_one_machine_at_a_time(self):
+        first = self.service(on_cephfs=True)
+        with open(os.path.join(first.folder, ".mios-copied"), "w", encoding="utf-8") as fh:
+            fh.write("copied\n")
+        second = self.service(on_cephfs=True)
+        second.conf["storage"]["shared"]["folders"]["forge"] = first.folder    # the same CephFS folder
+        second.write("mios.json", json.dumps(second.conf, default=str))
+        second.write("hostname.out", "x870e\n")
+        running = self.hold(first)
+        self.assertIsNone(running.poll())
+        refused = self.hold(second)
+        self.assertEqual(refused.wait(30), 75)
+        self.assertIn("already runs on b550", refused.stderr.read())
+        self.assertNotIn("systemd-notify", second.calls())
+        running.kill()                                                         # the machine dies: its lock goes with it
+        running.wait()
+        self.assertIsNone(self.hold(second).poll())
+
+    def test_its_own_lock_from_before_a_power_cut(self):
+        before = self.service(on_cephfs=True)
+        with open(os.path.join(before.folder, ".mios-copied"), "w", encoding="utf-8") as fh:
+            fh.write("copied\n")
+        old = self.hold(before)
+        after = self.service(on_cephfs=True)
+        after.conf["storage"]["shared"]["folders"]["forge"] = before.folder
+        after.write("mios.json", json.dumps(after.conf, default=str))
+        after.env["MIOS_SHARED_WAIT_S"] = "20"
+        threading.Timer(2, old.kill).start()                                   # CephFS gives the old lock up
+        self.assertIsNone(self.hold(after).poll())
+        self.assertIn("systemd-notify --ready", after.calls())
+
+    def test_never_back_to_the_old_folder_by_accident(self):
+        m = self.service(on_cephfs=True)
+        m.write("no-ceph", "")
+        self.assertEqual(self.hold(m).wait(30), 1)                             # CephFS is down
+        m.remove("no-ceph")
+        self.assertEqual(self.hold(m).wait(30), 75)                            # nothing was copied there
+        m.write("mios.json", "{}")
+        self.assertEqual(self.hold(m).wait(30), 75)                            # mios.toml cannot be read
+        self.assertNotIn("systemd-notify", m.calls())
+
+    def test_switching_back(self):
+        m = self.service(on_cephfs=False)
+        m.write("mounts", m.folder + "\n")                                     # still on CephFS from before
+        self.assertEqual(self.hold(m).wait(30), 0)
+        self.assertIn(f"umount {m.folder}", m.calls())
+        self.assertEqual(m.read("mounts"), "")
+
+    def test_copy(self):
+        m = self.service(on_cephfs=False)
+        with open(os.path.join(m.folder, "forgejo.db"), "w", encoding="utf-8") as fh:
+            fh.write("first")
+        copy = lambda *more: m.run("mios-shared-data", "copy", "forge", *more)
+        for state in ("active", "activating"):
+            m.write("active", state + "\n")
+            self.assertRefused(copy(), "stop mios-forge.service first")
+        m.remove("active")
+        m.write("requires", "sysinit.target\n")
+        self.assertRefused(copy(), "two machines could run it")
+        m.remove("requires")
+        self.assertEqual(copy().returncode, 0)
+        self.assertEqual(m.read("staging/forge/forgejo.db"), "first")
+        self.assertIn("copied from b550", m.read("staging/forge/.mios-copied"))
+        self.assertEqual(os.listdir(m.folder), ["forgejo.db"])                 # the old folder is as it was
+        with open(os.path.join(m.folder, "forgejo.db"), "w", encoding="utf-8") as fh:
+            fh.write("second")
+        self.assertRefused(copy(), "--replace keeps that copy aside")
+        self.assertEqual(copy("--replace").returncode, 0)
+        self.assertEqual(m.read("staging/forge/forgejo.db"), "second")
+        aside = [d for d in os.listdir(os.path.join(m.dir, "staging")) if d.startswith("forge.")]
+        self.assertEqual(m.read(f"staging/{aside[0]}/forgejo.db"), "first")
+        other = os.path.join(m.dir, "from-x870e")                              # another machine's copy
+        os.makedirs(other)
+        with open(os.path.join(other, "forgejo.db"), "w", encoding="utf-8") as fh:
+            fh.write("third")
+        self.assertEqual(copy("--replace", other).returncode, 0)
+        self.assertEqual(m.read("staging/forge/forgejo.db"), "third")
+
+    def test_a_service_on_cephfs_is_not_copied_over(self):
+        self.assertRefused(self.service(on_cephfs=True).run("mios-shared-data", "copy", "forge"), "already on CephFS")
+
+    def test_the_three_services_use_it(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            conf = tomllib.load(fh)
+        folders = conf["storage"]["shared"]["folders"]
+        self.assertEqual(set(folders), {"pgvector", "forge", "open-webui"})
+        self.assertEqual(folders["pgvector"], conf["pgvector"]["data_dir"])
+        for name, folder in folders.items():
+            unit, lock = conf["containers"][f"mios-{name}"], f"mios-shared-data@{name}.service"
+            self.assertIn(lock, unit["Unit"]["Requires"].split())
+            self.assertIn(lock, unit["Unit"]["After"].split())
+            self.assertTrue(any(v.startswith((folder + ":", "${MIOS_PGVECTOR_DATA_DIR")) for v in unit["Container"]["Volume"]))
 
 
 if __name__ == "__main__":

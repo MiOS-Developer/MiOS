@@ -1365,6 +1365,12 @@
           </fieldset>
 
           <fieldset>
+            <legend>[storage.shared] &mdash; service data on CephFS</legend>
+            <label for="f-shared-services">services (pgvector, forge, open-webui; copy the data first)</label>
+            <input type="text" id="f-shared-services" data-key="storage.shared.services" data-array="csv" placeholder="">
+          </fieldset>
+
+          <fieldset>
             <legend>Pools &amp; Cache tuning</legend>
             <label for="f-cephfs-pool-hot">data_pool_hot (SSD-backed hot data)</label>
             <input type="text" id="f-cephfs-pool-hot" data-key="storage.cephfs.data_pool_hot" placeholder="cephfs_data_hot">

@@ -180,6 +180,8 @@ disable mios-heavy-engine.service
 # Oneshot the light unit Requires before each start (its validated backend); its [Install] only names that unit, never boot on its own.
 disable mios-light-backend.service
 disable mios-llm-worker@.service
+# Started by the service whose data it holds ([storage.shared]).
+disable mios-shared-data@.service
 # Explicit container alternative to the native mios-node.service (they Conflict); never on by default.
 disable mios-node-container.service
 disable mios-radosgw.service
