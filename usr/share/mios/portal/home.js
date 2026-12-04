@@ -830,10 +830,6 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
 .mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
 .mh-set-top input{border-radius:999px;padding:0 16px}
-@media (pointer:coarse){.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){font-size:16px;min-height:44px}
-.mh-more>summary,.mh-crumbs a{padding:8px 0}
-.mh-link{min-height:40px}
-.mh-tick{padding:10px 0}}
 .mh-set-body:focus{outline:none}
 .mh-control textarea{resize:vertical;line-height:1.45}
 .mh-control .mh-code{font-family:var(--mh-mono);font-size:12.5px}
@@ -886,6 +882,10 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-row>summary{min-height:42px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:600}
 .mh-row[open]{padding-bottom:14px}
 .mh-part{margin-bottom:10px}
+@media (pointer:coarse){.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){font-size:16px;min-height:44px}
+.mh-more>summary,.mh-crumbs a{padding:8px 0}
+.mh-link{min-height:40px}
+.mh-tick{padding:10px 0}}
 .mh-set-links{list-style:none;margin:0;padding:0;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden}
 .mh-set-links li+li{border-top:1px solid var(--mh-line)}
 .mh-set-link{display:flex;align-items:center;gap:14px;min-height:54px;padding:8px 18px;color:var(--c-text)}

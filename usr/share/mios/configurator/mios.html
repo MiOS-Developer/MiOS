@@ -1645,6 +1645,11 @@ fields = [
 { key = "theme.enable_preview_features", type = "switch", label = "Preview features of Windows Terminal" },
 { key = "web_research.recency_range", type = "text", label = "How new web results should be", text = "day, week, month or year.", options = ["day", "week", "month", "year"] },
 { key = "agents.hermes.model", type = "text", label = "Model" },
+{ key = "autounattend", label = "Setting up Windows without questions" },
+{ key = "autounattend.autologon_enable", label = "Signs in by itself" },
+{ key = "autounattend.autologon_user", label = "Who is signed in", text = "Left empty, it is you." },
+{ key = "autounattend.autologon_persistent", label = "Every time" },
+{ key = "autounattend.autologon_count", label = "How many times otherwise" },
 { key = "autounattend.c_partition_gb", label = "Size of drive C: (GB)", text = "The rest of the disk is for MiOS.", min = 64 },
 { key = "autounattend.bootstrap_url", label = "Address of the MiOS installer", text = "Left empty, it is the published one." },
 { key = "autounattend.layout", label = "Folders in Windows" },
@@ -2310,7 +2315,7 @@ oversize = [
 { path = "mios_pipe/routing/chat.py", lines = 1611 },
 { path = "mios_pipe/routing/dag_exec.py", lines = 1127 },
 { path = "mios_pipe/routing/native_loop.py", lines = 1143 },
-{ path = "mios_pipe/routing/portal.py", lines = 842 },
+{ path = "mios_pipe/routing/portal.py", lines = 840 },
 { path = "mios_pipe/routing/refine.py", lines = 1071 },
 { path = "mios_pipe/routing/swarm.py", lines = 992 },
 { path = "mios_pipe/routing/web_research.py", lines = 908 },
@@ -10100,10 +10105,6 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
 .mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
 .mh-set-top input{border-radius:999px;padding:0 16px}
-@media (pointer:coarse){.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){font-size:16px;min-height:44px}
-.mh-more>summary,.mh-crumbs a{padding:8px 0}
-.mh-link{min-height:40px}
-.mh-tick{padding:10px 0}}
 .mh-set-body:focus{outline:none}
 .mh-control textarea{resize:vertical;line-height:1.45}
 .mh-control .mh-code{font-family:var(--mh-mono);font-size:12.5px}
@@ -10156,6 +10157,10 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-row>summary{min-height:42px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:600}
 .mh-row[open]{padding-bottom:14px}
 .mh-part{margin-bottom:10px}
+@media (pointer:coarse){.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){font-size:16px;min-height:44px}
+.mh-more>summary,.mh-crumbs a{padding:8px 0}
+.mh-link{min-height:40px}
+.mh-tick{padding:10px 0}}
 .mh-set-links{list-style:none;margin:0;padding:0;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden}
 .mh-set-links li+li{border-top:1px solid var(--mh-line)}
 .mh-set-link{display:flex;align-items:center;gap:14px;min-height:54px;padding:8px 18px;color:var(--c-text)}
