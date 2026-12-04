@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: Provisioning script that installs the hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.
 # AI-related: /usr/share/mios/llamacpp/mios-llm-light.yaml, /usr/lib/mios/agents/.venv, /usr/share/mios/llamacpp/models, /usr/libexec/mios/72-hermes-agent.sh, /etc/mios/containers/coderun-sandbox, mios-coderun-sandbox, mios-coderun-session, mios-ai, mios-agent-pipe, mios-llm-light
-# AI-functions: log
+# AI-functions: log, sandbox_image
 set +eu
 log(){ logger -t mios-ai-firstboot "$*" 2>/dev/null; echo "[mios-ai-firstboot] $*"; }
 
@@ -9,6 +9,40 @@ if [ -f /etc/mios/install.env ]; then
     _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
     set +u; set -a; . /etc/mios/install.env 2>/dev/null || true; set +a
     [ "$_mios_had_u" = 1 ] && set -u
+fi
+
+# The image of the AI code sandbox, in the store of the account that runs it. Its base image comes from the
+# shared store, which an image build fills; "build-base" builds it there (stage 54 on a running machine).
+sandbox_image() {
+    id mios-ai >/dev/null 2>&1 && command -v podman >/dev/null 2>&1 || return 0
+    local ctx=/etc/mios/containers/coderun-sandbox uid out free need
+    uid="$(id -u mios-ai)"
+    _ai_podman() { sudo -u mios-ai env XDG_RUNTIME_DIR="/run/user/${uid}" podman "$@"; }
+    _ai_podman image exists localhost/mios-coderun-sandbox:latest 2>/dev/null && return 0
+    [ -f "${ctx}/Dockerfile" ] || { log "WARN: no code-run sandbox sources in ${ctx}"; return 1; }
+    if [ "${1:-}" = build-base ] && ! _ai_podman image exists localhost/mios-base:latest 2>/dev/null; then
+        need="$(/usr/libexec/mios/mios-toml-get preflight.build min_disk_free_gb)"
+        free="$(df --output=avail -BG /usr/lib/containers | tail -n 1 | tr -dc 0-9)"
+        if [ "${free:-0}" -lt "${need:-0}" ]; then
+            log "WARN: the sandbox base image needs ${need} GB of free disk space; ${free} GB are free"
+            return 1
+        fi
+        log "Building the base image of the code-run sandbox"
+        bash /usr/libexec/mios/57-mios-sys-build.sh --base-only || { log "WARN: base image build failed"; return 1; }
+    fi
+    log "Building code-run sandbox image"
+    # An image build lays the tool shim beside the Dockerfile (stage 54); a live install has not.
+    [ -f "${ctx}/mios_tools.py" ] || install -m 0644 /usr/libexec/mios/mios-codemode-api.py "${ctx}/mios_tools.py"
+    if ! out="$(_ai_podman build -t localhost/mios-coderun-sandbox:latest "${ctx}" 2>&1)"; then
+        log "WARN: sandbox image build failed: $(printf '%s\n' "$out" | tail -n 1)"
+        _ai_podman image prune --force >/dev/null 2>&1
+        return 1
+    fi
+    log "Code-run sandbox image built"
+}
+if [ "${1:-}" = --sandbox-image ]; then
+    sandbox_image build-base
+    exit
 fi
 
 VENV=/usr/lib/mios/agents/.venv
@@ -168,22 +202,7 @@ if command -v loginctl >/dev/null 2>&1 && id mios-ai >/dev/null 2>&1; then
     fi
 fi
 
-if id mios-ai >/dev/null 2>&1 && command -v podman >/dev/null 2>&1; then
-    _aiuid="$(id -u mios-ai 2>/dev/null)"
-    if ! sudo -u mios-ai env XDG_RUNTIME_DIR="/run/user/${_aiuid}" podman image exists localhost/mios-coderun-sandbox:latest 2>/dev/null; then
-        _ctx=/etc/mios/containers/coderun-sandbox
-        if [ -f "${_ctx}/Dockerfile" ]; then
-            log "Building code-run sandbox image"
-            if sudo -u mios-ai env XDG_RUNTIME_DIR="/run/user/${_aiuid}" \
-                    podman build -t localhost/mios-coderun-sandbox:latest "${_ctx}" >/dev/null 2>&1; then
-                log "Code-run sandbox image built"
-            else
-                log "WARN: sandbox image build failed"
-                sudo -u mios-ai env XDG_RUNTIME_DIR="/run/user/${_aiuid}" podman image prune --force >/dev/null 2>&1 || true
-            fi
-        fi
-    fi
-fi
+sandbox_image
 
 _db_seed_ok=1
 if ! python3 - "$(cd "$(dirname "$0")" && pwd)/../../lib/mios" <<'PY_SEED'

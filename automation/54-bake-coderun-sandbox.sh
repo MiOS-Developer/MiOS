@@ -1,5 +1,5 @@
 #!/bin/bash
-# MIOS_APPLY_CLASS=bake-only
+# MIOS_APPLY_CLASS=universal
 # AI-hint: Bakes the coderun-sandbox container image during the system build. It stages the mios-codemode-api.py shim so the container has everything it needs.
 # AI-related: /etc/mios/containers/coderun-sandbox/Dockerfile, mios-codemode-api.py
 
@@ -15,6 +15,11 @@ fi
 
 if ! command -v podman >/dev/null 2>&1; then
     die "podman not found; native sandbox image cannot be baked"
+fi
+
+# A running machine builds the image in the store of the account that runs the sandbox.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    exec bash /usr/libexec/mios/mios-ai-firstboot --sandbox-image
 fi
 
 CTX="${CTX:-/ctx}"

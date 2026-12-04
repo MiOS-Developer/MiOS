@@ -121,6 +121,53 @@ class FanControlTests(StageFixture):
                 self.assertEqual(result.stdout == "", installed and not permissive, (installed, permissive, result))
 
 
+class SandboxImageTests(StageFixture):
+    def sandbox(self, argument, **env):
+        """The sandbox_image function of mios-ai-firstboot, as stage 54 or the first boot calls it."""
+        self.put("etc/mios/containers/coderun-sandbox/Dockerfile")
+        self.put("usr/libexec/mios/mios-codemode-api.py", "shim\n")
+        self.put("usr/libexec/mios/57-mios-sys-build.sh", 'echo "base $*" >> "$CALLS"; : > "$BASE"\n')
+        source = (ROOT / "usr/libexec/mios/mios-ai-firstboot").read_text()
+        function = source[source.index("sandbox_image() {"):source.index("if [ \"${1:-}\" = --sandbox-image ]")]
+        function = function.replace("/usr/libexec/mios/mios-toml-get", "toml_get")
+        return subprocess.run(["bash", "-c", """
+log() { echo "$*"; }
+id() { echo 850; }
+toml_get() { echo 20; }
+df() { printf 'Avail\\n%sG\\n' "$FREE"; }
+podman() { :; }
+sudo() {
+    case "$*" in
+        *"image exists localhost/mios-base"*) [[ -e "$BASE" ]] ;;
+        *"image exists"*) return 1 ;;
+        *" build "*) [[ -e "$BASE" ]] || { echo "no mios-base"; return 125; } ;;
+    esac
+}
+""" + re.sub(r"(?<=[ =])/(?=(etc|usr)/)", f"{self.root}/", function) + f"sandbox_image {argument}"],
+            capture_output=True, text=True, timeout=60,
+            env={"PATH": os.environ["PATH"], "CALLS": str(self.put("calls")), "BASE": str(self.path("base")), **env})
+
+    def test_first_boot_has_the_tool_shim_and_says_why_a_build_fails(self):
+        """Two machines had no code sandbox: the build context lacked the shim and the log hid the error."""
+        result = self.sandbox("", FREE="90")
+        self.assertIn("no mios-base", result.stdout, result.stderr)
+        self.assertEqual(self.path("etc/mios/containers/coderun-sandbox/mios_tools.py").read_text(), "shim\n")
+        self.assertEqual(self.path("calls").read_text(), "", "a first boot must not build 13 GB unasked")
+
+    def test_the_stage_builds_the_missing_base_image_where_it_fits(self):
+        """Nothing gave the sandbox account its base image, so a live install never had the sandbox."""
+        full = self.sandbox("build-base", FREE="8")
+        self.assertEqual((full.returncode, self.path("calls").read_text()), (1, ""), full.stdout)
+        self.assertIn("needs 20 GB", full.stdout)
+        result = self.sandbox("build-base", FREE="90")
+        self.assertEqual((result.returncode, self.path("calls").read_text()), (0, "base --base-only\n"), result.stdout)
+
+    def test_stage_54_builds_the_image_of_a_running_machine(self):
+        self.put("usr/libexec/mios/mios-ai-firstboot", 'echo "firstboot $*" >> "$CALLS"\n')
+        result = self.run_stage("54-bake-coderun-sandbox", "log() { :; }\npodman() { :; }\n")
+        self.assertEqual((result.returncode, self.calls.read_text()), (0, "firstboot --sandbox-image\n"), result.stderr)
+
+
 class HyprlandTests(StageFixture):
     def test_live_host_keeps_its_compositor_with_its_plugins(self):
         """A bake-cache hit would install a compositor whose plugins only the build container can compile."""
