@@ -589,6 +589,11 @@ class TestMiosAccountSync(unittest.TestCase):
             with patch.object(access.mios_toml, "base_view", return_value={"accounts": {"apply": apply}}):
                 self.assertEqual("".join(row["name"] for row in json.loads(access.image_list() or "[]")), want)
 
+    def test_password_hashes_are_not_sent_to_every_program(self):
+        with open(os.path.join(root_dir, "usr/share/mios/postgres/schema-init.sql"), encoding="utf-8") as f:
+            broadcasts = [part.split("$$", 1)[0] for part in f.read().split("pg_notify(")[1:]]
+        self.assertEqual([text for text in broadcasts if "password" in text], [])
+
     def test_the_vendor_default_changes_nothing(self):
         import tomllib
         with open(os.path.join(root_dir, "usr/share/mios/mios.toml"), "rb") as f:
