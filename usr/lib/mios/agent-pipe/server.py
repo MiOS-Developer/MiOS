@@ -3422,7 +3422,7 @@ try:
 except (TypeError, ValueError):
     MEMBERSHIP_WATCH_INTERVAL_S = 30
 _MEMBERSHIP_WATCH_PATHS = list(_A2A_PEER_REGISTRY_PATHS) + [
-    "/usr/share/mios/mios.toml", "/etc/mios/mios.toml",
+    "/usr/share/mios/mios.toml", "/etc/mios/mios.toml", "/etc/mios/mios.d/67-mesh-lanes.toml",
     os.path.expanduser("~/.config/mios/mios.toml")]
 
 async def _reload_membership(reason: str = "manual") -> dict:

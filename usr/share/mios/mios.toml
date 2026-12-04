@@ -262,6 +262,30 @@ RuntimeDirectoryPreserve = "yes"
 [units."mios-tailscale-sync.service".Install]
 WantedBy = "multi-user.target"
 
+[units."mios-mesh-lanes.service".Unit]
+comment = "# AI-hint: Adds the AI lanes of the owner's other MiOS machines on the tailnet ([tailscale.ai_lanes]) to this machine.\n# AI-related: /usr/libexec/mios/mios-mesh-lanes, mios-mesh-lanes.timer"
+Description = "'MiOS' AI lanes of the other machines"
+After = ["tailscaled.service", "network-online.target"]
+Wants = ["network-online.target"]
+
+[units."mios-mesh-lanes.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-mesh-lanes"
+ProtectSystem = "strict"
+ReadWritePaths = "/etc/mios"
+PrivateTmp = "yes"
+
+[units."mios-mesh-lanes.timer".Unit]
+comment = "# AI-hint: Re-runs mios-mesh-lanes so the AI lanes follow the machines that join and leave the tailnet.\n# AI-related: mios-mesh-lanes.service, timers.target"
+Description = "Periodic 'MiOS' AI lane discovery"
+
+[units."mios-mesh-lanes.timer".Timer]
+OnBootSec = "5min"
+OnUnitActiveSec = "15min"
+
+[units."mios-mesh-lanes.timer".Install]
+WantedBy = "timers.target"
+
 [units."mios-tailscale-sync.timer".Unit]
 comment = "# AI-hint: Re-runs mios-tailscale-sync so the exit node follows [tailscale].exit_nodes as peers come and go.\n# AI-related: mios-tailscale-sync.service, timers.target"
 Description = "'MiOS' Tailscale SSOT sync schedule"
@@ -2849,7 +2873,7 @@ api         = "llamacpp"
 health_gate = true             # inert until the gated mios-llm-heavy.service is enabled + reachable
 [nodes.local-llamaswap]
 endpoint    = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
-model       = "mios-agent-cpu" # a resident alias of the light lane's model map
+model       = "lfm2:700m"      # [ai].micro_model, resident in the light lane (mios-agent-cpu is the CPU lane's)
 lane        = "cpu"            # llama.cpp serving lane, not the dGPU semaphore
 api         = "llamacpp"       # /slots KV-paging, no tool_choice=required
 health_gate = true             # inert until GGUFs are provisioned + the lane is up
@@ -13045,6 +13069,15 @@ description   = "mios-cloud"
 token_file    = ""
 timeout_s     = 20
 
+# The AI lanes of the owner's other MiOS machines: mios-mesh-lanes looks for tailnet machines named `hosts`
+# that belong to this one's account (or share its tag) and adds the lanes `nodes` ([nodes.*]) that answer.
+# No tailnet address is in the vendor file. A lane a host file already names is left to that file.
+[tailscale.ai_lanes]
+enabled   = true
+hosts     = "mios-*"
+nodes     = ["local-heavy", "local-cpu", "local-llamaswap"]
+timeout_s = 4
+
 # Exit nodes as a standby failover. Each mios-tailscale-sync run pings `probe`
 # directly through the lowest-metric default route; while that loses at most
 # max_extra_loss_pct and no exit node is active, exit nodes stay on standby
@@ -21775,6 +21808,7 @@ unit = [
     "tests/test-session-migrate.py",
     "tests/test-ptp-time.py",
     "tests/test-uid-enforcement.py",
+    "tests/test-mesh-lanes.py",
     "tests/test-mcp.py",
     "tests/test-acoustic-wakeword-pipeline.py",
     "tests/test-nix-project.py",
