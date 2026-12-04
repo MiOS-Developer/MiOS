@@ -579,7 +579,8 @@ QUADLET_RUNTIME_DIR = "/run/containers/systemd"   # Quadlet's runtime search dir
 OWNED_STATE_NAME = "serve-owned.json"             # in [paths].var_tailscale_sync_dir
 DROPIN_NAME = "60-mios-tailnet.conf"
 LEGACY_TTYD_MARK = "migrated:ttyd-expose"         # owned-state marker, not a route key
-_PROBE_PATH = re.compile(r"^(?:ws:)?/[A-Za-z0-9._~/-]*$")   # ws: = a websocket handshake probe
+_PROBE_PATH = re.compile(r"^(?:ws:|post:)?/[A-Za-z0-9._~/-]*$")   # ws: = a websocket handshake, post: = an empty POST
+_PROBE_SCHEMES = {"": ("http", "https"), "ws": ("ws", "wss"), "post": ("post", "posts")}   # kind -> (plain, TLS)
 HTTPS_DEFAULT_PORT = 443                          # RFC 9110 4.2.2: the https scheme's own port, never in a URL
 _SOURCE = re.compile(r"^\[tailscale\.(?:serve\.routes\.[a-z0-9_]+|services\.[a-z0-9-]+)\]$")
 # Tailscale Services: a service is svc:<DNS label> (tailcfg.ServiceName.Validate); a host
@@ -660,11 +661,16 @@ def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None
     if cred and cred not in _credential_surfaces():
         return None, "credential must name a mios-credential surface"
     auth = _authority(loop, up)
+    tls = r.get("tls") is True      # the upstream speaks TLS with its own self-signed certificate
+
+    def probe_url(p: str) -> str:
+        kind, _, rest = p.rpartition(":")
+        return f"{_PROBE_SCHEMES[kind][tls]}://{auth}{rest}"
+
     return {"name": str(name), "proto": proto, "upstream": up, "loopback": loop, "path": path,
             "require_auth": bool(r.get("require_auth")), "credential": cred,
-            "target": f"tcp://{auth}" if proto == "tcp" else f"http://{auth}",
-            "probes": [] if proto == "tcp" else [
-                f"ws://{auth}{p[3:]}" if p.startswith("ws:") else f"http://{auth}{p}" for p in probes]}, ""
+            "target": f"tcp://{auth}" if proto == "tcp" else f"{'https+insecure' if tls else 'http'}://{auth}",
+            "probes": [] if proto == "tcp" else [probe_url(p) for p in probes]}, ""
 
 
 def _collisions(eps: list[dict]) -> list[str]:
@@ -793,22 +799,33 @@ def _probe(url: str) -> str:
     """An anonymous GET of url: 'login' (401, 403, or a redirect to a login page), 'down' (no
     answer, or a 5xx while it starts) or 'open' (anything else served without a login).
     A ws:// url is an anonymous websocket handshake (HTTP middleware never sees one): 'open'
-    when the server switches protocols, 'login' when it refuses the upgrade. A malformed
-    probe URL is 'invalid', so its configured route is refused rather than kept as down."""
+    when the server switches protocols, 'login' when it refuses the upgrade. A post:// url sends
+    an empty JSON object, for an endpoint that answers a GET 405 before it asks for a login.
+    https, wss and posts are the same over TLS, whose certificate a loopback probe does not check.
+    A malformed probe URL is 'invalid', so its configured route is refused rather than kept as down."""
     import base64
     import http.client
+    import ssl
     import urllib.parse
     conn = None
     try:
         u = urllib.parse.urlsplit(url)
         host, port = u.hostname, u.port
-        if u.scheme not in ("http", "ws") or not host or (port is not None and not _port(port)):
+        if u.scheme not in sum(_PROBE_SCHEMES.values(), ()) or not host or (port is not None and not _port(port)):
             return "invalid"
-        ws = u.scheme == "ws"
+        ws, post = u.scheme in _PROBE_SCHEMES["ws"], u.scheme in _PROBE_SCHEMES["post"]
         hdrs = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
                 "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()} if ws else {}
-        conn = http.client.HTTPConnection(host, port, timeout=6)
-        conn.request("GET", u.path or "/", headers=hdrs)
+        if u.scheme in [tls for _plain, tls in _PROBE_SCHEMES.values()]:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            conn = http.client.HTTPSConnection(host, port, timeout=6, context=ctx)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=6)
+        if post:
+            conn.request("POST", u.path or "/", body="{}", headers={"Content-Type": "application/json"})
+        else:
+            conn.request("GET", u.path or "/", headers=hdrs)
         resp = conn.getresponse()
         loc = resp.getheader("Location") or ""
     except (ValueError, http.client.InvalidURL):
@@ -843,7 +860,7 @@ def _auth_refusal(r: dict) -> str:
             return "an auth probe URL is invalid"
         if state == "open":
             u = urllib.parse.urlsplit(url)
-            kind = "a websocket on " if u.scheme == "ws" else ""
+            kind = "a websocket on " if u.scheme in _PROBE_SCHEMES["ws"] else ""
             return f"the upstream answered {kind}{u.path or '/'} without a login"
         down = down or state == "down"
     r["down"] = down
@@ -1016,10 +1033,11 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     """(services, errors, settings) from [tailscale.services]. settings is None when the
     table itself is unusable (no service is then planned and every owned one is kept).
     A service's endpoints are its `routes` -- [tailscale.serve.routes.*] definitions,
-    whether or not that node route is enabled -- each https one on [ports].tailnet_https
-    under its path (every service has its own address, so no port is shared with another),
-    each tcp one on its upstream's port number. Only the enabled toggles may come from the
-    operator tier (operator_view enforces that)."""
+    whether or not that node route is enabled. The first https one under a path listens on
+    [ports].tailnet_https (the bare name); a later one under the same path, and every tcp one,
+    listens on its upstream's port number (every service has its own address, so no port is
+    shared with another). Only the enabled toggles may come from the operator tier
+    (operator_view enforces that)."""
     ts = data.get("tailscale") or {}
     svcs = ts.get("services") or {}
     if not isinstance(svcs, dict) or not svcs:
@@ -1075,14 +1093,15 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
                 and len(set(names)) == len(names)):
             errors.append(f"{svc}: routes must name one or more distinct [tailscale.serve.routes.*]")
             continue
-        eps, bad = [], ""
+        eps, bad, roots = [], "", set()
         for n in names:
             r = routes.get(n)
             ep, why = _render_endpoint(n, r, ports, loop) if isinstance(r, dict) else (None, "no such route")
             if ep is None:
                 bad = f"route {n}: {why}"
                 break
-            ep["port"] = front if ep["proto"] == "https" else ep["upstream"]
+            ep["port"] = front if ep["proto"] == "https" and ep["path"] not in roots else ep["upstream"]
+            roots.add(ep["path"])
             eps.append(ep)
         bad = bad or "; ".join(_collisions(eps))
         if bad:

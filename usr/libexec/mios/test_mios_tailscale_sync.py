@@ -796,6 +796,11 @@ class _Upstream(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/login")
         self.end_headers()
 
+    def do_POST(self):  # noqa: N802
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(self.paths.get("POST " + self.path, self.code))
+        self.end_headers()
+
     def log_message(self, *a):
         pass
 
@@ -1471,6 +1476,31 @@ class TestTailscaleServices(unittest.TestCase):
                          [f"serve --bg --service=svc:forge --https=443 --set-path=/ {self.web}",
                           f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}"],
                          "the operator tier steered more than the enabled toggle")
+
+    def test_a_second_app_of_a_service_listens_on_its_own_port(self):
+        calls = self._run('[tailscale.services.ai]\nenabled = true\ndata = "stateless"\n'
+                          'routes = ["llm_light", "forge_http"]\n')
+        self.assertEqual(calls, [f"serve --bg --service=svc:ai --https=443 --set-path=/ {self.web}",
+                                 f"serve --bg --service=svc:ai --https={self.up} --set-path=/ {self.web}"])
+
+    def test_post_and_tls_upstreams_are_probed_as_such(self):
+        from unittest import mock
+        mod = load_sync(_SCRIPT)
+        _Upstream.paths = {"/v1/chat/completions": 405}
+        self.assertEqual(mod._probe(self.web + "/v1/chat/completions"), "open")
+        self.assertEqual(mod._probe(self.web.replace("http", "post") + "/v1/chat/completions"), "login")
+        _Upstream.paths = {"POST /v1/chat/completions": 400}
+        self.assertEqual(mod._probe(self.web.replace("http", "post") + "/v1/chat/completions"), "open")
+        ep, why = mod._render_endpoint("cockpit", {"proto": "https", "upstream": "cockpit", "tls": True,
+                                                   "auth_probe_paths": ["/", "ws:/socket", "post:/x"]},
+                                       {"cockpit": 8110}, "127.0.0.1")
+        self.assertEqual(why, "")
+        self.assertEqual(ep["target"], "https+insecure://127.0.0.1:8110")
+        self.assertEqual(ep["probes"], ["https://127.0.0.1:8110/", "wss://127.0.0.1:8110/socket", "posts://127.0.0.1:8110/x"])
+        with mock.patch("http.client.HTTPSConnection") as tls, mock.patch("http.client.HTTPConnection") as plain:
+            tls.return_value.getresponse.return_value.status = 401
+            self.assertEqual(mod._probe(ep["probes"][0]), "login")
+            self.assertFalse(plain.called)
 
     def test_unreadable_prefs_never_read_as_drained(self):
         live, owned = self._forge_live(), self._forge_owned()

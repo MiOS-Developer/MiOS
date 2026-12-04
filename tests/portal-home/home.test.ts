@@ -67,6 +67,14 @@ test("alternates: the tailnet-wide named service, then the Portal's same-origin 
   assert.equal(owui[3].href, "/portal/proxy/8200/");
 });
 
+test("the second web app of a named service opens on its own port", () => {
+  const f = facts();
+  f.ssot.services.items["open-webui"] = { enabled: true, routes: ["open_webui", "guacamole"] };
+  f.ssot.services.items["guacamole"] = { enabled: false, routes: ["guacamole"] };
+  const links = appLinks(ctx(f), { portKey: "guacamole_web", routeId: "guacamole", scheme: "http", path: "/guacamole/" });
+  assert.equal(links.find((l) => l.via === "service")?.href, "https://open-webui.tail1234.ts.net:8220/guacamole/");
+});
+
 test("url templates, path joins and refusals", () => {
   assert.deepEqual(parseUrlTemplate("https://localhost:${MIOS_PORTS_COCKPIT}"), { scheme: "https", portKey: "cockpit", path: "/" });
   assert.deepEqual(parseUrlTemplate("http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"), { scheme: "http", portKey: "forge_http", path: "/mios/mios.git" });

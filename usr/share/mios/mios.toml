@@ -13074,7 +13074,7 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 enabled    = true
 
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
-# handshake) must answer 401 or a login redirect anonymously, and a `credential` still on
+# handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
 # agent-pipe's route table; anonymous agent-pipe routes keep it refused (task_3809).
 [tailscale.serve.routes.portal]
@@ -13184,7 +13184,7 @@ enabled = false
 proto = "https"
 upstream = "hermes"
 require_auth = true
-auth_probe_paths = ["/v1/models", "/v1/chat/completions"]
+auth_probe_paths = ["/v1/models", "post:/v1/chat/completions"]
 
 [tailscale.serve.routes.hermes_dashboard]
 enabled = false
@@ -13192,13 +13192,14 @@ proto = "https"
 upstream = "hermes_dashboard"
 require_auth = true
 
-# cockpit-ws answers /cockpit/login 401 without credentials ([cockpit] AllowUnencrypted, so
-# the proxy speaks plain HTTP). Its websocket checks Origin: add the service's
-# https://cockpit.<tailnet>.ts.net to [cockpit] Origins before switching it on.
+# cockpit-ws answers /cockpit/login 401 without credentials. Its websocket accepts only the
+# origin it believes it has: proxied over plain HTTP it expects http:// and refuses the
+# browser's https:// page, so the proxy speaks TLS to it (tls = true).
 [tailscale.serve.routes.cockpit]
 enabled = false
 proto = "https"
 upstream = "cockpit"
+tls = true
 require_auth = true
 auth_probe_paths = ["/cockpit/login"]
 
