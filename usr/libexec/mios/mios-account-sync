@@ -28,13 +28,30 @@ def load_state() -> dict[str, str]:
     return {}
 
 def save_state(state: dict[str, str]):
+    """Keep shadow-hash baselines private and retain the last complete state on a failed write."""
     import json
+    import tempfile
+    temporary = None
     try:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        with open(STATE_FILE, "w") as f:
+        directory = os.path.dirname(STATE_FILE)
+        os.makedirs(directory, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".account-sync-state-", dir=directory)
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
             json.dump(state, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, STATE_FILE)
+        temporary = None
     except Exception as e:
         logger.error(f"Failed to write state file: {e}")
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
 
 def update_db_password(username: str, new_hash: str) -> bool:
     envelope = {

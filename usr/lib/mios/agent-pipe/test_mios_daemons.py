@@ -492,6 +492,11 @@ loader.exec_module(sync_mod)
 class TestMiosAccountSync(unittest.TestCase):
 
     def setUp(self):
+        state_dir = tempfile.TemporaryDirectory(prefix="mios-account-sync-test-")
+        self.addCleanup(state_dir.cleanup)
+        state_path = patch.object(sync_mod, "STATE_FILE", os.path.join(state_dir.name, "state.json"))
+        state_path.start()
+        self.addCleanup(state_path.stop)
         mock_pwd.users.clear()
         mock_grp.groups_by_id.clear()
         mock_grp.groups_by_name.clear()
@@ -504,6 +509,24 @@ class TestMiosAccountSync(unittest.TestCase):
         access = patch("os.access", side_effect=lambda path, _mode: self.etc_writable if path == "/etc" else os.path.exists(path))
         access.start()
         self.addCleanup(access.stop)
+
+    def test_hash_state_is_private_under_permissive_umasks(self):
+        for mask in (0, 0o022, 0o077):
+            with self.subTest(mask=mask):
+                previous = os.umask(mask)
+                try:
+                    sync_mod.save_state({"fixture": "synthetic-baseline"})
+                finally:
+                    os.umask(previous)
+                self.assertEqual(os.stat(sync_mod.STATE_FILE).st_mode & 0o777, 0o600)
+                self.assertEqual(sync_mod.load_state(), {"fixture": "synthetic-baseline"})
+
+    def test_failed_state_write_preserves_the_last_complete_state(self):
+        sync_mod.save_state({"fixture": "previous"})
+        with patch("json.dump", side_effect=OSError("synthetic full disk")):
+            sync_mod.save_state({"fixture": "new"})
+        self.assertEqual(sync_mod.load_state(), {"fixture": "previous"})
+        self.assertEqual(os.listdir(os.path.dirname(sync_mod.STATE_FILE)), ["state.json"])
 
     def _changes(self, rows, shadow, state="{}", query_status=0):
         """The commands one pass runs on this host's logins, with the database rows given."""
