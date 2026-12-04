@@ -161,8 +161,18 @@ function Invoke-MiosNativeImageBuild([string]$Root, [string]$Machine) {
         if ($env:MIOS_RPM_SIGNING_KEY_FILE -cnotmatch '^/[A-Za-z0-9._+/-]+$') { throw 'MIOS_RPM_SIGNING_KEY_FILE must name an absolute file inside MiOS-DEV using only A-Z a-z 0-9 . _ + / -' }
         $buildEnv += "MIOS_RPM_SIGNING_KEY_FILE=$($env:MIOS_RPM_SIGNING_KEY_FILE)"
     }
-    & wsl.exe -d $catalog.Distribution -u root -- env @buildEnv /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
-    return $LASTEXITCODE
+    # The Containerfile copies the Portal browser from .staged-portal, which is not in git.
+    $staged = "$($catalog.LinuxRoot)/.staged-portal"
+    & wsl.exe -d $catalog.Distribution -u root -- rm -rf $staged | Out-Null
+    try {
+        & wsl.exe -d $catalog.Distribution -u root -- bash "$($catalog.LinuxRoot)/tools/stage-portal.sh" | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0) { throw 'The Portal browser could not be staged in MiOS-DEV' }
+        & wsl.exe -d $catalog.Distribution -u root -- env @buildEnv /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
+        $result = $LASTEXITCODE
+    } finally {
+        & wsl.exe -d $catalog.Distribution -u root -- rm -rf $staged | Out-Null
+    }
+    return $result
 }
 
 function Install-MiosNativeWindowsArtifact([string]$Root, [string]$Machine, [string]$Binary, [string]$Destination, [string]$ServiceName = '') {

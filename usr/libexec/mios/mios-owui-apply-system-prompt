@@ -92,12 +92,13 @@ def verify_canonical_provider(base, token, model_id, endpoint):
         raise ValueError("canonical model belongs to another provider")
 
 
-def identity_plan(model_id, legacy_id):
+def identity_plan(model_id, legacy_id, hide=True):
     """Plan only proven MiOS aliases; retain raw values for transactional guards.
 
     Current APIs cannot update historical IDs containing spaces. Use the same
     local database as the existing legacy migration, after authenticated native
     provider verification, without touching chats, parameters or access grants.
+    While the canonical workspace is disabled (hide=False) the aliases stay visible.
     """
     db = Path(os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db"))
     if not db.is_file():
@@ -123,7 +124,8 @@ def identity_plan(model_id, legacy_id):
                 unmanaged.append(alias)
                 continue
             after = copy.deepcopy(meta)
-            after["hidden"] = True
+            if hide:
+                after["hidden"] = True
             if row[2] != model_id or after != meta:
                 aliases.append({"before": tuple(row), "base_model_id": model_id, "meta": after})
         function = conn.execute("SELECT id,name,content,type,is_active,is_global FROM function WHERE id='mios_agent'").fetchone()
@@ -133,15 +135,15 @@ def identity_plan(model_id, legacy_id):
                 raise ValueError("active legacy pipe has unreviewed customization")
         else:
             function = None
-    return {"db": db, "aliases": aliases, "unmanaged": unmanaged,
+    return {"db": db, "hide": hide, "aliases": aliases, "unmanaged": unmanaged,
             "function": tuple(function) if function else None}
 
 
 def apply_identity_plan(plan, model_id):
     with contextlib.closing(sqlite3.connect(str(plan["db"]), timeout=5)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        canonical = conn.execute("SELECT base_model_id FROM model WHERE id=?", (model_id,)).fetchone()
-        if not canonical or canonical[0] is not None:
+        canonical = conn.execute("SELECT base_model_id,is_active FROM model WHERE id=?", (model_id,)).fetchone()
+        if not canonical or canonical[0] is not None or (plan["hide"] and not canonical[1]):
             raise ValueError("canonical workspace routing changed")
         # Preflight every guard before applying any alias/function mutation.
         for item in plan["aliases"]:
@@ -302,8 +304,9 @@ def main(*, apply=True):
         legacy = get_model(base, token, legacy_id) if not existing and legacy_id != model_id else None
         if existing and existing.get("base_model_id") not in (None, model_id, legacy_id):
             raise ValueError("canonical workspace belongs to another preset route")
-        plan = identity_plan(model_id, legacy_id)
         reference = existing or legacy
+        hide = not reference or reference.get("is_active") is not False
+        plan = identity_plan(model_id, legacy_id, hide)
         if reference:
             candidate = {key: copy.deepcopy(reference[key]) for key in
                          ("name", "meta", "params", "access_grants", "is_active") if key in reference}
@@ -358,7 +361,7 @@ def main(*, apply=True):
             verify_canonical_provider(base, token, model_id, mios_toml.resolved_export("MIOS_AI_ENDPOINT"))
             apply_identity_plan(plan, model_id)
             request(base, "/api/models?refresh=true", token)
-            remaining = identity_plan(model_id, legacy_id)
+            remaining = identity_plan(model_id, legacy_id, hide)
             if remaining["aliases"] or remaining["function"]:
                 raise ValueError("legacy identity verification failed")
         _log("workspace model already configured" if unchanged else

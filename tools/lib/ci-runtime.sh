@@ -182,7 +182,6 @@ builder = data["desktop"]["portal"]["builder"]
 paths = {
     "containerfile_dir": str(workspace / builder["containerfile_dir"].lstrip("/")),
     "product_tree": str(workspace / builder["product_tree"].lstrip("/")),
-    "heavy_lock": "/var/lib/mios-build/portal/heavy.lock",
 }
 output.write_text("[desktop.portal.builder]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in paths.items()))
 PY

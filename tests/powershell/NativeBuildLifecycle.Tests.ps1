@@ -126,9 +126,21 @@ Describe 'MiOS full install build lifecycle' {
         $result = Invoke-MiosNativeImageBuild $TestDrive 'MiOS-DEV'
         $result | Should -BeOfType ([int])
         $result | Should -Be 23
-        $script:NativeInvocations.Count | Should -Be 5
-        $script:NativeInvocations[4] | Should -Contain 'image-build'
-        $script:NativeInvocations[4] | Should -Contain 'all'
+        $script:NativeInvocations.Count | Should -Be 8
+        $script:NativeInvocations[5] | Should -Contain '/tmp/operator-source/tools/stage-portal.sh'
+        $script:NativeInvocations[6] | Should -Contain 'image-build'
+        $script:NativeInvocations[6] | Should -Contain 'all'
+        $script:NativeInvocations[7] | Should -Contain '/tmp/operator-source/.staged-portal'
+    }
+    It 'stops before image building when the Portal browser cannot be staged' {
+        Mock Install-MiosNativeCatalog { [pscustomobject]@{ Distribution = 'podman-MiOS-DEV'; LinuxRoot = '/tmp/operator-source' } }
+        Mock wsl.exe { param([Parameter(ValueFromRemainingArguments=$true)]$Arguments)
+            $script:NativeInvocations.Add(@($Arguments))
+            $global:LASTEXITCODE = if ($Arguments -contains 'bash') { 3 } else { 0 }
+        }
+        { Invoke-MiosNativeImageBuild $TestDrive 'MiOS-DEV' } | Should -Throw '*could not be staged*'
+        $script:NativeInvocations.Count | Should -Be 3
+        $script:NativeInvocations | ForEach-Object { $_ | Should -Not -Contain 'image-build' }
     }
     It 'stops before image building when native installation fails' {
         foreach ($file in @('usr\share\mios\mios.toml','Containerfile','.devcontainer\Containerfile','automation\55-native-build.sh')) {

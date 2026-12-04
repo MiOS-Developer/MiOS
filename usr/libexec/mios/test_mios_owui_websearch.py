@@ -166,21 +166,23 @@ class ModelBootstrapTests(unittest.TestCase):
         self.db = self.path / 'webui.db'
         self.legacy = {'id': 'MiOS AI', 'name': 'MiOS AI', 'base_model_id': None,
             'params': {'system': 'Private secretary prompt', 'temperature': 0.25},
-            'meta': {'custom': 17, 'description': 'Keep me', 'toolIds': ['custom-tool'],
+            'meta': {'custom': 17, 'description': self.module.DESCRIPTION, 'toolIds': ['custom-tool'],
                 'knowledge': [{'id': 'private-collection'}],
                 'capabilities': {'vision': False, 'image_generation': True},
                 'defaultFeatureIds': ['custom-feature', 'image_generation']},
             'access_grants': [{'principal_id': 'owner'}], 'is_active': True}
         self.models = {'MiOS AI': copy.deepcopy(self.legacy)}
         with sqlite3.connect(self.db) as conn:
-            conn.execute('''CREATE TABLE model(id TEXT PRIMARY KEY,meta TEXT,params TEXT,
-                user_id TEXT,updated_at INT,base_model_id TEXT,is_active INT)''')
+            conn.executescript('''CREATE TABLE model(id TEXT PRIMARY KEY,name TEXT,meta TEXT,params TEXT,
+                user_id TEXT,updated_at INT,base_model_id TEXT,is_active INT);
+                CREATE TABLE function(id TEXT PRIMARY KEY,name TEXT,content TEXT,type TEXT,is_active INT,is_global INT)''')
         self.persist_model(self.legacy)
         self.calls = []
         self.fail_path = None
         self.ignore_update = False
         self.exports = {'MIOS_OWUI_MODEL_ID': 'mios-ai', 'MIOS_OWUI_DISPLAY_NAME': 'MiOS AI',
-                        'MIOS_AI_AGENT_MODEL': 'MiOS AI', 'MIOS_URLS_OPEN_WEBUI': 'http://webui.example.invalid'}
+                        'MIOS_AI_AGENT_MODEL': 'MiOS AI', 'MIOS_URLS_OPEN_WEBUI': 'http://webui.example.invalid',
+                        'MIOS_AI_ENDPOINT': 'http://pipe.example.invalid/v1'}
         self.images_enabled = False
         credentials = types.SimpleNamespace(
             operator_load=lambda: ({'identity': {'email': 'operator@example.invalid'}}, None),
@@ -193,9 +195,9 @@ class ModelBootstrapTests(unittest.TestCase):
 
     def persist_model(self, model):
         with sqlite3.connect(self.db) as conn:
-            conn.execute('''INSERT INTO model VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                meta=excluded.meta,params=excluded.params,base_model_id=excluded.base_model_id,
-                is_active=excluded.is_active''', (model['id'], json.dumps(model['meta']),
+            conn.execute('''INSERT INTO model VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name,meta=excluded.meta,params=excluded.params,base_model_id=excluded.base_model_id,
+                is_active=excluded.is_active''', (model['id'], model['name'], json.dumps(model['meta']),
                 json.dumps(model['params']), 'owner', 123, model.get('base_model_id'), model['is_active']))
 
     def legacy_hidden(self):
@@ -214,7 +216,7 @@ class ModelBootstrapTests(unittest.TestCase):
                                          io.BytesIO(b'private-session-canary'))
         if path == '/api/v1/auths/signin':
             self.assertEqual(payload['password'], 'private-password-canary')
-            result = {'token': 'private-session-canary'}
+            result = {'token': 'private-session-canary', 'role': 'admin'}
         else:
             self.assertEqual(request.get_header('Authorization'), 'Bearer private-session-canary')
             if path == '/api/v1/models/model':
@@ -230,8 +232,14 @@ class ModelBootstrapTests(unittest.TestCase):
                 result = payload
             elif path == '/api/models':
                 self.assertEqual(parsed.query, 'refresh=true')
-                self.assertTrue(self.legacy_hidden())
+                with sqlite3.connect(self.db) as conn:
+                    self.assertEqual(conn.execute('SELECT base_model_id FROM model WHERE id=?', ('MiOS AI',)).fetchone(),
+                                     ('mios-ai',))
                 result = {'data': list(self.models.values())}
+            elif path == '/openai/config':
+                result = {'OPENAI_API_BASE_URLS': [self.exports['MIOS_AI_ENDPOINT']]}
+            elif path == '/openai/models':
+                result = {'data': [{'id': 'mios-ai', 'urlIdx': 0}]}
             else:
                 self.assertEqual(path, '/api/v1/images/config')
                 result = {'ENABLE_IMAGE_GENERATION': self.images_enabled}
@@ -248,7 +256,7 @@ class ModelBootstrapTests(unittest.TestCase):
     def test_creates_api_valid_wrapper_without_losing_legacy_prompt_or_assets(self):
         self.assertEqual(self.run_helper(), 0)
         model = self.models['mios-ai']
-        self.assertEqual(model['base_model_id'], 'MiOS AI')
+        self.assertIsNone(model['base_model_id'])
         self.assertEqual(model['params'], self.legacy['params'])
         self.assertEqual(model['access_grants'], self.legacy['access_grants'])
         self.assertEqual(model['meta']['knowledge'], self.legacy['meta']['knowledge'])
@@ -258,14 +266,10 @@ class ModelBootstrapTests(unittest.TestCase):
         self.assertIs(model['meta']['hidden'], False)
         self.assertEqual(self.models['MiOS AI'], self.legacy)
         with sqlite3.connect(self.db) as conn:
-            meta, params, owner, stamp = conn.execute(
-                'SELECT meta,params,user_id,updated_at FROM model WHERE id=?', ('MiOS AI',)).fetchone()
-        expected = copy.deepcopy(self.legacy['meta'])
-        expected['capabilities']['image_generation'] = False
-        expected['defaultFeatureIds'] = ['custom-feature']
-        expected['hidden'] = True
-        self.assertEqual(json.loads(meta), expected)
-        self.assertEqual((json.loads(params), owner, stamp), (self.legacy['params'], 'owner', 123))
+            meta, params, base, owner, stamp = conn.execute(
+                'SELECT meta,params,base_model_id,user_id,updated_at FROM model WHERE id=?', ('MiOS AI',)).fetchone()
+        self.assertEqual(json.loads(meta), {**self.legacy['meta'], 'hidden': True})
+        self.assertEqual((json.loads(params), base, owner, stamp), (self.legacy['params'], 'mios-ai', 'owner', 123))
 
     def test_repeat_preserves_custom_workspace_and_is_idempotent(self):
         self.assertEqual(self.run_helper(), 0)
@@ -337,29 +341,30 @@ class ModelBootstrapTests(unittest.TestCase):
         self.assertFalse(self.legacy_hidden())
 
     def test_inactive_or_different_base_wrapper_does_not_hide_legacy(self):
-        for active, base in ((False, 'MiOS AI'), (True, 'custom-backend')):
+        for active, base, code, hidden in ((False, 'MiOS AI', 0, False), (True, 'custom-backend', 1, True)):
             with self.subTest(active=active, base=base):
                 wrapper = copy.deepcopy(self.legacy)
                 wrapper.update(id='mios-ai', base_model_id=base, is_active=active)
+                wrapper['meta']['hidden'] = True
                 self.models['mios-ai'] = wrapper
                 self.persist_model(wrapper)
-                self.assertEqual(self.run_helper(), 0)
+                self.assertEqual(self.run_helper(), code)
                 self.assertEqual(self.models['mios-ai']['is_active'], active)
-                self.assertEqual(self.models['mios-ai']['base_model_id'], base)
-                self.assertIs(self.models['mios-ai']['meta']['hidden'], False)
+                self.assertEqual(self.models['mios-ai']['base_model_id'], base if code else None)
+                self.assertIs(self.models['mios-ai']['meta']['hidden'], hidden)
                 self.assertFalse(self.legacy_hidden())
 
     def test_disabling_wrapper_after_api_verification_keeps_legacy_visible(self):
-        hide = self.module.hide_legacy_model
+        apply_plan = self.module.apply_identity_plan
 
-        def disable_then_hide(model_id, backend_id):
+        def disable_then_apply(plan, model_id):
             self.assertIs(self.models[model_id]['meta']['hidden'], False)
             with sqlite3.connect(self.db) as conn:
                 conn.execute('UPDATE model SET is_active=0 WHERE id=?', (model_id,))
-            return hide(model_id, backend_id)
+            return apply_plan(plan, model_id)
 
-        with patch.object(self.module, 'hide_legacy_model', disable_then_hide):
-            self.assertEqual(self.run_helper(), 0)
+        with patch.object(self.module, 'apply_identity_plan', disable_then_apply):
+            self.assertEqual(self.run_helper(), 1)
         self.assertFalse(self.legacy_hidden())
 
 
@@ -401,9 +406,11 @@ class NativeAssetAttachmentTests(unittest.TestCase):
             module = load_helper(name)
             module.DB_PATH = self.db
             module.SRC_PATH = self.source
+            # The tools installer's main also configures the provider; tests/test-owui-native-mcp.py covers that.
+            install = getattr(module, 'install_local_tools', module.main)
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(module.main(), 0)
-                self.assertEqual(module.main(), 0)
+                self.assertEqual(install(), 0)
+                self.assertEqual(install(), 0)
         with sqlite3.connect(self.db) as conn:
             rows = conn.execute('SELECT id,meta,params FROM model').fetchall()
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM tool').fetchone()[0], 2)

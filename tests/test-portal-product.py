@@ -54,7 +54,8 @@ vm.createContext(ctx);vm.runInContext(match[0],ctx);
 const first=vm.runInContext('ensureMiOSChatProvider()',ctx);
 const once=JSON.stringify([...providers]);
 const second=vm.runInContext('ensureMiOSChatProvider()',ctx);
-process.stdout.write(JSON.stringify({first,second,before,after:info(),providers:[...providers],
+process.stdout.write(JSON.stringify({first,second,before,after:info(),
+  beforeTitle:String(before.name),afterTitle:String(info().name),providers:[...providers],
   stable:once===JSON.stringify([...providers]),errors}));
 '''
 
@@ -71,8 +72,10 @@ class TestChatProvider(unittest.TestCase):
     def test_named_iframe_provider_fixes_sidebar_label_without_changing_peers_or_selection(self):
         result=self.run_registration()
         self.assertNotIn('name',result['before'])
+        self.assertEqual(result['beforeTitle'],'undefined')
         self.assertTrue(result['first'])
         self.assertEqual(result['after']['name'],'MiOS AI')
+        self.assertEqual(result['afterTitle'],'MiOS AI')
         self.assertEqual(result['providers'][0],['https://operator.example/',{'id':'operator','name':'Private provider','custom':{'keep':True}}])
         self.assertTrue(result['second'])
         self.assertTrue(result['stable'])
@@ -81,6 +84,14 @@ class TestChatProvider(unittest.TestCase):
         existing={'id':'custom','name':'Operator name','iconUrl':'','custom':{'keep':True}}
         result=self.run_registration(providers=[['http://localhost:8200',existing]])
         self.assertEqual(result['providers'],[['http://localhost:8200',existing]])
+        self.assertTrue(result['stable'])
+
+    def test_null_provider_fields_receive_configured_metadata(self):
+        result=self.run_registration(providers=[['http://localhost:8200',
+            {'id':None,'name':None,'iconUrl':None,'custom':{'keep':True}}]])
+        self.assertEqual(result['after']['name'],'MiOS AI')
+        self.assertEqual(result['after']['id'],'mios')
+        self.assertEqual(result['after']['custom'],{'keep':True})
         self.assertTrue(result['stable'])
 
     def test_iframe_web_addresses_have_separate_configuration_controls(self):
@@ -97,6 +108,36 @@ class TestChatProvider(unittest.TestCase):
                 self.assertFalse(result['first'])
                 self.assertEqual(len(result['providers']),1)
                 self.assertNotIn('fixture private',str(result['errors']))
+
+
+SIDEBAR_FOOTER_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync(0,'utf8');
+const apps=source.match(/^const miosApps = \[[\s\S]*?^\];/m)[0];
+const toggles=[],errors=[];
+// sidebar-main.mjs draws a button for each of getLauncherActions() and for nothing else.
+const sm={requestUpdate(){},updated(){},getLauncherActions(){return [{view:'viewHistorySidebar'}];},async showView(){}};
+const win={document:{querySelector(){return sm;}},openTrustedLinkIn(){},
+  SidebarController:{sidebars:new Map([['viewGenaiChatSidebar',{}]]),async toggle(view){toggles.push(view);}}};
+const ctx={miosHomeUrl:'home',miosConfigUrl:'configure',win,syncSidebarShadow(){},syncTabstripHeight(){},
+  Services:{prefs:{getStringPref(){return 'aichat,history,bookmarks';}}},Cu:{reportError(error){errors.push(String(error));}}};
+vm.createContext(ctx);vm.runInContext(apps,ctx);
+for(const part of source.match(/^function [A-Za-z]*(Launcher|SidebarFooter)[A-Za-z]*\([^\n]*\n[\s\S]*?^}/mg))vm.runInContext(part,ctx);
+vm.runInContext('hydrateSidebarFooter(win)',ctx);
+const buttons=sm.getLauncherActions().map(a=>a.miosSidebar||a.view);
+sm.showView('mios-app-ai-chat').then(()=>process.stdout.write(JSON.stringify({buttons,toggles,errors})));
+'''
+
+
+class TestSidebarButtons(unittest.TestCase):
+    def test_the_left_panel_shows_portal_ai_chat_and_settings(self):
+        with open(os.path.join(REPO,'usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl')) as template:
+            proc=subprocess.run(['node','-e',SIDEBAR_FOOTER_NODE],stdin=template,
+                                capture_output=True,text=True,check=True,timeout=15)
+        result=json.loads(proc.stdout)
+        self.assertEqual(sorted(result['buttons']),['mios-app-portal','mios-app-settings','viewGenaiChatSidebar'])
+        self.assertEqual(result['toggles'],['viewGenaiChatSidebar'])
+        self.assertEqual(result['errors'],[])
 
 
 class Root:
@@ -170,6 +211,13 @@ class Case(unittest.TestCase):
     def assertFails(self, proc, needle):
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(needle, proc.stdout + proc.stderr)
+
+
+class TestBuilder(Case):
+    def test_the_build_lock_is_in_the_build_folder(self):
+        """heavy-lock.sh refuses a missing folder, and a person's home folder is not on every machine."""
+        builder = self.root.ssot()["desktop"]["portal"]["builder"]
+        self.assertEqual(os.path.dirname(builder["heavy_lock"]), builder["work_root"])
 
 
 class TestRender(Case):

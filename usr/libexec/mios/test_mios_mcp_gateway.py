@@ -26,9 +26,10 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[3]
 SSOT = ROOT / "usr/share/mios/mios.toml"
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
-if importlib.util.find_spec("mcp") is None:
+# The folder usr/libexec/mios/mcp next to this file is not the SDK: it has no origin.
+if getattr(importlib.util.find_spec("mcp"), "origin", None) is None:
     python = tomllib.loads(SSOT.read_text())["mcp"]["python"]
-    if os.path.realpath(python) == os.path.realpath(sys.executable) or not os.access(python, os.X_OK):
+    if python == sys.executable or not os.access(python, os.X_OK):  # both can link to the same file
         raise SystemExit("the MCP SDK ([mcp].python) is required")
     os.execv(python, [python, *sys.argv])
 
