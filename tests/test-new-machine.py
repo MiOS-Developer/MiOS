@@ -274,5 +274,37 @@ class RemoteSignIn(unittest.TestCase):
         self.assertIn("74-bake-remote-login.sh", phases)
 
 
+class ProgramTrust(unittest.TestCase):
+    """automation/87-program-trust.sh: fapolicyd refuses every program that is neither from an RPM nor in its trust list."""
+
+    def run_stage(self, live="1", state="enabled", miosd="exit 0"):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in {"systemctl": "echo " + state, "fapolicyd-cli": "exit 1",
+                               "miosd": 'echo "$*" >> ' + tmp + "/calls; " + miosd}.items():
+                (pathlib.Path(tmp) / name).write_text("#!/bin/sh\n" + body + "\n")
+                (pathlib.Path(tmp) / name).chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:/usr/bin:/bin", MIOS_MIOSD_BIN=tmp + "/miosd", MIOS_LIVE_APPLY=live)
+            run = subprocess.run(["bash", str(ROOT / "automation/87-program-trust.sh")], env=env, capture_output=True, text=True, timeout=60)
+            calls = pathlib.Path(tmp) / "calls"
+            return run.returncode, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_a_converted_machine_records_its_programs(self):
+        self.assertEqual(self.run_stage(), (0, ["harden --refresh-trust"]))
+
+    def test_a_failure_is_reported(self):
+        self.assertNotEqual(self.run_stage(miosd="exit 1")[0], 0)
+
+    def test_image_builds_and_machines_without_fapolicyd_are_skipped(self):
+        self.assertEqual(self.run_stage(live="0"), (0, []))
+        self.assertEqual(self.run_stage(state="masked"), (0, []))
+
+    def test_it_runs_after_every_stage_that_installs_programs(self):
+        stages = [entry["script"] for entry in SSOT["build"]["phases"]["list"]]
+        place = stages.index("87-program-trust.sh")
+        for script in stages[place + 1:]:
+            text = (ROOT / "automation" / script).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"install [^\n]*(/usr/libexec/mios|/usr/bin)/", script)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20409,6 +20409,7 @@ list = [
   { ordinal = "80", name = "distribution", script = "80-distribution.sh", fatal = true, apply_class = "universal" },
   { ordinal = "85", name = "bake-plan", script = "85-bake-plan.sh", fatal = true, apply_class = "universal" },
   { ordinal = "86", name = "oscap-compliance", script = "86-oscap-compliance.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "87", name = "program-trust", script = "87-program-trust.sh", fatal = true, apply_class = "universal" },
   { ordinal = "88", name = "finalize", script = "88-finalize.sh", fatal = true, apply_class = "universal" },
   { ordinal = "90", name = "generate-sbom", script = "90-generate-sbom.sh", fatal = true, apply_class = "universal" },
   { ordinal = "91", name = "strip-build-toolchain", script = "91-strip-build-toolchain.sh", fatal = false, apply_class = "universal" },
@@ -20421,7 +20422,7 @@ list = [
 ]
 
 [build.ratchet]
-max_phase_scripts = 78   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
+max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 
 # ----------------------------------------------------------------------------
 # [templates.placeholders] -- Unified SSOT token vocabulary for scaffolding
