@@ -728,7 +728,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                 client, ep, model, headers, payload.get("messages") or [],
                 body["tools"], timeout, progress, session_id=session,
                 terminal_response=terminal, on_delta=delta,
-                max_tokens=payload.get("max_tokens"), allow_write=bool(body.get("_allow_write")),
+                max_tokens=payload.get("max_tokens"),
                 chat_template_kwargs=payload["chat_template_kwargs"])
             if terminal.get("_backend_failed"):
                 raise ChatStreamError("tool_stream_failed")
