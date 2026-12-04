@@ -1102,6 +1102,13 @@ pub fn newest_source(sysroot: &Path, g: &Grub) -> Result<PathBuf, String> {
         .ok_or_else(|| "no installed kernel BLS entry with an existing kernel and initrd".into())
 }
 
+/// dracut writes a rescue initramfs after it copies the rescue kernel. Once the rescue boot entry is archived it
+/// copies every new kernel over the old one but keeps the initramfs, which then has no modules for that kernel.
+fn rescue_pair(kernel: &Path, initramfs: &Path) -> bool {
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    matches!((modified(kernel), modified(initramfs)), (Some(k), Some(i)) if i >= k)
+}
+
 fn booted_profile() -> Option<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").ok()?;
     cmdline
@@ -1241,7 +1248,8 @@ pub fn run(
                 for e in fs::read_dir(&boot).map_err(|e| e.to_string())?.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
                     if let Some(id) = n.strip_prefix("vmlinuz-0-rescue-") {
-                        if boot.join(format!("initramfs-0-rescue-{id}.img")).is_file() {
+                        let initramfs = boot.join(format!("initramfs-0-rescue-{id}.img"));
+                        if rescue_pair(&e.path(), &initramfs) {
                             rescue.push(id.to_string());
                         }
                     }
@@ -1916,6 +1924,19 @@ builtin_font_gfxmode = "1280x720,auto"
             newest_source(d.path(), &g).unwrap(),
             entries.join("m-7.2.12.conf")
         );
+    }
+
+    #[test]
+    fn a_rescue_initramfs_older_than_its_kernel_is_no_pair() {
+        let d = tempfile::tempdir().unwrap();
+        let (kernel, initramfs) = (d.path().join("vmlinuz"), d.path().join("initramfs"));
+        fs::write(&kernel, "k").unwrap();
+        assert!(!rescue_pair(&kernel, &initramfs));
+        fs::write(&initramfs, "i").unwrap();
+        assert!(rescue_pair(&kernel, &initramfs));
+        let file = fs::File::options().write(true).open(&initramfs).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(!rescue_pair(&kernel, &initramfs));
     }
 
     #[test]

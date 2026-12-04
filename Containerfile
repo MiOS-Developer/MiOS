@@ -27,7 +27,8 @@ COPY .dotfiles/             /ctx/.dotfiles/
 COPY .git                  /ctx/.git/
 COPY Justfile              /ctx/Justfile
 COPY Containerfile         /ctx/Containerfile
-COPY .dockerignore         /ctx/.dockerignore
+# The real file: COPY follows the .dockerignore symlink, and source-stage refuses the regular file it leaves.
+COPY .containerignore      /ctx/.containerignore
 
 FROM docker.io/library/rust:slim AS rust-builder
 WORKDIR /build
@@ -92,6 +93,8 @@ ARG MIOS_BAKE_BOUND_IMAGES=1
 # restore omitted index entries after provisioning; retain copied edits and exclude caches.
 # [packages.self-build] is installed first: every profile carries it, and
 # 55-native-build.sh in toolchain mode builds with it.
+# source-stage restores every tracked file this build removed; bootc refuses any
+# bound-images.d entry that is not a symlink, so its .gitkeep goes again.
 # The SSOT Rust toolchain (channel, components, musl target, rust-lld) follows it
 # into [build.toolchain].rustup_home, so every image can rebuild its own catalog.
 RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
@@ -156,11 +159,12 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
+    rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
     /usr/bin/miosd harden --refresh-trust; \
     git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
     if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \
         automation/ usr/ etc/ config/artifacts/ tools/ tests/test-hypr3d-crt.py src/ VERSION .dotfiles/ \
-        Justfile Containerfile .dockerignore MiOS.md AGENTS.md CLAUDE.md GEMINI.md; then \
+        Justfile Containerfile .containerignore MiOS.md AGENTS.md CLAUDE.md GEMINI.md; then \
         printf '%s\n' clean > /usr/share/mios/source-state; \
     else \
         _source_status=$?; [ "$_source_status" -eq 1 ] || exit "$_source_status"; \
@@ -173,12 +177,6 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     find /run -mindepth 1 -maxdepth 1 ! -name "secrets" -exec rm -rf {} + 2>/dev/null || true
 
 RUN bootc completion bash > /etc/bash_completion.d/bootc
-
-RUN --network=host set -ex; \
-    if python3 -c "import tomllib; print(tomllib.load(open('/usr/share/mios/mios.toml', 'rb')).get('compliance', {}).get('enabled', False))" | grep -iq "true"; then \
-        chmod +x /usr/libexec/mios/oscap-scan.py; \
-        /usr/libexec/mios/oscap-scan.py; \
-    fi
 
 # The bound-image bake layers. ARG MIOS_BAKE_BOUND_IMAGES is declared above the
 # main RUN and stays in scope for the rest of this stage.

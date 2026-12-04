@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: Local development tool that performs a local podman build of the current tree, optionally staging the image via bootc switch or rebooting the system to bypass the remote CI/CD pipeline for rapid iteration.
+# AI-hint: Local development tool that builds the image from the current tree, optionally staging the image via bootc switch or rebooting the system to bypass the remote CI/CD pipeline for rapid iteration.
 # AI-related: /etc/mios/install.env, mios-rebuild
 
 set -euo pipefail
@@ -28,25 +28,11 @@ if [[ $EUID -ne 0 ]]; then
     exec sudo -E "$0" "$@"
 fi
 
-if [[ ! -f /Containerfile ]]; then
-    echo "ERROR: /Containerfile not found. Is this a MiOS-deployed root" >&2
-    exit 1
-fi
-
-if [[ -r /etc/mios/install.env ]]; then
-    _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
-    set +u; set -a; source /etc/mios/install.env 2>/dev/null || true; set +a
-    [ "$_mios_had_u" = 1 ] && set -u
-fi
-
-BUILD_ARGS=()
-[[ -n "${MIOS_LINUX_USER:-}"        ]] && BUILD_ARGS+=(--build-arg "MIOS_IDENTITY_USERNAME=${MIOS_LINUX_USER}")
-[[ -n "${MIOS_IDENTITY_HOSTNAME:-}"          ]] && BUILD_ARGS+=(--build-arg "MIOS_IDENTITY_HOSTNAME=${MIOS_IDENTITY_HOSTNAME}")
-[[ -n "${MIOS_AI_MODEL:-}"          ]] && BUILD_ARGS+=(--build-arg "MIOS_AI_MODEL=${MIOS_AI_MODEL}")
-[[ -n "${MIOS_AI_EMBED_MODEL:-}"    ]] && BUILD_ARGS+=(--build-arg "MIOS_AI_EMBED_MODEL=${MIOS_AI_EMBED_MODEL}")
-
-echo "[mios-build] building ${TAG} from /"
-podman build "${BUILD_ARGS[@]}" -f /Containerfile -t "${TAG}" /
+# The image needs more than this tree: its base image, the operator credential, the Portal browser and the
+# signing key all come from the one build driver.
+echo "[mios-build] building ${TAG}"
+MIOS_NO_PULL=1 MIOS_SKIP_CONFIGURATOR=1 MIOS_SKIP_BIB=1 /usr/libexec/mios/mios-build-driver
+[[ "$TAG" == localhost/mios:latest ]] || podman tag localhost/mios:latest "$TAG"
 
 if (( DO_SWITCH )); then
     echo "[mios-build] staging via bootc switch"

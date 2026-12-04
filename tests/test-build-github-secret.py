@@ -146,6 +146,67 @@ class BuildDriver(unittest.TestCase):
                 self.assertIn("authenticated", out)
                 self.assertNotIn(TOKEN, out.replace(f"{d}/mios_github_token", ""))
 
+    def test_podman_gets_every_input_the_containerfile_requires(self):
+        """`mios build` named no base image, no Portal browser and no signing key, and on an installed
+        machine its context had no .git: podman refused every build."""
+        snippet = self.src[self.src.index('BUILD_CTX="$MIOS_REPO"') : self.src.index('rm -rf "$_secret_dir"\n')]
+        with tempfile.TemporaryDirectory() as d:
+            repo, work = os.path.join(d, "root"), os.path.join(d, "work")
+            files = {
+                "usr/libexec/mios/mios-toml-get": "#!/bin/sh\necho registry.example/base:1\n",
+                "tools/stage-portal.sh": 'mkdir "$(dirname "$0")/../.staged-portal"\n',
+                "bin/sudo": '#!/bin/bash\n[ "$1" = podman ] || exec "$@"\n'
+                            'ls -d .git .staged-portal Containerfile && printf "%s\\n" "$@" > "$SEEN"\n',
+                "bin/podman": "#!/bin/sh\n",
+                "Containerfile": "ARG BASE_IMAGE\n",
+            }
+            for name, text in files.items():
+                path = os.path.join(repo, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write(text)
+                os.chmod(path, 0o755)
+            git = ["git", "-C", repo, "-c", "user.name=MiOS", "-c", "user.email=mios@example.invalid"]
+            for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+                subprocess.run(git + args, check=True)
+            os.mkdir(work)
+            script = (
+                "set -euo pipefail\n_log() { :; }; _fail() { echo \"FATAL: $*\" >&2; exit 1; }\n"
+                + snippet.replace('"$MIOS_REPO" = "/"', '"$MIOS_REPO" = "$ROOT"').replace("file:///", "file://$ROOT")
+                .replace("/etc/mios", "$ROOT/no-host-settings").replace("/usr/libexec/mios/materialize", "/nonexistent/m")
+            )
+            for source in (repo, os.path.join(work, "clone")):
+                if source != repo:
+                    subprocess.run(["git", "clone", "-q", repo, source], check=True)
+                seen = os.path.join(d, "seen")
+                env = env_without_tokens(PATH=f"{repo}/bin:{os.environ['PATH']}", ROOT=repo, MIOS_REPO=source,
+                                         WORKDIR=work, LOG_FILE=os.path.join(d, "log"), SEEN=seen,
+                                         MIOS_USER_PASSWORD_HASH="x", MIOS_RPM_SIGNING_KEY_FILE="/key")
+                env.pop("MIOS_BASE_IMAGE", None)
+                r = subprocess.run(["bash", "-c", script, "/nonexistent/driver"], env=env, capture_output=True, text=True, cwd=d)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                with open(seen) as f:
+                    args = f.read().splitlines()
+                os.unlink(seen)
+                self.assertIn("BASE_IMAGE=registry.example/base:1", args)
+                self.assertIn("id=mios_rpm_signing_key,src=/key", args)
+
+    def test_mios_build_uses_the_driver(self):
+        """Its own podman call named no base image, so it could never build."""
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("driver", "podman", "bootc"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(f'#!/bin/sh\necho {name} "$@" $MIOS_NO_PULL$MIOS_SKIP_BIB >> {d}/calls\n')
+                os.chmod(os.path.join(d, name), 0o755)
+            script = read("usr/bin/mios-build").replace("$EUID -ne 0", "1 -eq 0").replace(
+                "/usr/libexec/mios/mios-build-driver", f"{d}/driver")
+            subprocess.run(["bash", "-c", script, "mios-build", "--tag", "localhost/x:1"], check=True,
+                           env=env_without_tokens(PATH=f"{d}:{os.environ['PATH']}"), capture_output=True)
+            with open(os.path.join(d, "calls")) as f:
+                self.assertEqual(f.read().splitlines(), [
+                    "driver 11", "podman tag localhost/mios:latest localhost/x:1",
+                    "bootc switch --transport containers-storage localhost/x:1"])
+
     def test_no_token_adds_no_secret_and_says_so(self):
         out, _d, content, _mode = self.run_block(env_without_tokens())
         self.assertIn("ARGS:\n", out)

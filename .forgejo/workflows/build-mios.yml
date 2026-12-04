@@ -135,7 +135,13 @@ jobs:
         if: ${{ secrets.GHCR_TOKEN != '' }}
         run: echo "$GHCR_TOKEN" | podman login ghcr.io -u "$GHCR_USER" --password-stdin
 
+      - name: Stage the Portal browser the image copies
+        run: bash ./tools/stage-portal.sh
+
       - name: Build the OCI image
+        env:
+          # Signs the patched packages; an empty secret makes phase 65 refuse, never build them unsigned.
+          MIOS_RPM_SIGNING_KEY: ${{ secrets.MIOS_RPM_SIGNING_KEY }}
         run: |
           set -euo pipefail
           # Build arguments come from /etc/mios/install.env, which the runner
@@ -153,6 +159,7 @@ jobs:
           fi
           podman build \
               "${BUILD_ARGS[@]}" \
+              --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               --retry 5 --retry-delay 3s \
               -f Containerfile \
               -t "localhost/mios:latest" \

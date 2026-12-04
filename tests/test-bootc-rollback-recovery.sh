@@ -65,6 +65,11 @@ assert_contains() {
 
 echo "=== Running MiOS Bootc Rollback & Recovery Test Suite (task_3356) ==="
 
+# dracut replaces its rescue kernel on updates and keeps the old initramfs: that pair could not find the disk.
+assert_eq "the GRUB recovery entry boots a kernel with its own initramfs" profile \
+    "$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["boot"]["grub"]["recovery_kernel"])' \
+        "$ROOT_DIR/usr/share/mios/mios.toml")"
+
 # Test 1: Positive Control -- bootc-rollback --help
 echo "Test 1: bootc-rollback --help"
 help_out="$("$MIOSD_BIN" bootc-rollback --help 2>&1 || true)"

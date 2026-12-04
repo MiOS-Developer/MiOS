@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_the_published_image_reuses_compiled_outputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import os
@@ -67,6 +67,65 @@ def test_build_context_preserves_tracked_sources():
         assert retained.read_text() == "copied operator edit", "restoration must retain copied edits"
         assert private.read_text() == "untracked cache", "restoration must not modify untracked files"
 
+def test_source_stage_accepts_the_image_build_context():
+    """source-stage runs last in the bake, on a read-only context: hours of build used to fail there."""
+    root = Path(__file__).resolve().parents[1]
+    context = (root / "Containerfile").read_text().split("FROM scratch AS ctx", 1)[1].split("\nFROM ", 1)[0]
+    for path in re.findall(r"(?m)^COPY (\S+)", context):
+        assert not (root / path).is_symlink(), f"COPY turns the tracked symlink {path} into a file, which source-stage refuses"
+    stage = (root / "tools/native/mios-gen/src/source_stage.rs").read_text().split("\nfn stage_at(", 1)[1].split("\nfn ", 1)[0]
+    commands = [re.findall(r'"([^"]*)"', call) for call in re.findall(r"text\(git\(&source\)\.args?\((.*?)\)\)\?", stage)]
+    assert len(commands) >= 3, commands
+    with tempfile.TemporaryDirectory() as directory:
+        git = ["git", "-C", directory, "-c", "user.name=MiOS", "-c", "user.email=mios@example.invalid"]
+        subprocess.run([*git, "init", "--quiet"], check=True)
+        subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", "fixture"], check=True)
+        # As on the read-only mount, and also for root: the index lock cannot be taken.
+        (Path(directory) / ".git/index.lock").touch()
+        for command in commands:
+            run = subprocess.run([*git, *command], capture_output=True, text=True)
+            assert run.returncode == 0, f"git {command} needs a writable checkout: {run.stderr}"
+
+def test_every_builder_gives_the_recipe_its_inputs():
+    """The self-hosted workflow and `mios build` staged no Portal browser and passed no signing key."""
+    root = Path(__file__).resolve().parents[1]
+    for builder in (".github/workflows/mios-ci.yml", ".forgejo/workflows/build-mios.yml", "Justfile", "usr/libexec/mios/mios-build-driver"):
+        text = (root / builder).read_text()
+        assert re.search(r"tools/stage-portal\.sh|path: \.staged-portal", text), f"{builder} builds without the Portal browser"
+        assert re.search(r"id=mios_rpm_signing_key,|_rpm_signing_mount", text), f"{builder} builds without the package signing key"
+        assert "BASE_IMAGE=" in text, f"{builder} names no base image"
+
+def test_the_published_image_reuses_compiled_outputs():
+    """From nothing, the stages alone take about six hours, GitHub's limit for a job."""
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/mios-ci.yml").read_text()
+    job = workflow.split("\n  build:\n", 1)[1].split("\n  build-core:\n", 1)[0]
+    assert job.index("uses: actions/cache/restore@") < job.index("podman build") < job.index("steps.bake_cache.outputs.host }}:${{")
+
+def test_bound_images_hold_only_links():
+    """bootc cannot install or switch to an image with any other file in bound-images.d."""
+    root = Path(__file__).resolve().parents[1]
+    after = (root / "Containerfile").read_text().split("mios-gen source-stage", 1)[1]
+    for path in subprocess.check_output(["git", "-C", str(root), "ls-files", "usr/lib/bootc/bound-images.d"], text=True).split():
+        assert f"rm -f /{path};" in after, f"source-stage puts {path} back into the image"
+
+def test_bound_local_images_are_in_the_image():
+    """bootc stops an install while it cannot find a bound image, and no registry serves localhost/."""
+    root = Path(__file__).resolve().parents[1]
+    tokens = tomllib.loads((root / "usr/share/mios/mios.toml").read_text())["build"]["bake"]["firstboot_tokens"]
+    baked = {line.split(":")[0] for plan in (root / "usr/lib/mios/bake/plan.d").glob("[0-9]*.list") for line in plan.read_text().split()}
+    for quadlet in (root / "usr/share/containers/systemd").rglob("*.container"):
+        image = re.search(r"(?m)^Image=(\S+)", quadlet.read_text()).group(1)
+        assert (not image.startswith("localhost/") or any(token in image for token in tokens)
+                or image.split(":")[0] in baked), f"{quadlet.name} is bound, but no build puts {image} into the image"
+
+def test_the_recipe_runs_only_programs_the_tree_ships():
+    """Turning on [compliance].enabled used to end the bake: the recipe ran a scanner that no longer exists."""
+    root = Path(__file__).resolve().parents[1]
+    native = {name for category in tomllib.loads((root / "usr/share/mios/mios.toml").read_text())
+              ["build"]["native"]["categories"].values() for name in category["binaries"]}
+    for name in re.findall(r"/usr/libexec/mios/([\w.-]+)", (root / "Containerfile").read_text()):
+        assert name in native or (root / "usr/libexec/mios" / name).is_file(), f"the Containerfile runs {name}, which the tree lacks"
+
 def _baked_unit(root, name):
     """A tracked unit as the image installs it: the bake renderer
     (automation/34-render-quadlets.sh, also run by mios-pull) over a copy beside
@@ -129,5 +188,11 @@ if __name__ == "__main__":
     test_node_daemon_unit_command()
     test_build_context_ignores_generated_artifacts()
     test_build_context_preserves_tracked_sources()
+    test_source_stage_accepts_the_image_build_context()
+    test_every_builder_gives_the_recipe_its_inputs()
+    test_the_published_image_reuses_compiled_outputs()
+    test_bound_images_hold_only_links()
+    test_bound_local_images_are_in_the_image()
+    test_the_recipe_runs_only_programs_the_tree_ships()
     test_self_replication_build_and_digest()
     print("All task_910/task_911 tests passed.")
