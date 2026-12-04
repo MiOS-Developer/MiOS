@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MIOS_APPLY_CLASS=universal
+# MIOS_APPLY_CLASS=containerfile
 # AI-hint: Source-tree drift fitness-functions (WS-0A).
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail

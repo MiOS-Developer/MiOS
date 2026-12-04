@@ -1816,31 +1816,15 @@ trigger_mios_install() {
                 return 1
             fi
             spin_stop
-            # 5. Native catalog, then the Quadlet stages that dispatch to it. The
-            # root merge put these stages at /automation; a missing one is a
-            # broken merge, not an optional step.
-            # Then every stage marked MIOS_APPLY_CLASS=universal, in stage order: they apply to
-            # a live host as much as to an image. 01 is skipped (Phase-1 merged the root), and
-            # MIOS_LIVE_APPLY tells each stage it runs on a live host.
-            local stage
-            local -a stages=(55-native-build.sh)
-            while IFS= read -r stage; do
-                [[ "$stage" == 01-system-files-overlay.sh ]] || stages+=("$stage")
-            done < <(grep -lx '# MIOS_APPLY_CLASS=universal' /automation/[0-9][0-9]-*.sh | xargs -n1 basename | sort)
-            export MIOS_LIVE_APPLY=1
-            for stage in "${stages[@]}"; do
-                if [[ ! -f "/automation/${stage}" ]]; then
-                    log_err "The merged root lacks /automation/${stage}"
-                    return 1
-                fi
-                spin_start "Running ${stage}"
-                if ! bash "/automation/${stage}"; then
-                    spin_stop
-                    log_err "Provisioning stage ${stage} failed"
-                    return 1
-                fi
-                spin_stop
-            done
+            # 5. Every [build.phases] stage a running machine takes, native programs first. The runner
+            # goes on after a failed stage and keeps the receipt, so one unreachable download does not
+            # withhold the stages after it; the failure is returned once the rest is in place.
+            local stages_rc=0
+            python3 /automation/mios-apply --apply || stages_rc=$?
+            if [[ $stages_rc -ne 0 && $stages_rc -ne 3 ]]; then
+                log_err "The install stages could not be run"
+                return 1
+            fi
             if ! /usr/libexec/mios/miosd native-runtime-check --root /; then
                 log_err "Native runtime catalog is incomplete (miosd native-runtime-check)"
                 return 1
@@ -1859,6 +1843,10 @@ trigger_mios_install() {
                 fi
                 spin_stop
                 log_ok "Systemd daemon reloaded"
+            fi
+            if [[ $stages_rc -ne 0 ]]; then
+                log_err "Some MiOS stages failed: 'sudo python3 /automation/mios-apply --apply --resume' runs only those again"
+                return 3
             fi
             log_ok "FHS system init complete"
             ;;
@@ -1904,7 +1892,11 @@ do_install_core() {
     # Phase-1 (overlay merge) and Phase-2 (build / package install) happen
     # inside trigger_mios_install. System groups are created there before
     # apply_user_profile needs them.
-    trigger_mios_install
+    # Status 3: the system is in place but a stage failed. The operator's account and
+    # profile are still set up; the installation reports the failure at the end.
+    local system_rc=0
+    trigger_mios_install || system_rc=$?
+    [[ $system_rc -eq 0 || $system_rc -eq 3 ]] || return "$system_rc"
 
     # Phase-3a: deploy AI system prompt to host /etc/ AND every existing user home.
     deploy_system_prompt
@@ -1917,6 +1909,11 @@ do_install_core() {
     # newly-created user's home (idempotent on re-run).
     if ! stage_user_profile_artifacts; then
         log_err "Installation incomplete: operator credential NOT recorded. Resolve the reported operator-tier error and save the credential with mios.html before applying it to services."
+        return 1
+    fi
+
+    if [[ $system_rc -ne 0 ]]; then
+        log_err "Installation incomplete: 'python3 /automation/mios-apply --status' lists the stages that failed"
         return 1
     fi
 

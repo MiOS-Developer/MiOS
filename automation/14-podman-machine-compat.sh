@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MIOS_APPLY_CLASS=dev-only
+# MIOS_APPLY_CLASS=bake-only
 # AI-hint: Configures Podman machine backend compatibility by ensuring the 'core' user exists via sysusers and symlink...
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail

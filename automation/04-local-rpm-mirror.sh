@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# MIOS_APPLY_CLASS=bake-only
 # AI-hint: Configures local RPM mirror repos for DNF when offline build mode is requested or vendored mirror is present.
 # AI-related: usr/share/mios/mios.toml [offline], build.sh
 

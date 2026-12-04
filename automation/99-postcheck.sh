@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MIOS_APPLY_CLASS=universal
+# MIOS_APPLY_CLASS=containerfile
 # AI-hint: Final build-time validation script that enforces mandatory security invariants, such as OpenSSH version minimums and C...
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail

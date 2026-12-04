@@ -1,4 +1,5 @@
 #!/bin/bash
+# MIOS_APPLY_CLASS=bake-only
 # AI-hint: Bakes the coderun-sandbox container image during the system build. It stages the mios-codemode-api.py shim so the container has everything it needs.
 # AI-related: /etc/mios/containers/coderun-sandbox/Dockerfile, mios-codemode-api.py
 

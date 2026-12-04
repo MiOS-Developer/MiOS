@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# MIOS_APPLY_CLASS=universal
 # AI-hint: Bootstrap the Rust management binary; the SSOT native compile/install engine is miosd native-build. --toolchain provisions the image's own SSOT Rust toolchain instead.
 # AI-related: src/mios-rs/mios-build/src/lib.rs, usr/share/mios/mios.toml, Containerfile
 set -euo pipefail

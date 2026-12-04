@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MIOS_APPLY_CLASS=universal
+# MIOS_APPLY_CLASS=containerfile
 # AI-hint: SSOT-render conformance lint: a thin adapter that runs native mios-ssot-lint over the Quadlet ${MIOS_*} placeholders; a missing binary fails closed.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail

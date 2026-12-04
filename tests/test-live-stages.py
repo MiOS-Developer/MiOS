@@ -233,5 +233,235 @@ curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NE
         self.assertTrue(snapshot.is_file(), "the heavy model snapshot was deleted")
 
 
+RUNNER = ROOT / "automation" / "mios-apply"
+LIST = """[build.phases]
+list = [
+  { ordinal = "10", name = "a", script = "10-a.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "20", name = "b", script = "20-b.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "25", name = "sshd", script = "25-sshd.sh", fatal = true, apply_class = "universal", access = true },
+  { ordinal = "30", name = "c", script = "30-c.sh", fatal = false, apply_class = "universal" },
+  { ordinal = "42", name = "n", script = "42-n.sh", native = "chrony", fatal = true, apply_class = "universal", renders = true },
+  { ordinal = "55", name = "native-build", script = "55-native-build.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "79", name = "boot", script = "79-boot.sh", fatal = true, apply_class = "boot-only" },
+  { ordinal = "94", name = "cleanup", script = "94-cleanup.sh", fatal = true, apply_class = "bake-only" },
+]
+[build.native]
+workspaces = ["src"]
+[security.fapolicyd_trust]
+roots = ["/usr/bin"]
+"""
+
+
+class ApplyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mios-apply-")
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        for directory in ("automation", "usr/share/mios", "etc/ssh"):
+            (self.root / directory).mkdir(parents=True)
+        (self.root / "usr/share/mios/mios.toml").write_text(LIST)
+        (self.root / "etc/ssh/sshd_config").write_text("Port 22\n")
+        self.trace = self.root / "trace"
+        self.trace.touch()
+        for name in ("10-a", "20-b", "25-sshd", "30-c", "55-native-build", "79-boot", "94-cleanup"):
+            self.stage(name)
+
+    def stage(self, name, body=""):
+        (self.root / "automation" / f"{name}.sh").write_text(
+            f'echo "{name} live=$MIOS_LIVE_APPLY" >> "$TRACE"\n{body}\n')
+
+    def run_apply(self, *args, kind="fhs-host", script=RUNNER):
+        self.trace.write_text("")
+        return subprocess.run(
+            ["python3", str(script), *args], capture_output=True, text=True, timeout=60,
+            env={"PATH": os.environ["PATH"], "TRACE": str(self.trace), "MIOS_SUBSTRATE": kind,
+                 "MIOS_ROOT": str(self.root), "MIOS_VAR_DIR": str(self.root / "var"),
+                 "MIOS_APPLY_LOG_DIR": str(self.root / "log"), "MIOS_MIOSD_BIN": "/usr/bin/true",
+                 "MIOS_APPLY_BACKUP_DIR": str(self.root / "backup"), "GIT_CEILING_DIRECTORIES": str(self.root.parent)})
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root), *args],
+                       check=True, capture_output=True)
+
+    def commit(self, name, text=""):
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-m", name)
+
+    def ran(self):
+        return [line.split()[0] for line in self.trace.read_text().splitlines()]
+
+    def receipt(self):
+        return json.loads((self.root / "var/install-stages.json").read_text())["stages"]
+
+    def test_a_failed_stage_does_not_withhold_the_rest(self):
+        self.stage("10-a", "echo 'WARN kept the installed build'")
+        self.stage("20-b", "echo 'no network'; exit 7")
+        self.stage("30-c", "exit 9")
+        result = self.run_apply("--apply")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.ran(), ["55-native-build", "10-a", "20-b", "25-sshd", "30-c", "79-boot"])
+        self.assertIn("live=1", self.trace.read_text())
+        receipt = self.receipt()
+        self.assertEqual({s: e["status"] for s, e in receipt.items()},
+                         {"10-a.sh": "applied", "20-b.sh": "failed", "25-sshd.sh": "applied", "30-c.sh": "failed",
+                          "42-n.sh": "applied", "55-native-build.sh": "applied", "79-boot.sh": "applied",
+                          "94-cleanup.sh": "skipped"})
+        self.assertEqual((receipt["20-b.sh"]["exit"], receipt["20-b.sh"]["reason"]), (7, "no network"))
+        self.assertEqual(receipt["10-a.sh"]["warnings"], ["WARN kept the installed build"])
+        self.assertEqual(receipt["94-cleanup.sh"]["reason"], "image build only")
+
+        status = self.run_apply("--status")
+        self.assertEqual(status.returncode, 3)
+        self.assertRegex(status.stdout, r"failed +20-b\.sh +no network")
+
+        self.stage("20-b")
+        self.stage("30-c", "exit 9")  # not required: [build.phases].fatal = false
+        self.assertEqual(self.run_apply("--apply", "--resume").returncode, 0)
+        self.assertEqual(self.ran(), ["20-b", "30-c"])
+
+    def test_access_files_are_saved_for_root_only(self):
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
+        saved, = (self.root / "backup").iterdir()
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        listing = subprocess.run(["tar", "-tzf", str(saved)], capture_output=True, text=True).stdout
+        self.assertIn("etc/ssh/sshd_config", listing)
+        self.assertEqual(self.run_apply("--status").returncode, 0)
+
+    def test_only_named_stages_run_and_an_image_stage_is_refused(self):
+        self.assertEqual(self.run_apply("--apply", "--stage", "20-b").returncode, 0)
+        self.assertEqual(self.ran(), ["20-b"])
+        refused = self.run_apply("--apply", "--stage", "94-cleanup")
+        self.assertEqual((refused.returncode, self.ran()), (2, []), refused.stderr)
+        self.assertEqual(self.run_apply("--apply", kind="bootc-live").returncode, 2)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_moved_head_repeats_no_access_stage(self):
+        """HEAD of / moved four times in two hours; each retry would have run the firewall and sshd stages again."""
+        self.git("init")
+        self.commit("first")
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
+        self.commit("second")
+        self.assertEqual(self.run_apply("--apply", "--resume").returncode, 0)
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
+        self.assertEqual(self.ran(), ["55-native-build", "10-a", "20-b", "30-c", "79-boot"])
+        self.assertEqual(self.run_apply("--apply", "--stage", "25-sshd").returncode, 0)
+        self.assertEqual(self.ran(), ["25-sshd"])
+
+    def test_a_machine_older_than_its_receipt_keeps_its_access(self):
+        (self.root / "usr/libexec/mios").mkdir(parents=True)
+        (self.root / "usr/libexec/mios/miosd").touch()
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
+        self.assertNotIn("25-sshd", self.ran())
+        status = self.run_apply("--status")
+        self.assertEqual(status.returncode, 3)
+        self.assertRegex(status.stdout, r"unconfirmed +25-sshd\.sh .*--mark-applied")
+        self.assertEqual(self.run_apply("--mark-applied", "--stage", "25-sshd").returncode, 0)
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(self.run_apply("--status").returncode, 0, "everything is applied")
+
+    def test_old_native_programs_write_no_configuration(self):
+        """The installed generator was older than the committed compositor configuration and would have undone it."""
+        self.git("init")
+        self.commit("src/main.rs", "old")
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
+        self.commit("src/tests/case.rs")
+        self.assertEqual(self.run_apply("--status").returncode, 0, "a test does not change the programs")
+        self.commit("src/main.rs", "new")
+        self.assertRegex(self.run_apply("--status").stdout, r"stale +55-native-build\.sh")
+        self.stage("55-native-build", "echo 'this host cannot compile'; exit 1")
+        self.assertEqual(self.run_apply("--apply").returncode, 3)
+        self.assertIn("10-a", self.ran())
+        self.assertEqual({s: e["status"] for s, e in self.receipt().items() if s[:2] in ("42", "55")},
+                         {"55-native-build.sh": "failed", "42-n.sh": "held"})
+        self.assertEqual(self.run_apply("--apply", "--stage", "42-n").returncode, 3)
+        self.stage("55-native-build")
+        self.assertEqual(self.run_apply("--apply", "--resume").returncode, 0)
+        self.assertEqual(self.ran(), ["55-native-build"])
+        self.assertEqual(self.receipt()["42-n.sh"]["status"], "applied")
+
+    def test_the_caller_can_tell_failed_stages_from_a_run_that_did_not_happen(self):
+        """A damaged receipt or a failed backup ended with the exit code of a failed stage, and the installer went on."""
+        receipt = self.root / "var/install-stages.json"
+        receipt.parent.mkdir()
+        receipt.write_text("")
+        refused = self.run_apply("--apply")
+        self.assertEqual((refused.returncode, self.ran()), (2, []))
+        self.assertIn("damaged", refused.stderr)
+        receipt.unlink()
+        (self.root / "backup").touch()
+        refused = self.run_apply("--apply")
+        self.assertNotIn(refused.returncode, (0, 3))
+        self.assertEqual(self.ran(), [])
+
+    def test_a_feature_only_an_image_build_delivers_is_reported_missing(self):
+        toml = self.root / "usr/share/mios/mios.toml"
+        toml.write_text(toml.read_text().replace('"bake-only" }', '"bake-only", product = "/usr/bin/feature*" }'))
+        self.assertEqual(self.run_apply("--apply").returncode, 0)
+        status = self.run_apply("--status")
+        self.assertEqual(status.returncode, 3)
+        self.assertRegex(status.stdout, r"missing +94-cleanup\.sh")
+        (self.root / "usr/bin").mkdir()
+        (self.root / "usr/bin/feature-1").touch()
+        self.assertEqual(self.run_apply("--status").returncode, 0)
+
+    def test_a_new_program_is_trusted_before_the_next_stage(self):
+        """Trusted only at the end, a replaced prompt program failed in every shell until then."""
+        bin_dir = self.root / "usr/bin"
+        bin_dir.mkdir()
+        self.stage("10-a", f"touch {bin_dir}/program")
+        runner = self.root / "runner.py"
+        runner.write_text(f"""import runpy, subprocess, sys
+real = subprocess.run
+def run(command, **options):
+    if command[0] in ("systemctl", "fapolicyd-cli") or "--refresh-trust" in command:
+        if command[0] != "systemctl":
+            open({str(self.trace)!r}, "a").write("trust\\n")
+        return subprocess.CompletedProcess(command, 0)
+    return real(command, **options)
+subprocess.run = run
+sys.argv = [{str(RUNNER)!r}, "--apply", "--stage", "10-a", "--stage", "20-b"]
+runpy.run_path({str(RUNNER)!r}, run_name="__main__")
+""")
+        self.run_apply(script=runner)
+        self.assertEqual(self.ran()[:4], ["10-a", "trust", "trust", "20-b"])
+
+
+class SelectionTests(unittest.TestCase):
+    """The shipped [build.phases] list and the stage headers."""
+
+    def test_every_header_repeats_the_class_of_its_phase(self):
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as handle:
+            phases = tomllib.load(handle)["build"]["phases"]["list"]
+        self.assertGreater(len(phases), 70)
+        wrong = {}
+        for phase in phases:
+            script = ROOT / "automation" / phase["script"]
+            if phase.get("native"):
+                continue
+            found = re.search(r"^# MIOS_APPLY_CLASS=(\S+)$", script.read_text(), re.M)
+            if not found or found.group(1) != phase["apply_class"]:
+                wrong[phase["script"]] = (found and found.group(1), phase["apply_class"])
+        self.assertEqual(wrong, {}, "header class, [build.phases] class")
+
+    def test_a_running_machine_never_takes_the_image_cleanup_or_the_source_gates(self):
+        out = subprocess.run(["python3", str(RUNNER), "--list-stages"], capture_output=True, text=True,
+                             env=dict(os.environ, MIOS_SUBSTRATE="fhs-host", MIOS_ROOT=str(ROOT)), check=True).stdout
+        stages = out.split()
+        self.assertEqual(stages[0], "55-native-build.sh")
+        self.assertIn("42-chrony-render.sh", stages)
+        for script in ("01-system-files-overlay.sh", "88-finalize.sh", "91-strip-build-toolchain.sh",
+                       "92-export-sbom.sh", "94-cleanup.sh", "97-ssot-lint.sh", "98-drift-checks.sh"):
+            self.assertNotIn(script, stages)
+
+    def test_the_stages_that_decide_access_are_marked(self):
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as handle:
+            marked = {p["name"] for p in tomllib.load(handle)["build"]["phases"]["list"] if p.get("access")}
+        self.assertLessEqual({"user", "accounts-db", "dns-config", "subuid-alloc", "fapolicyd-trust", "firewall-ports",
+                              "firewall", "sshd-port", "hardening"}, marked)
+
+
 if __name__ == "__main__":
     unittest.main()
