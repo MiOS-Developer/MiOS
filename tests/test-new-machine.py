@@ -129,5 +129,18 @@ class ContainerImageStore(unittest.TestCase):
         self.assertTrue(any("--storage-opt=additionalimagestore=" + store in q.read_text(encoding="utf-8") for q in quadlets))
 
 
+class PodmanServices(unittest.TestCase):
+    def test_no_service_that_runs_podman_blocks_its_selinux_transition(self):
+        """With NoNewPrivileges podman stays in init_t and an enforcing machine denies it every container."""
+        blocked = []
+        for name, unit in SSOT["units"].items():
+            service = unit.get("Service", {}) if isinstance(unit, dict) else {}
+            commands = [str(value) for key, value in service.items() if key.startswith("Exec")]
+            if any("/podman run" in command for command in commands) \
+                    and str(service.get("NoNewPrivileges", "no")).lower() in ("yes", "true", "1", "on"):
+                blocked.append(name)
+        self.assertEqual(blocked, [])
+
+
 if __name__ == "__main__":
     unittest.main()
