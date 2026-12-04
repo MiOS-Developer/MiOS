@@ -10,6 +10,42 @@ import time
 HOLD_S = 2.0  # the longest time that a model's text waits for the model that speaks
 MAX_FRAME = 8 * 1024 * 1024
 clock = time.monotonic
+PROCESSORS = {"cpu": "CPU", "gpu": "GPU", "igpu": "GPU", "tpu": "TPU", "npu": "NPU",
+              "verb": "CPU"}  # a MiOS tool, not a model
+
+in_full = False  # [observability].debug_headings
+_registry, _this, _others = {}, {}, {}  # the agents and lanes, this machine, the other machines
+
+
+def configure(registry, this, others, role, *, debug_headings):
+    global _registry, _this, _others, in_full
+    _registry, _this, _others = registry, this, others
+    in_full = role == "dev" if debug_headings == "auto" else debug_headings in ("on", True)
+
+
+def hardware(endpoint, lane=""):
+    """The processor and the machine behind a model's address, as far as mios.toml knows them."""
+    def host(value):
+        return str(value or "").split("://")[-1].split("/")[0].replace("127.0.0.1", "localhost")
+
+    address, row = host(endpoint), {}
+    for name, cfg in _registry.items():
+        # A [nodes.*] lane says what it runs on. An agent can share its address.
+        if address and host(cfg.get("endpoint")) == address and (not row or name.startswith("node:")):
+            row = cfg
+    blade = row.get("blade")
+    here = not address or address.startswith("localhost")
+    machine = _this if here else _others.get(blade, {"machine": blade})
+    facts = {"processor": PROCESSORS.get(row.get("lane") or lane), **machine}
+    return {key: value for key, value in facts.items() if value}
+
+
+def label(who):
+    """The heading of one participant: its kind of processor, or everything in debug mode."""
+    processor = who.get("processor") or "unknown processor"
+    parts = [processor] if not in_full else [processor, *(who.get(key) for key in (
+        "arch", "type", "machine", "lane", "stage", "model", "agent", "kind"))]
+    return " · ".join(" ".join(str(part).split())[:120] for part in parts if part)
 
 
 def _frame(chunk):
@@ -101,13 +137,12 @@ class ParticipantDisplay:
     def _send(self, who, chunk, frame, text):
         if who.get("kind") in ("done", "error") and who["id"] == self.live:
             self.live = None
-        heading = tuple(str(who.get(key) or "unknown") for key in ("id", "model", "agent", "lane", "stage", "kind"))
+        heading = who["id"], label(who)
         if text and heading != self.heading:
             self.heading = heading
-            label = " · ".join(" ".join(value.splitlines())[:120] for value in heading[1:])
             payload, _, delta = frame
             for field in ("reasoning_content", "reasoning"):
                 if field in delta:
-                    delta[field] = f"\n[{label}] {text}"
+                    delta[field] = f"\n[{heading[1]}] {text}"
             chunk = ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
         self.ready.append(chunk)

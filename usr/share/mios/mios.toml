@@ -3822,6 +3822,10 @@ record_mode   = false
 replay_mode   = false
 debug         = true
 surface_default = "clean"   # clean = reasoning-channel; "inline" only via per-surface opt-in
+# The headings in MiOS AI's thinking text: "off" = only the kind of processor (CPU, GPU, TPU, NPU);
+# "on" = also its architecture, Blade or Node, machine, lane, stage and model; "auto" = "on" on MiOS-DEV.
+# Another machine's architecture and kind come from [blades.<name>]: arch, role (a [[remote.sessions.roles]] id).
+debug_headings = "auto"
 
 [observability.channels]                 # which schema event → which SSE channel
   thinking = "reasoning"

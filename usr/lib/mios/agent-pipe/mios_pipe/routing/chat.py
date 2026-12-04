@@ -1718,7 +1718,7 @@ async def chat_completions_logic(request: Request) -> Any:
                         attempt = value.get("attempt", 0)
                         participant = refine_streams.setdefault(attempt, ParticipantStream(
                             chat_id, "intent:" + str(attempt), model=value.get("model") or "",
-                            lane="refine", stage="refine"))
+                            lane="refine", stage="refine", endpoint=value.get("endpoint")))
                         event = participant.event(value["kind"], text=value.get("text"),
                             model=value.get("model"), finish_reason=value.get("finish_reason"), error=value.get("error"))
                         if value.get("buffered"): event["buffered"] = True

@@ -101,6 +101,7 @@ import mios_kernel   # noqa: E402  -- WS-A11/WS-3 Kernel facade (Router+Dispatch
 import mios_memguard   # noqa: E402  -- WS-MEM-VALIDATE write-time memory-poisoning guard (ASI08)
 import mios_slo   # noqa: E402  -- WS-SCHED-SLO deadline/SLO classes + fail-closed shed
 import mios_blades   # noqa: E402  -- V4/V5 blade (machine) topology + per-blade capacity model
+from mios_pipe.routing import participant_display   # noqa: E402
 import mios_cost   # noqa: E402  -- WS-RES-GOV cost/energy accounting (CLASSic Cost axis)
 import mios_promptver   # noqa: E402  -- WS-LIFECYCLE-VER versioned hop-prompt registry
 _PROMPT_REGISTRY = mios_promptver.PromptRegistry()
@@ -1480,6 +1481,9 @@ def _rebuild_blade_topology() -> None:
             endpoint_blade=_ENDPOINT_BLADE,
             local_blade=_LOCAL_BLADE,
         )
+        participant_display.configure(
+            _AGENT_REGISTRY, *mios_blades.machines(),
+            debug_headings=_toml_section("observability").get("debug_headings", "auto"))
     except Exception as _e:  # noqa: BLE001 -- the admission helpers already degrade-open
         log.warning("blade topology build failed: %s; local-scalar fallback", _e)
 

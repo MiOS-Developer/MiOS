@@ -73,6 +73,30 @@ def t_load_blade_pool_overrides():
           pool["vague"]["vram_budget_mb"] == 23000, str(pool.get("vague")))
     check("pool: non-dict blade entry ignored", "bad" not in pool)
 
+def t_machines():
+    """The roles of mios.toml tell MiOS-DEV, Blades and Nodes apart."""
+    import tomllib
+    from pathlib import Path
+    from unittest import mock
+    from mios_pipe.scheduler import blades as real
+    with open(Path(__file__).parents[3] / "share/mios/mios.toml", "rb") as handle:
+        vendor = tomllib.load(handle)
+    blades = {"max_nodes": 6, "far": {"arch": "ARM", "role": "device"}, "unknown": {"vram_budget_mb": 1}}
+    for virtualization, markers, arch, expected in (
+            ("wsl", ["gpu-serving"], "x86_64", ("dev", "MiOS-DEV", "x86_64")),
+            ("none", ["controller"], "x86_64", ("blade", "MiOS Blade", "x86_64")),
+            ("none", [], "aarch64", ("device", "MiOS Node", "ARM")),
+            ("kvm", [], "x86_64", ("node", "Hosted node", "x86_64"))):
+        with (mock.patch.object(real, "_virtualization", lambda: virtualization),
+              mock.patch.object(real, "_toml_section", lambda s: blades if s == "blades" else vendor[s]),
+              mock.patch.object(real.os, "listdir", lambda _path: markers),
+              mock.patch.object(real.platform, "machine", lambda: arch)):
+            this, others, role = real.machines()
+        check(f"machines: {virtualization} with {len(markers)} Blade markers is {expected[1]}",
+              (role, this["type"], this["arch"]) == expected, str((role, this)))
+    check("machines: [blades.<name>] describes the others",
+          others["far"] == {"arch": "ARM", "type": "MiOS Node", "machine": "far"}, str(others))
+
 def t_endpoint_blade_map():
     registry = {
         "node:a":   {"endpoint": "http://10.0.0.9:11434/v1", "blade": "potato"},
@@ -138,6 +162,7 @@ def main():
     t_local_blade_name()
     t_load_blade_pool_default()
     t_load_blade_pool_overrides()
+    t_machines()
     t_endpoint_blade_map()
     t_blade_for_endpoint()
     t_blade_vram_budget_degrade_open()

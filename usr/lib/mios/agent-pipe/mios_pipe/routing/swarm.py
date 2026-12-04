@@ -793,7 +793,8 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                 if value.get("model"):
                     synth_stream.model = value["model"]
                 event = synth_stream.event(value["kind"], text=value.get("text"),
-                    model=value.get("model"), finish_reason=value.get("finish_reason"), error=value.get("error"))
+                    model=value.get("model"), finish_reason=value.get("finish_reason"), error=value.get("error"),
+                    endpoint=value.get("endpoint"))
                 if value.get("buffered"):
                     event["buffered"] = True
                 await synth_queue.put(event)

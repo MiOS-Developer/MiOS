@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import functools
 import os
+import platform
 import socket
+import subprocess
 from typing import Callable, Optional
 
 from mios_config import _toml_section
@@ -35,6 +38,33 @@ def local_blade_name() -> str:
             return str(socket.gethostname() or "").strip()
         except Exception:  # noqa: BLE001
             return ""
+
+@functools.cache
+def _virtualization() -> str:
+    try:
+        return subprocess.run(["systemd-detect-virt"], capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+def machines() -> tuple[dict, dict, str]:
+    """For the headings of MiOS AI: this machine, the others as [blades.<name>] describes them, and the
+    id of this machine's [[remote.sessions.roles]] row (the same rule as `miosd sessions`)."""
+    roles = ((_toml_section("remote") or {}).get("sessions") or {}).get("roles") or []
+    try:
+        markers = bool(os.listdir("/etc/mios/blade.d"))
+    except OSError:
+        markers = False
+    held = [role for role in roles if _virtualization() in (role.get("virtualization") or ())
+            and role.get("blade_markers") in (None, markers)]
+    role = next(iter(held or [role for role in roles if role.get("default")]), {})
+    arch = platform.machine()
+    this = {"arch": "ARM" if arch.startswith(("aarch", "arm")) else arch, "type": role.get("label"),
+            "machine": socket.gethostname()}
+    labels = {row["id"]: row.get("label") for row in roles}
+    others = {name: {"arch": cfg.get("arch"), "type": labels.get(cfg.get("role")), "machine": name}
+              for name, cfg in (_toml_section("blades") or {}).items() if isinstance(cfg, dict)}
+    return this, others, role.get("id", "")
 
 def load_blade_pool(local_blade: str, local_vram_budget_mb,
                     local_load_ceil: Optional[float] = None) -> dict:

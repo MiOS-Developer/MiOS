@@ -1659,7 +1659,9 @@
           <pre class="raw" style="max-height:none">  # per-machine capacity (overlay; real names/capacities stay out of the vendor file)
   [blades.&lt;name&gt;]
   vram_budget_mb = 23000   # total VRAM headroom on that machine (MB); omit = inherit local
-  load_ceil      = 16      # optional 1-min loadavg ceiling (the LOCAL blade honours it)</pre>
+  load_ceil      = 16      # optional 1-min loadavg ceiling (the LOCAL blade honours it)
+  arch           = "x86_64"   # for the debug headings of MiOS AI: "ARM" or "x86_64"
+  role           = "blade"    # for the debug headings: blade, device (a Node), dev (MiOS-DEV) or node (hosted)</pre>
           <label for="f-adm-multiblade">[admission].multiblade_enable (compare a node's residents against its blade's VRAM budget; default-off = the single local scalar + local ceiling, byte-identical to today)</label>
           <input type="text" id="f-adm-multiblade" data-key="admission.multiblade_enable" data-type="bool" placeholder="false">
           <label for="f-adm-tenant-quota">[admission].tenant_quota_enable (per-tenant concurrent-dispatch fair-share so one tenant cannot hold every global dispatch slot while another waits)</label>
@@ -2361,6 +2363,12 @@
           <input type="text" id="f-ai-remote-esc" data-key="ai.remote_escalation" placeholder="off">
           <label for="f-ai-smartroute">smartroute_enable (model-picked lane routing by difficulty / cost)</label>
           <input type="text" id="f-ai-smartroute" data-key="ai.smartroute_enable" data-type="bool" placeholder="false">
+          <label for="f-ai-debug-headings">Debug headings in the thinking text</label>
+          <select id="f-ai-debug-headings" data-inherit="true" data-key="observability.debug_headings">
+            <option value="">On only on MiOS-DEV (default)</option>
+            <option value="on">On: processor, architecture, Blade or Node, machine, lane, stage, model</option>
+            <option value="off">Off: only CPU, GPU, TPU or NPU</option>
+          </select>
           <label for="f-ai-tokbackend">tokenizer_backend (token-accounting backend; default shown)</label>
           <input type="text" id="f-ai-tokbackend" data-key="ai.tokenizer_backend" placeholder="tiktoken">
         </fieldset>

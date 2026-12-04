@@ -636,7 +636,10 @@ def t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback():
             yield block
     async def emit(*args,**kwargs): pass
     async def render():return "".join([text async for text in ns["consume"](types.SimpleNamespace(content=lines()),types.SimpleNamespace(_emit=emit))])
-    rendered=asyncio.run(render())
+    from mios_pipe.routing import participant_display as display
+    display.in_full=True
+    try:rendered=asyncio.run(render())
+    finally:display.in_full=False
     assert rendered.count("<think>")==rendered.count("</think>")==1
     assert all(text in rendered for text in ("actual-a","cpu","council","actual-b","gpu","dag","A reason one","A reason two","B actual draft"))
     assert rendered.split("</think>",1)[1].strip()=="One final answer."
@@ -856,10 +859,10 @@ def t_request_local_participant_headings_asgi():
                 assert texts[:2]==[None,""] and texts[3]==" second",texts
                 for index,word in ((2,"first"),(4,"other"),(5,"return"),(6,"channel"),(7,"stage"),(8,"model"),(9,"lane")):
                     assert texts[index].startswith("\n[") and texts[index].endswith(word),texts
-                assert "model-a · a · cpu · council · content" in texts[6]
-                assert "model-a · a · cpu · refine · content" in texts[7]
-                assert "model-new · a · cpu · refine · content" in texts[8]
-                assert "model-new · a · gpu · refine · content" in texts[9]
+                assert "[CPU · cpu · council · model-a · a · content]" in texts[6]
+                assert "[CPU · cpu · refine · model-a · a · content]" in texts[7]
+                assert "[CPU · cpu · refine · model-new · a · content]" in texts[8]
+                assert "[CPU · gpu · refine · model-new · a · content]" in texts[9]
                 assert all(delta.get("reasoning")==delta.get("reasoning_content") for delta in deltas)
                 assert rows[-2]["choices"][0]["delta"]=={"content":"Clean final."}
                 assert rows[-1]["choices"][0]["finish_reason"]=="stop" and frames.count(e._sse_done())==1
@@ -892,7 +895,7 @@ def t_request_local_participant_headings_asgi():
             async def send(message):sent.append(message)
             await asyncio.wait_for(response(scope,receive.get,send),1)
             frames=[m["body"] for m in sent if m.get("body",b"").startswith(b"data: ")]
-            assert _decode(frames[0])["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a")
+            assert _decode(frames[0])["choices"][0]["delta"]["reasoning_content"].startswith("\n[CPU · cpu · council · model-a")
             assert "error" in _decode(frames[1]) and frames[-1]==e._sse_done()
             assert not foreign.done() and closed==[True,False]
         finally:
@@ -917,7 +920,7 @@ def t_request_local_participant_headings_asgi():
             while True:
                 frame=await asyncio.wait_for(anext(iterator),1);seen.append(frame)
                 if frame.startswith(b"data: "):break
-            assert _decode(frame)["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a")
+            assert _decode(frame)["choices"][0]["delta"]["reasoning_content"].startswith("\n[CPU · cpu · council · model-a")
         finally:
             await iterator.aclose()
         assert closed==background==[True] and set(asyncio.all_tasks())==before
@@ -940,14 +943,15 @@ def t_request_local_participant_headings_asgi():
         wrapped=e.disconnect_aware_response(StreamingResponse(interrupted()))
         rendered=[frame async for frame in wrapped.body_iterator]
         assert rendered[1]==interrupt and rendered[3]==unknown[-1]
-        assert all(_decode(rendered[index])["choices"][0]["delta"]["reasoning_content"].startswith("\n[model-a") for index in (0,2,4))
+        assert all(_decode(rendered[index])["choices"][0]["delta"]["reasoning_content"].startswith("\n[CPU · cpu · council · model-a") for index in (0,2,4))
         assert set(asyncio.all_tasks())==before
 
     from mios_pipe.routing import participant_display as display
     hold,display.HOLD_S=display.HOLD_S,0  # every piece at once: this test is about the order in which they came
+    display.in_full=True
     try:
         asyncio.run(scenario());asyncio.run(cancel_and_reuse());asyncio.run(aclose_and_passthrough())
-    finally:display.HOLD_S=hold
+    finally:display.HOLD_S,display.in_full=hold,False
     check("aggregate headings follow emitted participant/stage/channel transitions; concurrent same-chat requests and cancel/error reuse stay isolated",True)
 
 
@@ -990,6 +994,46 @@ def t_many_models_speak_in_turns():
     check("many models: nobody waits longer than the limit",latest<=display.HOLD_S+.1,f"{latest:.2f}s")
     check("many models: the answer comes last, without a heading",
           rows[-1][1]["choices"][0]["delta"]=={"content":"The answer."} and got[-1][1]==e._sse_done())
+
+
+def t_headings_name_the_processor():
+    import re,tomllib
+    from pathlib import Path
+    from mios_pipe.routing import participant_display as display
+    registry={"mios-daemon-agent":{"lane":"cpu","endpoint":"http://localhost:8520/v1"},
+        "node:local-heavy":{"lane":"gpu","endpoint":"http://localhost:8520/v1"},
+        "node:far-cpu":{"lane":"cpu","endpoint":"http://far:8510/v1","blade":"far"},
+        "node:npu":{"lane":"npu","endpoint":"http://far:1/v1"},"node:tpu":{"lane":"tpu","endpoint":"http://far:2/v1"}}
+    this={"arch":"x86_64","type":"MiOS-DEV","machine":"here"}
+    others={"far":{"arch":"ARM","type":"MiOS Blade","machine":"far"}}
+    def headings(role,setting):
+        display.configure(registry,this,others,role,debug_headings=setting)
+        people=[e.ParticipantStream("t",name,model="m",lane="backend",stage=stage,endpoint=endpoint)
+            for name,stage,endpoint in (("primary","primary","http://127.0.0.1:8520/v1"),("node:far-cpu","council","http://far:8510"),
+                ("node:npu","council","http://far:1/v1"),("node:tpu","council","http://far:2/v1"))]
+        frames=[people[0].event("reasoning",text="a"),people[0].event("content",text="b"),
+            *(p.event("content",text="c") for p in people[1:]),people[0].event("content",text="d",endpoint="http://far:8510/v1")]
+        async def source():
+            for event in frames:yield e._sse_participant(event,chat_id="c",model="mios-ai")
+        async def read():return [_decode(frame)["choices"][0]["delta"]["reasoning_content"] async for frame in display.ParticipantDisplay(source())]
+        return re.findall(r"\n\[(.*?)\]","".join(asyncio.run(read())))
+    hold,display.HOLD_S=display.HOLD_S,0
+    try:
+        short,full=headings("blade","auto"),headings("dev","auto")
+        switched=headings("dev","off")==short and headings("blade","on")==full
+    finally:
+        display.HOLD_S=hold
+        display.configure({},{},{},"",debug_headings="off")
+    check("headings: only the kind of processor, once per speaker",short==["GPU","CPU","NPU","TPU","CPU"],str(short))
+    check("headings: MiOS-DEV shows everything",full[0]=="GPU · x86_64 · MiOS-DEV · here · backend · primary · m · primary · reasoning"
+        and full[2]=="CPU · ARM · MiOS Blade · far · backend · council · m · node:far-cpu · content",str(full))
+    check("headings: the setting wins over the kind of machine",switched)
+    share=Path(__file__).parents[3]/"share/mios"
+    with open(share/"mios.toml","rb") as handle:vendor=tomllib.load(handle)
+    page=(share/"configurator/mios.html").read_text()
+    control=re.search(r'data-key="observability.debug_headings">(.*?)</select>',page,re.S)
+    check("headings: the default follows the machine and MiOS Settings can switch it",
+        vendor["observability"]["debug_headings"]=="auto" and re.findall('value="(.*?)"',control[1])==["","on","off"])
 
 
 def t_a_stream_is_closed_when_the_client_leaves_before_it_starts():
@@ -1076,6 +1120,7 @@ def _run_all_folded_sse_suites():
     t_actual_pipe_final_ack_and_error_contract()
     t_request_local_participant_headings_asgi()
     t_many_models_speak_in_turns()
+    t_headings_name_the_processor()
     t_a_stream_is_closed_when_the_client_leaves_before_it_starts()
     t_standard_sse_line_endings_and_split_utf8()
     t_identity_encoding_rejected_before_decoder_or_body()

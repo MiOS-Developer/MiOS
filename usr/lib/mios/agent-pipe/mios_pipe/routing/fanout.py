@@ -17,6 +17,7 @@ import httpx
 from mios_pipe.routing.sse import (ParticipantStream, ChatStreamError, emit_stream_event,
     drain_stream_task, collect_chat_stream, _sse_participant, _sse_chunk,
     visible_thinking_payload, target_thinking_config, bounded_response_body)
+from mios_pipe.routing.participant_display import label
 
 from mios_config import _MICRO_MODEL, _MICRO_ENDPOINT
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -355,13 +356,6 @@ def _tools_council_members(live: set, exclude_targets: set) -> list:
     return out if COUNCIL_MAX_DEFAULT <= 0 else out[:COUNCIL_MAX_DEFAULT]
 
 
-def _tc_label(name: str, cfg: dict) -> str:
-    bits = [b for b in (str(cfg.get("blade") or "").strip(),
-                        str(cfg.get("sub_lane") or cfg.get("lane") or "").strip(),
-                        str(cfg.get("model") or "").strip()) if b]
-    return f"{name.removeprefix('node:')} ({' · '.join(bits)})" if bits else name
-
-
 async def tools_council(messages: list, emit=None, *, followup: bool = False,
                         include_gpu: bool = False, emit_node=None, emit_event=None, turn_id="", caller_template=None) -> list:
     options = dict(followup=followup, include_gpu=include_gpu, emit_node=emit_node,
@@ -427,11 +421,11 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
     if fail_adv:
         _tc_sys = _tc_sys + " " + fail_adv
     timeout_s = max(0.5, float(_TC["timeout_s"]))
-    labels = {n: _tc_label(n, c) for n, c in members}
     turn_id = turn_id or uuid.uuid4().hex
     participants = {n: ParticipantStream(turn_id, n, model=c["model"],
-        lane=str(c.get("sub_lane") or c.get("lane") or "backend"), stage="council")
+        lane=str(c.get("sub_lane") or c.get("lane") or "backend"), stage="council", endpoint=c["endpoint"])
         for n, c in members}
+    labels = {n: label({**vars(p), **p.hardware}) for n, p in participants.items()}
     closed, started, partial, headings = set(), set(), {}, set()
     if emit_event is None:
         await emit_stream_event(_emit, f"Mesh council: {len(members)} node(s) in parallel -- "
@@ -604,7 +598,7 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
     final_retry = False
     for attempt in range(3):  # one context repair and one tool-free final attempt
         participant = ParticipantStream(chat_id, f"tool-model:{attempt}", model=mdl,
-            lane="tool-backend", stage="final")
+            lane="tool-backend", stage="final", endpoint=url)
         yield _sse_participant(participant.event("start"), chat_id=chat_id, model=model)
         q = asyncio.Queue(maxsize=1)
 
