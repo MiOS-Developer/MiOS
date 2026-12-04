@@ -9777,8 +9777,6 @@ sections = [
 [packages.repos]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
-    "rpmfusion-free-release-rawhide",
-    "rpmfusion-nonfree-release-rawhide",
     "fedora-workstation-repositories",
     "dnf-plugins-core",
     "dnf5-plugins",
@@ -13612,8 +13610,8 @@ categories = [
     "dev_vm_essentials", "devcontainer", "mcp", "agent_cli", "sbom-tools", "boot", "wintools",
     "gpu-nvidia-runtime",
 ]
-# Rawhide RPM Fusion / workstation repo packages are wrong for a stable release.
-skip_packages = ["rpmfusion-free-release-rawhide", "rpmfusion-nonfree-release-rawhide", "fedora-workstation-repositories"]
+# The workstation repo package is not for this host.
+skip_packages = ["fedora-workstation-repositories"]
 # Extra package repositories (rpm URLs) and packages that are not in [packages.*].
 extra_repo_rpms = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.rpm"]
 extra_packages  = ["powershell", "tmux", "btop", "git", "rsync", "dnf-plugins-core", "wimlib-utils", "xorriso", "cabextract", "chntpw", "aria2"]
