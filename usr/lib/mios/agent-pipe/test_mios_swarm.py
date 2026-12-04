@@ -302,7 +302,7 @@ def test_stream_grounding_owns_cleanup_and_preserves_output():
             await release.wait()
         async def execute(*args, **kwargs):
             yield "result", {"success": True}
-        async def synthesise(result):
+        async def synthesise(result, **kwargs):
             return "audit", "final answer", False
         async def answer(text, **kwargs):
             yield ("answer:" + text).encode()
@@ -315,6 +315,9 @@ def test_stream_grounding_owns_cleanup_and_preserves_output():
             _sse_chunk=lambda text, **kwargs: b"finish" if kwargs.get("finish_reason") else b"role",
             _sse_done=lambda: b"done", _stream_answer=answer,
             _execute_dag_emitting=execute, _synthesise=synthesise,
+            ParticipantStream=mios_swarm.ParticipantStream,
+            drain_stream_task=mios_swarm.drain_stream_task,
+            _sse_participant=mios_swarm._sse_participant,
             _src_record_from_text=lambda text: None, _src_collected=lambda: [],
             _filter_relevant_sources=lambda *args: [],
             DAG_EMPTY_NATIVE_FALLBACK=False, SWARM_DEEPEN_ENABLED=False,
@@ -357,6 +360,91 @@ def test_stream_grounding_owns_cleanup_and_preserves_output():
     asyncio.run(case(cancel=False))
     print("test_stream_grounding_owns_cleanup_and_preserves_output: PASS")
 
+def test_live_combined_synthesis_preserves_verified_final_and_cleanup():
+    import types
+    import httpx
+    from unittest import mock
+    from mios_pipe.routing import swarm as actual
+    from mios_pipe.lifecycle import verity
+    async def scenario(mode):
+        release, seen_live, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        sent, wire = [], []
+        findings = [{"node_id":"a","tool":"agent:a","success":True,"output":"First actual model finding."},
+                    {"node_id":"b","tool":"agent:b","success":True,"output":"Second actual model finding."}]
+        result = {"success":True,"nodes_total":2,"nodes_executed":2,"node_results":findings}
+        _stub_deps(polish_holder=[],dag_result=result)
+        async def execute(*args, **kwargs): yield "result", result
+        async def empty(*args, **kwargs): return []
+        async def blank(*args, **kwargs): return ""
+        async def backend(*args, **kwargs): return "https://synthesis.invalid/v1","served-synthesis"
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"model":"served-synthesis","choices":[{"delta":{"reasoning_content":"Actual combined reasoning.","content":"Validated combined answer."}}]}\n\n'
+                await release.wait()
+                if mode == "partial-error": raise OSError("private synthesis diagnostic")
+                yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+            async def aclose(self): closed.set()
+        def transport(request):
+            body=json.loads(request.content);sent.append(body)
+            assert body["model"]=="served-synthesis" and body["stream"] is True
+            merged=json.dumps(body["messages"])
+            assert "First actual model finding." in merged and "Second actual model finding." in merged
+            assert "AGENTS' FINDINGS" in merged and "User's ORIGINAL message" in merged
+            return httpx.Response(200,stream=Stream())
+        factory=lambda **kwargs:httpx.AsyncClient(transport=httpx.MockTransport(transport),**kwargs)
+        async def collect():
+            response=await actual._respond_agent_dag({"nodes":[]}, {"intent":"agent"},streaming=True,
+                chat_id="synthesis-"+mode,model="mios-ai",session_id=None,last_user_text="Compare findings",persona_system="")
+            async for block in response.body_iterator:
+                wire.append(block)
+                for line in block.decode().splitlines():
+                    if line.startswith("data: ") and line[6:]!="[DONE]":
+                        event=json.loads(line[6:]);p=event.get("mios_participant") or {}
+                        if p.get("stage")=="synthesis" and p.get("kind")=="content": seen_live.set()
+        with mock.patch.multiple(actual,_execute_dag_emitting=execute,polish_response=verity.polish_response,
+                COUNCIL_DIVERSITY_GATE=False,COUNCIL_AGGREGATOR_BYPASS=False), \
+             mock.patch.multiple(verity,POLISH_ENABLED=True,POLISH_TIMEOUT_S=5.0,
+                _recent_tool_history=empty,_recent_satisfaction_verdicts=empty,
+                _format_tool_history=lambda rows:"",_format_satisfaction_block=lambda rows:"",
+                _env_grounding=lambda:"",_verity_factcheck=blank,_pick_inference_backend=backend,
+                _polish_post=lambda endpoint,model,messages,limit:(endpoint+"/v1/chat/completions",
+                    {"model":model,"messages":messages,"max_tokens":limit,"stream":False}),
+                _inference_headers=lambda endpoint:{},_store_knowledge=lambda **kwargs:None,
+                _write_skill_md_fire=lambda **kwargs:None,ASK_CLARIFY_JUDGE_ENABLE=False,
+                httpx=types.SimpleNamespace(AsyncClient=factory,HTTPError=httpx.HTTPError)):
+            owner=asyncio.create_task(collect());foreign=asyncio.create_task(asyncio.Event().wait())
+            try:
+                await asyncio.wait_for(seen_live.wait(),2)
+                assert len(sent)==1 and not owner.done() and not release.is_set()
+                assert not any(b'"finish_reason": "stop"' in block or b'[DONE]' in block for block in wire)
+                before=[json.loads(line[6:]) for block in wire for line in block.decode().splitlines()
+                        if line.startswith("data: ") and line[6:]!="[DONE]"]
+                assert not any(c.get("delta",{}).get("content") for e in before for c in e.get("choices",[]))
+                if mode=="disconnect":
+                    owner.cancel();await asyncio.gather(owner,return_exceptions=True)
+                    assert closed.is_set() and not foreign.done()
+                    return
+                release.set();await asyncio.wait_for(owner,2)
+                events=[json.loads(line[6:]) for block in wire for line in block.decode().splitlines()
+                        if line.startswith("data: ") and line[6:]!="[DONE]"]
+                answer="".join(str(c.get("delta",{}).get("content") or "") for e in events for c in e.get("choices",[]))
+                assert (answer=="Validated combined answer.") is (mode=="normal"),answer
+                if mode=="partial-error":
+                    assert "Validated combined answer." not in answer
+                    assert "First actual model finding." in answer and "Second actual model finding." in answer
+                errors=[e["mios_participant"] for e in events if (e.get("mios_participant") or {}).get("kind")=="error"]
+                assert bool(errors) is (mode=="partial-error")
+                assert b"private synthesis diagnostic" not in b"".join(wire)
+                assert sum(c.get("finish_reason")=="stop" for e in events for c in e.get("choices",[]))==1
+                assert b"".join(wire).count(b"data: [DONE]")==1 and closed.is_set() and not foreign.done()
+            finally:
+                for task in (owner,foreign):
+                    if not task.done():task.cancel()
+                await asyncio.gather(owner,foreign,return_exceptions=True)
+    for mode in ("normal","partial-error","disconnect"):
+        asyncio.run(scenario(mode))
+    print("test_live_combined_synthesis_preserves_verified_final_and_cleanup: PASS")
+
 def main():
     try:
         test_boundary_and_surface()
@@ -367,6 +455,7 @@ def main():
         test_expand_facets_gate()
         test_expand_facets_positive()
         test_stream_grounding_owns_cleanup_and_preserves_output()
+        test_live_combined_synthesis_preserves_verified_final_and_cleanup()
         print("ALL mios_swarm TESTS PASSED")
     finally:
         tearDownModule()

@@ -19,7 +19,8 @@ from mios_config import _toml_section
 from mios_agent_call import _call_agent_complete
 from mios_web_research import _web_research_enrich
 from mios_planner import _dag_levels
-from mios_sse import _sse_reasoning, _node_status, _node_context
+from mios_sse import (_sse_reasoning, _node_status, _node_context,
+                      ParticipantStream, _sse_participant)
 from mios_grounding import _env_grounding
 from mios_hitlflow import _action_hash
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -519,10 +520,25 @@ async def _execute_dag_node_core(node: dict, results_by_id: dict,
         async def _run_node(prefer_cpu: bool) -> tuple:
             if frag_q is not None:
                 return await _call_agent_stream(
-                    aname, acfg, body, hdrs, client, frag_q,
+                    aname, acfg, body, hdrs, client, node_queue,
                     prefer_cpu=prefer_cpu)
             return await _call_agent_complete(
                 aname, acfg, body, hdrs, client, prefer_cpu=prefer_cpu)
+
+        class NodeQueue:
+            attempt = -1
+            def tagged(self, value):
+                kind, agent, data = value
+                data = dict(data) if isinstance(data, dict) else {"kind": "content", "text": str(data)}
+                if kind == "SS":
+                    self.attempt += 1
+                data.update(node_id=nid, attempt=max(0, self.attempt))
+                return kind, agent, data
+            async def put(self, value):
+                await frag_q.put(self.tagged(value))
+            def put_nowait(self, value):
+                frag_q.put_nowait(self.tagged(value))
+        node_queue = NodeQueue()
 
         async def _dispatch_with_retries() -> tuple:
             _, _txt = await _run_node(prefer_cpu=False)
@@ -647,13 +663,13 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
         return str(node.get("tool") or
                    (f"agent:{node.get('agent')}" if node.get("agent") else ""))
 
-    def _record(node: dict, res: dict) -> None:
+    async def _record(node: dict, res: dict) -> None:
         results.append(res)
         _record_dag_node_row(res, session_id)
         _scratchpad_note(res.get("tool") or f"agent:{node.get('agent') or '?'}",
                          str(res.get("output") or ""), phase="dag")
         if event_q is not None:
-            event_q.put_nowait(("done", node, res))
+            await event_q.put(("done", node, res))
 
     async def _run_node(node: dict):
         _r = await _execute_dag_node(node, results_by_id, seen_actions, summary,
@@ -668,7 +684,7 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
     pending: set = set(by_id.keys())
     running: dict = {}   # asyncio.Task -> node_id
 
-    def _cascade_skips() -> None:
+    async def _cascade_skips() -> None:
         changed = True
         while changed:
             changed = False
@@ -678,20 +694,20 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                     failed.add(nid)
                     _primary_expected["n"] -= 1
                     node = by_id[nid]
-                    _record(node, {"success": False, "node_id": nid,
+                    await _record(node, {"success": False, "node_id": nid,
                                    "tool": _node_tool(node), "args": {},
                                    "output": f"node {nid} skipped: dependency failed"})
                     changed = True
         _check_barrier()
 
     try:
-        _cascade_skips()
+        await _cascade_skips()
         while pending or running:
             for nid in [x for x in pending if deps[x] <= succeeded]:
                 pending.discard(nid)
                 node = by_id[nid]
                 if event_q is not None:
-                    event_q.put_nowait(("engage", node, None))
+                    await event_q.put(("engage", node, None))
                 running[asyncio.create_task(_run_node(node))] = nid
             if not running:
                 if pending:
@@ -699,7 +715,7 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                     pending.discard(nid)
                     node = by_id[nid]
                     if event_q is not None:
-                        event_q.put_nowait(("engage", node, None))
+                        await event_q.put(("engage", node, None))
                     running[asyncio.create_task(_run_node(node))] = nid
                 else:
                     break
@@ -713,7 +729,7 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                 except BaseException as e:  # noqa: BLE001
                     res = {"success": False, "node_id": nid, "tool": _node_tool(node),
                            "args": {}, "output": f"node {nid} raised: {e}"}
-                _record(node, res)
+                await _record(node, res)
                 if res.get("success"):
                     succeeded.add(nid)
                     results_by_id[nid] = res
@@ -721,14 +737,14 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                         seen_actions[res["_act"]] = res
                 else:
                     failed.add(nid)
-            _cascade_skips()
+            await _cascade_skips()
     finally:
         for task in running:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
     if event_q is not None:
-        event_q.put_nowait(None)  # sentinel: DAG complete, drainer can stop
+        await event_q.put(None)  # sentinel: DAG complete, drainer can stop
     return {
         "success": not failed,
         "summary": summary,
@@ -804,7 +820,7 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
 
         if event_q is not None:
             for n in level:
-                event_q.put_nowait(("engage", n, None))
+                await event_q.put(("engage", n, None))
         _agent_level = [n for n in level if n.get("agent")]
         if deepen_barrier and len(_agent_level) > 1:
             _barrier = asyncio.Event()
@@ -845,7 +861,7 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
                 res.get("tool") or f"agent:{node.get('agent') or '?'}",
                 str(res.get("output") or ""), phase="dag")
             if event_q is not None:
-                event_q.put_nowait(("done", node, res))
+                await event_q.put(("done", node, res))
             if res.get("success"):
                 results_by_id[nid] = res
                 if res.get("_act"):
@@ -874,7 +890,7 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
         if not all_ok:
             break
     if event_q is not None:
-        event_q.put_nowait(None)  # sentinel: DAG complete, drainer can stop
+        await event_q.put(None)  # sentinel: DAG complete, drainer can stop
     return {
         "success": all_ok,
         "summary": summary,
@@ -935,12 +951,12 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
         if _prev is not None:
             _prev.set()
         _CHAT_CANCEL[chat_id] = _my_cancel
-    q: "asyncio.Queue" = asyncio.Queue()
+    q: "asyncio.Queue" = asyncio.Queue(maxsize=1)
     task = asyncio.create_task(
         execute_dag(dag, session_id=session_id, event_q=q,
                     deepen_barrier=deepen_barrier))
-    _sec_bufs: dict = {}
-    _sec_hdr: set = set()
+    _participant_streams = {}
+    _streamed_nodes = set()
     _func_by_name: dict = {}
 
     def _disp(_nm: str) -> str:
@@ -979,8 +995,30 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
                 if time.monotonic() > _turn_deadline and not _my_cancel.is_set():
                     await _reap_cpu_lane("streaming busy deadline")
                 break
-            if item and item[0] == "SF":
-                _sec_bufs[item[1]] = _sec_bufs.get(item[1], "") + (item[2] or "")
+            if item and item[0] in {"SS", "SF", "SE", "SP"}:
+                tag, name, data = item
+                data = data if isinstance(data, dict) else {"kind": "content", "text": str(data)}
+                if tag == "SP":
+                    continue  # Generated tool progress is not upstream reasoning.
+                cfg = _AGENT_REGISTRY.get(name) or {}
+                node_id = str(data.get("node_id") or name)
+                key = (node_id, name, data.get("attempt", 0))
+                participant = _participant_streams.get(key)
+                if participant is None:
+                    participant = ParticipantStream(chat_id, ":".join(map(str, key)),
+                        model=data.get("model") or cfg.get("model") or "",
+                        lane=data.get("lane") or (_agent_lane(cfg) if _agent_lane else ""), stage="dag")
+                    participant.agent = name
+                    _participant_streams[key] = participant
+                    if data.get("kind") != "start":
+                        yield "event", _sse_participant(participant.event("start"), chat_id=chat_id, model=model)
+                _streamed_nodes.add(node_id)
+                event = participant.event(data["kind"], text=data.get("text"), model=data.get("model"),
+                    finish_reason=data.get("finish_reason"), error=data.get("error"))
+                event.update(node_id=node_id, attempt=data.get("attempt", 0))
+                if data.get("buffered"):
+                    event["buffered"] = True
+                yield "event", _sse_participant(event, chat_id=chat_id, model=model)
                 continue
             kind, node, res = item
             aname = node.get("agent")
@@ -998,19 +1036,20 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
                                              context=_ctx))
             else:
                 ok = bool(isinstance(res, dict) and res.get("success"))
-                if name not in _sec_hdr:
-                    _nout = (_sec_bufs.get(name) or "").strip()
-                    if not _nout:
-                        _nout = (str(res.get("output") or "").strip()
-                                 if isinstance(res, dict) else "")
-                    if _nout:
-                        _sec_hdr.add(name)
-                        if name not in _func_by_name:
-                            _func_by_name[name] = (_node_context(node)
-                                                   or str((cfg or {}).get("role") or ""))
-                        yield ("event", _sse_reasoning(
-                            _sanitize_tool_text(f"\n\n🤝 {_disp(name)}:\n{_nout}\n"),
-                            chat_id=chat_id, model=model))
+                node_id = str(node.get("id") or name)
+                if node_id not in _streamed_nodes:
+                    output = str(res.get("output") or "").strip() if isinstance(res, dict) else ""
+                    participant = ParticipantStream(chat_id, node_id + ":" + name,
+                        model=cfg.get("model") or "", lane=cfg.get("lane") or "", stage="dag")
+                    participant.agent = name
+                    if output:
+                        event = participant.event("content", text=_sanitize_tool_text(output))
+                        event.update(node_id=node_id, buffered=True)
+                        yield "event", _sse_participant(event, chat_id=chat_id, model=model)
+                    event = participant.event("done" if ok else "error",
+                        error=None if ok else "node_unavailable")
+                    event.update(node_id=node_id, buffered=True)
+                    yield "event", _sse_participant(event, chat_id=chat_id, model=model)
                 yield ("event", _node_status(chat_id=chat_id, model=model,
                                              name=name, cfg=cfg,
                                              state="ok" if ok else "down",

@@ -291,7 +291,7 @@ def t_tools_council_stream():
             await asyncio.sleep(30)                       # negative control: misses the deadline
             return name, "late"
         for frag in ("fact one. ", "verify two."):
-            q.put_nowait(("SF", name, frag))
+            await q.put(("SF", name, frag))
             await asyncio.sleep(0.01)
         check("tools-council: no executor tools / model thinking defaults preserved",
               body.get("tool_choice") == "none" and "tools" not in body
@@ -313,7 +313,7 @@ def t_tools_council_stream():
 def t_tools_council_partial():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
         if name == "node:b550-cpu":
-            q.put_nowait(("SF", name, "slow but useful"))
+            await q.put(("SF", name, "slow but useful"))
             await asyncio.sleep(30)                       # streams, then misses the deadline
         return name, ""
     tc_setup(stream, timeout_s=0.5)
@@ -324,7 +324,7 @@ def t_tools_council_partial():
 
 def t_tools_council_complete():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
-        q.put_nowait(("SF", name, "insight"))
+        await q.put(("SF", name, "insight"))
         return name, "insight"
     tc_setup(stream)
     calls = {"inner": 0, "loop": None}
@@ -432,7 +432,7 @@ def t_tools_council_followup_and_selfheal():
                 yield ln
 
     class _FakeClient:
-        def stream(self, method, url, content=b"", headers=None):
+        def stream(self, method, url, content=b"", headers=None, timeout=None):
             payload = json.loads(content.decode("utf-8"))
             attempts.append(payload)
             if len(attempts) == 1:
@@ -440,11 +440,11 @@ def t_tools_council_followup_and_selfheal():
                     400,
                     err_text='{"error":{"message":"request (25892 tokens) exceeds the available context size (24576 tokens)"}}',
                 )
-            ev = {"choices": [{"index": 0, "delta": {"content": "Browser opened."}, "finish_reason": None}]}
+            ev = {"choices": [{"index": 0, "delta": {"content": "Browser opened."}, "finish_reason": "stop"}]}
             return _FakeResp(200, body_lines=["data: " + json.dumps(ev), "data: [DONE]"])
 
     async def stream_ok(name, cfg, body, headers, client, q, prefer_cpu=True):
-        q.put_nowait(("SF", name, f"ok from {name}"))
+        await q.put(("SF", name, f"ok from {name}"))
         return name, f"ok from {name}"
 
     async def _live4():
@@ -484,7 +484,7 @@ def t_tools_council_followup_and_selfheal():
 
     sse_out = asyncio.run(_run_leg2())
     check("tools-council leg 2+: streams parallel tool/synthesis review thinking",
-          "tool/synthesis review" in sse_out and "b550-light" in sse_out and "local-light" in sse_out,
+          '"stage": "council"' in sse_out and "b550-light" in sse_out and "local-light" in sse_out,
           sse_out[:300])
     check("tools-council leg 2+: self-heals HTTP 400 n_ctx overflow and delivers final answer",
           len(attempts) == 2 and "Browser opened." in sse_out
@@ -557,7 +557,7 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
     }
     async def _interleaved_stream(name, cfg, body, headers, client, q, prefer_cpu=False):
         for i in range(3):
-            q.put_nowait(("SF", name, f"{name}-line-{i}\n"))
+            await q.put(("SF", name, f"{name}-line-{i}\n"))
             await asyncio.sleep(0.015)
         return name, f"{name}-line-0\n{name}-line-1\n{name}-line-2"
 
@@ -648,7 +648,7 @@ class _CouncilStreamClient:
         self.responses = responses
         self.requests = []
 
-    def stream(self, method, url, content, headers=None):
+    def stream(self, method, url, content, headers=None, timeout=None):
         self.requests.append(json.loads(content))
         events = self.responses[min(len(self.requests) - 1, len(self.responses) - 1)]
         class Response:
@@ -711,12 +711,12 @@ def t_council_live_node_deltas():
             starts.add(name)
             check("configured council token budget is honored beyond the old hidden caps", body["max_tokens"] == 512)
             if name == "node:a":
-                q.put_nowait(("SF", name, "A begins "))
+                await q.put(("SF", name, "A begins "))
                 await release.wait()
-                q.put_nowait(("SF", name, "A ends"))
+                await q.put(("SF", name, "A ends"))
                 return name, "A begins A ends"
             check("configured model thinking is honored", body["chat_template_kwargs"] == {"enable_thinking": True})
-            q.put_nowait(("SF", name, advice))
+            await q.put(("SF", name, advice))
             return name, advice
         def emit_node(name, text):
             seen.append((name, text))
@@ -747,11 +747,11 @@ def t_council_configured_deadline_and_failure_status():
         ready = asyncio.Event()
         async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
             if name == "node:local-cpu":
-                q.put_nowait(("SF", name, "before deadline"))
+                await q.put(("SF", name, "before deadline"))
                 await ready.wait()
-                q.put_nowait(("SF", name, " after fourteen seconds"))
+                await q.put(("SF", name, " after fourteen seconds"))
                 return name, "before deadline after fourteen seconds"
-            q.put_nowait(("SF", name, "useful text before failure"))
+            await q.put(("SF", name, "useful text before failure"))
             raise RuntimeError("fake provider disconnected")
         def emit(name, text):
             if name == "node:local-cpu" and "before deadline" in text:
@@ -809,8 +809,8 @@ def t_council_interrupted_stream_no_replay():
         output = b"".join([chunk async for chunk in response.body_iterator]).decode()
         return client.requests, replay, output
     requests, replay, output = asyncio.run(scenario())
-    check("a visible streamed tool call is never replayed through a fallback completion after a disconnect",
-          len(requests) == 1 and not replay and output.count('"arguments"') == 1
+    check("an unacknowledged tool call is neither exposed nor replayed after a disconnect",
+          len(requests) == 1 and not replay and output.count('"arguments"') == 0
           and "stream ended" in output and output.endswith("data: [DONE]\n\n"), output)
 
 
@@ -819,7 +819,7 @@ def t_council_disconnect_cleanup():
         cancelled = asyncio.Event()
         async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
             try:
-                q.put_nowait(("SF", name, "model started"))
+                await q.put(("SF", name, "model started"))
                 await asyncio.sleep(30)
             finally:
                 cancelled.set()
@@ -830,15 +830,128 @@ def t_council_disconnect_cleanup():
         models = []
         async for chunk in iterator:
             event = json.loads(chunk.decode().removeprefix("data: ").strip())
-            if str(event.get("model", "")).startswith("node:"):
-                models.append(event["model"])
+            if (event.get("mios_participant") or {}).get("kind") in ("content", "reasoning"):
+                assert event["model"] == "MiOS AI"
+                models.append(event["mios_participant"]["agent"])
                 break
         await iterator.aclose()
         return models, cancelled.is_set()
     models, cancelled = asyncio.run(scenario())
-    check("reasoning chunks expose per-node identity through the standard model field", bool(models))
+    check("reasoning chunks retain canonical identity and expose participant metadata", bool(models))
     check("disconnect cancels admitted child streams rather than leaving detached inference", cancelled)
 
+
+
+def t_real_frontend_council_and_combined_stream():
+    """Actual HTTPX SSE adapters, including the default OpenWebUI tool path."""
+    import httpx
+    from unittest import mock
+    from mios_pipe.routing import agent_call, vision_context
+    import test_mios_agent_call as fixture
+    async def run(mode):
+        fixture._configure()
+        registry = {"node:" + name: {"endpoint": f"https://{name}.invalid/v1", "model": name,
+            "lane": "cpu", "sub_lane": name} for name in ("a", "b")}
+        f.configure(agent_registry=registry, council_max_default=4)
+        gates = {name: asyncio.Event() for name in ("a", "b", "final")}
+        started, completed, closed, early = set(), set(), set(), set()
+        first_ready, final_ready = asyncio.Event(), asyncio.Event()
+        requests, wire, events = [], [], []
+        class Stream(httpx.AsyncByteStream):
+            def __init__(self, name): self.name = name
+            async def __aiter__(self):
+                name = self.name
+                started.add(name)
+                yield ("data: " + json.dumps({"model": "served-" + name, "choices": [{"index": 0, "delta": {
+                    "reasoning_content": name + " genuine reason", "content": name + " actual content"}}]}) + "\n\n").encode()
+                await gates[name].wait()
+                if mode == "partial-error" and name == "b":
+                    raise OSError("private upstream details must not be public")
+                if mode == "tool-call" and name == "final":
+                    yield b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"frontend-read","type":"function","function":{"name":"system_status","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+                else:
+                    yield b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                completed.add(name)
+                yield b"data: [DONE]\n\n"
+            async def aclose(self): closed.add(self.name)
+        async def respond(request):
+            payload = json.loads(request.content)
+            name = request.url.host.split(".")[0]
+            requests.append((name, payload))
+            return httpx.Response(200, stream=Stream(name))
+        async def live(): return set(registry)
+        async def backend(): return "https://final.invalid/v1", "final"
+        async def unused(*args): raise AssertionError("no buffered replay")
+        async def ctx(*args): return 65536
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            async def get_client(): return client
+            f._TC["prune"] = None
+            f._TC["inject_identity"] = None
+            f._TC["binding"] = None
+            f.configure_tools_council(enabled=True, live=live, stream=agent_call._call_agent_stream_inner_orig,
+                client=get_client, tool_backend=backend, loop=unused, inner=unused, timeout_s=5, max_tokens=31)
+            tools = [{"type": "function", "function": {"name": "system_status" if i == 0 else f"tool_{i}"}} for i in range(16)]
+            body = {"messages": [{"role": "user", "content": "Check actual state."}], "tools": tools, "max_tokens": 19}
+            with mock.patch.object(vision_context, "probe_backend_ctx", ctx):
+                response = await f.tools_council_complete(body, True, "frontend-" + mode, "mios-ai")
+                async def consume():
+                    try:
+                        async for block in response.body_iterator:
+                            wire.append(block)
+                            for line in block.decode().splitlines():
+                                if not line.startswith("data: ") or line == "data: [DONE]": continue
+                                event = json.loads(line[6:]);events.append(event)
+                                part = event.get("mios_participant") or {}
+                                if part.get("kind") in ("content", "reasoning"):
+                                    if part.get("stage") == "council":
+                                        early.add((part["agent"], part["kind"]))
+                                        if len(early) == 4: first_ready.set()
+                                    elif part.get("kind") == "content": final_ready.set()
+                    finally:
+                        await response.body_iterator.aclose()
+                owner = asyncio.create_task(consume())
+                foreign = asyncio.create_task(asyncio.Event().wait())
+                try:
+                    await asyncio.wait_for(first_ready.wait(), 2)
+                    assert started == {"a", "b"} and not completed and not owner.done()
+                    assert not any(b"[DONE]" in block for block in wire)
+                    if mode == "disconnect":
+                        owner.cancel();await asyncio.gather(owner, return_exceptions=True)
+                        assert closed == started and not foreign.done() and not client.is_closed
+                        assert len(requests) == 2
+                        return
+                    gates["a"].set();gates["b"].set()
+                    await asyncio.wait_for(final_ready.wait(), 2)
+                    assert "final" not in completed and not owner.done()
+                    if mode == "disconnect-final":
+                        owner.cancel();await asyncio.gather(owner, return_exceptions=True)
+                        assert closed == started and not foreign.done() and not client.is_closed
+                        return
+                    assert not any(c.get("finish_reason") for e in events for c in e.get("choices", []))
+                    gates["final"].set();await asyncio.wait_for(owner, 2)
+                    assert closed == started and not foreign.done() and not client.is_closed
+                    final_payload = next(p for name, p in requests if name == "final")
+                    combined = json.dumps(final_payload["messages"])
+                    assert "a actual content" in combined and "b actual content" in combined
+                    assert "a genuine reason" not in combined and "b genuine reason" not in combined
+                    assert final_payload["tools"] == tools and final_payload["max_tokens"] == 19
+                    assert sum(block.count(b"data: [DONE]") for block in wire) == 1
+                    finishes = [c["finish_reason"] for e in events for c in e.get("choices", []) if c.get("finish_reason")]
+                    assert finishes == (["tool_calls"] if mode == "tool-call" else ["stop"]), finishes
+                    if mode == "tool-call":
+                        calls = [call for e in events for c in e.get("choices", []) for call in c.get("delta", {}).get("tool_calls", [])]
+                        assert len(calls) == 1 and calls[0]["id"] == "frontend-read"
+                    if mode == "partial-error":
+                        assert "partial:" in combined and any((e.get("mios_participant") or {}).get("kind") == "error" for e in events)
+                    assert all(e.get("model", "mios-ai") == "mios-ai" for e in events)
+                    assert "private upstream details" not in b"".join(wire).decode()
+                finally:
+                    if not owner.done(): owner.cancel()
+                    await asyncio.gather(owner, return_exceptions=True)
+                    foreign.cancel();await asyncio.gather(foreign, return_exceptions=True)
+    for mode in ("normal", "partial-error", "disconnect", "disconnect-final", "tool-call"):
+        asyncio.run(run(mode))
+    check("real frontend tool path streams concurrent attributed models, combined output, tool handoff and own cleanup", True)
 
 def main():
     t_eligible()
@@ -864,6 +977,7 @@ def main():
     t_council_buffered_failure_guard()
     t_council_interrupted_stream_no_replay()
     t_council_disconnect_cleanup()
+    t_real_frontend_council_and_combined_stream()
     from mios_pipe.routing.fanout import _tc_sanitize_identity
     _bad = _tc_sanitize_identity(
         "I am Granite, a large language model developed by IBM (International Business Machines Corporation). "

@@ -6,6 +6,7 @@
 import asyncio
 
 import mios_dag_exec as M
+_REAL_EXECUTE_DAG_NODE = M._execute_dag_node
 
 def _configure_common():
     """Inject lightweight stubs for the deps both node kinds touch."""
@@ -482,6 +483,98 @@ def test_disconnect_propagates_instead_of_resuming_synthesis():
     print("[PASS] disconnect cancels invocation instead of resuming synthesis/fallback")
 
 
+def test_real_incremental_dag_participants_and_owned_cleanup():
+    import json
+    import httpx
+    from unittest import mock
+    from mios_pipe.routing import dag_exec as actual, agent_call
+    import test_mios_agent_call as agent_fixture
+    async def scenario(saturated, mode):
+        _configure_common();agent_fixture._configure()
+        names = {"node-a", "node-b"}
+        registry = {n: {"endpoint": f"https://{n}.invalid/v1", "model": "served-" + n,
+                        "lane": "cpu"} for n in names}
+        gates = {n: asyncio.Event() for n in names}
+        started, finished, closed, visible = set(), set(), set(), set()
+        ready = asyncio.Event();wire=[];result=[]
+        class Stream(httpx.AsyncByteStream):
+            def __init__(self, name): self.name = name
+            async def __aiter__(self):
+                name = self.name;started.add(name)
+                yield ("data: " + json.dumps({"model": "served-" + name, "choices": [{"index": 0,
+                    "delta": {"reasoning_content": name + " genuine reasoning", "content": name + " finding"}}]}) + "\n\n").encode()
+                await gates[name].wait()
+                if mode == "partial-error" and name == "node-b":
+                    raise OSError("private diagnostic")
+                finished.add(name)
+                yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+            async def aclose(self): closed.add(self.name)
+        def transport(request):
+            body=json.loads(request.content)
+            assert body["stream"] is True
+            return httpx.Response(200, stream=Stream(request.url.host.removesuffix(".invalid")))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            async def get_client(): return client
+            chat_id = f"dag-stream-{saturated}-{mode}"
+            dag = {"summary": "two perspectives", "nodes": [
+                {"id": "id-" + n, "agent": n, "prompt": "analyze " + n, "deps": []} for n in sorted(names)]}
+            with mock.patch.multiple(actual, _AGENT_REGISTRY=registry, _get_client=get_client,
+                    _execute_dag_node=_REAL_EXECUTE_DAG_NODE, _call_agent_stream=agent_call._call_agent_stream_inner,
+                    _record_dag_node_row=lambda *args: None, _scratchpad_note=lambda *args, **kwargs: None,
+                    _capture_run_template=lambda *args: None, _sanitize_tool_text=lambda text: text,
+                    _db_read=None, SWARM_SATURATE=saturated, DAG_NODE_RETRY=0, TURN_DEADLINE_S=5.0):
+                async def collect():
+                    async for kind, value in actual._execute_dag_emitting(
+                            dag, session_id=None, chat_id=chat_id, model="mios-ai"):
+                        if kind == "result": result.append(value);continue
+                        wire.append(value)
+                        event=json.loads(value.decode().removeprefix("data: ").strip())
+                        p=event.get("mios_participant") or {}
+                        if p.get("kind") == "content":
+                            visible.add(p["agent"])
+                            if visible == names: ready.set()
+                owner=asyncio.create_task(collect());foreign=asyncio.create_task(asyncio.Event().wait())
+                try:
+                    await asyncio.wait_for(ready.wait(), 2)
+                    assert started == names and not finished and not owner.done()
+                    if mode == "disconnect":
+                        owner.cancel();await asyncio.gather(owner, return_exceptions=True)
+                        assert closed == names and not result and chat_id not in actual._CHAT_CANCEL
+                        assert not foreign.done() and not client.is_closed
+                        return
+                    for gate in gates.values(): gate.set()
+                    await asyncio.wait_for(owner, 2)
+                    assert len(result)==1 and result[0]["success"] is (mode != "partial-error")
+                    outputs={row["node_id"]:row["output"] for row in result[0]["node_results"]}
+                    assert outputs["id-node-a"] == "node-a finding"
+                    assert outputs["id-node-b"] == ("" if mode == "partial-error" else "node-b finding")
+                    events=[json.loads(v.decode().removeprefix("data: ").strip()) for v in wire]
+                    assert all(e["model"] == "mios-ai" and not any(c.get("finish_reason") for c in e["choices"]) for e in events)
+                    assert not any(b"[DONE]" in v for v in wire)
+                    participants={}
+                    for event in events:
+                        p=event.get("mios_participant")
+                        if p:participants.setdefault(p["id"],[]).append(p)
+                    assert len(participants)==2
+                    assert {v[0]["node_id"] for v in participants.values()} == {"id-node-a","id-node-b"}
+                    for rows in participants.values():
+                        assert [v["sequence"] for v in rows] == list(range(len(rows)))
+                        assert rows[0]["kind"] == "start" and rows[-1]["kind"] in {"done","error"}
+                        assert {v["kind"] for v in rows} >= {"reasoning","content"}
+                    errors=[p for rows in participants.values() for p in rows if p["kind"]=="error"]
+                    assert bool(errors) is (mode == "partial-error")
+                    assert closed == names and not foreign.done() and not client.is_closed
+                    assert chat_id not in actual._CHAT_CANCEL and b"private diagnostic" not in b"".join(wire)
+                finally:
+                    for task in (owner,foreign):
+                        if not task.done():task.cancel()
+                    await asyncio.gather(owner,foreign,return_exceptions=True)
+    for saturated in (False,True):
+        for mode in ("normal","partial-error","disconnect"):
+            asyncio.run(scenario(saturated,mode))
+    print("[PASS] real DAG streams before completion in both schedulers, preserve channel identity and reap only owned requests")
+
+
 if __name__ == "__main__":
     _run_all_folded_dag_exec_suites()
     test_verb_node_dispatches_via_broker()
@@ -498,4 +591,5 @@ if __name__ == "__main__":
     test_bounded_cancellation_drains_disconnect_watcher()
     test_emitting_deadline_cancels_before_join()
     test_disconnect_propagates_instead_of_resuming_synthesis()
+    test_real_incremental_dag_participants_and_owned_cleanup()
     print("\nok")

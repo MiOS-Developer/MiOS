@@ -347,7 +347,7 @@ async def polish_response(raw_text: str,
                           original_user_text: str = "",
                           persona_system: str = "",
                           agent_tools: Optional[list] = None,
-                          max_tokens: Optional[int] = None) -> Optional[str]:
+                          max_tokens: Optional[int] = None, on_delta=None) -> Optional[str]:
     if (refined or {}).get("news") and "_news_answer" in (refined or {}):
         return refined["_news_answer"]
     if not POLISH_ENABLED or not raw_text or not raw_text.strip():
@@ -413,18 +413,32 @@ async def polish_response(raw_text: str,
     t0 = time.time()
     try:
         async with httpx.AsyncClient(timeout=POLISH_TIMEOUT_S) as s:
-            r = await s.post(url, json=payload,
-                             headers=_inference_headers(endpoint))
-            if r.status_code != 200:
-                log.warning("polish: backend %s in %.1fs: %s", r.status_code, time.time() - t0, r.text[:200])
-                return None
-            body = r.json()
+            if on_delta is not None:
+                from mios_sse import collect_chat_stream, emit_stream_event
+                await emit_stream_event(on_delta, {"kind": "start", "model": selected_model, "lane": "polish"})
+                async with asyncio.timeout(POLISH_TIMEOUT_S):
+                    body = await collect_chat_stream(s, url, payload,
+                        headers=_inference_headers(endpoint), timeout=POLISH_TIMEOUT_S,
+                        on_delta=on_delta)
+            else:
+                r = await s.post(url, json=payload,
+                                 headers=_inference_headers(endpoint))
+                if r.status_code != 200:
+                    log.warning("polish: backend %s in %.1fs", r.status_code, time.time() - t0)
+                    return None
+                body = r.json()
     except (httpx.HTTPError, asyncio.TimeoutError) as e:
         log.warning("polish: timeout/http error after %.1fs: %s",
                     time.time() - t0, e)
+        if on_delta is not None:
+            from mios_sse import emit_stream_event
+            await emit_stream_event(on_delta, {"kind": "error", "model": selected_model, "error": "synthesis_unavailable"})
         return None
     except Exception as e:
         log.warning("polish unexpected error: %s", e)
+        if on_delta is not None:
+            from mios_sse import emit_stream_event
+            await emit_stream_event(on_delta, {"kind": "error", "model": selected_model, "error": "invalid_synthesis_stream"})
         return None
     log.info("polish: %.1fs", time.time() - t0)
     choices = body.get("choices") or []
@@ -432,6 +446,9 @@ async def polish_response(raw_text: str,
     polished = (msg.get("content") or "").strip()
     from mios_pipe.routing.toolexec import _unfinished_tool_text
     if not polished or msg.get("tool_calls") or _unfinished_tool_text(polished):
+        if on_delta is not None:
+            from mios_sse import emit_stream_event
+            await emit_stream_event(on_delta, {"kind": "error", "model": selected_model, "error": "unfinished_synthesis"})
         return None
     polished = _strip_ungrounded_figures(
         polished, "\n".join([raw_text or "", _src or "", _fc_block or ""]))
@@ -467,6 +484,10 @@ async def polish_response(raw_text: str,
                 polished = (polished or "").rstrip() + f"\n\n```json\n{_cb}\n```"
     except Exception:  # noqa: BLE001 -- never break the answer on the clarify note
         pass
+    if on_delta is not None:
+        from mios_sse import emit_stream_event
+        await emit_stream_event(on_delta, {"kind": "done", "model": body.get("model") or selected_model,
+                                           "lane": "polish", "finish_reason": "stop"})
     _store_knowledge(query=user_q, answer=polished,
                      session_id=session_id, tool_history=tool_history,
                      satisfied=None)

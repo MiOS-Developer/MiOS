@@ -463,7 +463,109 @@ asyncio.run(main())
 
 
 
+def t_real_stream_deltas_backpressure_and_partial_failure():
+    import httpx
+
+    async def scenario(mode):
+        release, closed = asyncio.Event(), asyncio.Event()
+        frames = []
+        class Controlled(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                frames.append("first")
+                yield ('data: ' + json.dumps({"model": "actual-model", "choices": [{"index": 0,
+                    "delta": {"reasoning_content": "actual reason", "content": "actual draft"}}]}) + '\n\n').encode()
+                await release.wait()
+                if mode == "partial-error":
+                    raise OSError("private transport diagnostic")
+                frames.append("stop")
+                yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+            async def aclose(self):
+                closed.set()
+        queue = asyncio.Queue(maxsize=1)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, stream=Controlled()))) as client:
+            task = asyncio.create_task(e.collect_chat_stream(client, "https://fixture.invalid/v1/chat/completions",
+                {"model": "requested", "messages": []}, headers={}, timeout=5, on_delta=queue.put))
+            foreign = asyncio.create_task(asyncio.Event().wait())
+            try:
+                # The reader cannot advance beyond the first model frame while
+                # its second genuine delta waits behind a full bounded queue.
+                for _ in range(20):
+                    if queue.full(): break
+                    await asyncio.sleep(0)
+                assert queue.full() and frames == ["first"] and not task.done()
+                first = await asyncio.wait_for(queue.get(), 1)
+                second = await asyncio.wait_for(queue.get(), 1)
+                assert [first["kind"], second["kind"]] == ["reasoning", "content"]
+                assert first["text"] == "actual reason" and second["text"] == "actual draft"
+                assert first["model"] == second["model"] == "actual-model"
+                assert not task.done() and not release.is_set(), "deltas were buffered until completion"
+                if mode == "cancel":
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    assert task.cancelled() and closed.is_set() and not foreign.done()
+                else:
+                    release.set()
+                    if mode == "partial-error":
+                        try: await task
+                        except OSError: pass
+                        else: raise AssertionError("partial failed stream was accepted")
+                    else:
+                        response = await task
+                        assert response["choices"][0]["message"]["content"] == "actual draft"
+                        assert response["choices"][0]["message"]["reasoning_content"] == "actual reason"
+                    assert closed.is_set() and not foreign.done() and not client.is_closed
+            finally:
+                for owned in (task, foreign):
+                    if not owned.done(): owned.cancel()
+                await asyncio.gather(task, foreign, return_exceptions=True)
+    for mode in ("normal", "partial-error", "cancel"):
+        asyncio.run(scenario(mode))
+    participant = e.ParticipantStream("turn", "critic", model="actual-model", lane="cpu", stage="council")
+    events = [participant.event("start"), participant.event("content", text="real draft"),
+              participant.event("done", finish_reason="stop")]
+    wire = [_decode(e._sse_participant(v, chat_id="turn", model="mios-ai")) for v in events]
+    assert all(v["model"] == "mios-ai" and v["choices"][0]["finish_reason"] is None for v in wire)
+    assert all("content" not in v["choices"][0]["delta"] for v in wire)
+    assert wire[1]["choices"][0]["delta"]["reasoning_content"] == "real draft"
+    assert [v["mios_participant"]["sequence"] for v in wire] == [0, 1, 2]
+    assert len({v["mios_participant"]["id"] for v in wire}) == 1
+    assert not any(b'[DONE]' in e._sse_participant(v, chat_id="turn", model="mios-ai") for v in events)
+    check("participant streams: real incremental channels, bounded backpressure, own cleanup and aggregate isolation", True)
+
+    async def parser_controls():
+        seen=[]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,json={
+                "model":"actual","choices":[{"message":{"content":"actual completion"},"finish_reason":"stop"}]}))) as client:
+            result=await e.collect_chat_stream(client,"https://fixture.invalid/v1/chat/completions",{},
+                headers={},timeout=1,on_delta=seen.append)
+        assert result["buffered"] is True and seen==[{
+            "kind":"content","text":"actual completion","model":"actual","buffered":True}]
+        parts=[
+            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"status","arguments":'{"x":'}},
+                {"index":1,"id":"call_b","function":{"name":"clock","arguments":"{}"}}]}}]},
+            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"status","arguments":"1}"}}]}}]},
+            {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}]
+        body="".join("data: "+json.dumps(v)+"\n\n" for v in parts)+"data: [DONE]\n\n"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,text=body))) as client:
+            result=await e.collect_chat_stream(client,"https://fixture.invalid/v1/chat/completions",{},headers={},timeout=1,on_delta=None)
+        calls=result["choices"][0]["message"]["tool_calls"]
+        assert [v["id"] for v in calls]==["call_a","call_b"]
+        assert [v["function"]["name"] for v in calls]==["status","clock"]
+        assert json.loads(calls[0]["function"]["arguments"])=={"x":1}
+        for text in ['data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: [DONE]\n\n',
+                     'data: private-invalid-json\n\n',
+                     'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: {"choices":[{"delta":{"content":"late"}}]}\n\n']:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,text=text))) as client:
+                try:await e.collect_chat_stream(client,"https://fixture.invalid/v1/chat/completions",{},headers={},timeout=1,on_delta=None)
+                except e.ChatStreamError as exc:assert "private" not in str(exc)
+                else:raise AssertionError("malformed/unacknowledged stream accepted")
+    asyncio.run(parser_controls())
+    check("stream parser: real tool fragments, explicit buffered fallback and incomplete/error rejection",True)
+
+
 def _run_all_folded_sse_suites():
+    t_real_stream_deltas_backpressure_and_partial_failure()
     t_deferred_chat_response_asgi()
     rc = _run_extra_streaming()
     if rc not in (None, 0) or _fails:

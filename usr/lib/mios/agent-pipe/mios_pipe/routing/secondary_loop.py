@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import re
 from typing import Optional
@@ -183,7 +184,7 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                                   push, allow_write: bool = False, tool_choice=None,
                                   session_id: Optional[str] = None,
                                   terminal_response: Optional[dict] = None, max_tokens=None,
-                                  action_steps: int = 0) -> list:
+                                  action_steps: int = 0, on_delta=None) -> list:
     import sys
     import time
     msgs = list(messages)
@@ -289,19 +290,31 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
         elif max_tokens is not None:
             nb["max_tokens"] = max_tokens
         try:
-            r = await client.post(
-                f"{ep}/chat/completions",
-                content=json.dumps(nb).encode("utf-8"),
-                headers=_hdrs, timeout=timeout)
-            if r.status_code != 200:
-                if terminal_response is not None:
-                    terminal_response["_backend_failed"] = True
-                log.warning("v1 tool-loop non-200: status=%s model=%s url=%s body=%s",
-                            r.status_code, model, f"{ep}/chat/completions", r.text[:240])
-                break
-            ch = (r.json().get("choices") or [])
+            if on_delta is not None:
+                from mios_sse import collect_chat_stream, emit_stream_event
+                async def streamed(value):
+                    await emit_stream_event(on_delta, {**value, "round": _})
+                remaining = max(0.001, wall_clock_budget_s - (time.monotonic() - start_time))
+                async with asyncio.timeout(remaining):
+                    reply = await collect_chat_stream(
+                        client, f"{ep}/chat/completions", nb, headers=_hdrs,
+                        timeout=timeout, on_delta=streamed)
+            else:
+                r = await client.post(
+                    f"{ep}/chat/completions",
+                    content=json.dumps(nb).encode("utf-8"),
+                    headers=_hdrs, timeout=timeout)
+                if r.status_code != 200:
+                    if terminal_response is not None:
+                        terminal_response["_backend_failed"] = True
+                    log.warning("v1 tool-loop non-200: status=%s model=%s", r.status_code, model)
+                    break
+                reply = r.json()
+            ch = (reply.get("choices") or [])
             msg = (ch[0].get("message") if ch else {}) or {}
             finish_reason = (ch[0].get("finish_reason") if ch else None)
+            if terminal_response is not None:
+                terminal_response["_finish_reason"] = finish_reason
             if finish_reason not in ("stop", "tool_calls"):
                 if terminal_response is not None:
                     terminal_response["_backend_failed"] = True
@@ -313,12 +326,16 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                 _m = re.search(r"<think>(.*?)</think>", msg["content"], re.DOTALL | re.IGNORECASE)
                 if _m:
                     _rc = _m.group(1).strip()
-            if _rc:
+            if _rc and on_delta is None:
                 push(f"\n\n🤖 {model} thinking:\n{_rc}\n")
         except Exception as e:  # noqa: BLE001 -- best-effort
             if terminal_response is not None:
                 terminal_response["_backend_failed"] = True
             log.warning("v1 secondary tool-loop call failed (%s): %s", type(e).__name__, e)
+            if on_delta is not None:
+                from mios_sse import emit_stream_event
+                await emit_stream_event(on_delta, {"kind": "error", "model": model,
+                    "error": "inference_unavailable", "round": _})
             break
         tcs = (msg.get("tool_calls") or []) if iter_tools else []
         if not tcs:

@@ -80,7 +80,7 @@ def _base_configure(verb_catalog, dispatch_calls, loop_calls):
 
     M.configure(
         _get_agent_registry=None, _live_agent_names=None, _agent_lane=None,
-        _call_agent_complete=None, _get_client=None, _endpoint_key=None,
+        _call_agent_complete=None, _call_agent_stream=None, _get_client=None, _endpoint_key=None,
         BACKEND="http://x/v1", BACKEND_MODEL="m", _BACKEND_KEY=None,
         _BACKEND_HOSTPORT="x", REFINE_ENDPOINT="http://x/v1", REFINE_MODEL="m",
         STABLE_PREFIX=False, STABLE_PREFIX_HINT=False, STABLE_PREFIX_TAIL=0,
@@ -937,6 +937,128 @@ def _run_parallel_council_dispatch_contract():
     print("selected endpoints run alongside GPU; useful CPU notes included; slow review cancelled: OK")
 
 
+def _run_real_incremental_council_stream_contract():
+    """Real HTTPX streams through the primary loop and dispatched reviewers."""
+    import httpx
+    from unittest import mock
+    from mios_pipe.routing import native_loop as native, agent_call, secondary_loop
+    import test_mios_agent_call as agent_fixture
+
+    async def scenario(mode):
+        _base_configure({}, [], [])
+        agent_fixture._configure()
+        gates = {name: asyncio.Event() for name in ("primary", "review-a", "review-b", "final")}
+        started, completed, closed, observed = set(), set(), set(), set()
+        firsts_ready, final_ready = asyncio.Event(), asyncio.Event()
+        requests, wire, events = [], [], []
+        registry = {name: {"endpoint": f"https://{name}.invalid/v1", "model": "served-" + name,
+                           "lane": "cpu"} for name in ("review-a", "review-b")}
+        class ModelStream(httpx.AsyncByteStream):
+            def __init__(self, name): self.name = name
+            async def __aiter__(self):
+                name = self.name
+                started.add(name)
+                text = "Combined final answer." if name == "final" else name + " actual draft."
+                model = "served-primary" if name in {"primary", "final"} else "served-" + name
+                yield ("data: " + json.dumps({"model": model, "choices": [{"index": 0, "delta": {
+                    "reasoning_content": name + " actual reason.", "content": text}}]}) + "\n\n").encode()
+                await gates[name].wait()
+                if mode == "partial-error" and name == "review-b":
+                    raise OSError("private diagnostic that must not enter the wire")
+                completed.add(name)
+                yield b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+            async def aclose(self): closed.add(self.name)
+        def transport(request):
+            payload = json.loads(request.content)
+            if request.url.host == "primary.invalid":
+                name = "primary" if not any(n == "primary" for n, _ in requests) else "final"
+            else:
+                name = request.url.host.removesuffix(".invalid")
+            if name == "final":
+                assert {"primary", "review-a"} <= completed
+                if mode != "partial-error": assert "review-b" in completed
+            assert payload["stream"] is True and payload["max_tokens"] == 8
+            requests.append((name, payload))
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=ModelStream(name))
+        factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(transport), **kwargs)
+        async with factory() as shared_client:
+            M.configure(_get_agent_registry=lambda: registry, _live_agent_names=_async_const(set(registry)),
+                        _call_agent_stream=agent_call._call_agent_stream_inner,
+                        _get_client=_async_const(shared_client))
+            M._v1_secondary_tool_loop = secondary_loop._v1_secondary_tool_loop
+            M.httpx = types.SimpleNamespace(AsyncClient=factory, Timeout=httpx.Timeout)
+            with mock.patch.object(native, "_pick_inference_backend", _async_const((
+                    "https://primary.invalid/v1", "served-primary"))), \
+                 mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 5.0), \
+                 mock.patch.multiple(secondary_loop, _apply_outbound_auth=lambda *args: None,
+                                     _endpoint_supports_parallel_tools=lambda endpoint: False, _db_read=None):
+                response = await M._respond_native_loop_direct(
+                    {}, streaming=True, chat_id="real-stream-" + mode, model="mios-ai", session_id=None,
+                    last_user_text="Compare the independent findings", persona_system="", messages=[],
+                    target_agents=list(registry), max_tokens=8)
+                async def collect():
+                    async for block in response.body_iterator:
+                        wire.append(block)
+                        for line in block.decode().splitlines():
+                            if not line.startswith("data: ") or line[6:] == "[DONE]": continue
+                            event = json.loads(line[6:]);events.append(event)
+                            participant = event.get("mios_participant") or {}
+                            if participant.get("kind") == "content" and participant.get("stage") in {"primary", "council"}:
+                                observed.add("primary" if participant["stage"] == "primary" else participant["agent"])
+                                if observed == {"primary", "review-a", "review-b"}: firsts_ready.set()
+                            if any(c.get("delta", {}).get("content") == "Combined final answer."
+                                   for c in event.get("choices", [])): final_ready.set()
+                owner = asyncio.create_task(collect())
+                foreign = asyncio.create_task(asyncio.Event().wait())
+                try:
+                    await asyncio.wait_for(firsts_ready.wait(), 2)
+                    assert started == {"primary", "review-a", "review-b"} and not completed
+                    assert not owner.done() and not any(g.is_set() for g in gates.values())
+                    assert not any(c.get("finish_reason") for e in events for c in e.get("choices", []))
+                    if mode == "disconnect":
+                        owner.cancel();await asyncio.gather(owner, return_exceptions=True)
+                        assert closed == started and not foreign.done() and not shared_client.is_closed
+                        assert not any(name == "final" for name, _ in requests)
+                        return
+                    for name in ("primary", "review-a", "review-b"): gates[name].set()
+                    await asyncio.wait_for(final_ready.wait(), 2)
+                    assert "final" not in completed and not owner.done()
+                    assert not any(b"[DONE]" in block for block in wire)
+                    gates["final"].set();await asyncio.wait_for(owner, 2)
+                    assert not foreign.done() and not shared_client.is_closed and closed == started
+                    final_payload = next(body for name, body in requests if name == "final")
+                    merged = json.dumps(final_payload["messages"])
+                    assert "primary actual draft." in merged and "review-a actual draft." in merged
+                    assert ("review-b actual draft." in merged) is (mode != "partial-error")
+                    aggregate = "".join(str(c.get("delta", {}).get("content") or "")
+                        for event in events for c in event.get("choices", []))
+                    assert aggregate == "Combined final answer.", aggregate
+                    assert sum(c.get("finish_reason") == "stop" for e in events for c in e.get("choices", [])) == 1
+                    assert b"".join(wire).count(b"data: [DONE]") == 1
+                    by_id = {}
+                    for event in events:
+                        assert event.get("model") == "mios-ai"
+                        p = event.get("mios_participant")
+                        if p:
+                            by_id.setdefault(p["id"], []).append(p["sequence"])
+                            assert p["model"] and p["lane"] and p["stage"]
+                    assert len(by_id) == 4 and all(v == list(range(len(v))) for v in by_id.values()), by_id
+                    reasoning = [e for e in events if (e.get("mios_participant") or {}).get("kind") == "reasoning"]
+                    assert {e["mios_participant"]["model"] for e in reasoning} >= {"served-primary", "served-review-a", "served-review-b"}
+                    errors = [e["mios_participant"] for e in events if (e.get("mios_participant") or {}).get("kind") == "error"]
+                    assert bool(errors) is (mode == "partial-error")
+                    if errors: assert errors[0]["agent"] == "review-b" and errors[0]["error"] == "transport_error"
+                    assert b"private diagnostic" not in b"".join(wire)
+                finally:
+                    for task in (owner, foreign):
+                        if not task.done(): task.cancel()
+                    await asyncio.gather(owner, foreign, return_exceptions=True)
+                    await response.body_iterator.aclose()
+    for mode in ("normal", "partial-error", "disconnect"):
+        asyncio.run(scenario(mode))
+    print("real council streams: concurrent first tokens, actual reasoning, merged final, lane failure and owned disconnect cleanup: OK")
+
+
 def _run_failed_backend_skips_council_wait():
     from mios_pipe.routing import native_loop as native
     from unittest import mock
@@ -1191,8 +1313,11 @@ def _run_native_unfinished_final_httpx():
                         if body.get("choices"):
                             content += str(body["choices"][0].get("delta", {}).get("content") or "")
                 assert wire.count("data: [DONE]") == 1, wire
+                aggregate_finishes = [choice.get("finish_reason") for line in wire.splitlines()
+                    if line.startswith("data: ") and line != "data: [DONE]"
+                    for choice in json.loads(line[6:]).get("choices", []) if choice.get("finish_reason")]
                 if invalid_again:
-                    assert '"code": "inference_unavailable"' in wire and '"finish_reason": "stop"' not in wire, wire
+                    assert '"code": "inference_unavailable"' in wire and not aggregate_finishes, wire
                 else:
                     assert content == answer and '"finish_reason": "stop"' in wire, wire
                 if not example: assert "<tool_call>" not in content, wire
@@ -1748,6 +1873,7 @@ if __name__ == "__main__":
     _run_explicit_model_and_limit_contract()
     _run_explicit_target_failure_does_not_substitute_another_model()
     _run_parallel_council_dispatch_contract()
+    _run_real_incremental_council_stream_contract()
     _run_failed_backend_skips_council_wait()
     _run_explicit_delegate_binding_contract()
     _run_council_request_cancellation_contract()

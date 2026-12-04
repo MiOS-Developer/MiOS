@@ -315,3 +315,56 @@ def _test_cpu_final_iter_drops_tools_after_success():
     print("CPU lane drops tools on final synthesis iteration after successful tool call: OK")
 
 _test_cpu_final_iter_drops_tools_after_success()
+
+
+def _test_real_streamed_tool_round_trip():
+    """Genuine SSE fragments retain executor policy, history and caller budget."""
+    import httpx
+    from unittest import mock
+    from mios_pipe.routing import secondary_loop as actual, lanes_resolver
+    async def run():
+        requests, executed, events = [], [], []
+        _wire(exec_result=([], False))
+        async def execute(calls, push, allow_write=False):
+            executed.append((calls, allow_write))
+            return [{"role": "tool", "tool_call_id": "owned-read", "content": '{"success":true,"active":true}'}], True
+        def frame(delta, finish=None):
+            return ("data: " + json.dumps({"model": "served-model", "choices": [{"index": 0,
+                "delta": delta, "finish_reason": finish}]}) + "\n\n").encode()
+        class Stream(httpx.AsyncByteStream):
+            def __init__(self, n): self.n = n
+            async def __aiter__(self):
+                if self.n == 1:
+                    yield frame({"reasoning_content": "Checking the requested service."})
+                    yield frame({"tool_calls": [{"index": 0, "id": "owned-read", "type": "function", "function": {
+                        "name": "service_status", "arguments": '{"service":'}}]})
+                    yield frame({"tool_calls": [{"index": 0, "function": {"arguments": '"x"}'}}]}, "tool_calls")
+                else:
+                    yield frame({"reasoning_content": "The actual tool result is positive.", "content": "Service x "})
+                    assert events[-1]["text"] == "Service x "  # callback ran before the next read
+                    yield frame({"content": "is active."}, "stop")
+                yield b"data: [DONE]\n\n"
+        async def respond(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, stream=Stream(len(requests)))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            terminal = {}
+            with mock.patch.object(actual, "_exec_tool_calls", execute), mock.patch.object(lanes_resolver, "is_cpu_node_endpoint", lambda ep: False):
+                messages = await actual._v1_secondary_tool_loop(client, "https://owned.invalid/v1", "m", {},
+                    [{"role": "user", "content": "check x"}], [{"type": "function", "function": {"name": "service_status"}}],
+                    None, lambda status: None, terminal_response=terminal, max_tokens=17, on_delta=events.append)
+            assert not client.is_closed
+        assert len(requests) == 2 and all(r["stream"] and r["max_tokens"] == 17 for r in requests)
+        assert len(executed) == 1 and executed[0][1] is False
+        assert executed[0][0] == [{"id": "owned-read", "type": "function", "function": {
+            "name": "service_status", "arguments": '{"service":"x"}'}}]
+        assert any(m.get("role") == "tool" and m.get("tool_call_id") == "owned-read" for m in requests[1]["messages"])
+        assert terminal["content"] == "Service x is active." and terminal["_finish_reason"] == "stop"
+        assert {(v["round"], v["kind"]) for v in events} == {(0, "reasoning"), (1, "reasoning"), (1, "content")}
+    try:
+        asyncio.run(run())
+    finally:
+        tearDownModule()
+    print("REAL STREAMED TOOL LOOP PASS: fragments, one executor call, preserved budget/history")
+
+_test_real_streamed_tool_round_trip()

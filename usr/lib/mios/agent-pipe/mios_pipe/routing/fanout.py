@@ -6,11 +6,15 @@ from __future__ import annotations
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 
 import json
+import uuid
 import logging
 import re
 from typing import Optional
 
 import httpx
+
+from mios_pipe.routing.sse import (ParticipantStream, ChatStreamError, emit_stream_event,
+    drain_stream_task, collect_chat_stream, _sse_participant, _sse_chunk)
 
 from mios_config import _MICRO_MODEL, _MICRO_ENDPOINT
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -357,7 +361,7 @@ def _tc_label(name: str, cfg: dict) -> str:
 
 
 async def tools_council(messages: list, emit=None, *, followup: bool = False,
-                        include_gpu: bool = False, emit_node=None) -> list:
+                        include_gpu: bool = False, emit_node=None, emit_event=None, turn_id="") -> list:
     """Run the bounded mesh council; `emit(text)` receives coherent Thinking live.
     When `include_gpu=True`, the live GPU node joins in parallel at t=0 so all
     hardware across every Blade runs concurrently. Returns [(node_name, perspective)]."""
@@ -405,88 +409,76 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
         _tc_sys = _tc_sys + " " + fail_adv
     timeout_s = max(0.5, float(_TC["timeout_s"]))
     labels = {n: _tc_label(n, c) for n, c in members}
-    hdr = "Mesh council (tool/synthesis review)" if followup else "Mesh council"
-    _emit(f"{hdr}: {len(members)} node(s) in parallel -- "
-          + ", ".join(labels.values()) + "\n")
-    q: "asyncio.Queue" = asyncio.Queue()
+    turn_id = turn_id or uuid.uuid4().hex
+    participants = {n: ParticipantStream(turn_id, n, model=c["model"],
+        lane=str(c.get("sub_lane") or c.get("lane") or "backend"), stage="council")
+        for n, c in members}
+    closed, started, partial, headings = set(), set(), {}, set()
+    if emit_event is None:
+        await emit_stream_event(_emit, f"Mesh council: {len(members)} node(s) in parallel -- "
+                                + ", ".join(labels.values()) + "\n")
+    q: "asyncio.Queue" = asyncio.Queue(maxsize=1)
     client = await _TC["client"]()
 
     async def _run_member(name: str, cfg: dict, body: dict):
-        try:
-            return await _TC["stream"](
-                name, cfg, body, {"Content-Type": "application/json"}, client, q, prefer_cpu=False)
-        finally:
-            q.put_nowait(("__DONE__", name, None))
+        return await _TC["stream"](
+            name, cfg, body, {"Content-Type": "application/json"}, client, q, prefer_cpu=False)
+
+    async def _deliver(name, kind, *, text=None, model=None, error=None, finish_reason=None, buffered=False):
+        if name in closed:
+            return
+        event = participants[name].event(kind, text=text, model=model,
+                    error=error, finish_reason=finish_reason)
+        if buffered:
+            event["buffered"] = True
+        await emit_stream_event(emit_event, event)
+        if kind in ("done", "error"):
+            closed.add(name)
+
+    async def _consume(item):
+        if not (isinstance(item, tuple) and len(item) == 3):
+            return
+        kind, name, value = item
+        if name not in participants or kind not in ("SS", "SF", "SE"):
+            return  # Generated progress is status, never model reasoning.
+        value = value if isinstance(value, dict) else {"kind": "content", "text": str(value)}
+        channel = value.get("kind")
+        if name not in started:
+            started.add(name)
+            await _deliver(name, "start", model=value.get("model"))
+        if kind == "SF" and channel in ("content", "reasoning"):
+            text = value.get("text")
+            if not isinstance(text, str) or not text:
+                return
+            # Only actual content may enter the later combined input. Reasoning
+            # remains a visible attributed channel, never a fabricated answer.
+            if channel == "content":
+                partial.setdefault(name, []).append(text)
+            await _deliver(name, channel, text=text, model=value.get("model"), buffered=value.get("buffered") is True)
+            if emit_event is None:
+                text = _tc_sanitize_identity(text)
+                if callable(emit_node):
+                    result = emit_node(name, text)
+                    import inspect
+                    if inspect.isawaitable(result):
+                        await result
+                else:
+                    prefix = f"\n\n**{labels[name]}**\n" if name not in headings else ""
+                    headings.add(name)
+                    await emit_stream_event(_emit, prefix + text)
+        elif kind == "SE":
+            await _deliver(name, "error" if channel == "error" else "done",
+                error=value.get("error") if channel == "error" else None,
+                model=value.get("model"), finish_reason=value.get("finish_reason"))
 
     tasks = []
     for name, cfg in members:
-        body = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _tc_sys}]
+        payload = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _tc_sys}]
                 + history, "max_tokens": limit, "stream": True, "tool_choice": "none",
                 "store": False, "chat_template_kwargs": dict(cfg.get("chat_template_kwargs") or {})}
-        tasks.append(asyncio.create_task(_run_member(name, cfg, body)))
+        tasks.append(asyncio.create_task(_run_member(name, cfg, payload)))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
-    started: set = set()
-    done_nodes: set = set()
-    partial: dict = {}
-    pending: dict = {}
-    last_speaker: list = [None]
-    active: list = [None]
-    active_last_ts: list = [loop.time()]
-
-    def _flush_node(n: str) -> None:
-        chunks = pending.pop(n, None)
-        if not chunks:
-            return
-        text = _tc_sanitize_identity("".join(chunks))
-        if not text:
-            return
-        prefix = f"\n\n**{labels.get(n, n)}**\n" if last_speaker[0] != n else ""
-        last_speaker[0] = n
-        _emit(prefix + text)
-
-    def _pick_next_speaker() -> None:
-        # Drain any completed nodes as complete contiguous blocks first.
-        for n in list(pending):
-            if n in done_nodes:
-                _flush_node(n)
-        active[0] = next((n for n in pending if pending[n]), None)
-        active_last_ts[0] = loop.time()
-        if active[0] is not None:
-            _flush_node(active[0])
-
-    def _flush_all() -> None:
-        if active[0] and active[0] in pending:
-            _flush_node(active[0])
-        for n in list(pending):
-            _flush_node(n)
-
-    def _consume(item) -> None:
-        if not (isinstance(item, tuple) and len(item) == 3):
-            return
-        kind, name, frag = item
-        if kind == "__DONE__":
-            done_nodes.add(name)
-            if active[0] == name or active[0] is None:
-                _flush_node(name)
-                _pick_next_speaker()
-            return
-        started.add(name)
-        s_frag = str(frag)
-        partial.setdefault(name, []).append(s_frag)
-        if callable(emit_node):
-            prefix = f"\n\n**{labels.get(name, name)}**\n" if name not in pending else ""
-            pending.setdefault(name, [])
-            emit_node(name, prefix + _tc_sanitize_identity(s_frag))
-            return
-        pending.setdefault(name, []).append(s_frag)
-        if active[0] is None:
-            active[0] = name
-        if name == active[0]:
-            active_last_ts[0] = loop.time()
-            if "\n" in s_frag or sum(len(x) for x in pending[name]) >= 24:
-                _flush_node(name)
-
     try:
         while True:
             remaining = deadline - loop.time()
@@ -495,45 +487,41 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
             try:
                 item = await asyncio.wait_for(q.get(), timeout=min(0.25, remaining))
             except (asyncio.TimeoutError, TimeoutError):
-                if active[0] and (loop.time() - active_last_ts[0]) >= 1.5:
-                    if any(n in done_nodes and pending.get(n) for n in pending):
-                        _flush_node(active[0])
-                        _pick_next_speaker()
                 continue
-            _consume(item)
+            await _consume(item)
     finally:
-        for t in tasks:
-            if not t.done():
-                t.cancel()
+        # No sentinel writes: a disconnect must reap producers even when their
+        # bounded output queue is full. Shared client/foreign tasks stay owned.
+        for task in tasks:
+            if not task.done():
+                task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        while not q.empty():  # Retain deltas already received at the deadline/cancellation edge.
-            _consume(q.get_nowait())
-        _flush_all()
-    out = [(n, _tc_sanitize_identity(t.strip())) for r in results if isinstance(r, tuple) and len(r) == 2
-           for n, t in [r] if isinstance(t, str) and t.strip()]
-    done = {n for n, _ in out}
-    for i, (n, _c) in enumerate(members):
-        result = results[i]
-        if isinstance(result, asyncio.CancelledError):
-            status = "cancelled at the council deadline"
-        elif isinstance(result, BaseException):
-            status = f"failed ({type(result).__name__})"
+    while not q.empty():
+        await _consume(q.get_nowait())
+    out = []
+    for (name, _cfg), result in zip(members, results):
+        complete = isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], str) and result[1].strip()
+        if complete:
+            out.append((name, _tc_sanitize_identity(result[1].strip())))
+            await _deliver(name, "done", finish_reason="stop")
+            status = "returned"
         else:
-            status = "unavailable or empty"
-        text = _tc_sanitize_identity("".join(partial.get(n, ())).strip())
-        if n not in done and text:
-            out.append((n, text + f" [partial: {status}]"))
-        elif n not in done:
-            out.append((n, f"[council status: {status}; no model text received]"))
-        if callable(emit_node):
-            state = "returned" if n in done else status
-            emit_node(n, f"\n[council status: {state}]\n")
-    answered = done | started
-    silent = [labels[n] for n, _ in members if n not in answered]
-    if silent:
-        _emit(f"\n\n_No reply within {timeout_s:g}s: {', '.join(silent)}_")
-    log.info("tools-council: %d/%d node(s) contributed (%d complete) in <=%.1fs",
-             len(out), len(members), len(done), timeout_s)
+            status = ("cancelled at the council deadline" if isinstance(result, asyncio.CancelledError)
+                      else f"failed ({type(result).__name__})" if isinstance(result, BaseException)
+                      else "unavailable or empty")
+            await _deliver(name, "error", error=("council_timeout" if isinstance(result, asyncio.CancelledError)
+                                                else "council_failed"))
+            text = _tc_sanitize_identity("".join(partial.get(name, ())).strip())
+            out.append((name, text + f" [partial: {status}]" if text
+                        else f"[council status: {status}; no model text received]"))
+        if emit_event is None and callable(emit_node):
+            result = emit_node(name, f"\n[council status: {status}]\n")
+            import inspect
+            if inspect.isawaitable(result):
+                await result
+    silent = [labels[n] for n, _ in members if n not in started]
+    if silent and emit_event is None:
+        await emit_stream_event(_emit, f"\n\n_No reply within {timeout_s:g}s: {', '.join(silent)}_" )
     return out
 
 
@@ -579,129 +567,95 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
         except Exception as _e:  # noqa: BLE001
             log.warning("tools-council stream prune failed: %s", _e)
 
+    import asyncio
+
+    class ContextOverflow(Exception):
+        def __init__(self, sizes):
+            self.sizes = sizes
+
     overflow_retried = False
     final_retry = False
-    for _attempt in range(3):  # one context repair and one tool-free final attempt
-        blocked_call = False
-        emitted_calls = 0
-        async with client.stream(
-                "POST", f"{url}/chat/completions",
-                content=json.dumps(req).encode("utf-8"),
-                headers={"content-type": "application/json"}) as resp:
-            if resp.status_code == 400 and not overflow_retried and callable(_TC["prune"]):
-                err_txt = (await resp.aread()).decode("utf-8", errors="replace")
-                ov = parse_ctx_overflow_error(err_txt)
-                if ov is not None:
-                    req_tok, srv_ctx = ov
-                    record_backend_ctx(url, srv_ctx)
-                    extra = max(1024, req_tok - srv_ctx + 1536)
-                    log.warning("tools-council stream overflow (%d > %d); re-pruning (+%d) & retrying",
-                                req_tok, srv_ctx, extra)
-                    req = _TC["prune"](req, max_ctx=srv_ctx, extra_overhead=extra)
-                    overflow_retried = True
-                    continue
-                raise RuntimeError(f"tool backend HTTP 400: {err_txt[:160]}")
-            if resp.status_code != 200:
-                raise RuntimeError(f"tool backend HTTP {resp.status_code}")
-            user_texts = _tc_extract_user_texts(body.get("messages") or [])
-            tc_buf: dict = {}
+    for attempt in range(3):  # one context repair and one tool-free final attempt
+        participant = ParticipantStream(chat_id, f"tool-model:{attempt}", model=mdl,
+            lane="tool-backend", stage="final")
+        yield _sse_participant(participant.event("start"), chat_id=chat_id, model=model)
+        q = asyncio.Queue(maxsize=1)
 
-            def _flush_tc_buf() -> list[bytes]:
-                nonlocal blocked_call, emitted_calls
-                out_b: list[bytes] = []
-                for idx in sorted(tc_buf):
-                    st = tc_buf[idx]
-                    args_s = _tc_rewrite_tool_args(st["name"], "".join(st["args"]), user_texts)
-                    call = {"id": st["id"], "type": "function",
-                            "function": {"name": st["name"], "arguments": args_s}}
-                    kept, blocked = _tc_filter_calls([call], policy_body)
-                    blocked_call = blocked_call or blocked
-                    if not kept:
-                        continue
-                    ev_tc = {
-                        "id": chat_id, "object": "chat.completion.chunk",
-                        "created": st["created"], "model": model,
-                        "choices": [{"index": 0, "delta": {"tool_calls": [{
-                            "index": emitted_calls, "id": st["id"], "type": "function",
-                            "function": {"name": st["name"], "arguments": args_s},
-                        }]}, "finish_reason": None}],
-                    }
-                    out_b.append(("data: " + json.dumps(ev_tc) + "\n\n").encode("utf-8"))
-                    emitted_calls += 1
-                tc_buf.clear()
-                return out_b
+        async def check_http_error(response):
+            if response.status_code == 400 and not overflow_retried and callable(_TC["prune"]):
+                raw = (await response.aread()).decode("utf-8", errors="replace")
+                sizes = parse_ctx_overflow_error(raw)
+                if sizes is not None:
+                    raise ContextOverflow(sizes)
 
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
+        task = asyncio.create_task(collect_chat_stream(client, f"{url}/chat/completions", req,
+            headers={"content-type": "application/json"}, timeout=None, on_delta=q.put,
+            on_http_error=check_http_error))
+        try:
+            async for value in drain_stream_task(task, q):
+                if value is None:
+                    yield b": keepalive\n\n"
                     continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    for b_tc in _flush_tc_buf():
-                        yield b_tc
-                    break
-                try:
-                    # SSE frames are protocol JSON, not malformed model prose.
-                    # The prose salvager lifts nested fields to the root and
-                    # could leak a buffered/blocked call outside `choices`.
-                    ev = json.loads(data)
-                    if not isinstance(ev, dict):
-                        continue
-                    ev["id"] = chat_id
-                    ev["model"] = model
-                    ch = (ev.get("choices") or [{}])[0]
-                    delta = ch.get("delta") if isinstance(ch, dict) else None
-                    tcs = delta.get("tool_calls") if isinstance(delta, dict) else None
-                    if isinstance(tcs, list) and tcs:
-                        for tc in tcs:
-                            if not isinstance(tc, dict):
-                                continue
-                            idx = int(tc.get("index", 0) or 0)
-                            fn = tc.get("function") or {}
-                            st = tc_buf.setdefault(idx, {
-                                "id": tc.get("id") or f"call_{chat_id}_{idx}",
-                                "name": "", "args": [],
-                                "created": ev.get("created") or 0,
-                            })
-                            if tc.get("id"):
-                                st["id"] = tc["id"]
-                            if fn.get("name"):
-                                st["name"] += str(fn["name"])
-                            if fn.get("arguments"):
-                                st["args"].append(str(fn["arguments"]))
-                        if ch.get("finish_reason"):
-                            for b_tc in _flush_tc_buf():
-                                yield b_tc
-                            ev["choices"] = [{"index": 0, "delta": {},
-                                              "finish_reason": ch["finish_reason"]}]
-                            if not blocked_call or emitted_calls:
-                                yield ("data: " + json.dumps(ev) + "\n\n").encode("utf-8")
-                        continue
-                    if tc_buf and isinstance(ch, dict) and ch.get("finish_reason"):
-                        for b_tc in _flush_tc_buf():
-                            yield b_tc
-                    if blocked_call and not emitted_calls and ch.get("finish_reason"):
-                        continue
-                    yield ("data: " + json.dumps(ev) + "\n\n").encode("utf-8")
-                except Exception:  # noqa: BLE001
-                    continue
-            for b_tc in _flush_tc_buf():
-                yield b_tc
-        if blocked_call and not emitted_calls:
-            if final_retry:
-                notice = _tc_guard_notice()
-                yield ("data: " + json.dumps({"id": chat_id, "model": model,
-                    "object": "chat.completion.chunk", "choices": [{"index": 0,
-                    "delta": {"content": notice["content"]}, "finish_reason": "stop"}]}) + "\n\n").encode()
-            else:
+                event = participant.event(value["kind"], text=value["text"], model=value.get("model"))
+                if value.get("buffered"):
+                    event["buffered"] = True
+                if value["kind"] == "content":
+                    yield _sse_chunk(value["text"], chat_id=chat_id, model=model, participant=event)
+                else:
+                    yield _sse_participant(event, chat_id=chat_id, model=model)
+            result = task.result()
+        except ContextOverflow as error:
+            yield _sse_participant({**participant.event("error", error="context_overflow"), "retryable": True}, chat_id=chat_id, model=model)
+            req_tok, srv_ctx = error.sizes
+            record_backend_ctx(url, srv_ctx)
+            req = _TC["prune"](req, max_ctx=srv_ctx, extra_overhead=max(1024, req_tok - srv_ctx + 1536))
+            overflow_retried = True
+            continue
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            yield _sse_participant(participant.event("error", error="upstream_incomplete"), chat_id=chat_id, model=model)
+            raise ChatStreamError("upstream_incomplete") from None
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        choice = result["choices"][0]
+        message = choice["message"]
+        if not str(message.get("content") or "").strip() and not message.get("tool_calls"):
+            yield _sse_participant(participant.event("error", error="empty_final"), chat_id=chat_id, model=model)
+            raise ChatStreamError("empty_final")
+        calls = []
+        for call in message.get("tool_calls") or []:
+            fn = call["function"]
+            calls.append({**call, "function": {**fn, "arguments": _tc_rewrite_tool_args(
+                fn["name"], fn["arguments"], _tc_extract_user_texts(body.get("messages") or []))}})
+        kept, blocked = _tc_filter_calls(calls, policy_body)
+        if blocked and not kept:
+            yield _sse_participant({**participant.event("error", error="repeated_tool_blocked"), "retryable": True}, chat_id=chat_id, model=model)
+            if not final_retry:
                 policy_body = _tc_final_request(policy_body)
                 req = _tc_final_request(req)
                 final_retry = True
                 if callable(_TC["prune"]):
                     req = _TC["prune"](req, max_ctx=max_ctx)
                 continue
+            yield _sse_chunk(_tc_guard_notice()["content"], chat_id=chat_id, model=model)
+            finish = "stop"
+        else:
+            for index, call in enumerate(kept):
+                # The frontend owns tool execution. Emit only a fully validated,
+                # policy-checked call after genuine upstream acknowledgement.
+                event = {"id": chat_id, "model": model, "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {"tool_calls": [{**call, "index": index}]},
+                                 "finish_reason": None}]}
+                yield ("data: " + json.dumps(event) + "\n\n").encode()
+            finish = "tool_calls" if kept else choice["finish_reason"]
+            yield _sse_participant(participant.event("done", finish_reason=finish), chat_id=chat_id, model=model)
+        yield _sse_chunk("", chat_id=chat_id, model=model, finish_reason=finish)
         yield b"data: [DONE]\n\n"
         return
-    raise RuntimeError("tool backend exhausted bounded context/final retries")
+    raise ChatStreamError("bounded_context_retries_exhausted")
 
 
 def _tc_guard_notice() -> dict:
@@ -776,55 +730,35 @@ async def tools_council_complete(body: dict, streaming: bool, chat_id: str, mode
 
     async def _gen():
         yield _chunk({"role": "assistant"})
-        notes: list = []
-        q: "asyncio.Queue" = asyncio.Queue()
+        q: "asyncio.Queue" = asyncio.Queue(maxsize=1)
         task = asyncio.create_task(tools_council(
-            body.get("messages") or [], lambda t: q.put_nowait((None, t)),
-            followup=(not first_leg), include_gpu=True,
-            emit_node=lambda n, t: q.put_nowait((n, t))))
+            body.get("messages") or [], followup=(not first_leg), include_gpu=True,
+            emit_event=q.put, turn_id=chat_id))
         try:
-            while not (task.done() and q.empty()):
-                try:
-                    node, text = await asyncio.wait_for(q.get(), timeout=0.25)
-                except (asyncio.TimeoutError, TimeoutError):
-                    continue
-                if text:
-                    yield _chunk({"reasoning_content": text, "reasoning": text}, node)
+            async for event in drain_stream_task(task, q):
+                if event is None:
+                    yield b": keepalive\n\n"
+                else:
+                    yield _sse_participant(event, chat_id=chat_id, model=model)
+            notes = task.result()
         finally:
             if not task.done():
                 task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        try:
-            notes = task.result()
-        except Exception as e:  # noqa: BLE001
-            log.warning("tools-council stream failed: %s", e)
-            notes = []
-        if notes:
-            _synth = ("\n\nSynthesizing with the tool model...\n" if first_leg
-                      else "\n\nContinuing synthesis with the tool model...\n")
-            yield _chunk({"reasoning_content": _synth, "reasoning": _synth})
-        elif not first_leg:
-            yield _chunk({"reasoning_content": "Synthesizing answer from tool results...\n",
-                          "reasoning": "Synthesizing answer from tool results...\n"})
+            await asyncio.gather(task, return_exceptions=True)
         advised = _tc_advise(body, notes)
         if is_harness or is_stream_followup:
-            backend_started = False
+            backend_stream = _tc_stream_backend(advised, chat_id, model)
             try:
-                async for b in _tc_stream_backend(advised, chat_id, model):
-                    backend_started = True
+                async for b in backend_stream:
                     yield b
                 return
-            except Exception as e:  # noqa: BLE001 -- replay only before any backend output
-                log.warning("tools-council live stream failed (%s)", e)
-                if backend_started:
-                    # A caller may already have received a valid tool call. A
-                    # fresh completion could repeat it, so do not replay a turn
-                    # whose stream has already become visible.
-                    yield _chunk({"content": "\nThe model stream ended before this turn completed."})
-                    yield ("data: " + json.dumps({**base, "choices": [
-                        {"index": 0, "delta": {}, "finish_reason": "stop"}]}) + "\n\n").encode()
-                    yield b"data: [DONE]\n\n"
-                    return
+            except Exception:  # No lost-response replay of a tool-capable request.
+                yield ("data: " + json.dumps({"error": {"type": "upstream_error", "code": "incomplete_stream",
+                    "message": "The model stream ended before this turn completed."}}) + "\n\n").encode()
+                yield b"data: [DONE]\n\n"
+                return
+            finally:
+                await backend_stream.aclose()
         try:
             msg = _ids(await _tc_guarded_complete(advised, names, chat_id))
         except Exception as e:  # noqa: BLE001 -- headers are sent; finish the stream cleanly

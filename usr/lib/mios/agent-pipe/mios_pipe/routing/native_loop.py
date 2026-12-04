@@ -37,6 +37,8 @@ from mios_pipe.routing import toolexec as _toolexec
 from mios_pipe.access import policy as _policy
 from mios_pipe.access.authn import _apply_outbound_auth
 from mios_pipe.routing import toolcatalogue as _toolcat
+from mios_sse import (ParticipantStream, emit_stream_event, drain_stream_task,
+                      _sse_participant, collect_chat_stream)
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -270,12 +272,13 @@ _get_agent_registry = None
 _live_agent_names = None
 _agent_lane = None
 _call_agent_complete = None
+_call_agent_stream = None
 _get_client = None
 _endpoint_key = None
 
 _INJECTED = frozenset((
     "_get_agent_registry", "_live_agent_names", "_agent_lane",
-    "_call_agent_complete", "_get_client", "_endpoint_key",
+    "_call_agent_complete", "_call_agent_stream", "_get_client", "_endpoint_key",
     "dispatch_mios_verb", "_usage_estimate", "_identity_answer", "_agent_contract",
     "_capability_grounding", "_env_grounding", "_recall_agent_memory", "_recall_knowledge",
     "_rag_enrich", "_tool_pref_block", "_current_date_str", "_worker_tools_surface_async",
@@ -352,14 +355,16 @@ async def _registered_cpu_completion(messages: list, attempted: set, max_tokens=
         log.warning("native-loop registered CPU fallback unavailable: %s", type(exc).__name__)
     return ""
 
-async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None, messages=None):
+async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None,
+                                    messages=None, on_event=None, turn_id=""):
     """Independent, read-only second opinions run alongside the main tool loop."""
-    if not names or not all((_get_agent_registry, _live_agent_names,
-                             _call_agent_complete, _get_client)):
+    caller = (_call_agent_stream or _call_agent_complete) if on_event is not None else _call_agent_complete
+    if not names or not all((_get_agent_registry, _live_agent_names, caller, _get_client)):
         return []
-    if _is_cpu_lane(main_endpoint):
-        return []
-    tasks = []
+    # Explicitly selected independent lanes still use admission and endpoint
+    # deduplication. A CPU primary alone does not make every remote lane serial.
+    tasks, streams = [], []
+    timed_out = False
     try:
         async with asyncio.timeout(max(0.0, COUNCIL_REVIEW_TIMEOUT_S)):
             live = await _live_agent_names()
@@ -402,12 +407,60 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                     + (history or [{"role": "user", "content": query}]),
                     "max_tokens": limit, "stream": False, "tool_choice": "none", "store": False,
                     "chat_template_kwargs": {"enable_thinking": False}}
-                tasks.append(asyncio.create_task(_call_agent_complete(
-                    name, cfg, body, {"Content-Type": "application/json"},
-                    client, prefer_cpu=False)))
+                async def review(name=name, cfg=cfg, body=body):
+                    if on_event is None:
+                        return await _call_agent_complete(name, cfg, body,
+                            {"Content-Type": "application/json"}, client, prefer_cpu=False)
+                    participant = ParticipantStream(turn_id, name, model=cfg["model"],
+                        lane=(_agent_lane(cfg) if _agent_lane else cfg.get("lane") or ""), stage="council")
+                    state = {"terminal": False, "participant": participant}
+                    streams.append(state)
+                    async def publish(kind, value=None):
+                        value = value or {}
+                        if state["terminal"]:
+                            return
+                        event = participant.event(kind, text=value.get("text"),
+                            model=value.get("model"), finish_reason=value.get("finish_reason"),
+                            error=value.get("error"))
+                        if value.get("buffered"):
+                            event["buffered"] = True
+                        await emit_stream_event(on_event, {"participant": event})
+                        if kind in {"done", "error"}:
+                            state["terminal"] = True
+                    await publish("start")
+                    class Queue:
+                        async def put(self, value):
+                            tag, _name, data = value
+                            if tag == "SF":
+                                await publish(data["kind"], data)
+                            elif tag == "SE":
+                                await publish(data["kind"], data)
+                        def put_nowait(self, value):
+                            pass  # Optional tool progress is not model reasoning.
+                    try:
+                        if _call_agent_stream is not None:
+                            result = await _call_agent_stream(name, cfg, body,
+                                {"Content-Type": "application/json"}, client, Queue(), prefer_cpu=False)
+                        else:
+                            result = await _call_agent_complete(name, cfg, body,
+                                {"Content-Type": "application/json"}, client, prefer_cpu=False)
+                            if result[1]:
+                                await publish("content", {"text": result[1], "buffered": True})
+                        if not state["terminal"]:
+                            await publish("done" if result[1] else "error", {
+                                "finish_reason": "stop" if result[1] else None,
+                                "error": None if result[1] else "review_unavailable"})
+                        return result
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        await publish("error", {"error": "review_unavailable"})
+                        return name, ""
+                tasks.append(asyncio.create_task(review()))
             if tasks:
                 await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
     except TimeoutError:
+        timed_out = True
         log.info("council: review deadline reached; using completed perspectives")
     except Exception as exc:
         log.warning("council: review unavailable: %s", type(exc).__name__)
@@ -416,6 +469,11 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
             if not task.done():
                 task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
+    if timed_out:
+        for state in streams:
+            if not state["terminal"]:
+                await emit_stream_event(on_event, {"participant": state["participant"].event(
+                    "error", error="review_timeout")})
     return [(name, text.strip()) for result in results
             if isinstance(result, tuple) and len(result) == 2
             for name, text in [result] if isinstance(text, str) and text.strip()]
@@ -491,8 +549,14 @@ async def _respond_native_loop_direct(
         async def _stream_native() -> AsyncGenerator[bytes, None]:
             yield _sse_status_phase(chat_id=chat_id, model=model, phase="prompt")
             yield _sse_status_phase(chat_id=chat_id, model=model, phase="route")
-            _q: asyncio.Queue = asyncio.Queue()
+            _q: asyncio.Queue = asyncio.Queue(maxsize=1)
             _holder: dict = {}
+
+            def progress(value):
+                try:
+                    _q.put_nowait(value)
+                except asyncio.QueueFull:
+                    pass  # Only optional status; real deltas use the awaited sink.
 
             async def _work() -> None:
                 try:
@@ -500,28 +564,24 @@ async def _respond_native_loop_direct(
                         refined, streaming=False, chat_id=chat_id, model=model,
                         session_id=session_id, last_user_text=last_user_text,
                         persona_system=persona_system, messages=messages,
-                        request=request, emit=_q.put_nowait, tool_choice=tool_choice,
+                        request=request, emit=progress, tool_choice=tool_choice,
                         force_delegate=force_delegate, target_agents=target_agents,
-                        persist_response=persist_response, **kwargs)
+                        persist_response=persist_response, **{**kwargs, "_stream_emit": _q.put})
                 except Exception as _e:  # noqa: BLE001
                     _holder["err"] = str(_e)
-                finally:
-                    _q.put_nowait(None)
 
             _wtask = asyncio.create_task(_work())
             try:
                 yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
                 _streamed_parts: list = []
-                while True:
-                    try:
-                        _s = await asyncio.wait_for(_q.get(), timeout=5.0)
-                    except asyncio.TimeoutError:
+                async for _s in drain_stream_task(_wtask, _q):
+                    if _s is None:
                         yield b": keepalive\n\n"
                         continue
-                    if _s is None:
-                        break
                     if isinstance(_s, dict):
-                        if _s.get("reasoning"):
+                        if _s.get("participant"):
+                            yield _sse_participant(_s["participant"], chat_id=chat_id, model=model)
+                        elif _s.get("reasoning"):
                             yield _sse_reasoning(str(_s["reasoning"]),
                                                  chat_id=chat_id, model=model)
                         elif _s.get("content") is not None:
@@ -529,7 +589,8 @@ async def _respond_native_loop_direct(
                             if _piece:
                                 if _s.get("answer") is True:
                                     _streamed_parts.append(_piece)
-                                yield _sse_chunk(_piece, chat_id=chat_id, model=model)
+                                yield _sse_chunk(_piece, chat_id=chat_id, model=model,
+                                                 participant=_s.get("final_participant"))
                         elif _s.get("label"):
                             yield _sse_status(chat_id=chat_id, model=model,
                                               emoji=str(_s.get("emoji", "·")),
@@ -581,6 +642,8 @@ async def _respond_native_loop_direct(
                     _wtask.cancel()
                 await asyncio.gather(_wtask, return_exceptions=True)
         return StreamingResponse(_stream_native(), media_type="text/event-stream")
+    async def send_stream(value):
+        await emit_stream_event(kwargs.get("_stream_emit") or emit, value)
     requested_model = kwargs.get("requested_model")
     from mios_config import _toml_section, is_agent_alias
     explicit_model = bool(requested_model) and not is_agent_alias(requested_model, _toml_section)
@@ -898,8 +961,9 @@ async def _respond_native_loop_direct(
     _nl_timeout = max(float(NATIVE_LOOP_TIMEOUT_S), 180.0) if _is_cpu_lane(_backend) else float(NATIVE_LOOP_TIMEOUT_S)
     async with httpx.AsyncClient(timeout=httpx.Timeout(_nl_timeout),
                                  headers={"Content-Type": "application/json"}) as _c:
-        # Progress is reasoning; delta.content carries only the answer ([observability.channels]).
-        _push = (lambda s: emit({"reasoning": str(s)})) if emit else (lambda s: None)
+        # Generated tool progress is status. Reasoning deltas come only from
+        # the upstream model and carry their participant identity.
+        _push = (lambda s: emit({"label": str(s), "emoji": "·"})) if emit else (lambda s: None)
         _refs: list = []   # (title, url-or-path) SOURCES this turn -> saved References
         _fetched_corpus = ""
         _lse = ""
@@ -1157,15 +1221,34 @@ async def _respond_native_loop_direct(
         elif _cpu_pure_chat:
             _msgs.append({"role": "system", "content":
                 "Keep your reply concise and direct (max 100 words) so it finishes cleanly."})
+        _live_emit = kwargs.get("_stream_emit") or emit
+        _primary_stream = ParticipantStream(chat_id, str(force_delegate or "primary"),
+            model=_backend_model, lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="primary")
+        _primary_state = {"terminal": False}
+        async def primary_delta(value):
+            if _primary_state["terminal"]:
+                return
+            event = _primary_stream.event(value["kind"], text=value.get("text"),
+                model=value.get("model"), error=value.get("error"))
+            if "round" in value:
+                event["round"] = value["round"]
+            if value.get("buffered"):
+                event["buffered"] = True
+            await send_stream({"participant": event})
+            _primary_state["terminal"] = value["kind"] == "error"
+        if _live_emit:
+            await send_stream({"participant": _primary_stream.event("start")})
         _reviews = asyncio.create_task(_selected_council_reviews(
             target_agents if not force_delegate else [], last_user_text,
-            _backend, kwargs.get("max_tokens"), messages=messages))
+            _backend, kwargs.get("max_tokens"), messages=messages,
+            on_event=send_stream if _live_emit else None, turn_id=chat_id))
         try:
+            _stream_options = {"on_delta": primary_delta} if _live_emit else {}
             _m2 = await _v1_secondary_tool_loop(
                 _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
                 _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
                 terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
-                action_steps=len(_action_cats))
+                action_steps=len(_action_cats), **_stream_options)
             # A failed backend discards the notes below; waiting for them only delays the fallback.
             _notes = [] if _terminal_response.get("_backend_failed") else await _reviews
         finally:
@@ -1185,9 +1268,14 @@ async def _respond_native_loop_direct(
                                    [_toolcat.tool_name(_t) for _t in _loop_tools])}],
                 _loop_tools, _nl_timeout, _push, allow_write=_allow_write,
                 tool_choice="required", terminal_response=_retry_response,
-                max_tokens=_loop_max_tokens, action_steps=len(_action_cats))
+                max_tokens=_loop_max_tokens, action_steps=len(_action_cats), **_stream_options)
             _terminal_response = _retry_response
             _raw = str(_terminal_response.get("content") or "")
+        if _live_emit and not _primary_state["terminal"]:
+            await send_stream({"participant": _primary_stream.event(
+                "error" if _terminal_response.get("_backend_failed") else "done",
+                finish_reason=_terminal_response.get("_finish_reason"),
+                error="inference_unavailable" if _terminal_response.get("_backend_failed") else None)})
         _tool_loop_failed = bool(_terminal_response.get("_backend_failed")) or not _raw.strip()
         _council_draft = ""
         if _notes and not _terminal_response.get("_backend_failed"):
@@ -1213,49 +1301,47 @@ async def _respond_native_loop_direct(
         _answer_started = False
         _buffer_protocol = None
         _recovered_final = False
+        _final_stream = ParticipantStream(chat_id, "combined", model=_backend_model,
+            lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="final")
         if emit is not None:
             _pb["stream"] = True
 
         if not _raw.strip() and not _terminal_response.get("_backend_failed"):
             try:
                 if emit is not None:
+                    await send_stream({"participant": _final_stream.event("start")})
                     _raw_parts = []
-                    _finish_reason = None
-                    async with _c.stream("POST", f"{_backend}/chat/completions",
-                                         content=json.dumps(_pb).encode("utf-8"),
-                                         headers=_hdrs, timeout=_nl_timeout) as _r:
-                        if _r.status_code != 200:
-                            log.warning("native-loop final non-200: %s %s", _r.status_code, await _r.aread())
-                        else:
-                            async for line in _r.aiter_lines():
-                                if not line or not line.startswith("data:"): continue
-                                data = line[5:].strip()
-                                if data == "[DONE]": break
-                                try: chunk = _loads_lenient(data)
-                                except Exception: continue
-                                ch = chunk.get("choices") or []
-                                if not ch: continue
-                                if ch[0].get("finish_reason") is not None:
-                                    _finish_reason = ch[0]["finish_reason"]
-                                delta = ch[0].get("delta") or {}
-                                _content = delta.get("content") or ""
-                                _reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                                if _reasoning: emit({"reasoning": _reasoning})
-                                if _content:
-                                    _raw_parts.append(_content)
-                                    if _buffer_protocol is None:
-                                        prefix = "".join(_raw_parts).lstrip()
-                                        if prefix:
-                                            _buffer_protocol = prefix[0] in "<{["
-                                    if _buffer_protocol is False:
-                                        _answer_started = True
-                                        emit({"content": _content, "answer": True})
+                    async def final_delta(value):
+                        nonlocal _buffer_protocol, _answer_started
+                        if value["kind"] == "reasoning":
+                            await send_stream({"participant": _final_stream.event(
+                                "reasoning", text=value["text"], model=value.get("model"))})
+                        elif value["kind"] == "content":
+                            _content = value["text"]
+                            _raw_parts.append(_content)
+                            if _buffer_protocol is None:
+                                prefix = "".join(_raw_parts).lstrip()
+                                if prefix:
+                                    _buffer_protocol = prefix[0] in "<{["
+                            if _buffer_protocol is False:
+                                _answer_started = True
+                                await send_stream({"content": _content, "answer": True,
+                                    "final_participant": {**_final_stream.event(
+                                        "content", text=_content, model=value.get("model")),
+                                        **({"buffered": True} if value.get("buffered") else {})}})
+                    _completion = await collect_chat_stream(
+                        _c, f"{_backend}/chat/completions", _pb, headers=_hdrs,
+                        timeout=_nl_timeout, on_delta=final_delta)
+                    _finish_reason = _completion["choices"][0]["finish_reason"]
                     if _finish_reason != "stop":
                         raise ValueError("final inference stream ended without a stop acknowledgment")
                     _raw = "".join(_raw_parts)
                     if _buffer_protocol and _raw.strip() and not _toolexec._unfinished_tool_text(_raw, _tools):
                         _answer_started = True
-                        emit({"content": _raw, "answer": True})
+                        await send_stream({"content": _raw, "answer": True,
+                            "final_participant": _final_stream.event("content", text=_raw)})
+                    await send_stream({"participant": _final_stream.event(
+                        "done", finish_reason=_finish_reason)})
                     _live_streamed = _answer_started and bool(_raw.strip())
                 else:
                     _r = await _c.post(f"{_backend}/chat/completions",
@@ -1266,6 +1352,10 @@ async def _respond_native_loop_direct(
                             if _ch and _ch[0].get("finish_reason") == "stop" else "")
             except Exception as _e:  # noqa: BLE001
                 log.warning("native-loop final completion failed (%s): %s", type(_e).__name__, _e)
+                if _live_emit:
+                    await send_stream({"participant": {**_final_stream.event(
+                        "error", error="inference_unavailable"),
+                        **({"retryable": True} if not _answer_started and (_council_draft or automatic_fallback) else {})}})
                 _raw = ""
         _invalid_final = _toolexec._unfinished_tool_text(_raw, _tools)
         if _invalid_final:
@@ -1337,10 +1427,18 @@ async def _respond_native_loop_direct(
                         and not _toolexec._unfinished_tool_text(_raw, _tools))
     if not _live_streamed and not _recovered_final and not _skip_cpu_polish:
         try:
+            _polish_stream = ParticipantStream(chat_id, "combined-polish", model="", lane="polish", stage="synthesis")
+            async def polish_delta(value):
+                event = _polish_stream.event(value["kind"], text=value.get("text"), model=value.get("model"),
+                    finish_reason=value.get("finish_reason"), error=value.get("error"))
+                if value.get("buffered"):
+                    event["buffered"] = True
+                await send_stream({"participant": event})
             _p = await polish_response(
                 _raw, refined, session_id=session_id,
                 original_user_text=last_user_text, persona_system=persona_system,
-                agent_tools=_fired, max_tokens=kwargs.get("max_tokens"))
+                agent_tools=_fired, max_tokens=kwargs.get("max_tokens"),
+                **({"on_delta": polish_delta} if _live_emit else {}))
             if _p:
                 _ans = _p
         except Exception as _e:  # noqa: BLE001

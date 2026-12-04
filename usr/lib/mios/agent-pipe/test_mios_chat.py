@@ -679,9 +679,11 @@ def _test_real_refine_conversation_chain():
         class ReplyStream(refine._FakeResp):
             async def __aenter__(self): return self
             async def __aexit__(self, *args): return False
-            async def aiter_text(self):
+            async def aiter_lines(self):
                 content = self._body["choices"][0]["message"]["content"]
-                yield "data: " + json.dumps({"choices": [{"delta": {"content": content}}]}) + "\n\ndata: [DONE]\n\n"
+                yield "data: " + json.dumps({"model": "refine-fixture", "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
+                yield ""
+                yield "data: [DONE]"
         class ReplyClient(refine._FakeClient):
             def stream(self, *args, **kwargs): return ReplyStream(self._body)
         refine._FAKE.AsyncClient = lambda timeout=None: ReplyClient(refine._FAKE.body)
@@ -1365,6 +1367,57 @@ def _test_responses_api():
         if _SDK_EVENT_ADAPTER is not None:
             for wire_event in parallel:
                 _SDK_EVENT_ADAPTER.validate_python(wire_event)
+
+        # Participant IDs, not the canonical aggregate model, own modern
+        # concurrent summaries. A lane's stop/error must not finish the answer.
+        from mios_sse import ParticipantStream, _sse_participant
+        a = ParticipantStream("turn", "a", model="model-a", lane="cpu", stage="council")
+        b = ParticipantStream("turn", "b", model="model-b", lane="gpu", stage="council")
+        def participant_frame(value):
+            return json.loads(_sse_participant(value, chat_id="turn", model="mios-ai").decode()[6:].strip())
+        _RespHttpxClient.stream_frames = [
+            participant_frame(a.event("start")), participant_frame(b.event("start")),
+            participant_frame(a.event("content", text="Actual model A draft.")),
+            participant_frame(b.event("reasoning", text="Actual model B reason.")),
+            participant_frame(a.event("done", finish_reason="stop")),
+            participant_frame(b.event("error", error="transport_error")),
+            frame({"content": "One combined answer."}, model="mios-ai"),
+            frame({}, model="mios-ai", finish="stop")]
+        async def participant_events():
+            reply = await mios_chat.responses_api_logic(FakeRequest({"model":"mios-ai","input":"compare","stream":True}))
+            return [json.loads(line[6:]) async for block in reply.body_iterator
+                    for line in block.decode().splitlines() if line.startswith("data: ")]
+        attributed = asyncio.run(participant_events())
+        result = attributed[-1]["response"]
+        traces = [v for v in result["output"] if v["type"]=="reasoning"]
+        check("responses participant metadata separates same-canonical-model streams and lane failures",
+              result["model"]=="mios-ai" and result["output_text"]=="One combined answer."
+              and len(traces)==2 and {v["mios_participant"]["model"] for v in traces}=={"model-a","model-b"}
+              and [v["status"] for v in traces]==["completed","incomplete"]
+              and [v["summary"][0]["text"] for v in traces]==["Actual model A draft.","Actual model B reason."])
+        check("responses per-model termination leaves aggregate completion for the combined answer",
+              [v["type"] for v in attributed].count("response.completed")==1
+              and attributed[-1]["type"]=="response.completed")
+        if _SDK_EVENT_ADAPTER is not None:
+            for wire_event in attributed: _SDK_EVENT_ADAPTER.validate_python(wire_event)
+        retry = ParticipantStream("turn", "context-retry", model="tool-model", lane="tool-backend", stage="final")
+        _RespHttpxClient.stream_frames = [participant_frame(retry.event("start")),
+            participant_frame({**retry.event("error", error="context_overflow"), "retryable": True}),
+            frame({"content": "Recovered after bounded context repair."}, model="mios-ai"),
+            frame({}, model="mios-ai", finish="stop")]
+        recovered = asyncio.run(participant_events())
+        check("responses preserve bounded acknowledged context repair without false aggregate failure",
+              recovered[-1]["type"] == "response.completed"
+              and recovered[-1]["response"]["output_text"] == "Recovered after bounded context repair.")
+
+        replay = ParticipantStream("turn", "replay", model="model", lane="cpu", stage="council")
+        first = replay.event("start")
+        _RespHttpxClient.stream_frames = [participant_frame(first), participant_frame({
+            **first,"kind":"content","text":"replayed","sequence":0}), frame({},finish="stop")]
+        invalid = asyncio.run(participant_events())
+        check("responses reject repeated participant sequence instead of silently reordering",
+              invalid[-1]["type"]=="response.failed"
+              and not any(v["type"]=="response.completed" for v in invalid))
 
         _RespHttpxClient.stream_frames = [
             frame({"tool_calls": [{"index": 0, "id": "call_parts", "function": {"name": "inspect", "arguments": '{"pa'}}]}),

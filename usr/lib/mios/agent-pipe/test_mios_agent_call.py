@@ -192,6 +192,7 @@ async def _stream_happy():
         'data: {"choices":[{"delta":{"content":"Hello"}}]}',
         'data: {"choices":[{"delta":{"reasoning_content":" pondering"}}]}',
         'data: {"choices":[{"delta":{"content":" <think>x</think>world"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
         "data: [DONE]",
         'data: {"choices":[{"delta":{"content":" AFTER-DONE"}}]}',  # past [DONE]
     ]
@@ -214,11 +215,15 @@ async def _stream_happy():
     frags = []
     while not q.empty():
         frags.append(q.get_nowait())
-    ok(all(ev[0] == "SF" and ev[1] == "secondary" for ev in frags),
-       "every queued event tagged ('SF', agent_name, fragment)")
-    pushed = [ev[2] for ev in frags]
+    ok(all(ev[0] in {"SS", "SF", "SE"} and ev[1] == "secondary" for ev in frags),
+       "model lifecycle and deltas retain the dispatched agent identity")
+    pushed = [ev[2]["text"] for ev in frags if ev[0] == "SF"]
     ok(pushed == ["Hello", " pondering", " <think>x</think>world"],
        "both answer AND reasoning fragments broadcast live, in arrival order")
+    ok([ev[2]["kind"] for ev in frags if ev[0] == "SF"] == ["content", "reasoning", "content"],
+       "actual reasoning and content channels remain distinct")
+    ok(frags[0][2]["kind"] == "start" and frags[-1][2]["finish_reason"] == "stop",
+       "participant completion requires the real upstream stop acknowledgment")
     ok(name == "secondary", "returns the dispatched agent name")
     ok(text == "Hello world",
        "merge text = answer content only (reasoning excluded, <think> stripped, "
@@ -235,7 +240,10 @@ async def _stream_err():
         "secondary", CFG, dict(BODY), {}, client, q, prefer_cpu=True)
     ok(name == "secondary" and text == "",
        "non-200 stream -> ('', dropped from the merge)")
-    ok(q.empty(), "no fragments broadcast on a non-200 stream")
+    events = [q.get_nowait() for _ in range(q.qsize())]
+    ok(not any(ev[0] == "SF" for ev in events)
+       and events[-1][2].get("error") == "upstream_http_error",
+       "non-200 is an explicit participant failure without answer fragments")
 
 asyncio.run(_stream_err())
 

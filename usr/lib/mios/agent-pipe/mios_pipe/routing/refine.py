@@ -504,7 +504,8 @@ def _salvage_refine_dispatch(content: str) -> dict | None:
 
 async def refine_intent(user_text: str,
                         history: list = None,
-                        on_token: Optional[Callable[[str, bool], Any]] = None) -> Optional[dict]:
+                        on_token: Optional[Callable[[str, bool], Any]] = None, *,
+                        on_event=None) -> Optional[dict]:
     """Bound the whole refine pass, including an otherwise continuously live SSE stream."""
     _dl = float(REFINE_TIMEOUT_S)
     if _dl >= 10.0:
@@ -516,14 +517,30 @@ async def refine_intent(user_text: str,
         except Exception:
             pass
     deadline = asyncio.timeout(_dl)
+    current = {"active": False, "closed": False}
+    async def events(value):
+        from mios_sse import emit_stream_event
+        if value["kind"] == "start":
+            current.update(active=True, closed=False, attempt=value.get("attempt", 0), model=value["model"])
+        if value.get("model"):
+            current["model"] = value["model"]
+        await emit_stream_event(on_event, value)
+        if value["kind"] in {"done", "error"}:
+            current["closed"] = True
     try:
         async with deadline:
-            return await _refine_intent(user_text, history, on_token)
+            result = await _refine_intent(user_text, history, on_token,
+                **({"on_event": events} if on_event is not None else {}))
     except TimeoutError:
         if not deadline.expired():
             raise
         log.warning("refine: total deadline exceeded after %ss", _dl)
-        return None
+        result = None
+    if on_event is not None and current["active"] and not current["closed"]:
+        await events({"kind": "done" if isinstance(result, dict) else "error",
+            "model": current["model"], "lane": "refine", "attempt": current["attempt"],
+            **({"finish_reason": "stop"} if isinstance(result, dict) else {"error": "refine_unavailable"})})
+    return result
 
 _LOCATED_WEATHER_RE = re.compile(
     r"(?:"
@@ -571,7 +588,8 @@ def _deterministic_located_weather_route(user_text: str) -> Optional[dict]:
 
 async def _refine_intent(user_text: str,
                         history: list = None,
-                        on_token: Optional[Callable[[str, bool], Any]] = None) -> Optional[dict]:
+                        on_token: Optional[Callable[[str, bool], Any]] = None, *,
+                        on_event=None) -> Optional[dict]:
     if not REFINE_ENABLED or not user_text or not user_text.strip():
         return None
     deterministic = _deterministic_action_route(user_text)
@@ -594,7 +612,7 @@ async def _refine_intent(user_text: str,
         "MIOS_REFINE_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
     _refine_stream_structured = os.environ.get(
         "MIOS_REFINE_STREAM_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
-    if on_token and not _refine_stream_structured:
+    if (on_token or on_event) and not _refine_stream_structured:
         _refine_structured = False
 
     if _cpu_refine and _refine_structured:
@@ -654,7 +672,7 @@ async def _refine_intent(user_text: str,
                                  _compact_history_content(str(h.get("content", ""))), 250)})  # WS-A5 seam (was [:200])
 
     _u_content = user_text[-1500:]
-    if not _refine_structured and not on_token:
+    if not _refine_structured and not (on_token or on_event):
         _u_content += " /no_think"
     msgs.append({"role": "user", "content": _u_content})
 
@@ -663,7 +681,7 @@ async def _refine_intent(user_text: str,
         "messages": msgs,
         "temperature": 0.0,
         "max_tokens": min(int(REFINE_MAX_TOKENS), 200) if _refine_structured else REFINE_MAX_TOKENS,
-        "stream": bool(on_token),
+        "stream": bool(on_token or on_event),
     }
     if _refine_structured:
         _rv = sorted(_VERB_CATALOG.keys())
@@ -743,7 +761,20 @@ async def _refine_intent(user_text: str,
     body = None
     for _attempt in range(_eff_attempts):
         try:
-            if on_token:
+            if on_event is not None:
+                from mios_sse import collect_chat_stream, emit_stream_event
+                await emit_stream_event(on_event, {"kind": "start", "model": selected_model,
+                    "lane": "refine", "attempt": _attempt})
+                async def delta(value):
+                    await emit_stream_event(on_event, {**value, "lane": "refine", "attempt": _attempt})
+                async with httpx.AsyncClient(timeout=_eff_timeout) as s:
+                    body = await collect_chat_stream(s, url, payload,
+                        headers=_inference_headers(endpoint), timeout=_eff_timeout, on_delta=delta)
+                    choice = body["choices"][0]
+                    if choice["finish_reason"] != "stop" or choice["message"].get("tool_calls"):
+                        raise ValueError("invalid refine completion")
+                break
+            elif on_token:
                 async with httpx.AsyncClient(timeout=_eff_timeout) as s:
                     async with s.stream("POST", url, json=payload, headers=_inference_headers(endpoint)) as r:
                         if r.status_code != 200:
@@ -826,6 +857,10 @@ async def _refine_intent(user_text: str,
         except (httpx.HTTPError, asyncio.TimeoutError) as e:
             log.warning("refine: timeout/http error after %.1fs (attempt %d/%d): %s",
                         time.time() - t0, _attempt + 1, REFINE_ATTEMPTS, e)
+            if on_event is not None:
+                from mios_sse import emit_stream_event
+                await emit_stream_event(on_event, {"kind": "error", "model": selected_model,
+                    "lane": "refine", "attempt": _attempt, "error": "refine_transport_error"})
             if _attempt + 1 >= REFINE_ATTEMPTS:
                 return None
             if _over_global_ceiling():

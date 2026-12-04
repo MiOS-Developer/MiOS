@@ -40,7 +40,8 @@ async def call_agent_stream(name, cfg, body, headers, client, q, *, prefer_cpu=T
                 await _model_active(_ep, _adm_model, 1, _est)
                 try:
                     _n, _t = await _call_agent_stream_inner(
-                        name, cfg, body, headers, client, q, prefer_cpu=prefer_cpu)
+                        name, {**cfg, "_stream_lane": _engine or _lane_sem_key(cfg)},
+                        body, headers, client, q, prefer_cpu=prefer_cpu)
                 finally:
                     await _model_active(_ep, _adm_model, -1, _est)
                 return _n, _strip_agent_chrome(_t)

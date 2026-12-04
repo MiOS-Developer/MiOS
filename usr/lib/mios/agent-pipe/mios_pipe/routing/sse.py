@@ -11,7 +11,192 @@ import os
 import re
 import time
 import uuid
+import inspect
 from typing import Any, Optional
+
+
+class ChatStreamError(ValueError):
+    """Public stream failure code; never carries an upstream body or secret."""
+
+
+class ParticipantStream:
+    """Stable identity and monotonic sequence for one real model/stage stream."""
+    def __init__(self, turn, key, *, model, lane, stage):
+        self.id = "ps_" + uuid.uuid5(uuid.NAMESPACE_URL, f"mios:{turn}:{stage}:{key}").hex
+        self.agent, self.model, self.lane, self.stage = str(key), str(model), str(lane), str(stage)
+        self.sequence = 0
+
+    def event(self, kind, *, text=None, model=None, finish_reason=None, error=None):
+        if model:
+            self.model = str(model)
+        result = {"id": self.id, "agent": self.agent, "model": str(model or self.model),
+                  "lane": self.lane, "stage": self.stage,
+                  "sequence": self.sequence, "kind": kind}
+        self.sequence += 1
+        if text is not None:
+            result["text"] = text
+        if finish_reason is not None:
+            result["finish_reason"] = finish_reason
+        if error is not None:
+            result["error"] = error
+        return result
+
+
+async def emit_stream_event(callback, value):
+    if callback is not None:
+        result = callback(value)
+        if inspect.isawaitable(result):
+            await result
+
+
+async def drain_stream_task(task, queue, *, keepalive_s=5.0):
+    """Drain a bounded producer without a sentinel that could block cleanup."""
+    pending = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait((pending, task), timeout=keepalive_s,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if pending.done():
+                item, pending = pending.result(), None
+                yield item
+            elif task in done:
+                if not queue.empty():
+                    item, pending = await pending, None
+                    yield item
+                    continue
+                await task
+                return
+            elif not done:
+                yield None
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+
+async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delta, on_http_error=None):
+    """Read genuine OpenAI deltas with backpressure and a bounded accumulator.
+
+    Tool fragments are assembled for the existing executor; no tool runs here.
+    A partial/malformed/unacknowledged stream never becomes a successful result.
+    """
+    body = {**payload, "stream": True}
+    content, reasoning, calls = [], [], {}
+    finish, served, usage = None, str(body.get("model") or ""), None
+    consumed = 0
+    buffered = False
+
+    async def consume(raw):
+        nonlocal finish, served, usage
+        if not isinstance(raw, dict) or raw.get("error"):
+            raise ChatStreamError("upstream_error")
+        if isinstance(raw.get("model"), str):
+            served = raw["model"]
+        if raw.get("usage") is not None:
+            usage = raw["usage"]
+        for choice in raw.get("choices") or []:
+            if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+                raise ChatStreamError("invalid_choice")
+            delta = choice.get("delta") or {}
+            if not isinstance(delta, dict):
+                raise ChatStreamError("invalid_delta")
+            if finish is not None and (delta or choice.get("finish_reason") is not None):
+                raise ChatStreamError("delta_after_finish")
+            for channel, text in (("reasoning", delta.get("reasoning_content") or delta.get("reasoning")),
+                                  ("content", delta.get("content"))):
+                if text is not None and not isinstance(text, str):
+                    raise ChatStreamError("invalid_delta")
+                if text:
+                    (content if channel == "content" else reasoning).append(text)
+                    await emit_stream_event(on_delta, {"kind": channel, "text": text, "model": served,
+                        **({"buffered": True} if buffered else {})})
+            for call in delta.get("tool_calls") or []:
+                index = call.get("index", 0)
+                if type(index) is not int or not 0 <= index < 128:
+                    raise ChatStreamError("invalid_tool_index")
+                row = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                if call.get("id"):
+                    if row["id"] and row["id"] != call["id"]:
+                        raise ChatStreamError("conflicting_tool_id")
+                    row["id"] = str(call["id"])
+                for key in ("name", "arguments"):
+                    part = (call.get("function") or {}).get(key)
+                    if part is not None:
+                        if not isinstance(part, str):
+                            raise ChatStreamError("invalid_tool_delta")
+                        if key != "name" or row["function"][key] != part:
+                            row["function"][key] += part
+            if choice.get("finish_reason") is not None:
+                finish = choice["finish_reason"]
+
+    async with client.stream("POST", url, content=json.dumps(body).encode(),
+                             headers=headers, timeout=timeout) as response:
+        if response.status_code != 200:
+            if on_http_error is not None:
+                await emit_stream_event(on_http_error, response)
+            raise ChatStreamError("upstream_http_error")
+        pending, plain = [], []
+        saw_sse = False
+        async for line in response.aiter_lines():
+            consumed += len(line.encode("utf-8"))
+            if consumed > 8 * 1024 * 1024:
+                raise ChatStreamError("stream_size_limit")
+            if line.startswith("data:"):
+                saw_sse = True
+                pending.append(line[5:].lstrip())
+            elif line and not line.startswith((":", "event:", "id:", "retry:")):
+                if saw_sse:
+                    raise ChatStreamError("invalid_sse")
+                plain.append(line)
+                continue
+            # Some compatible engines omit blank separators. A complete single
+            # JSON data line is already one event; multiline data remains joined.
+            data = "\n".join(pending)
+            if not data:
+                continue
+            if data == "[DONE]":
+                pending.clear()
+                break
+            try:
+                raw = json.loads(data)
+            except ValueError:
+                if not line:
+                    raise ChatStreamError("invalid_sse_json")
+                continue
+            pending.clear()
+            await consume(raw)
+        if pending:
+            raise ChatStreamError("truncated_sse")
+        if plain:
+            # A compatible endpoint may ignore stream=True. Preserve its actual
+            # completion, explicitly marked buffered rather than faking tokens.
+            buffered = True
+            try:
+                raw = json.loads("\n".join(plain))
+                choices = []
+                for choice in raw.get("choices") or []:
+                    message = dict(choice["message"])
+                    if message.get("tool_calls"):
+                        message["tool_calls"] = [{**call, "index": i} for i, call in enumerate(message["tool_calls"])]
+                    choices.append({**choice, "delta": message})
+                await consume({**raw, "choices": choices})
+            except (ValueError, KeyError, TypeError):
+                raise ChatStreamError("invalid_completion_fallback") from None
+    if finish not in ("stop", "tool_calls"):
+        raise ChatStreamError("incomplete_stream")
+    message = {"role": "assistant", "content": "".join(content)}
+    if reasoning:
+        message["reasoning_content"] = "".join(reasoning)
+    if calls:
+        message["tool_calls"] = [calls[i] for i in sorted(calls)]
+    if finish == "tool_calls" and not calls:
+        raise ChatStreamError("missing_tool_calls")
+    if calls and finish != "tool_calls":
+        raise ChatStreamError("invalid_tool_acknowledgement")
+    return {"model": served, "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+            "usage": usage, "buffered": buffered}
 
 
 async def read_chat_request(request, *, loads, ingress_key, client_tools_passthrough,
@@ -238,7 +423,8 @@ def _sse_chunk(content: Optional[str], *, chat_id: str, model: str,
                role: Optional[str] = None,
                finish_reason: Optional[str] = None,
                mios_status: Optional[dict] = None,
-               reasoning: Optional[str] = None) -> bytes:
+               reasoning: Optional[str] = None,
+               participant: Optional[dict] = None) -> bytes:
     delta: dict[str, Any] = {}
     if role:
         delta["role"] = role
@@ -260,7 +446,27 @@ def _sse_chunk(content: Optional[str], *, chat_id: str, model: str,
     }
     if mios_status:
         chunk["mios_status"] = mios_status
+    if participant is not None:
+        chunk["mios_participant"] = {key: value for key, value in participant.items() if key != "text"}
     return ("data: " + json.dumps(chunk) + "\n\n").encode("utf-8")
+
+
+def _sse_participant(event, *, chat_id, model):
+    """Advisory output stays out of the aggregate answer, including inline UI.
+
+    The actual upstream channel is retained in metadata. OWUI's compatible
+    reasoning field displays the real advisory text; it is not invented thought.
+    Lane completion/error never finishes the aggregate choice or emits DONE.
+    """
+    metadata = {key: value for key, value in event.items() if key != "text"}
+    text = event.get("text") if event.get("kind") in {"content", "reasoning"} else None
+    status = None
+    if event.get("kind") in {"start", "done", "error"}:
+        status = {"label": f"{event['stage']} · {event['model']}",
+                  "done": event["kind"] != "start", "participant": event["id"],
+                  "state": event["kind"]}
+    return _sse_chunk(None, chat_id=chat_id, model=model, reasoning=text,
+                      participant=metadata, mios_status=status)
 
 def _sse_reasoning(text: str, *, chat_id: str, model: str,
                    reasoning_ok: Optional[bool] = None) -> bytes:

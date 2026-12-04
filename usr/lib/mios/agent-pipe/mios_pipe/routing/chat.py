@@ -1708,21 +1708,37 @@ async def chat_completions_logic(request: Request) -> Any:
                 if await _is_cpu_refine_lane():
                     refined = _cpu_fast_refine(last_user_text, messages)
                 else:
-                    queue = asyncio.Queue()
+                    queue = asyncio.Queue(maxsize=1)
                     async def _on_refine_token(token_val: str, is_re: bool):
                         await queue.put((token_val, is_re))
-
+                    from mios_sse import ParticipantStream, _sse_participant
+                    refine_streams = {}
+                    async def _on_refine_event(value):
+                        attempt = value.get("attempt", 0)
+                        participant = refine_streams.setdefault(attempt, ParticipantStream(
+                            chat_id, "intent:" + str(attempt), model=value.get("model") or "",
+                            lane="refine", stage="refine"))
+                        event = participant.event(value["kind"], text=value.get("text"),
+                            model=value.get("model"), finish_reason=value.get("finish_reason"), error=value.get("error"))
+                        if value.get("buffered"): event["buffered"] = True
+                        await queue.put({"participant": event})
                     refine_task = asyncio.create_task(
-                        refine_intent(last_user_text, messages, on_token=_on_refine_token)
+                        refine_intent(last_user_text, messages, **(
+                            {"on_event": _on_refine_event} if refine_intent is _REAL_REFINE_INTENT
+                            else {"on_token": _on_refine_token}))
                     )
 
                     try:
                         while not refine_task.done() or not queue.empty():
                             try:
-                                token_val, is_re = await asyncio.wait_for(queue.get(), timeout=0.05)
-                                if token_val and is_re:
-                                    yield _sse_reasoning(token_val, chat_id=chat_id, model=model,
-                                                         reasoning_ok=_reasoning_ok)
+                                value = await asyncio.wait_for(queue.get(), timeout=0.05)
+                                if isinstance(value, dict):
+                                    yield _sse_participant(value["participant"], chat_id=chat_id, model=model)
+                                else:
+                                    token_val, is_re = value
+                                    if token_val and is_re:
+                                        yield _sse_reasoning(token_val, chat_id=chat_id, model=model,
+                                                             reasoning_ok=_reasoning_ok)
                                 queue.task_done()
                             except asyncio.TimeoutError:
                                 continue
@@ -1805,8 +1821,8 @@ async def chat_completions_logic(request: Request) -> Any:
                     for _t in _tasks:
                         _refine_reasoning += f"  - {_t.get('title')}: {_t.get('refined_text')} (web={_t.get('web')}, local={_t.get('local_state')})\n"
 
-                yield _sse_reasoning(_refine_reasoning, chat_id=chat_id, model=model,
-                                     reasoning_ok=_reasoning_ok)
+                yield _sse_status(chat_id=chat_id, model=model, emoji="📋",
+                                  label="Refinement summary", detail=_refine_reasoning)
 
             _budget_turn_token = (chat_id if (_autonomous and _autonomous_source) else None)
             _budget_ok, _budget_reason = await _budget_admit(
@@ -2332,6 +2348,8 @@ async def responses_api_logic(request: Request) -> Any:
         # the HTTP stream, including while upstream is waiting for inference.
         rows = []
         reasoning_rows = {}
+        participant_closed = set()
+        participant_sequences = {}
         tool_rows = {}
         text_row = None
         finish_reason = None
@@ -2376,6 +2394,20 @@ async def responses_api_logic(request: Request) -> Any:
                 yield from close_row(row)
             reasoning_rows.clear()
 
+        def open_reasoning(identity, participant=None):
+            row = reasoning_rows.get(identity)
+            if row is None:
+                item = {"type": "reasoning", "id": "rs_" + uuid.uuid4().hex[:24],
+                        "status": "in_progress", "summary": []}
+                if participant is not None:
+                    item["mios_participant"] = dict(participant)
+                row = reasoning_rows[identity] = add_item(item)
+                yield event("response.output_item.added", output_index=row["index"], item=dict(item))
+                item["summary"] = [{"type": "summary_text", "text": ""}]
+                yield event("response.reasoning_summary_part.added", **location(row),
+                            summary_index=0, part={"type": "summary_text", "text": ""})
+            return row
+
         def open_tool(state, final=False):
             if state.get("row") is None:
                 if not state["name"] or (not state["call_id"] and not final):
@@ -2414,6 +2446,31 @@ async def responses_api_logic(request: Request) -> Any:
                 if not valid_usage(value):
                     raise ValueError("invalid usage")
                 usage = value
+            participant = chunk.get("mios_participant")
+            if participant is not None:
+                if (not isinstance(participant, dict) or not isinstance(participant.get("id"), str)
+                        or type(participant.get("sequence")) is not int):
+                    raise ValueError("invalid participant identity")
+                identity = participant["id"]
+                if identity in participant_closed:
+                    raise ValueError("participant emitted after completion")
+                if participant["sequence"] <= participant_sequences.get(identity, -1):
+                    raise ValueError("participant sequence did not advance")
+                participant_sequences[identity] = participant["sequence"]
+                # Final answer content stays a standard message item. Advisory
+                # participant streams use independent standard reasoning items.
+                if participant.get("stage") != "final":
+                    row = yield from open_reasoning(identity, participant)
+                    row["item"]["mios_participant"] = dict(participant)
+                    if participant.get("kind") in {"done", "error"}:
+                        yield from close_row(row, "incomplete" if participant["kind"] == "error" else "completed")
+                        reasoning_rows.pop(identity, None)
+                        participant_closed.add(identity)
+                elif participant.get("kind") in {"done", "error"}:
+                    participant_closed.add(identity)
+                    if participant["kind"] == "error" and participant.get("retryable") is not True:
+                        error = {"message": "The combined inference stream failed", "code": "inference_unavailable"}
+                        return
             choices = chunk.get("choices") or []
             if not isinstance(choices, list):
                 raise ValueError("invalid choices")
@@ -2427,20 +2484,10 @@ async def responses_api_logic(request: Request) -> Any:
                 if reasoning is not None and not isinstance(reasoning, str):
                     raise ValueError("invalid reasoning")
                 if reasoning:
-                    # Logical node/model IDs use the standard Chat chunk model
-                    # field; each participant keeps its own reasoning item.
-                    identity = chunk.get("model") or model
+                    identity = participant["id"] if participant else chunk.get("model") or model
                     if not isinstance(identity, str):
                         raise ValueError("invalid reasoning identity")
-                    row = reasoning_rows.get(identity)
-                    if row is None:
-                        item = {"type": "reasoning", "id": "rs_" + uuid.uuid4().hex[:24],
-                                "status": "in_progress", "summary": []}
-                        row = reasoning_rows[identity] = add_item(item)
-                        yield event("response.output_item.added", output_index=row["index"], item=dict(item))
-                        item["summary"] = [{"type": "summary_text", "text": ""}]
-                        yield event("response.reasoning_summary_part.added", **location(row),
-                                    summary_index=0, part={"type": "summary_text", "text": ""})
+                    row = yield from open_reasoning(identity, participant)
                     row["item"]["summary"][0]["text"] += reasoning
                     yield event("response.reasoning_summary_text.delta", **location(row),
                                 summary_index=0, delta=reasoning)
@@ -2452,6 +2499,8 @@ async def responses_api_logic(request: Request) -> Any:
                     if text_row is None:
                         item = {"type": "message", "id": "msg_" + uuid.uuid4().hex[:24],
                                 "status": "in_progress", "role": "assistant", "content": []}
+                        if participant:
+                            item["mios_participant"] = dict(participant)
                         text_row = add_item(item)
                         yield event("response.output_item.added", output_index=text_row["index"], item=dict(item))
                         item["content"] = [{"type": "output_text", "text": "", "annotations": []}]

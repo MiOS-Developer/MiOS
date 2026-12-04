@@ -690,6 +690,56 @@ def t_relative_publication_day_protocol_recovery():
           parsed["requested_time_window"] is None and bool(parsed.get("_requested_time_window_error")))
 
 
+def t_attributed_refine_events_preserve_both_real_channels():
+    import types
+    from unittest import mock
+    from mios_pipe.routing import refine as actual
+    async def scenario(mode):
+        release, ready, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        events=[]
+        content=json.dumps({"intent":"chat","reply":"ready","refined_text":"hello"})
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield ("data: "+json.dumps({"model":"actual-refiner","choices":[{"delta":{
+                    "reasoning_content":"Actual classifier reason.","content":content}}]})+"\n\n").encode()
+                await release.wait()
+                if mode=="partial-error":raise OSError("private classifier diagnostic")
+                yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+            async def aclose(self):closed.set()
+        factory=lambda **kwargs:httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request:httpx.Response(200,stream=Stream())),**kwargs)
+        async def backend(*args,**kwargs):return "https://refine.invalid/v1","requested-refiner"
+        async def event(value):
+            events.append(value)
+            if value["kind"]=="content":ready.set()
+        with mock.patch.multiple(actual,httpx=types.SimpleNamespace(AsyncClient=factory,HTTPError=httpx.HTTPError),
+                _pick_inference_backend=backend,_inference_headers=lambda endpoint:{},
+                REFINE_ENABLED=True,REFINE_TIMEOUT_S=1.0,REFINE_ATTEMPTS=1,
+                _deterministic_action_route=lambda text:None):
+            task=asyncio.create_task(actual.refine_intent("hello",on_event=event))
+            foreign=asyncio.create_task(asyncio.Event().wait())
+            try:
+                await asyncio.wait_for(ready.wait(),0.5)
+                assert not task.done() and not release.is_set()
+                assert [v["kind"] for v in events]==["start","reasoning","content"]
+                assert events[1]["text"]=="Actual classifier reason." and events[2]["text"]==content
+                assert events[1]["model"]==events[2]["model"]=="actual-refiner"
+                if mode=="cancel":
+                    task.cancel();await asyncio.gather(task,return_exceptions=True)
+                    assert task.cancelled() and closed.is_set() and not foreign.done()
+                else:
+                    release.set();result=await task
+                    assert (isinstance(result,dict) and result.get("reply")=="ready") is (mode=="normal")
+                    assert events[-1]["kind"]==("done" if mode=="normal" else "error")
+                    assert closed.is_set() and not foreign.done()
+            finally:
+                for owned in (task,foreign):
+                    if not owned.done():owned.cancel()
+                await asyncio.gather(task,foreign,return_exceptions=True)
+    for mode in ("normal","partial-error","cancel"):asyncio.run(scenario(mode))
+    check("attributed refiner keeps simultaneous actual content/reasoning, completion and own cancellation",True)
+
+
 def t_time_window_split():
     import mios_grounding
     from mios_pipe.context import time_window
@@ -712,6 +762,7 @@ def main():
     t_relative_publication_day_protocol_recovery()
     t_time_window_split()
     t_stream_deadline_and_cancellation()
+    t_attributed_refine_events_preserve_both_real_channels()
     print(f"\n{'ALL PASS' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

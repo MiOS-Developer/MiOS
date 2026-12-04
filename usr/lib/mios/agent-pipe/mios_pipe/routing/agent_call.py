@@ -679,94 +679,87 @@ async def _call_agent_stream_inner(name: str, cfg: dict, body: dict,
 async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                                    headers: dict, client, q,
                                    *, prefer_cpu: bool = True) -> tuple:
-    _dispatch_agent_var.set(name)  # WS-A9: scope the dispatching agent for the PDP gate
-    _eng = _agent_offload_engine(cfg) if prefer_cpu else None
-    ep, _mdl = _agent_binding(cfg, _eng)
-    if not ep:
-        return name, ""
-    _to = (httpx.Timeout(connect=HEALTHGATE_CONNECT_TIMEOUT,
-                         read=HEALTHGATE_READ_TIMEOUT, write=10.0, pool=10.0)
-           if _should_health_probe(cfg) else None)
-    parts: list = []
+    from mios_sse import collect_chat_stream, ChatStreamError
+    _dispatch_agent_var.set(name)
+    engine = _agent_offload_engine(cfg) if prefer_cpu else None
+    ep, served_model = _agent_binding(cfg, engine)
+    lane = str(cfg.get("_stream_lane") or cfg.get("lane") or engine or "")
 
-    def _push(frag: str) -> None:
-        if frag and q is not None:
+    async def publish(tag, value):
+        if q is not None:
+            await q.put((tag, name, value))
+
+    async def delta(value):
+        await publish("SF", {**value, "lane": lane})
+
+    def progress(text):
+        if q is not None and text:
             try:
-                q.put_nowait(("SF", name, frag))
-            except Exception:
-                pass
+                q.put_nowait(("SP", name, {"text": str(text), "lane": lane}))
+            except asyncio.QueueFull:
+                pass  # Coalesce optional progress; real model deltas await put().
 
+    if not ep:
+        await publish("SE", {"kind": "error", "error": "endpoint_unavailable",
+                             "model": str(served_model or cfg.get("model") or ""), "lane": lane})
+        return name, ""
+    timeout = (httpx.Timeout(connect=HEALTHGATE_CONNECT_TIMEOUT,
+                             read=HEALTHGATE_READ_TIMEOUT, write=10.0, pool=10.0)
+               if _should_health_probe(cfg) else None)
     try:
-        nb = dict(body)
-        nb["stream"] = True
-        nb.pop("_allow_write", None)
-        nb.pop("num_ctx", None)
-        if not nb.get("max_tokens"):
-            _np = (nb.get("options") or {}).get("num_predict")
-            nb["max_tokens"] = int(_np) if _np else _num_predict_cap_for(ep)
-        nb.pop("options", None)
-        nb.pop("think", None)
-        nb.setdefault("chat_template_kwargs", {"enable_thinking": False})
-        if _mdl:
-            nb["model"] = _mdl
+        payload = dict(body)
+        payload["stream"] = True
+        payload.pop("_allow_write", None)
+        payload.pop("num_ctx", None)
+        if not payload.get("max_tokens"):
+            limit = (payload.get("options") or {}).get("num_predict")
+            payload["max_tokens"] = int(limit) if limit else _num_predict_cap_for(ep)
+        payload.pop("options", None)
+        payload.pop("think", None)
+        payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        if served_model:
+            payload["model"] = served_model
+        model = str(payload.get("model") or cfg.get("model") or "")
+        await publish("SS", {"kind": "start", "model": model, "lane": lane})
+        terminal = {}
         if SECONDARY_TOOL_LOOP and body.get("tools"):
-            sess_id = (_conv_key_var.get() if _conv_key_var else None) or None
-            nb["messages"] = await _v1_secondary_tool_loop(
-                client, ep, nb.get("model") or cfg.get("model"),
-                headers, nb.get("messages") or [], body["tools"], _to, _push,
-                session_id=sess_id)
-        _hdrs = dict(headers or {})
-        _apply_outbound_auth(_hdrs, ep)
-        _tk = _src_turn_key()
-        if _tk:
-            _hdrs[_SRC_TURN_HEADER] = _tk
-        _hdrs.update(_hop_via_headers())   # P0 cross-hop recursion bound
-        _tid = _current_trace_id()
-        if _tid:
-            _hdrs["X-MiOS-Trace"] = _tid
-        async with client.stream(
-                "POST", f"{ep}/chat/completions",
-                content=json.dumps(nb).encode("utf-8"), headers=_hdrs,
-                timeout=_to) as r:
-            if r.status_code != 200:
-                return name, ""
-            _nonsse: list = []
-            async for line in r.aiter_lines():
-                if not line:
-                    continue
-                if not line.startswith("data:"):
-                    _nonsse.append(line)        # a non-streaming endpoint's body
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = _loads_lenient(data)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                ch = chunk.get("choices") or []
-                if not ch:
-                    continue
-                delta = ch[0].get("delta") or {}
-                _content = delta.get("content") or ""
-                frag = _content or (delta.get("reasoning_content") or delta.get("reasoning") or "")
-                if _content:
-                    parts.append(_content)
-                if frag:
-                    _push(frag)
-            if not parts and _nonsse:
-                try:
-                    _obj = _loads_lenient("".join(_nonsse))
-                    _m = ((_obj.get("choices") or [{}])[0].get("message") or {})
-                    _c = (_m.get("content") or "").strip()
-                    if _c:
-                        parts.append(_c)
-                        _push(_c)
-                except Exception:  # noqa: BLE001
-                    pass
-        return name, _strip_think_tags("".join(parts))
-    except Exception as e:
-        log.info("fanout secondary %s (stream) failed: %s", name, e)
+            session = (_conv_key_var.get() if _conv_key_var else None) or None
+            payload["messages"] = await _v1_secondary_tool_loop(
+                client, ep, model, headers, payload.get("messages") or [],
+                body["tools"], timeout, progress, session_id=session,
+                terminal_response=terminal, on_delta=delta,
+                max_tokens=payload.get("max_tokens"), allow_write=bool(body.get("_allow_write")))
+            if terminal.get("_backend_failed"):
+                raise ChatStreamError("tool_stream_failed")
+        outgoing = dict(headers or {})
+        _apply_outbound_auth(outgoing, ep)
+        turn = _src_turn_key()
+        if turn:
+            outgoing[_SRC_TURN_HEADER] = turn
+        outgoing.update(_hop_via_headers())
+        trace = _current_trace_id()
+        if trace:
+            outgoing["X-MiOS-Trace"] = trace
+        if terminal.get("content"):
+            message = terminal
+        else:
+            reply = await collect_chat_stream(
+                client, f"{ep}/chat/completions", payload,
+                headers=outgoing, timeout=timeout, on_delta=delta)
+            message = reply["choices"][0]["message"]
+            model = reply["model"]
+        text = _strip_think_tags(str(message.get("content") or ""))
+        if message.get("tool_calls") or not text.strip() or _unfinished_tool_text(text):
+            raise ChatStreamError("unfinished_completion")
+        await publish("SE", {"kind": "done", "model": model, "lane": lane, "finish_reason": "stop"})
+        return name, text
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        code = str(exc) if isinstance(exc, ChatStreamError) else "transport_error"
+        await publish("SE", {"kind": "error", "model": str(served_model or cfg.get("model") or ""),
+                             "lane": lane, "error": code})
+        log.info("fanout stream %s failed (%s)", name, type(exc).__name__)
         return name, ""
 
 def _kv_base(ep: str) -> str:

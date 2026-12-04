@@ -4244,6 +4244,7 @@ sys.modules["mios_native_loop"].configure(
     _live_agent_names=_live_agent_names,
     _agent_lane=_agent_lane,
     _call_agent_complete=_call_agent_complete,
+    _call_agent_stream=_call_agent_stream,
     _get_client=_get_client,
     _endpoint_key=_endpoint_key,
     _LOCAL_STATE_SYSTEM=_LOCAL_STATE_SYSTEM,

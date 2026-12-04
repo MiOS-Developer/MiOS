@@ -28,6 +28,7 @@ from mios_dag_exec import _execute_dag_bounded, _execute_dag_emitting
 from mios_sse import (
     _sse_chunk, _sse_done, _sse_reasoning, _sse_status, _sse_status_phase,
     _stream_answer,
+    ParticipantStream, _sse_participant, drain_stream_task,
 )
 from mios_verity import polish_response
 from mios_council_diversity import apply_council_gates, note_aggregator
@@ -312,7 +313,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
     _dag_deep = bool(refined and (refined.get("deep") or refined.get("deep_research")))
     _dag_has_local = any(n.get("local_state") for n in (dag.get("nodes") or []))
 
-    async def _synthesise(dag_result: dict) -> tuple:
+    async def _synthesise(dag_result: dict, on_delta=None) -> tuple:
         """Post-DAG: build the audit envelope + the polished synthesis."""
         try:
             def _nsat(_dr: dict) -> int:
@@ -536,11 +537,12 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
         if _bypass_main is not None:
             main = _bypass_main or _strip_think_tags(merged)
         elif _synth_in.strip():
+            stream_options = {"on_delta": on_delta} if on_delta is not None else {}
             polished_raw = await polish_response(
                 _synth_in, refined, session_id=session_id,
                 original_user_text=last_user_text,
                 persona_system=persona_system,
-                agent_tools=_dag_invoked)
+                agent_tools=_dag_invoked, **stream_options)
             polished = _strip_think_tags(polished_raw) if polished_raw else ""
             main = polished.strip() or _strip_think_tags(merged)
         else:
@@ -769,16 +771,41 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                     _gtask.cancel()
                 await asyncio.gather(_gtask, return_exceptions=True)
             dag_result: dict = {}
-            async for _k, _p in _execute_dag_emitting(
-                    dag, session_id=session_id, chat_id=chat_id, model=model,
-                    deepen_barrier=SWARM_DEEPEN_ENABLED):
-                if _k == "event":
-                    yield _p
-                else:
-                    dag_result = _p
+            dag_stream = _execute_dag_emitting(
+                dag, session_id=session_id, chat_id=chat_id, model=model,
+                deepen_barrier=SWARM_DEEPEN_ENABLED)
+            try:
+                async for _k, _p in dag_stream:
+                    if _k == "event":
+                        yield _p
+                    else:
+                        dag_result = _p
+            finally:
+                await dag_stream.aclose()
             yield _sse_status(chat_id=chat_id, model=model, emoji="🧬",
                               label="synthesising the answer", detail=None)
-            envelope, main, _needs_fb = await _synthesise(dag_result)
+            synth_queue = asyncio.Queue(maxsize=1)
+            synth_stream = ParticipantStream(chat_id, "combined", model="", lane="polish", stage="synthesis")
+            async def synth_delta(value):
+                if value.get("model"):
+                    synth_stream.model = value["model"]
+                event = synth_stream.event(value["kind"], text=value.get("text"),
+                    model=value.get("model"), finish_reason=value.get("finish_reason"), error=value.get("error"))
+                if value.get("buffered"):
+                    event["buffered"] = True
+                await synth_queue.put(event)
+            synth_task = asyncio.create_task(_synthesise(dag_result, on_delta=synth_delta))
+            try:
+                async for value in drain_stream_task(synth_task, synth_queue):
+                    if value is None:
+                        yield b": keepalive\n\n"
+                    else:
+                        yield _sse_participant(value, chat_id=chat_id, model=model)
+                envelope, main, _needs_fb = await synth_task
+            finally:
+                if not synth_task.done():
+                    synth_task.cancel()
+                await asyncio.gather(synth_task, return_exceptions=True)
             if _needs_fb and DAG_EMPTY_NATIVE_FALLBACK:
                 yield _sse_status(chat_id=chat_id, model=model, emoji="🩺",
                                   label="swarm found nothing — focused answer",
@@ -794,7 +821,8 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
             _dag_refs = _filter_relevant_sources(_dag_refs, main, last_user_text)
             if _dag_refs and "**Sources:**" not in main:
                 main = main.rstrip() + _sources_markdown(_dag_refs)
-            yield _sse_reasoning(envelope + "\n", chat_id=chat_id, model=model)
+            yield _sse_status(chat_id=chat_id, model=model, emoji="📋",
+                              label="DAG evidence summary", detail=envelope)
             yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
             async for _ab in _stream_answer(main, chat_id=chat_id, model=model):
                 yield _ab
