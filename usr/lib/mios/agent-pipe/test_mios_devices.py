@@ -410,6 +410,30 @@ def locked_out(pipe):
         check("a clock that was wrong does not block a device for longer than 15 minutes", not auth._too_many_attempts("100.64.4.9"))
 
 
+    with mock.patch.object(auth.socket, "gethostname", lambda: "New-Name"):
+        got = [pipe.ask(pipe.local, "/v1", Host=f"{name}:{pipe.local}")[0] for name in ("new-name", "localhost")]
+    check("a machine with a new name still opens for its owner", got == [200, 200], got)
+
+
+def home_network():
+    """A machine whose port is open to the home network, as before this release."""
+    served, sent = [], []
+
+    async def app(scope, _receive, _send):
+        served.append(scope["path"])
+
+    async def send(message):
+        sent.append(message.get("status"))
+    gate = auth.TailnetSignIn(mios_callers.LocalCallers(app, {"/portal/session"}), local_port=8700, tailnet=["100.64.0.0/10"])
+    paths = ("/", "/v1", "/login", "/portal/login", "/portal/device", "/portal/devices", "/portal/config")
+    for path in paths:
+        for headers in ([], [(b"host", b"localhost:8700"), (b"x-forwarded-for", b"127.0.0.1")]):
+            asyncio.run(gate({"type": "http", "method": "POST", "path": path, "scheme": "http", "query_string": b"", "headers": headers,
+                              "server": ("192.168.1.2", 8700), "client": ("192.168.1.9", 40000)}, None, send))
+    got = {status for status in sent if status}
+    check("nobody on the home network gets anything, not even the login page", (served, got) == ([], {401}), (served, sent))
+
+
 def key_file():
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(mios_credentials, "SESSION_KEY", os.path.join(folder, "key")):
         os.close(os.open(mios_credentials.SESSION_KEY, os.O_CREAT, 0o600))      # the power went out while it was written
@@ -432,6 +456,7 @@ if __name__ == "__main__":
     published_key()
     run(False)
     run(True)
+    home_network()
     key_file()
     stolen_phone()
     with portal_tests._LiveAgentPipe() as live:
