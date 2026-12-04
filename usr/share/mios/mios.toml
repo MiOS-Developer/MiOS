@@ -17423,10 +17423,7 @@ RestartSec = "10s"
 
 [containers.mios-k3s.Unit]
 After = "network-online.target mios-webtools-firstboot.service"
-ConditionVirtualization = [
-  "!wsl",
-  "!container"
-]
+ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' K3s Service (Podman-native)"
 Wants = "network-online.target"
 
@@ -17942,10 +17939,7 @@ RestartSec = "10"
 
 [containers.mios-pxe-hub.Unit]
 After = "network-online.target mios-webtools-firstboot.service"
-ConditionVirtualization = [
-  "!wsl",
-  "!container"
-]
+ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' PXE Boot Hub"
 Wants = "network-online.target"
 
@@ -26093,7 +26087,7 @@ comment = "# AI-hint: Systemd unit that seeds K3s with MiOS-specific manifests b
 Description = "'MiOS' K3s Manifest Seeder"
 Before = 'k3s.service'
 ConditionPathExists = '/usr/share/mios/k3s-manifests'
-comment_1 = "# Pure file-copy oneshot -- no kernel/hardware coupling. Run on every\n# shape including WSL (k3s.container itself stays !wsl-gated; this\n# seeder is harmless if k3s ultimately doesn't start)."
+comment_1 = "# Pure file-copy oneshot -- no kernel/hardware coupling. Run on every\n# shape including WSL."
 ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-k3s-init.service".Service]
@@ -26212,7 +26206,7 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Initializes libvirtd configuration and creates a completion flag on first boot if not in a container, ensuring virtualization services are wired and ready for MiOS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot libvirtd wiring"
 ConditionPathExists = '!/var/lib/mios/libvirtd-setup.done'
-ConditionVirtualization = '!container'
+ConditionVirtualization = ['|!container', '|wsl']
 After = 'libvirtd.socket virtqemud.socket virtnetworkd.socket virtstoraged.socket'
 Wants = 'libvirtd.socket virtqemud.socket virtnetworkd.socket virtstoraged.socket'
 

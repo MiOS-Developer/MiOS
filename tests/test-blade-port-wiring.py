@@ -44,6 +44,35 @@ class BladePortWiring(unittest.TestCase):
         self.assertIn("/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z", volumes)
         self.assertEqual([v for v in volumes if "server/manifests" in v], [])
 
+    # Containers a WSL guest cannot run, each with the part of the machine it lacks.
+    NOT_ON_WSL = {
+        "mios-enforcer": "kernel tracepoints are restricted in the WSL kernel",
+        "mios-ceph": "Ceph needs disks of its own",
+        "mios-radosgw": "serves the Ceph cluster of mios-ceph",
+    }
+
+    @staticmethod
+    def starts_on_wsl(conditions) -> bool:
+        """ConditionVirtualization= in a WSL guest, which systemd also counts as a container."""
+        rows = [conditions] if isinstance(conditions, str) else list(conditions or [])
+
+        def holds(row: str) -> bool:
+            want = row.lstrip("|")
+            return (want.lstrip("!") in ("wsl", "container", "yes")) != want.startswith("!")
+
+        any_of = [holds(r) for r in rows if r.startswith("|")]
+        return all(holds(r) for r in rows if not r.startswith("|")) and (any(any_of) or not any_of)
+
+    def test_a_wsl_guest_runs_every_container_it_can(self):
+        off = {
+            name for name, spec in self.containers.items()
+            if not self.starts_on_wsl(spec.get("Unit", {}).get("ConditionVirtualization"))
+        }
+        self.assertEqual(off, set(self.NOT_ON_WSL))
+        # WSL has /dev/kvm: the libvirt network and image pool are set up there too.
+        setup = self.units["mios-libvirtd-setup.service"]["Unit"]
+        self.assertTrue(self.starts_on_wsl(setup["ConditionVirtualization"]))
+
     def test_k3s_native_unit_listens_on_ssot_port(self):
         text = (UNITS / "k3s.service").read_text(encoding="utf-8")
         start = directive(text, "ExecStart")
