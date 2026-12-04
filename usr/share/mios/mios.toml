@@ -7524,6 +7524,7 @@ mios = { account = "root" }       # the administrator: sudo, and the programs th
 mios_memory = { may = [
   "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
   "SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb",
+  "SELECT (id, kind, name, uid, enabled, is_admin) ON account",      # who is an administrator, never a password
 ] }
 
 mios_agent_pipe = { account = "mios-ai", services = ["mios-agent-pipe.service"], in = ["mios_memory"], may = [
@@ -7536,7 +7537,7 @@ mios_daemon         = { account = "mios-ai", services = ["mios-daemon.service"],
 mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, DELETE ON skill"] }
 mios_embed_backfill = { account = "mios-ai", services = ["mios-embed-backfill.service"], may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call"] }
 mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes, the MCP server and the agents' tools
-mios_operator       = { account = "operator", in = ["mios_memory"], may = ["SELECT (id, kind, name) ON account"] }
+mios_operator       = { account = "operator", in = ["mios_memory"] }
 
 mios_account_sync   = { account = "root", services = ["mios-account-sync.service"], may = ["SELECT ON account"] }
 mios_tailscale_sync = { account = "root", services = ["mios-tailscale-sync.service"], may = ["SELECT ON account"] }
@@ -21917,7 +21918,6 @@ unit = [
     "tests/test-diff-accrual.py",
     "tests/test-node-mesh.py",
     "tests/test-db.py",
-    "tests/test-database-signin.py",
     "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
     "tests/test-cat-launcher.py",
@@ -22069,6 +22069,7 @@ unit = [
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",
+    "tests/test-database-signin.py",
     "tests/test-upstream-latest.sh",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-models-firstboot-latest.py",
@@ -22281,13 +22282,13 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
-"tests/fixtures/database-signin.sh" = "tests/test-database-signin.py"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/camlab.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/tmux/client-focus.py" = "tests/test-tmux-os.py"
 "tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
+"tests/fixtures/database-signin.sh" = "tests/test-database-signin.py"
 
 [ci.tool_skips]
 "tests/test-composefs-seal.sh" = "mkcomposefs + composefs-info: no Ubuntu 24.04 package (noble, noble-updates, noble-backports universe)"
