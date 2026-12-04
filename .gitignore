@@ -521,6 +521,7 @@ etc/sysctl.d/*
 !/usr/share/mios/**
 !/usr/share/applications/
 !/usr/share/applications/mios-*.desktop
+!/usr/share/applications/hyprland-mimeapps.list
 !/usr/share/cockpit/
 /usr/share/cockpit/*
 !/usr/share/cockpit/branding/
