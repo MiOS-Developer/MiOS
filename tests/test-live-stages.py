@@ -8,10 +8,13 @@ Every fixed path in a stage is moved under a temporary root and every host comma
 function, so nothing outside the fixture changes and no fixture file has to be executable.
 """
 import json
+import importlib.machinery
+import importlib.util
 import os
 import pathlib
 import re
 import subprocess
+import shlex
 import tempfile
 import tomllib
 import unittest
@@ -364,6 +367,7 @@ class ApplyTests(unittest.TestCase):
         (self.root / "etc/ssh/sshd_config").write_text("Port 22\n")
         self.trace = self.root / "trace"
         self.trace.touch()
+        self.backups = self.root / "backup"
         for name in ("10-a", "20-b", "25-sshd", "30-c", "55-native-build", "79-boot", "94-cleanup"):
             self.stage(name)
 
@@ -371,14 +375,35 @@ class ApplyTests(unittest.TestCase):
         (self.root / "automation" / f"{name}.sh").write_text(
             f'echo "{name} live=$MIOS_LIVE_APPLY" >> "$TRACE"\n{body}\n')
 
-    def run_apply(self, *args, kind="fhs-host", script=RUNNER, **env):
+    def entry(self, prefix=""):
+        """Private in-process adapter: fixture stages/target only, never a production CLI bypass."""
+        script = self.root / "unit-entry.py"
+        guard = '''import subprocess
+fixture_real_run = subprocess.run
+def fixture_run(command, **options):
+    if command[0] in ("systemctl", "fapolicyd-cli"):
+        return subprocess.CompletedProcess(command, 1)
+    return fixture_real_run(command, **options)
+subprocess.run = fixture_run
+'''
+        script.write_text(guard + prefix + f'''
+import importlib.machinery, importlib.util, pathlib
+loader = importlib.machinery.SourceFileLoader("mios_apply_unit", {str(RUNNER)!r})
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+module.mutation_target = lambda: pathlib.Path({str(self.root)!r})
+raise SystemExit(module.main())
+''')
+        return script
+
+    def run_apply(self, *args, kind="fhs-host", script=None, **env):
         self.trace.write_text("")
         return subprocess.run(
-            ["python3", str(script), *args], capture_output=True, text=True, timeout=60,
+            ["python3", str(script or self.entry()), *args], capture_output=True, text=True, timeout=60,
             env={"PATH": os.environ["PATH"], "TRACE": str(self.trace), "MIOS_SUBSTRATE": kind,
                  "MIOS_ROOT": str(self.root), "MIOS_VAR_DIR": str(self.root / "var"),
                  "MIOS_APPLY_LOG_DIR": str(self.root / "log"), "MIOS_MIOSD_BIN": "/usr/bin/true",
-                 "MIOS_APPLY_BACKUP_DIR": str(self.root / "backup"), "GIT_CEILING_DIRECTORIES": str(self.root.parent), **env})
+                 "MIOS_APPLY_BACKUP_DIR": str(self.backups), "GIT_CEILING_DIRECTORIES": str(self.root.parent), **env})
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root), *args],
@@ -441,6 +466,21 @@ class ApplyTests(unittest.TestCase):
                     self.assertEqual(os.listdir(live), [])
         self.assertFalse((self.root / "backup").exists())
         self.assertEqual(self.run_apply("--apply").returncode, 0)
+
+    def test_backup_restore_and_receipt_name_the_stage_target(self):
+        self.backups = self.root / "backup with spaces"
+        self.stage("20-b", f'printf "Port 8022\\n" > {shlex.quote(str(self.root / "etc/ssh/sshd_config"))}')
+        result = self.run_apply("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "etc/ssh/sshd_config").read_text(), "Port 8022\n")
+        saved = json.loads((self.root / "var/install-stages.json").read_text())
+        self.assertEqual((saved["source_root"], saved["target_root"]), (str(self.root), str(self.root)))
+        restore = next(line.split("undo with: ", 1)[1] for line in result.stdout.splitlines() if "undo with: " in line)
+        command = shlex.split(restore)
+        self.assertEqual(command[:3], ["tar", "-C", str(self.root)])
+        self.assertEqual(pathlib.Path(command[-1]).parent, self.backups)
+        subprocess.run(command, check=True, capture_output=True)
+        self.assertEqual((self.root / "etc/ssh/sshd_config").read_text(), "Port 22\n")
 
     def test_only_named_stages_run_and_an_image_stage_is_refused(self):
         self.assertEqual(self.run_apply("--apply", "--stage", "20-b").returncode, 0)
@@ -525,8 +565,7 @@ class ApplyTests(unittest.TestCase):
         bin_dir = self.root / "usr/bin"
         bin_dir.mkdir()
         self.stage("10-a", f"touch {bin_dir}/program")
-        runner = self.root / "runner.py"
-        runner.write_text(f"""import runpy, subprocess, sys
+        runner = self.entry(f"""import subprocess
 real = subprocess.run
 def run(command, **options):
     if command[0] in ("systemctl", "fapolicyd-cli") or "harden" in command:
@@ -537,11 +576,52 @@ def run(command, **options):
         return subprocess.CompletedProcess(command, 0)
     return real(command, **options)
 subprocess.run = run
-sys.argv = [{str(RUNNER)!r}, "--apply", "--stage", "10-a", "--stage", "20-b"]
-runpy.run_path({str(RUNNER)!r}, run_name="__main__")
 """)
-        self.run_apply(script=runner)
+        self.run_apply("--apply", "--stage", "10-a", "--stage", "20-b", script=runner)
         self.assertEqual(self.ran()[:4], ["10-a", "trust", "trust", "20-b"])
+
+
+class TargetBoundaryTests(unittest.TestCase):
+    def test_recognition_policy_positive_and_negative_facts(self):
+        loader = importlib.machinery.SourceFileLoader("mios_apply_boundary", str(RUNNER))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        facts = dict(source=pathlib.Path("/"), runner=pathlib.Path("/automation/mios-apply"), uid=0,
+                     manager=True, pid1="systemd", top="/", tracked=True, head="a" * 40)
+        self.assertEqual(module.target_refusal(**facts), "")
+        for key, bad in (("source", pathlib.Path("/checkout")), ("runner", pathlib.Path("/checkout/automation/mios-apply")),
+                         ("uid", 1000), ("manager", False), ("pid1", "bash"), ("top", "/parent"),
+                         ("tracked", False), ("head", "unknown")):
+            with self.subTest(key=key):
+                self.assertTrue(module.target_refusal(**{**facts, key: bad}))
+
+    def test_checkout_cli_mutation_refused_before_any_write(self):
+        with tempfile.TemporaryDirectory(prefix="mios-target-refusal-") as directory:
+            root = pathlib.Path(directory)
+            vendor = root / "usr/share/mios/mios.toml"
+            vendor.parent.mkdir(parents=True)
+            vendor.write_text(LIST)
+            for source in (str(root), "/"):
+                for args in (("--apply",), ("--mark-applied", "--stage", "10-a")):
+                    env = dict(os.environ, MIOS_ROOT=source, MIOS_SUBSTRATE="fhs-host", MIOS_VAR_DIR=str(root / "state"),
+                               MIOS_APPLY_LOG_DIR=str(root / "log"), MIOS_APPLY_BACKUP_DIR=str(root / "backup"))
+                    result = subprocess.run(["python3", str(RUNNER), *args], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("installed /automation/mios-apply", result.stderr)
+                    self.assertFalse(any((root / name).exists() for name in ("state", "log", "backup")))
+
+    def test_checkout_inspection_remains_read_only(self):
+        with tempfile.TemporaryDirectory(prefix="mios-target-inspect-") as directory:
+            root = pathlib.Path(directory)
+            vendor = root / "usr/share/mios/mios.toml"
+            vendor.parent.mkdir(parents=True)
+            vendor.write_text(LIST)
+            env = dict(os.environ, MIOS_ROOT=str(root), MIOS_SUBSTRATE="fhs-host", MIOS_VAR_DIR=str(root / "state"))
+            for args in (("--list-stages",), ("--status",)):
+                result = subprocess.run(["python3", str(RUNNER), *args], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if args[0] == "--list-stages" else 3, result.stderr)
+                self.assertIn("55-native-build.sh", result.stdout)
+                self.assertFalse((root / "state").exists())
 
 
 class SelectionTests(unittest.TestCase):

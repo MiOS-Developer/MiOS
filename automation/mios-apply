@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Plans and runs the install stages of mios.toml [build.phases] on a running machine, and keeps a per-machine receipt of every stage: applied, skipped (with the reason), held back or failed (with the last error).
-# AI-functions: substrate, plan, state, run_stage, apply, status
+# AI-functions: substrate, mutation_target, target_refusal, plan, state, run_stage, apply, status
 # AI-related: usr/share/mios/mios.toml, installation/mios-install.sh, automation/build.sh, tests/test-live-stages.py
 """mios-apply: install stages on a running machine.
 
@@ -13,6 +13,9 @@
 
 A stage that decides who can reach or log in to the machine (access = true in [build.phases]) runs once.
 After that it runs only when it is named, whatever changed in the source since.
+
+Mutation uses the installed /automation/mios-apply at the live / target. A source checkout
+can inspect --list-stages and --status; its stages cannot safely target another root.
 
 Exit 3: a required stage failed, or --status found something missing. Any other failure: nothing to rely on.
 
@@ -29,7 +32,9 @@ import os
 import pathlib
 import re
 import signal
+import shlex
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -40,6 +45,7 @@ STATE = pathlib.Path(os.environ.get("MIOS_VAR_DIR", "/var/lib/mios"))
 LOGS = pathlib.Path(os.environ.get("MIOS_APPLY_LOG_DIR", "/var/log/mios/apply"))
 BACKUPS = pathlib.Path(os.environ.get("MIOS_APPLY_BACKUP_DIR", "/var/backups"))
 MIOSD = os.environ.get("MIOS_MIOSD_BIN", "/usr/libexec/mios/miosd")
+TARGET = pathlib.Path("/")
 
 # [build.phases].apply_class values each kind of machine takes.
 CLASSES = {
@@ -95,8 +101,56 @@ def plan(kind):
 
 
 def git(*args):
-    return subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), *args],
-                          capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+               GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    return subprocess.run(["git", "--no-replace-objects", "-c", "protocol.allow=never",
+                           "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                           "-c", f"safe.directory={ROOT}", "-C", str(ROOT), *args],
+                          env=env, capture_output=True, text=True)
+
+
+def source_refusal(source, runner, uid):
+    if source != pathlib.Path("/") or runner != pathlib.Path("/automation/mios-apply"):
+        return "apply and mark-applied require the installed /automation/mios-apply with MIOS_ROOT=/"
+    if uid != 0:
+        return "live application requires root"
+    return ""
+
+
+def target_refusal(source, runner, uid, manager, pid1, top, tracked, head):
+    """Pure recognition policy; a checkout may inspect plans but never mutate the host."""
+    reason = source_refusal(source, runner, uid)
+    if reason:
+        return reason
+    if not manager or pid1 != "systemd":
+        return "live application requires this namespace's running systemd; image builds use build.sh"
+    if top != "/" or not tracked or not re.fullmatch(r"[0-9a-f]{40}", head):
+        return "the live / must be the committed MiOS Git top level tracking its SSOT and runner"
+    return ""
+
+
+def mutation_target():
+    """Recognize the one target of the stages' absolute paths. No alternate-root/fixture CLI exists."""
+    source, runner, uid = ROOT, pathlib.Path(__file__).resolve(), os.geteuid()
+    reason = source_refusal(source, runner, uid)
+    if reason:
+        raise ValueError(reason)
+    # A copied source tree or an environment hint is not a live target/SDK admission.
+    for path in (runner, pathlib.Path("/usr/share/mios/mios.toml")):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("installed source and SSOT must be protected regular root-owned files")
+    top = git("rev-parse", "--show-toplevel")
+    tracked = git("ls-files", "--error-unmatch", "--", "usr/share/mios/mios.toml", "automation/mios-apply")
+    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    reason = target_refusal(source, runner, uid, pathlib.Path("/run/systemd/system").is_dir(),
+                            pathlib.Path("/proc/1/comm").read_text().strip(),
+                            top.stdout.strip() if top.returncode == 0 else "",
+                            tracked.returncode == 0, head.stdout.strip() if head.returncode == 0 else "")
+    if reason:
+        raise ValueError(reason)
+    return pathlib.Path("/")
 
 
 def commit():
@@ -129,7 +183,7 @@ class Receipt:
         self.stages[script] = entry
 
     def save(self):
-        self.data.update(host=socket.gethostname(), substrate=substrate())
+        self.data.update(host=socket.gethostname(), substrate=substrate(), source_root=str(ROOT), target_root=str(TARGET))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         new = self.path.with_suffix(".new")
         with open(new, "w") as handle:
@@ -184,14 +238,15 @@ def run_stage(phase, env):
 
 def snapshot():
     """Save the files that decide access to this machine; the copy holds password hashes, so root only."""
-    saved = [f"etc/{name}" for name in ACCESS if (ROOT / "etc" / name).exists()]
+    saved = [f"etc/{name}" for name in ACCESS if (TARGET / "etc" / name).exists()]
     BACKUPS.mkdir(parents=True, exist_ok=True)
     target = BACKUPS / f"mios-apply-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}.tgz"
     os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     # tar exits 1 when a file changed while it was read; the copy is still usable.
-    if subprocess.run(["tar", "-C", str(ROOT), "--xattrs", "--selinux", "-czpf", str(target), *saved]).returncode > 1:
+    if subprocess.run(["tar", "-C", str(TARGET), "--xattrs", "--selinux", "-czpf", str(target), *saved]).returncode > 1:
         raise SystemExit(fail("the access files could not be saved, so no stage was run"))
-    print(f"[mios-apply] access files saved; undo with: tar -C {ROOT} --xattrs --selinux -xzpf {target}")
+    print("[mios-apply] access files saved; undo with: " + shlex.join(
+        ["tar", "-C", str(TARGET), "--xattrs", "--selinux", "-xzpf", str(target)]))
 
 
 def trust_new_programs(since):
@@ -277,6 +332,7 @@ def status(kind):
 
 
 def main():
+    global TARGET
     parser = argparse.ArgumentParser(prog="mios-apply", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     action = parser.add_mutually_exclusive_group(required=True)
@@ -304,6 +360,10 @@ def main():
         return fail(f"{root} is not the running system; run /automation/mios-apply")
     if kind not in ("fhs-host", "wsl-dev"):
         return fail(f"a {kind} machine takes its stages from its image")
+    try:
+        TARGET = mutation_target()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return fail(str(error))
     only = {s if s.endswith(".sh") else f"{s}.sh" for s in args.stage}
     unknown = only - {p["script"] for p in plan(kind)}
     if unknown:
