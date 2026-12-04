@@ -13427,9 +13427,9 @@ upstream = "rdp_gnome"
 #                 Set it alike on every machine, in /etc/mios/mios.toml.
 #   pinned     -- exactly one host: set hosts = ["host:<blade>"] in /etc/mios/mios.toml.
 #
-# `clients` (default the table's) is who the tailnet grant lets reach it: the tailnet's owner,
-# because these are terminals, an IDE and consoles; "autogroup:member" opens them to everyone in
-# the tailnet. host_access is what the rendered policy grants `clients` on every host tag, so
+# `clients` (default the table's) is who the tailnet grant always lets reach it: the tailnet's owner,
+# because these are terminals, an IDE and consoles. The people who may reach it too come from
+# PostgreSQL ([accounts]). host_access is what the rendered policy grants `clients` on every host tag, so
 # tagging a node keeps the direct access its owner had. `mios-tailscale-sync --policy` prints the
 # tagOwners / autoApprovers.services / grants / service definitions these need, for the operator to
 # apply in the admin console. Only the enabled toggles follow the operator tier.
