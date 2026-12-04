@@ -4306,7 +4306,6 @@ sys.modules["mios_native_loop"].configure(
     _iter_answer_chunks=_iter_answer_chunks,
     _write_skill_md_fire=_write_skill_md_fire,
     _worker_tools_core_cache=(lambda: _WORKER_TOOLS_CORE_CACHE),
-    _DEBUG_ENABLE=_DEBUG_ENABLE,
 )
 
 sys.modules["mios_swarm"].configure(

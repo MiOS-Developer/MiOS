@@ -249,18 +249,13 @@ export function terminalView(f: Facts, hosts: HostRow[]): View["terminals"] {
   return { state: snap.state, detail: snap.detail, age_s: snap.age_s, nodes, local };
 }
 
-/** The chat pane's Open WebUI: an https or same-origin link, so an https Portal can frame it. */
-export function chatHref(groups: AppGroup[], scheme: string): string {
-  for (const g of groups) {
-    for (const t of g.tiles) {
-      if (t.id !== "open_webui") continue;
-      const all = [t.primary].concat(t.alternates);
-      const framable = all.find((l) => l.via === "serve") || all.find((l) => l.via === "proxy");
-      if (framable) return framable.href;
-      return scheme === "https" && !t.primary.href.startsWith("https:") ? "" : t.primary.href;
-    }
-  }
-  return "";
+/**
+ * The chat pane's page. Open WebUI loads its code and API from the site root, so it never starts under the
+ * Portal's /portal/proxy/<port>/ and opens at its own address. Without it, the Portal's own chat page answers.
+ */
+export function chatHref(groups: AppGroup[]): string {
+  const owui = groups.flatMap((g) => g.tiles).find((t) => t.id === "open_webui");
+  return owui ? owui.primary.href : "/v1";
 }
 
 /** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
@@ -311,6 +306,6 @@ export function buildView(f: Facts): View {
       nested: f.probes.sessions.nested || [],
       hosts,
     },
-    chat: chatHref(groups, f.request.scheme),
+    chat: chatHref(groups),
   };
 }

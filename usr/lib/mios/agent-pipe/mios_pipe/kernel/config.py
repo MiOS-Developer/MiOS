@@ -34,6 +34,22 @@ def _toml_section(section: str) -> dict:
         return v
     return _xpand(out)
 
+def _model_slug(name) -> str:
+    return "-".join(str(name or "").replace("_", " ").replace("-", " ").split()).casefold()
+
+def is_agent_alias(requested, section=None) -> bool:
+    """True when a client names the MiOS agent itself, not a model a lane serves.
+
+    GET /v1/models advertises [owui].model_id ("mios-ai") under the display name
+    [ai].agent_model ("MiOS AI"). Clients send back either one, so both select the
+    configured backend model. Any other name stays an exact, caller-chosen model.
+    """
+    section = section or _toml_section
+    wanted = _model_slug(requested)
+    return bool(wanted) and wanted in {
+        _model_slug((section("ai") or {}).get("agent_model")),
+        _model_slug((section("owui") or {}).get("model_id"))}
+
 def _cfg_num(table: dict, env: str, key: str, default, cast=int):
     """Resolve a numeric tunable: env override -> table[key] -> literal default.
     Preserves a legit 0 (unlike a bare `or` chain)."""

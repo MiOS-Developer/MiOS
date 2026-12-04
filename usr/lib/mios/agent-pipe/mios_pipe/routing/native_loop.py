@@ -34,6 +34,7 @@ from mios_config import (
 )
 from mios_turn import _strip_think_tags
 from mios_pipe.routing import toolexec as _toolexec
+from mios_pipe.access import policy as _policy
 from mios_pipe.access.authn import _apply_outbound_auth
 from mios_pipe.routing import toolcatalogue as _toolcat
 
@@ -265,7 +266,6 @@ NATIVE_LOOP_STREAM_TOKENS = True
 NATIVE_LOOP_STREAM_CHUNK = 0
 NATIVE_LOOP_STREAM_DELAY_MS = 0
 _ROUTING_DOMAINS = {}
-_DEBUG_ENABLE = False
 _get_agent_registry = None
 _live_agent_names = None
 _agent_lane = None
@@ -274,7 +274,7 @@ _get_client = None
 _endpoint_key = None
 
 _INJECTED = frozenset((
-    "_DEBUG_ENABLE", "_get_agent_registry", "_live_agent_names", "_agent_lane",
+    "_get_agent_registry", "_live_agent_names", "_agent_lane",
     "_call_agent_complete", "_get_client", "_endpoint_key",
     "dispatch_mios_verb", "_usage_estimate", "_identity_answer", "_agent_contract",
     "_capability_grounding", "_env_grounding", "_recall_agent_memory", "_recall_knowledge",
@@ -582,11 +582,8 @@ async def _respond_native_loop_direct(
                 await asyncio.gather(_wtask, return_exceptions=True)
         return StreamingResponse(_stream_native(), media_type="text/event-stream")
     requested_model = kwargs.get("requested_model")
-    agent_alias = ""
-    if requested_model:
-        from mios_config import _toml_section
-        agent_alias = str((_toml_section("ai") or {}).get("agent_model") or "")
-    explicit_model = bool(requested_model and requested_model != agent_alias)
+    from mios_config import _toml_section, is_agent_alias
+    explicit_model = bool(requested_model) and not is_agent_alias(requested_model, _toml_section)
     automatic_fallback = not explicit_model and not any(
         str(os.environ.get(key) or "").strip()
         for key in ("MIOS_AGENT_PIPE_BACKEND", "MIOS_AGENT_PIPE_BACKEND_MODEL"))
@@ -901,10 +898,8 @@ async def _respond_native_loop_direct(
     _nl_timeout = max(float(NATIVE_LOOP_TIMEOUT_S), 180.0) if _is_cpu_lane(_backend) else float(NATIVE_LOOP_TIMEOUT_S)
     async with httpx.AsyncClient(timeout=httpx.Timeout(_nl_timeout),
                                  headers={"Content-Type": "application/json"}) as _c:
-        if _DEBUG_ENABLE:
-            _push = (lambda s: emit({"content": str(s)})) if emit else (lambda s: None)
-        else:
-            _push = (lambda s: emit({"reasoning": str(s)})) if emit else (lambda s: None)
+        # Progress is reasoning; delta.content carries only the answer ([observability.channels]).
+        _push = (lambda s: emit({"reasoning": str(s)})) if emit else (lambda s: None)
         _refs: list = []   # (title, url-or-path) SOURCES this turn -> saved References
         _fetched_corpus = ""
         _lse = ""
@@ -985,7 +980,9 @@ async def _respond_native_loop_direct(
                             pass
             except Exception as _e:  # noqa: BLE001 -- degrade-open, never block the turn
                 log.debug("native-loop web prefetch skipped: %s", _e)
-        if _allow_write and NATIVE_LOOP_MATH_HINT and "coderun" in _VERB_CATALOG:
+        # A prefetch nobody asked for must not turn into an approval prompt.
+        if (_allow_write and NATIVE_LOOP_MATH_HINT and "coderun" in _VERB_CATALOG
+                and not _policy.needs_approval("coderun")):
             try:
                 _nc = (refined or {}).get("_needs_compute")
                 if _nc is None and ((refined or {}).get("_deterministic") or (refined or {}).get("web")):
@@ -1169,7 +1166,8 @@ async def _respond_native_loop_direct(
                 _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
                 terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
                 action_steps=len(_action_cats))
-            _notes = await _reviews
+            # A failed backend discards the notes below; waiting for them only delays the fallback.
+            _notes = [] if _terminal_response.get("_backend_failed") else await _reviews
         finally:
             if not _reviews.done():
                 _reviews.cancel()
@@ -1525,10 +1523,7 @@ async def _respond_local_state(
         return None
     if emit:
         try:
-            if _DEBUG_ENABLE:
-                emit({"content": grounding[:6000]})
-            else:
-                emit({"reasoning": grounding[:6000]})
+            emit({"reasoning": grounding[:6000]})
         except Exception:  # noqa: BLE001
             log.warning("Failed to emit reasoning/content", exc_info=True)
     _emit("✍️", "writing the answer")

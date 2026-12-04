@@ -1095,12 +1095,11 @@ async def _plain_chat_complete(body: dict) -> Any:
         payload.pop(key, None)
     payload["tool_choice"] = "none"
     requested_model = body.get("model")
-    agent_model = str((_toml_section("ai") or {}).get("agent_model") or "").strip()
     # The front door advertises the configured agent identity, while the
     # inference lane serves BACKEND_MODEL. Other explicit model IDs stay exact.
-    payload["model"] = (BACKEND_MODEL if not requested_model
-                        or (agent_model and requested_model == agent_model)
-                        else requested_model)
+    from mios_config import is_agent_alias
+    agent_selected = not requested_model or is_agent_alias(requested_model, _toml_section)
+    payload["model"] = BACKEND_MODEL if agent_selected else requested_model
     fallback_model = payload["model"]
     streaming = bool(payload.get("stream", False))
     payload["stream"] = streaming
@@ -1111,8 +1110,8 @@ async def _plain_chat_complete(body: dict) -> Any:
             BACKEND, BACKEND_MODEL,
             endpoint_env=("MIOS_AGENT_PIPE_BACKEND",),
             model_env=("MIOS_AGENT_PIPE_BACKEND_MODEL",),
-            explicit_model=bool(requested_model and requested_model != agent_model))
-        if not requested_model or (agent_model and requested_model == agent_model):
+            explicit_model=not agent_selected)
+        if agent_selected:
             payload["model"] = selected_model
         headers = _inference_headers(backend)
         if not backend:

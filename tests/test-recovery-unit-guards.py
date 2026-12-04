@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided systemd condition evaluation in private bubblewrap mount namespaces; never starts a unit or repartitions a disk. Covers VFIO device absence, writable package/config paths and image-only repart startup.
 # AI-related: usr/share/mios/mios.toml [units], usr/lib/systemd/system/akmods.service.d, usr/lib/systemd/system/nvidia-persistenced.service.d, usr/lib/systemd/system/systemd-repart.service.d, usr/lib/systemd/system/mios-rdp-firewall.service.d
-# AI-functions: GuardConditions
+# AI-functions: GuardConditions, RepeatingTimers
 import os
 import re
 import shlex
@@ -160,5 +160,16 @@ class GreeterRecovery(unittest.TestCase):
 
     def test_read_only_cache_does_not_prevent_greeter_exec(self):self.exercise(False)
     def test_writable_cache_heals_stale_per_user_gpu_session(self):self.exercise(True)
+
+class RepeatingTimers(unittest.TestCase):
+    def test_a_timer_without_a_calendar_time_is_not_persistent(self):
+        # systemd counts the saved stamp of a persistent timer as a run. Started after its OnBootSec has passed,
+        # such a timer then has nothing left to count from and never fires again until the next boot.
+        with (ROOT/'usr/share/mios/mios.toml').open('rb') as source:config=tomllib.load(source)
+        timers={name:unit['Timer'] for table in ('units','user_units') for name,unit in config[table].items()
+                if isinstance(unit,dict) and 'Timer' in unit}
+        self.assertIn('mios-suggestion-refresh.timer',timers)
+        self.assertEqual([name for name,timer in timers.items()
+                          if str(timer.get('Persistent')).lower()=='true' and 'OnCalendar' not in timer],[])
 
 if __name__=='__main__':unittest.main()

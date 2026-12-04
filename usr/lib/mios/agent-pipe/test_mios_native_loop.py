@@ -726,7 +726,7 @@ def _run_progress_and_completion_contract():
     raw = json.dumps({"url": "https://example.invalid/news", "items": ["evidence"]})
     for complete in (True, False):
         _base_configure({}, [], [])
-        M._DEBUG_ENABLE = True
+        M.configure(_DEBUG_ENABLE=True)   # [observability].debug must not move progress into the answer
         M._loads_lenient = json.loads
         class NoRetry(_FakeClient):
             async def post(self, *args, **kwargs):
@@ -750,6 +750,10 @@ def _run_progress_and_completion_contract():
             return b"".join([chunk async for chunk in response.body_iterator]).decode()
         wire = asyncio.run(run())
         assert "example.invalid/news" in wire, wire
+        deltas = [json.loads(line[6:])["choices"][0]["delta"] for line in wire.splitlines()
+                  if line.startswith("data: {") and '"choices"' in line]
+        answer = "".join(d.get("content") or "" for d in deltas)
+        assert answer == (FINAL_ANSWER if complete else ""), answer
         if complete:
             assert FINAL_ANSWER in wire, wire
             assert '"finish_reason": "stop"' in wire, wire
@@ -758,7 +762,6 @@ def _run_progress_and_completion_contract():
             assert '"code": "inference_unavailable"' in wire, wire
             assert '"finish_reason": "stop"' not in wire, wire
         assert "data: [DONE]" in wire
-    M._DEBUG_ENABLE = False
     _base_configure({}, [], [])
     M._v1_secondary_tool_loop = _async_const([])
     class SpacedClient(_FakeClient):
@@ -810,6 +813,21 @@ def _run_explicit_model_and_limit_contract():
     assert seen == {"endpoint": "http://x/v1", "model": "explicit-brain",
                     "max_tokens": 8, "polish_max_tokens": 8}, seen
     print("explicit API model and generation limit reach native tool/final/polish: OK")
+
+    # Every identity the front door shows for the agent must reach the configured
+    # backend model. Forwarding it verbatim got a 404 from the lane and an empty answer.
+    from unittest import mock
+    from mios_pipe.kernel import config as kernel_config
+    sections = {"ai": {"agent_model": "MiOS AI"}, "owui": {"model_id": "mios-ai"}}
+    with mock.patch.object(kernel_config, "_toml_section", lambda name: sections.get(name, {})):
+        for requested, expected in (("mios-ai", "m"), ("MiOS AI", "m"), ("mios-agent", "mios-agent")):
+            seen.clear()
+            asyncio.run(M._respond_native_loop_direct(
+                {}, streaming=False, chat_id="alias", model=requested, session_id=None,
+                last_user_text="Hello", persona_system="",
+                messages=[{"role": "user", "content": "Hello"}], requested_model=requested))
+            assert seen["model"] == expected, (requested, seen)
+    print("advertised agent identities select the configured backend model: OK")
 
 
 
@@ -917,6 +935,39 @@ def _run_parallel_council_dispatch_contract():
     asyncio.run(scenario(streaming=True))
     asyncio.run(scenario(synthesis_failure=True))
     print("selected endpoints run alongside GPU; useful CPU notes included; slow review cancelled: OK")
+
+
+def _run_failed_backend_skips_council_wait():
+    from mios_pipe.routing import native_loop as native
+    from unittest import mock
+    import time
+    cancelled = []
+    async def scenario():
+        _base_configure({}, [], [])
+        started = asyncio.Event()
+        async def review(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(True)
+        async def main_loop(client, endpoint, model, headers, messages, *args, **kwargs):
+            await started.wait()
+            kwargs["terminal_response"]["_backend_failed"] = True
+            return list(messages)
+        M.configure(_get_agent_registry=lambda: {"cpu": {"endpoint": "http://cpu/v1", "model": "cpu-model"}},
+                    _live_agent_names=_async_const({"cpu"}),
+                    _call_agent_complete=review, _get_client=_async_const(object()))
+        M._v1_secondary_tool_loop = main_loop
+        began = time.monotonic()
+        await M._respond_native_loop_direct(
+            {}, streaming=False, chat_id="failed", model="m", session_id=None,
+            last_user_text="Explain this", persona_system="", messages=[], target_agents=["cpu"])
+        return time.monotonic() - began
+    with mock.patch.object(native, "COUNCIL_REVIEW_TIMEOUT_S", 3.0):
+        took = asyncio.run(scenario())
+    assert took < 2.0 and cancelled, took
+    print("failed backend falls back at once instead of waiting for discarded council notes: OK")
 
 
 def _run_explicit_delegate_binding_contract():
@@ -1196,6 +1247,24 @@ def _run_chat_surface_permissions_contract():
             assert [name for name, args in executed] == ["coderun"], executed
     asyncio.run(scenario("chat"))
     asyncio.run(scenario("dispatch"))
+    # Gated coderun: the unrequested compute prefetch stays silent instead of leaving
+    # an approval prompt in front of the answer to a plain question.
+    async def gated():
+        executed = []
+        _base_configure({"coderun": {"permission": "interactive"}}, executed, [])
+        M.NATIVE_LOOP_MATH_HINT = True
+        async def loop(client, endpoint, model, headers, messages, *args, **kwargs):
+            kwargs["terminal_response"]["content"] = FINAL_ANSWER
+            return list(messages)
+        M._v1_secondary_tool_loop = loop
+        with mock.patch.object(native, "_formulate_compute_snippet", _async_const("print(1)")), \
+             mock.patch.object(native._policy, "needs_approval", lambda tool, args=None: tool == "coderun"):
+            response = await M._respond_native_loop_direct(
+                {"intent": "dispatch", "_needs_compute": True}, streaming=False, chat_id="gated",
+                model="m", session_id=None, last_user_text="What is the capital of Norway?",
+                persona_system="", messages=[])
+        assert _body_text(response) == FINAL_ANSWER and not executed, executed
+    asyncio.run(gated())
     print("chat exposes and executes only configured read tools; dispatch retains write surface and approval gate: OK")
 
 
@@ -1679,6 +1748,7 @@ if __name__ == "__main__":
     _run_explicit_model_and_limit_contract()
     _run_explicit_target_failure_does_not_substitute_another_model()
     _run_parallel_council_dispatch_contract()
+    _run_failed_backend_skips_council_wait()
     _run_explicit_delegate_binding_contract()
     _run_council_request_cancellation_contract()
     _run_council_httpx_dispatch_contract()

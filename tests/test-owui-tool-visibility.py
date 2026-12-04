@@ -12,16 +12,67 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tomllib
 import types
 import unittest
 from unittest.mock import patch
 import urllib.error
 
 ROOT=Path(__file__).resolve().parents[1]
-loader=importlib.machinery.SourceFileLoader('tool_visibility',str(ROOT/'usr/libexec/mios/mios-owui-apply-system-prompt'))
-spec=importlib.util.spec_from_loader(loader.name,loader)
-helper=importlib.util.module_from_spec(spec)
-loader.exec_module(helper)
+
+
+def load(path):
+    loader=importlib.machinery.SourceFileLoader(Path(path).name.replace('-','_'),str(ROOT/path))
+    module=importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name,loader))
+    loader.exec_module(module)
+    return module
+
+
+helper=load('usr/libexec/mios/mios-owui-apply-system-prompt')
+
+
+class MiosAiOnAnInstalledMachine(unittest.TestCase):
+    """What a person at the machine opens, and what keeps it answering after an update."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.config=tomllib.loads((ROOT/'usr/share/mios/mios.toml').read_text())
+
+    def test_a_running_machine_repairs_a_stale_model_row(self):
+        # First boot runs the repair only once, so the ten-minute refresh has to notice a row an update left behind.
+        refresh=load('usr/libexec/mios/mios-suggestion-refresh')
+        model=self.config['owui']['model_id']
+        for rows,repairs in (([(model,'MiOS AI')],1),([('MiOS AI',None)],1),([(model,None),('other','MiOS AI')],0)):
+            with self.subTest(rows=rows),tempfile.TemporaryDirectory() as directory:
+                database=Path(directory)/'webui.db'
+                with contextlib.closing(sqlite3.connect(database)) as db,db:
+                    db.execute('CREATE TABLE model(id TEXT,base_model_id TEXT)')
+                    db.executemany('INSERT INTO model VALUES(?,?)',rows)
+                with patch.object(refresh,'OWUI_DB',str(database)),patch.object(refresh.subprocess,'run') as run:
+                    refresh._repair_model_row()
+                self.assertEqual([call.args[0][1:] for call in run.call_args_list],[['--identity-only']]*repairs)
+
+    def test_mios_ai_has_a_pinned_launcher_that_opens_the_chat(self):
+        launchers=self.config['desktop']['launchers']
+        chat=[name for name,entry in launchers.items() if entry['title']=='MiOS AI']
+        self.assertEqual([launchers[name]['port_key'] for name in chat],['open_webui'])
+        self.assertIn(chat[0],self.config['theme']['shell']['dock_pinned'])
+
+    def test_the_microphone_uses_the_local_speech_service(self):
+        env=dict(row.strip('"').split('=',1) for row in self.config['containers']['mios-open-webui']['Container']['Environment'])
+        self.assertEqual(env.get('AUDIO_STT_ENGINE'),'openai')
+        self.assertEqual(env.get('AUDIO_STT_OPENAI_API_BASE_URL'),env['OPENAI_API_BASE_URL'])
+
+    def test_the_terminal_coding_assistant_reaches_the_local_models(self):
+        for path in ('usr/share/mios/opencode/opencode.json','etc/mios/opencode/opencode.json'):
+            with self.subTest(path=path):
+                address=json.loads((ROOT/path).read_text())['provider']['local']['options']['baseURL']
+                self.assertEqual(address,f"http://localhost:{self.config['ports']['llm_light']}/v1")
+
+    def test_no_launcher_opens_an_api_base(self):
+        # GET /v1 on the Hermes gateway is a bare 404.
+        self.assertEqual([name for name,entry in self.config['desktop']['launchers'].items()
+                          if str(entry.get('path','')).rstrip('/').endswith('/v1')],[])
 
 
 class VisibilityPolicy(unittest.TestCase):

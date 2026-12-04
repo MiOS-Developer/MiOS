@@ -38,11 +38,13 @@ EXIT CODES
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
 import random
 import sqlite3
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -175,7 +177,6 @@ def _pg(sql: str) -> list:
     wire client -- no psql/psycopg/podman). Rows -> lists of string columns
     (psql -At: tab-separated columns, newline-separated rows). Degrade-open
     to [] on any error so a transient DB issue can't blank the chip context."""
-    import subprocess
     try:
         p = subprocess.run(["/usr/libexec/mios/mios-pg-query", sql],
                            capture_output=True, text=True, timeout=4)
@@ -443,6 +444,21 @@ def _write_chips(chips: list[str]) -> None:
         sys.stderr.write(f"  OWUI suggestions POST error: {e}\n")
 
 
+def _repair_model_row() -> None:
+    """Open WebUI refuses every message ("Model not found") while its stored row for the MiOS model names a
+    provider id that an update has changed. First boot runs the repair once and never again, so run it here
+    whenever that row is missing or points at another id."""
+    model_id = str(mios_toml.section(mios_toml.load_merged(), "owui").get("model_id") or "")
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{OWUI_DB}?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT base_model_id FROM model WHERE id = ?", (model_id,)).fetchone()
+        if model_id and row != (None,):
+            subprocess.run(["/usr/libexec/mios/mios-owui-apply-system-prompt", "--identity-only"],
+                           check=False, timeout=300)
+    except (OSError, sqlite3.Error, subprocess.SubprocessError) as e:
+        sys.stderr.write(f"  model row not repaired: {type(e).__name__}\n")
+
+
 def main() -> int:
     p = argparse.ArgumentParser(prog="mios-suggestion-refresh")
     p.add_argument("--num", type=int, default=NUM_CHIPS,
@@ -451,6 +467,8 @@ def main() -> int:
                    help="Print envelope but don't write to webui.db.")
     args = p.parse_args()
 
+    if not args.dry_run:
+        _repair_model_row()
     status = _system_status()
     nudges = _agent_nudges()
     recent_intents = _recent_refine_intents(limit=5)

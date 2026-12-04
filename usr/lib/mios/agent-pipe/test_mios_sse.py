@@ -52,6 +52,17 @@ def t_status():
     check("status: bare marker no reasoning", not bare["choices"][0]["delta"].get("reasoning_content"))
     check("status: bare marker still a pill", bare.get("mios_status", {}).get("emoji") == "👂")
 
+def t_status_stays_out_of_the_answer():
+    saved = e._SURFACE_DEFAULT, e._DEBUG_ENABLE
+    try:
+        for surface, channel in (("clean", "reasoning_content"), ("inline", "content")):
+            e.configure(debug_enable=True, surface_default=surface)
+            delta = _decode(e._sse_status(chat_id="c", model="m", emoji="x", label="Refining"))["choices"][0]["delta"]
+            check(f"status: {surface} surface uses {channel}",
+                  delta.get(channel) and (channel == "content" or "content" not in delta), repr(delta))
+    finally:
+        e.configure(debug_enable=saved[1], surface_default=saved[0])
+
 def t_status_phase():
     c = _decode(e._sse_status_phase(chat_id="c", model="m", phase="tool"))
     check("phase: known phase emoji from _HUMAN_LABELS", c["mios_status"]["emoji"] == e._HUMAN_LABELS["tool"][0])
@@ -106,6 +117,7 @@ def main():
     t_chunk()
     t_done()
     t_status()
+    t_status_stays_out_of_the_answer()
     t_status_phase()
     t_stream_answer()
     t_tail()

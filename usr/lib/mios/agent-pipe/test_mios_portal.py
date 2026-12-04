@@ -374,6 +374,51 @@ def test_portal_v1_chat_page():
     check("v1 chat page -> HTTP 200", getattr(page, "status_code", 200) == 200)
     check("v1 chat page -> contains SSOT colors",
           "#E7DFD3" in html and "#282262" in html and "#F35C15" in html)
+    out = _run_v1_chat_page(html)
+    if out is None:
+        print("[SKIP] v1 chat page behaviour: node is not installed")
+        return
+    advertised = mios_portal._pcfg("owui", "model_id")
+    check("v1 chat page -> asks the advertised model, streamed",
+          bool(advertised) and [r["model"] for r in out["sent"]] == [advertised] * 2
+          and all(r["stream"] is True for r in out["sent"]), str(out["sent"]))
+    check("v1 chat page -> shows the answer, not the progress text", out["shown"][-1] == "Oslo.", str(out["shown"]))
+    check("v1 chat page -> the second question carries the conversation",
+          [m["role"] for m in out["sent"][1]["messages"]] == ["user", "assistant", "user"], str(out["sent"][1]))
+
+def _run_v1_chat_page(html):
+    """Run the page's own script in node with a stub DOM and a canned event stream; ask two questions."""
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        return None
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    stub = """
+const sent = [], els = {}, children = [];
+const el = () => ({ textContent: "", value: "", on: {}, addEventListener(n, f) { this.on[n] = f; }, focus() {},
+  appendChild(c) { children.push(c); }, remove() { children.splice(children.indexOf(this), 1); } });
+globalThis.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: el };
+globalThis.fetch = async (url, o) => {
+  sent.push(JSON.parse(o.body));
+  const line = (delta) => "data: " + JSON.stringify({ choices: [{ delta }] }) + "\\n\\n";
+  const raw = line({ reasoning_content: "refining" }) + line({ content: "Os" }) + line({ content: "lo." }) + "data: [DONE]\\n\\n";
+  const cut = raw.indexOf("content\\":\\"lo") + 4;   // an event split across two reads
+  return new Response(new ReadableStream({ start(c) { const e = new TextEncoder();
+    c.enqueue(e.encode(raw.slice(0, cut))); c.enqueue(e.encode(raw.slice(cut))); c.close(); } }));
+};
+"""
+    drive = """
+(async () => {
+  for (const q of ["capital of Norway?", "and its river?"]) {
+    els["mios-chat-input"].value = q;
+    await els["mios-chat-form"].on.submit({ preventDefault() {} });
+  }
+  console.log(JSON.stringify({ sent, shown: children.map((c) => c.textContent) }));
+})();
+"""
+    done = subprocess.run(["node", "-"], input=stub + script + drive, capture_output=True, text=True, timeout=30)
+    check("v1 chat page -> script runs", done.returncode == 0, done.stderr[-400:])
+    return json.loads(done.stdout) if done.returncode == 0 else {"sent": [{"model": "", "stream": False, "messages": []}] * 2, "shown": [""]}
 
 def test_portal_login_reads_the_applied_operator_credential():
     """POSITIVE: the credstore value mios-credential apply writes is the login. NEGATIVE:

@@ -10,6 +10,7 @@ _heavy_lane_up probe caches + degrades closed. Run: ``python test_mios_lanes_res
 """
 import asyncio
 import importlib
+import json
 import os
 import time
 import copy
@@ -535,6 +536,35 @@ class AutomaticInferenceHotPathTests(unittest.IsolatedAsyncioTestCase):
             posts = await self.request()
         self.assertEqual([str(p.url) for p in posts], [self.floor + "/chat/completions"])
         self.assertEqual(len(self.requests), 1)
+
+
+class AgentIdentityTests(unittest.TestCase):
+    """What GET /v1/models advertises must be accepted back as the agent."""
+    SECTIONS = {"ai": {"agent_model": "MiOS AI"}, "owui": {"model_id": "mios-ai"}}
+
+    def advertised(self):
+        from mios_pipe.federation import http_caps
+        with mock.patch.object(http_caps, "_toml_section", lambda name: self.SECTIONS.get(name, {})):
+            listing = json.loads(asyncio.run(http_caps.list_models_logic(None)).body)
+        return {row[key] for row in listing["data"] for key in ("id", "slug", "name", "display_name")}
+
+    def test_every_advertised_identity_selects_the_configured_backend(self):
+        from mios_config import BACKEND_MODEL
+        resolver = importlib.import_module("mios_pipe.routing.lanes_resolver")
+        names = self.advertised()
+        self.assertEqual(names, {"mios-ai", "MiOS AI"})
+        seen = []
+
+        async def pick(endpoint, model, **kwargs):
+            seen.append((model, kwargs["explicit_model"]))
+            return endpoint, model
+
+        with mock.patch.object(resolver, "_toml_section", lambda name: self.SECTIONS.get(name, {})), \
+             mock.patch.object(resolver, "_pick_inference_backend", pick):
+            for name in sorted(names):
+                asyncio.run(resolver._pick_client_inference_backend(name))
+            asyncio.run(resolver._pick_client_inference_backend("mios-agent"))
+        self.assertEqual(seen, [(BACKEND_MODEL, False)] * 2 + [("mios-agent", True)])
 
 
 class CpuProxyBypassTests(unittest.TestCase):
