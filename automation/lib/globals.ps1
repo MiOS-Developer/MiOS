@@ -4479,6 +4479,15 @@ $script:MIOS_OWUI_PRELOAD_CONTEXT_IMAGE_KEY = if ($env:MIOS_OWUI_PRELOAD_CONTEXT
 $script:MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE = if ($env:MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE) { $env:MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE } else { '/app/backend/open_webui/utils/middleware.py' }
 $script:MIOS_OWUI_PRELOAD_CONTEXT_MISC = if ($env:MIOS_OWUI_PRELOAD_CONTEXT_MISC) { $env:MIOS_OWUI_PRELOAD_CONTEXT_MISC } else { '/app/backend/open_webui/utils/misc.py' }
 $script:MIOS_OWUI_PRELOAD_CONTEXT_PATCH = if ($env:MIOS_OWUI_PRELOAD_CONTEXT_PATCH) { $env:MIOS_OWUI_PRELOAD_CONTEXT_PATCH } else { '/usr/share/mios/open-webui/patches/preload-context.patch' }
+$script:MIOS_OWUI_SKILLS_CATALOG = if ($env:MIOS_OWUI_SKILLS_CATALOG) { $env:MIOS_OWUI_SKILLS_CATALOG } else { 'agents,app-launch,artifacting,dev-loop,dev-pipeline,find-files-and-apps,linux-control,mios-environment,mios-skill-catalog,opencode-delegation,package-management,parallel-fanout,pipeline,self-improvement,source-command-loop-grill,windows-control' }
+$script:MIOS_OWUI_SKILLS_ID_PREFIX = if ($env:MIOS_OWUI_SKILLS_ID_PREFIX) { $env:MIOS_OWUI_SKILLS_ID_PREFIX } else { 'mios-' }
+$script:MIOS_OWUI_SKILLS_MANAGED = if ($env:MIOS_OWUI_SKILLS_MANAGED) { $env:MIOS_OWUI_SKILLS_MANAGED } else { 'true' }
+$script:MIOS_OWUI_SKILLS_MAX_FILES = if ($env:MIOS_OWUI_SKILLS_MAX_FILES) { $env:MIOS_OWUI_SKILLS_MAX_FILES } else { 100 }
+$script:MIOS_OWUI_SKILLS_MAX_FILE_BYTES = if ($env:MIOS_OWUI_SKILLS_MAX_FILE_BYTES) { $env:MIOS_OWUI_SKILLS_MAX_FILE_BYTES } else { 1048576 }
+$script:MIOS_OWUI_SKILLS_MAX_PACKAGE_BYTES = if ($env:MIOS_OWUI_SKILLS_MAX_PACKAGE_BYTES) { $env:MIOS_OWUI_SKILLS_MAX_PACKAGE_BYTES } else { 4194304 }
+$script:MIOS_OWUI_SKILLS_NAME_PREFIX = if ($env:MIOS_OWUI_SKILLS_NAME_PREFIX) { $env:MIOS_OWUI_SKILLS_NAME_PREFIX } else { 'MiOS: ' }
+$script:MIOS_OWUI_SKILLS_SOURCE_DIR = if ($env:MIOS_OWUI_SKILLS_SOURCE_DIR) { $env:MIOS_OWUI_SKILLS_SOURCE_DIR } else { '/SKILLS/definitions' }
+$script:MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS = if ($env:MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS) { $env:MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS } else { 320 }
 $script:MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE = if ($env:MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE) { $env:MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE } else { '# MiOS AI
 Front door of MiOS, a local-first agentic OS. You refine intent, plan,
 delegate to sub-agents, and shape the final answer. Live facts (services,

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4597,
-  "total_metadata_entries": 3731,
-  "total_hints": 3724,
-  "total_functions_indexed": 2780,
-  "total_related_links": 7915,
+  "total_files_scanned": 4605,
+  "total_metadata_entries": 3736,
+  "total_hints": 3729,
+  "total_functions_indexed": 2781,
+  "total_related_links": 7932,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -305,6 +305,20 @@
       "path": ".devloop/handoff/antigravity-2026-10-03.md",
       "hint": "Work brief for the local worker agent: five MiOS tasks that collide with no running cloud lane, branch-per-task, verified and merged to main by the cloud session.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": ".devloop/handoff/coord-day0-build-audit.md",
+      "hint": "Retains the dated Day-0 image-build audit and distinguishes current source evidence from unrun publication/runtime checks.",
+      "related": [
+        "Containerfile",
+        ".github/workflows/mios-ci.yml",
+        "automation/55-native-build.sh",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -7942,6 +7956,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-build-driver-source.py",
+      "hint": "`mios build` takes / as its source when Git has a working tree there, also when the image keeps the history under /var, and never builds another source or changes the history instead.",
+      "related": [
+        "usr/libexec/mios/mios-build-driver",
+        "tools/native/mios-gen/src/source_stage.rs",
+        "usr/libexec/mios/git-root-init.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-build-inputs.sh",
       "hint": "Verifies font archive integrity and shared-base phase prerequisites, plus narrow signing-input exports, without building images or downloading assets.",
       "related": [
@@ -10984,6 +11011,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-owui-canonical-skills.py",
+      "hint": "Hermetic maintained-skill import contracts: canonical full-file export, metadata-only discovery, operator collision/update/grant preservation, request races and no write retry. No service, credential or skill execution.",
+      "related": [
+        "usr/libexec/mios/mios-owui-install-skills",
+        "usr/share/mios/mios.toml [owui.skills]",
+        "SKILLS/definitions"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-live-tools.py",
       "hint": "Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.",
       "related": [
@@ -13416,6 +13456,7 @@
       ],
       "functions": [
         "_emit_header",
+        "_hide_credentials",
         "main"
       ],
       "doc": null,
@@ -14931,6 +14972,19 @@
         "usr/share/doc/mios/reference/metal-vs-hosted.md",
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/metal_vs_hosted.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/native_backends.rs",
+      "hint": "Schema2 native CPU/CUDA RPC contracts bind per-worker artifacts, protected OCI provenance, current kernel/container sessions and separate host RAM/VRAM admission.",
+      "related": [
+        "distributed_inference.rs",
+        "native_sharing.rs",
+        "usr/share/mios/llamacpp/native/README.md"
       ],
       "functions": [],
       "doc": null,
@@ -32195,7 +32249,7 @@
       "path": "usr/libexec/mios/mios-mesh-lanes",
       "hint": "Gives this machine the AI lanes of the owner's other MiOS machines: it finds them on the tailnet and writes them as [nodes.*] into the host tier.",
       "related": [
-        "/usr/share/mios/mios.toml [tailscale.ai_lanes] [nodes.*]",
+        "/usr/share/mios/mios.toml [tailscale.ai_lanes] [tailscale.services].host_tags [nodes.*]",
         "mios-mesh-lanes.timer",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/agentreg.py"
       ],
@@ -32562,6 +32616,20 @@
         "/usr/libexec/mios/mios-hermes-firstboot",
         "/usr/libexec/mios/mios-owui-install-tools",
         "/usr/libexec/mios/mios-owui-install-computer-use"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-owui-install-skills",
+      "hint": "Import the SSOT-selected canonical SKILL.md packages through maintained Open WebUI skills APIs, preserving operator skills, grants and activation choices. Export is portable and apply is explicit; no model bindings or prompt bodies are installed.",
+      "related": [
+        "usr/share/mios/mios.toml [owui.skills]",
+        "SKILLS/definitions",
+        "usr/libexec/mios/mios-hermes-firstboot",
+        "tests/test-owui-canonical-skills.py"
       ],
       "functions": [],
       "doc": null,

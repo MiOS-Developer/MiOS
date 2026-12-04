@@ -4720,6 +4720,15 @@ _mios_input MIOS_URLS_OTELCOL_UI MIOS_OTELCOL_UI_URL || { return 1 2>/dev/null |
 : "${MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE:=/app/backend/open_webui/utils/middleware.py}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_MISC:=/app/backend/open_webui/utils/misc.py}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_PATCH:=/usr/share/mios/open-webui/patches/preload-context.patch}"
+: "${MIOS_OWUI_SKILLS_CATALOG:=agents,app-launch,artifacting,dev-loop,dev-pipeline,find-files-and-apps,linux-control,mios-environment,mios-skill-catalog,opencode-delegation,package-management,parallel-fanout,pipeline,self-improvement,source-command-loop-grill,windows-control}"
+: "${MIOS_OWUI_SKILLS_ID_PREFIX:=mios-}"
+: "${MIOS_OWUI_SKILLS_MANAGED:=true}"
+: "${MIOS_OWUI_SKILLS_MAX_FILES:=100}"
+: "${MIOS_OWUI_SKILLS_MAX_FILE_BYTES:=1048576}"
+: "${MIOS_OWUI_SKILLS_MAX_PACKAGE_BYTES:=4194304}"
+: "${MIOS_OWUI_SKILLS_NAME_PREFIX:=MiOS: }"
+: "${MIOS_OWUI_SKILLS_SOURCE_DIR:=/SKILLS/definitions}"
+: "${MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS:=320}"
 [ -n "${MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE+x}" ] || MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE='# MiOS AI
 Front door of MiOS, a local-first agentic OS. You refine intent, plan,
 delegate to sub-agents, and shape the final answer. Live facts (services,

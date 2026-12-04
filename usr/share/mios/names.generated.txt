@@ -3154,6 +3154,15 @@ verbs.docgen_convert.params.out_path.aliases  MIOS_VERBS_DOCGEN_CONVERT_PARAMS_O
 owui.model_id  MIOS_OWUI_MODEL_ID
 owui.display_name  MIOS_OWUI_DISPLAY_NAME
 owui.api_type  MIOS_OWUI_API_TYPE
+owui.skills.managed  MIOS_OWUI_SKILLS_MANAGED
+owui.skills.source_dir  MIOS_OWUI_SKILLS_SOURCE_DIR
+owui.skills.id_prefix  MIOS_OWUI_SKILLS_ID_PREFIX
+owui.skills.name_prefix  MIOS_OWUI_SKILLS_NAME_PREFIX
+owui.skills.summary_characters  MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS
+owui.skills.max_files  MIOS_OWUI_SKILLS_MAX_FILES
+owui.skills.max_file_bytes  MIOS_OWUI_SKILLS_MAX_FILE_BYTES
+owui.skills.max_package_bytes  MIOS_OWUI_SKILLS_MAX_PACKAGE_BYTES
+owui.skills.catalog  MIOS_OWUI_SKILLS_CATALOG
 owui.tool_search.managed  MIOS_OWUI_TOOL_SEARCH_MANAGED
 owui.tool_search.enabled  MIOS_OWUI_TOOL_SEARCH_ENABLED
 owui.tool_search.native_tools_direct  MIOS_OWUI_TOOL_SEARCH_NATIVE_TOOLS_DIRECT
