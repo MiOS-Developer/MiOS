@@ -88,7 +88,6 @@ open_ports = [
   "rpc_igpu",
   "ssh_ca",
   "agent_pipe",
-  "ai_legacy",
   "cockpit_internal",
   "whisper",
   "piper",
@@ -25187,6 +25186,8 @@ Wants = 'network.target'
 [units."mios-ai-legacy-forward.service".Service]
 Type = 'simple'
 ExecStart = '/usr/bin/socat TCP-LISTEN:${MIOS_PORTS_AI_LEGACY:-8640},fork,reuseaddr TCP:${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}'
+comment_1 = "# socat hides its caller from agent-pipe, which would take a tailnet request for a local one."
+IPAddressDeny = '100.64.0.0/10 fd7a:115c:a1e0::/48'
 Restart = 'always'
 RestartSec = '5s'
 NoNewPrivileges = 'yes'
