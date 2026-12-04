@@ -216,6 +216,14 @@ class TestRender(Case):
         self.assertOk(self.root.render("portal-prefs"))
         self.assertIn('pref("mios.portal.chat.end", false);', self.root.read(f"{TREE}/install/browser/defaults/preferences/mios-portal.js"))
 
+    def test_the_chat_panel_is_not_pinned_open_at_startup(self):
+        # A pinned panel stays over the page and takes its clicks; only its own button may pin it.
+        self.assertOk(self.root.render())
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        startup = auto[auto.index("Services.obs.addObserver(win"):]
+        self.assertIn('"data-mios-zen-open"', startup)
+        self.assertNotIn("data-mios-chat-pinned", startup)
+
     def test_negative_a_palette_change_reaches_the_chrome_css(self):
         bg = self.root.ssot()["colors"]["bg"]
         text = self.root.read("usr/share/mios/mios.toml")
