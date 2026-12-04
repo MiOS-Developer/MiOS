@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target), and every unit the roster enables is pulled in by something that a boot starts. greenboot's health check, which reboots on a failure, runs only on an image boot.
+# AI-hint: Boot-graph tests for the MiOS units: with the preset roster enabled, no role target's start transaction has an ordering cycle (systemd breaks one by dropping a job, such as local-fs.target or paths.target), and every unit the roster enables is pulled in by something that a boot starts. The start-up health checks run on every host, and only a host with a previous image reboots on a failure.
 # AI-related: usr/lib/systemd/system, usr/lib/systemd/system-preset/90-mios.preset, usr/share/mios/mios.toml [units], tests/test-install-fhs.py
 import glob
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -150,18 +152,70 @@ class PodMembers(unittest.TestCase):
 
 
 class BootHealthCheck(unittest.TestCase):
-    """greenboot reboots on a failed required check so the boot loader can fall back to the previous
-    image: only an image boot has one."""
+    """greenboot reboots on a failed required check so the boot loader can fall back to the previous image.
+    The checks run on every host; a host without a previous image never reboots."""
+    UNIT = "greenboot-healthcheck.service"
+    CHECKS = sorted(str(path.relative_to(ROOT)) for folder in ("usr/lib", "etc")
+                    for path in (ROOT / folder / "greenboot/check").glob("*/*"))
 
-    def test_a_package_mode_host_is_never_rebooted_by_a_failed_check(self):
-        conditions = []
-        for path in sorted((ROOT / "usr/lib/systemd/system/greenboot-healthcheck.service.d").glob("*.conf")):
-            conditions += [line for line in path.read_text().splitlines() if line.startswith("Condition")]
-        self.assertTrue(conditions, "greenboot-healthcheck.service runs, and reboots, on every host")
-        cmdline = pathlib.Path("/proc/cmdline").read_text().split()
-        image = os.path.exists("/run/ostree-booted") or any(w.split("=")[0] == "composefs" for w in cmdline)
-        done = subprocess.run(["systemd-analyze", "condition", *conditions], capture_output=True, text=True)
-        self.assertEqual(done.returncode == 0, image, done.stderr)
+    def setUp(self):
+        self.settings = [line for path in sorted((ROOT / f"usr/lib/systemd/system/{self.UNIT}.d").glob("*.conf"))
+                         for line in path.read_text().splitlines()]
+
+    def boot(self, images, check_status):
+        """Run the unit's command on a host with that many images, where every check ends with check_status:
+        (exit status, report, the checks that ran, the other commands that were called)."""
+        command = ["/usr/libexec/greenboot/greenboot health-check"]  # the package's unit
+        command += [line.partition("=")[2] for line in self.settings if re.match("ExecStart=.", line)]
+        program = command[-1].split()[0].lstrip("/")
+        with tempfile.TemporaryDirectory(prefix="mios-boot-checks-") as tmp:
+            root = pathlib.Path(tmp)
+
+            def put(name, text="", mode=0o644):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+                (root / name).chmod(mode)
+
+            for name in ("ran", "called", "etc/motd.d/boot-status"):
+                put(name)
+            for check in self.CHECKS:
+                put(check, f"#!/bin/bash\necho {check} >>{root}/ran\nexit {check_status}\n", (ROOT / check).stat().st_mode)
+            for name in ("bin/grub2-editenv", "bin/systemctl", "bin/bootc", "bin/rpm-ostree", "usr/libexec/greenboot/greenboot"):
+                put(name, f'#!/bin/bash\necho "${{0##*/}} $*" >>{root}/called\n', 0o755)
+            # A package install has an entry for each kernel.
+            for entry in ["kernel-1", "kernel-2", *[f"ostree-{n + 1}" for n in range(images)]]:
+                put(f"boot/loader/entries/{entry}.conf")
+            if images:
+                put("run/ostree-booted")
+            if (ROOT / program).is_file():
+                # The absolute paths it uses are those of the fixture.
+                put(program, re.sub(r"(?<=[\s(])/(?=boot/|etc/|run/|usr/lib)", f"{root}/", (ROOT / program).read_text()))
+            (root / "bin/bash").symlink_to(shutil.which("bash"))
+            done = subprocess.run(["bash", str(root / program)], capture_output=True, text=True, timeout=60,
+                                  env={"PATH": f"{root}/bin"})
+            return (done.returncode, done.stdout + (root / "etc/motd.d/boot-status").read_text(),
+                    sorted((root / "ran").read_text().split()), (root / "called").read_text().splitlines())
+
+    def test_every_check_runs_and_reports_without_a_previous_image(self):
+        self.assertEqual([line for line in self.settings if re.match("(Exec)?(Condition|Assert)", line)], [],
+                         "a condition skips every check")
+        with open(ROOT / "usr/share/mios/mios.toml", "rb") as f:
+            self.assertNotIn(self.UNIT, tomllib.load(f)["security"]["preset_hold"]["units"], "an installed host leaves it off")
+        for images in (0, 1):
+            for check_status, word, verdict in ((1, "FAILED", "RED"), (0, "passed", "GREEN")):
+                with self.subTest(images=images, check_status=check_status):
+                    status, output, ran, _ = self.boot(images, check_status)
+                    self.assertEqual(ran, self.CHECKS)
+                    self.assertEqual(len(re.findall(f"^{word}: ", output, re.M)), len(self.CHECKS), output)
+                    self.assertIn(f"status is {verdict}", output)
+                    self.assertEqual(status, check_status)
+
+    def test_nothing_reboots_or_rolls_back_without_a_previous_image(self):
+        for images in (0, 1):
+            with self.subTest(images=images):
+                # GRUB boots another entry once a counter that is left behind runs out.
+                self.assertEqual(self.boot(images, 1)[3], ["grub2-editenv - unset boot_counter"])
+        self.assertEqual(self.boot(2, 1)[3], ["greenboot health-check"], "greenboot decides when there is a previous image")
 
 
 if __name__ == "__main__":

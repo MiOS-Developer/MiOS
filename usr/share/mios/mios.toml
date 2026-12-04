@@ -2585,7 +2585,7 @@ units = [
   "mios-luks-enroll.service", "mios-luks-rotate.timer",
   # Secure Boot keys, the boot loader, the next boot's image, and reboots on a failed check.
   "mios-mok-enroll.service", "bootloader-update.service", "mios-bootc-switch.path", "mios-bootc-switch.service",
-  "mios-oci-delta-apply.service", "greenboot-healthcheck.service", "redboot-auto-reboot.service",
+  "mios-oci-delta-apply.service", "redboot-auto-reboot.service",
   # A second model server: it goes on once the machines that share the model are ready.
   "llama-rpc-server.service", "mios-llm-distributed.service", "mios-primary-inference-proof.timer",
 ]
@@ -24540,9 +24540,10 @@ comment = "# AI-hint: Configuration profile for 10-network-online.conf in the Mi
 comment_1 = '# The required 10-mios-role.sh check must observe completed role application.'
 After = ['network-online.target', 'mios-role.service']
 Wants = ['network-online.target', 'mios-role.service']
-comment_2 = "# A failed required check reboots the machine so the boot loader can fall back to the previous\n# image. A package-mode host has no previous image: it would only reboot, again and again."
-ConditionPathExists = '|/run/ostree-booted'
-ConditionKernelCommandLine = '|composefs'
+
+[units."greenboot-healthcheck.service.d/20-mios-boot-checks.conf".Service]
+comment = "# AI-hint: Runs the start-up health checks through mios-boot-checks: greenboot reboots on a failed required check, so it runs only on a host with a previous image to fall back to.\n# AI-related: usr/libexec/mios/mios-boot-checks"
+ExecStart = ['', '/usr/libexec/mios/mios-boot-checks']
 
 [units."greenboot-success.target.d/10-mios-wsl2.conf".Unit]
 comment = '# AI-hint: Masks the greenboot-success.target failure on WSL systems by skipping the target when ConditionVirtualization is detected, preventing boot-loop logic from failing due to missing block devices.'
