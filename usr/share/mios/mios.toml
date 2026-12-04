@@ -1011,10 +1011,10 @@ Sockets = "mios-agent-pipe.socket"
 RuntimeDirectoryPreserve = "yes"
 User = "mios-ai"
 Group = "mios-ai"
-SupplementaryGroups = "mios-hermes"
+SupplementaryGroups = "mios-hermes mios-agent-pipe"
 WorkingDirectory = "/var/lib/mios/agent-pipe"
 comment_credential = "# Portal login: mios-credential-apply.service writes the mios.html credential to\n# /run/credstore (0400 root); ImportCredential hands it to this uid."
-ImportCredential = ["mios.portal.password", "mios.portal.user", "mios.ttyd.password", "mios.ttyd.user"]
+ImportCredential = ["mios.portal.password", "mios.portal.user"]
 EnvironmentFile = ["-/etc/mios/agent-pipe.env", "-/etc/mios/install.env"]
 Environment = [
   "MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}",
@@ -2807,16 +2807,10 @@ lookup_max_alias_results   = 3
 
 [ttyd]
 enable             = true
-bind               = "127.0.0.1"
-# Mobile (#82): tailnet exposure of the bash terminal is the
-# [tailscale.serve.routes.ttyd_bash] route (mios-tailscale-sync), off by default.
-# The login is ALWAYS on: mios-ttyd-launch execs ttyd through mios-credential,
-# which refuses to start without an applied login.
-# auth_user/auth_pass: ttyd's OWN login, never the operator credential (ttyd takes it
-# on argv, readable in /proc by every local uid; a value equal to any shared credential
-# is refused). Empty auth_user = [identity].username; empty auth_pass = a secret generated
-# once and kept root-only. mios-credential apply ttyd writes it to /run/credstore for the
-# ttyd units; set auth_pass here or in mios.html to log in to ttyd.
+# The web terminals listen on a private socket that only the owner and the Portal may open, so the Portal login is
+# their login and no password is ever on a command line. They show up in the Portal; there is no address of their own.
+socket             = "/run/mios-ttyd-{variant}/ttyd.sock"
+# auth_user/auth_pass: the login of a ttyd somebody starts by hand. The web terminals above do not use it.
 auth_user          = ""
 auth_pass          = ""
 ssl_cert           = ""
@@ -13388,10 +13382,10 @@ upstream = "code_server"
 require_auth = true
 credential = "code_server"
 
-# Phone access to the loopback bash terminal (was [ttyd].tailnet_expose and the retired
+# Off: the bash terminal is in the Portal, behind its login. (Was [ttyd].tailnet_expose and the retired
 # mios-ttyd-expose.service, whose handler the sync adopts once and then follows this toggle).
 [tailscale.serve.routes.ttyd_bash]
-enabled = true
+enabled = false
 proto = "https"
 path = "/"
 upstream = "ttyd_bash"
@@ -13633,7 +13627,8 @@ data    = "per-host"
 
 [tailscale.services.ttyd]
 enabled = true
-routes  = ["ttyd_bash", "ttyd_powershell"]
+routes  = ["portal"]
+ports   = ["ttyd_powershell"]     # both ports lead to the Portal, where the terminals are
 data    = "per-host"
 
 # MiOS AI: https://ai.<tailnet>.ts.net, its one address from another machine, with the Portal login. The lanes, search
@@ -27458,8 +27453,9 @@ EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
 comment_1 = "# Run as the operator login user so the session inherits the\n# operator's $HOME, environment, and shell rc files. Connecting\n# from a browser gives the SAME shell experience as the operator's\n# WSL terminal."
 User = "${MIOS_IDENTITY_USERNAME}"
 Group = "${MIOS_IDENTITY_USERNAME}"
-comment_2 = "# ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every\n# local uid can read in /proc), written to /run/credstore by mios-credential-apply.service\n# (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY."
-ImportCredential = ['mios.ttyd.password', 'mios.ttyd.user']
+comment_2 = "# No login: ttyd listens on a private socket in RuntimeDirectory. Only its owner and the Portal's process (the group)\n# may open it, and the Portal asks for its own login first."
+RuntimeDirectory = 'mios-ttyd-bash'
+SupplementaryGroups = 'mios-agent-pipe'
 ExecStart = '/usr/libexec/mios/mios-ttyd-launch bash'
 comment_3 = "\n"
 Restart = 'on-failure'
@@ -27494,8 +27490,9 @@ EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
 comment_1 = "# Run as the operator -- WSL interop's /init creates per-user\n# Windows interop sockets, so the agent service-user contexts\n# CAN'T exec /mnt/c/Windows/System32/powershell.exe (operator-\n# confirmed 2026-05-15 in mios-as-operator.sh's perm wall note).\n# The browser session is the operator's anyway -- single tenant."
 User = "${MIOS_IDENTITY_USERNAME}"
 Group = "${MIOS_IDENTITY_USERNAME}"
-comment_2 = "# ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every\n# local uid can read in /proc), written to /run/credstore by mios-credential-apply.service\n# (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY."
-ImportCredential = ['mios.ttyd.password', 'mios.ttyd.user']
+comment_2 = "# No login: ttyd listens on a private socket in RuntimeDirectory. Only its owner and the Portal's process (the group)\n# may open it, and the Portal asks for its own login first."
+RuntimeDirectory = 'mios-ttyd-powershell'
+SupplementaryGroups = 'mios-agent-pipe'
 ExecStart = '/usr/libexec/mios/mios-ttyd-launch powershell'
 comment_3 = "\n"
 Restart = 'on-failure'

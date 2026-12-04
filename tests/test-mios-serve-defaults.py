@@ -26,10 +26,10 @@ class TestServeDefaults(unittest.TestCase):
         ts = SSOT["tailscale"]
         self.assertIs(ts["serve"]["enabled"], True)
         routes = ts["serve"]["routes"]
-        for on in ("portal", "guacamole", "ttyd_bash"):
+        for on in ("portal", "guacamole"):
             self.assertIs(routes[on]["enabled"], True, on)
             self.assertIs(routes[on].get("require_auth"), True, on)  # each still proves its login before it publishes
-        for off in ("rdp", "rdp_gnome", "agent_share", "pgvector"):
+        for off in ("rdp", "rdp_gnome", "agent_share", "pgvector", "ttyd_bash"):      # the Portal shows the terminal
             self.assertIs(routes[off]["enabled"], False, off)
         self.assertIs(ts["services"]["enabled"], True)
         self.assertIs(ts["services"]["rdp-gnome"]["enabled"], True)

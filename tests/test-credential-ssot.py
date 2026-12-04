@@ -2790,43 +2790,6 @@ enabled = false
         r = self._apply("portal", operator=self._tier())
         self.assertIn("inbox: 0003-1.toml: merged identity.default_password", r.stderr)
 
-    def test_exec_ttyd_reads_only_the_credstore_and_no_ps_shows_the_operator_credential(self):
-        _envfile(self.d, "h.toml", f'[identity]\ndefault_password = "{OP_PASS}"\n', 0o644)   # host tier = operator's
-        self._apply("ttyd")
-        store = os.path.join(self.d, "credstore")
-        gen = self._ttyd_pw()
-        fake = os.path.join(self.bin, "ttyd")                  # a stand-in ttyd that sleeps
-        _envfile(self.bin, "ttyd", f"#!{sys.executable}\nimport time\ntime.sleep(30)\n", 0o755)
-        env = _clean_env({"PATH": self.bin, "CREDENTIALS_DIRECTORY": store,
-                          "MIOS_OPERATOR_PASSWORD": OP_PASS, "PYTHONPATH": LIB})
-        p = subprocess.Popen([sys.executable, CRED_CLI, "exec", "ttyd", "--", "-p", "1"], env=env)
-        try:
-            import time
-            cmdline = ""
-            for _ in range(50):
-                with open(f"/proc/{p.pid}/cmdline", "rb") as fh:
-                    cmdline = fh.read().replace(b"\0", b" ").decode()
-                if fake in cmdline:
-                    break
-                time.sleep(0.1)
-            self.assertIn(f"-c {OP_USER}:{gen} -p 1", cmdline, "ttyd did not get the credstore login")
-            seen = cmdline
-            if os.geteuid() == 0:   # what ANOTHER local uid reads in /proc (ps as nobody)
-                seen = subprocess.run([sys.executable, "-c", "import os,sys; os.setgid(65534); os.setuid(65534); "
-                                       "sys.stdout.write(open(sys.argv[1],'rb').read().replace(b'\\0',b' ').decode())",
-                                       f"/proc/{p.pid}/cmdline"], capture_output=True, text=True, timeout=30).stdout
-                self.assertIn(f"-c {OP_USER}:", seen, "the nobody read saw nothing")
-            for shared in (OP_PASS, V_DEFAULT):
-                self.assertNotIn(shared, seen, "a shared credential is readable in /proc")
-        finally:
-            p.kill()
-            p.wait()
-        r = subprocess.run([sys.executable, CRED_CLI, "exec", "ttyd", "--", "-p", "1"],
-                           env=dict(env, CREDENTIALS_DIRECTORY=os.path.join(self.d, "absent")),
-                           capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 3, "exec ttyd started without an applied login")
-        self.assertIn("mios-credential apply ttyd", r.stderr)
-
     def test_positive_portal_credstore_and_restart_only_on_change(self):
         r = self._apply("portal")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -3274,11 +3237,13 @@ class TestReconcilerUnit(unittest.TestCase):
                          ["mios-credential-apply.service: runs mios-credential apply without "
                           "/var/lib/mios/credential-apply in ReadWritePaths="])
 
-    def test_ttyd_units_import_their_own_login(self):
-        for name in ("mios-ttyd-bash.service", "mios-ttyd-powershell.service"):
-            u = _unit_settings(name)
-            self.assertEqual(sorted(u.get("ImportCredential", [])), ["mios.ttyd.password", "mios.ttyd.user"], name)
-            self.assertIn("mios-credential-apply.service", " ".join(u.get("After", [])), name)
+    def test_the_web_terminals_have_no_login_on_a_command_line(self):
+        for variant in ("bash", "powershell"):
+            u = _unit_settings(f"mios-ttyd-{variant}.service")
+            self.assertEqual(u.get("ImportCredential", []), [], "ttyd gets a login again")
+            self.assertEqual(u["RuntimeDirectory"], [f"mios-ttyd-{variant}"])
+            self.assertIn("mios-agent-pipe", u["SupplementaryGroups"], "the Portal cannot open the terminal's socket")
+        self.assertIn("mios-agent-pipe", " ".join(_unit_settings("mios-agent-pipe.service")["SupplementaryGroups"]))
 
     def test_timer_reconciliation_preserves_active_sessions_from_ssot(self):
         import tomllib

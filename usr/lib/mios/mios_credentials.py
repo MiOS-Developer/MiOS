@@ -1,6 +1,6 @@
 # AI-hint: The ONE fail-closed credential resolution over the layered mios.toml SSOT (vendor < host < user + mios.d) -- account names, passwords, service account and persistent AutoLogon for every MiOS image pipeline (Windows answer files/DISM/UUP/ISO via the JSON projection, Linux image/installer/firstboot via the CLI).
 # AI-related: usr/lib/mios/mios_toml.py, usr/libexec/mios/mios-credential, usr/libexec/mios/win/unattend_gen.py
-# AI-functions: CredentialError, resolve, windows_projection, identity_field, sysrescue, password_hash, bake_password_hash, operator_load, secrets_env_path, surface_password, surface_user, portal_login, Ledger, enabled_surfaces, scrub_leftovers, inbox_submit, ingest_inbox, apply_lock, publish_operator_toggles, apply, ttyd_argv
+# AI-functions: CredentialError, resolve, windows_projection, identity_field, sysrescue, password_hash, bake_password_hash, operator_load, secrets_env_path, surface_password, surface_user, portal_login, Ledger, enabled_surfaces, scrub_leftovers, inbox_submit, ingest_inbox, apply_lock, publish_operator_toggles, apply
 """Layered SSOT credential resolver. There is NO built-in credential default:
 a missing or empty key raises CredentialError naming the key.
 
@@ -2319,15 +2319,3 @@ def login_report(surface: str, data: dict, *, reveal: bool = False, env=None) ->
     return lines
 
 
-def ttyd_argv(args: list, env=None) -> list:
-    """ttyd argv with -c user:password before ARGS, from the credstore `mios-credential apply
-    ttyd` writes (the ttyd units ImportCredential= it): the service uid never re-resolves tiers
-    it cannot fully read (root's secrets.env). ttyd takes the login only on argv, which every
-    local uid can read in /proc, so it is ttyd's OWN login, never the operator credential
-    (surface_password); ttyd behind the Portal session is the tracked follow-up."""
-    env = os.environ if env is None else env
-    pw, user = _imported(env, "mios.ttyd.password"), _imported(env, "mios.ttyd.user")
-    if not (pw and user):
-        raise CredentialError("no applied ttyd login ($CREDENTIALS_DIRECTORY/mios.ttyd.*): "
-                              "run `mios-credential apply ttyd`, then restart the ttyd unit")
-    return ["ttyd", "-c", f"{user}:{pw}"] + list(args)

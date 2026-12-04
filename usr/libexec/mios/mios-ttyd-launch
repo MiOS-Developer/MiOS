@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-hint: Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml (the bash terminal opens the remote logon, `miosd remote-login web`, unless [ttyd].bash_shell is set or [terminal.remote_login].web_entry is off), then execs it through mios-credential exec ttyd, which adds ttyd's own login from the credstore root writes.
+# AI-hint: Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml (the bash terminal opens the remote logon, `miosd remote-login web`, unless [ttyd].bash_shell is set or [terminal.remote_login].web_entry is off), then execs it on a private socket that only the owner and the Portal may open, so no password is on its command line.
 # AI-related: /usr/libexec/mios/mios-ttyd-launch, /etc/mios/userenv.sh, /usr/libexec/mios/mios-powershell, /usr/libexec/mios/mios-credential, /usr/libexec/mios/mios-toml-get, /etc/mios/mios.toml, /usr/share/mios/mios.toml, mios-powershell
 set -euo pipefail
 if [[ -r /etc/mios/userenv.sh ]]; then source /etc/mios/userenv.sh; fi
@@ -22,7 +22,6 @@ case "$VARIANT" in
 esac
 
 if [[ "$VARIANT" == "bash" ]]; then
-    PORT="${MIOS_PORTS_TTYD_BASH:-8310}"
     SHELL_CMD="${MIOS_TTYD_BASH_SHELL:-}"
     if [[ -z "$SHELL_CMD" ]]; then
         # No explicit [ttyd].bash_shell: the web terminal opens the remote logon
@@ -41,21 +40,24 @@ if [[ "$VARIANT" == "bash" ]]; then
         fi
     fi
 else
-    PORT="${MIOS_PORTS_TTYD_POWERSHELL:-8320}"
     SHELL_CMD="${MIOS_TTYD_POWERSHELL_SHELL:-/usr/libexec/mios/mios-powershell --shell}"
 fi
 
-BIND="${MIOS_TTYD_BIND:-127.0.0.1}"
 SSL_CERT="${MIOS_TTYD_SSL_CERT:-}"
 SSL_KEY="${MIOS_TTYD_SSL_KEY:-}"
 WRITABLE="${MIOS_TTYD_WRITABLE:-true}"
 MAX_CLIENTS="${MIOS_TTYD_MAX_CLIENTS:-0}"
 
-# The login is always on: mios-credential exec ttyd adds -c from the credstore
-# mios-credential-apply.service writes ($CREDENTIALS_DIRECTORY, the unit's
-# ImportCredential=) and refuses to start (exit 3) without one -- no literal login.
-# It is ttyd's OWN login, never the operator credential (-c is visible in /proc).
-ARGS=("-p" "$PORT" "-i" "$BIND")
+# ttyd takes a password only on its command line, where every account on the machine can read it. So it has none: it
+# listens on a private socket ([ttyd].socket), which its owner and the Portal's process may open (mode 0660, the group).
+# The Portal asks for its own login first.
+SOCKET="${MIOS_TTYD_SOCKET:-$("$_here/mios-toml-get" ttyd socket 2>/dev/null || true)}"
+SOCKET="${SOCKET//\{variant\}/$VARIANT}"
+if [[ "$SOCKET" != /* ]]; then
+    echo "Mios-ttyd-launch: the web terminal needs an absolute [ttyd].socket" >&2
+    exit 2
+fi
+ARGS=("-i" "$SOCKET" "-U" "$(id -un):mios-agent-pipe")
 if [[ "${WRITABLE,,}" == "true" || "$WRITABLE" == "1" ]]; then
     ARGS+=("-W")
 fi
@@ -68,7 +70,7 @@ if [[ -n "$SSL_CERT" && -n "$SSL_KEY" ]] \
 fi
 
 ARGS+=("-T" "xterm-256color")
-ARGS+=("-t" "titleFixed=MiOS ttyd [$VARIANT @ $BIND:$PORT]")
+ARGS+=("-t" "titleFixed=MiOS ttyd [$VARIANT]")
 ARGS+=("-t" "fontSize=${MIOS_TTYD_FONT_SIZE:-14}")
 TTYD_PAGE="${MIOS_TTYD_PAGE_PATH:-$("$_here/mios-toml-get" ttyd page_path 2>/dev/null || true)}"
 if [[ -n "${MIOS_TTYD_PAGE_PATH:-}" && ! -r "$TTYD_PAGE" ]]; then
@@ -79,4 +81,4 @@ if [[ -n "$TTYD_PAGE" && -r "$TTYD_PAGE" ]]; then ARGS+=("-I" "$TTYD_PAGE"); fi 
 
 read -r -a SHELL_ARGV <<< "$SHELL_CMD"
 
-exec "$_here/mios-credential" exec ttyd -- "${ARGS[@]}" "${SHELL_ARGV[@]}"
+exec ttyd "${ARGS[@]}" "${SHELL_ARGV[@]}"

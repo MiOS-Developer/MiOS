@@ -188,22 +188,14 @@ class TestPortalEdge(unittest.TestCase):
             with open(page, "w", encoding="utf-8") as fh:
                 fh.write("<html><head></head></html>")
             launcher = os.path.join(ROOT, "usr/libexec/mios/mios-ttyd-launch")
-            # The launcher takes ttyd's own login from the credstore root writes (the unit's
-            # ImportCredential= hands it over as $CREDENTIALS_DIRECTORY), never from a tier.
-            creds = os.path.join(tmp, "creds")
-            os.mkdir(creds)
-            for name, text in (("mios.ttyd.password", "fixture-edge-login"), ("mios.ttyd.user", "fixop")):
-                with open(os.path.join(creds, name), "w", encoding="utf-8") as fh:
-                    fh.write(text)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], MIOS_TTYD_PAGE_PATH=page,
-                       CREDENTIALS_DIRECTORY=creds)
+                       MIOS_TTYD_SOCKET=tmp + "/{variant}.sock")
             good = subprocess.run(["bash", launcher, "bash"], env=env, capture_output=True, text=True)
             self.assertEqual(good.returncode, 0, good.stderr)
             self.assertIn(page, good.stdout)
-            # Negative: with no applied login the terminal is refused, never opened.
-            none = subprocess.run(["bash", launcher, "bash"], env=dict(env, CREDENTIALS_DIRECTORY=os.path.join(tmp, "absent")),
-                                  capture_output=True, text=True)
-            self.assertEqual((none.returncode, none.stdout), (3, ""), none.stderr)
+            # Negative: without a socket of its own the terminal is refused, never opened on a port.
+            none = subprocess.run(["bash", launcher, "bash"], env=dict(env, MIOS_TTYD_SOCKET="8310"), capture_output=True, text=True)
+            self.assertEqual((none.returncode, none.stdout), (2, ""), none.stderr)
             env["MIOS_TTYD_PAGE_PATH"] = os.path.join(tmp, "missing.html")
             bad = subprocess.run(["bash", launcher, "bash"], env=env, capture_output=True, text=True)
             self.assertEqual(bad.returncode, 2)
@@ -219,14 +211,9 @@ class TestPortalEdge(unittest.TestCase):
             with open(fake, "w", encoding="utf-8") as fh:
                 fh.write("#!" + sys.executable + "\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
             os.chmod(fake, 0o700)
-            creds = os.path.join(tmp, "creds")
-            os.mkdir(creds)
-            for name, text in (("mios.ttyd.password", "fixture-edge-login"), ("mios.ttyd.user", "fixop")):
-                with open(os.path.join(creds, name), "w", encoding="utf-8") as fh:
-                    fh.write(text)
             launcher = os.path.join(ROOT, "usr/libexec/mios/mios-ttyd-launch")
             env = {k: v for k, v in os.environ.items() if k != "MIOS_TTYD_BASH_SHELL"}
-            env.update(PATH=tmp + os.pathsep + os.environ["PATH"], CREDENTIALS_DIRECTORY=creds,
+            env.update(PATH=tmp + os.pathsep + os.environ["PATH"], MIOS_TTYD_SOCKET=tmp + "/{variant}.sock",
                        MIOS_TTYD_PAGE_PATH="", MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY="true",
                        MIOS_TERMINAL_REMOTE_LOGIN_WORKER="/usr/bin/miosd")
 
@@ -238,6 +225,16 @@ class TestPortalEdge(unittest.TestCase):
             self.assertEqual(web.returncode, 0, web.stderr)
             argv = json.loads(web.stdout)
             self.assertEqual(argv[-5:], ["/usr/bin/miosd", "remote-login", "web", "--root", "/"])
+            # Every account on the machine can read a command line: there is no password on it, not even one that is
+            # in the environment, and no port. Only the owner and the Portal's process may open the socket.
+            secret = launch(MIOS_TTYD_AUTH_USER="owner", MIOS_TTYD_AUTH_PASS="planted-password",
+                            CREDENTIALS_DIRECTORY=tmp)
+            for text in (web.stdout, secret.stdout):
+                self.assertNotIn("planted-password", text)
+                self.assertFalse({"-c", "--credential", "-p", "--port"} & set(json.loads(text)), text)
+                line = json.loads(text)
+                self.assertEqual(line[line.index("-i") + 1], tmp + "/bash.sock")
+                self.assertTrue(line[line.index("-U") + 1].endswith(":mios-agent-pipe"))
             off = launch(MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY="false")
             self.assertEqual((off.returncode, json.loads(off.stdout)[-1]), (0, "/bin/bash"), off.stderr)
             explicit = launch(MIOS_TTYD_BASH_SHELL="/bin/zsh -l")
@@ -312,7 +309,7 @@ class TestPortalEdge(unittest.TestCase):
         with open(os.path.join(ROOT, "usr", "libexec", "mios", "mios-ttyd-launch"), encoding="utf-8") as fh:
             launch = fh.read()
         self.assertIn('mios-toml-get" ttyd page_path', launch)
-        self.assertIn('mios-credential" exec ttyd --', launch)
+        self.assertIn('ARGS=("-i" "$SOCKET" "-U"', launch)
         self.assertIn('ARGS+=("-I" "$TTYD_PAGE")', launch)
         with open(os.path.join(ROOT, "automation", "41-services.sh"), encoding="utf-8") as fh:
             step = fh.read()

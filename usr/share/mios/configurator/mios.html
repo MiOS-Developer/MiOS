@@ -3467,8 +3467,6 @@
         <legend>ttyd -- bind + auth</legend>
         <label for="f-ttyd-enable">enable (master toggle)</label>
         <input type="text" id="f-ttyd-enable" data-key="ttyd.enable" data-type="bool" placeholder="true">
-        <label for="f-ttyd-bind">bind (127.0.0.1 = local-only)</label>
-        <input type="text" id="f-ttyd-bind" data-key="ttyd.bind" placeholder="127.0.0.1">
         <label for="f-ttyd-expose">phone access over Tailscale HTTPS
           <span style="opacity:.6">(tailnet-only, not public; needs tailscale.serve.enabled; login = ttyd's own auth_pass below, never the [identity] credential -- refused until auth_pass is set)</span></label>
         <input type="text" id="f-ttyd-expose" data-key="tailscale.serve.routes.ttyd_bash.enabled" data-type="bool" placeholder="false">

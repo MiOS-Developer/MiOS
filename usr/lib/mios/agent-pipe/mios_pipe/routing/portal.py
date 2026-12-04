@@ -831,9 +831,17 @@ async def portal_swarm_logic(request: Request) -> JSONResponse:
     return JSONResponse({"agents": agents, "up": up,
                          "total": len(agents), "ts": int(time.time())})
 
+
+def _terminal_socket(port: int) -> str:
+    """The private socket of the web terminal behind this port ([ttyd].socket). Only its owner and this process may open it."""
+    for variant in ("bash", "powershell"):
+        if port == _portal_port(f"MIOS_PORTS_TTYD_{variant.upper()}", f"ttyd_{variant}", 0):
+            return str(_pcfg("ttyd", "socket", "") or "").replace("{variant}", variant)
+    return ""
+
 async def portal_term_ws_logic(ws: WebSocket, port: int):
     """Same-origin WebSocket bridge to a loopback ttyd. The operator's device
-    reaches the portal but NOT ttyd's 127.0.0.1:<port> directly (loopback-only,
+    reaches the portal but NOT ttyd directly (a private socket,
     not tailscale-served), so the native xterm embed connects here and we proxy
     to ttyd inside the VM -- works from any device with no per-port serve."""
     if PORTAL_REQUIRE_LOGIN and not _portal_token_ok(
@@ -845,16 +853,11 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
         await ws.close(code=1008)
         return
     await ws.accept(subprotocol="tty")
-    import mios_credentials
-    kw = portal_proxy.ttyd_ws_connect_kwargs(
-        websockets.connect,
-        mios_credentials._imported(os.environ, "mios.ttyd.user"),
-        mios_credentials._imported(os.environ, "mios.ttyd.password"),
-    )
     try:
-        upstream = await websockets.connect(f"ws://127.0.0.1:{port}/ws", **kw)
+        upstream = await websockets.unix_connect(_terminal_socket(port), "ws://localhost/ws", subprotocols=["tty"],
+                                                 max_size=None, open_timeout=10)
     except Exception as e:
-        log.warning("portal term proxy: ttyd :%s connect failed -- %s", port, e)
+        log.warning("portal term proxy: terminal :%s connect failed -- %s", port, e)
         try:
             await ws.close(code=1011)
         except Exception:

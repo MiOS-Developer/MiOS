@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import html
 import inspect
 import json
@@ -331,20 +330,6 @@ async def proxy_search(request: Request, *, verify: Any = _PROBE_VERIFY_TLS) -> 
     import mios_toml
     sp = int(mios_toml.resolved_export("MIOS_PORTS_SEARXNG"))
     return await proxy_http(request, sp, "search", {sp: {"port": sp, "local": f"http://127.0.0.1:{sp}/"}}, verify=verify)
-
-
-def ttyd_ws_connect_kwargs(ws_connect: Any, user: str, password: str) -> dict[str, Any]:
-    """Build websockets.connect kwargs with Basic auth for ttyd when credstore values exist."""
-    kw: dict[str, Any] = {"subprotocols": ["tty"], "max_size": None, "open_timeout": 10}
-    if user and password:
-        raw = f"{user}:{password}".encode("utf-8")
-        hdrs = {"Authorization": "Basic " + base64.b64encode(raw).decode("ascii")}
-        sig = inspect.signature(ws_connect).parameters
-        if "additional_headers" in sig:
-            kw["additional_headers"] = hdrs
-        elif "extra_headers" in sig:
-            kw["extra_headers"] = hdrs
-    return kw
 
 
 async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False) -> None:

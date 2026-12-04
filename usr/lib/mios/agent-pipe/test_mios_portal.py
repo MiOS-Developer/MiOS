@@ -2412,28 +2412,26 @@ def test_portal_proxy_and_new_routes():
         sx_port = _VENDOR["ports"]["searxng"]
         check("/portal/search targets SSOT SearXNG port", sr.status_code == 200 and captured_targets == [f"http://127.0.0.1:{sx_port}/search?q=linux"], str(captured_targets))
 
-        # ttyd Basic auth header from credstore
+        # The web terminal has no login of its own and no port: the Portal opens its private socket ([ttyd].socket)
         ws_calls = []
         class _FakeUpWS:
             async def send(self, d): pass
             async def close(self): pass
             def __aiter__(self): return self
             async def __anext__(self): raise StopAsyncIteration
-        async def _fake_ws_connect(url, subprotocols=None, max_size=None, open_timeout=None, additional_headers=None):
-            ws_calls.append((url, additional_headers))
+        async def _fake_unix_connect(path, uri=None, **kwargs):
+            ws_calls.append((path, uri, kwargs))
             return _FakeUpWS()
-        mios_portal.websockets = types.SimpleNamespace(connect=_fake_ws_connect)
+        mios_portal.websockets = types.SimpleNamespace(unix_connect=_fake_unix_connect)
         class _DoneWS(_FakeWS):
             async def receive(self): return {"type": "websocket.disconnect"}
             async def send_bytes(self, b): pass
             async def send_text(self, t): pass
-        with _tempfile.TemporaryDirectory() as cdir:
-            open(_os.path.join(cdir, "mios.ttyd.user"), "w").write("op")
-            open(_os.path.join(cdir, "mios.ttyd.password"), "w").write("pw123")
-            with _mock.patch.dict(_os.environ, {"CREDENTIALS_DIRECTORY": cdir}):
-                asyncio.run(mios_portal.portal_term_ws_logic(_DoneWS(None), 9305))
-        want_auth = "Basic " + base64.b64encode(b"op:pw123").decode("ascii")
-        check("portal_term_ws_logic attaches ttyd Basic auth header", ws_calls and ws_calls[0][1].get("Authorization") == want_auth, str(ws_calls))
+        with _mock.patch.dict(_os.environ, {"MIOS_PORTS_TTYD_BASH": "9305"}):
+            asyncio.run(mios_portal.portal_term_ws_logic(_DoneWS(None), 9305))
+        check("the terminal bridge opens the private socket, with no password anywhere",
+              ws_calls and ws_calls[0][0].endswith("/mios-ttyd-bash/ttyd.sock") and "additional_headers" not in ws_calls[0][2]
+              and "extra_headers" not in ws_calls[0][2], str(ws_calls))
 
         # proxy_ws: valid path, unknown port (1008), ws_connect=None (1011), and traversal payloads (1008)
         class _ProbeWS:

@@ -2839,6 +2839,19 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
             self.assertIn("POSTGRES_PASSWORD=my_existing_db_password_123", content)
             self.assertIn("K3S_TOKEN=", content)
 
+    def test_no_unit_puts_a_password_on_a_command_line(self):
+        """Every account on the machine can read a command line. A new finding here is a new leak."""
+        import re
+        import tomllib
+        with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            data = tomllib.load(f)
+        secret = re.compile(r"--(?:password|passwd|token|secret|api-?key)[ =]|\$\{?[A-Z_]*(?:PASSWORD|_PASS\b|TOKEN|SECRET|API_KEY)", re.I)
+        found = {name for kind in ("units", "user_units", "containers", "pods") for name, unit in data.get(kind, {}).items()
+                 for part in (unit.values() if isinstance(unit, dict) else ()) if isinstance(part, dict)
+                 for key, value in part.items() if re.match("Exec|PodmanArgs|HealthCmd", key)
+                 for line in (value if isinstance(value, list) else [value]) if secret.search(str(line))}
+        self.assertEqual(found, {"mios-ha-bootstrap.service"}, "a unit puts a secret on its command line")   # never runs: disabled
+
     def test_each_service_gets_its_own_key_and_no_other(self):
         with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
             folder = os.path.join(tmpdir, "secrets")
