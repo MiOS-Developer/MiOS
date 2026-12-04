@@ -788,17 +788,21 @@ def session_key(password: str) -> bytes | None:
     """This machine's own key for the Portal's sessions while the Portal still has a published password, else None."""
     if password not in published_defaults("portal") | set(_RETIRED_PASSWORDS):
         return None
+    import fcntl
     try:
-        try:
-            with open(os.open(SESSION_KEY, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as fh:
-                fh.write(os.urandom(32))
-        except FileExistsError:
-            pass
-        with open(SESSION_KEY, "rb") as fh:
+        with open(os.open(SESSION_KEY, os.O_CREAT | os.O_RDWR, 0o600), "r+b") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
             key = fh.read()
+            if len(key) != 32:      # new, or the power went out while it was written
+                key = os.urandom(32)
+                fh.seek(0)
+                fh.truncate()
+                fh.write(key)
+                fh.flush()
+                os.fsync(fh.fileno())
+            return key
     except OSError:
-        key = b""
-    return key if len(key) == 32 else os.urandom(32)        # no place for it: the sessions end with this process
+        return os.urandom(32)       # no place for it: the sessions end with this process
 
 
 def _generated_for_default(surface: str, got: dict, ledger, create: bool) -> dict:
