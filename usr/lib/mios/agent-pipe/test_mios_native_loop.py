@@ -7,7 +7,12 @@
 import asyncio
 import contextvars
 import json
+import os
 import types
+
+# Some machines name their own models in the login environment. The test has its own.
+for _key in [key for key in os.environ if key.startswith(("MIOS_AGENT_PIPE_", "MIOS_REFINE_"))]:
+    del os.environ[_key]
 
 import mios_native_loop as M
 
