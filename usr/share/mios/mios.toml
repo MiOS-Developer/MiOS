@@ -1808,7 +1808,7 @@ nav = [
   { id = "settings",  label = "Settings" },
 ]
 # The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
-lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe", "model_router"]
+lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
 hide_apps = ["portal", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
              "chrome_cdp", "local_forge_repo"]
@@ -1831,8 +1831,7 @@ ttyd_powershell  = "PowerShell"
 llm_light        = "Light lane"
 cpu_node         = "CPU node"
 llm_heavy        = "Heavy lane"
-agent_pipe       = "agent-pipe"
-model_router     = "Model router"
+agent_pipe       = "MiOS AI"
 
 # Group headings by [ports.categories] table.
 [portal.home.category_labels]
@@ -21001,7 +21000,7 @@ ai_related = "/usr/bin/mios-portal, /usr/share/mios/portal/Host.qml, /etc/xdg/mi
 port_key = "open_webui"
 title = "MiOS AI"
 generic_name = "AI Chat"
-comment = "Chat with MiOS AI (Open WebUI at http://localhost:{port}/)"
+comment = "Chat with MiOS AI"
 icon = "chat-message-new-symbolic"
 categories = "Network;Chat;Utility;"
 keywords = "mios;ai;chat;assistant;agent;open;webui;llm;"
@@ -21321,16 +21320,6 @@ icon = "applications-science-symbolic"
 categories = "Development;Network;"
 keywords = "mios;hermes;agent;api;openai;v1;"
 ai_hint = "Desktop entry for the Hermes Agent gateway, opening its web dashboard (sessions, skills, stats); the API on [ports].hermes has no page to show."
-
-[desktop.launchers.mios-svc-llm-light]
-port_key = "llm_light"
-title = "MiOS LLM Light"
-generic_name = "Local LLM + Embedding Backend (llama-swap)"
-comment = "Open the LLM Light API surface (local model server)"
-icon = "applications-engineering-symbolic"
-categories = "Development;Network;"
-keywords = "mios;llm-light;llama-swap;llm;embedding;ai;"
-ai_hint = "Desktop entry for the LLM Light service providing the local LLM and embedding backend, used by agents to identify and launch the local inference server at port 11450."
 
 [desktop.launchers.mios-svc-searxng]
 port_key = "searxng"

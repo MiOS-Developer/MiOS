@@ -144,8 +144,8 @@ there are no vendor-hardcoded URLs anywhere (Architectural Law 5).
 ### The single endpoint contract
 
 `MIOS_AI_ENDPOINT` is the one OpenAI-v1-compatible endpoint every agent, CLI, and
-editor client targets. The live operator-facing gateway is **MiOS-Hermes**
-(port key `hermes`). The endpoint implements the OpenAI v1 REST protocol
+editor client targets: **MiOS-Agent-Pipe** (port key `agent_pipe`). It is the only
+address of MiOS AI; agents and inference lanes are behind it. The endpoint implements the OpenAI v1 REST protocol
 -- core surfaces: `GET /v1/models`, `POST /v1/chat/completions` (streaming SSE
 supported), `POST /v1/embeddings`. Auth: `Authorization: Bearer $MIOS_AI_KEY`
 (an empty key is accepted by the local stack). Tool calling (`tools` array,
@@ -179,9 +179,9 @@ grounded, tool-using work:
 
 | Service (unit) | Port key | Role |
 |---|---|---|
-| **MiOS-Agent-Pipe** (`mios-agent-pipe.service`) | `agent_pipe` | The orchestrator. Classifies each request, refines it, decomposes substantive asks into concurrent sub-tasks across lanes/agents, runs the tool-loop, then synthesizes + polishes. Fronts Hermes for every gateway (OWUI, Discord, future Slack/Telegram). |
+| **MiOS-Agent-Pipe** (`mios-agent-pipe.service`) | `agent_pipe` | The orchestrator. Classifies each request, refines it, decomposes substantive asks into concurrent sub-tasks across lanes/agents, runs the tool-loop, then synthesizes + polishes. The `MIOS_AI_ENDPOINT` front door for every gateway (OWUI, Discord, future Slack/Telegram). |
 | **MiOS-Prefilter** | `prefilter` | Injects `tool_choice=delegate_task` on fan-outable prompts, then forwards to Hermes. |
-| **MiOS-Hermes** (`hermes-agent.service`) | `hermes` | OpenAI-compat agent gateway -- sessions, native tool-calling, browser/CDP + skills. The canonical `MIOS_AI_ENDPOINT` front door. |
+| **MiOS-Hermes** (`hermes-agent.service`) | `hermes` | OpenAI-compat agent gateway -- sessions, native tool-calling, browser/CDP + skills. Behind the orchestrator. |
 | **MiOS-OpenCode** gateway | `opencode_gateway` | opencode -> OpenAI /v1 shim; built-but-gated / partial / introspection-only council peer the orchestrator dispatches code/doc work to (see aios-engineering-blueprint.md). Loopback only. |
 | **MiOS-OWUI** (Open WebUI) | `open_webui` | Browser front-end; its `OPENAI_API_BASE_URL` points at the agent plane. |
 | **MiOS-Search** (SearXNG) | `searxng` | Privacy-respecting metasearch backing the `web_search` tool. |

@@ -142,15 +142,17 @@ The resolved numbers behind those keys come from the `[ports]` SSOT:
 
 ### Base URL
 ```
-$MIOS_AI_ENDPOINT                    # in-image (unified contract; resolves to the hermes port)
-http://<host>:<[ports].hermes>/v1    # cross-host
+$MIOS_AI_ENDPOINT                # on the machine: http://localhost:<[ports].agent_pipe>/v1
+https://ai.<tailnet>.ts.net/v1   # the same MiOS AI from another machine, with the Portal login
 ```
+MiOS AI has one address. The inference lanes (CPU, GPU and so on) of this machine and the others are behind it, and it
+picks one. No client dials a lane. From another machine the API key is the token that `POST /portal/login` answers for
+the Portal password.
+
 All clients (CLI tools, the `mios` agent, IDE plugins, the desktop UI) MUST
 resolve through `MIOS_AI_ENDPOINT` -- vendor-hardcoded URLs are a Law-5 violation
 and fail audit (`automation/99-postcheck.sh`). The endpoint is the contract; the
-served port behind it (the agent gateway on `hermes`, the light lane on `llm_light`,
-or a reverse-proxy in front) is an implementation detail clients never
-encode.
+ports behind it are implementation details clients never encode.
 
 ### Authentication
 OpenAI's protocol expects `Authorization: Bearer <token>` on every request.
@@ -976,7 +978,7 @@ The full pipeline spans five phases owned by two repos:
 2. **NO-MKDIR-IN-VAR** -- every `/var/` path declared via `usr/lib/tmpfiles.d/*.conf`. **Never write to `/var/` at build time.** bootc forbids it; lint will fail.
 3. **BOUND-IMAGES** -- every Quadlet image symlinked into `/usr/lib/bootc/bound-images.d/`. Binder loop: `automation/01-system-files-overlay.sh`.
 4. **BOOTC-CONTAINER-LINT** -- must be the final `RUN` of `Containerfile`. No `--squash-all` (strips OCI metadata bootc needs).
-5. **UNIFIED-AI-REDIRECTS** -- all agents and tools target `MIOS_AI_ENDPOINT`. Vendor-hardcoded URLs are forbidden. The endpoint is served by the MiOS inference lanes (`mios-llm-light` primary; `mios-llm-heavy` gated) fronted by the MiOS-Hermes gateway (`hermes`) and the agent-pipe (`agent_pipe`) -- see [Where the surface is served](#where-the-surface-is-served).
+5. **UNIFIED-AI-REDIRECTS** -- all agents and tools target `MIOS_AI_ENDPOINT`. Vendor-hardcoded URLs are forbidden. The endpoint is the agent-pipe (`agent_pipe`), in front of the agents and the inference lanes (`mios-llm-light` primary; `mios-llm-heavy` gated) -- see [Where the surface is served](#where-the-surface-is-served).
 6. **UNPRIVILEGED-QUADLETS** -- every Quadlet declares `User=`, `Group=`, `Delegate=yes`. Documented root exceptions: `mios-ceph`, `mios-k3s`, `mios-forgejo-runner` (file headers explain why; heavy-lane images that must run as image-default root, e.g. SGLang's NVIDIA base, are similarly documented in their unit headers).
 
 ## A.5 Package management

@@ -7546,11 +7546,9 @@ $endMark
             forge_http       = 8300
             open_webui       = 8033
             code_server      = 8800
-            hermes           = 8642
             guacamole_web    = 8080
             ceph_dashboard   = 8444
             cockpit          = 8090
-            llm_light        = 8450
         }
         # HTTPS for Cockpit + Ceph (self-signed; click through once). All
         # logins default to the global MiOS password (mios.toml [identity].
@@ -7563,11 +7561,13 @@ $endMark
             @{ Key='cockpit';          Name='MiOS Cockpit';                 Scheme='https'; Path='/' }
             @{ Key='forge_http';       Name='MiOS Forge';                   Scheme='http';  Path='/' }
             @{ Key='searxng';          Name='MiOS Search (SearXNG)';        Scheme='http';  Path='/' }
-            @{ Key='hermes';           Name='MiOS Hermes API';              Scheme='http';  Path='/v1/models' }
-            @{ Key='llm_light';        Name='MiOS LLM Light API';           Scheme='http';  Path='/' }
             @{ Key='guacamole_web';    Name='MiOS Guacamole';               Scheme='http';  Path='/guacamole/' }
             @{ Key='ceph_dashboard';   Name='MiOS Ceph Dashboard';          Scheme='https'; Path='/' }
         )
+        # An earlier install listed these, which are behind MiOS AI and no page of their own.
+        foreach ($_old in 'MiOS Hermes API', 'MiOS LLM Light API') {
+            Remove-Item -LiteralPath (Join-Path $servicesDir "$_old.url") -Force -ErrorAction SilentlyContinue
+        }
         $_svcCreated = 0
         foreach ($_w in $_webLinks) {
             if ($_defaultPorts.Contains($_w.Key)) {

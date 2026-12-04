@@ -1,4 +1,4 @@
-<!-- AI-hint: Chapter 04: The Agentic AI Stack. Describes the routing of all AI interactions through the MIOS_AI_ENDPOINT (Hermes gateway, port key hermes). Details the primary front door on the agent_pipe port used to route requests and fan out tasks. Outlines the operation of the tool-loop gateway and session manager running on the hermes port. -->
+<!-- AI-hint: Chapter 04: The Agentic AI Stack. Describes the routing of all AI interactions through the MIOS_AI_ENDPOINT (agent-pipe, port key agent_pipe), which routes requests and fans out tasks. Outlines the operation of the tool-loop gateway and session manager running on the hermes port. -->
 
 # Chapter 04: The Agentic AI Stack
 
@@ -12,7 +12,7 @@ This chapter covers the documentation for **The Agentic AI Stack** under MiOS.
 
 #### Overview
 
-To avoid hardcoded vendor SDK dependencies, all intelligence pipelines on MiOS are routed through a single local endpoint on loopback named by `MIOS_AI_ENDPOINT` (the Hermes gateway on the `hermes` port). This endpoint abstractly translates chat-completions and embeddings requests to the active inference backend, ensuring client compatibility.
+To avoid hardcoded vendor SDK dependencies, all intelligence pipelines on MiOS are routed through a single local endpoint on loopback named by `MIOS_AI_ENDPOINT` (agent-pipe on the `agent_pipe` port). This endpoint abstractly translates chat-completions and embeddings requests to the active inference backend, ensuring client compatibility.
 
 #### Citation & Attribution References
 

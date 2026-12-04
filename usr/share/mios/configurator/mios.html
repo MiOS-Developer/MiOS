@@ -1695,7 +1695,7 @@
             <input type="text" id="f-sec-principal" data-key="security.principal_mode" placeholder="off">
             <label for="f-sec-token-ttl">token_ttl_s (scoped-token lifetime, seconds)</label>
             <input type="text" id="f-sec-token-ttl" data-key="security.token_ttl_s" data-type="int" placeholder="3600">
-            <label for="f-sec-require-auth">api_require_auth (gate the :8640 front door on a shared/per-caller key)</label>
+            <label for="f-sec-require-auth">api_require_auth (MiOS AI asks for a shared/per-caller key)</label>
             <input type="text" id="f-sec-require-auth" data-key="security.api_require_auth" data-type="bool" placeholder="false">
             <label for="f-sec-caller-keys">api_caller_keys_path (per-caller key → scoped principal map)</label>
             <input type="text" id="f-sec-caller-keys" data-key="security.api_caller_keys_path" placeholder="/etc/mios/ai/v1/caller-keys.json">
@@ -2007,7 +2007,7 @@
               node URLs or set a CIDR to auto-sweep a LAN segment.
             </p>
             <label for="f-a2a-nodes">nodes (CSV of peer /v1 URLs)</label>
-            <input type="text" id="f-a2a-nodes" data-key="a2a.nodes" data-array="csv" placeholder="http://172.20.0.5:8640,http://192.168.1.40:8640">
+            <input type="text" id="f-a2a-nodes" data-key="a2a.nodes" data-array="csv" placeholder="http://172.20.0.5:8700,http://192.168.1.40:8700">
             <label for="f-a2a-cidr">discover_cidr (auto-sweep a LAN segment, ≤256 hosts)</label>
             <input type="text" id="f-a2a-cidr" data-key="a2a.discover_cidr" placeholder="192.168.1.0/24">
             <label for="f-a2a-council">council (opt peers into the concurrent fan-out)</label>
@@ -2015,7 +2015,7 @@
             <label for="f-a2a-self">self_id (this pipe's own peer id; always self-excluded)</label>
             <input type="text" id="f-a2a-self" data-key="a2a.self_id" placeholder="local-mios">
             <label for="f-a2a-discover-port">discover_port (A2A protocol discovery port)</label>
-            <input type="text" id="f-a2a-discover-port" data-key="a2a.discover_port" data-type="int" placeholder="8640">
+            <input type="text" id="f-a2a-discover-port" data-key="a2a.discover_port" data-type="int" placeholder="8700">
             <label for="f-a2a-public-domain">public_domain (public domain for the agent passport)</label>
             <input type="text" id="f-a2a-public-domain" data-key="a2a.public_domain" placeholder="">
             <label for="f-a2a-protocol-version">protocol_version (A2A protocol version card conforms to)</label>
@@ -2237,17 +2237,14 @@
       <div class="section-body">
         <p style="color: var(--muted); font-size: 12px; margin: 0 0 12px;">
           Architectural Law 5: every MiOS surface speaks to one local
-          OpenAI-compatible endpoint. Canonical surface is the Agent-Pipe
-          orchestrator on :8640 (served model <code>MiOS AI</code>) &mdash; the
-          unified entrypoint that runs the full refine &rarr; route &rarr; dispatch
-          &rarr; polish chain and fronts Hermes-Agent (:8642) + the inference lanes.
-          Point clients here, NOT at the bare Hermes/llm-light leaf. Edit only when
-          swapping backends (external / direct).
+          OpenAI-compatible endpoint (served model <code>MiOS AI</code>). It refines
+          each request and picks the agent and the inference lane behind it. Point
+          every client here. Edit only to use another AI server instead.
         </p>
         <fieldset style="grid-column: 1 / -1;">
           <legend>ai</legend>
-          <label for="f-ai-endpoint">endpoint</label>
-          <input type="text" id="f-ai-endpoint" data-key="ai.endpoint" placeholder="http://localhost:8640/v1">
+          <label for="f-ai-endpoint">endpoint (the address of MiOS AI)</label>
+          <input type="text" id="f-ai-endpoint" data-key="ai.endpoint" placeholder="http://localhost:8700/v1">
           <label for="f-ai-agent-model">agent_model (served model id the orchestrator advertises)</label>
           <input type="text" id="f-ai-agent-model" data-key="ai.agent_model" placeholder="MiOS AI">
           <label for="f-ai-runtime-manifests">Agent runtime dependency manifests (comma-separated paths)</label>
@@ -3229,7 +3226,7 @@
         <label for="f-port-pgvector">pgvector (unified agent datastore)</label>
         <input type="text" id="f-port-pgvector" data-key="ports.pgvector" data-type="int" placeholder="5432">
         <label for="f-port-agent-pipe">agent_pipe (standalone router + refine + critic; fronts hermes)</label>
-        <input type="text" id="f-port-agent-pipe" data-key="ports.agent_pipe" data-type="int" placeholder="8640">
+        <input type="text" id="f-port-agent-pipe" data-key="ports.agent_pipe" data-type="int" placeholder="8700">
         <label for="f-port-opencode-gateway">opencode_gateway (opencode -&gt; /v1 council peer; loopback)</label>
         <input type="text" id="f-port-opencode-gateway" data-key="ports.opencode_gateway" data-type="int" placeholder="8633">
         <label for="f-port-adguard-ui">adguard_ui (AdGuard Home web UI + REST API)</label>
@@ -3355,9 +3352,7 @@
     </p>
     <div class="grid">
       <fieldset>
-        <legend>agent_pipe -- endpoint + backend</legend>
-        <label for="f-ap-endpoint">endpoint (where gateways POST chats)</label>
-        <input type="text" id="f-ap-endpoint" data-key="agent_pipe.endpoint" placeholder="http://localhost:8640/v1">
+        <legend>agent_pipe -- backend</legend>
         <label for="f-ap-backend">backend (where the pipe forwards to)</label>
         <input type="text" id="f-ap-backend" data-key="agent_pipe.backend" placeholder="http://localhost:8642/v1">
         <label for="f-ap-backend-model">backend_model (model id to forward as)</label>
@@ -3570,7 +3565,7 @@
       repeating verb sequences and codifies them as runnable
       skills. Every agent in the stack (mios-agent-pipe,
       MiOS-Hermes, MiOS-OpenCode) reads from the same catalog via
-      <code>/skills/*</code> on :8640 or the static
+      <code>/skills/*</code> of MiOS AI or the static
       <code>/var/lib/mios/skills/catalog.json</code> snapshot.
       Lower thresholds = more candidates + more operator review;
       raise <code>auto_promote_threshold</code> for stricter
@@ -5039,8 +5034,6 @@
     <div class="grid">
       <fieldset>
         <legend>[hermes] — gateway back-compat</legend>
-        <label for="f-herm-endpoint">endpoint</label>
-        <input type="text" id="f-herm-endpoint" data-key="hermes.endpoint" placeholder="http://localhost:${MIOS_PORTS_HERMES}/v1">
         <label for="f-herm-backend">backend (inference lane it fronts)</label>
         <input type="text" id="f-herm-backend" data-key="hermes.backend" placeholder="http://localhost:${MIOS_PORTS_LLM_LIGHT}">
         <label for="f-herm-model">model (mirrors [ai].model; back-compat)</label>
@@ -7040,7 +7033,7 @@ allow_libvirt_bridge   = true
 killswitch = false
 
 [ai]
-endpoint     = "http://localhost:8640/v1"
+endpoint     = "http://localhost:8700/v1"
 agent_model  = "MiOS AI"
 model        = "granite4.1:8b"
 embed_model  = "nomic-embed-text"
@@ -7123,7 +7116,7 @@ const HAS_FSA = typeof window.showSaveFilePicker === "function" &&
                 typeof window.showOpenFilePicker === "function";
 
 // ── Embed-aware context (CLIENT-LANE of WS-CONFIG) ───────────────
-// The MiOS Portal at :8640 embeds this same mios.html as its unified
+// The MiOS Portal embeds this same mios.html as its unified
 // Settings surface (a Settings gear opens GET /portal/configurator;
 // /configure opens the shell straight to it). Served same-origin over
 // HTTP we are behind the Portal, which OWNS persistence of the live

@@ -8,7 +8,7 @@ ingest_local.py — Embed chunks.jsonl against any OpenAI-API-compatible
 /v1/embeddings endpoint (LAW 5) and upsert into pgvector.
 
 Day-0 compatible. Works against:
-  - MiOS llm-light       (http://localhost:8642/v1)  ← canonical (LAW 5)
+  - MiOS AI              (http://localhost:8700/v1)  ← canonical (LAW 5)
   - Ollama               (http://localhost:11434/v1)
   - vLLM                 (http://localhost:8000/v1)
   - LM Studio            (http://localhost:1234/v1)
@@ -16,7 +16,7 @@ Day-0 compatible. Works against:
   - LiteLLM proxy        (http://localhost:4000/v1)
 
 Env vars (matches MiOS LAW 5: UNIFIED-AI-REDIRECTS):
-  MIOS_AI_ENDPOINT    — default http://localhost:8642/v1
+  MIOS_AI_ENDPOINT    — default http://localhost:8700/v1
   MIOS_AI_KEY         — default empty (local runtime accepts empty key)
   MIOS_AI_EMBED_MODEL — default nomic-embed-text (canonical mios.toml [ai].embed_model)
 
@@ -42,7 +42,7 @@ ingest_local.py — Embed chunks.jsonl against any OpenAI-API-compatible
 /v1/embeddings endpoint (LAW 5) and upsert into pgvector.
 
 Day-0 compatible. Works against:
-  - MiOS llm-light       (http://localhost:8642/v1)  ← canonical (LAW 5)
+  - MiOS AI              (http://localhost:8700/v1)  ← canonical (LAW 5)
   - Ollama               (http://localhost:11434/v1)
   - vLLM                 (http://localhost:8000/v1)
   - LM Studio            (http://localhost:1234/v1)
@@ -50,7 +50,7 @@ Day-0 compatible. Works against:
   - LiteLLM proxy        (http://localhost:4000/v1)
 
 Env vars (matches MiOS LAW 5: UNIFIED-AI-REDIRECTS):
-  MIOS_AI_ENDPOINT    — default http://localhost:8642/v1
+  MIOS_AI_ENDPOINT    — default http://localhost:8700/v1
   MIOS_AI_KEY         — default empty (local runtime accepts empty key)
   MIOS_AI_EMBED_MODEL — default nomic-embed-text (canonical mios.toml [ai].embed_model)
 

@@ -302,7 +302,7 @@ the deployed image via the `ctx` scratch stage and the
 
 - Project: https://github.com/ggerganov/llama.cpp -- swap proxy: https://github.com/mostlygeek/llama-swap
 - API surfaces (OpenAI-compatible): `/v1/models`, `/v1/chat/completions` (SSE + tools), `/v1/embeddings`, `/v1/completions`
-- 'MiOS' canonical endpoint: `MIOS_AI_ENDPOINT` (the `mios-llm-light` lane, port key `llm_light`, fronted by the Hermes gateway, port key `hermes`)
+- 'MiOS' canonical endpoint: `MIOS_AI_ENDPOINT` (agent-pipe, port key `agent_pipe`; the lanes are behind it)
 - Backends: GGUF models auto-swapped by llama-swap; heavy GPU lanes add vLLM / SGLang
 
 ### 3.16 Other local OpenAI-compatible runtimes (for Day-0 portability)
