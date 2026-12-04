@@ -144,7 +144,7 @@
       {"name": "mios-searxng", "state": "exited", "image": "docker.io/searxng/searxng:latest", "ports": [8800]}
     ],
     "accounts": [
-      {"name": "mios", "full": "MiOS", "uid": 1001, "admin": false, "role": "person"},
+      {"name": "mios", "full": "MiOS", "uid": 1001, "admin": false, "role": "MiOS system account"},
       {"name": "user", "full": "User", "uid": 1000, "admin": true, "role": "person"},
       {"name": "root", "full": "Super User", "uid": 0, "admin": true, "role": "system administrator"}
     ],

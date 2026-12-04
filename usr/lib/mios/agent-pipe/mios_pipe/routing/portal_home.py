@@ -204,9 +204,11 @@ def system_facts() -> Json:
     out: Json = {"kernel": os.uname().release}
     release = re.search(r'^PRETTY_NAME="?([^"\n]+)', _read("/etc/os-release"), re.M)
     cpu = re.search(r"^model name\s*:\s*(.+)$", _read("/proc/cpuinfo", 8192), re.M)
-    dmi = [_read(f"/sys/class/dmi/id/{k}", 200).strip() for k in ("sys_vendor", "product_name")]
+    vendor, product, board = (_read(f"/sys/class/dmi/id/{k}", 200).strip() for k in ("sys_vendor", "product_name", "board_name"))
+    if re.match(r"(?i)system product|to be filled|default string|$", product):  # a self-built machine is known by its board
+        product = board
     out.update({k: _text(v) for k, v in (("os", release and release.group(1)), ("cpu_model", cpu and cpu.group(1)),
-                                        ("model", " ".join(v for v in dmi if v))) if v})
+                                        ("model", f"{vendor} {product}".strip())) if v})
     ticks = [int(v) for v in _read("/proc/stat", 4096).split("\n", 1)[0].split()[1:9] if v.isdigit()]
     if len(ticks) >= 5:
         out["cpu_ticks"] = [sum(ticks) - ticks[3] - ticks[4], sum(ticks)]  # busy = not idle and not waiting for a disk
@@ -297,7 +299,7 @@ def accounts(users: Optional[list[Any]] = None, admins: Optional[list[str]] = No
         if os.path.basename(u.pw_shell) in ("nologin", "false", "sync", "halt", "shutdown", "git-shell", "") or 0 < u.pw_uid < 1000 or u.pw_uid >= 60000:
             continue
         out.append({"name": _text(u.pw_name, 64), "full": _text(u.pw_gecos.split(",")[0]), "uid": u.pw_uid, "admin": u.pw_uid == 0 or u.pw_name in admins,
-                    "role": "system administrator" if u.pw_uid == 0 else "person"})
+                    "role": "system administrator" if u.pw_uid == 0 else "MiOS system account" if u.pw_name.split("-")[0] == "mios" else "person"})
     return sorted(out, key=lambda a: (a["uid"] == 0, a["name"]))[:_MAX_LIST]
 
 

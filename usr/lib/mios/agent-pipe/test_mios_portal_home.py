@@ -170,9 +170,10 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(portal_home.containers({"port": {8400: info}, "name": {"mios-forge": info}}),
                          [{"name": "mios-forge", "state": "running", "image": "forgejo", "ports": [8400]}])
         users = [pwd.struct_passwd((n, "hash-never-sent", uid, uid, full, "/x", shell)) for n, uid, full, shell in
-                 (("root", 0, "Super User", "/bin/bash"), ("user", 1000, "A Person,,,", "/bin/bash"), ("bin", 1, "", "/sbin/nologin"), ("svc", 1002, "", "/usr/sbin/nologin"))]
+                 (("root", 0, "Super User", "/bin/bash"), ("mios", 1001, "", "/bin/bash"), ("user", 1000, "A Person,,,", "/bin/bash"), ("bin", 1, "", "/sbin/nologin"), ("svc", 1002, "", "/usr/sbin/nologin"))]
         rows = portal_home.accounts(users, ["user"])
-        self.assertEqual([(a["name"], a["full"], a["admin"]) for a in rows], [("user", "A Person", True), ("root", "Super User", True)])
+        self.assertEqual([(a["name"], a["full"], a["admin"], a["role"]) for a in rows],
+                         [("mios", "", False, "MiOS system account"), ("user", "A Person", True, "person"), ("root", "Super User", True, "system administrator")])
         self.assertNotIn("hash-never-sent", json.dumps(rows))
 
     def test_other_portals_are_asked_for_their_sign_in_page_only(self):
