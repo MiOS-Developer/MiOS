@@ -24,6 +24,12 @@ Vulkan, HIP, Metal, SYCL, CANN, Hexagon and OpenVINO backends; a schema entry is
 an implementation or a successful hardware probe. Unknown NPU/TPU devices stay
 explicitly unsupported while CPU remains an accurately labelled fallback.
 
+`/usr/libexec/mios/ai/compute_devices.py` lists the devices a machine really has:
+driver, usable APIs, total memory, and whether that memory is its own. The facts come
+from the kernel and the GPU's driver, never from an engine, because OpenVINO and
+Hexagon call an NPU a GPU. `--check FILE` refuses saved entries that are false, old or
+listed twice. It is a manual command: no service runs it and no lane reads it yet.
+
 ## Producer and installation
 
 `[llamacpp.distributed]` selects an exact official llama.cpp source commit. The
