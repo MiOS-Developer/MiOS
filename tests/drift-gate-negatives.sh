@@ -3248,8 +3248,8 @@ test_service_urls() {
     log "Testing check_service_urls"
     local toml="${ROOT}/usr/share/mios/mios.toml"
     local backup="${toml}.negbak"
-    local reg_tail='"ssh", "ttyd_bash", "ttyd_powershell", "whisper",'
-    local reg_head='  "adguard_dns", "adguard_ui", "agent_pipe", "ai_legacy", "arbiter", "ceph_dashboard",'
+    local reg_tail='"ttyd_powershell", "whisper",'
+    local reg_head='  "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard",'
     cp "$toml" "$backup"
 
     # (1) A port in NEITHER [urls] nor the register must FAIL. Dropping an entry
@@ -3259,7 +3259,7 @@ p,old,new=sys.argv[1],sys.argv[2],sys.argv[3]
 s=io.open(p,encoding="utf-8").read()
 assert s.count(old)==1,"non_addressable tail anchor moved"
 io.open(p,"w",encoding="utf-8",newline="\n").write(s.replace(old,new))' \
-        "$toml" "$reg_tail" '"ssh", "ttyd_bash", "ttyd_powershell",'
+        "$toml" "$reg_tail" '"ttyd_powershell",'
     MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_service_urls >/dev/null 2>&1 && die "check_service_urls passed with a port in neither [urls] nor the register"
     cp "$backup" "$toml"
 

@@ -1716,10 +1716,7 @@ class TestTailscaleServices(unittest.TestCase):
             self.assertIn(key, published, f"[ports].{key} has no named service")
         # These answer this machine's programs without a login; the Portal is published from portal_tailnet.
         every = {r["upstream"] for r in routes.values()}
-        self.assertEqual(every & {"agent_pipe", "ai_legacy"}, set())
-        self.assertNotIn("ai_legacy", data["firewall"]["open_ports"])
-        legacy = data["units"]["mios-ai-legacy-forward.service"]["Service"]
-        self.assertEqual(legacy["IPAddressDeny"].split(), data["remote"]["rdp"]["tailscale_cidrs"])
+        self.assertNotIn("agent_pipe", every)
 
     def test_a_forbidden_answer_counts_as_a_login(self):
         from unittest import mock

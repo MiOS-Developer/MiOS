@@ -166,7 +166,6 @@ strict_no_write = [
   "mios-ras-check.service",
   "mios-rdp-usb@.service",
   "mios-storage-link.service",
-  "mios-ai-legacy-forward.service", # socat forwards sockets only
   "mios-firewall-ports.service", # firewall-cmd asks the separate daemon to persist changes
   "mios-verify-root.service", # measures/verifies existing root files
   "mios-wol-proxy.service", # reads configuration and sends authenticated network packets
@@ -12001,7 +12000,6 @@ chrome_cdp_worker  = 9223    # CDP on the SECOND browser (mios-hermes-browser-wo
 otelcol_otlp       = 8575    # OpenTelemetry OTLP gRPC receiver on mios-otelcol (upstream default 4317).
 otelcol_ui         = 8580    # Jaeger all-in-one query UI on mios-otelcol (upstream default 16686).
 pxe_hub_api        = 8585    # matchbox gRPC/API on mios-pxe-hub (upstream default 8081; its HTTP side rides forge_http's band).
-ai_legacy        = 8640    # legacy AI endpoint
 field_live_chat  = 8642    # field live chat
 node             = 8650    # mios-node edge daemon
 whisper            = 8178     # mios-whisper: whisper.cpp streaming STT engine (audio band, index 0). Was a DEAD key: mios-whisper.container carried :-8178 with no SSOT row, so nothing could tune or collision-check it.
@@ -12023,9 +12021,8 @@ steam_stream_tcp   = 27037    # Steam Remote Play streaming, TCP. Valve-pinned
 stale_fallbacks = []
 
 # Allocated ports nothing references yet. SHRINK-ONLY (gate: check_ports_bound).
-# Per-key reasons: TASKS.jsonl task_261. ai_legacy (mios-ai-legacy-forward.service
-# ExecStart) and chrome_cdp_worker (hermes-worker.service) left once their units
-# named MIOS_PORTS_<KEY>. chrome_cdp_worker's binder is an `Environment=` line,
+# Per-key reasons: TASKS.jsonl task_261. chrome_cdp_worker (hermes-worker.service)
+# left once its unit named MIOS_PORTS_<KEY>. Its binder is an `Environment=` line,
 # which systemd does not expand; that is a binding-correctness question (shared
 # with llm_heavy in the same unit) this register does not measure.
 unbound = ["field_live_chat"]
@@ -12119,10 +12116,10 @@ members = ["oscontrol"]
 doc     = "Cross-OS bridges (Windows-side UI Automation executor). LOOPBACK-only."
 
 [ports.categories.node]
-base    = 8640
+base    = 8642
 stride  = 2
-members = ["ai_legacy", "field_live_chat", "", "", "", "node"]
-doc     = "Edge node, legacy AI endpoint, and field live chat ports."
+members = ["field_live_chat", "", "", "", "node"]
+doc     = "Field live chat and edge node ports."
 
 [ports.categories.audio]
 base    = 8178
@@ -12206,7 +12203,7 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # page in it, sunshine_web (Sunshine's pairing UI), stays local_only on the Blade.
 # vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
 non_addressable = [
-  "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "ai_legacy", "arbiter", "ceph_dashboard",
+  "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
   "hermes", "llm_heavy", "llm_light", "llm_distributed", "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
@@ -18513,7 +18510,6 @@ soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot"]
 # the WORK needs. See ADR-0016 D4.
 seat_side = [
   "mios-agent-pipe",            # the local front door; MIOS_AI_ENDPOINT points it at a blade
-  "mios-ai-legacy-forward",     # compatibility listener for the same local front door
   "hermes-dashboard",           # browser UI
   # CDP browser the agent tools drive. A seat runs it, and so does a Blade with the
   # agent-browser capability -- `mios-hermes-browser allowed` is its ExecCondition
@@ -25183,27 +25179,6 @@ Unit = 'mios-ai-firstboot.service'
 
 [units."mios-ai-firstboot.timer".Install]
 WantedBy = 'timers.target'
-
-[units."mios-ai-legacy-forward.service".Unit]
-comment = "# AI-hint: Permanent forwarder bridging legacy ai_legacy port (8640) to agent-pipe (8700), preserving backward compatibility for portal/configurator callers.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' AI Legacy Port Forwarder (8640 -> 8700)"
-After = 'network.target mios-agent-pipe.service'
-Wants = 'network.target'
-
-[units."mios-ai-legacy-forward.service".Service]
-Type = 'simple'
-ExecStart = '/usr/bin/socat TCP-LISTEN:${MIOS_PORTS_AI_LEGACY:-8640},fork,reuseaddr TCP:${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_PIPE:-8700}'
-comment_1 = "# socat hides its caller from agent-pipe, which would take a tailnet request for a local one."
-IPAddressDeny = '100.64.0.0/10 fd7a:115c:a1e0::/48'
-Restart = 'always'
-RestartSec = '5s'
-NoNewPrivileges = 'yes'
-ProtectSystem = 'strict'
-ProtectHome = 'yes'
-PrivateTmp = 'yes'
-
-[units."mios-ai-legacy-forward.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-aios-refresh.service".Unit]
 comment = "# AI-hint: Systemd unit to regenerate AIOS-native role systems from the SSOT and refresh the A2A fleet peer list (explicit nodes + mDNS/avahi discovery), providing the agent-pipe with updated verb catalogs and peer discovery.\n# AI-doc: usr/share/doc/mios/manual/system.md"

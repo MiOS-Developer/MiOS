@@ -378,7 +378,6 @@ class TestCliRequestPolicy(unittest.TestCase):
         ports = mios_toml.load_merged()["ports"]
         ap_port = str(ports["agent_pipe"])
         hermes_port = str(ports["hermes"])
-        legacy_port = str(ports["ai_legacy"])
         try:
             # Port prefix collision negative control: "870" must NOT match ":8700"
             with patch.object(self.cli, "resolve_system_prompt", return_value="LOCAL_PROMPT"):
@@ -405,17 +404,6 @@ class TestCliRequestPolicy(unittest.TestCase):
                 self.assertEqual(res_h, 0, self.errors.getvalue())
                 roles_h = [m.get("role") for m in json.loads(self.requests[0].content)["messages"]]
                 self.assertIn("system", roles_h)
-
-                # SSOT ai_legacy port is recognized dynamically without bare port literal
-                mios_toml.clear_cache()
-                res_leg = self.run_main(
-                    self.success,
-                    policy_env={"MIOS_AI_ENDPOINT": f"http://localhost:{legacy_port}/v1"},
-                    argv=["mios", "hello there"],
-                )
-                self.assertEqual(res_leg, 0, self.errors.getvalue())
-                roles_leg = [m.get("role") for m in json.loads(self.requests[0].content)["messages"]]
-                self.assertNotIn("system", roles_leg)
         finally:
             mios_toml.clear_cache()
 

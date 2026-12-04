@@ -311,7 +311,6 @@ disable mios-attest.service
 enable mios-account-sync.service
 enable mios-agent-pipe.socket
 enable mios-agent-share.service
-enable mios-ai-legacy-forward.service
 enable mios-ai.target
 enable mios-boot-diag.service
 enable mios-bootc-switch.service
