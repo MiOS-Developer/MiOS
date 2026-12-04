@@ -1532,11 +1532,12 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
     return rc, drift, forge_svc
 
 
-def render_policy(data: dict) -> dict:
+def render_policy(data: dict, people=()) -> dict:
     """The tailnet policy additions [tailscale.services] needs, rendered from the SSOT for
     the operator to review and apply in the admin console (this sync never edits policy):
     tagOwners for every host tag, autoApprovers.services so a tagged host is approved, and
-    one grant per service for its clients and hosts to reach its endpoint ports. Service
+    one grant per service for its clients, its hosts and the `people` PostgreSQL gives it
+    (mios_access.people) to reach its endpoint ports. Service
     DEFINITIONS (name + ports) are made in the admin console or API, not the policy file."""
     ts = data.get("tailscale") or {}
     # Every defined service is covered, switched on or not: the policy lands before the toggle.
@@ -1553,7 +1554,8 @@ def render_policy(data: dict) -> dict:
         nums = sorted({int(ep["port"]) for ep in s["endpoints"]})
         # A grant's ip list takes bare ports for a svc: dst (the tailnet docs' own form); the
         # service definition names its endpoints by transport, and TCP is the only one.
-        grants.append({"src": sorted(set(s["clients"]) | set(host_tags)), "dst": [s["svc"]],
+        logins = {p["tailscale"] for p in people if p["tailscale"] and s["key"] in p["services"]}
+        grants.append({"src": sorted(logins | set(s["clients"]) | set(host_tags)), "dst": [s["svc"]],
                        "ip": [str(n) for n in nums]})
         defs.append({"name": s["svc"], "ports": [f"tcp:{n}" for n in nums], "data": s["data"],
                      "comment": "endpoints: " + ", ".join(ep["name"] for ep in s["endpoints"])})
@@ -1991,8 +1993,13 @@ def main() -> int:
     if "--policy" in sys.argv:
         # The tailnet policy additions for the operator to review; vendor + host only, and
         # nothing is applied -- policy, tags and approvals are admin-console decisions.
+        import mios_access  # only here: the network does not depend on it
+        people = mios_access.load()
+        if people is None:
+            _log("policy: no valid signed copy of the people in PostgreSQL -- only the owner gets access")
         try:
-            print(json.dumps(render_policy(mios_toml.derive_ports(mios_toml.base_view())), indent=2))
+            print(json.dumps(render_policy(mios_toml.derive_ports(mios_toml.base_view()),
+                                           mios_access.people(people or [])), indent=2))
         except (mios_toml.LayerError, ValueError) as exc:
             _log(f"policy: {exc}")
             return 3

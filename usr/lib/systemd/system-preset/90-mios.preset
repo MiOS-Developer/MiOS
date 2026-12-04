@@ -357,7 +357,6 @@ enable mios-sync-theme.service
 enable mios-thermald.service
 enable mios-ttyd-bash.service
 enable mios-ttyd-powershell.service
-enable mios-userdb-render.service
 enable mios-verify-root.service
 enable mios-verify.service
 enable mios-vfio-setup.service

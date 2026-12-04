@@ -1090,15 +1090,12 @@ comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-account-
 Description = "'MiOS' live PostgreSQL-to-OS user account sync daemon"
 Documentation = 'file:///usr/libexec/mios/mios-account-sync'
 After = 'mios-pgvector.service'
-Requires = 'mios-pgvector.service'
-StartLimitIntervalSec = '300'
-StartLimitBurst = '5'
+Wants = 'mios-pgvector.service'
 
 [units."mios-account-sync.service".Service]
-comment = '# Ensure postgres container is ready before launching the daemon'
+comment = "# Without PostgreSQL it follows its signed copy. /etc stays read-only until the owner lets it change logins."
 Type = 'simple'
 EnvironmentFile = '-/etc/mios/install.env'
-ExecStartPre = "/usr/libexec/mios/mios-pg-query -c 'SELECT 1'"
 ExecStart = '/usr/libexec/mios/mios-account-sync --daemon'
 Restart = 'always'
 RestartSec = '10s'
@@ -1171,9 +1168,18 @@ name = ""
 pronouns = ""
 bio = ""
 
+# [accounts] -- the people in PostgreSQL decide who has a login and who reaches which service;
+# usr/lib/mios/mios_access.py says how a person is written there. Nobody else has access, and the
+# owner's login (UID 1000) is never changed.
 [accounts]
 db_backed = true
 db_render_prefs = false
+# What PostgreSQL really changes: "logins" (the Linux logins of this machine) and "image" (an image built
+# here carries the list of people). Everything else is only reported: sudo /usr/libexec/mios/mios-account-sync
+apply = []
+# The Linux groups PostgreSQL decides about. wheel, docker and libvirt give full control of the machine:
+# name them only once PostgreSQL asks every program for a password.
+groups = []
 
 # ----------------------------------------------------------------------------
 # [mios] -- AI Agent Persona. Replaces hardcoded identity strings in the
@@ -2643,8 +2649,8 @@ enable = false
 # Turn one on with `systemctl enable --now <unit>`.
 [security.preset_hold]
 units = [
-  # Logins and sshd.
-  "mios-account-sync.service", "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
+  # sshd.
+  "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
   # Keyboards and programs: a policy that does not know them blocks them.
   "usbguard.service", "fapolicyd.service",
   # Network.
@@ -13491,9 +13497,9 @@ upstream = "rdp_gnome"
 # A service is offered while EVERY route of it answers, or, with partial = true, while any does. A route that is down
 # then keeps its port, where Tailscale answers 502: it routes a name only to a machine that has every port of it.
 #
-# `clients` (default the table's) is who the tailnet grant lets reach it: the tailnet's owner,
-# because these are terminals, an IDE and consoles; "autogroup:member" opens them to everyone in
-# the tailnet. host_access is what the rendered policy grants `clients` on every host tag, so
+# `clients` (default the table's) is who the tailnet grant always lets reach it: the tailnet's owner,
+# because these are terminals, an IDE and consoles. The people who may reach it too come from
+# PostgreSQL ([accounts]). host_access is what the rendered policy grants `clients` on every host tag, so
 # tagging a node keeps the direct access its owner had. `mios-tailscale-sync --policy` prints the
 # tagOwners / autoApprovers.services / grants / service definitions these need, for the operator to
 # apply in the admin console. Only the enabled toggles follow the operator tier.
@@ -18863,7 +18869,6 @@ mios-passport-provision        = ["service-plane"]
 mios-pgvector-backup           = ["service-plane"]
 mios-skills-miner              = ["service-plane"]
 mios-sys-env-refresh           = ["service-plane"]
-mios-userdb-render             = ["service-plane"]
 
 [blade.cpu_fallbacks]
 # GPU-gated service -> CPU lane, same /v1 contract. ADR-0017 D2, task_2237.
@@ -27443,23 +27448,6 @@ RandomizedDelaySec = '120'
 
 [units."mios-user-snapshot@.timer".Install]
 WantedBy = 'timers.target'
-
-[units."mios-userdb-render.service".Unit]
-comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-userdb-render to project PostgreSQL account records into systemd userdb JSON drop-ins.\n# AI-related: /usr/libexec/mios/mios-userdb-render, mios-pgvector.service, multi-user.target\n\n"
-Description = "'MiOS' PostgreSQL account systemd userdb drop-in renderer"
-Documentation = 'file:///usr/libexec/mios/mios-userdb-render'
-After = 'mios-pgvector.service'
-Requires = 'mios-pgvector.service'
-
-[units."mios-userdb-render.service".Service]
-Type = 'oneshot'
-EnvironmentFile = '-/etc/mios/install.env'
-ExecStartPre = '-/usr/bin/podman exec mios-pgvector pg_isready -q -h 127.0.0.1 -p ${MIOS_PORTS_PGVECTOR} -U mios -d mios'
-ExecStart = '/usr/libexec/mios/mios-userdb-render'
-RemainAfterExit = 'yes'
-
-[units."mios-userdb-render.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-verify-root.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/verify-root.sh to validate the integrity of the root filesystem during early boot, gated by the presence of /run/ostree-booted.\n# AI-doc: usr/share/doc/mios/manual/system.md"

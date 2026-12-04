@@ -13,11 +13,9 @@ mios_log "PostgreSQL account sync service"
 _install_from_tree() { [[ "${*: -2:1}" -ef "${*: -1}" ]] || install "$@"; }
 install -d -m 0755 /usr/libexec/mios/
 _install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-account-sync" /usr/libexec/mios/mios-account-sync
-_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-userdb-render" /usr/libexec/mios/mios-userdb-render
 
 install -d -m 0755 /usr/lib/systemd/system/
 _install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-account-sync.service" /usr/lib/systemd/system/mios-account-sync.service
-_install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-userdb-render.service" /usr/lib/systemd/system/mios-userdb-render.service
 
 rm -f /etc/nss-pgsql.conf /etc/nss-pgsql-root.conf /etc/pam_pgsql.conf
 
@@ -32,12 +30,9 @@ for f in /etc/pam.d/system-auth /etc/pam.d/password-auth; do
 done
 
 if [[ "${MIOS_ACCOUNTS_DB_BACKED:-false}" =~ ^(true|1|yes)$ ]]; then
-    mios_log "Enable account-sync daemon & userdb-render"
-    # It changes logins: on an installed host the owner turns it on ([security.preset_hold]).
-    [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]] || systemctl enable mios-account-sync.service || true
-    systemctl enable mios-userdb-render.service || true
+    mios_log "Enable account-sync daemon"
+    systemctl enable mios-account-sync.service || true
 else
     mios_skip "account sync flag-gated off (db_backed=false)"
     systemctl disable mios-account-sync.service || true
-    systemctl disable mios-userdb-render.service || true
 fi

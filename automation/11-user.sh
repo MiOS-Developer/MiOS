@@ -103,6 +103,11 @@ fi
 
 fi
 
+# The people in PostgreSQL on the build host: a new machine puts them into its own PostgreSQL.
+if [[ -s /run/secrets/mios_people ]]; then
+    install -D -m 0644 /run/secrets/mios_people /usr/share/mios/access/people.json
+fi
+
 # WSL opens its terminals as the login.
 for _f in /etc/wsl.conf /usr/lib/wsl.conf; do
     if [[ -f "$_f" ]] && ! grep -qx "default=${C_USER}" "$_f"; then

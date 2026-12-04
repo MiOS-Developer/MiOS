@@ -446,6 +446,8 @@ else
     _log "no GITHUB_TOKEN or GH_TOKEN: the bake's GitHub API calls are unauthenticated (60 requests/hour)"
 fi
 unset _gh_tok
+python3 "$BUILD_CTX/usr/lib/mios/mios_access.py" image > "$_secret_dir/mios_people" || true
+[[ ! -s "$_secret_dir/mios_people" ]] || _gh_secret+=(--secret "id=mios_people,src=$_secret_dir/mios_people")
 if cd "$BUILD_CTX" && sudo podman build \
         --network=host \
         --secret "id=mios_user_password_hash,src=$_secret_dir/mios_user_password_hash" \

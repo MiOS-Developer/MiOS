@@ -1752,6 +1752,12 @@ mcp = "http://127.0.0.1:1/mcp"
         with self.assertRaises(ValueError):
             mod.render_policy(bad)
 
+        # PostgreSQL adds people to the services it gives them, and to nothing else.
+        people = [{"tailscale": "anna@example.com", "services": {"llm-light"}}, {"tailscale": "", "services": {"forge"}}]
+        more = {g["dst"][0]: g for g in mod.render_policy(data, people)["grants"]}
+        self.assertEqual(more.pop("svc:llm-light")["src"], ["anna@example.com", *by.pop("svc:llm-light")["src"]])
+        self.assertEqual(more, by)
+
     def test_vendor_catalogue_covers_the_user_facing_ports_and_never_loopback_plumbing(self):
         """The shipped catalogue renders whole: every [tailscale.services.*] entry, switched on,
         resolves its routes to [ports] keys with an explicit data choice, the policy renders, and

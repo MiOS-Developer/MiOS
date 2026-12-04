@@ -86,6 +86,16 @@ class JustfileBuilds(unittest.TestCase):
                     out, f"--secret id=mios_github_token,env=GITHUB_TOKEN|{TOKEN}|unset"
                 )
 
+    def test_the_people_of_an_image_become_a_build_secret(self):
+        for name, body in self.recipes.items():
+            lines = [l.strip().rstrip("\\").strip() for l in body.splitlines()]
+            start = next(i for i, l in enumerate(lines) if l.startswith("MIOS_PEOPLE="))
+            for people, want in (("[]", "|[]| --secret id=mios_people,env=MIOS_PEOPLE"), ("", "||")):
+                script = f'python3() {{ printf "%s" "{people}"; }}\n' + "\n".join(lines[start : start + 2]) + \
+                    '\nprintf "|%s|%s" "$MIOS_PEOPLE" "$_gh_secret"\n'
+                with self.subTest(recipe=name, people=people):
+                    self.assertEqual(subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout, want)
+
     def test_no_token_adds_no_secret(self):
         for name, body in self.recipes.items():
             with self.subTest(recipe=name):
@@ -155,6 +165,7 @@ class BuildDriver(unittest.TestCase):
             files = {
                 "usr/libexec/mios/mios-toml-get": "#!/bin/sh\necho registry.example/base:1\n",
                 "tools/stage-portal.sh": 'mkdir "$(dirname "$0")/../.staged-portal"\n',
+                "usr/lib/mios/mios_access.py": "print([])\n",  # the people this image carries
                 "bin/sudo": '#!/bin/bash\n[ "$1" = podman ] || exec "$@"\n'
                             'ls -d .git .staged-portal Containerfile && printf "%s\\n" "$@" > "$SEEN"\n',
                 "bin/podman": "#!/bin/sh\n",
@@ -190,6 +201,19 @@ class BuildDriver(unittest.TestCase):
                 os.unlink(seen)
                 self.assertIn("BASE_IMAGE=registry.example/base:1", args)
                 self.assertIn("id=mios_rpm_signing_key,src=/key", args)
+                self.assertTrue(any(arg.startswith("id=mios_people,src=") for arg in args), args)
+
+    def test_the_image_keeps_the_people(self):
+        stage = read("automation/11-user.sh")
+        stage = stage[stage.index("if [[ -s /run/secrets/mios_people") :].split("\nfi\n", 1)[0] + "\nfi\n"
+        self.assertIn("--mount=type=secret,id=mios_people,required=false", read("Containerfile"))
+        with tempfile.TemporaryDirectory() as d:
+            for people in ("", "[]"):
+                with open(f"{d}/mios_people", "w") as f:
+                    f.write(people)
+                script = stage.replace("/run/secrets", d).replace("/usr/share", f"{d}/share")
+                subprocess.run(["bash", "-euc", script], check=True)
+                self.assertEqual(os.path.exists(f"{d}/share/mios/access/people.json"), bool(people))
 
     def test_mios_build_uses_the_driver(self):
         """Its own podman call named no base image, so it could never build."""

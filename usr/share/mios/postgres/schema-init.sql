@@ -998,47 +998,6 @@ ALTER TABLE account ADD COLUMN IF NOT EXISTS shell text;
 
 CREATE SEQUENCE IF NOT EXISTS uid_alloc START WITH 1000;
 
--- allocate_gid() drew from uid_alloc, the SAME sequence allocate_uid() draws
--- from. mios-account-sync allocates the gid first and the uid second, so every
--- new account got gid=N / uid=N+1 and a user-private group (uid == gid) -- the
--- Fedora default and what `useradd -m` expects -- was unreachable.
-CREATE SEQUENCE IF NOT EXISTS gid_alloc START WITH 1000;
-
--- An EXISTING cluster already handed gids out of uid_alloc, and a fresh
--- gid_alloc starting at 1000 would re-issue them. Advance past the highest gid
--- on record -- and ONLY that. Advancing past uid_alloc as well would push the
--- first gid to 1001 on a brand-new cluster whose first uid is 1000, which is
--- exactly the user-private group (uid == gid) this change exists to restore.
-DO $$
-DECLARE
-    v_floor bigint;
-    v_at    bigint;
-BEGIN
-    SELECT COALESCE(max(gid), 0) + 1 INTO v_floor
-      FROM account WHERE gid IS NOT NULL;
-    SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END
-      INTO v_at FROM gid_alloc;
-    IF v_floor > v_at THEN
-        PERFORM setval('gid_alloc', v_floor, false);
-    END IF;
-EXCEPTION WHEN undefined_table OR undefined_column THEN
-    -- account not created yet on a first-ever init: START WITH 1000 stands.
-    NULL;
-END
-$$;
-
-CREATE OR REPLACE FUNCTION allocate_uid() RETURNS integer AS $$
-BEGIN
-    RETURN nextval('uid_alloc');
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE OR REPLACE FUNCTION allocate_gid() RETURNS integer AS $$
-BEGIN
-    RETURN nextval('gid_alloc');
-END;
-$$ LANGUAGE plpgsql;
-
 CREATE TABLE IF NOT EXISTS account_preference (
     account_id bigint REFERENCES account(id) ON DELETE CASCADE,
     layer integer NOT NULL,
@@ -1315,52 +1274,6 @@ CREATE TABLE IF NOT EXISTS mios_security.keepass_vaults (
     keyfile_blob   bytea DEFAULT NULL,
     fido2_required boolean DEFAULT true
 );
-
-
--- ===== WS-ACCT: Trigger Notifications for Account Sync (task_152 / task_153) =====
-CREATE OR REPLACE FUNCTION notify_account_changes()
-RETURNS TRIGGER AS $$
-BEGIN
-    PERFORM pg_notify('account_sync', json_build_object(
-        'table', TG_TABLE_NAME,
-        'action', TG_OP,
-        'name', COALESCE(NEW.name, OLD.name),
-        'uid', COALESCE(NEW.uid, OLD.uid),
-        'gid', COALESCE(NEW.gid, OLD.gid),
-        'display', COALESCE(NEW.display, OLD.display),
-        'groups', COALESCE(NEW.groups, OLD.groups),
-        'is_admin', COALESCE(NEW.is_admin, OLD.is_admin),
-        'os_targets', COALESCE(NEW.os_targets, OLD.os_targets),
-        'password_hash', COALESCE(NEW.password_hash, OLD.password_hash),
-        'enabled', COALESCE(NEW.enabled, OLD.enabled)
-    )::text);
-    RETURN COALESCE(NEW, OLD);
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE OR REPLACE TRIGGER account_sync_trigger
-    AFTER INSERT OR UPDATE OR DELETE ON account
-    FOR EACH ROW EXECUTE FUNCTION notify_account_changes();
-
-CREATE OR REPLACE FUNCTION notify_alias_changes()
-RETURNS TRIGGER AS $$
-BEGIN
-    PERFORM pg_notify('account_sync', json_build_object(
-        'table', TG_TABLE_NAME,
-        'action', TG_OP,
-        'alias_username', COALESCE(NEW.alias_username, OLD.alias_username),
-        'password_hash_sha512', COALESCE(NEW.password_hash_sha512, OLD.password_hash_sha512),
-        'password_hash_ntlm', COALESCE(NEW.password_hash_ntlm, OLD.password_hash_ntlm),
-        'is_active', COALESCE(NEW.is_active, OLD.is_active),
-        'canonical_id', COALESCE(NEW.canonical_id, OLD.canonical_id)
-    )::text);
-    RETURN COALESCE(NEW, OLD);
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE OR REPLACE TRIGGER alias_sync_trigger
-    AFTER INSERT OR UPDATE OR DELETE ON mios_identity.aliases
-    FOR EACH ROW EXECUTE FUNCTION notify_alias_changes();
 
 
 -- ===== WS-ACCT: Database-owned Preferences (task_224) =====

@@ -447,284 +447,158 @@ class SelfImproveProposalsReadTest(unittest.TestCase):
 # ==============================================================================
 # Consolidated from test_mios_account_sync.py (task_1006)
 # ==============================================================================
-# AI-hint: stdlib unit test for mios-account-sync daemon.
-# AI-related: usr/libexec/mios/mios-account-sync
-import sys
+# AI-hint: stdlib unit tests for mios-account-sync and mios_access.
+# AI-related: usr/libexec/mios/mios-account-sync, usr/lib/mios/mios_access.py
+import json
 import os
+import subprocess
 import unittest
-from unittest.mock import patch, MagicMock, mock_open
 from collections import namedtuple
+from importlib.machinery import SourceFileLoader
+import importlib.util
+from unittest.mock import patch, MagicMock
 
 struct_passwd = namedtuple("struct_passwd", ["pw_name", "pw_passwd", "pw_uid", "pw_gid", "pw_gecos", "pw_dir", "pw_shell"])
 struct_group = namedtuple("struct_group", ["gr_name", "gr_passwd", "gr_gid", "gr_mem"])
 
-class MockPwdModule:
-    def __init__(self): self.users = {}
-    def getpwnam(self, name):
-        if name in self.users: return self.users[name]
-        raise KeyError(name)
-    def getpwall(self): return list(self.users.values())
-
-class MockGrpModule:
-    def __init__(self): self.groups_by_id = {}; self.groups_by_name = {}
-    def getgrgid(self, gid):
-        if gid in self.groups_by_id: return self.groups_by_id[gid]
-        raise KeyError(gid)
-    def getgrnam(self, name):
-        if name in self.groups_by_name: return self.groups_by_name[name]
-        raise KeyError(name)
-    def getgrall(self): return list(self.groups_by_name.values())
-
-mock_pwd = MockPwdModule()
-mock_grp = MockGrpModule()
-sys.modules["pwd"] = mock_pwd
-sys.modules["grp"] = mock_grp
-
-from importlib.machinery import SourceFileLoader
-import importlib.util
 root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
-script_path = os.path.join(root_dir, "usr/libexec/mios/mios-account-sync")
-loader = SourceFileLoader("mios_account_sync", script_path)
-spec = importlib.util.spec_from_loader("mios_account_sync", loader)
-sync_mod = importlib.util.module_from_spec(spec)
+loader = SourceFileLoader("mios_account_sync", os.path.join(root_dir, "usr/libexec/mios/mios-account-sync"))
+sync_mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("mios_account_sync", loader))
 loader.exec_module(sync_mod)
+access = sync_mod.mios_access
+
+def _login(name, uid, shell="/bin/bash"):
+    return struct_passwd(name, "x", uid, uid, "", f"/home/{name}", shell)
 
 class TestMiosAccountSync(unittest.TestCase):
+    OWNER = {"name": "user", "uid": 1000, "os_targets": "both", "groups": "", "password_hash": "$6$db$x", "enabled": True}
+    ANNA = {"name": "anna", "uid": 2001, "display": "Anna", "os_targets": "both", "groups": "video,docker", "is_admin": True,
+            "password_hash": "$6$salt$anna", "meta": {"services": ["open-webui"], "tailscale": "anna@example.com"}}
 
     def setUp(self):
-        state_dir = tempfile.TemporaryDirectory(prefix="mios-account-sync-test-")
-        self.addCleanup(state_dir.cleanup)
-        state_path = patch.object(sync_mod, "STATE_FILE", os.path.join(state_dir.name, "state.json"))
-        state_path.start()
-        self.addCleanup(state_path.stop)
-        mock_pwd.users.clear()
-        mock_grp.groups_by_id.clear()
-        mock_grp.groups_by_name.clear()
-        mock_grp.groups_by_id[1000] = struct_group("mios", "x", 1000, [])
-        mock_grp.groups_by_name["mios"] = mock_grp.groups_by_id[1000]
-        popen = patch("subprocess.Popen")  # no test starts a real program
-        self.popen = popen.start()
-        self.addCleanup(popen.stop)
-        self.etc_writable = True
-        access = patch("os.access", side_effect=lambda path, _mode: self.etc_writable if path == "/etc" else os.path.exists(path))
-        access.start()
-        self.addCleanup(access.stop)
+        self.logins = [_login("root", 0), _login("mios", 983, "/usr/sbin/nologin"), _login("user", 1000)]
+        self.groups = {"wheel": ["user"], "video": ["user"], "docker": ["user"]}
+        self.shadow = {"user": ("$6$own$x", "")}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for target in (patch.object(access, "FOLDER", folder.name),
+                       patch.object(sync_mod.pwd, "getpwall", lambda: self.logins),
+                       patch.object(sync_mod.pwd, "getpwnam", lambda name: {l.pw_name: l for l in self.logins}[name]),
+                       patch.object(sync_mod.grp, "getgrall", lambda: [struct_group(g, "x", 1, m) for g, m in self.groups.items()]),
+                       patch.object(sync_mod, "shadow", lambda: self.shadow),
+                       patch.object(sync_mod, "packaged_logins", lambda: {"core"})):
+            target.start()
+            self.addCleanup(target.stop)
 
-    def test_hash_state_is_private_under_permissive_umasks(self):
-        for mask in (0, 0o022, 0o077):
-            with self.subTest(mask=mask):
-                previous = os.umask(mask)
-                try:
-                    sync_mod.save_state({"fixture": "synthetic-baseline"})
-                finally:
-                    os.umask(previous)
-                self.assertEqual(os.stat(sync_mod.STATE_FILE).st_mode & 0o777, 0o600)
-                self.assertEqual(sync_mod.load_state(), {"fixture": "synthetic-baseline"})
+    def _pass(self, *rows, apply=("logins",), groups=("video", "wheel"), etc_writable=True):
+        """One pass over the database rows given: (the report, the commands it ran)."""
+        with patch.object(access, "from_database", return_value=list(rows) or None), \
+                patch.object(sync_mod.os, "access", return_value=etc_writable), \
+                patch.object(access, "save"), patch.object(sync_mod, "subprocess") as programs:
+            programs.run.return_value = MagicMock(returncode=0)
+            report, _people = sync_mod.sync({"apply": list(apply), "groups": list(groups)})
+        calls = programs.run.call_args_list
+        self.stdin = [c.kwargs["input"] for c in calls if c.kwargs["input"]]
+        return report, [c.args[0] for c in calls]
 
-    def test_failed_state_write_preserves_the_last_complete_state(self):
-        sync_mod.save_state({"fixture": "previous"})
-        with patch("json.dump", side_effect=OSError("synthetic full disk")):
-            sync_mod.save_state({"fixture": "new"})
-        self.assertEqual(sync_mod.load_state(), {"fixture": "previous"})
-        self.assertEqual(os.listdir(os.path.dirname(sync_mod.STATE_FILE)), ["state.json"])
+    def test_it_only_reports_until_the_owner_turns_it_on(self):
+        self.logins.append(_login("bob", 2002))
+        for off in ({"apply": ()}, {"apply": ("image",)}, {"etc_writable": False}):
+            report, commands = self._pass(self.OWNER, self.ANNA, **off)
+            self.assertEqual(commands, [], off)
+            self.assertIn("would create the login anna", report)
+            self.assertIn("would block bob: PostgreSQL gives no login", report)
 
-    def _changes(self, rows, shadow, state="{}", query_status=0):
-        """The commands one pass runs on this host's logins, with the database rows given."""
-        with patch("subprocess.run") as run, patch("os.path.isfile", return_value=True), \
-                patch("builtins.open", mock_open(read_data=state)), \
-                patch.object(sync_mod, "query_db_accounts", return_value=[dict(row) for row in rows]), \
-                patch.object(sync_mod, "get_local_shadow_hashes", return_value=dict(shadow)):
-            run.side_effect = lambda cmd, **_kw: MagicMock(returncode=query_status if "mios-pg-query" in cmd[0] else 0, stdout="")
-            sync_mod.sync_accounts()
-        calls = run.call_args_list + self.popen.call_args_list
-        self.writebacks = [c.kwargs["input"] for c in calls if "--exec-json" in c.args[0]]
-        return [c.args[0] for c in calls if "mios-pg-query" not in c.args[0][0]]
+    def test_a_new_person_gets_a_login(self):
+        _report, commands = self._pass(self.OWNER, self.ANNA)
+        self.assertEqual(commands, [["useradd", "-m", "-U", "-u", "2001", "-c", "Anna", "anna"], ["chpasswd", "-e"],
+                                    ["gpasswd", "-a", "anna", "video"], ["gpasswd", "-a", "anna", "wheel"]])
+        self.assertEqual(self.stdin, ["anna:$6$salt$anna\n"])  # an argument shows in the process list
 
-    def _owner(self):
-        """The owner's login, and its account and alias rows as the database returns them."""
-        mock_pwd.users["user"] = struct_passwd("user", "x", 1000, 1000, "Owner", "/home/user", "/bin/sh")
-        mock_grp.groups_by_name["wheel"] = struct_group("wheel", "x", 10, ["user"])
-        account = {"name": "user", "password_hash": "$6$db", "uid": 1000, "gid": 1000, "display": "Other", "shell": "/bin/bash",
-                   "home_dir": "/var/home/user", "groups": "wheel,video", "is_admin": True, "enabled": True, "is_alias": False}
-        # "/" stands for the old home: a directory that exists.
-        return account, dict(account, home_dir="/", groups="", is_admin=False, is_alias=True)
-
-    @patch("subprocess.run")
-    @patch("os.path.isfile")
-    def test_sync_create_user(self, mock_isfile, mock_run):
-        db_accounts = [{"name": "testuser", "password_hash": "hash123", "uid": 1005, "gid": 1000,
-                        "display": "Test User", "home_dir": "/var/home/testuser", "shell": "/bin/bash",
-                        "groups": "wheel,libvirt", "is_admin": True, "enabled": True}]
-        mock_isfile.return_value = False  # no state file
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
-
-        with patch.object(sync_mod, "query_db_accounts", return_value=db_accounts):
-            with patch.object(sync_mod, "get_local_shadow_hashes", return_value={}):
-                with patch("builtins.open", mock_open()) as mock_file:
-                    sync_mod.sync_accounts()
-
-        calls = [c[0][0] for c in mock_run.call_args_list]
-        useradd_called = any("useradd" in cmd for cmd in calls)
-        self.assertTrue(useradd_called, "Should call useradd for new user")
-
-        useradd_cmd = next(cmd for cmd in calls if "useradd" in cmd)
-        self.assertIn("-u", useradd_cmd)
-        self.assertIn("1005", useradd_cmd)
-        # An argument shows in the process list, and in the journal when the command fails.
-        self.assertFalse([cmd for cmd in calls if "hash123" in cmd])
-        self.assertEqual([c.kwargs["input"] for c in mock_run.call_args_list if c.args[0] == ["chpasswd", "-e"]],
-                         ["testuser:hash123\n"])
-        self.assertIn("testuser", useradd_cmd)
-
-    @patch("subprocess.run")
-    @patch("os.path.isfile")
-    def test_sync_update_user(self, mock_isfile, mock_run):
-        mock_pwd.users["testuser"] = struct_passwd(
-            "testuser", "x", 1005, 1000, "Old Name", "/var/home/testuser", "/bin/sh"
-        )
-        db_accounts = [{"name": "testuser", "password_hash": "hash123", "uid": 1005, "gid": 1000,
-                        "display": "New Name", "home_dir": "/var/home/testuser", "shell": "/bin/bash",
-                        "groups": "", "is_admin": False, "enabled": True}]
-        mock_isfile.return_value = False
-        mock_run.return_value = MagicMock(returncode=0)
-
-        with patch.object(sync_mod, "query_db_accounts", return_value=db_accounts):
-            with patch.object(sync_mod, "get_local_shadow_hashes", return_value={"testuser": "hash123"}):
-                with patch("builtins.open", mock_open()):
-                    sync_mod.sync_accounts()
-
-        calls = [c[0][0] for c in mock_run.call_args_list]
-        usermod_called = any("usermod" in cmd for cmd in calls)
-        self.assertTrue(usermod_called, "Should update existing user parameters via usermod")
-
-        usermod_cmd = next(cmd for cmd in calls if "usermod" in cmd)
-        self.assertIn("-c", usermod_cmd)
-        self.assertIn("New Name", usermod_cmd)
-        self.assertIn("-s", usermod_cmd)
-        self.assertIn("/bin/bash", usermod_cmd)
-
-    @patch("subprocess.run")
-    @patch("os.path.isfile")
-    def test_sync_password_writeback(self, mock_isfile, mock_run):
-        mock_pwd.users["testuser"] = struct_passwd(
-            "testuser", "x", 1005, 1000, "Test User", "/var/home/testuser", "/bin/bash"
-        )
-        db_accounts = [{"name": "testuser", "password_hash": "old_hash", "uid": 1005, "gid": 1000,
-                        "display": "Test User", "home_dir": "/var/home/testuser", "shell": "/bin/bash",
-                        "groups": "", "is_admin": False, "enabled": True}]
-        mock_isfile.return_value = True
-        mock_run.return_value = MagicMock(returncode=0)
-        state_data = '{"testuser": "old_hash"}'
-        shadow_data = {"testuser": "new_local_hash"}
-
-        with patch.object(sync_mod, "query_db_accounts", return_value=db_accounts):
-            with patch.object(sync_mod, "get_local_shadow_hashes", return_value=shadow_data):
-                with patch("builtins.open", mock_open(read_data=state_data)) as mock_file:
-                    sync_mod.sync_accounts()
-
-        calls = [c[0][0] for c in mock_run.call_args_list]
-        db_writeback_called = any(any("mios-pg-query" in arg for arg in cmd) for cmd in calls)
-        self.assertTrue(db_writeback_called, "Should trigger a writeback command to the database")
-
-    @patch("subprocess.run")
-    @patch("os.path.isfile")
-    def test_sync_lock_disabled_user(self, mock_isfile, mock_run):
-        mock_pwd.users["testuser"] = struct_passwd(
-            "testuser", "x", 1005, 1000, "Test User", "/var/home/testuser", "/bin/bash"
-        )
-        db_accounts = [{"name": "otheruser", "password_hash": "hash321", "uid": 1006, "gid": 1000,
-                        "display": "Other User", "home_dir": "/var/home/otheruser", "shell": "/bin/bash",
-                        "groups": "", "is_admin": False, "enabled": True}]
-        mock_isfile.return_value = True
-        mock_run.return_value = MagicMock(returncode=0)
-        shadow_data = {"testuser": "$6$somehash"}
-
-        with patch.object(sync_mod, "query_db_accounts", return_value=db_accounts):
-            with patch.object(sync_mod, "get_local_shadow_hashes", return_value=shadow_data):
-                with patch("builtins.open", mock_open(read_data='{"testuser": "$6$somehash"}')):
-                    sync_mod.sync_accounts()
-
-        calls = [c[0][0] for c in mock_run.call_args_list]
-        lock_called = any(cmd == ["usermod", "-L", "testuser"] for cmd in calls)
-        self.assertTrue(lock_called, "Should lock local user missing from DB using usermod -L")
-
-    def test_the_owner_is_never_locked(self):
-        self._owner()
-        mock_grp.groups_by_name.pop("wheel")  # not even outside wheel
-        other = {"name": "other", "password_hash": "", "uid": 1000, "gid": 1000, "display": "", "home_dir": "",
-                 "shell": "", "groups": "", "is_admin": False, "enabled": True, "is_alias": True}
-        shadow = {"user": "$6$own"}
-        self.assertEqual(self._changes([other], shadow, '{"user": "$6$own"}'), [])  # in no row any more
-        for db_hash in ("!", "$6$other"):  # a new password in the database
-            row = dict(other, name="user", password_hash=db_hash)
-            self.assertEqual(self._changes([row], shadow, '{"user": "$6$own", "db:user": "$6$own"}'), [])
-
-    def test_the_owner_stays_in_wheel(self):
-        account, alias = self._owner()
-        for rows in ([account, alias], [alias, account], [alias]):
-            self.assertEqual([c for c in self._changes(rows, {"user": "$6$own"}) if c[0] == "usermod"], [], rows)
-
-    def test_the_owner_keeps_the_home(self):
-        account, alias = self._owner()
-        for rows in ([account, alias], [alias, account], [alias]):
-            self.assertEqual([c for c in self._changes(rows, {"user": "$6$own"}) if "/" in c], [], rows)
-
-    def test_no_command_can_reach_the_owner_or_a_system_account(self):
-        self._owner()
-        mock_pwd.users["mios"] = struct_passwd("mios", "x", 983, 983, "MiOS", "/var/home/mios", "/usr/sbin/nologin")
-        with patch("subprocess.run") as run:
-            for name in ("user", "mios"):
-                for command in (["usermod", "-L", name], ["usermod", "-G", "", name], ["usermod", "-d", "/", name], ["chpasswd", "-e"]):
-                    self.assertFalse(sync_mod.change_login(name, command))
+    def test_nothing_in_the_database_reaches_the_owner_or_a_system_account(self):
+        self.shadow["user"] = ("$6$own$x", "1")
+        for change in ({"os_targets": "none"}, {"name": "other"}, {"groups": "video"}, {"name": "user", "uid": 2001},
+                       {"name": "mios", "uid": 2001}, {"name": "root", "uid": 0}):
+            report, commands = self._pass(dict(self.OWNER, **change))
+            self.assertEqual(commands, [], change)
+            self.assertFalse([line for line in report if not line.startswith("not create")], change)
+        with patch.object(sync_mod.subprocess, "run") as run:
+            for name in ("user", "mios", "root"):
+                self.assertFalse(sync_mod.change_login(name, ["usermod", "-e", "1", name]))
         run.assert_not_called()
-        row = dict(self._owner()[0], name="mios")
-        self.assertEqual(self._changes([row], {"mios": "$6$new"}, '{"mios": "$6$old"}'), [])
-        self.assertEqual(self.writebacks, [])
 
-    def test_another_login_keeps_its_home_and_groups(self):
-        account, alias = self._owner()
-        mock_pwd.users["guest"] = struct_passwd("guest", "x", 1005, 1000, "Other", "/home/guest", "/bin/bash")
-        mock_grp.groups_by_name["docker"] = struct_group("docker", "x", 900, ["guest"])
-        rows = [dict(row, name="guest", uid=1005, is_admin=False, groups=row["groups"] and "video") for row in (alias, account)]
-        self.assertEqual(self._changes(rows, {"guest": "$6$own"}),
-                         [["groupadd", "-f", "video"], ["usermod", "-aG", "video", "guest"]])
+    def test_a_value_in_the_database_cannot_change_another_login(self):
+        for value in ("$6$salt$x\nuser:$6$salt$evil", "!", "plain"):
+            self.assertEqual(access.people([dict(self.ANNA, password_hash=value)])[0]["password"], "")
+        self.assertEqual(access.people([dict(self.ANNA, name="-o"), dict(self.ANNA, name="a:b")]), [])
+        self.assertEqual(access.people([dict(self.ANNA, meta={"tailscale": 'a@b", "*'})])[0]["tailscale"], "")
 
-    def test_a_password_the_database_did_not_take_is_kept(self):
-        account, _alias = self._owner()
-        mock_pwd.users["guest"] = struct_passwd("guest", "x", 1005, 1000, "Other", "/home/guest", "/bin/bash")
-        row = dict(account, name="guest", uid=1005, password_hash="$6$second", is_admin=False, groups="")
-        state = '{"guest": "$6$second", "db:guest": "$6$first"}'
-        self.assertEqual(self._changes([row], {"guest": "$6$third"}, state, query_status=1), [])
-        self.assertEqual(len(self.writebacks), 1)
+    def test_who_is_not_in_the_database_has_no_access(self):
+        self.logins += [_login("bob", 2002), _login("core", 1001), _login("cephadm", 1005, "/usr/sbin/nologin")]
+        self.assertEqual(self._pass(self.OWNER)[1], [["usermod", "-e", "1", "bob"]])
+        self.shadow["bob"] = ("$6$b$b", "1")
+        self.assertEqual(self._pass(self.OWNER)[1], [])
+        back = dict(self.ANNA, name="bob", password_hash="$6$b$b", groups="", is_admin=False)
+        self.assertEqual(self._pass(self.OWNER, back)[1], [["usermod", "-e", "", "bob"]])
 
-    def test_a_read_only_etc_is_left_alone(self):
-        """The unit has ProtectSystem=full: every command failed, thousands of times an hour."""
-        account, _alias = self._owner()
-        self.etc_writable = False
-        mock_pwd.users["gone"] = struct_passwd("gone", "x", 1006, 1000, "", "/home/gone", "/bin/bash")
-        rows = [account, dict(account, name="new", uid=1007)]
-        self.assertEqual(self._changes(rows, {"user": "$6$new", "gone": "$6$g"}, '{"user": "$6$old", "gone": "$6$g"}'), [])
-        self.assertEqual(len(self.writebacks), 1)  # a changed password still reaches the database
+    def test_only_the_allowed_groups_follow_the_database(self):
+        self.logins.append(_login("anna", 2001))
+        self.shadow["anna"] = (self.ANNA["password_hash"], "")
+        self.groups["wheel"].append("anna")
+        self.assertEqual(self._pass(self.OWNER, self.ANNA, groups=())[1], [])
+        self.assertEqual(self._pass(self.OWNER, dict(self.ANNA, is_admin=False, groups="docker"))[1],
+                         [["gpasswd", "-d", "anna", "wheel"]])
 
-    def test_accounts_and_aliases_are_told_apart(self):
-        rows = "".join(f"user\t$6$h\t1000\t1000\tOwner\t/home/user\t/bin/bash\t{groups}\tf\tt\t{alias}\n"
-                       for groups, alias in (("", "t"), ("wheel", "f")))
-        with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=rows)):
-            merged = sync_mod.merge_accounts(sync_mod.query_db_accounts())
-        self.assertEqual([row["groups"] for row in merged], ["wheel"])
+    def test_the_database_has_to_know_the_owner(self):
+        chat = {"name": "mios-cli-1", "uid": 1002, "os_targets": "both"}  # the memory of a chat, not a person
+        for rows, want in (([self.OWNER, self.ANNA, chat], [self.OWNER, self.ANNA]), ([self.ANNA], None), ([], None)):
+            with patch.object(access.subprocess, "run", return_value=MagicMock(returncode=0, stdout=json.dumps(rows))):
+                self.assertEqual(access.from_database(), want)
+        with patch.object(access.subprocess, "run", return_value=MagicMock(returncode=1, stdout="")):
+            self.assertIsNone(access.from_database())
 
-    def test_the_accounts_stage_leaves_the_sync_off_on_an_installed_host(self):
-        import subprocess
-        with open(os.path.join(root_dir, "automation/13-accounts-db.sh")) as f:
-            tail = f.read().split("if [[ \"${MIOS_ACCOUNTS_DB_BACKED", 1)[1]
-        script = ("systemctl() { echo \"$*\"; }\nmios_log() { :; }\nmios_skip() { :; }\n"
-                  "if [[ \"${MIOS_ACCOUNTS_DB_BACKED" + tail)
-        self.doCleanups()
-        for live, want in (("0", True), ("1", False)):
-            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True,
-                                 env={"MIOS_ACCOUNTS_DB_BACKED": "true", "MIOS_LIVE_APPLY": live, "PATH": "/nonexistent"}).stdout
-            self.assertEqual("enable mios-account-sync.service" in out, want, (live, out))
-            self.assertIn("enable mios-userdb-render.service", out)
+    def test_a_signed_copy_stands_in_for_the_database(self):
+        self.assertIn("nothing changes", self._pass()[0][0])
+        self.logins.append(_login("bob", 2002))
+        access.save([self.OWNER, self.ANNA])
+        path = os.path.join(access.FOLDER, "people.json")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertNotIn("$6$", text)
+        self.assertEqual(os.stat(os.path.join(access.FOLDER, "key")).st_mode & 0o077, 0)
+        self.assertEqual(self._pass(apply=())[0], ["would create the login anna", "would add anna: group video",
+                                                  "would add anna: group wheel", "would block bob: PostgreSQL gives no login"])
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace("anna", "eve"))
+        self.assertIsNone(access.load())
+        self.assertIn("nothing changes", self._pass()[0][0])
+        access.save([self.OWNER, self.ANNA])  # the next answer of the database repairs it
+        self.assertEqual([row["name"] for row in access.load()], ["user", "anna"])
+
+    def test_the_logins_of_forge_are_compared(self):
+        import mios_credentials
+        table = "ID   Username  Email  IsActive\n1    mios      m@x    true\n2    user  u@x  true\n3    bob  b@x  true\n"
+        people = access.people([self.OWNER, dict(self.ANNA, meta={"services": ["forge"]})])
+        with patch.object(mios_credentials, "_forge_cli", return_value=MagicMock(returncode=0, stdout=table)):
+            self.assertEqual(sync_mod.forge_logins(people, {"services": {"forge": {"admin_user": "mios"}}}),
+                             ["would give anna a login on Forge", "would block bob on Forge: PostgreSQL gives no access"])
+
+    def test_an_image_carries_the_people_only_when_the_owner_allows_it(self):
+        access.save([self.OWNER, self.ANNA])
+        for apply, want in (([], ""), (["logins"], ""), (["image"], "anna")):
+            with patch.object(access.mios_toml, "base_view", return_value={"accounts": {"apply": apply}}):
+                self.assertEqual("".join(row["name"] for row in json.loads(access.image_list() or "[]")), want)
+
+    def test_password_hashes_are_not_sent_to_every_program(self):
+        with open(os.path.join(root_dir, "usr/share/mios/postgres/schema-init.sql"), encoding="utf-8") as f:
+            broadcasts = [part.split("$$", 1)[0] for part in f.read().split("pg_notify(")[1:]]
+        self.assertEqual([text for text in broadcasts if "password" in text], [])
+
+    def test_the_vendor_default_changes_nothing(self):
+        import tomllib
+        with open(os.path.join(root_dir, "usr/share/mios/mios.toml"), "rb") as f:
+            accounts = tomllib.load(f)["accounts"]
+        self.assertEqual((accounts["apply"], accounts["groups"]), ([], []))
 
 def _run_extra_account_sync(): return 0
 

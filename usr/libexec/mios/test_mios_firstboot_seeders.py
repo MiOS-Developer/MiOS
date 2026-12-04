@@ -276,6 +276,32 @@ class TestFirstbootSeedersTwoSided(unittest.TestCase):
 
 
 
+class TestPeopleSeed(unittest.TestCase):
+    """At every start mios.toml wrote its people over the ones in PostgreSQL."""
+
+    def seed(self, owners: str) -> dict[str, str]:
+        """{first parameter: its SQL} of one run, with `owners` rows of the owner in PostgreSQL."""
+        program = _read(_AI_FIRSTBOOT).split("<<'PY_SEED'\n", 1)[1].split("\nPY_SEED", 1)[0]
+        with tempfile.TemporaryDirectory() as d, socket.create_server(("127.0.0.1", 0)) as server:
+            sent, image = os.path.join(d, "sent"), _write(os.path.join(d, "people.json"), "[]")
+            client = _write(os.path.join(d, "client"), "import sys\nif '--exec-json' in sys.argv:\n"
+                            f"    open({sent!r}, 'w').write(sys.stdin.read())\nelse:\n    print({owners!r})\n")
+            host = _write(os.path.join(d, "host.toml"), '[autounattend]\nautologon_enable = false\n[[autounattend.accounts]]\nname = "guest"\npassword = "fixture"\n')
+            program = program.replace("/usr/libexec/mios/mios-pg-query", client).replace(
+                "import mios_access\n", f"import mios_access; mios_access.IMAGE_LIST = {image!r}\n")
+            done = subprocess.run([sys.executable, "-c", program, _LIB], capture_output=True, text=True, timeout=120, env=_clean_env(
+                MIOS_VENDOR_TOML=_TOML, MIOS_HOST_TOML=host, MIOS_PORTS_PGVECTOR=str(server.getsockname()[1])))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return {s["params"][0]: s["sql"] for s in json.loads(_read(sent))["statements"] if "INTO account " in s["sql"]}
+
+    def test_after_the_first_start_the_database_decides(self) -> None:
+        new, known = self.seed("0"), self.seed("1")
+        self.assertEqual(set(new) - set(known), {"guest", "[]"})  # mios.toml's people and the image's
+        for name, sql in known.items():
+            for column in ("groups", "is_admin", "enabled"):
+                self.assertEqual(f"{column} = COALESCE(account.{column}," in sql, not name.startswith("agent-"), (name, column))
+
+
 class TestScopedStartupMigrations(unittest.TestCase):
     # The code-server last-folder repair left with code-server: mios-agents serves no editor, and
     # the IDE opens [ide].open explicitly (src/mios-rs/miosd/src/ide.rs).
