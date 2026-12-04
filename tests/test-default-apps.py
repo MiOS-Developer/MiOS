@@ -38,6 +38,10 @@ class DefaultApps(unittest.TestCase):
             if entry["type"] in ("editor", "media"):
                 self.assertTrue(flatpak(entry["default"]), entry)
 
+    def test_the_dock_pins_the_file_manager_mios_installs(self):
+        files = [app["id"] for app in SSOT["desktop"]["apps"] if app.get("role") == "file-manager"]
+        self.assertTrue(set(files) <= set(SSOT["theme"]["shell"]["dock_pinned"]), files)
+
     @unittest.skipUnless(shutil.which("gio"), "gio is not installed")
     def test_hyprland_opens_files_with_the_role_app(self):
         want = {mime: f"{flatpak(SSOT['mios-find']['aliases'][role])}.desktop"
