@@ -17,14 +17,12 @@ import sys
 import time
 from typing import List, Tuple
 
-# SSOT [ports].pgvector: host-published listener is 8600 (in-container postgres also listens on 8600).
-DEFAULT_PG_PORT = int(
-    os.environ.get("MIOS_PORTS_PGVECTOR")
-    or os.environ.get("MIOS_PORTS_PGVECTOR_INTERNAL")
-    or "8600"
-)
-DEFAULT_PG_USER = os.environ.get("MIOS_PGVECTOR_USER") or "mios"
-DEFAULT_PG_DB = os.environ.get("MIOS_PGVECTOR_DB") or "mios"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "lib", "mios"))
+import mios_db_login  # noqa: E402
+
+_LOGIN = mios_db_login.login()
+DEFAULT_PG_HOST, DEFAULT_PG_PORT = _LOGIN["host"], _LOGIN["port"]
+DEFAULT_PG_USER, DEFAULT_PG_DB = _LOGIN["user"], _LOGIN["dbname"]
 DEFAULT_PG_CONTAINER = os.environ.get("MIOS_PGVECTOR_CONTAINER") or "mios-pgvector"
 
 def generate_backup_filename(db_name: str = DEFAULT_PG_DB) -> str:
@@ -33,7 +31,7 @@ def generate_backup_filename(db_name: str = DEFAULT_PG_DB) -> str:
 
 def execute_backup(
     db_name: str = DEFAULT_PG_DB,
-    host: str = "127.0.0.1",
+    host: str = DEFAULT_PG_HOST,
     port: int = DEFAULT_PG_PORT,
     user: str = DEFAULT_PG_USER,
     output_dir: str = "/var/lib/mios/backups/pgvector",
@@ -119,7 +117,7 @@ def enforce_retention(
 def main() -> int:
     parser = argparse.ArgumentParser(description="MiOS pgvector zstd backup engine")
     parser.add_argument("--db", default=DEFAULT_PG_DB, help="Database name")
-    parser.add_argument("--host", default="127.0.0.1", help="PostgreSQL host")
+    parser.add_argument("--host", default=DEFAULT_PG_HOST, help="PostgreSQL host")
     parser.add_argument("--port", type=int, default=DEFAULT_PG_PORT, help="PostgreSQL port")
     parser.add_argument("--user", default=DEFAULT_PG_USER, help="PostgreSQL user")
     parser.add_argument("--container", default=DEFAULT_PG_CONTAINER, help="Podman container fallback when host pg_dump is absent")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS system and orchestration module providing materialize-config-toml capabilities.
-# AI-functions: get_pg_config, escape_toml_key, format_toml_value, emit_toml, parse_layer_arg, deep_merge, materialize_from_db, materialize_fallback, main
+# AI-functions: escape_toml_key, format_toml_value, emit_toml, parse_layer_arg, deep_merge, materialize_from_db, materialize_fallback, main
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ for _cand in (
     if os.path.isdir(_cand) and _cand not in sys.path:
         sys.path.insert(0, _cand)
 
+from mios_db_login import login as get_pg_config, url  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="[materialize-config-toml] %(levelname)s: %(message)s")
 log = logging.getLogger("materialize-config-toml")
 
@@ -48,16 +50,6 @@ def parse_layer_arg(arg: str | int | None) -> int | None:
         return int(val_str)
     except ValueError:
         raise ValueError(f"Unrecognized layer argument: {arg}")
-
-def get_pg_config() -> dict:
-    e = os.environ
-    return {
-        "host": e.get("MIOS_PGVECTOR_HOST", "localhost"),
-        "port": int(e.get("MIOS_PORTS_PGVECTOR", "8600") or 8600),
-        "user": e.get("MIOS_PGVECTOR_USER", "mios"),
-        "password": e.get("MIOS_PGVECTOR_PASS", "mios"),
-        "dbname": e.get("MIOS_PGVECTOR_DB", "mios"),
-    }
 
 def escape_toml_key(k: str) -> str:
     k_str = str(k)
@@ -523,7 +515,7 @@ def main(argv: list[str] | None = None, conn=None) -> int:
         return 0
 
     cfg = get_pg_config()
-    conn_str = f"postgresql://{cfg['user']}:{cfg['password']}@{cfg['host']}:{cfg['port']}/{cfg['dbname']}"
+    conn_str = url(cfg)
 
     try:
         with psycopg.connect(conn_str, connect_timeout=3) as db_conn:

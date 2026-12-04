@@ -4,16 +4,14 @@
 # AI-functions: _cstr, _be16, _be32, _be32s, build_parse, build_bind, build_execute, build_sync, encode_param, parse_envelope, _connect, _rls_owner, _apply_owner_scope, run_simple, run_extended, main
 """mios-pg-query -- minimal pure-stdlib PostgreSQL client for the MiOS agent
 plane. No psql binary, no psycopg, no podman needed: it speaks the v3 wire
-protocol directly over a loopback TCP socket.
+protocol directly.
 
 Why this exists (R15): confined service users such as `mios-ai` (which runs
 mios-daemon's directory indexer + the dispatched directory_lookup verb) have
 NEITHER a psql binary NOR podman access to exec into the pgvector container --
 so `mios-db --pg`'s two existing paths both fail for them, and the agent plane
-could not reach pgvector. This is the universal fallback. It relies on the
-pgvector pg_hba `host all all 127.0.0.1/32 trust` line (loopback trust), so
-there is no auth exchange -- the StartupMessage is answered with
-AuthenticationOk directly.
+could not reach pgvector. This is the universal fallback. It never sends a
+password: the kernel proves who it is (mios_db_login).
 
 Two modes:
   1. SIMPLE (default, unchanged):  mios-pg-query [-At ...] '<sql>'   (or SQL on
@@ -41,7 +39,7 @@ Env:    MIOS_PGVECTOR_HOST (127.0.0.1) MIOS_PG_PORT / MIOS_PORTS_PGVECTOR (8600)
         no owner -> nothing is emitted (byte-identical; no consumer is locked out).
 Output: tab-separated columns, one row per line (psql -At shape) for BOTH modes.
         Multi-row handled; NULLs render as empty. Exit 1 on any backend
-        ErrorResponse or unsupported (non-trust) auth.
+        ErrorResponse, or when PostgreSQL asks for a password.
 """
 from __future__ import annotations
 
@@ -52,10 +50,8 @@ import socket
 import struct
 import sys
 
-HOST = os.environ.get("MIOS_PGVECTOR_HOST") or "127.0.0.1"
-PORT = int(os.environ.get("MIOS_PG_PORT") or os.environ.get("MIOS_PORTS_PGVECTOR") or "8600")
-USER = os.environ.get("MIOS_PGVECTOR_USER") or "mios"
-DB = os.environ.get("MIOS_PGVECTOR_DB") or "mios"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+import mios_db_login  # noqa: E402
 
 RLS_OWNER_GUC = "mios.owner_user"
 
@@ -199,23 +195,28 @@ def _parse_datarow(body: bytes) -> str:
 
 def _connect() -> "socket.socket | None":
     """Open the socket and drain the StartupMessage exchange up to the first
-    ReadyForQuery. Returns the live socket, or None on a non-trust auth / startup
+    ReadyForQuery. Returns the live socket, or None on a startup
     error (after writing the reason to stderr)."""
     timeout = float(os.environ.get("MIOS_PG_QUERY_TIMEOUT_S") or 15)
     if not math.isfinite(timeout) or not 0 < timeout <= 3600:
         raise ValueError("MIOS_PG_QUERY_TIMEOUT_S must be positive and at most 3600 seconds")
-    s = socket.create_connection((HOST, PORT), timeout=timeout)
-    params = (b"user\x00" + USER.encode() + b"\x00"
-              + b"database\x00" + DB.encode() + b"\x00\x00")
+    c = mios_db_login.login()
+    port = int(os.environ.get("MIOS_PG_PORT") or c["port"])
+    if c["host"].startswith("/"):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(timeout)
+        s.connect(f"{c['host']}/.s.PGSQL.{port}")
+    else:
+        s = socket.create_connection((c["host"], port), timeout=timeout)
+    params = (b"user\x00" + c["user"].encode() + b"\x00"
+              + b"database\x00" + c["dbname"].encode() + b"\x00\x00")
     s.sendall(struct.pack("!I", 8 + len(params))
               + struct.pack("!I", 196608) + params)
     while True:
         t, body = _read_msg(s)
         if t == b"R":
             if struct.unpack("!I", body[:4])[0] != 0:
-                sys.stderr.write(
-                    "pg: non-trust auth requested -- mios-pg-query only "
-                    "supports loopback trust\n")
+                sys.stderr.write("pg: PostgreSQL asks for a password, and no MiOS program has one\n")
                 s.close()
                 return None
         elif t == b"E":

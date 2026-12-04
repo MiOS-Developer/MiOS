@@ -1297,13 +1297,11 @@ provenance_taint = true
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 5
+max_literals = 3
 grandfathered = [
   "usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios",
-  "usr/share/containers/systemd/mios-guacamole.container:POSTGRESQL_PASSWORD=mios",
   "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
   "usr/share/containers/systemd/mios-open-webui.container:WEBUI_SECRET_KEY=mios-stable-secret-change-me",
-  "usr/share/containers/systemd/mios-pgvector.container:POSTGRES_PASSWORD=mios",
 ]
 
 # [security.redact] -- task_3237 redaction on PERSIST; every schema table sits in
@@ -7461,7 +7459,7 @@ memory_provider = "pgvector"
 memguard_judge_mode = "model"
 host        = "127.0.0.1"
 user        = "mios"
-pass        = "mios"
+pass        = ""
 db          = "mios"
 data_dir    = "/var/lib/mios/pgvector"
 restore_sql = "/var/lib/mios/pgvector-restore.sql"
@@ -7503,6 +7501,51 @@ backup_keep    = 7
 # the quadlet renders; flip false to bind 0.0.0.0 (off-box exposure -- only for
 # a deliberately federated deployment).
 listen_loopback = true
+
+# ----------------------------------------------------------------------------
+# [pgvector.signin] -- who may use this machine's PostgreSQL, and for what. The kernel proves who is asking (`peer`), so
+# there are no passwords. mios-db-signin.py makes the server's files from this table at every start and reload of
+# mios-pgvector, the same way on an image, a package installation, Windows and an overlay.
+# ----------------------------------------------------------------------------
+[pgvector.signin]
+moved  = []      # step 2: the roles below whose programs use them. All other programs still connect as [pgvector].user.
+closed = false   # step 3: nobody connects without proof, and every program uses its own role
+
+# pg_hba.conf. The second list is what PostgreSQL's own file allows; it goes away with `closed`.
+connections               = ["local  all  all  peer  map=mios"]
+connections_without_proof = ["host   all  all  127.0.0.1/32  trust", "host   all  all  ::1/128       trust"]
+
+# A role belongs to the programs of a Linux account: those in `services` (systemd), or all that have no role of their
+# own. `may` and `in` are its rights, as in GRANT. One without an account only holds rights for others. The kernel cannot
+# tell two programs of the same account apart: there, the roles only keep honest programs from doing damage.
+[pgvector.signin.roles]
+mios = { account = "root" }       # the administrator: sudo, and the programs that set up the database
+
+mios_memory = { may = [
+  "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
+  "SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb",
+] }
+
+mios_agent_pipe = { account = "mios-ai", services = ["mios-agent-pipe.service"], in = ["mios_memory"], may = [
+  "SELECT ON account",                                  # the Portal's sign-in
+  "SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session",
+  "UPDATE (emb, emb_model, emb_version) ON verb",
+  "INSERT ON config_event",                             # verb's own record of changes
+] }
+mios_daemon         = { account = "mios-ai", services = ["mios-daemon.service"], in = ["mios_memory"] }
+mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE ON skill"] }
+mios_embed_backfill = { account = "mios-ai", services = ["mios-embed-backfill.service"], may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call"] }
+mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes, the MCP server and the agents' tools
+mios_operator       = { account = "operator", in = ["mios_memory"], may = ["SELECT (id, kind, name) ON account"] }
+
+mios_account_sync   = { account = "root", services = ["mios-account-sync.service"], may = ["SELECT ON account"] }
+mios_tailscale_sync = { account = "root", services = ["mios-tailscale-sync.service"], may = ["SELECT ON account"] }
+mios_backup         = { account = "root", services = ["mios-pgvector-backup.service", "mios-backup-pgvector.service"], in = ["pg_read_all_data"], with = "BYPASSRLS" }
+mios_optimize       = { account = "root", services = ["mios-pgvector-optimize.service"], in = ["pg_maintain", "pg_read_all_data"] }
+mios_passport       = { account = "root", services = ["mios-passport-provision.service"], may = ["SELECT, INSERT, UPDATE ON agent_keypair"] }
+mios_suggestions    = { account = "root", services = ["mios-suggestion-refresh.service"], may = ["SELECT ON event, kanban"] }
+mios_sys_env        = { account = "root", services = ["mios-sys-env-refresh.service"], may = ["SELECT, INSERT, UPDATE ON sys_env"] }
+mios_health         = { account = "root", services = ["greenboot-healthcheck.service"], may = ["INSERT ON event"] }
 
 [lsfs]
 enable      = true
@@ -17446,11 +17489,6 @@ Wants = "network-online.target mios-forge.service mios-forgejo-runner-firstboot.
 AutoUpdate = "registry"
 ContainerName = "mios-guacamole"
 Environment = [
-  "POSTGRESQL_HOSTNAME=localhost",
-  "POSTGRESQL_PORT=${MIOS_PORTS_PGVECTOR:-8600}",
-  "POSTGRESQL_DATABASE=${MIOS_PGVECTOR_DB:-mios}",
-  "POSTGRESQL_USERNAME=${MIOS_PGVECTOR_USER:-mios}",
-  "POSTGRESQL_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}",
   "GUACD_HOSTNAME=localhost",
   "GUACD_PORT=${MIOS_PORTS_GUACD:-8560}",
   "CATALINA_OPTS=-Dmios.guacamole.port=${MIOS_PORTS_GUACAMOLE_WEB:-8220}",
@@ -17998,11 +18036,10 @@ Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
 ContainerName = "mios-pgvector"
 Environment = [
   "POSTGRES_USER=${MIOS_PGVECTOR_USER:-mios}",
-  "POSTGRES_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}",
   "POSTGRES_DB=${MIOS_PGVECTOR_DB:-mios}",
   "PGDATA=/var/lib/postgresql/data/pgdata"
 ]
-Exec = "postgres -c port=${MIOS_PORTS_PGVECTOR} -c listen_addresses=${MIOS_PG_BIND_ADDR:-127.0.0.1} -c hnsw.iterative_scan=${MIOS_PGVECTOR_HNSW_ITERATIVE_SCAN:-strict_order} -c hnsw.max_scan_tuples=${MIOS_PGVECTOR_HNSW_MAX_SCAN_TUPLES:-20000} -c hnsw.scan_mem_multiplier=${MIOS_PGVECTOR_HNSW_SCAN_MEM_MULTIPLIER:-1}"
+Exec = "postgres -c port=${MIOS_PORTS_PGVECTOR} -c listen_addresses=${MIOS_PG_BIND_ADDR:-127.0.0.1} -c unix_socket_directories=/run/mios-pgvector/socket,/var/run/postgresql -c hba_file=/run/mios-pgvector/pg_hba.conf -c ident_file=/run/mios-pgvector/pg_ident.conf -c log_connections=authentication -c hnsw.iterative_scan=${MIOS_PGVECTOR_HNSW_ITERATIVE_SCAN:-strict_order} -c hnsw.max_scan_tuples=${MIOS_PGVECTOR_HNSW_MAX_SCAN_TUPLES:-20000} -c hnsw.scan_mem_multiplier=${MIOS_PGVECTOR_HNSW_SCAN_MEM_MULTIPLIER:-1}"
 Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
 Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 Label = [
@@ -18014,9 +18051,11 @@ User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
 Volume = [
   "${MIOS_PGVECTOR_DATA_DIR:-/var/lib/mios/pgvector}:/var/lib/postgresql/data:Z",
   "/usr/share/mios/postgres/schema-init.sql:/docker-entrypoint-initdb.d/10-mios-schema.sql:ro",
-  "${MIOS_PGVECTOR_RESTORE_SQL:-/var/lib/mios/pgvector-restore.sql}:/docker-entrypoint-initdb.d/20-mios-restore.sql:ro"
+  "${MIOS_PGVECTOR_RESTORE_SQL:-/var/lib/mios/pgvector-restore.sql}:/docker-entrypoint-initdb.d/20-mios-restore.sql:ro",
+  "/run/mios-pgvector:/run/mios-pgvector:z",
+  "/run/mios-pgvector/passwd:/etc/passwd:ro"
 ]
-EnvironmentFile = "/etc/mios/install.env"
+EnvironmentFile = ["/etc/mios/install.env", "/run/mios-pgvector/first.env"]
 
 [containers.mios-pgvector.Install]
 WantedBy = "multi-user.target default.target"
@@ -18024,7 +18063,13 @@ WantedBy = "multi-user.target default.target"
 [containers.mios-pgvector.Service]
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
-ExecStartPost = "/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -v ON_ERROR_STOP=0 -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -f /docker-entrypoint-initdb.d/10-mios-schema.sql || true'"
+ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector"
+ExecReload = [
+  "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector",
+  "/usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -v ON_ERROR_STOP=1 -q -f /run/mios-pgvector/roles.sql -c 'SELECT pg_reload_conf()'"
+]
+RuntimeDirectory = "mios-pgvector"
+ExecStartPost = "/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -v ON_ERROR_STOP=0 -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -f /docker-entrypoint-initdb.d/10-mios-schema.sql -f /run/mios-pgvector/roles.sql || true'"
 Restart = "on-failure"
 RestartSec = "10s"
 TimeoutStartSec = "180s"
@@ -26803,7 +26848,7 @@ comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector conta
 ProtectHome = 'true'
 PrivateTmp = 'true'
 comment_5 = "# Logical dump over loopback-trust, gzip'd + timestamped, then prune to the\n# newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0\n# (degrade-open): gate-off, missing client, or a dump error logs and succeeds."
-ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  PORT=\"$$MIOS_PORTS_PGVECTOR\"; [ -z \"$$PORT\" ] && PORT=\"${MIOS_PORTS_PGVECTOR}\"; \\\n  USR=\"$$MIOS_PGVECTOR_USER\"; [ -z \"$$USR\" ] && USR=\"mios\"; \\\n  DB=\"$$MIOS_PGVECTOR_DB\"; [ -z \"$$DB\" ] && DB=\"mios\"; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  podman exec mios-pgvector pg_dump -h 127.0.0.1 -p \"$$PORT\" -U \"$$USR\" --no-password \"$$DB\" > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
+ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  eval \"$$(python3 /usr/lib/mios/mios_db_login.py)\"; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
 
 [units."mios-pgvector-backup.service".Install]
 WantedBy = 'multi-user.target'

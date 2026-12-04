@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS system and orchestration module providing seed-db-config capabilities.
 # AI-related: /usr/share/mios/mios.toml, automation/, mios-find, mios-bootstrap, https://github.com/mios-dev/mios-bootstrap/blob/main/field/autounattend/mios-debloat.json, https://github.com/mios-dev/mios-bootstrap/blob/main/field/autounattend/mios-xbox-features.txt
-# AI-functions: get_seeded_sections, get_pg_config, main
+# AI-functions: get_seeded_sections, main
 
 import os
 import json
 import logging
 import sys
 import subprocess
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+from mios_db_login import login as get_pg_config, url  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="[seed-db-config] %(levelname)s: %(message)s")
 log = logging.getLogger("seed-db-config")
@@ -22,16 +25,6 @@ _CANONICAL_SECTIONS = {
 def get_seeded_sections(data: dict) -> list:
     """Returns top-level SSOT section keys that seed-db-config seeds into config_kv."""
     return [k for k in data.keys() if k in _CANONICAL_SECTIONS]
-
-def get_pg_config():
-    e = os.environ
-    return {
-        "host": e.get("MIOS_PGVECTOR_HOST", "localhost"),
-        "port": int(e.get("MIOS_PORTS_PGVECTOR", "8600") or 8600),
-        "user": e.get("MIOS_PGVECTOR_USER", "mios"),
-        "password": e.get("MIOS_PGVECTOR_PASS", "mios"),
-        "dbname": e.get("MIOS_PGVECTOR_DB", "mios"),
-    }
 
 def get_build_phases(toml_path):
     """Read the Rust phase registry; unavailable native policy fails before SQL."""
@@ -84,8 +77,7 @@ def main():
         return 1
 
     cfg = get_pg_config()
-    conn_str = (f"postgresql://{cfg['user']}:{cfg['password']}"
-                f"@{cfg['host']}:{cfg['port']}/{cfg['dbname']}")
+    conn_str = url(cfg)
 
     try:
         with psycopg.connect(conn_str, connect_timeout=5) as conn:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS system and orchestration module providing materialize-user-config capabilities.
 # AI-related: /etc/mios/mios.toml, /usr/share/mios/mios.toml
-# AI-functions: get_pg_config, dict_to_toml, parse_simple_toml, main
+# AI-functions: dict_to_toml, parse_simple_toml, main
 
 import os
 import sys
@@ -9,18 +9,11 @@ import json
 import logging
 import shutil
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+from mios_db_login import login as get_pg_config, url  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="[materialize-user-config] %(levelname)s: %(message)s")
 log = logging.getLogger("materialize-user-config")
-
-def get_pg_config():
-    e = os.environ
-    return {
-        "host": e.get("MIOS_PGVECTOR_HOST", "localhost"),
-        "port": int(e.get("MIOS_PORTS_PGVECTOR", "8600") or 8600),
-        "user": e.get("MIOS_PGVECTOR_USER", "mios"),
-        "password": e.get("MIOS_PGVECTOR_PASS", "mios"),
-        "dbname": e.get("MIOS_PGVECTOR_DB", "mios"),
-    }
 
 def dict_to_toml(d):
     lines = []
@@ -74,8 +67,7 @@ def main():
         return 0
 
     pg_cfg = get_pg_config()
-    conn_str = (f"postgresql://{pg_cfg['user']}:{pg_cfg['password']}"
-                f"@{pg_cfg['host']}:{pg_cfg['port']}/{pg_cfg['dbname']}")
+    conn_str = url(pg_cfg)
 
     try:
         with psycopg.connect(conn_str, connect_timeout=5) as conn:

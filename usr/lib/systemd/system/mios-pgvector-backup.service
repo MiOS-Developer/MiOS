@@ -44,9 +44,7 @@ ExecStart=/bin/sh -c '\
   KEEP="$$MIOS_PGVECTOR_BACKUP_KEEP"; [ -z "$$KEEP" ] && KEEP="7"; \
   case "$$KEEP" in *[!0-9]*|"") KEEP=7 ;; esac; \
   [ "$$KEEP" -lt 1 ] && KEEP=1; \
-  PORT="$$MIOS_PORTS_PGVECTOR"; [ -z "$$PORT" ] && PORT="${MIOS_PORTS_PGVECTOR}"; \
-  USR="$$MIOS_PGVECTOR_USER"; [ -z "$$USR" ] && USR="mios"; \
-  DB="$$MIOS_PGVECTOR_DB"; [ -z "$$DB" ] && DB="mios"; \
+  eval "$$(python3 /usr/lib/mios/mios_db_login.py)"; \
   if ! command -v podman >/dev/null 2>&1; then \
     echo "mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)"; \
     exit 0; \
@@ -57,7 +55,7 @@ ExecStart=/bin/sh -c '\
   RAW="$$DIR/.mios-pgvector-$$TS.sql.partial"; \
   ERR="$$DIR/.mios-pgbackup.err"; \
   rc=0; \
-  podman exec mios-pgvector pg_dump -h 127.0.0.1 -p "$$PORT" -U "$$USR" --no-password "$$DB" > "$$RAW" 2>"$$ERR" || rc=$$?; \
+  podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > "$$RAW" 2>"$$ERR" || rc=$$?; \
   if [ "$$rc" -ne 0 ] || [ ! -s "$$RAW" ]; then \
     echo "mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 "$$ERR" 2>/dev/null)"; \
     rm -f "$$RAW" "$$ERR" 2>/dev/null || true; \

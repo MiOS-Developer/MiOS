@@ -6,22 +6,11 @@ import json
 import logging
 import argparse
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+from mios_db_login import login as get_pg_config, url  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="[mios-winaccounts-render] %(levelname)s: %(message)s")
 log = logging.getLogger("mios-winaccounts-render")
-
-def get_pg_config():
-    e = os.environ
-    try:
-        port = int(e.get("MIOS_PORTS_PGVECTOR", "8600") or 8600)
-    except (TypeError, ValueError):
-        port = 8600
-    return {
-        "host": e.get("MIOS_PGVECTOR_HOST", "localhost"),
-        "port": port,
-        "user": e.get("MIOS_PGVECTOR_USER", "mios"),
-        "password": e.get("MIOS_PGVECTOR_PASS", "mios"),
-        "dbname": e.get("MIOS_PGVECTOR_DB", "mios"),
-    }
 
 def query_accounts(cursor):
     sql = """
@@ -95,7 +84,7 @@ def main():
         return 0
 
     cfg = get_pg_config()
-    conn_str = f"postgresql://{cfg['user']}:{cfg['password']}@{cfg['host']}:{cfg['port']}/{cfg['dbname']}"
+    conn_str = url(cfg)
     try:
         with psycopg.connect(conn_str, connect_timeout=3) as conn:
             with conn.cursor(row_factory=dict_row) as cur:
