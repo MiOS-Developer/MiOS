@@ -469,6 +469,9 @@ def cut_off(a, b, c, on_a, on_b, without=""):
     check("a login that ends there", on_b.who(token) == 401)
     got = on_a.who(token)
     check("is refused on the cut-off machine as well", got == 503, got)
+    ended = f"SELECT username FROM portal_session WHERE id = '{hashlib.sha256(token.encode()).hexdigest()}'"
+    got = a.psql(ended), ask(a.link(a), ended, without)
+    check("its server still has that login, and the answer does not count", got == ("owner", None), got)
 
     print("-- machine a comes back and still believes that it is in charge")
     split("a", cut=False)
@@ -516,7 +519,7 @@ WITHOUT = {
     "single-step-code": ("login", "ten tries at once on both machines change a sign-in code for one token"),
     "changes-sent-once": ("answers", "logging out: the person is told that it may have failed, and the login is gone"),
     "read-only-questions": ("questions", "a SELECT that changes data is refused"),
-    "save-after-reading": ("outage", "its Portal refuses the login that ended and knows the new one"),
+    "save-after-reading": ("outage", "its server still has that login, and the answer does not count"),
     "interrupted-saves-refused": ("outage", "an answer whose save was interrupted is refused"),
     "confirmed-saves": ("outage", "nobody can sign in there"),
 }
