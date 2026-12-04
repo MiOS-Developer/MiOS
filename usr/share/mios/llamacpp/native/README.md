@@ -54,16 +54,16 @@ just never writes the answer.
 
 ## Split model or independent lanes
 
-Measured on 2026-12-04 with the pinned engine, B550 (Ryzen 5700G, overloaded) and X570
+Measured on 2026-12-04 with the pinned engine on a busy Ryzen 5700G and a second machine
 (processor only, reached over Tailscale with 6 to 17 ms and about 8 MB/s), one sentence
 of 40 tokens:
 
-| Model | B550 alone | split over both |
+| Model | one machine alone | split over both |
 |---|---|---|
 | LFM2 700M | 8 to 18 tokens/s, loaded in 4 s | 1.4 to 1.6 tokens/s, loaded in 40 s |
 | LFM3 1.7B | 0.7 to 1.1 tokens/s, loaded in 2 s | 1.0 to 1.2 tokens/s, loaded in 130 s |
 
-For comparison, the X570's RTX 3060 Ti answered alone with 16 tokens/s from an 8B model.
+For comparison, the second machine's RTX 3060 Ti answered alone with 16 tokens/s from an 8B model.
 Every token of a split model crosses the network once per machine. Use a split model only
 for a model that fits on no single machine; independent lanes answer faster otherwise.
 
