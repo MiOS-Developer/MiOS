@@ -745,24 +745,29 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                     _gq.put_nowait(None)    # sentinel: grounding done
 
             _gtask = asyncio.create_task(_run_ground())
-            while True:
-                try:
-                    _s = await asyncio.wait_for(_gq.get(), timeout=5.0)
-                except asyncio.TimeoutError:
-                    # second escape: task finished with nothing buffered means no
-                    # further status is coming, even if the finally never ran.
-                    if _gtask.done() and _gq.empty():
+            try:
+                while True:
+                    try:
+                        _s = await asyncio.wait_for(_gq.get(), timeout=5.0)
+                    except asyncio.TimeoutError:
+                        # second escape: task finished with nothing buffered means no
+                        # further status is coming, even if the finally never ran.
+                        if _gtask.done() and _gq.empty():
+                            break
+                        yield b": keepalive\n\n"
+                        continue
+                    if _s is None:
                         break
-                    yield b": keepalive\n\n"
-                    continue
-                if _s is None:
-                    break
-                yield _sse_status(chat_id=chat_id, model=model, emoji=str(_s.get("emoji", "·")),
-                                  label=str(_s.get("label", "")), detail=_s.get("detail"))
-            try:                            # CancelledError is a BaseException: it propagates
-                await _gtask
-            except Exception as e:          # noqa: BLE001 -- grounding is best-effort
-                log.debug("dag grounding task failed: %s", e)
+                    yield _sse_status(chat_id=chat_id, model=model, emoji=str(_s.get("emoji", "·")),
+                                      label=str(_s.get("label", "")), detail=_s.get("detail"))
+                try:
+                    await _gtask             # cancellation propagates
+                except Exception as e:       # grounding remains best-effort
+                    log.debug("dag grounding task failed: %s", e)
+            finally:
+                if not _gtask.done():
+                    _gtask.cancel()
+                await asyncio.gather(_gtask, return_exceptions=True)
             dag_result: dict = {}
             async for _k, _p in _execute_dag_emitting(
                     dag, session_id=session_id, chat_id=chat_id, model=model,

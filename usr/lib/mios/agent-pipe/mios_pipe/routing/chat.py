@@ -2862,10 +2862,11 @@ async def _kernel_multi_task_handler(decision, **ctx):
         decision.mode = "agent"
         return await _KERNEL.dispatcher.run(decision, **ctx)
 
-    _dag = _agent_dag_from_tasks(_swarm_nodes, last_user_text)
+    _dag = _agent_dag_from_tasks(
+        _swarm_nodes, live_agents=set(await _live_agent_names()))
     return await _respond_agent_dag(
         _dag, refined, request=request, streaming=streaming, chat_id=chat_id, model=model,
-        session_id=session_id, original_query=last_user_text,
+        session_id=session_id, last_user_text=last_user_text,
         persona_system=_persona_system)
 
 async def _kernel_agent_handler(decision, **ctx):

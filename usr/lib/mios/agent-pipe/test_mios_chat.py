@@ -721,6 +721,58 @@ def _test_real_refine_conversation_chain():
         vars(classify).clear(); vars(classify).update(saved_classify)
 
 
+def _test_planned_swarm_uses_live_discovery_and_real_responder_signature():
+    """Exercise the planner fallback past the permissive responder stubs."""
+    import inspect
+    from mios_pipe.routing import swarm as mios_swarm
+    from mios_pipe.routing import chat as actual_chat
+    registry = {name: {"model": name, "endpoint": "http://" + name + ".invalid/v1"}
+                for name in ("live-a", "live-b", "down-c")}
+    planned = [{"title": "first perspective"}, {"title": "second perspective"}]
+    discovery, builds, dispatched = [], [], []
+    real_build = mios_swarm._agent_dag_from_tasks
+    real_signature = inspect.signature(mios_swarm._respond_agent_dag)
+
+    async def live():
+        discovery.append(True)
+        return {"live-a", "live-b"}
+
+    async def plan(*args):
+        return planned
+
+    def build(*args, **kwargs):
+        bound = inspect.signature(real_build).bind(*args, **kwargs)
+        builds.append(bound.arguments.get("live_agents"))
+        return real_build(*args, **kwargs)
+
+    async def respond(*args, **kwargs):
+        # The real callee rejects unknown/missing keywords before any model I/O.
+        bound = real_signature.bind(*args, **kwargs)
+        dispatched.append(bound.arguments)
+        return S_DAG
+
+    query = "compare the two independent perspectives"
+    with mock.patch.multiple(actual_chat, _plan_swarm=plan, _live_agent_names=live,
+            _agent_dag_from_tasks=build, _respond_agent_dag=respond,
+            SWARM_TRUST_ATOMIC=False), mock.patch.multiple(mios_swarm, _AGENT_REGISTRY=registry,
+            _dedup_pool_by_target=lambda names: names,
+            _is_slow_lane_ep=lambda endpoint: False,
+            _pick_agent=lambda target: ("live-a", registry["live-a"])):
+        result = asyncio.run(mios_chat._kernel_multi_task_handler(
+            types.SimpleNamespace(mode="multi_task"), refined={},
+            last_user_text=query, messages=[], streaming=True, chat_id="fixture",
+            model="mios-ai", session_id=None, _persona_system=""))
+    check("planned swarm dispatch binds the real responder signature",
+          result is S_DAG and len(dispatched) == 1
+          and dispatched[0]["last_user_text"] == query)
+    check("planned swarm uses the actual discovered live-agent set",
+          discovery == [True] and builds == [{"live-a", "live-b"}]
+          and type(builds[0]) is set, repr(builds))
+    agents = {n["agent"] for n in dispatched[0]["dag"]["nodes"]}
+    check("planned swarm excludes the registered but unavailable agent",
+          agents == {"live-a", "live-b"}, repr(agents))
+
+
 def main():
     _wire_common()
     r = _run({"model": "m"})
@@ -761,6 +813,8 @@ def main():
     _test_exact_action_fastpath()
 
     _test_explicit_agent_contract()
+
+    _test_planned_swarm_uses_live_discovery_and_real_responder_signature()
 
     _test_real_asgi_error_and_disconnect()
 

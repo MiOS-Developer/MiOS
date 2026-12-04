@@ -2,9 +2,12 @@
 # AI-related: ./mios_swarm.py, ./server.py
 # AI-functions: _stub_deps, _run, main
 import asyncio
+import ast
 import contextvars
 import json
+import logging
 import os
+from pathlib import Path
 
 import mios_swarm
 
@@ -281,6 +284,79 @@ def tearDownModule():
     if _orig_swarm_httpx is not None:
         mios_swarm.httpx = _orig_swarm_httpx
 
+def test_stream_grounding_owns_cleanup_and_preserves_output():
+    """Run the actual stream generator with isolated grounding/DAG seams."""
+    source = Path(__file__).parent / "mios_pipe/routing/swarm.py"
+    tree = ast.parse(source.read_text())
+    responder = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                     and n.name == "_respond_agent_dag")
+    generator_node = next(n for n in ast.walk(responder)
+                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "_gen")
+
+    async def case(cancel):
+        started, release = asyncio.Event(), asyncio.Event()
+        ground_tasks = []
+        async def ground(**kwargs):
+            ground_tasks.append(asyncio.current_task())
+            started.set()
+            await release.wait()
+        async def execute(*args, **kwargs):
+            yield "result", {"success": True}
+        async def synthesise(result):
+            return "audit", "final answer", False
+        async def answer(text, **kwargs):
+            yield ("answer:" + text).encode()
+        namespace = dict(asyncio=asyncio, log=logging.getLogger("swarm-fixture"),
+            _dag_deep=False, _dag_has_local=False,
+            _ground_facets=ground, _ground_shared=ground,
+            _sse_status_phase=lambda **kwargs: b"status",
+            _sse_status=lambda **kwargs: b"status",
+            _sse_reasoning=lambda *args, **kwargs: b"reasoning",
+            _sse_chunk=lambda text, **kwargs: b"finish" if kwargs.get("finish_reason") else b"role",
+            _sse_done=lambda: b"done", _stream_answer=answer,
+            _execute_dag_emitting=execute, _synthesise=synthesise,
+            _src_record_from_text=lambda text: None, _src_collected=lambda: [],
+            _filter_relevant_sources=lambda *args: [],
+            DAG_EMPTY_NATIVE_FALLBACK=False, SWARM_DEEPEN_ENABLED=False,
+            dag={"nodes": []}, session_id=None, chat_id="fixture",
+            model="mios-ai", last_user_text="fixture query")
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, generator_node], type_ignores=[])),
+                     str(source), "exec"), namespace)
+        stream = namespace["_gen"]()
+        owner = foreign = None
+        try:
+            assert await stream.__anext__() == b"status"
+            assert await stream.__anext__() == b"status"
+            owner = asyncio.create_task(stream.__anext__())
+            foreign = asyncio.create_task(asyncio.Event().wait())
+            await asyncio.wait_for(started.wait(), timeout=1)
+            if cancel:
+                owner.cancel()
+                await asyncio.gather(owner, return_exceptions=True)
+                assert len(ground_tasks) == 1 and ground_tasks[0].cancelled(), \
+                    "disconnect left its grounding task alive"
+                assert not foreign.done(), "cleanup touched another request's task"
+            else:
+                release.set()
+                output = [await owner]
+                output.extend([chunk async for chunk in stream])
+                assert output.count(b"answer:final answer") == 1
+                assert output[-2:] == [b"finish", b"done"]
+                assert len(ground_tasks) == 1 and ground_tasks[0].done()
+                assert not ground_tasks[0].cancelled()
+                assert not foreign.done()
+        finally:
+            for task in [owner, foreign, *ground_tasks]:
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(*(t for t in [owner, foreign, *ground_tasks] if t is not None),
+                                 return_exceptions=True)
+            await stream.aclose()
+    asyncio.run(case(cancel=True))
+    asyncio.run(case(cancel=False))
+    print("test_stream_grounding_owns_cleanup_and_preserves_output: PASS")
+
 def main():
     try:
         test_boundary_and_surface()
@@ -290,6 +366,7 @@ def main():
         test_plan_swarm_splits()
         test_expand_facets_gate()
         test_expand_facets_positive()
+        test_stream_grounding_owns_cleanup_and_preserves_output()
         print("ALL mios_swarm TESTS PASSED")
     finally:
         tearDownModule()
