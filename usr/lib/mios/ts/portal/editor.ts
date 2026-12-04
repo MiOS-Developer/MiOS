@@ -88,7 +88,7 @@ function awaitedFile(): string {
 
 async function saveFile(text: string, handle: FileHandle | null): Promise<FileHandle | null> {
   const pick = (window as unknown as PickerWindow).showSaveFilePicker;
-  const to = handle || (pick ? await pick({ suggestedName: awaitedFile().split(/[\\/]/).pop() || "mios.toml", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
+  const to = handle || (pick ? await pick({ suggestedName: awaitedFile().split(/[\\/]/).pop() || "mios.toml", startIn: "downloads", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
   if (to) {
     const w = await to.createWritable();
     await w.write(text);

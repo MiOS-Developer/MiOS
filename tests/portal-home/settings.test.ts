@@ -138,3 +138,14 @@ test("a password that was saved is hidden again at once", async () => {
   assert.equal(p.now("identity.default_password"), "fixture-word");
   assert.doesNotMatch(p.box.querySelectorAll("input").map((x) => x.value + x.getAttribute("value")).join(), /fixture-word|redacted/);
 });
+
+test("the page as a file says which file the installer waits for", async () => {
+  const page = openPage({ protocol: "file:", search: "?suggested_path=/tmp/mios-config.x.toml", hash: "" });
+  page.box.innerHTML = '<div id="ms-root"></div><script id="ms-seed">' + SETTINGS.replace(/</g, "&lt;").replace(/"/g, "&quot;") + "</script>";
+  await import("../../usr/lib/mios/ts/portal/editor.ts");
+  await rest();
+  const text = page.box.textContent;
+  assert.match(text, /installer waits for this file: \/tmp\/mios-config\.x\.toml/);
+  assert.match(text, /Choose “Open a file”/);
+  assert.ok(page.box.querySelector(".mh-set-body .mh-card"), "no settings on the page");
+});

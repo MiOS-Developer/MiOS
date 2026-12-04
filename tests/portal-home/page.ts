@@ -35,6 +35,7 @@ export class El {
   get dataset(): Record<string, string> {
     return Object.fromEntries(Array.from(this.attrs).filter(([k]) => k.startsWith("data-")).map(([k, v]) => [k.slice(5).replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase()), v]));
   }
+  get classList() { return { add: () => undefined, remove: () => undefined }; }
   get type(): string { return this.tagName === "SELECT" ? "select-one" : this.getAttribute("type") || "text"; }
   get tabIndex(): number { return Number(this.getAttribute("tabindex") || 0); }
   get checked(): boolean { return this.hasAttribute("checked"); }
@@ -47,6 +48,7 @@ export class El {
   }
   set value(v: string) { this.typed = v; }
   get textContent(): string { return this.nodes.map((n) => (typeof n === "string" ? n : n.textContent)).join(""); }
+  set textContent(text: string) { this.nodes = [text]; }
   set innerHTML(html: string) {
     if (this !== doc.activeElement && this.contains(doc.activeElement)) doc.activeElement = doc.body;
     this.nodes = [];
@@ -101,14 +103,15 @@ export class El {
 }
 
 /** The global document and window, with an empty box to put the page in. Waiting takes no time. */
-export function openPage(): { box: El; focused: () => El | null } {
+export function openPage(location: object = {}): { box: El; focused: () => El | null } {
   const body = new El("body"), box = new El("div");
   body.nodes.push(box);
   box.parent = body;
   doc.body = doc.activeElement = body;
   Object.assign(globalThis, {
-    document: Object.assign(doc, { documentElement: new El("html") }),
-    window: { location: {}, addEventListener: () => undefined, setTimeout: (f: () => void) => setTimeout(f, 0) },
+    document: Object.assign(doc, { documentElement: new El("html"), head: { appendChild: () => undefined }, createElement: (tag: string) => new El(tag),
+      getElementById: (id: string) => body.querySelector('[id="' + id + '"]') }),
+    window: { location, addEventListener: () => undefined, setTimeout: (f: () => void) => setTimeout(f, 0) },
   });
   return { box, focused: () => doc.activeElement };
 }

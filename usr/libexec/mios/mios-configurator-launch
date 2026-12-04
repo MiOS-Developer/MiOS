@@ -45,7 +45,7 @@ EOF
 import json, sys
 page, toml = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
 head, end, rest = page.rpartition("</head>")
-seed = "<script>window.MIOS_BOOTSTRAP_TOML = " + json.dumps(toml).replace("</", "<\\/") + ";</script>\n"
+seed = "<script>window.MIOS_BOOTSTRAP_TOML = " + json.dumps(toml).replace("<", "\\u003c") + ";</script>\n"
 open(sys.argv[3], "w", encoding="utf-8").write(head + seed + end + rest)
 PY
     fi

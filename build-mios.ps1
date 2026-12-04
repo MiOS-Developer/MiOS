@@ -1488,7 +1488,7 @@ function New-SeededConfiguratorHtml {
         $htmlText = [IO.File]::ReadAllText($HtmlPath)
         $tomlText = [IO.File]::ReadAllText($TomlPath, (New-Object System.Text.UTF8Encoding($false)))
         $json = ConvertTo-Json -InputObject $tomlText -Compress
-        $json = $json.Replace('</', '<\/')
+        $json = $json.Replace('<', '\u003c')
         $seedTag = "<script>window.MIOS_BOOTSTRAP_TOML = $json;</script>`n"
         $headEnd = $htmlText.LastIndexOf('</head>', [StringComparison]::OrdinalIgnoreCase)
         if ($headEnd -lt 0) { return $HtmlPath }
@@ -1641,8 +1641,8 @@ echo "[configurator] save target: $DL_DIR/mios.toml"
 
     Write-Host ""
     Write-Host "  In Epiphany on the Windows desktop:" -ForegroundColor Cyan
-    Write-Host "    1. Click 'Pick file' (or 'Open (fallback)') -> ~/Downloads/mios.toml" -ForegroundColor Gray
-    Write-Host "    2. Edit identity / AI / desktop / flatpaks / quadlets" -ForegroundColor Gray
+    Write-Host "    1. Click 'Open a file' -> ~/Downloads/mios.toml" -ForegroundColor Gray
+    Write-Host "    2. Change what you want" -ForegroundColor Gray
     Write-Host "    3. Click 'Save' -- the file overwrites ~/Downloads/mios.toml" -ForegroundColor Gray
     Write-Host ""
     $null = Read-Host "  Press Enter when finished editing in Epiphany"

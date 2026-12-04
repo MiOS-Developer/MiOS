@@ -365,7 +365,16 @@ out({ written, problems, shown, own: about.own ? [...about.own.keys()] : null })
                 head = fh.read().split("</head>")[0]
         staged = re.search(r"window\.MIOS_BOOTSTRAP_TOML = (.*);</script>", head).group(1)
         self.assertEqual(json.loads(staged), '[user]\nname = "a</script>b"\n')
-        self.assertNotIn("</script>", staged)
+        self.assertNotIn("<", staged, "the settings could end the script they are in")
+
+    def test_the_installers_name_the_buttons_the_page_has(self):
+        for path in ("build-mios.ps1", "installation/mios-install.sh"):
+            with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("Open a file", text, path)
+            self.assertNotIn("Pick file", text, path)
+        with open(HTML, encoding="utf-8") as fh:
+            self.assertIn(">Open a file</button>", fh.read())
 
     def test_the_portal_shows_the_page_itself_and_no_frame(self):
         with open(os.path.join(ROOT, "usr/share/mios/portal/home.js"), encoding="utf-8") as fh:
